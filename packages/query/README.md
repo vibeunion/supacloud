@@ -50,7 +50,7 @@ invalidation is limited to its identity prefix. A custom success callback does n
 disable configured invalidation.
 
 The SDK also accepts `apiClient` in `createSupaCloudClient`, or
-`sdk.withClient(client)`. Both preserve inferred procedure types and expose
+`sdk.withApp(client)`. Both preserve inferred procedure types and expose
 `queryAdapter({ keyPrefix, queryClient })`.
 
 ## Imperative Reads With Domain Contracts

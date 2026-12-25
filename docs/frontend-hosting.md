@@ -1,509 +1,97 @@
-# SupaCloud 前端托管指南
+# Frontend Static & SSR Hosting (SupaCloud Pages)
 
-本文档介绍如何在 SupaCloud 中部署和管理前端应用。
+SupaCloud Pages builds static site, SPA, and managed Node SSR hosting directly into the multi-project platform so frontend builds, immutable previews, runtime public configuration, custom domains, TLS certificates, Edge Functions, and database migrations ship under one project identity and Release Saga.
 
-## 概述
+## 1. Immutable Archive, Preview & CAS Activation Flow
 
-SupaCloud 提供内置的前端托管服务，支持多种前端框架：
+1. **Content-Addressed Packaging**: Running `supacloud frontend deploy --dir ./web/build` (or shipping a unified project release via `supacloud ship deploy`) computes a deterministic SHA-256 archive digest, validates file-count and byte limits, and extracts assets into an immutable release directory via `crates/fs-authority` (`O_NOFOLLOW`, temp-inode `fsync`, atomic directory rename).
+2. **Deployment-Addressed Preview Paths**: Before or independent of production pointer cutover, immutable deployments can be inspected cleanly through `supacloud-data-gateway` at `/frontend/v1/projects/{ref}/deployments/{deployment_id}/{*asset_path}`.
+3. **Compare-and-Swap (CAS) Activation**: Promoting a release atomically updates `active-release.json` only if the current active digest matches the caller's observed baseline (`409 Conflict` on concurrent race).
+4. **Millisecond CAS Rollback**:
 
-| 框架 | ID | SSR 支持 | 默认构建命令 | 默认输出目录 |
-|--------|-----|----------|--------------|------------|
-| 静态文件 | `static` | ❌ | - | - |
-| React | `react` | ❌ | `npm run build` | `dist` |
-| Vue | `vue` | ❌ | `npm run build` | `dist` |
-| Svelte | `svelte` | ❌ | `npm run build` | `dist` |
-| Next.js | `nextjs` | ✅ | `npm run build` | `.next` |
-| Nuxt | `nuxt` | ✅ | `npm run build` | `.output` |
-| SvelteKit SSR (`adapter-node`) | `sveltekit` | ✅ | `npm run build` | `build` |
-| SvelteKit Static (`adapter-static`) | `sveltekit-static` | ❌ | `npm run build` | `build` |
-| Astro | `astro` | ❌ | `npm run build` | `dist` |
-| Remix | `remix` | ✅ | `npm run build` | `build` |
+   ```bash
+   supacloud frontend releases
+   supacloud frontend rollback --release_id <previous-release-id>
+   ```
 
-## API 端点
+   During unified Release Sagas, `supacloud-opsd` automatically rolls `active-release.json` back in reverse-topological order (`Schedules -> Frontend -> Functions`) if post-activation Canary 5xx SLO probes breach.
 
-### 获取部署列表
+## 2. Pingap `file_server` Precompression, Cache Rules & Custom Headers
 
-```bash
-GET /v1/projects/:ref/frontend/deployments
-```
+Managed Pingap (`crates/pingap-edge`) serves static Pages directly from `file_server` backed by the Linux kernel page cache—without a gateway disk-cache plugin or request-time HTML/image rewriting—and reverse-proxies SSR deployments to their managed Node processes:
 
-**响应示例：**
-```json
-{
-  "deployments": [
-    {
-      "id": "abc12345",
-      "project_ref": "my-project",
-      "name": "my-app",
-      "framework": "react",
-      "domain": "abc12345.my-project.example.com",
-      "custom_domains": ["www.myapp.com"],
-      "build_command": "npm run build",
-      "output_dir": "dist",
-      "install_command": "npm install",
-      "node_version": "20",
-      "health_check_path": "/",
-      "env_vars": {
-        "VITE_API_URL": "https://my-project.supabase.co"
-      },
-      "status": "success",
-      "created_at": "2024-01-01T00:00:00Z",
-      "updated_at": "2024-01-01T00:00:00Z",
-      "last_deployed_at": "2024-01-01T12:00:00Z",
-      "deployment_url": "https://abc12345.my-project.example.com"
-    }
-  ]
-}
-```
+| Asset Category | Pingap `file_server` Serving & `Cache-Control` |
+| --- | --- |
+| Fingerprinted bundles (`/_app/*`, `/assets/*`) | Serves prebuilt `.br`, `.zst`, or `.gz` sidecars matching `Accept-Encoding` (falling back to negotiated compression); emits `Cache-Control: public, max-age=<ttl>, immutable` under default `public_versioned` |
+| Prebuilt `.avif` / `.webp` image sidecars | Serves format variant matching browser `Accept` header with `Vary: Accept` and matching asset `Cache-Control` |
+| HTML documents & SPA fallback (`index.html`) | Emits `Cache-Control: no-cache` so clients immediately observe CAS activations and rollbacks |
+| Runtime public config & release pointer (`/_supacloud/runtime-config.json`, `/.well-known/supacloud-frontend-release`) | Emits `Cache-Control: no-store` so environment config overlays and version discovery never serve stale CDN copies |
+| Missing assets (`404`) | Emits `Cache-Control: no-cache` so transient misses never poison upstream CDNs |
 
-### 创建部署
+Generate `.br` / `.gz` (and `.avif` / `.webp` media sidecars) during CI builds rather than on the live gateway CPU path, and configure per-project cache modes (`public_versioned` | `public` | `disabled`) in Web Console **Settings → Delivery optimization** (`GET/PATCH /v1/projects/:ref/config/delivery-optimization`).
 
-```bash
-POST /v1/projects/:ref/frontend/deployments
-```
+### HTTP-to-HTTPS Redirect, Custom Response Headers & Per-Path Cache Rules
 
-**请求体：**
-```json
-{
-  "name": "my-app",
-  "framework": "react",
-  "domain": "myapp.example.com",
-  "custom_domains": ["www.myapp.com"],
-  "build_command": "npm run build",
-  "output_dir": "dist",
-  "install_command": "npm install",
-  "node_version": "20",
-  "health_check_path": "/",
-  "env_vars": {
-    "VITE_API_URL": "https://my-project.supabase.co",
-    "VITE_ANON_KEY": "your-anon-key"
-  }
-}
-```
+- **HTTP-to-HTTPS Redirect (`https_redirect`)**: Published sites redirect plaintext HTTP with `308 Permanent Redirect` to `https://{host}{uri}` by default while keeping `/.well-known/acme-challenge*` on plaintext HTTP for ACME HTTP-01 validation. Pass `{"https_redirect": false}` on `POST/PATCH /v1/projects/:ref/frontend/deployments` or `supacloud frontend update --id <deployment-id> --https-redirect false` when plaintext HTTP serving is required.
+- **`response_headers` & `cache_rules`**: Static deployments accept up to 32 custom response headers (layered atop default `X-Content-Type-Options` and `Referrer-Policy`, rejecting control characters) and up to 32 ordered `cache_rules` (`exact` path or trailing `*` prefix, overriding non-immutable routes):
 
-### 从 Git 部署
-
-```bash
-POST /v1/projects/:ref/frontend/deployments/:id/deploy/git
-```
-
-**请求体：**
-```json
-{
-  "git_url": "https://github.com/user/repo.git",
-  "branch": "main"
-}
-```
-
-### 上传 ZIP 部署
-
-```bash
-POST /v1/projects/:ref/frontend/deployments/:id/deploy/upload
-```
-
-**请求体：** `multipart/form-data` 的 `file` 字段，或 `application/zip`
-
-### 重新部署
-
-```bash
-POST /v1/projects/:ref/frontend/deployments/:id/redeploy
-```
-
-### 获取部署详情
-
-```bash
-GET /v1/projects/:ref/frontend/deployments/:id
-```
-
-### 更新部署配置
-
-```bash
-PATCH /v1/projects/:ref/frontend/deployments/:id
-```
-
-### HTTP 到 HTTPS 重定向
-
-已发布的前端站点默认把明文 HTTP 以 308 重定向到同一主机的 HTTPS：`https://{host}{uri}`。HTTPS 请求不经过这条重定向。`/.well-known/acme-challenge*` 不参与重定向，HTTP-01 校验仍走明文。
-
-某个站点要继续用明文 HTTP 提供页面时，在创建或更新部署时把 `https_redirect` 设为 `false`。省略该字段，或设为 `true`，保持默认重定向。关掉之后，网关不再发布重定向；站点若已经发布过重定向，重新配置时会删掉它。站点路由本身保留。
-
-```json
-{ "https_redirect": false }
-```
-
-CLI 使用同一字段：`supacloud frontend update --id <deployment-id> --https-redirect false`。
-
-### 自定义响应头与按路径缓存
-
-静态前端部署支持两个可选字段，用于在发布路由上补充响应策略：
-
-- `response_headers`：`Record<string, string>`，对所有静态响应生效的额外响应头（例如 `Content-Security-Policy`、`Permissions-Policy`）。最多 32 个，名称区分大小写不重复，值不允许控制字符。
-- `cache_rules`：`Array<{ path: string; cache_control: string }>`，按声明顺序为匹配路径设置 `Cache-Control`。`path` 必须以 `/` 开头，支持精确路径（`/config.json`）或末尾通配（`/assets/*`）；最多 32 条。
-
-```json
-{
-  "response_headers": {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://app.example.team",
-    "Permissions-Policy": "camera=(), microphone=(self \"https://app.example.team\"), geolocation=()"
-  },
-  "cache_rules": [
-    { "path": "/config.json", "cache_control": "no-store" }
-  ]
-}
-```
-
-说明：
-
-- 两个字段在创建（`POST /frontend/deployments`）和更新（`PATCH /frontend/deployments/:id`）时均可设置；已激活站点更新后会立即重配网关路由，写入失败会回滚到旧路由。
-- `cache_rules` 生效于未被默认静态资源路由（如 `/assets/*` 的 `immutable` 缓存）接管的路径；`/` 与 `*.html` 的默认 `no-cache` 可被显式规则覆盖。
-- 响应头由网关叠加在默认安全头（`X-Content-Type-Options`、`Referrer-Policy`）之上，不改变缓存头处理。
-
-### 删除部署
-
-```bash
-DELETE /v1/projects/:ref/frontend/deployments/:id
-```
-
-### 获取构建日志
-
-```bash
-GET /v1/projects/:ref/frontend/deployments/:id/logs
-```
-
-### 设置环境变量
-
-```bash
-PUT /v1/projects/:ref/frontend/deployments/:id/env
-```
-
-**请求体：**
-```json
-{
-  "env_vars": {
-    "VITE_API_URL": "https://new-url.supabase.co",
-    "VITE_ANON_KEY": "new-key"
-  }
-}
-```
-
-### 添加自定义域名
-
-```bash
-POST /v1/projects/:ref/frontend/deployments/:id/domains
-```
-
-**请求体：**
-```json
-{
-  "domain": "www.myapp.com"
-}
-```
-
-### 删除自定义域名
-
-```bash
-DELETE /v1/projects/:ref/frontend/deployments/:id/domains/:domain
-```
-
-### 获取支持的框架
-
-```bash
-GET /v1/projects/:ref/frontend/frameworks
-```
-
-**响应示例：**
-```json
-{
-  "frameworks": [
-    {
-      "id": "react",
-      "name": "React",
-      "defaults": {
-        "build_command": "npm run build",
-        "output_dir": "dist",
-        "install_command": "npm install",
-        "node_version": "20",
-        "health_check_path": "/",
-        "is_ssr": false
-      }
+  ```json
+  {
+    "response_headers": {
+      "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://app.example.team",
+      "Permissions-Policy": "camera=(), microphone=(self \"https://app.example.team\"), geolocation=()"
     },
-    {
-      "id": "nextjs",
-      "name": "NextJS",
-      "defaults": {
-        "build_command": "npm run build",
-        "output_dir": ".next",
-        "install_command": "npm install",
-        "node_version": "20",
-        "is_ssr": true
-      }
-    }
-  ]
-}
-```
+    "cache_rules": [
+      { "path": "/config.json", "cache_control": "no-store" }
+    ]
+  }
+  ```
 
-## 部署示例
+## 3. Live Release Pointer & Controlled Release Pruning
 
-### SvelteKit 部署模式
+### Frontend Release Pointer (`/.well-known/supacloud-frontend-release`)
 
-- SSR 项目使用 `framework: "sveltekit"`，并在 `svelte.config.js` 中配置
-  `@sveltejs/adapter-node`。SupaCloud 会校验 `build/index.js`，保留
-  `package.json` 与已安装的生产依赖，并通过 Node 启动服务。
-- SSG/SPA 项目使用 `framework: "sveltekit-static"`，并配置
-  `@sveltejs/adapter-static`。产物由 Pingap 直接托管，不启动 SSR 进程。
-- SSR 默认探测 `/`；可以通过 `health_check_path` 改成 `/healthz`、
-  `/ready` 等应用路由。任意非 5xx 响应表示进程已经就绪。
-- SvelteKit SSR service 会信任 Pingap 注入的 `x-forwarded-proto`、
-  `x-forwarded-host` 和 `x-forwarded-port`，以便 form actions、重定向和
-  服务端 URL 推导使用外部访问地址。
-
-如果 SvelteKit 项目只提供 `+server.ts` API 路由，也可以部署为 Edge
-Function：使用 `@supacloud/function-adapter/sveltekit-adapter`，并在函数配置
-中设置 `framework: "sveltekit-function"`。该模式不托管页面、静态资源或长
-生命周期 SSR 进程；完整应用仍使用上面的 `sveltekit` Hosting 模式。
-
-### 1. 创建并部署 React 应用
-
-```bash
-curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments \
-  -H "Authorization: Bearer $MASTER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "my-react-app",
-    "framework": "react",
-    "domain": "myapp.example.com",
-    "env_vars": {
-      "VITE_API_URL": "https://my-project.supabase.co",
-      "VITE_ANON_KEY": "your-anon-key"
-    }
-  }'
-```
-
-### 2. 从 Git 部署 Next.js 应用
-
-```bash
-curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/deploy/git \
-  -H "Authorization: Bearer $MASTER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "git_url": "https://github.com/user/my-nextjs-app.git",
-    "branch": "main"
-  }'
-```
-
-### 3. 上传 ZIP 文件部署
-
-```bash
-curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/deploy/upload \
-  -H "Authorization: Bearer $MASTER_TOKEN" \
-  -H "Content-Type: application/zip" \
-  --data-binary @my-app.zip
-```
-
-### 4. 配置 Vue 应用
-
-```bash
-curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments \
-  -H "Authorization: Bearer $MASTER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "my-vue-app",
-    "framework": "vue",
-    "build_command": "npm run build",
-    "output_dir": "dist",
-    "install_command": "npm install",
-    "node_version": "20"
-  }'
-```
-
-## 环境变量
-
-部署时可以设置环境变量，这些变量在构建和运行时可用：
-
-### Vite 项目
-
-```env
-VITE_API_URL=https://my-project.supabase.co
-VITE_ANON_KEY=your-anon-key
-VITE_SUPABASE_URL=https://my-project.supabase.co
-```
-
-### Next.js 项目
-
-```env
-NEXT_PUBLIC_API_URL=https://my-project.supabase.co
-NEXT_PUBLIC_ANON_KEY=your-anon-key
-NEXT_PUBLIC_SUPABASE_URL=https://my-project.supabase.co
-```
-
-### Nuxt 项目
-
-```env
-NUXT_PUBLIC_API_URL=https://my-project.supabase.co
-NUXT_PUBLIC_ANON_KEY=your-anon-key
-NUXT_PUBLIC_SUPABASE_URL=https://my-project.supabase.co
-```
-
-## 自定义域名
-
-### 添加自定义域名
-
-```bash
-curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/domains \
-  -H "Authorization: Bearer $MASTER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "domain": "www.myapp.com"
-  }'
-```
-
-### DNS 配置
-
-添加自定义域名后，需要在 DNS 提供商处配置 CNAME 记录：
-
-| 类型 | 主机记录 | 记录值 |
-|------|---------|---------|
-| CNAME | www | abc12345.my-project.example.com |
-| CNAME | @ | abc12345.my-project.example.com |
-
-## 构建状态
-
-| 状态 | 说明 |
-|------|------|
-| `pending` | 部署已创建，等待构建 |
-| `building` | 正在构建中 |
-| `success` | 构建成功，已部署 |
-| `failed` | 构建失败 |
-
-## Pingap 路由
-
-系统会在部署构建成功后，通过 SupaCloud Pingap API 为默认域名和自定义域名创建托管路由。
-默认域名格式为 `<部署ID>.<项目ref>.<BASE_DOMAIN>`；静态站点由 Pingap 直接提供文件服务，
-SSR 站点则由 Pingap 反向代理到对应的受管进程。无需安装或维护 Nginx。
-
-## 前端发布版本指针
-
-不可变静态发布激活后，托管域名会提供同源、只读的当前发布指针：
+Once an immutable static release is active, its hosted domain serves a read-only same-origin release pointer containing no secrets or environment variables:
 
 ```text
 GET /.well-known/supacloud-frontend-release
 Cache-Control: no-store
 Content-Type: application/json; charset=utf-8
 
-{"schema":"supacloud.frontend-release-pointer.v1","release_id":"<64位sha256>"}
+{"schema":"supacloud.frontend-release-pointer.v1","release_id":"<64-char-sha256>"}
 ```
 
-该指针只用于发现新旧版本，不包含项目配置、环境变量或凭据。HTML 与 SPA fallback 继续使用
-`no-cache`，内容哈希资源继续使用 `immutable` 长缓存；不要为了更新提示把静态资源改成
-`no-store`。
-
-浏览器在应用启动时调用一次即可，默认开箱即用：
+Wire `watchFrontendRelease()` from `@supacloud/app/browser` once at SPA startup to reload background tabs immediately or foreground tabs after 30 seconds of idle time when no modal or unsaved work is active (`dialog[open]`, `[aria-modal="true"]`, `[data-supacloud-unsaved="true"]`, `[data-supacloud-busy="true"]`):
 
 ```ts
 import { watchFrontendRelease } from "@supacloud/app/browser";
 
-const watcher = watchFrontendRelease();
+const watcher = watchFrontendRelease(); // default autoReload: "safe"; pass { autoReload: "never" } for custom UI-only banners
 
-// 应用销毁时停止；普通 SPA 也可以不处理，页面刷新后自然结束。
-watcher.stop();
-```
-
-默认 `autoReload: "safe"`：
-
-- 页面在后台时，发现新发布立即刷新；
-- 页面在前台时，静默等待 30 秒；期间没有键盘/鼠标/滚动活动，且没有输入框焦点、
-  打开的弹窗、上传/任务中标记时自动刷新；
-- 以下 DOM 标记会阻止自动刷新，等条件解除或页面转入后台后再刷新：
-  - `dialog[open]`
-  - `[aria-modal="true"]`
-  - `[data-supacloud-unsaved="true"]`
-  - `[data-supacloud-busy="true"]`
-- 应用仍可通过 `onUpdate` 或 `supacloud:frontend-update-available` 事件展示自己的提示；
-  不需要提示时无需任何回调；
-- 需要完全禁用自动刷新时显式设置 `autoReload: "never"`。
-
-```ts
 window.addEventListener("supacloud:frontend-update-available", (event) => {
   console.info("new frontend release", event.detail.releaseId);
 });
 ```
 
-Legacy 静态部署、SSR 和反向代理部署没有不可变 `release_id`，不会暴露该指针。
+### Controlled Immutable Release Pruning & Blob GC
 
-## 不可变发布保留与清理
-
-不可变 release 默认持续保留；需要回收历史存储时使用受控清理接口，而不是手工删除目录：
-
-```text
-POST /v1/projects/:ref/frontend/deployments/:id/releases/prune
-Content-Type: application/json
-
-{"keep":20,"dry_run":true}
-```
-
-`keep` 为 1–1000 的整数，`dry_run` 必须显式提供且省略时不会被推断。清理始终保留当前生效
-release、激活 journal 记录的上一次回滚目标，以及按创建时间最新的 `keep` 个 release；
-存在未完成激活或进行中的 blob 上传（包括其他 Management API 实例通过 staging lease 持有的上传）时返回 409；
-崩溃残留的过期 staging 租约不会永久阻塞清理。`dry_run: true` 只返回候选 release 与可回收
-字节数；`dry_run: false` 会先完整校验保留 release，删除候选 release 目录，再回收不再被
-任何保留 release 引用的 blob，并在回执的 `blob_gc` 中返回 GC 结果。
-
-CLI 默认即 dry-run，只有显式 `--apply` 才会执行删除：
+Immutable releases are retained by default until explicitly pruned via the Management API or CLI (never delete release directories manually on disk):
 
 ```bash
-supacloud frontend prune_releases --ref abc123 --id web --keep 20
-supacloud frontend prune_releases --ref abc123 --id web --keep 20 --apply
+# Preview candidate releases and reclaimable bytes (dry-run by default)
+supacloud frontend prune_releases --ref <project-ref> --id web --keep 20
+
+# Execute pruning + unreferenced blob garbage collection
+supacloud frontend prune_releases --ref <project-ref> --id web --keep 20 --apply
 ```
 
-## 目录结构
+`POST /v1/projects/:ref/frontend/deployments/:id/releases/prune` (`{"keep": 20, "dry_run": true}`, where `keep` is `1..1000` and `dry_run` is mandatory) always preserves the active release, the last rollback target recorded in the activation journal, and the `keep` newest releases. Concurrent activations or active blob uploads holding a valid staging lease return `409 Conflict` (expired crash leases do not block GC).
 
-```
-/var/supacloud/frontends/
-├── my-project/
-│   ├── abc12345/
-│   │   ├── deployment.json
-│   │   ├── source/
-│   │   │   ├── package.json
-│   │   │   ├── src/
-│   │   │   └── node_modules/
-│   │   └── build/
-│   │       ├── index.html
-│   │       ├── assets/
-│   │       └── ...
-```
+## 4. Runtime Public Config, Vite Governance Preset & Built-Artifact Smoke
 
-## 故障排除
+### Build-Once Runtime Public Configuration (`/_supacloud/runtime-config.json`)
 
-### 构建失败
-
-1. 查看构建日志：
-```bash
-curl http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/logs \
-  -H "Authorization: Bearer $MASTER_TOKEN"
-```
-
-2. 检查 Node.js 版本是否正确
-3. 验证 `package.json` 中的构建命令是否存在
-
-### 自定义域名无法访问
-
-1. 检查 DNS 配置是否正确
-2. 确认域名指向正确的 CNAME
-3. 检查防火墙规则是否允许 80 端口
-
-### SSR 应用部署问题
-
-对于 SSR 应用（Next.js、Nuxt 等）：
-
-1. 确保应用支持静态导出
-2. 检查 `output_dir` 配置是否正确
-3. 验证环境变量是否正确设置
-
-## 运行时公开配置、Vite 构建门禁与产物冒烟
-
-### 1. 一次构建、多环境运行时公开配置（`/_supacloud/runtime-config.json`）
-
-在 `supacloud.json` 中启用 `frontend.runtimeConfig: true` 后，离线 CI 无需把环境相关的 OAuth/SupAuth `client_id` 或 `ci-placeholder-*` 占位值硬编码进前端 JS bundle：
+Enabling `frontend.runtimeConfig: true` in `supacloud.json` decouples environment-specific public values (such as OAuth/SupAuth `client_id` or service URLs) from offline CI bundles:
 
 ```json
 {
@@ -525,11 +113,14 @@ curl http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/
 }
 ```
 
-- 发布时（包括 `--skip-build` 复用同一份 CI 构建产物），CLI 会按目标环境生成 `dist/_supacloud/runtime-config.json`（自动配置 `Cache-Control: no-store`，并拒绝任何 `service_role` 密钥或 `ci-placeholder-*` 占位符）。
-- `@supacloud/compiler` 会从 `supacloud.config.ts` 的 `envSchema` 自动生成 `generated/client-env.ts`（内置 `loadSupacloudRuntimeConfig()` 与 `readClientEnv()`）和 `generated/vite-env.d.ts`，并在编译期执行 `SC4246`（禁止业务代码散落直读 `import.meta.env`）、`SC4247`（拦截 `.svelte` 等源码对已知 CJS 包的裸默认导入）与 `SC4248`（检查 `vite-env.d.ts` 漂移）。
-- 部署预检（`hosted-compat-preflight`）会同时拦截 `placeholder_oauth_client_id`、`unregistered_oauth_client_id`（对照目标项目已注册 OAuth 客户端）以及 CI 配置（`.cnb.yml` / `.github/workflows`）与 `package.json#packageManager` 的 Bun 运行时版本漂移（`ci_runtime_version_drift`）。
+- At deploy time (including `--skip-build` promotions reusing a single CI artifact), the CLI emits `dist/_supacloud/runtime-config.json` (`Cache-Control: no-store`), rejecting any `service_role` secret or `ci-placeholder-*` value.
+- `@supacloud/compiler` generates `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with runtime-config overlay priority) plus `generated/vite-env.d.ts` from `supacloud.config.ts#envSchema`, and enforces three compile-time client diagnostics:
+  - `SC4246` (`env-scattered-client-access`): forbids scattered `import.meta.env.<KEY>` reads outside generated/designated config modules.
+  - `SC4247` (`cjs-default-import-in-client`): blocks bare default imports of known CJS packages inside `.svelte` and client modules.
+  - `SC4248` (`vite-env-dts-drift`): verifies `vite-env.d.ts` `ImportMetaEnv` keys stay synchronized with `envSchema`.
+- Deployment preflight (`hosted-compat-preflight`) blocks `placeholder_oauth_client_id`, `unregistered_oauth_client_id` (verified against the target project's registered OAuth clients), and `ci_runtime_version_drift` between `.cnb.yml` / `.github/workflows` and `package.json#packageManager`.
 
-### 2. 官方 Vite 治理插件（`@supacloud/compiler/vite`）
+### Official Vite Governance Plugin (`@supacloud/compiler/vite`)
 
 ```ts
 import { defineConfig } from "vite";
@@ -554,13 +145,13 @@ export default defineConfig({
 });
 ```
 
-该插件将所有已声明的公开变量统一注入 `define`（消除 dev 与 build 取值不一致），让 Vite dev 中间件与生产构建 `emitFile` 共用同一份 `/llms.txt` 与 `/.well-known/model-context.json` Agent 发现资产，将未登记构建告警（如 `INEFFECTIVE_DYNAMIC_IMPORT`）升级为硬失败，并强制校验单 JS chunk 体积上限。
+`supacloudVitePlugin` unifies `define` bindings across dev and build, guarantees byte-parity between Vite dev middleware and production `emitFile` outputs for `/llms.txt` and `/.well-known/model-context.json`, promotes unlisted bundler warnings (such as `INEFFECTIVE_DYNAMIC_IMPORT`) to build failures, and enforces the per-chunk JS byte budget.
 
-### 3. 离线生产构建产物与 OIDC 登录冒烟（`supacloud app smoke`）
+### Built-Artifact & Loopback OIDC Smoke (`supacloud app smoke`)
 
 ```bash
 supacloud app smoke \
-  --lite-url http://127.0.0.1:54321 \
+  --lite-url http://localhost:54321 \
   --dist-dir ./dist \
   --max-js-chunk-bytes 614400 \
   --reject-dist-placeholders \
@@ -569,10 +160,31 @@ supacloud app smoke \
   --browser-smoke
 ```
 
-## 最佳实践
+## 5. Framework Presets, Management API Endpoints & TLS Recovery
 
-1. **使用环境变量**：敏感信息（API 密钥）通过环境变量传递，不要硬编码
-2. **优化构建**：配置适当的构建命令以优化生产构建
-3. **设置缓存头**：静态资源会自动配置长期缓存
-4. **监控日志**：定期检查构建日志以发现潜在问题
-5. **使用 CI/CD**：结合 Git 部署实现自动化部署流程
+### SvelteKit & SPA Deployment Modes
+
+- **SvelteKit Managed Node SSR (`framework: "sveltekit"`)**: Uses `@sveltejs/adapter-node`, validates `build/index.js` alongside production `package.json` dependencies, probes `health_check_path` (default `/`), and honors Pingap's `x-forwarded-proto`, `x-forwarded-host`, and `x-forwarded-port` headers for form actions and redirects.
+- **SvelteKit Static / SPA (`framework: "sveltekit-static"`)**: Uses `@sveltejs/adapter-static` and serves directly from Pingap `file_server` with zero Node SSR process overhead.
+- **API-Only SvelteKit Edge Function (`framework: "sveltekit-function"`)**: Wraps `+server.ts` endpoints via `@supacloud/function-adapter/sveltekit-adapter` when full page hosting is not needed.
+
+### Management API Reference (`/v1/projects/:ref/frontend/*`)
+
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /v1/projects/:ref/frontend/frameworks` | List built-in framework build/output defaults (`react`, `vue`, `sveltekit`, `sveltekit-static`, `nextjs`, etc.) |
+| `POST /v1/projects/:ref/frontend/deployments` | Create a frontend deployment target (`domain`, `custom_domains`, `https_redirect`, `response_headers`, `cache_rules`, `env_vars`) |
+| `GET / PATCH / DELETE /v1/projects/:ref/frontend/deployments/:id` | Inspect, update routing/header/cache rules, or remove a deployment |
+| `POST /v1/projects/:ref/frontend/deployments/:id/deploy/git` | Trigger an isolated Git branch build (`git_url`, `branch`) |
+| `POST /v1/projects/:ref/frontend/deployments/:id/deploy/upload` | Upload a prebuilt archive (`application/zip` or `multipart/form-data`) |
+| `POST /v1/projects/:ref/frontend/deployments/:id/redeploy` | Rebuild and redeploy using the current configuration |
+| `GET /v1/projects/:ref/frontend/deployments/:id/logs` | Stream or fetch build logs |
+| `PUT /v1/projects/:ref/frontend/deployments/:id/env` | Replace build/runtime `env_vars` |
+| `POST / DELETE /v1/projects/:ref/frontend/deployments/:id/domains[/:domain]` | Bind or unbind custom domains (CNAME to `<deployment_id>.<project_ref>.<BASE_DOMAIN>`) |
+| `POST /v1/projects/:ref/frontend/deployments/:id/releases/prune` | Dry-run or execute immutable release pruning and `blob_gc` |
+
+### Custom Domains, GitHub Webhooks & Fail-Closed Startup Recovery
+
+- **Custom Domains & On-Demand TLS**: Bind project domains via `supacloud-admin gateway upsert_route`, `POST .../domains`, or Web Console. Pingap issues ACME/Lego certificates on demand and renews them automatically 30 days before expiry.
+- **GitHub Webhook Auto-Deploy**: Configure a repository webhook with a shared secret (`X-Hub-Signature-256` HMAC verification) and branch/path exclude globs (for example `dependabot/*, docs/*`) in Web Console **Settings → Branches** so pushes build in an isolated workspace and activate through the same CAS ledger.
+- **Fail-Closed Startup Recovery**: If a crash interrupts a gateway route switch leaving a `project_mutations` row in `outcome_unknown`, `platformd` refuses to guess route authority until Pingap Admin API `/config/` state and `active-release.json` are reconciled through the audited mutation ledger.

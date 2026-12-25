@@ -61,7 +61,7 @@ no separate `http` or `edge` starter templates. The compiler is a development
 dependency of `minimal`, `command`, and `model-command` only.
 The app-template demo binds to loopback and cannot run in staging/production.
 Production identity, persistence and durable governance must be supplied by the
-application. See [Application Starter](../../docs/application-starter.md) for the
+application. See [Application Starter](../../docs/application-framework.md) for the
 full contract.
 
 `app dev` runs the project's `dev` script; `app watch` only compiles and watches.
@@ -226,7 +226,7 @@ Review the preview and working-tree diff before `--write`. An ambiguous route
 conversion returns a non-zero result and leaves all files untouched. The command
 does not migrate databases or generated artifacts; regenerate those artifacts
 after the source change and use version control for rollback. See the [route
-contract migration guide](../../docs/route-contract-migration.md).
+contract migration guide](../../docs/compatibility-and-deprecation-policy.md).
 
 ## Installation
 
@@ -487,7 +487,7 @@ Creation defaults to `schema_only`, reports provisioning rather than readiness,
 and returns secret names only. An uncertain create should be inspected through
 `preview-list` before any deliberate new create. Read-only profiles permit
 plans and status/list reads but reject promotion, reconciliation and preview writes.
-See [application promotion](../../docs/application-promotion.md) for commands
+See [application promotion](../../docs/rust-ops-cutover.md) for commands
 and the platform/client responsibility boundary.
 
 Configuration revisions bind a complete target inventory to one application
@@ -631,7 +631,7 @@ supacloud release contract_plan --file supacloud.release.json \
 The plan rejects project or environment binding mismatches and returns the
 canonical `scope_sha256`; it does not apply migrations, Functions, Application
 releases, or frontend assets. See
-[docs/application-release-contract.md](../../docs/application-release-contract.md).
+[docs/rust-ops-cutover.md](../../docs/rust-ops-cutover.md).
 
 
 Backup creation reports success only after the CLI verifies exactly one new
@@ -684,7 +684,7 @@ supacloud deploy
 
 Example deployment policy and the boundary between platform-owned operations and
 Example-owned business features are documented in
-[`docs/example-deployment-capability-boundary.md`](../../docs/example-deployment-capability-boundary.md).
+[`docs/self-hosted-stable-baseline.md`](../../docs/self-hosted-stable-baseline.md).
 
 `deploy --target`, `--id`, `--build_command`, `--output_dir`, `--plan`, `--diff`
 and `--dry_run` are removed. Put build settings in `supacloud.json`; use
@@ -1007,10 +1007,10 @@ break-glass API mode and is intentionally not exposed by this project CLI.
 
 ## SupaCloud Lite CLI adapter
 
-Lite can be used from its standalone `supacloud-lite` CLI and from the main
+Lite can be used from its standalone `supacloud-standalone` CLI and from the main
 `supacloud` through the local-only `lite` module. The adapter never calls
-the Management API, never invokes the official Supabase CLI, and never treats a
-PGlite data directory as a Postgres DSN.
+the control plane API, never invokes the official Supabase CLI, and never treats a
+local `.supacloud/` data directory as a TCP Postgres DSN.
 
 ```bash
 supacloud lite migrate --project_dir .
@@ -1025,7 +1025,7 @@ supacloud lite db_check --project_dir . --module_file supabase/db/modules.ts
 supacloud lite start --project_dir . --port 54321 --runtime_mode strict
 ```
 
-`auth create-user` is not exposed here. The standalone `supacloud-lite` binary
+`auth create-user` is not exposed here. The standalone `supacloud-standalone` binary
 reads the password from stdin and rejects password arguments.
 
 The adapter resolves the executable in this order:
@@ -1116,7 +1116,7 @@ SupaCloud settings migration. Native stack mode is alpha, off by default and
 requires the environment opt-in above; start/prepare otherwise use Docker
 explicitly. Destruction needs both confirmations. Upstream owns per-directory
 state and ports. Full boundaries and acceptance gates are documented in
-`docs/select-agent-backend.md` in the source repository.
+`docs/vibecoding-golden-paths.md` in the source repository.
 
 `push` requires a resolved project ref; pass `--ref` explicitly or set
 `SUPACLOUD_PROJECT_REF`. Relative migration directories are resolved against

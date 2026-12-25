@@ -81,6 +81,6 @@ supacloudctl admin --help
 - `SUPACLOUD_HOST` + `SUPACLOUD_SSH_KEY` / `SUPACLOUD_SSH_PASS` + `SUPACLOUD_SSH_HOST_FINGERPRINT`
 - `SUPACLOUD_API_URL` + `SUPACLOUD_API_TOKEN`
 
-> Note: `/usr/local/bin/supacloud` is the compiled management-api server binary.
-> This npm package exposes only `supacloudctl`; it does not install a `supacloud`
-> compatibility alias and should normally be used on an operator's local machine.
+> Note: `/usr/local/bin/supacloud` on managed Linux servers is the compiled
+> `supacloud-platformd` server binary. This npm package exposes only `supacloudctl`
+> on developer/operator workstations; see [docs/cli-guide.md](../../docs/cli-guide.md).

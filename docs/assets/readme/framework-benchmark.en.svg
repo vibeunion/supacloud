@@ -7,7 +7,7 @@
 <text x="48" y="40" class="lane">SUPACLOUD</text>
 <text x="48" y="86" class="title">Same-contract HTTP validation throughput</text>
 <text x="48" y="124" class="subtitle">POST /echo (JSON parse + contract validation + serialization) · 5 x 10,000 requests median · Go keep-alive loadgen (c=64).</text>
-<text x="48" y="166" class="lane">CLOUD CI RUNNER: UBUNTU 24.04 / 4 VCPU AMD EPYC 9V74 · HIGHER THROUGHPUT &amp; LOWER P95 ARE BETTER</text>
+<text x="48" y="166" class="lane">CLOUD CI RUNNER: UBUNTU 24.04 / 4 VCPU LINUX X64 · HIGHER THROUGHPUT &amp; LOWER P95 ARE BETTER</text>
 <rect x="48" y="182" width="1104" height="416" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="68" y="224" class="barlbl">SupaCloud Native Host (Bun.serve)</text>
 <rect x="396" y="207" width="486" height="22" rx="6" fill="#1F7A68"/>
@@ -37,14 +37,14 @@
 <rect x="396" y="519" width="84" height="22" rx="6" fill="#8BA3B8"/>
 <text x="494" y="536" class="barval">10,296 req/s  (P95 8.29 ms)</text>
 <rect x="48" y="616" width="536" height="186" rx="16" fill="#EDF8F5" stroke="#D5E0E9"/>
-<text x="72" y="656" class="heading">Zero-overhead static AOT host</text>
-<text x="72" y="694" class="body">Native AOT binary: 52,839 req/s, P95 2.48 ms (#1 lowest tail)</text>
-<text x="72" y="724" class="body">Bun.serve host and standalone binary share the same static AOT route validators</text>
-<text x="72" y="754" class="body">63,722 req/s on GET /params/:id (within 0.7% of bare runtime)</text>
+<text x="72" y="656" class="heading">Monomorphic static AOT host</text>
+<text x="72" y="694" class="body">Bun.serve (@supacloud/host) and standalone binary share static TypeBox Code() validators</text>
+<text x="72" y="724" class="body">Single-pass JSON response serializers and positional invokers without reflection</text>
+<text x="72" y="754" class="body">Zero eval / new Function / runtime Proxy under verifyZeroEval</text>
 <rect x="616" y="616" width="536" height="186" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="640" y="656" class="heading">Measurement scope &amp; limits</text>
-<text x="640" y="694" class="body">5 rotated child-process rounds, 0 contract errors across 3M calls</text>
-<text x="640" y="724" class="body">Loopback HTTP overhead only: excludes DB, TLS, Auth and disk I/O</text>
-<text x="640" y="754" class="body">Auto-refreshed via CI sync PR after core framework releases</text>
-<text x="48" y="830" class="body">Relative framework-overhead signal on a fixed 4-vCPU CI runner, not a production capacity claim or SLA.</text>
+<text x="640" y="694" class="body">5 rotated child-process rounds with identical invalid-payload boundary probes</text>
+<text x="640" y="724" class="body">Loopback HTTP overhead only: excludes PostgreSQL, TLS, Auth and disk I/O</text>
+<text x="640" y="754" class="body">Auto-refreshed via CI sync PR after core framework package releases</text>
+<text x="48" y="830" class="body">Relative framework-overhead signal on a 4-vCPU CI runner, not a production capacity claim or SLA.</text>
 </svg>

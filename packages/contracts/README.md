@@ -122,7 +122,7 @@ Do not supply an authenticated SDK transport that secretly retries writes. The
 adapter does not make caller-selected URLs trustworthy; use fixed, trusted service
 origins, never an arbitrary user-supplied URL with a bearer token.
 
-See [the complete migration plan](../../docs/command-migration.md), including
+See [the complete migration plan](../../docs/approval-durable.md), including
 failure semantics, PostgreSQL adapters, Svelte integration and acceptance commands.
 
 ## Validation

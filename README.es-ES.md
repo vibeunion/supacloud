@@ -2,58 +2,61 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es-ES.md)
 
-**Construye aplicaciones de negocio tipadas con IA y ejecuta proyectos aislados en infraestructura bajo tu control.**
+**Construye aplicaciones de negocio tipadas con IA y opera proyectos aislados en infraestructura bajo tu control.**
 
-SupaCloud combina un plano de control autoalojado para varios proyectos con una
-capa opcional de ingeniería de aplicaciones. El plano de control gestiona
-aislamiento, entrega, observabilidad, actualizaciones y recuperación. La capa
-de aplicaciones ofrece a un agente de IA una estructura estable, generadores,
-diagnósticos del compilador y verificación del alcance cambiado.
+SupaCloud combina un plano de control y datos multi-proyecto escrito en Rust con
+una capa opcional de ingeniería de aplicaciones en tiempo de compilación. La
+plataforma gestiona el aislamiento por proyecto en PostgreSQL, Release Sagas
+atómicas, enrutamiento con Pingap, observabilidad, actualizaciones y
+recuperación. La capa de aplicación ofrece a desarrolladores y agentes de IA una
+estructura TypeScript + ZModel determinista, generación estática AOT, más de 200
+diagnósticos del compilador y verificación acotada al alcance modificado.
 
 [Empezar con vibecoding](#inicio-rápido) · [Elegir un límite](#elige-tu-límite) · [Entender la arquitectura](#arquitectura) · [Leer la documentación](#documentación)
 
 El README en inglés es la fuente canónica. Consulta la [política de traducción](docs/translation-policy.md)
 para las reglas de sincronización y los límites de evidencia.
 
-![SupaCloud separa la plataforma multi-proyecto, la ingeniería de aplicaciones opcional y el runtime Lite de un solo proyecto en límites operativos claros.](docs/assets/readme/overview.es-ES.svg)
+![SupaCloud separa la plataforma multi-proyecto en Rust, la ingeniería estática opcional y el runtime Standalone de binario único en límites operativos claros.](docs/assets/readme/overview.es-ES.svg)
 
 <!-- section:goals -->
 ## Para qué sirve SupaCloud
 
-SupaCloud está pensado para equipos que quieren la velocidad del desarrollo
-asistido por IA sin permitir que un agente invente la estructura, los límites de
-autorización o los pasos de entrega en cada tarea.
+SupaCloud está diseñado para equipos que buscan velocidad con desarrollo
+asistido por IA sin permitir que un agente improvise límites de módulos,
+políticas de base de datos o pasos de despliegue en cada cambio, manteniendo el
+control de su propia infraestructura.
 
 | Necesidad | SupaCloud ofrece |
 | --- | --- |
-| Empezar una funcionalidad rápido | Un proyecto TypeScript convencional, generadores y una entrada única `supacloud app`. |
-| Acotar el trabajo de la IA | `app context` genera un grafo de módulos redactado y un task pack; el agente no necesita escanear todo el repositorio. |
-| Detectar errores pronto | Contratos estáticos, diagnósticos del compilador, esquemas de runtime y verificación enfocada. |
-| Operar proyectos reales | Un plano de control autoalojado para aislamiento, entrega, logs, actualizaciones y recuperación. |
+| Iterar funcionalidades con orden | Un espacio TypeScript + ZModel convencional, generadores y un flujo unificado `supacloud app` por CLI y MCP. |
+| Acotar el contexto de la IA | `.supacloud/ai-digest.md` (`< 4 KB`) y `app context` proyectan solo el grafo de módulos, la matriz RLS y los contratos relevantes. |
+| Detectar errores en compilación | Codegen AOT estático de dos capas, Fabrics al estilo Metalama, reconciliación `FORCE ROW LEVEL SECURITY` y verificación zero-eval. |
+| Operar proyectos aislados | Plano de control y datos en Rust (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`), Pingap, Web Console y flujos PITR. |
 
-La aplicación posee la política de negocio, las relaciones y la autorización a
-nivel de objeto. La plataforma posee el aislamiento de proyectos y la
-integración de infraestructura. SupAuth sigue siendo una dependencia externa
-de identidad; SupaCloud no obliga a cada aplicación a reconstruir un sistema de
-usuarios.
+La aplicación posee las reglas de dominio, relaciones y autorización sobre
+objetos. La plataforma posee el aislamiento por tenant (`supa_<ref>`), los
+límites criptográficos, la activación inmutable de artefactos y la operación del
+host. SupAuth sigue disponible como autoridad externa de identidad mediante JWKS
+asimétrico para no duplicar directorios de usuarios.
 
 <!-- section:choose -->
 ## Elige tu límite
 
-Son límites complementarios, no ediciones intercambiables:
+Estas capacidades cubren ámbitos operativos distintos y complementarios; no son ediciones intercambiables:
 
-| Qué haces | Empieza aquí | Qué posee |
+| Qué necesitas hacer | Empieza aquí | Qué gestiona |
 | --- | --- | --- |
-| Construir una aplicación tipada con IA | [Application starter](docs/application-starter.md) | `@supacloud/app`, compilador, adaptador Elysia, contratos generados y ciclo local. |
-| Ejecutar un backend local-first o pequeño | [SupaCloud Standalone](#supacloud-lite) | Binario único en Rust (`crates/standalone`) + PostgreSQL por Unix Socket + worker BunJS integrado; un proyecto por proceso. |
-| Operar muchos proyectos aislados | [Operaciones de plataforma](docs/platform-operations.md) | Pigsty, Management API, Web Console, ciclo de vida, entrega y recuperación operativa. |
-| Instalar en un host Linux con air-gap | [Entrega offline air-gap](docs/offline-airgap-delivery.md) | Paquetes completos firmados para amd64/arm64, PostgreSQL incluido o externo, actualizaciones y rollback offline. |
+| Ejecutar un servidor de un nodo sin Pigsty | [Perfiles de despliegue](docs/deployment-profiles.md) | Perfiles `podman` o `solo`, unidades Quadlet/systemd, PostgreSQL externo explícito y límites de recuperación. |
+| Instalar en un host Linux con air-gap | [Entrega offline air-gap](docs/offline-airgap-delivery.md) | Paquetes `.run` y `.tar.xz` firmados con Ed25519 para `amd64`/`arm64`, PostgreSQL incluido o externo, actualización y rollback offline. |
+| Operar múltiples proyectos aislados | [Operaciones de plataforma](docs/platform-operations.md) | Pigsty `v4.7.0` / PostgreSQL 19, plano Rust de control y datos, Pingap, Web Console y operación diaria en cuatro planos. |
+| Construir una aplicación modular y tipada | [Framework de aplicaciones](docs/application-framework.md) | Pila opcional `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel; el starter local no es un despliegue productivo. |
+| Ejecutar un backend local-first o de un proyecto | [SupaCloud Standalone](#supacloud-lite) | Binario único en Rust (`crates/standalone`) + PostgreSQL por Unix Socket privado + worker `SCR1` Bun integrado y `/_studio`. |
 
-Usa la plataforma completa cuando necesites un plano de control compartido o un
-runtime GoTrue independiente. Usa Lite cuando un solo proceso sea el límite
-operativo correcto. La capa de aplicaciones puede apuntar a cualquiera de los
-dos, pero el starter generado no es por sí mismo identidad, base de datos ni
-sistema de despliegue de producción.
+Elige Full Platform cuando necesites aislamiento multi-proyecto, ciclo de vida
+independiente de GoTrue/Postrust o gobernanza operativa compartida. Elige
+Standalone cuando un único proceso autónomo encaje con desarrollo local,
+worktrees de CI o un host pequeño de un solo proyecto.
 
 <!-- section:start -->
 ## Inicio rápido
@@ -68,10 +71,10 @@ bun install
 bun run check
 ```
 
-La estructura generada es deliberadamente sencilla: `src/application.ts`,
-`src/app.module.ts`, `src/features/`, `src/shared/` y `generated/`. Mantén las
-funcionalidades de negocio en `src/features/`; `generated/` es salida del
-compilador y no debe editarse a mano.
+La estructura generada es directa: `src/application.ts`, `src/app.module.ts`,
+`src/features/`, `src/shared/`, `generated/` y `.supacloud/ai-digest.md`.
+Mantén los módulos de negocio en `src/features/` y no edites `generated/**` a
+mano.
 
 ### 2. Usa el ciclo local acotado
 
@@ -82,10 +85,10 @@ supacloud app doctor --format json > doctor.json
 supacloud app fix --from-doctor doctor.json --fix-index 0
 ```
 
-`context` entrega al agente el grafo relevante y las entradas permitidas.
-`verify --changed` usa Git para seleccionar módulos afectados y sus pruebas
-colocadas. `doctor` produce diagnósticos estables y un plan de reparación
-previsualizable; `fix` solo previsualiza por defecto y nunca adivina permisos.
+`context` entrega al agente el grafo relevante. `verify --changed` usa Git para
+validar tipos, contratos y pruebas de los módulos afectados. `doctor` emite
+diagnósticos estables `SCxxxx` con planes de reparación verificados por SHA-256;
+`fix` previsualiza por defecto y nunca inventa permisos de negocio.
 
 ### 3. Ejecuta la aplicación
 
@@ -93,29 +96,39 @@ previsualizable; `fix` solo previsualiza por defecto y nunca adivina permisos.
 bun run dev
 ```
 
-Esto es un flujo local, no una prueba de preparación para producción. Conecta
-identidad, base de datos, autorización y aceptación de entrega reales antes de
-publicar.
+Este comando ejecuta el entorno local de desarrollo. Conecta verificación real
+de identidad, persistencia PostgreSQL, políticas RLS y pruebas de aceptación
+antes de pasar a producción.
 
 ### 4. Elige un runtime cuando estés listo
 
-Para una instalación autoalojada completa, revisa el [baseline estable](docs/self-hosted-stable-baseline.md)
-y sigue la [guía de operaciones](docs/platform-operations.md):
+Para desplegar la plataforma autoalojada completa, revisa el [baseline estable](docs/self-hosted-stable-baseline.md)
+y sigue el [manual de operaciones](docs/platform-operations.md):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash
 ```
 
-El bootstrap procede directamente del repositorio oficial. Un proxy configurado explícitamente solo es un fallback para las descargas posteriores de Release/API. Los artefactos de Release de red requieren verificación de checksum y procedencia.
+Descarga el bootstrap directamente del repositorio oficial. Un proxy explícito
+solo actúa como respaldo para descargas posteriores de Release/API, y todo
+artefacto requiere verificación SHA256 y de procedencia.
 
-Para hosts Linux con air-gap, descarga el paquete completo offline firmado desde
-[GitHub Releases](https://github.com/vibeunion/supacloud/releases)
-(activos `offline-v<version>` para `linux-amd64` y `linux-arm64`, con checksums `.sha256` y la clave pública de confianza) y sigue la
-[guía de entrega offline air-gap](docs/offline-airgap-delivery.md). Cada paquete completo incluye los 12 componentes principales, el instalador y `supacloudctl`.
+Las instalaciones nuevas usan por defecto el perfil Podman de un nodo salvo que
+se seleccione Pigsty (`v4.7.0`, PostgreSQL 19) o una base de datos externa.
+Consulta [perfiles de despliegue](docs/deployment-profiles.md) y la
+[guía Podman de un nodo](podman/self-host/README.md).
+
+Para servidores Linux con air-gap, descarga el paquete offline completo firmado
+con Ed25519 desde [GitHub Releases](https://github.com/vibeunion/supacloud/releases)
+(`offline-v<version>` para `linux-amd64` y `linux-arm64`, junto a `.sha256`) y
+sigue la [guía de entrega offline air-gap](docs/offline-airgap-delivery.md).
 
 ### Construir una aplicación
 
-Usa una versión publicada de la CLI que incluya `app init` y las versiones del framework que genera. La [guía del starter](docs/application-starter.md) distingue la aceptación local de paquetes empaquetados de la publicación en npm.
+Usa una versión publicada de `@supacloud/cli` con las versiones alineadas del
+framework. Consulta el [manual del framework](docs/application-framework.md)
+para elegir plantilla (`minimal`, `client`, `command`, `model-command`) y nivel
+de gobernanza (`starter`, `standard`, `enterprise`).
 
 ```bash
 npm install -g @supacloud/cli
@@ -125,12 +138,18 @@ bun install
 bun run check
 ```
 
-Esto genera la pila forzada de compilador/Effect (`@supacloud/app`, compilador, Elysia, Effect) con `@supabase/supabase-js` como cliente del plano de datos. No es un despliegue de producción. Para un directorio solo de cliente, usa `supacloud app init --template client`. Sustituye los adaptadores de demo antes de la integración; ejecuta por separado la aceptación de negocio y de base de datos. El aprovisionamiento de Management API no compila este proyecto.
+El `app init` predeterminado (`minimal`, alias `app`) instala `@supacloud/app`,
+`@supacloud/compiler`, `@supacloud/host` (host nativo `Bun.serve` sin Elysia) y
+Effect, manteniendo `@supabase/supabase-js` como cliente del plano de datos.
+Para un directorio solo de cliente usa `supacloud app init --template client`.
+El aprovisionamiento del plano de control no compila ni importa código de la
+aplicación.
 
 <a id="supacloud-lite"></a>
 ### Ejecutar SupaCloud Standalone (Binario Único)
 
-Compila o ejecuta el binario único `supacloud` en el directorio del proyecto:
+Compila o inicia el binario autónomo unificado (`supacloud` / `supacloud-standalone`)
+en el directorio del proyecto:
 
 ```bash
 bun run scripts/build-standalone-single-file.ts --out dist/supacloud
@@ -143,40 +162,55 @@ En otra terminal, desde el mismo directorio:
 ./dist/supacloud keys --project-dir .
 ```
 
-Usa la clave anónima con `@supabase/supabase-js`; nunca pongas la clave service-role en código del navegador. El estado predeterminado vive en `.supacloud/`. PostgreSQL nativo se ejecuta mediante un Unix Domain Socket privado `0700` (`listen_addresses=''`), Realtime corre en Rust sin FFI y las Edge Functions usan el worker BunJS + `@supacloud/host` integrado sin requerir `bun` instalado en el host.
+Usa la clave anónima con `@supabase/supabase-js` y nunca incluyas la clave
+`service_role` en el navegador. El estado vive por defecto en `.supacloud/`:
+PostgreSQL nativo escucha por un Unix Domain Socket privado `0700`
+(`listen_addresses=''`), Realtime corre en Rust sin FFI, `/_studio` ofrece
+consola local y las Edge Functions se ejecutan en el worker integrado `SCR1`
+BunJS + `@supacloud/host` sin requerir `bun` en el sistema.
 
 <a id="human-entrypoints"></a>
 ### Usa la CLI correcta
 
 | Comando | Propietario y propósito |
 | --- | --- |
-| `supacloud` | Usuarios de proyectos: desarrollo, base de datos, funciones, almacenamiento, logs y flujos de frontend. |
-| `supacloud-admin` | Operadores: instalación, actualizaciones, diagnósticos SSH y ciclo de vida de proyectos de toda la plataforma. |
-| `supacloudctl` | Dispatcher local opcional; no es el binario del servidor. |
+| `supacloud` | Desarrolladores de proyecto: ciclo Vibecoding, migraciones, Edge Functions, storage, colas, logs y despliegues Pages. |
+| `supacloud-admin` | Operadores de plataforma: instalación, transacciones de upgrade, ajustes dinámicos, backups, diagnósticos SSH y ciclo de vida de tenants. |
+| `supacloudctl` | Dispatcher local opcional para ambas CLI; distinto del binario gestionado `/usr/local/bin/supacloud` del servidor. |
 
-`supacloud` está reservado para el binario de servidor compilado en `/usr/local/bin/supacloud`, no es un alias de la CLI de proyectos. Instala ambas CLI locales tras un solo comando con `npm install -g supacloud` (expone `supacloudctl`). Consulta la [guía de la CLI](docs/cli-guide.md) y la [guía de operaciones](docs/platform-operations.md) para la configuración de conexión y la invocación explícita con Bun.
+Instala ambas CLI locales con `npm install -g supacloud` (que expone
+`supacloudctl`) o instala `@supacloud/cli` y `@supacloud/admin` por separado.
+La precedencia de credenciales y los modos MCP se detallan en la
+[guía de CLI y MCP](docs/cli-guide.md).
 
 <!-- section:architecture -->
 ## Arquitectura
 
 ### De las declaraciones a la ejecución
 
-![El flujo de la aplicación pasa de declaraciones TypeScript por compilación estática hasta contratos generados y el host nativo Bun.serve (@supacloud/host), mientras los servicios de negocio siguen siendo propiedad de la aplicación.](docs/assets/readme/build-runtime.es-ES.svg)
+![El flujo de la aplicación pasa de declaraciones TypeScript por compilación estática hasta contratos AOT generados y el host nativo Bun.serve sin Elysia (@supacloud/host), manteniendo los servicios de dominio en la aplicación.](docs/assets/readme/build-runtime.es-ES.svg)
 
-El acceso a datos del proyecto usa `@supabase/supabase-js`. Los paquetes siguientes son la pila forzada de ingeniería de aplicaciones del `app init` predeterminado (`minimal`). El aprovisionamiento de Management API no compila ni importa esa pila.
-
-`@supacloud/app` declara el modelo de la aplicación; `@supacloud/compiler` lo analiza y emite el cableado AOT estático, decodificadores, serializadores y contratos; `@supacloud/host` aloja los módulos compilados directamente sobre `Bun.serve` nativo **sin dependencia de Elysia en tiempo de ejecución** (`@supacloud/elysia` se mantiene como adaptador opcional compatible con Elysia 2). Los metadatos de la aplicación y los módulos de negocio no importan tipos de frameworks HTTP de terceros. El AOP estático y los contratos DI de estilo Angular existentes están congelados; no añadas pointcuts en tiempo de ejecución ni nuevas API de Angular.
+Las lecturas ordinarias y el CRUD de bajo riesgo usan `@supabase/supabase-js`
+contra Postrust y PostgreSQL RLS. En el carril compilado de aplicación,
+`@supacloud/app` declara módulos, controladores, comandos durables, jobs y
+aspectos estáticos; `@supacloud/compiler` aplica Fabrics de arquitectura
+(`SC1xxx`–`SC9xxx`) y emite fábricas monomórficas zero-eval, decodificadores
+TypeBox AOT, serializadores JSON de una pasada y clientes tipados;
+`@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`
+(`@supacloud/elysia` se conserva como adaptador opcional para Elysia 2). Ver
+[static-aop.md](docs/architecture/static-aop.md) y
+[metalama-alignment.md](docs/architecture/metalama-alignment.md).
 
 ### De la solicitud al almacenamiento aislado
 
 ![Las solicitudes autorizadas resuelven un projectRef confiable antes de enrutar a un binding S3 propio del proyecto, sin fallback automático entre backends.](docs/assets/readme/project-storage.es-ES.svg)
 
-La plataforma completa resuelve el almacenamiento solo después de autorizar.
-Cada proyecto vinculado usa un backend compatible con S3 con endpoint,
-credenciales, bucket físico y prefijo raíz propios. Un binding inválido o con
-fallos es un error, nunca un fallback al almacenamiento global. Los objetos
-existentes requieren el procedimiento de adopción documentado y una ventana de
-cambio sin tráfico.
+`supacloud-data-gateway` resuelve el almacenamiento solo tras verificar el JWT o
+la clave opaca `sb_*` y aplicar el contexto RLS del proyecto. Un proyecto
+vinculado dirige todos sus buckets lógicos a un único backend compatible con S3
+con endpoint, credenciales, bucket físico y prefijo raíz propios. Cualquier
+fallo devuelve error explícito sin recurrir al almacenamiento compartido; ver el
+[manual de almacenamiento y medios](docs/image-service-imgproxy-compatibility.zh-CN.md).
 
 <!-- section:benchmarks -->
 ## Benchmark de sobrecarga del framework
@@ -199,34 +233,41 @@ Baseline medido en CI cloud (2026-12-25, commit `22b79bbb9`, 4 vCPU INTEL(R) XEO
 | NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 10,296 (8.29 ms) | 12,898 | 20,538 |
 <!-- benchmark-table:end -->
 
-Cada ruta valida el mismo contrato de solicitud y sondas de borde antes de medir; se excluye el transporte sin validación. Las cifras provienen de [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) y se actualizan automáticamente mediante un PR de sincronización en CI tras publicar paquetes principales. Consulta la [guía del benchmark](benchmarks/framework-comparison/README.md) para los comandos de reproducción y la metodología con doble generador de carga (`go-loadgen` frente a `node-fetch`). Estos valores miden únicamente la sobrecarga relativa en loopback, sin base de datos, TLS, autenticación ni I/O de producción.
+Todas las rutas validan el mismo contrato de entrada y sondas de borde antes de
+medir; se excluye el transporte crudo sin validación. Los datos proceden de
+[framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json)
+y se actualizan mediante PR automático en CI tras publicar paquetes principales.
+Consulta [framework-performance-benchmark.zh-CN.md](docs/framework-performance-benchmark.zh-CN.md)
+y [benchmarks/framework-comparison/README.md](benchmarks/framework-comparison/README.md)
+para reproducirlo localmente. Las cifras miden solo sobrecarga HTTP loopback,
+sin base de datos, TLS, autenticación ni I/O de disco.
 
 <!-- section:compatibility -->
 ## Garantías y evidencia
 
-| Límite | Cómo leerlo |
+| Límite | Cómo interpretarlo |
 | --- | --- |
-| Repositorio frente a versiones publicadas | Un cambio combinado en `main` no demuestra que el paquete o binario correspondiente se haya publicado. Fusionar no es un despliegue de producción. `docker/self-host` (un GoTrue y un Postrust) no demuestra el comportamiento multi-proyecto de Pigsty. Las puertas 2–4 y la alta disponibilidad exigen una pasada fechada en un host real. Consulta la [lista de aceptación](docs/self-hosted-stable-baseline.md). |
-| Baseline de instalación Pigsty | Los valores de instalación fijan `v4.7.0` con PostgreSQL 19 (`PG_VERSION=19`). Sigue las [comprobaciones actuales de versión y actualización](docs/upgrade-to-pigsty-4.7.md); los identificadores históricos de migración no son la versión actual. |
-| Elysia y schemas | La tupla exacta de beta/versión está en [compatibility.json](packages/elysia/compatibility.json). Los resultados reales están fechados en el [registro de aceptación](docs/framework-acceptance.md); la tupla por sí sola no es un resultado de ejecución. |
-| Contratos generados | Actualiza juntos el compilador, los esquemas TypeBox, los clientes generados y los adaptadores de runtime. Regenera y ejecuta las [comprobaciones de migración de contratos](docs/route-contract-migration.md). |
-| Clientes y CLI de Supabase | La compatibilidad cubre los protocolos y flujos documentados y probados, no todas las funciones de Supabase Cloud ni cada versión upstream. |
-| Lite | Auth en proceso no demuestra compatibilidad completa con GoTrue. Usa la plataforma completa cuando necesites un runtime GoTrue independiente. |
-| Garantías del runtime | Las pruebas en memoria no demuestran la atomicidad de PostgreSQL ni el comportamiento de un proveedor S3 real. El precalentamiento y los reintentos son mecanismos, no garantías incondicionales de latencia cero o entrega sin pérdidas. |
+| Repositorio frente a releases | Fusionar en `main` no implica publicación de paquetes ni despliegue en producción (`合码≠上线`). `docker/self-host` ejecuta un único GoTrue y Postrust y no demuestra aislamiento multi-proyecto en Pigsty. Las puertas 2–4 y HA exigen evidencia fechada en un host real; consulta el [baseline estable](docs/self-hosted-stable-baseline.md). |
+| Baseline Pigsty y PostgreSQL | Las instalaciones nuevas fijan Pigsty `v4.7.0` con PostgreSQL 19 (`PG_VERSION=19`). Sigue la [guía de actualización de PostgreSQL y Pigsty](docs/postgres-major-upgrade.md). |
+| Compatibilidad y retirada | Las deprecaciones del compilador (`SC9001`–`SC9009`), épocas de Edge Runtime e interruptores de tráfico cero siguen la [política de compatibilidad y deprecación](docs/compatibility-and-deprecation-policy.md). |
+| Contratos generados | Actualiza juntos `@supacloud/compiler`, `@supacloud/app`, `@supacloud/host`, `@supacloud/db` y `generated/`, verificando ausencia de deriva con `supacloud-compiler check`. |
+| Clientes y CLI de Supabase | La compatibilidad cubre los protocolos REST, Auth, Storage, Realtime, Functions y PGMQ documentados y probados, no todos los servicios comerciales de Supabase Cloud. |
+| Standalone | Auth en proceso de Standalone está orientado a desarrollo local y despliegues de un proyecto; usa Full Platform cuando requieras un runtime GoTrue independiente. |
+| Garantías de ejecución | Las pruebas en memoria no demuestran atomicidad de PostgreSQL ni proveedores S3 reales. El precalentamiento y los reintentos mitigan fallos transitorios sin prometer latencia cero incondicional. |
 
 <!-- section:docs -->
 ## Documentación
 
 | Área | Empieza con |
 | --- | --- |
-| Desarrollo de aplicaciones con IA | [Rutas doradas](docs/vibecoding-golden-paths.md) · [Application starter](docs/application-starter.md) · [Guía del framework](docs/application-framework.md) |
-| Operaciones de plataforma | [Baseline estable](docs/self-hosted-stable-baseline.md) · [Operaciones](docs/platform-operations.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Guía CLI](docs/cli-guide.md) |
-| Elección de runtime | [SupaCloud Standalone](#supacloud-lite) · [Edge Runtime](docs/edge-runtime-guide.md) · [Funciones en segundo plano](docs/background-functions.md) |
-| Datos y entrega | [Gobernanza de base de datos](docs/database-governance.md) · [S3 por proyecto](docs/project-scoped-s3.md) · [Alojamiento frontend](docs/frontend-hosting.md) |
-| Fiabilidad y recuperación | [Observabilidad](docs/observability.en.md) · [Backups y PITR](docs/pigsty-backup-operations.md) · [Evidencia de release](docs/release-evidence.md) |
+| Visión general y límites | [Introducción al proyecto](docs/project-introduction.md) · [Baseline estable](docs/self-hosted-stable-baseline.md) · [SupaCloud frente a Supabase](docs/supacloud-vs-supabase.md) |
+| Arquitectura y plano Rust | [Arquitectura multi-tenant](docs/architecture-multi-tenant.md) · [Operaciones Rust y Release Saga](docs/rust-ops-cutover.md) · [AOP estático](docs/architecture/static-aop.md) · [Fabrics Metalama](docs/architecture/metalama-alignment.md) |
+| Instalación y operación | [Perfiles de despliegue](docs/deployment-profiles.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Operaciones de plataforma](docs/platform-operations.md) · [Actualización a PostgreSQL 19](docs/postgres-major-upgrade.md) |
+| Aplicación y base de datos | [Rutas doradas Vibecoding](docs/vibecoding-golden-paths.md) · [Framework de aplicaciones](docs/application-framework.md) · [Gobernanza de base de datos](docs/database-governance.md) · [Códigos diagnósticos](docs/errors/README.md) |
+| Runtime, entrega y SDKs | [Guía CLI y MCP](docs/cli-guide.md) · [Edge Runtime y colas](docs/edge-runtime-guide.md) · [Alojamiento frontend](docs/frontend-hosting.md) · [Aprobaciones durables](docs/approval-durable.md) · [SDK @supacloud/js](docs/supacloud-js.md) |
+| Seguridad, caché y medios | [Auth y ReBAC v1.2](docs/authorization-boundary.md) · [Plano privado de caché](docs/pgredis-runtime.md) · [Storage y medios Candle](docs/image-service-imgproxy-compatibility.zh-CN.md) · [Observabilidad y SLOs](docs/observability.md) |
 
-El [índice completo](docs/README.md) conserva APIs, migraciones, registros de
-arquitectura y referencias de troubleshooting.
+Explora el [centro completo de documentación](docs/README.md) para consultar todos los manuales oficiales.
 
 <!-- section:license -->
 ## Contribución y licencia

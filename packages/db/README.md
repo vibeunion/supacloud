@@ -20,7 +20,7 @@ executing it. Review privileged function entrypoints independently.
 
 The project CLI exposes `db reverse`, `db diff`, `db plan`, `db apply`,
 `db role_check` and `db role_sql`. See
-[Database Adoption Workflow](../../docs/database-adoption-workflow.md) for the
+[Database Adoption Workflow](../../docs/database-governance.md) for the
 manual declarative SQL baseline boundary, exact-digest approval and existing-ledger
 delivery. These commands do not provide automatic production synchronization
 or down migrations.
@@ -135,7 +135,7 @@ advance to reconciliation (external) or complete its Workflow (transactional).
 checks the current attempt, recorded tenant/actor/command, and original input.
 Keep its schema private and supply domain authorization, JSON-stable input/result
 decoders and a single-connection transaction adapter. Metadata cannot provide a
-distributed transaction. See [migration, deployment and recovery](../../docs/command-migration.md).
+distributed transaction. See [migration, deployment and recovery](../../docs/approval-durable.md).
 
 For reviewed deployment-time public SQL parameters, see
 [Controlled Migration Bindings](./MIGRATION_BINDINGS.md). This opt-in API preserves
@@ -320,4 +320,4 @@ assessment, RPC contracts and freshness checks. Use `database.sources.json` to
 separate ZModel declarations, maintained function SQL, append-only migrations,
 derived contracts and audit output. `check` and `assess` never write or connect;
 `generate` only writes derived contracts and refuses changes to recorded migration
-history. See the repository's `docs/database-source-contracts.md` for adoption.
+history. See the repository's `docs/database-governance.md` for adoption.

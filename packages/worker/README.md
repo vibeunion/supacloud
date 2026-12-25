@@ -10,7 +10,7 @@ acknowledgement or DAG execution.
 The independent `@supacloud/worker/document-conversion` entry point provides a
 default-off, project-bound Collabora Online adapter for DOCX/XLSX to PDF.
 It does not install an engine, start a worker or change existing exports.
-See [configuration and acceptance](../../docs/optional-document-conversion.md)
+See [configuration and acceptance](../../docs/image-service-imgproxy-compatibility.zh-CN.md)
 and `examples/document-conversion-worker.ts` for the authorization/private
 artifact integration boundary. Run `bun run test:document-conversion` for
 focused local transport tests; real document layout acceptance is separate.
@@ -23,7 +23,7 @@ default-off Rust/`office_oxide` adapter for `.doc`/`.xls`/`.ppt` to
 Node binding or a daemon. Build/install it explicitly with
 `scripts/build_supacloud_office.sh` and `scripts/install_supacloud_office.sh`;
 the Worker still owns queue authorization, idempotency and private artifact
-publication. See [configuration and acceptance](../../docs/optional-office-conversion.md)
+publication. See [configuration and acceptance](../../docs/image-service-imgproxy-compatibility.zh-CN.md)
 and `examples/office-conversion-worker.ts`.
 
 ## Optional OpenXML Template Processing
@@ -33,7 +33,7 @@ default-off .NET 10 Native AOT (`DocumentFormat.OpenXml`) adapter for
 high-fidelity `.docx`/`.xlsx`/`.pptx` template filling and cell updates. It
 uses a short-lived helper process built in CI (zero `.NET` runtime required on
 hosts); the Worker still owns queue authorization, idempotency and private
-artifact publication. See [configuration and acceptance](../../docs/optional-openxml-template.md)
+artifact publication. See [configuration and acceptance](../../docs/image-service-imgproxy-compatibility.zh-CN.md)
 and `examples/openxml-template-worker.ts`. Run `bun run test:openxml-template`
 for focused local adapter tests.
 
@@ -44,18 +44,18 @@ worker from explicit environment limits. `bun run delivery:render` renders a
 dedicated Linux systemd unit with CPU/memory/process limits; it does not install
 or start it. `bun run performance:check` evaluates supplied baseline/mixed-load
 measurements, not synthetic capacity claims. See
-[`worker-resource-delivery.md`](../../docs/worker-resource-delivery.md) for
+[`worker-resource-delivery.md`](../../docs/edge-runtime-guide.md) for
 manifests, deployment/readback, rollback and the unaccepted live gates.
-The companion [runtime recipes](../../docs/worker-runtime-recipes.md) include
+The companion [runtime recipes](../../docs/edge-runtime-guide.md) include
 health/metrics, optional native Go and scriptc runtimes, and delivery
 verification. Managed admission and report export are documented in
-[`worker-execution-groups.md`](../../docs/worker-execution-groups.md).
+[`worker-execution-groups.md`](../../docs/edge-runtime-guide.md).
 
 ## Managed Execution Groups
 
 Managed execution groups add versioned routing, bounded resources, atomic
 admission and a report-export integration sample. See
-[`worker-execution-groups.md`](../../docs/worker-execution-groups.md) for the
+[`worker-execution-groups.md`](../../docs/edge-runtime-guide.md) for the
 systemd backend, operator budgets, migration/grants, limits and local acceptance.
 Publication of this package is not a production capacity claim.
 
@@ -219,7 +219,7 @@ Review grants, search paths and scheduled jobs before installation.
 Worker startup deliberately does not run DDL. An explicit `db:install` command
 installs the pinned upstream migrations and private task projection, with
 project binding, checksum receipts, an advisory lock and atomic rollback.
-See `../../docs/pgflow-installation.md` for dedicated/shared installation and
+See `../../docs/edge-runtime-guide.md` for dedicated/shared installation and
 native Flow least-privilege roles. Process mode uses the external supervisor for restarts;
 the installer removes the upstream HTTP worker wakeup job.
 
