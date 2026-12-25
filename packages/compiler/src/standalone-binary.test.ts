@@ -481,14 +481,17 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
     }
   }, 90_000);
 
-  test("bundleStage1AotArtifact resolves @supacloud/host 'aot' exports + untyped JS deps into index.aot.ts and derives working Stage-2 --aot application binary", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-host-aot-ts-"));
+  test("bundleStage1AotArtifact resolves package 'aot' exports + untyped JS deps into index.aot.ts and derives working Stage-2 --aot application binary", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-aot-export-ts-"));
     try {
-      const repoRoot = join(import.meta.dir, "../../..");
       const srcDir = join(dir, "app-project");
-      await mkdir(srcDir, { recursive: true });
-      const { symlink } = await import("node:fs/promises");
-      await symlink(join(repoRoot, "node_modules"), join(srcDir, "node_modules"), "dir");
+      const hostPkgDir = join(srcDir, "node_modules", "@supacloud", "host");
+      const untypedDepDir = join(srcDir, "node_modules", "untyped-helper");
+      const typesOnlyDepDir = join(srcDir, "node_modules", "declaration-only-helper");
+      await mkdir(join(hostPkgDir, "dist"), { recursive: true });
+      await mkdir(untypedDepDir, { recursive: true });
+      await mkdir(typesOnlyDepDir, { recursive: true });
+
       await writeFile(
         join(srcDir, "tsconfig.json"),
         JSON.stringify({
@@ -497,66 +500,129 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
             target: "ESNext",
             module: "ESNext",
             moduleResolution: "bundler",
-            types: ["bun"],
+            types: [],
+          },
+        }),
+        "utf8",
+      );
+
+      // Fixture package mirrors a published host package with an explicit "aot" export condition.
+      await writeFile(
+        join(hostPkgDir, "package.json"),
+        JSON.stringify({
+          name: "@supacloud/host",
+          version: "1.0.0",
+          type: "module",
+          exports: {
+            ".": {
+              aot: "./dist/index.aot.ts",
+              types: "./dist/index.d.ts",
+              import: "./dist/index.js",
+              default: "./dist/index.js",
+            },
           },
         }),
         "utf8",
       );
       await writeFile(
+        join(hostPkgDir, "dist", "index.aot.ts"),
+        [
+          'import { formatLabel } from "untyped-helper";',
+          'import type { ExternalMarker } from "declaration-only-helper";',
+          "export interface AotHostRequest {",
+          "  readonly id: string;",
+          "}",
+          "export interface AotHostResult {",
+          "  readonly status: number;",
+          "  readonly label: string;",
+          "  readonly mode: string;",
+          "  readonly marker?: ExternalMarker;",
+          "}",
+          "export interface AotHostOptions {",
+          "  readonly minLength: number;",
+          "}",
+          "export function createAotHostApplication(options: AotHostOptions) {",
+          "  return {",
+          "    handle(request: AotHostRequest): AotHostResult {",
+          "      const status = request.id.length < options.minLength ? 422 : 200;",
+          "      return { status, label: formatLabel(request.id), mode: \"aot-export\" };",
+          "    },",
+          "  };",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(hostPkgDir, "dist", "index.js"),
+        [
+          'import { formatLabel } from "untyped-helper";',
+          "export function createAotHostApplication(options) {",
+          "  return {",
+          "    handle(request) {",
+          "      const status = request.id.length < options.minLength ? 422 : 200;",
+          '      return { status, label: formatLabel(request.id), mode: "import" };',
+          "    },",
+          "  };",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(hostPkgDir, "dist", "index.d.ts"),
+        [
+          "export interface AotHostRequest { readonly id: string; }",
+          "export interface AotHostResult { readonly status: number; readonly label: string; readonly mode: string; }",
+          "export interface AotHostOptions { readonly minLength: number; }",
+          "export declare function createAotHostApplication(options: AotHostOptions): { handle(request: AotHostRequest): AotHostResult };",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // Untyped JS implementation with a matching .d.ts whose second parameter is optional.
+      await writeFile(
+        join(untypedDepDir, "package.json"),
+        JSON.stringify({
+          name: "untyped-helper",
+          version: "1.0.0",
+          type: "module",
+          main: "./index.js",
+          types: "./index.d.ts",
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(untypedDepDir, "index.js"),
+        'export function formatLabel(id, prefix) { return `${prefix ?? "item"}:${id}`; }\n',
+        "utf8",
+      );
+      await writeFile(
+        join(untypedDepDir, "index.d.ts"),
+        "export declare function formatLabel(id: string, prefix?: string): string;\n",
+        "utf8",
+      );
+
+      await writeFile(
+        join(typesOnlyDepDir, "package.json"),
+        JSON.stringify({
+          name: "declaration-only-helper",
+          version: "1.0.0",
+          types: "./index.d.ts",
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(typesOnlyDepDir, "index.d.ts"),
+        "export interface ExternalMarker { readonly marker: string; }\n",
+        "utf8",
+      );
+
+      await writeFile(
         join(srcDir, "server-entry.ts"),
         [
-          'import { createBunNativeApplication, t, type BunNativeCompiledModule } from "@supacloud/host";',
-          "const ParamsSchema = t.Object({ id: t.String({ minLength: 2 }) });",
-          "const UploadSchema = t.File();",
-          "const validateParams = (val: unknown): boolean =>",
-          '  typeof val === "object" && val !== null && typeof (val as Record<string, unknown>)["id"] === "string" && ((val as Record<string, unknown>)["id"] as string).length >= 2;',
-          "const mod: BunNativeCompiledModule = {",
-          '  name: "Stage1AotHostModule",',
-          "  createServices: () => ({",
-          "    itemCtrl: {",
-          "      getById(id: string) {",
-          "        return { ok: true, id, hasUploadSchema: Boolean(UploadSchema) };",
-          "      },",
-          "    },",
-          "  }),",
-          "  controllers: [",
-          "    {",
-          '      path: "/items",',
-          '      serviceKey: "itemCtrl",',
-          '      scope: "application",',
-          "      routes: [",
-          "        {",
-          '          method: "GET",',
-          '          path: "/:id",',
-          '          handler: "getById",',
-          "          params: ParamsSchema,",
-          '          inputFields: ["params"],',
-          "          positionalParamsScalarOnly: true,",
-          "          validators: { params: validateParams },",
-          "          serializers: {",
-          "            response: (val: unknown) => JSON.stringify(val),",
-          "          },",
-          '          directInvokerFast: (ctrl, handler, ctx) => handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),',
-          '          directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),',
-          "        },",
-          "      ],",
-          "    },",
-          "  ],",
-          "  registerRoutes(register) {",
-          "    for (const controller of this.controllers) {",
-          "      for (const route of controller.routes) {",
-          "        register(controller, route, `${controller.path}${route.path}`);",
-          "      }",
-          "    }",
-          "  },",
-          "};",
-          "const app = createBunNativeApplication({ modules: [mod] });",
-          "await app.initialize();",
-          'const okRes = await app.fetch(new Request("http://localhost/items/aot_42"));',
-          'const badRes = await app.fetch(new Request("http://localhost/items/x"));',
-          "await app.waitForIdle();",
-          "await app.destroy();",
-          "console.log(JSON.stringify({ okStatus: okRes.status, okBody: await okRes.json(), badStatus: badRes.status }));",
+          'import { createAotHostApplication, type AotHostOptions } from "@supacloud/host";',
+          "const options: AotHostOptions = { minLength: 2 };",
+          "const app = createAotHostApplication(options);",
+          "console.log(JSON.stringify({ ok: app.handle({ id: \"aot_42\" }), bad: app.handle({ id: \"x\" }) }));",
         ].join("\n"),
         "utf8",
       );
@@ -571,9 +637,14 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
 
       expect(stage1.aotTsPath).toBeDefined();
       expect(existsSync(stage1.aotTsPath!)).toBe(true);
-      expect(stage1.aotTsBytes).toBeGreaterThan(1_000);
+      expect(stage1.aotTsBytes).toBeGreaterThan(500);
+      const aotTsContent = await readFile(stage1.aotTsPath!, "utf8");
+      expect(aotTsContent).toContain("AotHostOptions");
+      expect(aotTsContent).toContain("aot-export");
+      expect(aotTsContent).not.toContain('from "@supacloud/host"');
+      expect(aotTsContent).not.toContain('from "declaration-only-helper"');
 
-      // Remove project sources & symlinked node_modules before Stage-2 compilation
+      // Remove project sources and node_modules before Stage-2 compilation.
       await rm(srcDir, { recursive: true, force: true });
 
       const derivedAot = await compileDerivedDeliveryBinary({
@@ -587,9 +658,8 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       const execAot = spawnSync(derivedAot.outfile, [], { encoding: "utf8" });
       expect(execAot.status, execAot.stderr).toBe(0);
       expect(JSON.parse(execAot.stdout.trim())).toEqual({
-        okStatus: 200,
-        okBody: { ok: true, id: "aot_42", hasUploadSchema: true },
-        badStatus: 422,
+        ok: { status: 200, label: "item:aot_42", mode: "aot-export" },
+        bad: { status: 422, label: "item:x", mode: "aot-export" },
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
