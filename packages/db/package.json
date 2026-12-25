@@ -24,6 +24,10 @@
       "types": "./dist/command-bun.d.ts",
       "import": "./dist/command-bun.js"
     },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
@@ -66,7 +70,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/typescript.ts src/command-bun.ts src/model.ts src/model-cli.ts src/model-contract.ts src/rpc-boundary.ts src/zenstack.ts src/bun-dialect.ts src/sql-analysis.ts src/sql-impact-cli.ts src/source-contracts.ts src/source-contracts-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/contracts --external @supacloud/db-zenstack --external @supacloud/db-zenstack/model --external @supacloud/db-zenstack/cli --external libpg-query --external typescript --external 'typescript/*'",
+    "build:js": "bun build src/index.ts src/runtime.ts src/typescript.ts src/command-bun.ts src/model.ts src/model-cli.ts src/model-contract.ts src/rpc-boundary.ts src/zenstack.ts src/bun-dialect.ts src/sql-analysis.ts src/sql-impact-cli.ts src/source-contracts.ts src/source-contracts-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/contracts --external @supacloud/db-zenstack --external @supacloud/db-zenstack/model --external @supacloud/db-zenstack/cli --external libpg-query --external typescript --external 'typescript/*'",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",

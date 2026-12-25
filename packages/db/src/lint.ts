@@ -189,9 +189,12 @@ export async function lintSqlAst(sql: string, file: string): Promise<{
   readonly issues: LintIssue[];
   readonly enablesRls: boolean;
 }> {
+  const { loadModule, parse } = await import('libpg-query');
+  if (typeof loadModule === 'function') {
+    await loadModule();
+  }
   let parsed;
   try {
-    const { parse } = await import('libpg-query');
     parsed = await parse(sql);
   } catch {
     return {

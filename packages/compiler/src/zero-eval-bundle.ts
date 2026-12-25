@@ -117,12 +117,7 @@ function tryMaskRegexLiteral(source: string, slashIndex: number): { nextIndex: n
   return null;
 }
 
-/**
- * Masks comments, regex literal bodies, and non-interpolated string characters with spaces
- * while keeping `${...}` template expression payloads intact so zero-eval pattern scans never
- * false-positive on error messages or get desynchronized by quotes inside regex literals.
- */
-export function stripJsCommentsAndStringPayloads(source: string): string {
+function scanJsLexically(source: string, maskLiterals: boolean): string {
   const out: string[] = [];
   const templateBraceDepths: number[] = [];
   let braceDepth = 0;
@@ -142,7 +137,12 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     while (i < len) {
       const c = source[i]!;
       if (c === "\\") {
-        out.push("  ");
+        if (maskLiterals) {
+          out.push("  ");
+        } else {
+          out.push(c);
+          if (i + 1 < len) out.push(source[i + 1]!);
+        }
         i += 2;
         continue;
       }
@@ -162,7 +162,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
         braceDepth += 1;
         return;
       }
-      out.push(c === "\n" ? "\n" : " ");
+      out.push(maskLiterals ? (c === "\n" ? "\n" : " ") : c);
       i += 1;
     }
   };
@@ -195,7 +195,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
       const maskedRegex = tryMaskRegexLiteral(source, i);
       if (maskedRegex) {
-        out.push(maskedRegex.masked);
+        out.push(maskLiterals ? maskedRegex.masked : source.slice(i, maskedRegex.nextIndex));
         prevToken = "/";
         prevWord = "";
         i = maskedRegex.nextIndex;
@@ -209,7 +209,12 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
       while (i < len) {
         const cur = source[i]!;
         if (cur === "\\") {
-          out.push("  ");
+          if (maskLiterals) {
+            out.push("  ");
+          } else {
+            out.push(cur);
+            if (i + 1 < len) out.push(source[i + 1]!);
+          }
           i += 2;
           continue;
         }
@@ -218,7 +223,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
           i += 1;
           break;
         }
-        out.push(cur === "\n" ? "\n" : " ");
+        out.push(maskLiterals ? (cur === "\n" ? "\n" : " ") : cur);
         i += 1;
       }
       prevToken = quote;
@@ -286,6 +291,24 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     i += 1;
   }
   return out.join("");
+}
+
+/**
+ * Masks comments, regex literal bodies, and non-interpolated string characters with spaces
+ * while keeping `${...}` template expression payloads intact so zero-eval pattern scans never
+ * false-positive on error messages or get desynchronized by quotes inside regex literals.
+ */
+export function stripJsCommentsAndStringPayloads(source: string): string {
+  return scanJsLexically(source, true);
+}
+
+/**
+ * Masks JS comments while preserving string, template, and regex literal payloads so
+ * bundle portability checks can inspect emitted literals without tripping on bundler
+ * debug comments or regex literals containing quotes/slashes.
+ */
+export function stripJsComments(source: string): string {
+  return scanJsLexically(source, false);
 }
 
 function isAllowedRuntimeBuiltin(specifier: string): boolean {
