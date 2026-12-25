@@ -16,6 +16,7 @@ import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
 import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
+import { validateInfraOperationContracts } from "./infra-governance";
 import { validateRebacOperationContracts } from "./rebac-governance";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
@@ -236,6 +237,34 @@ COMPILER_DIAGNOSTIC_CODES["rebac-spec-invariant"] = {
   code: "SC4043",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4043`,
 };
+COMPILER_DIAGNOSTIC_CODES["cache-missing-tenant-vary"] = {
+  code: "SC4044",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4044`,
+};
+COMPILER_DIAGNOSTIC_CODES["cache-tag-mismatch"] = {
+  code: "SC4045",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4045`,
+};
+COMPILER_DIAGNOSTIC_CODES["transactional-command-external-storage-write"] = {
+  code: "SC4046",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4046`,
+};
+COMPILER_DIAGNOSTIC_CODES["unprotected-storage-bucket"] = {
+  code: "SC4047",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4047`,
+};
+COMPILER_DIAGNOSTIC_CODES["queue-topology-mismatch"] = {
+  code: "SC4048",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4048`,
+};
+COMPILER_DIAGNOSTIC_CODES["outbox-job-schema-mismatch"] = {
+  code: "SC4049",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4049`,
+};
+COMPILER_DIAGNOSTIC_CODES["invalid-image-preset"] = {
+  code: "SC4050",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4050`,
+};
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
@@ -259,6 +288,14 @@ COMPILER_DIAGNOSTIC_CODES["arch-experimental-api"] = {
 COMPILER_DIAGNOSTIC_CODES["arch-naming-convention"] = {
   code: "SC4243",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4243`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-forbid-sync-heavy-media"] = {
+  code: "SC4244",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4244`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-queue-governance"] = {
+  code: "SC4245",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4245`,
 };
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",
@@ -1673,6 +1710,7 @@ export function validateGraph(
     diagnostics.push(...detectOrphanModules(graph));
   }
   diagnostics.push(...validateRebacOperationContracts(graph));
+  diagnostics.push(...validateInfraOperationContracts(graph, typeof options === "object" ? options : undefined));
   diagnostics.push(...validateWebMcpInputCollisions(graph, typeof options === "object" ? {
     ...(options.generateWebMcp !== undefined ? { generateWebMcp: options.generateWebMcp } : {}),
     ...(options.webMcp !== undefined ? { webMcp: options.webMcp } : {}),

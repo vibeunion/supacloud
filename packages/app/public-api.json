@@ -214,6 +214,16 @@
       "signature": "export interface BoundaryAdviceOptions<TResult = unknown> extends Omit<StaticAspectMeta, \"effectKind\"> {\n    readonly before?: (context: AspectContext) => void | Promise<void>;\n    readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;\n    readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;\n    readonly finally?: (context: AspectContext) => void | Promise<void>;\n}"
     },
     {
+      "name": "cacheInvalidationAspect",
+      "kind": "value",
+      "signature": "export declare const cacheInvalidationAspect: InjectableAspectFactory<CacheInvalidationStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
+    },
+    {
+      "name": "CacheInvalidationStaticAspectConfig",
+      "kind": "type",
+      "signature": "export interface CacheInvalidationStaticAspectConfig {\n    readonly tags?: readonly string[];\n    readonly prefixes?: readonly string[];\n    readonly useTargetInvalidateTags?: boolean;\n}"
+    },
+    {
       "name": "CAN_DEACTIVATE_METADATA",
       "kind": "value",
       "signature": "export declare const CAN_DEACTIVATE_METADATA = \"supacloud:guards:can-deactivate\";"
@@ -687,6 +697,11 @@
       "name": "ExistingProvider",
       "kind": "type",
       "signature": "export interface ExistingProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useExisting: Token<T>;\n}"
+    },
+    {
+      "name": "extractCacheScopeIdentity",
+      "kind": "value",
+      "signature": "export declare function extractCacheScopeIdentity(context: AspectContext, varyBy: ReadCacheVaryBy): string;"
     },
     {
       "name": "extractRebacDomainIdFromAspectInput",
@@ -1359,9 +1374,19 @@
       "signature": "export interface ModuleFabricSpec {\n    readonly importers?: ModuleFabricImporterRule;\n    readonly verify?: ModuleFabricVerifyRule;\n    readonly weave?: readonly ModuleFabricWeaveRule[];\n}"
     },
     {
+      "name": "ModuleFabricVerifyCacheGovernanceRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyCacheGovernanceRule {\n    readonly requireTenantVary?: boolean;\n    readonly requireTagClosure?: boolean;\n}"
+    },
+    {
       "name": "ModuleFabricVerifyCommandGovernanceRule",
       "kind": "type",
       "signature": "export interface ModuleFabricVerifyCommandGovernanceRule {\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n}"
+    },
+    {
+      "name": "ModuleFabricVerifyQueueGovernanceRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyQueueGovernanceRule {\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireProducerConsumerClosure?: boolean;\n    readonly requireRoles?: readonly StaticAspectSemanticRole[];\n}"
     },
     {
       "name": "ModuleFabricVerifyRebacGovernanceRule",
@@ -1371,7 +1396,7 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
@@ -1597,6 +1622,41 @@
       "name": "QueryOptions",
       "kind": "type",
       "signature": "export interface QueryOptions {\n    name: string;\n    permission?: string;\n    tenantScope?: \"required\" | \"none\";\n}"
+    },
+    {
+      "name": "RATE_LIMIT_STORE_PORT",
+      "kind": "value",
+      "signature": "export declare const RATE_LIMIT_STORE_PORT: any;"
+    },
+    {
+      "name": "rateLimitAspect",
+      "kind": "value",
+      "signature": "export declare const rateLimitAspect: InjectableAspectFactory<RateLimitStaticAspectConfig, readonly [{\n    readonly token: typeof RATE_LIMIT_STORE_PORT;\n    readonly optional: true;\n}]>;"
+    },
+    {
+      "name": "RateLimitStaticAspectConfig",
+      "kind": "type",
+      "signature": "export interface RateLimitStaticAspectConfig {\n    readonly limit?: number;\n    readonly windowMs?: number;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly namespace?: string;\n}"
+    },
+    {
+      "name": "READ_CACHE_STORE_PORT",
+      "kind": "value",
+      "signature": "export declare const READ_CACHE_STORE_PORT: any;"
+    },
+    {
+      "name": "readCacheAspect",
+      "kind": "value",
+      "signature": "export declare const readCacheAspect: InjectableAspectFactory<ReadCacheStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
+    },
+    {
+      "name": "ReadCacheStaticAspectConfig",
+      "kind": "type",
+      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly ttlSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n}"
+    },
+    {
+      "name": "ReadCacheVaryBy",
+      "kind": "type",
+      "signature": "export type ReadCacheVaryBy = \"tenant\" | \"principal\" | \"public\";"
     },
     {
       "name": "ReadonlyAspectData",

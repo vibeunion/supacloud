@@ -6,6 +6,12 @@
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
 import type { ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
+import type {
+  CacheGovernanceOptions,
+  ImagePresetSpec,
+  QueueGovernanceOptions,
+  StorageBucketContractSpec,
+} from "./infra-governance";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
 import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
@@ -193,6 +199,24 @@ export interface FabricVerifyConfig {
         readonly requireRouteAuthzAspect?: boolean;
         readonly routeMethods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
       };
+  /** Shorthand cache isolation & tag-closure governance bundle (`SC4044`, `SC4045`). */
+  readonly requireCacheGovernance?:
+    | boolean
+    | {
+        readonly requireTenantVary?: boolean;
+        readonly requireTagClosure?: boolean;
+      };
+  /** Shorthand queue consumer idempotency/timeout/aspect/closure bundle (`SC4048`, `SC4245`). */
+  readonly requireQueueGovernance?:
+    | boolean
+    | {
+        readonly requireIdempotency?: boolean;
+        readonly requireTimeout?: boolean;
+        readonly requireProducerConsumerClosure?: boolean;
+        readonly requireRoles?: readonly AspectSemanticRole[];
+      };
+  /** Forbid synchronous heavy media libraries or unbounded inline base64 payloads on routes (`SC4244`). */
+  readonly forbidSyncHeavyMedia?: boolean;
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -884,6 +908,8 @@ export interface JobNode {
   maxAttempts?: number;
   /** Adapter-owned idempotency requirement. */
   idempotency?: JobIdempotency;
+  /** Optional queue name subscribed by this `@Job` (cross-checked with ZModel `@@outbox` and `@InfraResource(kind: "queue")`). */
+  queue?: string;
   tenantScope?: "required" | "none";
   /** Infrastructure resources this job uses, with the declared operations. */
   uses?: InfraResourceUseRef[];
@@ -1245,6 +1271,14 @@ export interface CompileOptions {
   piiRedactors?: readonly PiiRedactorSpec[];
   /** Compile zero-reflection precondition/postcondition contract validators into contracts.ts. */
   contracts?: readonly ContractValidatorSpec[];
+  /** Declarative Storage bucket RLS/upload contracts (`SC4047`, `generated/storage-buckets.ts`). */
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  /** Compile-time read-cache tag closure options (`SC4045`). */
+  cacheGovernance?: CacheGovernanceOptions;
+  /** Compile-time queue / ZModel `@@outbox` topology options (`SC4048`, `SC4049`). */
+  queueGovernance?: QueueGovernanceOptions;
+  /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`, `generated/image-presets.ts`). */
+  imagePresets?: readonly ImagePresetSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */
@@ -1532,6 +1566,14 @@ export interface ValidateOptions {
   disallowControllerDirectDb?: boolean;
   /** Detect modules declared in the project that are unreachable from any root module. */
   detectOrphanModules?: boolean;
+  /** Declarative Storage bucket RLS/upload contracts (`SC4047`). */
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  /** Compile-time read-cache tag closure options (`SC4045`). */
+  cacheGovernance?: CacheGovernanceOptions;
+  /** Compile-time queue / ZModel `@@outbox` topology options (`SC4048`, `SC4049`). */
+  queueGovernance?: QueueGovernanceOptions;
+  /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`). */
+  imagePresets?: readonly ImagePresetSpec[];
   effect?: EffectCompilerOptions;
 }
 

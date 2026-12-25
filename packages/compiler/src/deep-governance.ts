@@ -8,6 +8,7 @@ import { lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
+import { validateInfraDeepGovernance } from "./infra-governance";
 import { validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
@@ -151,11 +152,12 @@ export async function runDeepGovernanceChecks(input: {
   }
 
   let zmodelText: string | undefined;
+  let relZmodel: string | undefined;
   const zmodelPath = resolveZModelPath(options.zmodel, projectRoot);
   if (zmodelPath) {
     try {
       zmodelText = await readFile(zmodelPath, "utf8");
-      const relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
+      relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
       const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
       const hasSqlDir = sqlDirs.some((relDir) => existsSync(join(projectRoot, relDir)));
       const migrationChunks: string[] = [];
@@ -253,6 +255,14 @@ export async function runDeepGovernanceChecks(input: {
       ...(options.governance ? { governance: options.governance } : {}),
     }));
   }
+
+  diagnostics.push(...validateInfraDeepGovernance({
+    graph,
+    options,
+    ...(catalog !== undefined ? { catalog } : {}),
+    ...(zmodelText !== undefined ? { zmodelText } : {}),
+    ...(relZmodel !== undefined ? { zmodelFile: relZmodel } : {}),
+  }));
 
   return diagnostics;
 }

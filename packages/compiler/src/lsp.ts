@@ -16,6 +16,7 @@ import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
+import { validateInfraDeepGovernance } from "./infra-governance";
 import { resolveOperationRebacInspection, validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes } from "./rls-index-lint";
 import type { ApplicationGraph, CompileOptions, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
@@ -639,6 +640,13 @@ export class SupaCloudLanguageServer {
         ...(zmodelFile !== undefined ? { zmodelFile } : {}),
       }));
     }
+    diags.push(...validateInfraDeepGovernance({
+      graph,
+      ...(projectOptions ? { options: projectOptions } : {}),
+      ...(catalog ? { catalog } : {}),
+      ...(zmodelText !== undefined ? { zmodelText } : {}),
+      ...(zmodelFile !== undefined ? { zmodelFile } : {}),
+    }));
     return diags;
   }
 
@@ -1253,6 +1261,7 @@ export class SupaCloudLanguageServer {
                   `### Background Job \`${job.name}\``,
                   `- Module: \`${mod.name}\``,
                   `- Mode: \`${job.mode}\` | Idempotency: \`${job.idempotency}\``,
+                  ...(job.queue ? [`- Queue: \`${job.queue}\``] : []),
                   ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
                   ...(job.experimental ? [`- Experimental: \`${job.experimental}\``] : []),
                   ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),

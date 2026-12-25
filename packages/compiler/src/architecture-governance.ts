@@ -3,6 +3,7 @@ import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import type { DataCatalogDocument } from "./data-catalog";
 import { collectModuleConsumers, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
+import { routeSchemaGraphKey } from "./route-schema-aot";
 import type {
   ApplicationGraph,
   AspectRefNode,
@@ -165,6 +166,26 @@ export type ArchitectureRule =
       readonly modules?: readonly string[];
       readonly matchTags?: readonly string[];
       readonly namingConventions: NamingConventionsConfig;
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-sync-heavy-media";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly maxInlineBase64Bytes?: number;
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "require-queue-governance";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly requireIdempotency?: boolean;
+      readonly requireTimeout?: boolean;
+      readonly requireRoles?: readonly AspectSemanticRole[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -1390,6 +1411,185 @@ export function lintArchitectureRules(input: {
           for (const ctrl of mod.controllers) {
             for (const route of ctrl.routes) {
               if (route.permission) checkName("route permission", route.permission, ctrl.file);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-sync-heavy-media") {
+      const forbiddenLibs = [
+        "sharp",
+        "jimp",
+        "canvas",
+        "@napi-rs/canvas",
+        "fluent-ffmpeg",
+        "ffmpeg-static",
+        "pdf-lib",
+        "pdfjs-dist",
+        "tesseract.js",
+        "onnxruntime-node",
+      ];
+      const maxBase64 = rule.maxInlineBase64Bytes ?? 65_536;
+      const base64PropRe = /(?:^|_)(?:base64|content_base64|file_base64|image_base64|video_base64|pdf_base64|audio_base64)$/i;
+      const fileContentByPath = new Map((input.sourceFiles ?? []).map((sf) => [sf.file, sf.content] as const));
+      const importSpecRe = /\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']|\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
+
+      for (const mod of input.graph.modules) {
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+
+        const seenCtrlFiles = new Set<string>();
+        for (const ctrl of mod.controllers) {
+          if (!seenCtrlFiles.has(ctrl.file)) {
+            seenCtrlFiles.add(ctrl.file);
+            const content = fileContentByPath.get(ctrl.file);
+            if (content) {
+              importSpecRe.lastIndex = 0;
+              let match: RegExpExecArray | null;
+              while ((match = importSpecRe.exec(content)) !== null) {
+                const specifier = match[1] ?? match[2] ?? "";
+                if (forbiddenLibs.some((lib) => specifier === lib || specifier.startsWith(`${lib}/`))) {
+                  const line = content.slice(0, match.index).split("\n").length;
+                  diagnostics.push({
+                    severity,
+                    code: "arch-forbid-sync-heavy-media",
+                    errorCode: "SC4244",
+                    docsUrl: "https://supacloud.dev/errors/SC4244",
+                    file: ctrl.file,
+                    line,
+                    message:
+                      rule.message
+                      ?? `Architecture rule "${rule.id}": controller "${ctrl.className}" imports heavy media library "${specifier}" on the synchronous HTTP path.`,
+                    suggestion: "Route image/PDF/video transforms through Rust image-gateway signed URLs or async Media Pipeline / @Job handlers.",
+                  });
+                }
+              }
+              if (/process_immediately\s*:\s*true\b/.test(content)) {
+                diagnostics.push({
+                  severity,
+                  code: "arch-forbid-sync-heavy-media",
+                  errorCode: "SC4244",
+                  docsUrl: "https://supacloud.dev/errors/SC4244",
+                  file: ctrl.file,
+                  message:
+                    rule.message
+                    ?? `Architecture rule "${rule.id}": controller "${ctrl.className}" sets process_immediately: true on the synchronous HTTP path.`,
+                  suggestion: "Submit media pipeline jobs asynchronously and poll/subscribe via Realtime or task status endpoints.",
+                });
+              }
+            }
+          }
+
+          if (input.graph.routeSchemas) {
+            for (const route of ctrl.routes) {
+              if (!route.body || route.schemaKinds?.body === "opaque") continue;
+              const mapped = ctrl.schemaImports?.[route.body] ?? ctrl.importPath;
+              const bodySchema =
+                input.graph.routeSchemas[routeSchemaGraphKey(mapped, route.body)]
+                ?? input.graph.routeSchemas[routeSchemaGraphKey(ctrl.importPath, route.body)]
+                ?? Object.entries(input.graph.routeSchemas).find(([k]) => k.endsWith(`:${route.body}`))?.[1];
+              const props = bodySchema && typeof bodySchema === "object" && "properties" in bodySchema
+                ? (bodySchema["properties"] as Record<string, unknown> | undefined)
+                : undefined;
+              if (!props || typeof props !== "object") continue;
+              for (const [propName, propVal] of Object.entries(props)) {
+                if (!propVal || typeof propVal !== "object" || Array.isArray(propVal)) continue;
+                const propRec = propVal as Record<string, unknown>;
+                const isBase64 = base64PropRe.test(propName) || propRec["contentEncoding"] === "base64";
+                if (!isBase64) continue;
+                const maxLength = propRec["maxLength"];
+                if (typeof maxLength !== "number" || !Number.isFinite(maxLength) || maxLength > maxBase64) {
+                  diagnostics.push({
+                    severity,
+                    code: "arch-forbid-sync-heavy-media",
+                    errorCode: "SC4244",
+                    docsUrl: "https://supacloud.dev/errors/SC4244",
+                    file: ctrl.file,
+                    message:
+                      rule.message
+                      ?? `Architecture rule "${rule.id}": route ${route.method} ${joinRoutePaths(ctrl.path, route.path)} accepts unbounded inline base64 field "${propName}" (maxLength must be <= ${maxBase64}).`,
+                    suggestion: "Upload large binaries directly to Storage (TUS / presigned URL) and pass the object path instead of inline base64 JSON.",
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "require-queue-governance") {
+      const queueResourceNames = new Set(
+        (input.graph.resources ?? []).filter((r) => r.kind === "queue").map((r) => r.name),
+      );
+      const resolveRole = (aspect: AspectRefNode): AspectSemanticRole | undefined =>
+        aspect.role ?? BUILTIN_ASPECT_INTRINSIC_META[aspect.name]?.role;
+
+      for (const mod of input.graph.modules) {
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+        const modAspects = mod.aspects ?? [];
+
+        for (const job of mod.jobs ?? []) {
+          const isQueueConsumer =
+            Boolean(job.queue)
+            || (job.uses ?? []).some((u) => queueResourceNames.has(u.resource) && u.operations.includes("consume"));
+          if (!isQueueConsumer) continue;
+          const jobFile = job.file ?? mod.file;
+          const jobLine = job.line ?? mod.line;
+
+          if (rule.requireIdempotency !== false && job.idempotency !== "required") {
+            diagnostics.push({
+              severity,
+              code: "arch-require-queue-governance",
+              errorCode: "SC4245",
+              docsUrl: "https://supacloud.dev/errors/SC4245",
+              file: jobFile,
+              line: jobLine,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": queue-consuming job "${job.name}" must declare idempotency: "required".`,
+              suggestion: `Add idempotency: "required" to @Job("${job.name}") so at-least-once PGMQ retries remain safe.`,
+            });
+          }
+          if (rule.requireTimeout !== false && (job.timeoutSec === undefined || job.timeoutSec <= 0)) {
+            diagnostics.push({
+              severity,
+              code: "arch-require-queue-governance",
+              errorCode: "SC4245",
+              docsUrl: "https://supacloud.dev/errors/SC4245",
+              file: jobFile,
+              line: jobLine,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": queue-consuming job "${job.name}" must declare an explicit timeoutSec.`,
+              suggestion: `Add timeoutSec (e.g. 60) to @Job("${job.name}") to bound worker execution time.`,
+            });
+          }
+          if (rule.requireRoles && rule.requireRoles.length > 0) {
+            const roles = new Set(
+              [...modAspects, ...(job.aspects ?? [])]
+                .map((a) => resolveRole(a))
+                .filter((r): r is AspectSemanticRole => r !== undefined),
+            );
+            for (const reqRole of rule.requireRoles) {
+              if (!roles.has(reqRole)) {
+                diagnostics.push({
+                  severity,
+                  code: "arch-require-queue-governance",
+                  errorCode: "SC4245",
+                  docsUrl: "https://supacloud.dev/errors/SC4245",
+                  file: jobFile,
+                  line: jobLine,
+                  message:
+                    rule.message
+                    ?? `Architecture rule "${rule.id}": queue-consuming job "${job.name}" must bind an aspect with role "${reqRole}".`,
+                  suggestion: `Weave a static aspect declaring role: "${reqRole}" onto @Job("${job.name}") or via module fabric.`,
+                });
+              }
             }
           }
         }

@@ -280,6 +280,24 @@ export interface ModuleFabricVerifyRebacGovernanceRule {
   readonly routeMethods?: readonly StaticAspectHttpMethod[];
 }
 
+export interface ModuleFabricVerifyCacheGovernanceRule {
+  /** Require non-public read-cache routes to isolate cache keys by tenant or principal (`SC4044`). Defaults to `true`. */
+  readonly requireTenantVary?: boolean;
+  /** Require invalidated cache tags to resolve to a declared read tag or catalog model tag (`SC4045`). Defaults to `true`. */
+  readonly requireTagClosure?: boolean;
+}
+
+export interface ModuleFabricVerifyQueueGovernanceRule {
+  /** Require queue-consuming `@Job`s to declare `idempotency: "required"` (`SC4245`). Defaults to `true`. */
+  readonly requireIdempotency?: boolean;
+  /** Require queue-consuming `@Job`s to declare explicit `timeoutSec` (`SC4245`). Defaults to `true`. */
+  readonly requireTimeout?: boolean;
+  /** Require ZModel outbox / published queues and `@Job` consumers to form a closed topology (`SC4048`). Defaults to `true`. */
+  readonly requireProducerConsumerClosure?: boolean;
+  /** Optional semantic aspect roles required on queue-consuming `@Job`s (`SC4245`). */
+  readonly requireRoles?: readonly StaticAspectSemanticRole[];
+}
+
 export interface ModuleFabricVerifyRule {
   /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
   readonly scope?: "module" | "module-and-importers";
@@ -291,6 +309,9 @@ export interface ModuleFabricVerifyRule {
   readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;
   readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];
   readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;
+  readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;
+  readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;
+  readonly forbidSyncHeavyMedia?: boolean;
   readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;

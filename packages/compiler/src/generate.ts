@@ -26,6 +26,7 @@ import { buildContractManifest, type ContractManifest } from "./contract-manifes
 import { renderTrustAxiomsManifest } from "./trust-axioms";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderContractsModule } from "./contract-codegen";
+import { renderImagePresetsModule, renderStorageBucketsModule } from "./infra-governance";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
 import type { EnvSchemaConfig } from "./architecture-governance";
@@ -593,6 +594,8 @@ export interface RenderedArtifacts {
   healthCode?: string;
   piiCode?: string;
   contractsCode?: string;
+  storageBucketsCode?: string;
+  imagePresetsCode?: string;
   modelsSchemaCode?: string;
   txCode?: string;
   envCode?: string;
@@ -1407,6 +1410,12 @@ export function renderApplication(
     ...(options.contracts && options.contracts.length > 0
       ? { contractsCode: renderContractsModule(options.contracts).code }
       : {}),
+    ...(options.storageBuckets && options.storageBuckets.length > 0
+      ? { storageBucketsCode: renderStorageBucketsModule(options.storageBuckets) }
+      : {}),
+    ...(options.imagePresets && options.imagePresets.length > 0
+      ? { imagePresetsCode: renderImagePresetsModule(options.imagePresets) }
+      : {}),
     ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
     ...(txCode === undefined ? {} : { txCode }),
     ...(envCode === undefined ? {} : { envCode }),
@@ -1500,6 +1509,12 @@ export async function writeRenderedApplication(
   }
   if (rendered.contractsCode) {
     writeCandidates.push({ path: join(options.outDir, "contracts.ts"), content: rendered.contractsCode });
+  }
+  if (rendered.storageBucketsCode) {
+    writeCandidates.push({ path: join(options.outDir, "storage-buckets.ts"), content: rendered.storageBucketsCode });
+  }
+  if (rendered.imagePresetsCode) {
+    writeCandidates.push({ path: join(options.outDir, "image-presets.ts"), content: rendered.imagePresetsCode });
   }
   if (rendered.modelsSchemaCode) {
     writeCandidates.push({ path: join(options.outDir, "models.schema.ts"), content: rendered.modelsSchemaCode });

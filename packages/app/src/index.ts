@@ -32,6 +32,8 @@ export type {
   ModuleFabricNamingConventions,
   ModuleFabricSpec,
   ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyCacheGovernanceRule,
+  ModuleFabricVerifyQueueGovernanceRule,
   ModuleFabricVerifyRebacGovernanceRule,
   ModuleFabricVerifyRule,
   ModuleFabricWeaveRule,
@@ -486,3 +488,17 @@ export type {
   SqlExplainAuthzPortOptions,
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
+export {
+  RATE_LIMIT_STORE_PORT,
+  READ_CACHE_STORE_PORT,
+  cacheInvalidationAspect,
+  extractCacheScopeIdentity,
+  rateLimitAspect,
+  readCacheAspect,
+} from "./aspects";
+export type {
+  CacheInvalidationStaticAspectConfig,
+  RateLimitStaticAspectConfig,
+  ReadCacheStaticAspectConfig,
+  ReadCacheVaryBy,
+} from "./aspects";

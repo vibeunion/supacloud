@@ -36,7 +36,9 @@ import {
   type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
+  type ModuleFabricVerifyCacheGovernanceRule,
   type ModuleFabricVerifyOperationAspectsRule,
+  type ModuleFabricVerifyQueueGovernanceRule,
   type ModuleFabricVerifyRebacGovernanceRule,
   type ModuleFabricVerifyRule,
   type ModuleFabricWeaveRule,
@@ -54,6 +56,7 @@ import {
   type StaticAspectTargetContractMeta,
   type StaticAspectTargetMeta,
 } from "./aspect";
+import { InjectionToken } from "./token";
 
 export {
   defineBoundaryAdvice,
@@ -82,7 +85,9 @@ export {
   type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
+  type ModuleFabricVerifyCacheGovernanceRule,
   type ModuleFabricVerifyOperationAspectsRule,
+  type ModuleFabricVerifyQueueGovernanceRule,
   type ModuleFabricVerifyRebacGovernanceRule,
   type ModuleFabricVerifyRule,
   type ModuleFabricWeaveRule,
@@ -571,7 +576,11 @@ export function createInMemoryReadCacheStore(now: () => number = () => Date.now(
 export interface ReadCacheAspectOptions {
   readonly store: ReadCacheStore;
   readonly ttlSeconds: number;
-  readonly keyFn: (context: AspectContext) => string;
+  readonly keyFn?: (context: AspectContext) => string;
+  /** Optional tenant/principal/public isolation prefix applied around the computed cache key. */
+  readonly varyBy?: ReadCacheVaryBy;
+  /** Optional namespace used when generating deterministic default keys without `keyFn`. */
+  readonly namespace?: string;
   readonly shouldCache?: (result: unknown) => boolean;
   /** Optional explicit cache tags; defaults to pre-frozen `context.target.cacheTags`. */
   readonly tags?: readonly string[] | ((context: AspectContext) => readonly string[]);
@@ -709,7 +718,12 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         throw new AspectExecutionError("ASPECT_CACHE_READ_ONLY_METHOD");
       }
 
-      const cacheKey = options.keyFn(context);
+      const baseKey = options.keyFn
+        ? options.keyFn(context)
+        : createDeterministicCacheKey(options.namespace ?? `${context.kind}:${context.name}`, context.input);
+      const cacheKey = options.varyBy !== undefined
+        ? `${extractCacheScopeIdentity(context, options.varyBy)}:${baseKey}`
+        : baseKey;
       const cached = await options.store.get(cacheKey);
       if (cached !== undefined) {
         if (isReadCacheSwrEnvelope(cached)) {
@@ -1684,3 +1698,180 @@ export const STANDARD_DEFAULT_ASPECTS_PRESET = {
     { name: "defaultTimingAspect", from: "@supacloud/app/aspects" },
   ],
 } as const;
+
+export type ReadCacheVaryBy = "tenant" | "principal" | "public";
+
+/** Application-scoped DI port token for `ReadCacheStore` (e.g. `createPgRedisCacheStore`). */
+export const READ_CACHE_STORE_PORT = new InjectionToken<ReadCacheStore>("supacloud.read-cache-store", {
+  scope: "application",
+});
+
+/** Application-scoped DI port token for `RateLimitStore` (optional; falls back to in-memory limiter). */
+export const RATE_LIMIT_STORE_PORT = new InjectionToken<RateLimitStore>("supacloud.rate-limit-store", {
+  scope: "application",
+});
+
+function isPlainAspectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readIdentityField(sources: readonly unknown[], keys: readonly string[]): string {
+  for (const src of sources) {
+    if (!isPlainAspectRecord(src)) continue;
+    for (const key of keys) {
+      const value = src[key];
+      if (typeof value === "string" && value.trim().length > 0) {
+        return value.trim();
+      }
+    }
+  }
+  return "";
+}
+
+/**
+ * Extracts a fail-closed cache/rate-limit scope key prefix from `context.requestContext`
+ * and `context.scope` (including nested `.identity`). Throws `AspectExecutionError("ASPECT_CACHE_IDENTITY_REQUIRED")`
+ * when `varyBy` is `"tenant"` or `"principal"` and the required claim is absent.
+ */
+export function extractCacheScopeIdentity(context: AspectContext, varyBy: ReadCacheVaryBy): string {
+  if (varyBy === "public") return "public";
+  const reqCtx = context.requestContext;
+  const scope = context.scope;
+  const candidates: unknown[] = [
+    isPlainAspectRecord(reqCtx) ? reqCtx["identity"] : undefined,
+    reqCtx,
+    isPlainAspectRecord(scope) ? scope["identity"] : undefined,
+    scope,
+  ];
+  const tenantId = readIdentityField(candidates, ["tenantId", "tenant_id"]);
+  if (varyBy === "tenant") {
+    if (!tenantId) {
+      throw new AspectExecutionError("ASPECT_CACHE_IDENTITY_REQUIRED");
+    }
+    return `tenant:${tenantId}`;
+  }
+  const principalId = readIdentityField(candidates, ["principalId", "userId", "sub", "membershipId"]);
+  if (!principalId) {
+    throw new AspectExecutionError("ASPECT_CACHE_IDENTITY_REQUIRED");
+  }
+  return `tenant:${tenantId || "_"}:principal:${principalId}`;
+}
+
+export interface ReadCacheStaticAspectConfig {
+  readonly ttlSeconds?: number;
+  readonly staleWhileRevalidateSeconds?: number;
+  readonly staleIfError?: boolean;
+  readonly singleflight?: boolean;
+  readonly varyBy?: ReadCacheVaryBy;
+  /** Required opt-in flag when explicitly using `varyBy: "public"` on a non-public route (`SC4044`). */
+  readonly allowSharedPublicCache?: boolean;
+  readonly namespace?: string;
+  readonly tags?: readonly string[];
+}
+
+/**
+ * Injectable, 6-tier `optionsStrategy: "merge"` read-through cache aspect factory
+ * backed by `READ_CACHE_STORE_PORT` (defaulting to tenant-isolated `varyBy: "tenant"`).
+ */
+export const readCacheAspect: InjectableAspectFactory<
+  ReadCacheStaticAspectConfig,
+  readonly [typeof READ_CACHE_STORE_PORT]
+> = defineInjectableAspectFactory(
+  {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    deps: [READ_CACHE_STORE_PORT],
+    scope: "application",
+    eligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+    },
+  },
+  (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) =>
+    createReadCacheAspect({
+      store,
+      ttlSeconds: config.ttlSeconds ?? 60,
+      ...(config.staleWhileRevalidateSeconds !== undefined
+        ? { staleWhileRevalidateSeconds: config.staleWhileRevalidateSeconds }
+        : {}),
+      ...(config.staleIfError !== undefined ? { staleIfError: config.staleIfError } : {}),
+      ...(config.singleflight !== undefined ? { singleflight: config.singleflight } : {}),
+      varyBy: config.varyBy ?? "tenant",
+      ...(config.namespace !== undefined ? { namespace: config.namespace } : {}),
+      ...(config.tags !== undefined ? { tags: config.tags } : {}),
+    }),
+);
+
+export interface CacheInvalidationStaticAspectConfig {
+  readonly tags?: readonly string[];
+  readonly prefixes?: readonly string[];
+  readonly useTargetInvalidateTags?: boolean;
+}
+
+/**
+ * Injectable post-execution cache invalidation aspect factory backed by `READ_CACHE_STORE_PORT`.
+ * Runs strictly after `next()` resolves and preserves exact `Object.is` result identity.
+ */
+export const cacheInvalidationAspect: InjectableAspectFactory<
+  CacheInvalidationStaticAspectConfig,
+  readonly [typeof READ_CACHE_STORE_PORT]
+> = defineInjectableAspectFactory(
+  {
+    effectKind: "observer",
+    role: "custom",
+    optionsStrategy: "merge",
+    inheritable: true,
+    deps: [READ_CACHE_STORE_PORT],
+    scope: "application",
+    eligibility: {
+      allowedTargets: ["command", "route", "job"],
+      httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+    },
+  },
+  (config: CacheInvalidationStaticAspectConfig, store: ReadCacheStore) =>
+    createCacheInvalidationAspect({
+      store,
+      ...(config.tags !== undefined ? { tags: config.tags } : {}),
+      ...(config.prefixes !== undefined ? { prefixes: () => config.prefixes! } : {}),
+      ...(config.useTargetInvalidateTags !== undefined
+        ? { useTargetInvalidateTags: config.useTargetInvalidateTags }
+        : {}),
+    }),
+);
+
+export interface RateLimitStaticAspectConfig {
+  readonly limit?: number;
+  readonly windowMs?: number;
+  readonly varyBy?: ReadCacheVaryBy;
+  readonly namespace?: string;
+}
+
+/**
+ * Injectable fixed-window rate-limit aspect factory backed by optional `RATE_LIMIT_STORE_PORT`
+ * (falling back to an in-memory store when unbound).
+ */
+export const rateLimitAspect: InjectableAspectFactory<
+  RateLimitStaticAspectConfig,
+  readonly [{ readonly token: typeof RATE_LIMIT_STORE_PORT; readonly optional: true }]
+> = defineInjectableAspectFactory(
+  {
+    effectKind: "guard",
+    role: "backpressure",
+    optionsStrategy: "merge",
+    inheritable: true,
+    deps: [{ token: RATE_LIMIT_STORE_PORT, optional: true }],
+    scope: "application",
+  },
+  (config: RateLimitStaticAspectConfig, store: RateLimitStore | null) => {
+    const varyBy: ReadCacheVaryBy = config.varyBy ?? "public";
+    return createRateLimitAspect({
+      limit: config.limit ?? 60,
+      windowMs: config.windowMs ?? 60_000,
+      ...(store ? { store } : {}),
+      keyFn: (ctx) => `${extractCacheScopeIdentity(ctx, varyBy)}:${config.namespace ?? `${ctx.kind}:${ctx.name}`}`,
+    });
+  },
+);

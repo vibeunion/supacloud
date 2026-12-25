@@ -156,6 +156,45 @@ export class CasesController {
   @@meta("supacloud:rebac", "domain=case;relations=viewer:case:read|case:delete")
 }
 // Permission "case:delete" is granted by a relation but missing from every RBAC role ceiling.`,
+  SC4044: `@Controller("/cases")
+export class CasesController {
+  @Get("/list", { permission: "case:read", aspects: [readCacheAspect({ varyBy: "public" })] })
+  list() { return []; }
+}
+// Non-public route sets varyBy: "public" without allowSharedPublicCache: true.`,
+  SC4045: `defineSupacloudConfig({ cacheGovernance: { requireTagClosure: true } });
+@Controller("/cases")
+export class CasesController {
+  @Post("/", { invalidateTags: ["cases:typo"] })
+  create() { return { ok: true }; }
+}`,
+  SC4046: `@InfraResource({ name: "evidence", kind: "bucket" })
+export class EvidenceBucket {}
+@Command({
+  name: "cases.attach",
+  permission: "case:write",
+  transaction: "required",
+  uses: [{ resource: EvidenceBucket, operations: ["write"] }],
+})
+export class AttachEvidenceCommand {}`,
+  SC4047: `defineSupacloudConfig({
+  storageBuckets: [{ id: "evidence" }],
+});
+// Private bucket "evidence" declares no pathPattern or rls.rules.`,
+  SC4048: `defineSupacloudConfig({ queueGovernance: { requireTopologyClosure: true } });
+// ZModel declares @@outbox(queue: "domain_events") with no consuming @Job.`,
+  SC4049: `// ZModel Case @@outbox redacts @pii email to "[REDACTED]" (string).
+// @Job({ queue: "case_events", input: BadEnvelope }) declares data.email as number.`,
+  SC4050: `defineSupacloudConfig({
+  imagePresets: [{ name: "avatar", width: 2048, maxWidth: 512 }],
+});`,
+  SC4244: `// fabric.verify.forbidSyncHeavyMedia: true
+import sharp from "sharp";
+@Controller("/media")
+export class MediaController {}`,
+  SC4245: `// fabric.verify.requireQueueGovernance: true
+@Job({ name: "cases.sync", queue: "case_events", idempotency: "none" })
+export class SyncCasesJob {}`,
   SC4216: `@Module({
   name: "billing",
   controllers: [BillingResource],
@@ -959,6 +998,15 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4041") return "Align resourceParam with a declared string path/query/body/input field name, change the field schema to accept string values, or explicitly set staticDomainId: \"*\" for collection-level checks.";
   if (entry.code === "SC4042") return "Update domainType or permission to match the catalog declared in ZModel supacloud:rebac / supacloud:rebacRoles, or add the missing domain/permission to schema.zmodel.";
   if (entry.code === "SC4043") return "Reconcile ZModel supacloud:rebac relations, supacloud:rebacRoles ceilings, supacloud:rebacDutyScope, and RLS policies so every declared permission is reachable and every grantable/default relation exists.";
+  if (entry.code === "SC4044") return "Set varyBy to \"tenant\" or \"principal\" on non-public read-cache routes (or explicitly pass allowSharedPublicCache: true for strictly non-sensitive shared data), and keep ttlSeconds > 0 / staleWhileRevalidateSeconds >= 0.";
+  if (entry.code === "SC4045") return "Use non-empty literal cache tags without wildcards or control characters, and ensure invalidated tags match a declared read tag, allowedTags entry, or catalog table/model.";
+  if (entry.code === "SC4046") return "Move direct bucket uploads and queue consumption outside transactional @Command boundaries (use presigned uploads + metadata registration, @Job handlers, or transaction: \"none\" with intent/reconcile).";
+  if (entry.code === "SC4047") return "Declare every @InfraResource(kind: \"bucket\") in storageBuckets with valid limits, allowedMimeTypes, and pathPattern/rls rules (or explicitly mark public: true).";
+  if (entry.code === "SC4048") return "Align ZModel @@outbox queues, @InfraResource(kind: \"queue\") declarations, @Job({ queue }) consumers, and queueGovernance.externalQueues so no queue is orphaned or misspelled.";
+  if (entry.code === "SC4049") return "Align the consuming @Job input CloudEvents data schema with the ZModel outbox table columns and type @pii-redacted fields to accept \"[REDACTED]\" / string.";
+  if (entry.code === "SC4050") return "Fix imagePresets names, dimension ceilings (width <= maxWidth, height <= maxHeight), quality (1..100), format/resize/access values, and watermark opacity (0, 1].";
+  if (entry.code === "SC4244") return "Remove synchronous heavy media imports, process_immediately: true, and unbounded inline base64 JSON payloads from controllers; use Rust image-gateway signed URLs or async Media Pipeline / Storage uploads.";
+  if (entry.code === "SC4245") return "Declare idempotency: \"required\", explicit timeoutSec, and any required static aspect roles on queue-consuming @Job handlers.";
   if (entry.code === "SC4216") return "Rename the controller, command, job, or route path prefix to conform to the configured fabric namingConventions rule.";
   if (entry.code === "SC4217") return "Remove the disallowed outbound module dependency (or apply the remove_module_import quickfix) and route cross-domain interactions through an allowed port or module layer.";
   if (entry.code === "SC4240") return "Remove the restricted import/token usage or widen allowedModules/allowedTags in the can-only-be-used-from architecture rule.";
