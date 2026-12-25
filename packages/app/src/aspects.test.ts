@@ -1759,3 +1759,92 @@ test("Wave 8: unified DI store tokens, readCacheAspect [CacheKey] projection, de
   expect(getJobMeta(ReconcileOrdersJob)?.suppressDiagnostics?.[0]?.code).toBe("SC4249");
   expect(getModuleMeta(OrdersModule)?.suppressDiagnostics?.[0]?.code).toBe("SC4220");
 });
+
+test("Wave 10: HTTP envelope normalization for contracts & cache keys, and createRoutePermissionAspect static authz metadata", async () => {
+  const { createRoutePermissionAspect } = await import("./route_permission");
+
+  const permAspect = createRoutePermissionAspect({
+    getGrantedPermissions: () => ["orders:read"],
+  });
+  expect(getStaticAspectMeta(permAspect)).toEqual({
+    effectKind: "guard",
+    role: "authz",
+  });
+
+  const envReq1 = {
+    body: undefined,
+    params: { tenantSlug: "acme" },
+    query: { status: "PAID", _ts: "1001" },
+    headers: { "x-request-id": "req-uuid-1", traceparent: "00-aaaa-bbbb-01" },
+    cookie: { sid: "c1" },
+    context: { requestId: "req-uuid-1", identity: { tenantId: "t1" } },
+    requestContext: { requestId: "req-uuid-1", identity: { tenantId: "t1" } },
+    request: new Request("http://localhost/acme/orders?status=PAID&_ts=1001"),
+  };
+  const envReq2 = {
+    body: undefined,
+    params: { tenantSlug: "acme" },
+    query: { status: "PAID", _ts: "2002" },
+    headers: { "x-request-id": "req-uuid-2", traceparent: "00-cccc-dddd-01" },
+    cookie: { sid: "c2" },
+    context: { requestId: "req-uuid-2", identity: { tenantId: "t1" } },
+    requestContext: { requestId: "req-uuid-2", identity: { tenantId: "t1" } },
+    request: new Request("http://localhost/acme/orders?status=PAID&_ts=2002"),
+  };
+
+  const cleanEnv1 = { ...envReq1, query: { status: "PAID" } };
+  const cleanEnv2 = { ...envReq2, query: { status: "PAID" } };
+  expect(createDeterministicCacheKey("GET /orders", cleanEnv1)).toBe(
+    createDeterministicCacheKey("GET /orders", cleanEnv2),
+  );
+  expect(
+    createDeterministicCacheKey("GET /orders", envReq1, { excludeFields: ["_ts"] }),
+  ).toBe(
+    createDeterministicCacheKey("GET /orders", envReq2, { excludeFields: ["_ts"] }),
+  );
+  expect(
+    createDeterministicCacheKey("GET /orders", envReq1, { includeFields: ["tenantSlug", "status"] }),
+  ).toBe(
+    createDeterministicCacheKey("GET /orders", envReq2, { includeFields: ["tenantSlug", "status"] }),
+  );
+
+  const httpContract = createContractAspect({
+    requiresFields: [
+      { path: "orderId", rule: { uuid: true } },
+      { path: "minQty", rule: { min: 1, lessThanOrEqualField: "maxQty" } },
+      { path: "note", rule: { trimmed: true } },
+    ],
+  });
+  const frozenOut = Object.freeze({ ok: true });
+  expect(
+    await invokeAspect(
+      {
+        kind: "command",
+        name: "orders.quote",
+        input: {
+          params: { orderId: "550e8400-e29b-41d4-a716-446655440000" },
+          query: { minQty: 2, maxQty: 5 },
+          body: { note: "rush" },
+        },
+      },
+      httpContract,
+      async () => frozenOut,
+    ),
+  ).toBe(frozenOut);
+
+  await expect(
+    invokeAspect(
+      {
+        kind: "command",
+        name: "orders.quote",
+        input: {
+          params: { orderId: "550e8400-e29b-41d4-a716-446655440000" },
+          query: { minQty: 8, maxQty: 5 },
+          body: { note: "rush" },
+        },
+      },
+      httpContract,
+      async () => frozenOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+});

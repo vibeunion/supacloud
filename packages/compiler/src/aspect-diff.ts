@@ -1,12 +1,17 @@
 import { existsSync } from "node:fs";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import { analyzeProject } from "./analyze";
 import { classifyAspectPipelineExecutionMode, type AspectPipelineExecutionMode } from "./aspect-testing";
 import { lowerFabricsConfig } from "./config";
-import type { ContractValidatorSpec } from "./contract-codegen";
+import {
+  collectEffectiveContractSpecs,
+  contractAspectExportName,
+  renderContractsModule,
+  type ContractValidatorSpec,
+} from "./contract-codegen";
 import { resolveDefaultAspects } from "./default-aspects";
 import { canonical } from "./delivery-files";
 import { createExecutionPlans, inspectApplicationAspects } from "./inspect";
@@ -68,9 +73,6 @@ function isOperationDirectAspect(ref: AspectRefNode): boolean {
 }
 
 function isImplicitForMaterialize(ref: AspectRefNode): boolean {
-  if (ref.declaredBy === "contracts" && ref.policyId?.startsWith("inline-contract:")) {
-    return false;
-  }
   return !isOperationDirectAspect(ref);
 }
 
@@ -405,12 +407,12 @@ function propNameOf(name: ts.PropertyName | undefined): string {
 
 function resolveImportSpecifierForFile(
   rootDir: string,
-  outDirAbs: string,
+  _outDirAbs: string,
   targetFileAbs: string,
   aspect: AspectRefNode,
 ): string | undefined {
   if (aspect.importModule === "./contracts") {
-    const contractsAbs = resolve(outDirAbs, "contracts");
+    const contractsAbs = resolve(rootDir, "aspects/contracts.materialized");
     const rel = relative(dirname(targetFileAbs), contractsAbs).split(sep).join("/");
     return rel.startsWith(".") ? rel : `./${rel}`;
   }
@@ -463,11 +465,17 @@ function computeAspectsPropertyEdit(
   sf: ts.SourceFile,
   obj: ts.ObjectLiteralExpression,
   aspectExprs: readonly string[],
+  stripContracts = false,
 ): TextEdit[] {
   const edits: TextEdit[] = [];
   const arrayLiteral = `[${aspectExprs.join(", ")}]`;
   const existingAspects = obj.properties.find(
     (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && propNameOf(p.name) === "aspects",
+  );
+  const removableProps = obj.properties.filter(
+    (p): p is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(p)
+      && (propNameOf(p.name) === "skipAspects" || (stripContracts && propNameOf(p.name) === "contracts")),
   );
   if (existingAspects) {
     edits.push({
@@ -475,16 +483,23 @@ function computeAspectsPropertyEdit(
       end: existingAspects.initializer.end,
       text: arrayLiteral,
     });
+    for (const prop of removableProps) {
+      edits.push(computePropertyRemovalEdit(source, sf, prop));
+    }
+  } else if (removableProps.length > 0) {
+    const [firstRemovable, ...restRemovable] = removableProps;
+    edits.push({
+      start: firstRemovable!.getStart(sf),
+      end: firstRemovable!.end,
+      text: `aspects: ${arrayLiteral}`,
+    });
+    for (const prop of restRemovable) {
+      edits.push(computePropertyRemovalEdit(source, sf, prop));
+    }
   } else {
     const pos = obj.end - 1;
     const sepText = obj.properties.length > 0 && !obj.properties.hasTrailingComma ? ", " : " ";
     edits.push({ start: pos, end: pos, text: `${sepText}aspects: ${arrayLiteral} ` });
-  }
-  const existingSkip = obj.properties.find(
-    (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && propNameOf(p.name) === "skipAspects",
-  );
-  if (existingSkip) {
-    edits.push(computePropertyRemovalEdit(source, sf, existingSkip));
   }
   return edits;
 }
@@ -632,6 +647,43 @@ export async function materializeProjectAspects(
     ...stripControllerCascadeClasses.keys(),
   ]);
   const files: MaterializedAspectFile[] = [];
+  const stripInlineContracts = Boolean(options.stripConfigPolicies);
+
+  const materializedContractAspectNames = new Set<string>();
+  for (const opList of opsByFile.values()) {
+    for (const op of opList) {
+      for (const asp of op.aspects) {
+        if (asp.importModule === "./contracts") {
+          materializedContractAspectNames.add(asp.name);
+        }
+      }
+    }
+  }
+  if (materializedContractAspectNames.size > 0) {
+    const effectiveContracts = collectEffectiveContractSpecs(rawGraph, options.contracts);
+    const materializedSpecs = effectiveContracts.filter((spec) => {
+      try {
+        return materializedContractAspectNames.has(contractAspectExportName(spec.name));
+      } catch {
+        return false;
+      }
+    });
+    if (materializedSpecs.length > 0) {
+      const materializedContractsAbs = resolve(rootDir, "aspects/contracts.materialized.ts");
+      const prevContracts = existsSync(materializedContractsAbs)
+        ? await readFile(materializedContractsAbs, "utf8")
+        : "";
+      const nextContracts = renderContractsModule(materializedSpecs).code;
+      const relContractsFile = relative(projectDir, materializedContractsAbs).split(sep).join("/");
+      const changed = nextContracts !== prevContracts;
+      files.push({
+        file: relContractsFile,
+        changed,
+        content: nextContracts,
+        unifiedDiff: changed ? buildUnifiedDiff(relContractsFile, prevContracts, nextContracts) : "",
+      });
+    }
+  }
 
   for (const absFile of allFilesToEdit) {
     if (!existsSync(absFile)) continue;
@@ -661,7 +713,7 @@ export async function materializeProjectAspects(
           (d) => ts.isCallExpression(d.expression) && d.expression.expression.getText(sf) === decName,
         );
         if (dec && ts.isCallExpression(dec.expression) && dec.expression.arguments[0] && ts.isObjectLiteralExpression(dec.expression.arguments[0])) {
-          edits.push(...computeAspectsPropertyEdit(original, sf, dec.expression.arguments[0], aspectExprs));
+          edits.push(...computeAspectsPropertyEdit(original, sf, dec.expression.arguments[0], aspectExprs, stripInlineContracts));
         }
       } else if (op.kind === "route" && op.handlerName) {
         const method = cls.members.find(
@@ -674,9 +726,9 @@ export async function materializeProjectAspects(
         if (!dec || !ts.isCallExpression(dec.expression)) continue;
         const call = dec.expression;
         if (call.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])) {
-          edits.push(...computeAspectsPropertyEdit(original, sf, call.arguments[1], aspectExprs));
+          edits.push(...computeAspectsPropertyEdit(original, sf, call.arguments[1], aspectExprs, stripInlineContracts));
         } else if (call.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])) {
-          edits.push(...computeAspectsPropertyEdit(original, sf, call.arguments[0], aspectExprs));
+          edits.push(...computeAspectsPropertyEdit(original, sf, call.arguments[0], aspectExprs, stripInlineContracts));
         } else if (call.arguments[0] && aspectExprs.length > 0) {
           const insertPos = call.arguments[0].end;
           edits.push({ start: insertPos, end: insertPos, text: `, { aspects: [${aspectExprs.join(", ")}] }` });
@@ -807,14 +859,44 @@ export async function materializeProjectAspects(
       const original = await readFile(configPath, "utf8");
       const sf = await ts.createSourceFile(configPath, original, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
       const edits: TextEdit[] = [];
+      const hasManualConfigContracts = (options.contracts ?? []).some(
+        (spec) => !spec.target || spec.autoWeave === false,
+      );
       const visit = (node: ts.Node): void => {
         if (ts.isObjectLiteralExpression(node)) {
           for (const member of node.properties) {
-            if (
-              ts.isPropertyAssignment(member)
-              && ["defaultAspects", "aspectPolicies", "fabrics"].includes(propNameOf(member.name))
-            ) {
+            if (!ts.isPropertyAssignment(member)) continue;
+            const keyName = propNameOf(member.name);
+            if (["defaultAspects", "aspectPolicies", "fabrics"].includes(keyName)) {
               edits.push(computePropertyRemovalEdit(original, sf, member));
+              continue;
+            }
+            if (keyName === "contracts") {
+              if (!hasManualConfigContracts) {
+                edits.push(computePropertyRemovalEdit(original, sf, member));
+              } else if (ts.isArrayLiteralExpression(member.initializer)) {
+                for (const elem of member.initializer.elements) {
+                  if (!ts.isObjectLiteralExpression(elem)) continue;
+                  const hasTarget = elem.properties.some(
+                    (p) => ts.isPropertyAssignment(p) && propNameOf(p.name) === "target",
+                  );
+                  if (!hasTarget) continue;
+                  const autoWeaveProp = elem.properties.find(
+                    (p): p is ts.PropertyAssignment =>
+                      ts.isPropertyAssignment(p) && propNameOf(p.name) === "autoWeave",
+                  );
+                  if (autoWeaveProp) {
+                    edits.push({
+                      start: autoWeaveProp.initializer.getStart(sf),
+                      end: autoWeaveProp.initializer.end,
+                      text: "false",
+                    });
+                  } else {
+                    const insertAt = elem.getStart(sf) + 1;
+                    edits.push({ start: insertAt, end: insertAt, text: " autoWeave: false," });
+                  }
+                }
+              }
             }
           }
         }
@@ -839,6 +921,7 @@ export async function materializeProjectAspects(
     for (const f of files) {
       if (!f.changed) continue;
       const absPath = resolve(projectDir, f.file);
+      await mkdir(dirname(absPath), { recursive: true });
       const tmpPath = `${absPath}.supacloud-materialize-${randomUUID()}`;
       try {
         await writeFile(tmpPath, f.content, "utf8");

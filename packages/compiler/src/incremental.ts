@@ -17,7 +17,7 @@ import type {
  * Bumped whenever generated AOT runtime templates, validators, serializers,
  * or public contract emitters change semantics without source edits.
  */
-export const COMPILER_CODEGEN_TEMPLATE_EPOCH = "supacloud-compiler-aot-v2-2026-12";
+export const COMPILER_CODEGEN_TEMPLATE_EPOCH = "supacloud-compiler-aot-v3-2026-12";
 
 export interface CompilerEnvDescriptor {
   readonly bunVersion: string;
@@ -440,10 +440,17 @@ function optionsKeyOf(options: CompileOptions): string {
     governance: options.governance,
     architectureRules: options.architectureRules,
     hygiene: options.hygiene,
+    strictDeprecations: options.strictDeprecations,
+    strictExplicitAspectOrder: options.strictExplicitAspectOrder,
     defaultAspects: options.defaultAspects,
     aspectPolicies: options.aspectPolicies,
     aspectRules: options.aspectRules,
     fabrics: options.fabrics,
+    contracts: options.contracts,
+    storageBuckets: options.storageBuckets,
+    imagePresets: options.imagePresets,
+    cacheGovernance: options.cacheGovernance,
+    queueGovernance: options.queueGovernance,
     permissions: options.permissions,
     requireRoutePermissions: options.requireRoutePermissions,
     moduleBoundaryPreset: options.moduleBoundaryPreset,
@@ -604,12 +611,16 @@ export class ModuleDependencyGraph {
       }
       for (const cmd of mod.commands) {
         if (cmd.file) this.indexFile(cmd.file, mod.name);
+        for (const schemaImport of Object.values(cmd.schemaImports ?? {})) {
+          this.indexFile(schemaImport, mod.name);
+        }
         for (const aspect of cmd.aspects ?? []) {
           if (aspect.importPath) this.indexFile(aspect.importPath, mod.name);
           if (aspect.file) this.indexFile(aspect.file, mod.name);
         }
       }
       for (const job of mod.jobs ?? []) {
+        if (job.file) this.indexFile(job.file, mod.name);
         for (const schemaImport of Object.values(job.schemaImports ?? {})) {
           this.indexFile(schemaImport, mod.name);
         }

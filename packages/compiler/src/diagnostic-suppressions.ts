@@ -63,6 +63,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4248", // vite-env-dts-drift
   "SC4249", // arch-code-metrics-threshold
   "SC4250", // arch-layer-violation
+  "SC4251", // arch-cannot-be-used-from
   "SC5001", // unused-root-provider
   "SC9001",
   "SC9002",

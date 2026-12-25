@@ -1238,6 +1238,7 @@ function validateGovernanceConfig(config: {
         "module-dependency",
         "require-naming-convention",
         "can-only-be-used-from",
+        "cannot-be-used-from",
         "require-operation-aspects",
         "experimental-api",
         "naming-convention",
@@ -1249,6 +1250,15 @@ function validateGovernanceConfig(config: {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
       if (rule["kind"] === "layer-architecture") {
+        if (rule["allowSameLayer"] !== undefined && typeof rule["allowSameLayer"] !== "boolean") {
+          throw new Error(`architectureRules "${rule["id"]}" allowSameLayer must be boolean.`);
+        }
+        if (rule["requireAllModulesLayered"] !== undefined && typeof rule["requireAllModulesLayered"] !== "boolean") {
+          throw new Error(`architectureRules "${rule["id"]}" requireAllModulesLayered must be boolean.`);
+        }
+        if (rule["excludeModules"] !== undefined && !isStrings(rule["excludeModules"])) {
+          throw new Error(`architectureRules "${rule["id"]}" excludeModules must be a non-empty string array.`);
+        }
         const layers = rule["layers"];
         if (!Array.isArray(layers) || layers.length === 0) {
           throw new Error(`architectureRules "${rule["id"]}" (layer-architecture) requires a non-empty layers array.`);

@@ -138,6 +138,17 @@ export type ArchitectureRule =
     }
   | {
       readonly id: string;
+      readonly kind: "cannot-be-used-from";
+      readonly targetModules?: readonly string[];
+      readonly targetTokens?: readonly string[];
+      readonly targetImportPattern?: string;
+      readonly forbiddenModules?: readonly string[];
+      readonly forbiddenTags?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
       readonly kind: "require-operation-aspects";
       readonly targets?: readonly ("route" | "command" | "job")[];
       readonly modules?: readonly string[];
@@ -219,6 +230,8 @@ export type ArchitectureRule =
       readonly kind: "layer-architecture";
       readonly layers: readonly ArchitectureLayerSpec[];
       readonly allowSameLayer?: boolean;
+      readonly requireAllModulesLayered?: boolean;
+      readonly excludeModules?: readonly string[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -1687,12 +1700,166 @@ export function lintArchitectureRules(input: {
       continue;
     }
 
+    if (rule.kind === "cannot-be-used-from") {
+      const cannotMeta = COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"];
+      const targetMods = new Set(rule.targetModules ?? []);
+      const targetTokens = new Set(rule.targetTokens ?? []);
+      const forbiddenMods = new Set(rule.forbiddenModules ?? []);
+      const forbiddenTags = new Set(rule.forbiddenTags ?? []);
+      const forbidAllCallers = forbiddenMods.size === 0 && forbiddenTags.size === 0;
+      const patternRe = rule.targetImportPattern ? new RegExp(rule.targetImportPattern) : undefined;
+      const isCallerForbidden = (modName: string, tags: readonly string[]): boolean => {
+        if (targetMods.has(modName)) return false;
+        if (forbidAllCallers) return true;
+        if (forbiddenMods.has(modName)) return true;
+        return tags.some((t) => forbiddenTags.has(t));
+      };
+
+      const consumersByTarget = new Map<string, ModuleFabricAccessEdge[]>();
+      for (const tMod of input.graph.modules) {
+        if (!targetMods.has(tMod.name)) continue;
+        consumersByTarget.set(tMod.name, collectModuleConsumers(input.graph, tMod));
+      }
+
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        const modTags = mod.tags ?? [];
+        if (!isCallerForbidden(mod.name, modTags)) continue;
+
+        const reportedTargetMods = new Set<string>();
+        for (const [targetModName, edges] of consumersByTarget.entries()) {
+          const edge = edges.find((e) => e.consumer.name === mod.name);
+          if (!edge) continue;
+          reportedTargetMods.add(targetModName);
+          const importedNode = input.graph.modules.find((m) => m.name === targetModName);
+          diagnostics.push({
+            severity,
+            code: "arch-cannot-be-used-from",
+            errorCode: cannotMeta?.code ?? "SC4251",
+            ...(cannotMeta ? { docsUrl: cannotMeta.docsUrl } : {}),
+            file: mod.file,
+            line: mod.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": module "${mod.name}" is forbidden from depending on module "${targetModName}".`,
+            suggestion: `Remove the dependency on "${targetModName}" from "${mod.name}" or depend on an allowed domain port.`,
+            ...(edge.kind === "direct-import"
+              ? {
+                  fix: {
+                    type: "remove_module_import" as const,
+                    targetFile: mod.file,
+                    targetModule: mod.name,
+                    importedModule: targetModName,
+                    ...(importedNode?.className ? { importedSymbol: importedNode.className } : {}),
+                  },
+                }
+              : {}),
+          });
+        }
+        for (const imp of mod.imports) {
+          if (!targetMods.has(imp) || reportedTargetMods.has(imp)) continue;
+          const importedNode = input.graph.modules.find((m) => m.name === imp);
+          diagnostics.push({
+            severity,
+            code: "arch-cannot-be-used-from",
+            errorCode: cannotMeta?.code ?? "SC4251",
+            ...(cannotMeta ? { docsUrl: cannotMeta.docsUrl } : {}),
+            file: mod.file,
+            line: mod.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": module "${mod.name}" is forbidden from importing module "${imp}".`,
+            suggestion: `Remove "${imp}" from @Module("${mod.name}") imports.`,
+            fix: {
+              type: "remove_module_import",
+              targetFile: mod.file,
+              targetModule: mod.name,
+              importedModule: imp,
+              ...(importedNode?.className ? { importedSymbol: importedNode.className } : {}),
+            },
+          });
+        }
+        if (targetTokens.size > 0) {
+          const checkForbiddenDeps = (ownerLabel: string, deps: readonly string[], file: string, line?: number): void => {
+            for (const dep of deps) {
+              if (!targetTokens.has(dep)) continue;
+              diagnostics.push({
+                severity,
+                code: "arch-cannot-be-used-from",
+                errorCode: cannotMeta?.code ?? "SC4251",
+                ...(cannotMeta ? { docsUrl: cannotMeta.docsUrl } : {}),
+                file,
+                ...(line !== undefined ? { line } : {}),
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": ${ownerLabel} in module "${mod.name}" is forbidden from injecting token "${dep}".`,
+                suggestion: `Decouple ${ownerLabel} in "${mod.name}" from forbidden token "${dep}".`,
+              });
+            }
+          };
+          for (const p of mod.providers) {
+            const pDeps = p.useExisting ? [...p.deps, p.useExisting] : p.deps;
+            checkForbiddenDeps(`provider "${p.token}"`, pDeps, p.file, p.line);
+          }
+          for (const c of mod.controllers) checkForbiddenDeps(`controller "${c.className}"`, c.deps, c.file);
+          const modWovenAspects: AspectRefNode[] = [
+            ...(mod.aspects ?? []),
+            ...mod.controllers.flatMap((c) => [...(c.aspects ?? []), ...c.routes.flatMap((r) => r.aspects ?? [])]),
+            ...mod.commands.flatMap((cmd) => cmd.aspects ?? []),
+            ...(mod.jobs ?? []).flatMap((job) => job.aspects ?? []),
+          ];
+          for (const asp of modWovenAspects) {
+            if (asp.deps && asp.deps.length > 0) {
+              checkForbiddenDeps(`aspect "${asp.name}"`, asp.deps, asp.file ?? mod.file, mod.line);
+            }
+          }
+        }
+        if (patternRe) {
+          const candidateFiles = new Set<string>([
+            mod.file.replaceAll("\\", "/"),
+            ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
+            ...mod.controllers.map((c) => c.file.replaceAll("\\", "/")),
+            ...mod.commands.map((cmd) => (cmd.file ?? mod.file).replaceAll("\\", "/")),
+            ...(mod.jobs ?? []).map((job) => (job.file ?? mod.file).replaceAll("\\", "/")),
+          ]);
+          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
+          for (const file of candidateFiles) {
+            const content =
+              sourceByFile.get(file)
+              ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${file}`) || file.endsWith(`/${k}`))?.[1];
+            if (!content) continue;
+            importRe.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = importRe.exec(content)) !== null) {
+              const specifier = match[1];
+              if (!specifier || !patternRe.test(specifier)) continue;
+              const line = content.slice(0, match.index).split(/\r?\n/).length;
+              diagnostics.push({
+                severity,
+                code: "arch-cannot-be-used-from",
+                errorCode: cannotMeta?.code ?? "SC4251",
+                ...(cannotMeta ? { docsUrl: cannotMeta.docsUrl } : {}),
+                file,
+                line,
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": module "${mod.name}" is forbidden from importing "${specifier}".`,
+                suggestion: `Remove the forbidden import "${specifier}" from module "${mod.name}".`,
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     if (rule.kind === "layer-architecture") {
       const layerMeta = COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"];
       const allowSameLayer = rule.allowSameLayer !== false;
+      const excludedModules = new Set(rule.excludeModules ?? []);
       const layersByModule = new Map<string, ArchitectureLayerSpec[]>();
       for (const mod of input.graph.modules) {
-        if (mod.className === "SupaCloudRootProviders") continue;
+        if (mod.className === "SupaCloudRootProviders" || excludedModules.has(mod.name)) continue;
         const modTags = mod.tags ?? [];
         const matched = rule.layers.filter(
           (layer) =>
@@ -1701,6 +1868,19 @@ export function lintArchitectureRules(input: {
         );
         if (matched.length > 0) {
           layersByModule.set(mod.name, matched);
+        } else if (rule.requireAllModulesLayered === true) {
+          diagnostics.push({
+            severity,
+            code: "arch-layer-violation",
+            errorCode: layerMeta?.code ?? "SC4250",
+            ...(layerMeta ? { docsUrl: layerMeta.docsUrl } : {}),
+            file: mod.file,
+            line: mod.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": module "${mod.name}" is not assigned to any layer in [${rule.layers.map((l) => l.name).join(", ")}] (requireAllModulesLayered: true).`,
+            suggestion: `Assign @Module("${mod.name}") to one of [${rule.layers.map((l) => l.name).join(", ")}] via modules or matchTags, or explicitly list "${mod.name}" in excludeModules.`,
+          });
         }
       }
 

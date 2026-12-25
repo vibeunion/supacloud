@@ -25,6 +25,16 @@ export {
   requireTrustedIdentity,
   VERIFIED_JWT_SUBJECT_HEADER,
 } from "./runtime-core.js";
+export {
+  commandErrorCode,
+  commandErrorStatus,
+  resolveAspectHttpError,
+} from "./command-errors.js";
+export type {
+  AspectHttpErrorDetail,
+  AspectHttpErrorResolution,
+  AspectProtocolErrorCode,
+} from "./command-errors.js";
 export type {
   ApplicationAspect,
   ApplicationAspectContext,

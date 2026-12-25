@@ -94,6 +94,21 @@
       "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
+      "name": "AspectHttpErrorDetail",
+      "kind": "type",
+      "signature": "export interface AspectHttpErrorDetail {\n    readonly path: string;\n    readonly message: string;\n    readonly checkId?: string;\n}"
+    },
+    {
+      "name": "AspectHttpErrorResolution",
+      "kind": "type",
+      "signature": "export interface AspectHttpErrorResolution {\n    readonly status: number;\n    readonly code: AspectProtocolErrorCode;\n    readonly message: string;\n    readonly details?: readonly AspectHttpErrorDetail[];\n}"
+    },
+    {
+      "name": "AspectProtocolErrorCode",
+      "kind": "type",
+      "signature": "export type AspectProtocolErrorCode = \"ASPECT_PRECONDITION_FAILED\" | \"ASPECT_POSTCONDITION_FAILED\" | \"ASPECT_CACHE_IDENTITY_REQUIRED\" | \"ROUTE_PERMISSION_DENIED\" | \"ROUTE_PERMISSION_MISSING\" | \"ASPECT_RATE_LIMITED\" | \"ASPECT_BULKHEAD_REJECTED\" | \"ASPECT_CIRCUIT_OPEN\" | \"ASPECT_TIMEOUT\";"
+    },
+    {
       "name": "assertApplicationHost",
       "kind": "value",
       "signature": "export declare function assertApplicationHost(value: unknown): CreatedApplicationHost;"
@@ -372,6 +387,16 @@
       "name": "CommandAuthorizer",
       "kind": "type",
       "signature": "export type CommandAuthorizer = CommandRuntimeAuthorizer<CommandInvocation>;"
+    },
+    {
+      "name": "commandErrorCode",
+      "kind": "value",
+      "signature": "export declare function commandErrorCode(error: unknown): CommandErrorCode | undefined;"
+    },
+    {
+      "name": "commandErrorStatus",
+      "kind": "value",
+      "signature": "export declare function commandErrorStatus(code: CommandErrorCode): number;"
     },
     {
       "name": "CommandExecutor",
@@ -1407,6 +1432,11 @@
       "name": "requireTrustedIdentity",
       "kind": "value",
       "signature": "export declare function requireTrustedIdentity(requestContext: unknown): Required<Pick<TrustedRequestIdentity, \"subject\" | \"accessToken\">> & TrustedRequestIdentity;"
+    },
+    {
+      "name": "resolveAspectHttpError",
+      "kind": "value",
+      "signature": "export declare function resolveAspectHttpError(error: unknown): AspectHttpErrorResolution | undefined;"
     },
     {
       "name": "resolveClusterWorkerCount",

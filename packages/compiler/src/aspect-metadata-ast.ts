@@ -812,7 +812,16 @@ export async function extractStaticAspectMetadataFromDeclarationOrExpression(
 ): Promise<ExtractedAspectIntrinsicMeta> {
   if (ts.isFunctionDeclaration(node)) {
     const ret = extractReturnedExpressionFromFunction(node);
-    return ret ? await extractStaticAspectMetadataFromExpression(ret, options) : {};
+    const extracted = ret ? await extractStaticAspectMetadataFromExpression(ret, options) : {};
+    if (
+      Object.keys(extracted).length === 0
+      && node.name?.text
+      && /^create[A-Z].*ContractAspect$/.test(node.name.text)
+      && node.body?.getText(node.getSourceFile()).includes("CompiledContractError")
+    ) {
+      return { effectKind: "guard", role: "contract" };
+    }
+    return extracted;
   }
   if (ts.isVariableDeclaration(node)) {
     return node.initializer ? await extractStaticAspectMetadataFromExpression(node.initializer, options) : {};
@@ -1084,7 +1093,7 @@ export async function extractStaticAspectMetadataForSpec(input: {
         && /^create[A-Z].*ContractAspect$/.test(targetSymbol)
         && foundFn.body?.getText(ast).includes("CompiledContractError")
       ) {
-        return { effectKind: "guard", role: "custom" };
+        return { effectKind: "guard", role: "contract" };
       }
       return extracted;
     }

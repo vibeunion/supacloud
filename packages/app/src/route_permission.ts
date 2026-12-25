@@ -5,7 +5,7 @@
  * request against a path table is only needed for off-router consumers such as
  * edge gateways, reverse proxies and offline contract tests.
  */
-import { AspectExecutionError, type Aspect, type AspectContext } from "./aspect";
+import { AspectExecutionError, defineStaticAspect, type Aspect, type AspectContext } from "./aspect";
 import type { RouteAuth } from "./decorators";
 
 export interface RoutePermissionBindingLike {
@@ -90,22 +90,25 @@ export interface RoutePermissionAspectOptions {
  * command, without a second URL matcher.
  */
 export function createRoutePermissionAspect(options: RoutePermissionAspectOptions): Aspect {
-  return async (context, next) => {
-    const metadata = readRoutePermissionMetadata(context.metadata);
-    const auth = metadata.auth ?? (metadata.permission === undefined ? "public" : "permission");
-    if (auth === "public") return next();
-    if (metadata.permission === undefined) {
-      if (auth === "authenticated") return next();
-      if (options.onMissingPermission) throw options.onMissingPermission(context);
-      throw new AspectExecutionError("ROUTE_PERMISSION_MISSING");
-    }
-    const granted = await options.getGrantedPermissions(context);
-    if (!permissionGrantSatisfies(granted, metadata.permission, options.implies)) {
-      if (options.onDenied) throw options.onDenied(metadata.permission, context);
-      throw new RoutePermissionDeniedError(metadata.permission);
-    }
-    return next();
-  };
+  return defineStaticAspect(
+    { effectKind: "guard", role: "authz" },
+    async (context, next) => {
+      const metadata = readRoutePermissionMetadata(context.metadata);
+      const auth = metadata.auth ?? (metadata.permission === undefined ? "public" : "permission");
+      if (auth === "public") return next();
+      if (metadata.permission === undefined) {
+        if (auth === "authenticated") return next();
+        if (options.onMissingPermission) throw options.onMissingPermission(context);
+        throw new AspectExecutionError("ROUTE_PERMISSION_MISSING");
+      }
+      const granted = await options.getGrantedPermissions(context);
+      if (!permissionGrantSatisfies(granted, metadata.permission, options.implies)) {
+        if (options.onDenied) throw options.onDenied(metadata.permission, context);
+        throw new RoutePermissionDeniedError(metadata.permission);
+      }
+      return next();
+    },
+  );
 }
 
 function normalizeRoutePath(pathname: string): string {
