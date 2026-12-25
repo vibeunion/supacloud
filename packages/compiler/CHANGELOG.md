@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.99.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.98.0...compiler-v0.99.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app:** align compile-time ReBAC v1.2 static governance with Metalama ([#3486](https://github.com/vibeunion/supacloud/issues/3486)) ([e88275a](https://github.com/vibeunion/supacloud/commit/e88275ae04e3209ec5dbbfc6fa2e1c7959b58628))
+
+
+### Bug Fixes
+
+* **db,compiler,opsd:** automate Bun SQL host pool lifecycle and URL boundary validation ([#3485](https://github.com/vibeunion/supacloud/issues/3485)) ([bba926b](https://github.com/vibeunion/supacloud/commit/bba926b455ca4b597d27a3b468004830c04f5efb))
+
 ## [0.98.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.97.0...compiler-v0.98.0) (2026-12-24)
 
 
