@@ -218,19 +218,19 @@ fallo devuelve error explícito sin recurrir al almacenamiento compartido; ver e
 ![Benchmark en CI cloud comparando 9 frameworks en POST /echo con contratos de validación equivalentes durante 5 rondas rotadas de 10.000 solicitudes.](docs/assets/readme/framework-benchmark.es-ES.svg)
 
 <!-- benchmark-table:start -->
-Baseline medido en CI cloud (2026-12-25, commit `c949b6acc`, 4 vCPU AMD EPYC 9V74 80-Core Processor en `linux/x64`, 5 rondas rotadas × 10,000 solicitudes/escenario, Go keep-alive loadgen concurrencia 64, warmup 1,000, 0 errores):
+Baseline medido en CI cloud (2026-12-25, commit `d609de8f1`, 4 vCPU AMD EPYC 9V74 80-Core Processor en `linux/x64`, 5 rondas rotadas × 10,000 solicitudes/escenario, Go keep-alive loadgen concurrencia 64, warmup 1,000, 0 errores):
 
 | Ruta | Runtime / artefacto | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.09 MiB)` | 58,592 (2.54 ms) | 69,564 | 69,041 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 56,155 (2.75 ms) | 68,867 | 68,711 |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 51,874 (2.79 ms) | 66,978 | 69,335 |
-| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 49,214 (2.62 ms) | 62,201 | 63,211 |
-| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 43,484 (3.94 ms) | 50,898 | 53,094 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 16,199 (5.79 ms) | 33,536 | 33,310 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 12,383 (5.92 ms) | 20,872 | 25,334 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 7,860 (9.54 ms) | 11,848 | 14,542 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 7,823 (8.99 ms) | 9,639 | 13,415 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.09 MiB)` | 46,413 (3.07 ms) | 53,887 | 54,021 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 44,909 (3.25 ms) | 53,790 | 57,289 |
+| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 40,202 (3.24 ms) | 49,825 | 49,000 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 39,074 (3.48 ms) | 51,883 | 54,809 |
+| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 33,743 (5.08 ms) | 39,317 | 40,888 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 12,990 (7.46 ms) | 24,447 | 23,573 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 9,869 (7.80 ms) | 16,905 | 18,662 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 6,173 (11.20 ms) | 7,323 | 10,801 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 6,150 (12.28 ms) | 9,375 | 11,122 |
 <!-- benchmark-table:end -->
 
 Todas las rutas validan el mismo contrato de entrada y sondas de borde antes de
