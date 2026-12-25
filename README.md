@@ -215,19 +215,19 @@ error without falling back to shared platform storage. See the
 ![Cloud CI benchmark comparing 9 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests.](docs/assets/readme/framework-benchmark.en.svg)
 
 <!-- benchmark-table:start -->
-Cloud CI baseline (2026-12-25, commit `d609de8f1`, 4-vCPU AMD EPYC 9V74 80-Core Processor on `linux/x64`, 5 rotated rounds × 10,000 requests/scenario, Go keep-alive loadgen concurrency 64, warmup 1,000, 0 errors):
+Cloud CI baseline (2026-12-25, commit `90c1c7ceb`, 4-vCPU AMD EPYC 7763 64-Core Processor on `linux/x64`, 5 rotated rounds × 10,000 requests/scenario, Go keep-alive loadgen concurrency 64, warmup 1,000, 0 errors):
 
 | Path | Runtime / artifact | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.09 MiB)` | 46,413 (3.07 ms) | 53,887 | 54,021 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 44,909 (3.25 ms) | 53,790 | 57,289 |
-| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 40,202 (3.24 ms) | 49,825 | 49,000 |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 39,074 (3.48 ms) | 51,883 | 54,809 |
-| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 33,743 (5.08 ms) | 39,317 | 40,888 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 12,990 (7.46 ms) | 24,447 | 23,573 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 9,869 (7.80 ms) | 16,905 | 18,662 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 6,173 (11.20 ms) | 7,323 | 10,801 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 6,150 (12.28 ms) | 9,375 | 11,122 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.10 MiB)` | 32,564 (3.95 ms) | 42,700 | 42,428 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 32,390 (4.08 ms) | 43,095 | 45,669 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 27,798 (4.55 ms) | 40,088 | 42,689 |
+| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 27,172 (6.15 ms) | 29,903 | 31,802 |
+| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 26,791 (4.15 ms) | 37,335 | 37,813 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 9,898 (9.74 ms) | 14,697 | 15,669 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 8,208 (8.77 ms) | 11,841 | 12,544 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 5,581 (13.31 ms) | 8,033 | 8,975 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 5,527 (12.78 ms) | 6,331 | 8,739 |
 <!-- benchmark-table:end -->
 
 Every adapter validates the same request contract and boundary probes before
