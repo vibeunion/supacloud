@@ -49,6 +49,13 @@ function syntheticManifest(component: ReleaseComponent, version = "1.2.3"): Rele
 }
 
 describe("@supacloud/delivery/release-manifest", () => {
+  test("release asset allowlists are lexicographically sorted", () => {
+    for (const component of ["management-api", "edge-runtime", "web-console"] as const) {
+      const assets = releaseAssetNames(component);
+      expect(assets).toEqual([...assets].sort());
+    }
+  });
+
   test("parses valid management-api, edge-runtime, and web-console manifests and checksums", () => {
     for (const component of ["management-api", "edge-runtime", "web-console"] as const) {
       const fixture = syntheticManifest(component);
