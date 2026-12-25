@@ -9,33 +9,33 @@
 <text x="48" y="124" class="subtitle">POST /echo (JSON parse + contract validation + serialization) · 5 x 10,000 requests median · Go keep-alive loadgen (c=64).</text>
 <text x="48" y="166" class="lane">CLOUD CI RUNNER: UBUNTU 24.04 / 4 VCPU LINUX X64 · HIGHER THROUGHPUT &amp; LOWER P95 ARE BETTER</text>
 <rect x="48" y="182" width="1104" height="416" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
-<text x="68" y="224" class="barlbl">SupaCloud Native Host (Bun.serve)</text>
-<rect x="396" y="207" width="486" height="22" rx="6" fill="#1F7A68"/>
-<text x="896" y="224" class="barval">59,749 req/s  (P95 2.91 ms)</text>
+<text x="68" y="224" class="barlbl">Hono 5</text>
+<rect x="396" y="207" width="486" height="22" rx="6" fill="#8BA3B8"/>
+<text x="896" y="224" class="barval">84,392 req/s  (P95 2.01 ms)</text>
 <text x="68" y="263" class="barlbl">SupaCloud Native AOT Binary</text>
-<rect x="396" y="246" width="486" height="22" rx="6" fill="#1F7A68"/>
-<text x="896" y="263" class="barval">59,706 req/s  (P95 2.96 ms)</text>
-<text x="68" y="302" class="barlbl">Hono 5</text>
-<rect x="396" y="285" width="478" height="22" rx="6" fill="#8BA3B8"/>
-<text x="888" y="302" class="barval">58,793 req/s  (P95 2.77 ms)</text>
+<rect x="396" y="246" width="476" height="22" rx="6" fill="#1F7A68"/>
+<text x="886" y="263" class="barval">82,593 req/s  (P95 2.12 ms)</text>
+<text x="68" y="302" class="barlbl">SupaCloud Native Host (Bun.serve)</text>
+<rect x="396" y="285" width="466" height="22" rx="6" fill="#1F7A68"/>
+<text x="876" y="302" class="barval">80,938 req/s  (P95 2.22 ms)</text>
 <text x="68" y="341" class="barlbl">Elysia 2 Native</text>
-<rect x="396" y="324" width="461" height="22" rx="6" fill="#8BA3B8"/>
-<text x="871" y="341" class="barval">56,622 req/s  (P95 2.93 ms)</text>
+<rect x="396" y="324" width="452" height="22" rx="6" fill="#8BA3B8"/>
+<text x="862" y="341" class="barval">78,450 req/s  (P95 2.21 ms)</text>
 <text x="68" y="380" class="barlbl">Gin</text>
-<rect x="396" y="363" width="377" height="22" rx="6" fill="#8BA3B8"/>
-<text x="787" y="380" class="barval">46,397 req/s  (P95 3.81 ms)</text>
+<rect x="396" y="363" width="360" height="22" rx="6" fill="#8BA3B8"/>
+<text x="770" y="380" class="barval">62,559 req/s  (P95 2.72 ms)</text>
 <text x="68" y="419" class="barlbl">Fastify 5</text>
-<rect x="396" y="402" width="202" height="22" rx="6" fill="#8BA3B8"/>
-<text x="612" y="419" class="barval">24,806 req/s  (P95 4.63 ms)</text>
+<rect x="396" y="402" width="214" height="22" rx="6" fill="#8BA3B8"/>
+<text x="624" y="419" class="barval">37,238 req/s  (P95 3.31 ms)</text>
 <text x="68" y="458" class="barlbl">NestJS 12 (Platform Node)</text>
-<rect x="396" y="441" width="157" height="22" rx="6" fill="#8BA3B8"/>
-<text x="567" y="458" class="barval">19,251 req/s  (P95 4.58 ms)</text>
+<rect x="396" y="441" width="180" height="22" rx="6" fill="#8BA3B8"/>
+<text x="590" y="458" class="barval">31,329 req/s  (P95 3.06 ms)</text>
 <text x="68" y="497" class="barlbl">Express 5</text>
-<rect x="396" y="480" width="84" height="22" rx="6" fill="#8BA3B8"/>
-<text x="494" y="497" class="barval">10,338 req/s  (P95 9.31 ms)</text>
+<rect x="396" y="480" width="99" height="22" rx="6" fill="#8BA3B8"/>
+<text x="509" y="497" class="barval">17,187 req/s  (P95 6.03 ms)</text>
 <text x="68" y="536" class="barlbl">NestJS 12 (Express)</text>
-<rect x="396" y="519" width="84" height="22" rx="6" fill="#8BA3B8"/>
-<text x="494" y="536" class="barval">10,296 req/s  (P95 8.29 ms)</text>
+<rect x="396" y="519" width="98" height="22" rx="6" fill="#8BA3B8"/>
+<text x="508" y="536" class="barval">17,013 req/s  (P95 5.16 ms)</text>
 <rect x="48" y="616" width="536" height="186" rx="16" fill="#EDF8F5" stroke="#D5E0E9"/>
 <text x="72" y="656" class="heading">Monomorphic static AOT host</text>
 <text x="72" y="694" class="body">Bun.serve (@supacloud/host) and standalone binary share static TypeBox Code() validators</text>
