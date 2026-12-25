@@ -1074,6 +1074,11 @@
       "signature": "export declare function isApplicationHost(value: unknown): value is CreatedApplicationHost;"
     },
     {
+      "name": "isNonRetryableAspectProtocolError",
+      "kind": "value",
+      "signature": "export declare function isNonRetryableAspectProtocolError(error: unknown): boolean;"
+    },
+    {
       "name": "isPublicApplicationError",
       "kind": "value",
       "signature": "export declare function isPublicApplicationError(error: unknown): error is PublicApplicationError;"

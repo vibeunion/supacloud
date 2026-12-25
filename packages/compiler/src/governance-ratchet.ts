@@ -582,6 +582,30 @@ function compareVerifyObjectAst(
       }
     }
   }
+  const baseIc = astArrayOf(baseVerify.get("requireImplementContracts"));
+  if (baseIc && baseIc.length > 0) {
+    const currIc = astArrayOf(currVerify.get("requireImplementContracts"));
+    if (!currIc || currIc.length < baseIc.length) {
+      pushErr("requireImplementContracts removed or shrunk");
+    } else {
+      for (const [idx, bNode] of baseIc.entries()) {
+        const bObj = astObjectOf(bNode);
+        const cObj = astObjectOf(currIc[idx]);
+        if (!bObj || !cObj) continue;
+        if (astStringOf(bObj.get("target")) !== astStringOf(cObj.get("target"))) {
+          pushErr(`requireImplementContracts[${idx}].target altered`);
+        }
+        for (const reqKey of ["requireImplements", "requireExtends"] as const) {
+          const bSet = astStringSetOf(bObj.get(reqKey));
+          if (!bSet || bSet.size === 0) continue;
+          const cSet = astStringSetOf(cObj.get(reqKey));
+          for (const item of bSet) {
+            if (!cSet?.has(item)) pushErr(`requireImplementContracts[${idx}].${reqKey} dropped ${JSON.stringify(item)}`);
+          }
+        }
+      }
+    }
+  }
 }
 
 function hasNonEmptyArraySetting(source: string, key: string): { present: boolean; empty: boolean } {
@@ -1566,6 +1590,57 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               }
             }
           }
+          if (astStringOf(obj.get("kind")) === "implement-contract") {
+            const bTarget = astStringOf(obj.get("target"));
+            const cTarget = astStringOf(currObj.get("target"));
+            if (bTarget !== undefined && bTarget !== cTarget) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected altering target on implement-contract rule "${id}" ("${bTarget}" -> "${cTarget ?? "removed"}").`,
+                suggestion: "Preserve target on existing implement-contract rules.",
+              });
+            }
+            const bPat = astStringOf(obj.get("classNamePattern"));
+            if (bPat === undefined && astStringOf(currObj.get("classNamePattern")) !== undefined) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected narrowing implement-contract rule "${id}" with a new classNamePattern filter.`,
+                suggestion: "Apply classNamePattern only on newly introduced rules instead of narrowing existing global contract rules.",
+              });
+            } else if (bPat !== undefined && astStringOf(currObj.get("classNamePattern")) !== bPat) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected altering classNamePattern on implement-contract rule "${id}".`,
+                suggestion: "Preserve classNamePattern on existing implement-contract rules.",
+              });
+            }
+            for (const reqKey of ["requireImplements", "requireExtends"] as const) {
+              const bSet = astStringSetOf(obj.get(reqKey));
+              if (!bSet || bSet.size === 0) continue;
+              const cSet = astStringSetOf(currObj.get(reqKey));
+              for (const item of bSet) {
+                if (!cSet?.has(item)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected removing "${item}" from ${reqKey} on implement-contract rule "${id}".`,
+                    suggestion: "Preserve required interfaces and base classes in implement-contract rules.",
+                  });
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -2358,6 +2433,26 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             }
           }
         }
+        if (bv.requireImplementContracts && bv.requireImplementContracts.length > 0) {
+          const cRules = cv.requireImplementContracts ?? [];
+          if (cRules.length < bv.requireImplementContracts.length) {
+            droppedSections.push("verify.requireImplementContracts");
+          } else {
+            for (const [idx, bRule] of bv.requireImplementContracts.entries()) {
+              const cRule = cRules[idx];
+              if (
+                !cRule
+                || bRule.target !== cRule.target
+                || bRule.classNamePattern !== cRule.classNamePattern
+                || (bRule.requireImplements ?? []).some((i) => !(cRule.requireImplements ?? []).includes(i))
+                || (bRule.requireExtends ?? []).some((e) => !(cRule.requireExtends ?? []).includes(e))
+              ) {
+                droppedSections.push("verify.requireImplementContracts");
+                break;
+              }
+            }
+          }
+        }
       }
       if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0) {
         const currWeave = currMod.fabric?.weave ?? [];
@@ -2432,6 +2527,12 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                 const cVal = (cv.codeMetrics as Readonly<Record<string, number | undefined>>)[cmKey];
                 if (cVal === undefined || cVal > bVal) droppedCtrl.push(`verify.codeMetrics.${cmKey}`);
               }
+            }
+          }
+          for (const reqKey of ["requireImplements", "requireExtends"] as const) {
+            const bList = bv[reqKey] ?? [];
+            if (bList.length > 0 && bList.some((item) => !(cv[reqKey] ?? []).includes(item))) {
+              droppedCtrl.push(`verify.${reqKey}`);
             }
           }
         }

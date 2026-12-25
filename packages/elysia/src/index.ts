@@ -11,7 +11,15 @@ import { requireFeatureRequestContext } from "@supacloud/app";
 import { composeAspects as composeApplicationAspects, invokeAspect, freezeAspectData } from "@supacloud/app/execution";
 import { PendingWorkRegistry, PendingWorkTimeoutError, PendingWorkCapacityError } from "@supacloud/app/pending-work";
 import { commandFailureMetadata, decodeCommandPreview, type CommandPreview, type ErrorMetadata } from "@supacloud/contracts";
-import { commandErrorCode, commandErrorStatus } from "./command-errors";
+import {
+  commandErrorCode,
+  commandErrorStatus,
+  isNonRetryableAspectProtocolError,
+  resolveAspectHttpError,
+  type AspectHttpErrorDetail,
+  type AspectHttpErrorResolution,
+  type AspectProtocolErrorCode,
+} from "./command-errors";
 import { compileHttpPolicies, type HttpPolicyRegistry } from "./http-policy";
 import {
   ApplicationError,
@@ -29,15 +37,22 @@ import {
 } from "./runtime-core";
 export {
   ApplicationError,
+  commandErrorCode,
+  commandErrorStatus,
   createSupaCloudRequestContext,
   EXECUTION_ID_HEADER,
   httpRequestId,
   IDEMPOTENCY_KEY_HEADER,
+  isNonRetryableAspectProtocolError,
   requireTrustedIdentity,
+  resolveAspectHttpError,
   VERIFIED_JWT_SUBJECT_HEADER,
 };
 export type {
   ApplicationErrorOptions,
+  AspectHttpErrorDetail,
+  AspectHttpErrorResolution,
+  AspectProtocolErrorCode,
   PublicApplicationError,
   SupaCloudRequestContext,
   TrustedRequestIdentity,
@@ -1397,7 +1412,7 @@ function isElysiaStreamIterable(value: unknown): value is AsyncIterable<unknown>
     || typeof (value as Iterable<unknown>)[Symbol.iterator] === "function";
 }
 
-function formatElysiaSanitizedSseError(error: unknown): string {
+export function formatElysiaSanitizedSseError(error: unknown): string {
   const protocolCode = commandErrorCode(error);
   if (protocolCode) {
     return `event: __error\ndata: ${JSON.stringify({
@@ -1406,6 +1421,16 @@ function formatElysiaSanitizedSseError(error: unknown): string {
       message: protocolCode,
       status: commandErrorStatus(protocolCode),
       metadata: commandFailureMetadata(protocolCode),
+    })}\n\n`;
+  }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      status: aspectError.status,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
     })}\n\n`;
   }
   if (isPublicApplicationError(error)) {
@@ -2341,6 +2366,15 @@ export function defaultErrorResponse(
     }, {
       status: commandErrorStatus(protocolCode),
     });
+  }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return Response.json({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
+    }, { status: aspectError.status });
   }
   if (isPublicApplicationError(error)) {
     return Response.json({

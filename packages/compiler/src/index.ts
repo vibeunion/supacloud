@@ -875,11 +875,18 @@ export {
 export type { UnusedStaticAspectScanInput } from "./aspect-immutability";
 export type { ArchitectureLayerSpec } from "./architecture-governance";
 export {
+  applyContractRuleAtRelativePath,
+  applyContractRuleToJsonSchema,
   collectEffectiveContractSpecs,
   contractAspectExportName,
+  deepMergeJsonSchemaConstraints,
   resolveAutoWovenContractRefsForGraph,
+  resolveRouteContractProjection,
 } from "./contract-codegen";
-export type { ResolvedAutoWovenContracts } from "./contract-codegen";
+export type {
+  ResolvedAutoWovenContracts,
+  ResolvedRouteContractProjection,
+} from "./contract-codegen";
 export {
   computeApplicationCodeMetrics,
   countEffectiveLinesOfCode,

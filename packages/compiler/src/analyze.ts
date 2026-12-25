@@ -69,6 +69,7 @@ import {
   decoratorArguments,
   decoratorObjectArg,
   descendantsOfKind,
+  extractClassHeritageContract,
   findDecorator,
   getProp,
   hasDestroyHook,
@@ -601,6 +602,7 @@ async function analyzeProjectNow(
       const injectable = (await parseInjectableOptions(classInfo.decl, ctx));
       if (injectable?.providedIn === "root") {
         const { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing } = await classDeps(classInfo.decl, ctx);
+        const rootHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
         const file = sourcePath(ctx.rootDir, classInfo.file);
         const line = lineOf(classInfo.decl);
         if (missing) {
@@ -623,6 +625,7 @@ async function analyzeProjectNow(
           ...(injectable.experimental ? { experimental: injectable.experimental } : {}),
           ...(hasDestroyHook(classInfo.decl) ? { hasOnDestroy: true } : {}),
           ...(hasInitHook(classInfo.decl) ? { hasOnInit: true } : {}),
+          ...rootHeritage,
           exported: true,
           file,
           line,
@@ -685,11 +688,13 @@ async function analyzeProjectNow(
             `command ${standaloneName}`,
             ctx,
           );
+          const standaloneHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
           standaloneCommands.push({
             className: classInfo.decl.name?.text ?? name,
             name: standaloneName,
             file: sourcePath(ctx.rootDir, classInfo.file),
             line: lineOf(classInfo.decl),
+            ...standaloneHeritage,
             ...standaloneSchemas,
             ...(permission === undefined ? {} : { permission }),
             ...(rpc === undefined ? {} : { rpc }),
@@ -1190,6 +1195,7 @@ async function parseModule(
     if (registeredProvider) continue;
     const deps = (await classDeps(decl, ctx));
     const injectable = (await parseInjectableOptions(decl, ctx));
+    const jobProvHeritage = await extractClassHeritageContract(decl, ctx);
     const scope = injectable?.scope ?? "job";
     providers.push({
       token: className,
@@ -1207,6 +1213,7 @@ async function parseModule(
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
       ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
+      ...jobProvHeritage,
       exported: exportsSet.has(className),
       file: sourcePath(ctx.rootDir, decl.getSourceFile().fileName),
       line: lineOf(decl),
@@ -1295,11 +1302,13 @@ async function parseModule(
         ));
         rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, cmdFile, lineOf(cls));
         const tenantScope = commandModeProp(meta, "tenantScope");
+        const cmdHeritage = await extractClassHeritageContract(cls, ctx);
         commands.push({
           className: cls.name?.text ?? "<anonymous>",
           name: commandName,
           file: cmdFile,
           line: lineOf(cls),
+          ...cmdHeritage,
           ...cmdSchemas,
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
@@ -1401,6 +1410,7 @@ async function parseModule(
         const schedule = parseScheduleObj(scheduleDec ? decoratorObjectArg(scheduleDec) : undefined) ?? parseScheduleObj(inlineSchedObj);
         const jobFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
         const jobRebac = parseRequirePermissionDecorator(cls, jobFile);
+        const jobHeritage = await extractClassHeritageContract(cls, ctx);
         jobs.push({
           className,
           name: stringLiteralProp(meta, "name") ?? className,
@@ -1416,6 +1426,7 @@ async function parseModule(
           ...(jobRebac ? { rebac: jobRebac } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
           ...(jobExperimental ? { experimental: jobExperimental } : {}),
+          ...jobHeritage,
           file: jobFile,
           line: lineOf(cls),
         });
@@ -1703,6 +1714,7 @@ async function parseModuleFabric(
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
             "codeMetrics",
+            "requireImplementContracts",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -2007,6 +2019,47 @@ async function parseModuleFabric(
       ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `module ${moduleName} fabric.verify.codeMetrics`)
       : undefined;
     if (cmExpr && codeMetrics === null) return undefined;
+    let requireImplementContracts: ModuleFabricVerifyNode["requireImplementContracts"];
+    const ricExpr = getProp(verifyExpr, "requireImplementContracts");
+    if (ricExpr) {
+      if (!ts.isArrayLiteralExpression(ricExpr) || ricExpr.elements.length === 0) {
+        return reportInvalid(ricExpr, `module ${moduleName} 的 fabric.verify.requireImplementContracts 必须是非空静态数组`);
+      }
+      const ricList: Array<NonNullable<ModuleFabricVerifyNode["requireImplementContracts"]>[number]> = [];
+      for (const [ricIdx, ricEl] of ricExpr.elements.entries()) {
+        const ricLabel = `module ${moduleName} fabric.verify.requireImplementContracts[${ricIdx}]`;
+        if (
+          !ts.isObjectLiteralExpression(ricEl)
+          || ricEl.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["target", "classNamePattern", "requireImplements", "requireExtends", "message"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(ricEl, `${ricLabel} 必须是静态对象字面量`);
+        }
+        const tRaw = stringLiteralProp(ricEl, "target");
+        if (tRaw !== "controller" && tRaw !== "command" && tRaw !== "job" && tRaw !== "provider") {
+          return reportInvalid(ricEl, `${ricLabel}.target 必须是 "controller" | "command" | "job" | "provider"`);
+        }
+        const classNamePattern = stringLiteralProp(ricEl, "classNamePattern")?.trim();
+        const requireImplements = readNonEmptyStringArray(ricEl, "requireImplements", ricLabel);
+        const requireExtends = readNonEmptyStringArray(ricEl, "requireExtends", ricLabel);
+        if (!requireImplements && !requireExtends) {
+          return reportInvalid(ricEl, `${ricLabel} 必须至少声明 requireImplements 或 requireExtends 之一`);
+        }
+        const ricMsg = stringLiteralProp(ricEl, "message")?.trim();
+        ricList.push({
+          target: tRaw,
+          ...(classNamePattern ? { classNamePattern } : {}),
+          ...(requireImplements ? { requireImplements } : {}),
+          ...(requireExtends ? { requireExtends } : {}),
+          ...(ricMsg ? { message: ricMsg } : {}),
+        });
+      }
+      requireImplementContracts = ricList;
+    }
     const resolvedVerifyScope: ModuleFabricScope | undefined =
       scopeRaw === "module" || scopeRaw === "importers" || scopeRaw === "module-and-importers"
         ? scopeRaw
@@ -2027,6 +2080,7 @@ async function parseModuleFabric(
       ...(requireQueueGovernance !== undefined ? { requireQueueGovernance } : {}),
       ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
+      ...(requireImplementContracts ? { requireImplementContracts } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
@@ -2116,6 +2170,8 @@ async function parseModuleFabric(
               "aspect",
               "operations",
               "excludeOperations",
+              "implements",
+              "extendsClasses",
               "httpMethods",
               "pathPrefixes",
               "operationPrefixes",
@@ -2173,6 +2229,8 @@ async function parseModuleFabric(
 
       const operations = readNonEmptyStringArray(rawEntry, "operations", label);
       const excludeOperations = readNonEmptyStringArray(rawEntry, "excludeOperations", label);
+      const weaveImplements = readNonEmptyStringArray(rawEntry, "implements", label);
+      const weaveExtendsClasses = readNonEmptyStringArray(rawEntry, "extendsClasses", label);
       const rawHttpMethods = readNonEmptyStringArray(rawEntry, "httpMethods", label);
       if (rawHttpMethods && rawHttpMethods.some((m) => !VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
         return reportInvalid(getProp(rawEntry, "httpMethods")!, `${label}.httpMethods 仅支持合法大写 HTTP 方法`);
@@ -2288,6 +2346,8 @@ async function parseModuleFabric(
         aspect: aspectSpec,
         ...(operations !== undefined ? { operations } : {}),
         ...(excludeOperations !== undefined ? { excludeOperations } : {}),
+        ...(weaveImplements !== undefined ? { implements: weaveImplements } : {}),
+        ...(weaveExtendsClasses !== undefined ? { extendsClasses: weaveExtendsClasses } : {}),
         ...(httpMethods !== undefined ? { httpMethods } : {}),
         ...(pathPrefixes !== undefined ? { pathPrefixes } : {}),
         ...(operationPrefixes !== undefined ? { operationPrefixes } : {}),

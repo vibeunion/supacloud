@@ -25,7 +25,7 @@ import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { renderTrustAxiomsManifest } from "./trust-axioms";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
-import { renderContractsModule } from "./contract-codegen";
+import { collectEffectiveContractSpecs, renderContractsModule } from "./contract-codegen";
 import { renderImagePresetsModule, renderStorageBucketsModule } from "./infra-governance";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
@@ -906,12 +906,14 @@ export function renderApplication(
   }
 
   // Stage 4: Public Contracts (SDK client.ts, OpenAPI 3.1, llms.txt, model-context.json, commands.ts, cache-tags.ts, api-smoke.ts)
+  const effectiveContracts = collectEffectiveContractSpecs(graph, options.contracts);
   const contractStageHash = computeContractStageSignature(graph);
   const shouldEmitTrustAxioms =
     options.generateTrustAxioms === true
     || (options.generateTrustAxioms !== false && existsSync(join(options.outDir, "trust-axioms.manifest.json")));
   const publicContractStageHash = digest(canonical({
     contractStageHash,
+    effectiveContracts,
     rootDir: options.rootDir,
     outDir: options.outDir,
     generateClient: Boolean(options.generateClient),
@@ -960,9 +962,15 @@ export function renderApplication(
       ? renderWebMcpModule(graph, {
           ...(options.webMcp ? { webMcp: options.webMcp } : {}),
           ...(options.catalog ? { catalog: options.catalog } : {}),
+          ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
         })
       : undefined;
-    openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
+    openApiCode = options.generateOpenApi
+      ? renderOpenApi(graph, {
+          ...options,
+          ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
+        })
+      : undefined;
     commandsCode = options.generateCommandContracts ? generateCommandContractsFromGraph(graph) : undefined;
     cacheTagsCode = options.generateCacheTags
       ? generateCacheTagsFromGraph(graph, options.catalog)
@@ -984,6 +992,7 @@ export function renderApplication(
       ...(options.openApi?.version === undefined ? {} : { version: options.openApi.version }),
       ...(options.openApi?.description === undefined ? {} : { description: options.openApi.description }),
       ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
+      ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
       ...(openApiCode === undefined ? {} : { openapiPath: "/openapi.json" }),
     };
     modelContextManifestJson = openApiCode === undefined
@@ -1419,8 +1428,8 @@ export function renderApplication(
     ...(permissionsManifestJson === undefined ? {} : { permissionsManifestJson }),
     ...(healthCode === undefined ? {} : { healthCode }),
     ...(piiCode === undefined ? {} : { piiCode }),
-    ...(options.contracts && options.contracts.length > 0
-      ? { contractsCode: renderContractsModule(options.contracts).code }
+    ...(effectiveContracts.length > 0
+      ? { contractsCode: renderContractsModule(effectiveContracts).code }
       : {}),
     ...(options.storageBuckets && options.storageBuckets.length > 0
       ? { storageBucketsCode: renderStorageBucketsModule(options.storageBuckets) }

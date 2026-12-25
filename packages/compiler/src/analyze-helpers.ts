@@ -2244,6 +2244,8 @@ export async function parseControllerFabric(
             "routeMethods",
             "requireOperationAspects",
             "codeMetrics",
+            "requireImplements",
+            "requireExtends",
             "severity",
             "message",
           ].includes(propertyName(prop.name)),
@@ -2314,6 +2316,18 @@ export async function parseControllerFabric(
       ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `controller ${controllerClassName} fabric.verify.codeMetrics`)
       : undefined;
     if (cmExpr && codeMetrics === null) return undefined;
+    const requireImplements = readNonEmptyStringArray(
+      verifyExpr,
+      "requireImplements",
+      `controller ${controllerClassName} fabric.verify`,
+    );
+    if (requireImplements === null) return undefined;
+    const requireExtends = readNonEmptyStringArray(
+      verifyExpr,
+      "requireExtends",
+      `controller ${controllerClassName} fabric.verify`,
+    );
+    if (requireExtends === null) return undefined;
     const message = stringLiteralProp(verifyExpr, "message")?.trim();
     const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
     const forbidUnguardedMutationRoute = booleanProp(verifyExpr, "forbidUnguardedMutationRoute");
@@ -2327,6 +2341,8 @@ export async function parseControllerFabric(
       ...(rawRouteMethods ? { routeMethods: rawRouteMethods as RouteNode["method"][] } : {}),
       ...(requireOperationAspects ? { requireOperationAspects } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
+      ...(requireImplements ? { requireImplements } : {}),
+      ...(requireExtends ? { requireExtends } : {}),
       ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),
       ...(message ? { message } : {}),
     };
@@ -2857,5 +2873,112 @@ export function parseRequirePermissionDecorator(
     source: "decorator",
     file,
     line: lineOf(target),
+  };
+}
+
+export interface ExtractedClassHeritage {
+  readonly extendsClass?: string;
+  readonly extendsClasses?: string[];
+  readonly implements?: string[];
+}
+
+function heritageTypeIdentifier(node: ts.ExpressionWithTypeArguments | ts.TypeReferenceNode): Identifier | undefined {
+  if (ts.isExpressionWithTypeArguments(node)) {
+    const expr = unwrapForwardRef(node.expression);
+    if (ts.isIdentifier(expr)) return expr;
+    if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.name)) return expr.name;
+    return undefined;
+  }
+  if (ts.isIdentifier(node.typeName)) return node.typeName;
+  return ts.isIdentifier(node.typeName.right) ? node.typeName.right : undefined;
+}
+
+/**
+ * Extracts transitive `extends` base class names and `implements` interface names
+ * (including super-interfaces via `interface A extends B`) from a `ClassDeclaration`
+ * with zero runtime reflection (`SC4252` & interface-targeted Fabric weaving).
+ */
+export async function extractClassHeritageContract(
+  cls: ClassDeclaration,
+  ctx: AnalysisContext,
+): Promise<ExtractedClassHeritage> {
+  const extendsSet = new Set<string>();
+  const implementsSet = new Set<string>();
+  let immediateBase: string | undefined;
+
+  const visitedClasses = new Set<ClassDeclaration>();
+  const visitedInterfaces = new Set<ts.InterfaceDeclaration>();
+
+  const walkInterface = async (iface: ts.InterfaceDeclaration): Promise<void> => {
+    if (visitedInterfaces.has(iface)) return;
+    visitedInterfaces.add(iface);
+    if (iface.name?.text) implementsSet.add(iface.name.text);
+    if (!iface.heritageClauses) return;
+    for (const clause of iface.heritageClauses) {
+      for (const hType of clause.types) {
+        const ident = heritageTypeIdentifier(hType);
+        if (!ident) continue;
+        implementsSet.add(ident.text);
+        const decls = await resolveDeclaration(ident, ctx);
+        for (const d of decls) {
+          if (ts.isInterfaceDeclaration(d)) {
+            await walkInterface(d);
+          } else if (ts.isTypeAliasDeclaration(d) && d.name?.text) {
+            implementsSet.add(d.name.text);
+          }
+        }
+      }
+    }
+  };
+
+  let current: ClassDeclaration | undefined = cls;
+  while (current && !visitedClasses.has(current)) {
+    visitedClasses.add(current);
+    let nextBaseDecl: ClassDeclaration | undefined;
+    if (current.heritageClauses) {
+      for (const clause of current.heritageClauses) {
+        if (clause.token === ts.SyntaxKind.ExtendsKeyword) {
+          const baseNode = clause.types[0];
+          if (!baseNode) continue;
+          const baseIdent = heritageTypeIdentifier(baseNode);
+          if (!baseIdent) continue;
+          const resolved = await resolveDeclaration(baseIdent, ctx);
+          const foundCls = resolved.find(ts.isClassDeclaration)
+            ?? ctx.classesByName.get(baseIdent.text)?.decl;
+          const canonicalName = foundCls?.name?.text ?? baseIdent.text;
+          if (current === cls && immediateBase === undefined) {
+            immediateBase = canonicalName;
+          }
+          extendsSet.add(canonicalName);
+          if (baseIdent.text !== canonicalName) extendsSet.add(baseIdent.text);
+          if (foundCls && !visitedClasses.has(foundCls)) {
+            nextBaseDecl = foundCls;
+          }
+        } else if (clause.token === ts.SyntaxKind.ImplementsKeyword) {
+          for (const implNode of clause.types) {
+            const implIdent = heritageTypeIdentifier(implNode);
+            if (!implIdent) continue;
+            implementsSet.add(implIdent.text);
+            const resolved = await resolveDeclaration(implIdent, ctx);
+            for (const d of resolved) {
+              if (ts.isInterfaceDeclaration(d)) {
+                await walkInterface(d);
+              } else if (ts.isClassDeclaration(d) && d.name?.text) {
+                implementsSet.add(d.name.text);
+              } else if (ts.isTypeAliasDeclaration(d) && d.name?.text) {
+                implementsSet.add(d.name.text);
+              }
+            }
+          }
+        }
+      }
+    }
+    current = nextBaseDecl;
+  }
+
+  return {
+    ...(immediateBase ? { extendsClass: immediateBase } : {}),
+    ...(extendsSet.size > 0 ? { extendsClasses: [...extendsSet] } : {}),
+    ...(implementsSet.size > 0 ? { implements: [...implementsSet] } : {}),
   };
 }

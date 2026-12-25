@@ -54,13 +54,21 @@ export interface AspectHttpErrorResolution {
   readonly details?: readonly AspectHttpErrorDetail[];
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
 }
 
-function extractPreconditionDetails(error: Record<string, unknown>): readonly AspectHttpErrorDetail[] | undefined {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !isUnknownArray(value);
+}
+
+function isErrorWithCodeRecord(value: unknown): value is Error & Record<string, unknown> {
+  return value instanceof Error && "code" in value;
+}
+
+function extractPreconditionDetails(error: Readonly<Record<string, unknown>>): readonly AspectHttpErrorDetail[] | undefined {
   const rawViolations = error["violations"];
-  if (Array.isArray(rawViolations)) {
+  if (isUnknownArray(rawViolations)) {
     const normalized: AspectHttpErrorDetail[] = [];
     for (const item of rawViolations) {
       if (!isPlainRecord(item)) continue;
@@ -97,18 +105,18 @@ function extractPreconditionDetails(error: Record<string, unknown>): readonly As
  * rejections across separate module instances.
  */
 export function resolveAspectHttpError(error: unknown): AspectHttpErrorResolution | undefined {
-  if (!(error instanceof Error) || !("code" in error)) return undefined;
+  if (!isErrorWithCodeRecord(error)) return undefined;
   if (
     error.name !== "AspectExecutionError"
     && error.name !== "ContractViolationError"
+    && error.name !== "CompiledContractError"
     && error.name !== "RoutePermissionDeniedError"
   ) {
     return undefined;
   }
-  const rec = error as unknown as Record<string, unknown>;
-  switch (rec["code"]) {
+  switch (error["code"]) {
     case "ASPECT_PRECONDITION_FAILED": {
-      const details = extractPreconditionDetails(rec);
+      const details = extractPreconditionDetails(error);
       return {
         status: 422,
         code: "ASPECT_PRECONDITION_FAILED",
@@ -166,5 +174,26 @@ export function resolveAspectHttpError(error: unknown): AspectHttpErrorResolutio
       };
     default:
       return undefined;
+  }
+}
+
+/**
+ * Classifies deterministic static aspect / contract / permission rejections that
+ * cannot succeed by re-delivering the identical queue claim payload, allowing queue
+ * workers to dead-letter immediately rather than burning `maxAttempts` retries.
+ * Transient resilience rejections (`ASPECT_RATE_LIMITED`, `ASPECT_BULKHEAD_REJECTED`,
+ * `ASPECT_CIRCUIT_OPEN`, `ASPECT_TIMEOUT`) remain retryable.
+ */
+export function isNonRetryableAspectProtocolError(error: unknown): boolean {
+  const resolved = resolveAspectHttpError(error);
+  if (!resolved) return false;
+  switch (resolved.code) {
+    case "ASPECT_PRECONDITION_FAILED":
+    case "ASPECT_CACHE_IDENTITY_REQUIRED":
+    case "ROUTE_PERMISSION_DENIED":
+    case "ROUTE_PERMISSION_MISSING":
+      return true;
+    default:
+      return false;
   }
 }

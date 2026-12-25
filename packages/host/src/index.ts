@@ -28,6 +28,7 @@ export {
 export {
   commandErrorCode,
   commandErrorStatus,
+  isNonRetryableAspectProtocolError,
   resolveAspectHttpError,
 } from "./command-errors.js";
 export type {

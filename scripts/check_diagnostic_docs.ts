@@ -252,6 +252,18 @@ export class OrdersController {
   ],
 });
 // @Module({ name: "public-portal", tags: ["public-surface"], imports: [BillingInternalModule] }) violates cannot-be-used-from.`,
+  SC4252: `defineSupacloudConfig({
+  architectureRules: [
+    {
+      id: "auditable-financial-commands",
+      kind: "implement-contract",
+      target: "command",
+      modules: ["billing"],
+      requireImplements: ["AuditableFinancialCommand"],
+    },
+  ],
+});
+// @Command({ name: "billing.capture" }) export class CapturePaymentCommand {} violates implement-contract.`,
   SC4249: `@Controller({
   path: "/orders",
   fabric: defineControllerFabric({
@@ -1091,6 +1103,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4251") return "Remove the forbidden module/token/import dependency from the excluded consumer module or tag (or apply the remove_module_import quickfix).";
+  if (entry.code === "SC4252") return "Implement the required TypeScript interface(s) and/or extend the required base class on the matching @Controller, @Command, @Job, or @Injectable class.";
   if (entry.code === "SC4249") return "Decompose complex modules, controllers, handlers, commands, or jobs so LOC, statement count, cyclomatic complexity, parameter count, and constructor dependency count stay within configured codeMetrics thresholds.";
   if (entry.code === "SC4244") return "Remove synchronous heavy media imports, process_immediately: true, and unbounded inline base64 JSON payloads from controllers; use Rust image-gateway signed URLs or async Media Pipeline / Storage uploads.";
   if (entry.code === "SC4245") return "Declare idempotency: \"required\", explicit timeoutSec, and any required static aspect roles on queue-consuming @Job handlers.";
