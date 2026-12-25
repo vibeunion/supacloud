@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/vibeunion/supacloud/compare/approval-v0.5.0...approval-v0.5.1) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
 ## [0.5.0](https://github.com/vibeunion/supacloud/compare/approval-v0.4.0...approval-v0.5.0) (2026-12-24)
 
 

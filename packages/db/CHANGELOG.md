@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.45.2](https://github.com/vibeunion/supacloud/compare/db-v0.45.1...db-v0.45.2) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+
+### Miscellaneous Chores
+
+* **governance:** encode AGENTS.md structural guardrails and empirical vibecoding checks ([#3511](https://github.com/vibeunion/supacloud/issues/3511)) ([5ac1234](https://github.com/vibeunion/supacloud/commit/5ac12349c0313d2dc0144890e620462641d68aad))
+
 ## [0.45.1](https://github.com/vibeunion/supacloud/compare/db-v0.45.0...db-v0.45.1) (2026-12-25)
 
 
