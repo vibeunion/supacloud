@@ -131,7 +131,7 @@
     "rxjs": "7.8.2"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite": "0.6.4",
     "@types/bun": "^1.5.0",
     "@supabase/supabase-js": "^2.118.0",
     "typescript": "7.1.2",
