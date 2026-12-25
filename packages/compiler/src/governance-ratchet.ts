@@ -381,6 +381,20 @@ function astNumberOf(node: ConfigAstNode | undefined): number | undefined {
   return node?.kind === "number" && Number.isFinite(node.value) ? node.value : undefined;
 }
 
+function astLiteralSetOf(node: ConfigAstNode | undefined): Set<string> | undefined {
+  const arr = astArrayOf(node);
+  if (!arr) return undefined;
+  const out = new Set<string>();
+  for (const item of arr) {
+    if (item.kind === "string" || item.kind === "boolean") {
+      out.add(JSON.stringify(item.value));
+    } else if (item.kind === "number" && Number.isFinite(item.value)) {
+      out.add(JSON.stringify(item.value));
+    }
+  }
+  return out;
+}
+
 function astStringSetOf(node: ConfigAstNode | undefined): Set<string> | undefined {
   const arr = astArrayOf(node);
   if (!arr) return undefined;
@@ -1231,6 +1245,19 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         });
       }
     }
+    if (
+      parseBooleanSetting(base, "strictExplicitAspectOrder") === true
+      && parseBooleanSetting(curr, "strictExplicitAspectOrder") !== true
+    ) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected disabling strictExplicitAspectOrder.",
+        suggestion: "Keep strictExplicitAspectOrder enabled instead of downgrading SC4038 to warnings.",
+      });
+    }
 
     const baseDbMode = parseDbGovernanceField(base, "mode");
     const currDbMode = parseDbGovernanceField(curr, "mode");
@@ -1652,7 +1679,11 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               }
               const bMult = astNumberOf(baseFo.get("multipleOf"));
               const cMult = astNumberOf(currFo.get("multipleOf"));
-              if (bMult !== undefined && (cMult === undefined || Math.abs((cMult / bMult) - Math.round(cMult / bMult)) > 1e-9)) {
+              if (
+                bMult !== undefined
+                && bMult > 0
+                && (cMult === undefined || cMult <= 0 || Math.abs((cMult / bMult) - Math.round(cMult / bMult)) > 1e-9)
+              ) {
                 diagnostics.push({
                   severity: "error",
                   code: "ratchet-governance-downgrade",
@@ -1661,6 +1692,36 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                   message: `Governance ratchet rejected relaxing "multipleOf" on field "${p}" in contract validator "${validatorName}" (${bMult} -> ${cMult ?? "removed"}).`,
                   suggestion: "Keep multipleOf an integer multiple of the baseline step.",
                 });
+              }
+              const bOneOf = astLiteralSetOf(baseFo.get("oneOf"));
+              if (bOneOf && bOneOf.size > 0) {
+                const cOneOf = astLiteralSetOf(currFo.get("oneOf"));
+                const widened = !cOneOf || cOneOf.size === 0 || [...cOneOf].some((lit) => !bOneOf.has(lit));
+                if (widened) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected widening or removing "oneOf" on field "${p}" in contract validator "${validatorName}".`,
+                    suggestion: "Keep oneOf values within the baseline allowed literal set.",
+                  });
+                }
+              }
+              const bNotOneOf = astLiteralSetOf(baseFo.get("notOneOf"));
+              if (bNotOneOf && bNotOneOf.size > 0) {
+                const cNotOneOf = astLiteralSetOf(currFo.get("notOneOf"));
+                const shrunk = !cNotOneOf || [...bNotOneOf].some((lit) => !cNotOneOf.has(lit));
+                if (shrunk) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected shrinking or removing "notOneOf" on field "${p}" in contract validator "${validatorName}".`,
+                    suggestion: "Preserve all baseline disallowed literals in notOneOf.",
+                  });
+                }
               }
               for (const strKey of ["pattern", "lessThanField", "lessThanOrEqualField", "greaterThanField", "greaterThanOrEqualField", "equalsField", "notEqualsField"] as const) {
                 const bStr = astStringOf(baseFo.get(strKey));

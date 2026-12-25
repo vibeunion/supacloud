@@ -1583,4 +1583,30 @@ test("Wave 7: cache key field projection, defineTransitiveModuleFabric, DI-backe
       async () => frozenCmdOut,
     ),
   ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+
+  // Combined dotted includeFields + excludeFields does not leak excluded nested field or mutate input
+  const nestedInput = { meta: { user: { id: "u1", secret: "s1" } }, extra: true };
+  const kCombo1 = createDeterministicCacheKey("users.get", nestedInput, {
+    includeFields: ["meta.user"],
+    excludeFields: ["meta.user.secret"],
+  });
+  const kCombo2 = createDeterministicCacheKey(
+    "users.get",
+    { meta: { user: { id: "u1", secret: "s2" } }, extra: false },
+    {
+      includeFields: ["meta.user"],
+      excludeFields: ["meta.user.secret"],
+    },
+  );
+  expect(kCombo1).toBe(kCombo2);
+  expect(nestedInput.meta.user.secret).toBe("s1");
+
+  // Cross-field ordering fails closed on mismatched types (parity with AOT contract-codegen)
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "trade.place", input: { lotSize: 100, currency: "USD", minPrice: "5", maxPrice: 10 } },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
 });

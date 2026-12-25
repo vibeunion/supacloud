@@ -744,4 +744,252 @@ export class TradesModule {}
     expect(sc4230Msgs.some((m) => m.includes('lowering "min"'))).toBe(true);
     expect(sc4230Msgs.some((m) => m.includes('relaxing "multipleOf"'))).toBe(true);
   }, 30_000);
+
+  test("Review fixes: transitive weave QuickFix, injectable cache SC4044/SC4045, notOneOf SC6015, and hardened SC4230 ratchet", async () => {
+    const dir = await makeTempDir("sc-metalama-w7-fixes-");
+    linkWorkspacePackages(dir);
+    await writeFile(
+      join(dir, "tsconfig.json"),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            experimentalDecorators: true,
+            strict: true,
+            skipLibCheck: true,
+          },
+          include: ["src/**/*.ts"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const files: Record<string, string> = {
+      // Anonymous weave rule & scope: "module-and-importers" rule in defineTransitiveModuleFabric
+      "src/sdk-a.module.ts": `import { Module } from "@supacloud/app/core";
+import { defineTransitiveModuleFabric } from "@supacloud/app/aspects";
+
+@Module({
+  name: "sdk-a",
+  fabric: defineTransitiveModuleFabric({
+    weave: [
+      { target: "route", aspect: { name: "defaultRateLimitAspect", from: "@supacloud/app/aspects" } },
+    ],
+  }),
+})
+export class SdkAModule {}
+`,
+      "src/sdk-b.module.ts": `import { Module } from "@supacloud/app/core";
+import { defineTransitiveModuleFabric } from "@supacloud/app/aspects";
+
+@Module({
+  name: "sdk-b",
+  fabric: defineTransitiveModuleFabric({
+    weave: [
+      { id: "shared-rl", scope: "module-and-importers", target: "route", aspect: { name: "defaultRateLimitAspect", from: "@supacloud/app/aspects" } },
+    ],
+  }),
+})
+export class SdkBModule {}
+`,
+      "src/consumer.module.ts": `import { Controller, Get, Module } from "@supacloud/app/core";
+import { SdkAModule } from "./sdk-a.module";
+import { SdkBModule } from "./sdk-b.module";
+
+@Controller("/c")
+export class ConsumerController {
+  @Get("/", { auth: "public", effect: false })
+  ping() { return { ok: true }; }
+}
+
+@Module({
+  name: "consumer",
+  imports: [SdkAModule, SdkBModule],
+  controllers: [ConsumerController],
+})
+export class ConsumerModule {}
+`,
+    };
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = join(dir, rel);
+      mkdirSync(join(abs, ".."), { recursive: true });
+      await writeFile(abs, content, "utf8");
+    }
+
+    const conflictRes = await compileProject(
+      compileOptionsFromConfig(
+        defineSupacloudConfig({
+          root: "src",
+          outDir: "generated",
+          governance: "starter",
+          requireRouteContracts: false,
+          detectOrphanModules: false,
+        }),
+        dir,
+      ),
+    );
+    const sc4033 = conflictRes.diagnostics.find((d) => d.errorCode === "SC4033");
+    expect(sc4033).toBeDefined();
+    expect(sc4033?.fix?.type).toBe("remove_fabric_weave_rule");
+    const fixedB = await applyDiagnosticFix(sc4033!.fix!, { rootDir: join(dir, "src"), dryRun: false });
+    expect(fixedB.changed).toBe(true);
+
+    // Also verify anonymous weave rule removal on sdk-a works directly
+    const fixedA = await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "sdk-a.module.ts",
+        policyId: "module:sdk-a#0",
+        fabricId: "transitive-module:sdk-a",
+        targetModule: "sdk-a",
+      },
+      { rootDir: join(dir, "src"), dryRun: true },
+    );
+    expect(fixedA.changed).toBe(true);
+    expect(fixedA.content).not.toContain("defaultRateLimitAspect");
+
+    // Verify SC4044 & SC4045 fire on injectableReadCacheAspect / injectableCacheInvalidationAspect
+    const cacheDir = await makeTempDir("sc-metalama-w7-cache-gov-");
+    linkWorkspacePackages(cacheDir);
+    await writeFile(
+      join(cacheDir, "tsconfig.json"),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            experimentalDecorators: true,
+            strict: true,
+            skipLibCheck: true,
+          },
+          include: ["src/**/*.ts"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    mkdirSync(join(cacheDir, "src"), { recursive: true });
+    await writeFile(
+      join(cacheDir, "src/cache.schemas.ts"),
+      `export const ItemBody = {
+  type: "object",
+  properties: { symbol: { type: "string" } },
+  required: ["symbol"],
+  additionalProperties: false,
+} as const;
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(cacheDir, "src/cache.module.ts"),
+      `import { Body, Controller, Get, Module, Post } from "@supacloud/app/core";
+import {
+  READ_CACHE_STORE,
+  createInMemoryReadCacheStore,
+  injectableCacheInvalidationAspect,
+  injectableReadCacheAspect,
+} from "@supacloud/app/aspects";
+import { ItemBody } from "./cache.schemas";
+
+@Controller("/items")
+export class ItemsController {
+  @Get("/", {
+    auth: "authenticated",
+    effect: false,
+    aspects: [injectableReadCacheAspect({ ttlSeconds: 0, varyBy: "public" })],
+  })
+  async list() { return { ok: true }; }
+
+  @Post("/", {
+    auth: "authenticated",
+    effect: false,
+    body: ItemBody,
+    aspects: [injectableCacheInvalidationAspect({ tags: ["items:*"] })],
+  })
+  async create(@Body() body: { readonly symbol: string }) { return body; }
+}
+
+@Module({
+  name: "items",
+  controllers: [ItemsController],
+  providers: [{ provide: READ_CACHE_STORE, useValue: createInMemoryReadCacheStore() }],
+})
+export class ItemsModule {}
+`,
+      "utf8",
+    );
+
+    const cacheRes = await compileProject(
+      compileOptionsFromConfig(
+        defineSupacloudConfig({
+          root: "src",
+          outDir: "generated",
+          governance: "starter",
+          requireRouteContracts: false,
+          detectOrphanModules: false,
+        }),
+        cacheDir,
+      ),
+    );
+    expect(cacheRes.diagnostics.some((d) => d.errorCode === "SC4044" && d.message.includes("ttlSeconds"))).toBe(true);
+    expect(cacheRes.diagnostics.some((d) => d.errorCode === "SC4044" && d.message.includes('varyBy: "public"'))).toBe(true);
+    expect(cacheRes.diagnostics.some((d) => d.errorCode === "SC4045" && d.message.includes("items:*"))).toBe(true);
+
+    // Verify SC6015 for incompatible notOneOf literal type against schema
+    const notOneOfDiags = validateContractsAgainstGraph(
+      [
+        {
+          name: "badNotOneOf",
+          target: { route: "POST /items" },
+          fields: [{ path: "symbol", notOneOf: [123] }],
+        },
+      ],
+      cacheRes.graph,
+    );
+    expect(notOneOfDiags.some((d) => d.errorCode === "SC6015" && d.message.includes("notOneOf"))).toBe(true);
+
+    // Verify hardened SC4230 ratchet checks: multipleOf: 0, widening oneOf, shrinking notOneOf, strictExplicitAspectOrder
+    const ratchetBase = `export default {
+  governance: "standard",
+  strictExplicitAspectOrder: true,
+  contracts: [
+    {
+      name: "orders",
+      fields: [
+        { path: "qty", multipleOf: 10 },
+        { path: "status", oneOf: ["open", "closed"], notOneOf: ["banned", "legacy"] },
+      ],
+    },
+  ],
+};`;
+    const ratchetWeak = `export default {
+  governance: "standard",
+  strictExplicitAspectOrder: false,
+  contracts: [
+    {
+      name: "orders",
+      fields: [
+        { path: "qty", multipleOf: 0 },
+        { path: "status", oneOf: ["open", "closed", "override"], notOneOf: ["banned"] },
+      ],
+    },
+  ],
+};`;
+    const ratchetRes = checkGovernanceRatchet({
+      baseConfigSource: ratchetBase,
+      currentConfigSource: ratchetWeak,
+    });
+    expect(ratchetRes.ok).toBe(false);
+    const msgs = ratchetRes.diagnostics.filter((d) => d.errorCode === "SC4230").map((d) => d.message);
+    expect(msgs.some((m) => m.includes("strictExplicitAspectOrder"))).toBe(true);
+    expect(msgs.some((m) => m.includes('relaxing "multipleOf"'))).toBe(true);
+    expect(msgs.some((m) => m.includes('widening or removing "oneOf"'))).toBe(true);
+    expect(msgs.some((m) => m.includes('shrinking or removing "notOneOf"'))).toBe(true);
+  }, 35_000);
 });

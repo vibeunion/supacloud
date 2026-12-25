@@ -2546,7 +2546,7 @@
     {
       "name": "OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES",
       "kind": "value",
-      "signature": "export declare const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: any;"
+      "signature": "export declare const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string>;"
     },
     {
       "name": "parseApplicationDevelopmentContext",

@@ -223,7 +223,7 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
 ]);
 
 /** Built-in parameterized aspect factories whose options argument is optional (`factory()` valid without args). */
-export const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES = new Set<string>([
+export const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string> = new Set<string>([
   "injectableReadCacheAspect",
   "injectableCacheInvalidationAspect",
   "injectableRateLimitAspect",

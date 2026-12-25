@@ -237,6 +237,18 @@ function checkRuleTypeCompatibility(
         return `oneOf literal values are incompatible with field of type "${fieldKind}"`;
       }
     }
+    if (rule.notOneOf !== undefined) {
+      const mismatch = rule.notOneOf.some((lit) => {
+        if (fieldKind === "string") return typeof lit !== "string";
+        if (fieldKind === "boolean") return typeof lit !== "boolean";
+        if (fieldKind === "number") return typeof lit !== "number";
+        if (fieldKind === "integer") return typeof lit !== "number" || !Number.isInteger(lit);
+        return true;
+      });
+      if (mismatch) {
+        return `notOneOf literal values are incompatible with field of type "${fieldKind}"`;
+      }
+    }
   }
   if (lookupPeerKind) {
     for (const [key, op] of CROSS_FIELD_KEYS) {

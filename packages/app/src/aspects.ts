@@ -488,6 +488,15 @@ function projectCacheKeyValue(value: unknown, options?: DeterministicCacheKeyOpt
       delete working[trimmed];
       if (trimmed.includes(".")) {
         deleteDotPathMutable(working, trimmed.split(".").filter(Boolean), 0);
+        for (const k of Object.keys(working)) {
+          if (!trimmed.startsWith(`${k}.`)) continue;
+          const nested = working[k];
+          if (nested !== null && typeof nested === "object" && !Array.isArray(nested) && !(nested instanceof Date)) {
+            const clone = { ...(nested as Record<string, unknown>) };
+            deleteDotPathMutable(clone, trimmed.slice(k.length + 1).split(".").filter(Boolean), 0);
+            working[k] = clone;
+          }
+        }
       }
     }
   }
@@ -1139,46 +1148,54 @@ function checkSingleContractValue(
   }
   if (rule.lessThanField !== undefined) {
     const peer = readScalarContractPath(rootValue, rule.lessThanField);
-    if (peer !== undefined && peer !== null) {
-      if (typeof value === "number" && typeof peer === "number" && !(value < peer)) {
-        return fail(`must be < "${rule.lessThanField}"`);
-      }
-      if (typeof value === "string" && typeof peer === "string" && !(value < peer)) {
-        return fail(`must be < "${rule.lessThanField}"`);
-      }
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value < peer)
+        || (typeof value === "string" && typeof peer === "string" && value < peer)
+      )
+    ) {
+      return fail(`must be < "${rule.lessThanField}"`);
     }
   }
   if (rule.lessThanOrEqualField !== undefined) {
     const peer = readScalarContractPath(rootValue, rule.lessThanOrEqualField);
-    if (peer !== undefined && peer !== null) {
-      if (typeof value === "number" && typeof peer === "number" && !(value <= peer)) {
-        return fail(`must be <= "${rule.lessThanOrEqualField}"`);
-      }
-      if (typeof value === "string" && typeof peer === "string" && !(value <= peer)) {
-        return fail(`must be <= "${rule.lessThanOrEqualField}"`);
-      }
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value <= peer)
+        || (typeof value === "string" && typeof peer === "string" && value <= peer)
+      )
+    ) {
+      return fail(`must be <= "${rule.lessThanOrEqualField}"`);
     }
   }
   if (rule.greaterThanField !== undefined) {
     const peer = readScalarContractPath(rootValue, rule.greaterThanField);
-    if (peer !== undefined && peer !== null) {
-      if (typeof value === "number" && typeof peer === "number" && !(value > peer)) {
-        return fail(`must be > "${rule.greaterThanField}"`);
-      }
-      if (typeof value === "string" && typeof peer === "string" && !(value > peer)) {
-        return fail(`must be > "${rule.greaterThanField}"`);
-      }
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value > peer)
+        || (typeof value === "string" && typeof peer === "string" && value > peer)
+      )
+    ) {
+      return fail(`must be > "${rule.greaterThanField}"`);
     }
   }
   if (rule.greaterThanOrEqualField !== undefined) {
     const peer = readScalarContractPath(rootValue, rule.greaterThanOrEqualField);
-    if (peer !== undefined && peer !== null) {
-      if (typeof value === "number" && typeof peer === "number" && !(value >= peer)) {
-        return fail(`must be >= "${rule.greaterThanOrEqualField}"`);
-      }
-      if (typeof value === "string" && typeof peer === "string" && !(value >= peer)) {
-        return fail(`must be >= "${rule.greaterThanOrEqualField}"`);
-      }
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value >= peer)
+        || (typeof value === "string" && typeof peer === "string" && value >= peer)
+      )
+    ) {
+      return fail(`must be >= "${rule.greaterThanOrEqualField}"`);
     }
   }
   if (rule.equalsField !== undefined) {
