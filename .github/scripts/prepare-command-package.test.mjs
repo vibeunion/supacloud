@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertElysiaAppPublication, assertPublishedDependencies, prepareCommandPackage } from './prepare-command-package.mjs';
+import { assertElysiaAppPublication, assertPublishedDependencies, cliRegistryReadinessSpecs, prepareCommandPackage } from './prepare-command-package.mjs';
 import { REGISTRY_RETRY_DELAYS_MS, waitForRegistryTarball } from './npm-registry-visibility.mjs';
 import { resolveManagementRecovery } from './recover-management-release.mjs';
 import { publishNpmPackage } from './publish-npm-package.mjs';
@@ -481,6 +481,14 @@ test('non-404 registry errors fail immediately', async () => {
 const compilerSpec = '@supacloud/compiler@0.62.8';
 const compilerDownload404 = Object.assign(new Error('npm pack failed'), {
   stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@supacloud/compiler/-/compiler-0.62.8.tgz',
+});
+
+test('CLI publication waits for compiler and host tarballs before installing rewritten dependencies', () => {
+  const readiness = cliRegistryReadinessSpecs(new Map([
+    ['@supacloud/compiler', { name: '@supacloud/compiler', version: '0.104.0' }],
+    ['@supacloud/host', { name: '@supacloud/host', version: '0.9.0' }],
+  ]));
+  assert.deepEqual(readiness, ['@supacloud/compiler@0.104.0', '@supacloud/host@0.9.0']);
 });
 
 test('CLI compiler readiness waits for the tarball, not just version metadata', async () => {

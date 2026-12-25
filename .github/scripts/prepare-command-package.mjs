@@ -120,6 +120,21 @@ function readElysiaDist(directory) {
   return texts.join('\n');
 }
 
+/**
+ * Registry tarballs the CLI install must resolve after manifest rewriting:
+ * compiler is a ranged runtime dependency and host is a local devDependency
+ * rewritten to an exact version. Either sibling may still be publishing in an
+ * overlapping release workflow.
+ * @param {ReadonlyMap<string, unknown>} siblings
+ * @returns {string[]}
+ */
+export function cliRegistryReadinessSpecs(siblings) {
+  return ['compiler', 'host'].map((directory) => {
+    const name = `@supacloud/${directory}`;
+    return `${name}@${packageVersion(siblings.get(name), name)}`;
+  });
+}
+
 /** @param {unknown} stdout @param {string} label */
 function parseNpmJson(stdout, label) {
   if (typeof stdout !== 'string' || stdout.trim() === '') throw new Error(`npm returned no ${label}`);
@@ -183,9 +198,9 @@ async function prepare(directory = process.cwd()) {
   for (const name of directories) siblings.set(packageName(name), await readJson(resolve(root, name, 'package.json')));
   const result = prepareCommandPackage(candidate, siblings);
   if (candidate['name'] === '@supacloud/cli') {
-    const compiler = '@supacloud/compiler';
-    const version = packageVersion(siblings.get(compiler), compiler);
-    await waitForRegistryTarball(`${compiler}@${version}`, (arguments_) => run('npm', arguments_));
+    for (const spec of cliRegistryReadinessSpecs(siblings)) {
+      await waitForRegistryTarball(spec, (arguments_) => run('npm', arguments_));
+    }
   }
   await assertPublishedDependencies(result.required);
   if (candidate['name'] === '@supacloud/elysia' || candidate['name'] === '@supacloud/host') await assertElysiaAppPublication(directory, result.package);
