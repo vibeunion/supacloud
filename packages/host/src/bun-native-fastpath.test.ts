@@ -984,6 +984,16 @@ describe("bun-native fast-path optimizations", () => {
       }));
       expect(fbRes.status).toBe(200);
       expect(await fbRes.json()).toEqual({ custom: "hello", sid: "s_42" });
+
+      const headMeRes = await app.routes["/uauth/me"]!["HEAD"]!(
+        new Request("http://localhost/uauth/me", {
+          method: "HEAD",
+          headers: { authorization: "Bearer rw" },
+        }),
+      );
+      expect(headMeRes.status).toBe(200);
+      expect(headMeRes.headers.get("content-type")).toContain("application/json");
+      expect(await headMeRes.text()).toBe("");
     } finally {
       await app.destroy();
     }

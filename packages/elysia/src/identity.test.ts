@@ -191,3 +191,69 @@ test("resolveAccess receives verified claims, preserves custom TAccess propertie
     code: "APPLICATION_ACCESS_UNAVAILABLE",
   });
 });
+
+test("supports synchronous pinned CryptoKey resolvers, RS256 2048-bit verification, incompatible CryptoKey 503 sanitization, and lazy memoized correlation IDs", async () => {
+  const rsaKeys = await generateKeyPair("RS256", { modulusLength: 2048 });
+  const preFrozenPerms = Object.freeze(["profile:read", "profile:write"]);
+  const syncEs256Factory = createSupAuthRequestContext(options({
+    algorithms: ["ES256"],
+    keyResolver: () => keys.publicKey as CryptoKey,
+    resolveAccess: async () => ({
+      projectId: "app-a",
+      tenantId: "tenant-a",
+      permissions: preFrozenPerms,
+    }),
+  }));
+
+  const signedEs256 = await token({ sid: "sess_sync_es256" });
+  const reqAutoUuid = new Request("https://app.example/reviews", {
+    headers: { authorization: `Bearer ${signedEs256}` },
+  });
+  const ctxAuto = await syncEs256Factory(reqAutoUuid);
+  expect("requestId" in ctxAuto).toBe(true);
+  const generatedFirst = ctxAuto.requestId;
+  expect(generatedFirst.length).toBeGreaterThan(10);
+  expect(ctxAuto.requestId).toBe(generatedFirst);
+  expect(ctxAuto.idempotencyKey).toBeUndefined();
+  expect(ctxAuto.access.permissions).toBe(preFrozenPerms);
+
+  const reqWithHeaders = new Request("https://app.example/reviews", {
+    headers: {
+      authorization: `Bearer ${signedEs256}`,
+      "x-sb-execution-id": "exec-corr-99",
+      "x-request-id": "req-fallback-1",
+      "idempotency-key": "idem-corr-99",
+    },
+  });
+  const ctxHeaders = await syncEs256Factory(reqWithHeaders);
+  expect(ctxHeaders.requestId).toBe("exec-corr-99");
+  expect(ctxHeaders.idempotencyKey).toBe("idem-corr-99");
+
+  const rsaFactory = createSupAuthRequestContext(options({
+    algorithms: ["RS256"],
+    keyResolver: () => rsaKeys.publicKey as CryptoKey,
+  }));
+  const signedRs256 = await new SignJWT({
+    sub: "rsa-person",
+    role: "authenticated",
+    client_id: "app-a",
+    iss: issuer,
+    aud: ["other-aud", "enterprise"],
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 60,
+  })
+    .setProtectedHeader({ alg: "RS256", kid: "rsa-1" })
+    .sign(rsaKeys.privateKey);
+  const rsaCtx = await rsaFactory(request(signedRs256));
+  expect(rsaCtx.identity.subject).toBe("rsa-person");
+
+  // Mismatched CryptoKey type (RSA key returned for an ES256 header) must sanitize to 503
+  const mismatchedKeyFactory = createSupAuthRequestContext(options({
+    algorithms: ["ES256"],
+    keyResolver: () => rsaKeys.publicKey as CryptoKey,
+  }));
+  await expect(mismatchedKeyFactory(request(signedEs256))).rejects.toMatchObject({
+    status: 503,
+    code: "AUTHENTICATION_UNAVAILABLE",
+  });
+});

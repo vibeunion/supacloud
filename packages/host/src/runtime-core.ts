@@ -177,17 +177,64 @@ function safeHeaderValue(value: string | null, maxLength: number): string | unde
   return value;
 }
 
+export function resolveLazyRequestId(request: Request): string {
+  const headers = request.headers;
+  return httpRequestId(request)
+    ?? safeHeaderValue(headers.get(EXECUTION_ID_HEADER), 256)
+    ?? safeHeaderValue(headers.get("x-request-id"), 256)
+    ?? crypto.randomUUID();
+}
+
+export function resolveLazyIdempotencyKey(request: Request): string | undefined {
+  return safeHeaderValue(request.headers.get(IDEMPOTENCY_KEY_HEADER), 512);
+}
+
 export function resolveRequestCorrelationIds(request: Request): {
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
 } {
-  const headers = request.headers;
-  const requestId = httpRequestId(request)
-    ?? safeHeaderValue(headers.get(EXECUTION_ID_HEADER), 256)
-    ?? safeHeaderValue(headers.get("x-request-id"), 256)
-    ?? crypto.randomUUID();
-  const idempotencyKey = safeHeaderValue(headers.get(IDEMPOTENCY_KEY_HEADER), 512);
-  return { requestId, idempotencyKey };
+  return {
+    requestId: resolveLazyRequestId(request),
+    idempotencyKey: resolveLazyIdempotencyKey(request),
+  };
+}
+
+const FROZEN_UNAUTHENTICATED_IDENTITY: TrustedRequestIdentity = Object.freeze({
+  authenticated: false,
+});
+
+class LazySupaCloudRequestContext implements SupaCloudRequestContext {
+  readonly request: Request;
+  readonly identity: TrustedRequestIdentity;
+  #requestId: string | undefined;
+  #idempotencyKeyResolved = false;
+  #idempotencyKey: string | undefined;
+
+  constructor(request: Request, identity: TrustedRequestIdentity) {
+    this.request = request;
+    this.identity = identity;
+  }
+
+  get requestId(): string {
+    let resolved = this.#requestId;
+    if (resolved === undefined) {
+      resolved = resolveLazyRequestId(this.request);
+      this.#requestId = resolved;
+    }
+    return resolved;
+  }
+
+  get idempotencyKey(): string | undefined {
+    if (!this.#idempotencyKeyResolved) {
+      this.#idempotencyKey = resolveLazyIdempotencyKey(this.request);
+      this.#idempotencyKeyResolved = true;
+    }
+    return this.#idempotencyKey;
+  }
+}
+
+export function createAnonymousSupaCloudRequestContext(request: Request): SupaCloudRequestContext {
+  return new LazySupaCloudRequestContext(request, FROZEN_UNAUTHENTICATED_IDENTITY);
 }
 
 function bearerToken(request: Request): string | undefined {
@@ -226,12 +273,13 @@ export const createSupaCloudRequestContext = (
     request.headers.get(VERIFIED_JWT_SUBJECT_HEADER),
     1_024,
   );
-  const accessToken = subject ? bearerToken(request) : undefined;
-  const { requestId, idempotencyKey } = resolveRequestCorrelationIds(request);
-
+  if (subject === undefined) {
+    return new LazySupaCloudRequestContext(request, FROZEN_UNAUTHENTICATED_IDENTITY);
+  }
+  const accessToken = bearerToken(request);
   const identity: TrustedRequestIdentity = {
-    authenticated: subject !== undefined,
-    ...(subject === undefined ? {} : { subject }),
+    authenticated: true,
+    subject,
   };
   if (accessToken !== undefined) {
     Object.defineProperty(identity, "accessToken", {
@@ -241,12 +289,7 @@ export const createSupaCloudRequestContext = (
     });
   }
 
-  return {
-    requestId,
-    request,
-    identity,
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-  };
+  return new LazySupaCloudRequestContext(request, identity);
 };
 
 export function requireTrustedIdentity(

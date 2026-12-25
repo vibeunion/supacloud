@@ -1,6 +1,6 @@
 import {
   ApplicationError,
-  createSupaCloudRequestContext,
+  createAnonymousSupaCloudRequestContext,
   type SupaCloudRequestContext,
 } from "./runtime-core.js";
 import { createSupAuthRequestContext, type SupAuthContextOptions, type SupAuthRequestContext } from "./identity.js";
@@ -127,8 +127,7 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
   const requestContext = async (request: Request): Promise<SupaCloudRequestContext | SupAuthRequestContext> => {
     verified.delete(request);
     if (!request.headers.has("authorization")) {
-      const base = createSupaCloudRequestContext(request);
-      return { ...base, identity: Object.freeze({ authenticated: false }) };
+      return createAnonymousSupaCloudRequestContext(request);
     }
     const context = await verify(request);
     verified.set(request, context);
