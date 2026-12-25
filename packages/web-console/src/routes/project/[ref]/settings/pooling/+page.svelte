@@ -1,7 +1,12 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { page } from "$app/state";
   import { onDestroy } from "svelte";
-  import { Loader2, Database, Copy, RefreshCw, Settings } from "lucide-svelte";
+  import { Copy, Loader2, RefreshCw } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import {
     loadProjectPoolingState,
@@ -47,7 +52,7 @@
     const ref = projectRef;
     scope += 1;
     copying = false;
-    load(ref);
+    void load(ref);
   });
 
   onDestroy(() => controller?.abort());
@@ -72,98 +77,93 @@
   }
 </script>
 
-<div class="h-full flex flex-col space-y-4">
+<div class="flex h-full flex-col space-y-4">
   <div class="flex items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-bold">连接池</h1>
-      <p class="text-sm text-muted-foreground mt-1">通过 PgBouncer 管理数据库连接，减少连接开销</p>
+      <p class="mt-1 text-sm text-muted-foreground">通过 PgBouncer 管理数据库连接，减少连接开销</p>
     </div>
-    <button
+    <Button
+      variant="outline"
+      size="sm"
+      type="button"
       title="刷新"
-      onclick={() => load(projectRef)}
+      onclick={() => void load(projectRef)}
       disabled={!projectRef || isLoading}
-      class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50"
     >
       {#if isLoading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
       刷新
-    </button>
+    </Button>
   </div>
 
   {#if failed}
-    <div role="alert" class="rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-600">
-      连接池配置暂不可用，请稍后重试。
+    <div role="alert">
+      <FeedbackNotice tone="danger" message="连接池配置暂不可用，请稍后重试。" />
     </div>
   {/if}
 
   {#if isLoading && !available}
-    <div class="flex-1 flex items-center justify-center">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
-    </div>
+    <DataState state="loading" class="flex-1" />
   {:else if available}
-    <!-- Connection Strings -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-6 py-4 bg-muted/20">
-        <h2 class="text-lg font-semibold flex items-center gap-2"><Database size={18} /> 连接字符串</h2>
-      </div>
-      <div class="p-6 space-y-4">
-        <div>
-          <span class="text-xs font-semibold text-muted-foreground uppercase">Pooling 连接（推荐用于 Serverless）</span>
-          <div class="flex items-center gap-2 mt-1">
-            <div data-connection="pooler" class="flex-1 px-3 py-2 text-[11px] font-mono rounded-lg border bg-muted/30 text-foreground overflow-hidden text-ellipsis whitespace-nowrap">
-              {connectionString}
-            </div>
-            <button
-              title="复制连接池地址"
-              onclick={() => copy("pooler")}
-              disabled={copying}
-              class="px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50"
-            >
-              <Copy size={14} />
-            </button>
-          </div>
-        </div>
-        <div>
-          <span class="text-xs font-semibold text-muted-foreground uppercase">直连（Direct Connection）</span>
-          <div class="flex items-center gap-2 mt-1">
-            <div data-connection="direct" class="flex-1 px-3 py-2 text-[11px] font-mono rounded-lg border bg-muted/30 text-foreground overflow-hidden text-ellipsis whitespace-nowrap">
-              {directString}
-            </div>
-            <button
-              title="复制直连地址"
-              onclick={() => copy("direct")}
-              disabled={copying}
-              class="px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50"
-            >
-              <Copy size={14} />
-            </button>
-          </div>
-        </div>
-      </div>
+    <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <MetricBlock label="Pool 模式" value={snapshot?.poolMode ?? "未提供"} />
+      <MetricBlock label="Pool 大小" value={snapshot?.poolSize ?? "未提供"} />
+      <MetricBlock label="PgBouncer 端口" value={snapshot?.poolerPort ?? "未提供"} />
+      <MetricBlock label="直连端口" value={snapshot?.directPort ?? "未提供"} />
     </div>
 
-    <!-- Pool Config -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-6 py-4 bg-muted/20">
-        <h2 class="text-lg font-semibold flex items-center gap-2"><Settings size={18} /> 连接池配置</h2>
+    <DataPanel title="连接字符串" description="Pooling 连接推荐用于 Serverless 与短生命周期连接场景">
+      <div class="space-y-4">
+        <div>
+          <span class="text-xs font-semibold uppercase text-muted-foreground">Pooling 连接（推荐用于 Serverless）</span>
+          <div class="mt-1 flex items-center gap-2">
+            <div
+              data-connection="pooler"
+              class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-lg border bg-muted/30 px-3 py-2 font-mono text-[11px] text-foreground"
+            >
+              {connectionString}
+            </div>
+            <Button variant="outline" size="icon-sm" type="button" title="复制连接池地址" onclick={() => void copy("pooler")} disabled={copying}>
+              <Copy size={14} />
+            </Button>
+          </div>
+        </div>
+        <div>
+          <span class="text-xs font-semibold uppercase text-muted-foreground">直连（Direct Connection）</span>
+          <div class="mt-1 flex items-center gap-2">
+            <div
+              data-connection="direct"
+              class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-lg border bg-muted/30 px-3 py-2 font-mono text-[11px] text-foreground"
+            >
+              {directString}
+            </div>
+            <Button variant="outline" size="icon-sm" type="button" title="复制直连地址" onclick={() => void copy("direct")} disabled={copying}>
+              <Copy size={14} />
+            </Button>
+          </div>
+        </div>
       </div>
+    </DataPanel>
+
+    <DataPanel title="连接池配置" padding="none">
       <div class="divide-y divide-border/20">
-        <div class="flex items-center justify-between px-6 py-4">
-          <span class="font-medium text-sm">Pool 模式</span>
+        <div class="flex items-center justify-between px-6 py-3.5">
+          <span class="text-sm font-medium">Pool 模式</span>
           <span data-setting="mode" class="font-mono text-sm">{snapshot?.poolMode ?? "未提供"}</span>
         </div>
-        <div class="flex items-center justify-between px-6 py-4">
-          <span class="font-medium text-sm">Pool 大小</span>
+        <div class="flex items-center justify-between px-6 py-3.5">
+          <span class="text-sm font-medium">Pool 大小</span>
           <span data-setting="size" class="font-mono text-sm">{snapshot?.poolSize ?? "未提供"}</span>
         </div>
-        <div class="flex items-center justify-between px-6 py-4">
-          <span class="font-medium text-sm">PgBouncer 端口</span>
+        <div class="flex items-center justify-between px-6 py-3.5">
+          <span class="text-sm font-medium">PgBouncer 端口</span>
           <span class="font-mono text-sm">{snapshot?.poolerPort ?? "未提供"}</span>
         </div>
-        <div class="flex items-center justify-between px-6 py-4">
-          <span class="font-medium text-sm">直连端口</span>
+        <div class="flex items-center justify-between px-6 py-3.5">
+          <span class="text-sm font-medium">直连端口</span>
           <span class="font-mono text-sm">{snapshot?.directPort ?? "未提供"}</span>
         </div>
       </div>
-    </div>
+    </DataPanel>
   {/if}
 </div>

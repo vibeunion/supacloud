@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { BarChart3, ExternalLink, Maximize2, RefreshCw } from "lucide-svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import Modal from "@svadmin/ui/components/Modal.svelte";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
 
@@ -9,6 +16,7 @@
   let grafanaChecking = $state(false);
   let grafanaCheckError = $state<string | null>(null);
   let selectedDashboard = $state("pgsql-overview");
+  let dashboardQuery = $state("");
   let isFullscreen = $state(false);
   let iframeLoadFailed = $state(false);
 
@@ -24,6 +32,17 @@
     { id: "pgcat-overview", label: "Pgbouncer" },
     { id: "node", label: "Node" },
   ];
+
+  const filteredDashboards = $derived.by(() => {
+    const q = dashboardQuery.trim().toLowerCase();
+    return q
+      ? DASHBOARDS.filter((db) => db.label.toLowerCase().includes(q) || db.id.toLowerCase().includes(q))
+      : DASHBOARDS;
+  });
+
+  const activeDashboardLabel = $derived(
+    DASHBOARDS.find((db) => db.id === selectedDashboard)?.label ?? selectedDashboard,
+  );
 
   async function checkGrafanaHealth(url: string) {
     const trimmed = url.trim().replace(/\/+$/, "");
@@ -91,8 +110,6 @@
   async function detectGrafanaHost() {
     const protocol = window.location.protocol;
     const host = window.location.hostname;
-    // In production, Grafana is reverse-proxied through /grafana/ path
-    // In local dev, fall back to direct port 3000 access
     if (host === "localhost" || host === "127.0.0.1") {
       grafanaHost = `${protocol}//${host}:3000/grafana`;
     } else {
@@ -101,9 +118,7 @@
     await checkGrafanaHealth(grafanaHost);
   }
 
-  const grafanaUrl = $derived(
-    `${grafanaHost}/d/${selectedDashboard}?orgId=1&kiosk=tv&theme=dark`
-  );
+  const grafanaUrl = $derived(`${grafanaHost}/d/${selectedDashboard}?orgId=1&kiosk=tv&theme=dark`);
 
   onMount(() => {
     void detectGrafanaHost();
@@ -111,79 +126,135 @@
 </script>
 
 <div class="space-y-4">
-  <div class="flex items-center justify-between">
-    <div>
-      <h2 class="text-xl font-bold">{$t("PlatformMonitoring.grafana_monitoring_dashboard")}</h2>
-      <p class="text-xs text-muted-foreground mt-1">{$t("PlatformMonitoring.embedded_pigsty_prometheus_grafana_dashboards")}</p>
-    </div>
-    <div class="flex items-center gap-2">
-      <a href={grafanaHost} target="_blank" rel="noopener noreferrer" class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
-        <ExternalLink size={12} /> {$t("PlatformMonitoring.open_in_new_window")}
-      </a>
-      <button onclick={() => isFullscreen = !isFullscreen} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
-        <Maximize2 size={12} /> {isFullscreen ? $t("PlatformMonitoring.exit_fullscreen") : $t("PlatformMonitoring.fullscreen")}
-      </button>
-    </div>
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <MetricBlock
+      label={$t("PlatformMonitoring.health_check")}
+      value={grafanaChecking ? $t("PlatformMonitoring.health_checking") : grafanaAvailable ? $t("Common.healthy") : $t("Common.unhealthy")}
+      detail={grafanaHost || "—"}
+      trendTone={grafanaAvailable ? "positive" : "warning"}
+    />
+    <MetricBlock
+      label={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
+      value={activeDashboardLabel}
+      detail={selectedDashboard}
+    />
+    <MetricBlock
+      label="Prometheus / Pigsty"
+      value={`${filteredDashboards.length} / ${DASHBOARDS.length}`}
+    />
   </div>
 
-  <!-- Grafana Host Input -->
-  <div class="space-y-1">
-    <div class="flex items-center gap-3">
-      <label for="a11y-routes-platform-monitoring--page-svelte-53" class="text-xs font-semibold text-muted-foreground shrink-0">{$t("PlatformMonitoring.grafana_url")}</label>
-      <input id="a11y-routes-platform-monitoring--page-svelte-53" bind:value={grafanaHost} oninput={resetGrafanaHealth} class="flex-1 max-w-md px-3 py-1.5 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" placeholder={$t("PlatformMonitoring.grafana_url_placeholder")} />
-      <button onclick={runGrafanaHealthCheck} disabled={grafanaChecking} aria-busy={grafanaChecking} class="flex items-center gap-2 px-3 py-1.5 text-xs rounded-md border hover:bg-muted/50 transition-colors disabled:opacity-50">
-        <RefreshCw size={12} class={grafanaChecking ? "animate-spin" : ""} /> {grafanaChecking ? $t("PlatformMonitoring.health_checking") : $t("PlatformMonitoring.health_check")}
-      </button>
-    </div>
-    {#if grafanaCheckError}
-      <p class="text-xs text-destructive">{grafanaCheckError}</p>
-    {/if}
-  </div>
+  <DataPanel
+    title={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
+    description={$t("PlatformMonitoring.embedded_pigsty_prometheus_grafana_dashboards")}
+  >
+    {#snippet actions()}
+      <div class="flex items-center gap-2">
+        <Button variant="outline" size="sm" href={grafanaHost} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={12} />
+          {$t("PlatformMonitoring.open_in_new_window")}
+        </Button>
+        <Button variant="outline" size="sm" type="button" onclick={() => (isFullscreen = !isFullscreen)}>
+          <Maximize2 size={12} />
+          {isFullscreen ? $t("PlatformMonitoring.exit_fullscreen") : $t("PlatformMonitoring.fullscreen")}
+        </Button>
+      </div>
+    {/snippet}
 
-  <!-- Dashboard Selector -->
-  <div class="flex items-center gap-2 overflow-x-auto pb-2">
-    {#each DASHBOARDS as db}
-      <button
-        onclick={() => selectDashboard(db.id)}
-        class="flex flex-col items-start px-3 py-2 text-[10px] rounded-lg border whitespace-nowrap transition-all {selectedDashboard === db.id ? 'border-brand bg-brand/5 text-brand' : 'bg-muted/30 text-muted-foreground hover:bg-muted/50 hover:text-foreground'}"
-      >
-        <span class="font-bold">{db.label}</span>
-        <span class="text-[9px] opacity-70">{$t("PlatformMonitoring.dashboard_" + db.id)}</span>
-      </button>
-    {/each}
-  </div>
-
-  <!-- Grafana iframe -->
-  <div class="rounded-xl border bg-card overflow-hidden {isFullscreen ? 'fixed inset-0 z-50' : ''}">
-    {#if grafanaHost && grafanaAvailable && !iframeLoadFailed}
-      <iframe
-        src={grafanaUrl}
-        title={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
-        class="w-full border-0 {isFullscreen ? 'h-full' : 'h-[70vh]'}"
-        allow="fullscreen"
-        onerror={handleGrafanaFrameError}
-      ></iframe>
-    {:else}
-      <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <BarChart3 size={40} class="opacity-30" />
-        <p class="text-sm">
-          {grafanaChecking
-            ? $t("PlatformMonitoring.health_checking")
-            : iframeLoadFailed
-              ? $t("PlatformMonitoring.dashboard_load_failed_desc")
-              : $t("PlatformMonitoring.please_enter_the_grafana_server")}
-        </p>
-        <p class="text-xs opacity-60">
-          {iframeLoadFailed
-            ? $t("PlatformMonitoring.dashboard_load_failed_hint")
-            : $t("PlatformMonitoring.invalid_health_hint")}
-        </p>
-        {#if iframeLoadFailed}
-          <button onclick={runGrafanaHealthCheck} class="flex items-center gap-2 px-3 py-1.5 text-xs rounded-md border hover:bg-muted/50 transition-colors">
-            <RefreshCw size={12} /> {$t("PlatformMonitoring.retry_health_check")}
-          </button>
+    <div class="space-y-4">
+      <div class="space-y-2">
+        <FilterToolbar bind:query={dashboardQuery} placeholder="PG Overview / Pgbouncer / Node">
+          {#snippet filters()}
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="grafana-host-input" class="shrink-0 text-xs font-medium text-muted-foreground">
+                {$t("PlatformMonitoring.grafana_url")}
+              </label>
+              <Input
+                id="grafana-host-input"
+                bind:value={grafanaHost}
+                oninput={resetGrafanaHealth}
+                class="w-64 font-mono text-xs"
+                placeholder={$t("PlatformMonitoring.grafana_url_placeholder")}
+              />
+            </div>
+          {/snippet}
+          {#snippet actions()}
+            <Button variant="outline" size="sm" type="button" onclick={runGrafanaHealthCheck} disabled={grafanaChecking} aria-busy={grafanaChecking}>
+              <RefreshCw size={12} class={grafanaChecking ? "animate-spin" : ""} />
+              {grafanaChecking ? $t("PlatformMonitoring.health_checking") : $t("PlatformMonitoring.health_check")}
+            </Button>
+          {/snippet}
+        </FilterToolbar>
+        {#if grafanaCheckError}
+          <FeedbackNotice tone="danger" message={grafanaCheckError} />
         {/if}
       </div>
-    {/if}
-  </div>
+
+      <div class="flex items-center gap-2 overflow-x-auto pb-1">
+        {#each filteredDashboards as db (db.id)}
+          <Button
+            variant={selectedDashboard === db.id ? "default" : "outline"}
+            size="sm"
+            type="button"
+            onclick={() => selectDashboard(db.id)}
+            title={$t("PlatformMonitoring.dashboard_" + db.id)}
+          >
+            {db.label}
+          </Button>
+        {/each}
+      </div>
+
+      <div class="overflow-hidden rounded-lg border bg-card">
+        {#if grafanaHost && grafanaAvailable && !iframeLoadFailed}
+          <iframe
+            src={grafanaUrl}
+            title={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
+            class="h-[70vh] w-full border-0"
+            allow="fullscreen"
+            onerror={handleGrafanaFrameError}
+          ></iframe>
+        {:else}
+          <div class="flex flex-col items-center justify-center gap-3 py-24 text-muted-foreground">
+            <BarChart3 size={40} class="opacity-30" />
+            <p class="text-sm">
+              {grafanaChecking
+                ? $t("PlatformMonitoring.health_checking")
+                : iframeLoadFailed
+                  ? $t("PlatformMonitoring.dashboard_load_failed_desc")
+                  : $t("PlatformMonitoring.please_enter_the_grafana_server")}
+            </p>
+            <p class="text-xs opacity-70">
+              {iframeLoadFailed
+                ? $t("PlatformMonitoring.dashboard_load_failed_hint")
+                : $t("PlatformMonitoring.invalid_health_hint")}
+            </p>
+            {#if iframeLoadFailed}
+              <Button variant="outline" size="sm" type="button" onclick={runGrafanaHealthCheck}>
+                <RefreshCw size={12} />
+                {$t("PlatformMonitoring.retry_health_check")}
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+  </DataPanel>
 </div>
+
+<Modal
+  bind:open={isFullscreen}
+  title={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
+  width="96vw"
+  footer={false}
+  onCancel={() => { isFullscreen = false; }}
+>
+  {#if grafanaHost && grafanaAvailable && !iframeLoadFailed}
+    <iframe
+      src={grafanaUrl}
+      title={$t("PlatformMonitoring.grafana_monitoring_dashboard")}
+      class="h-[82vh] w-full rounded border-0"
+      allow="fullscreen"
+      onerror={handleGrafanaFrameError}
+    ></iframe>
+  {/if}
+</Modal>

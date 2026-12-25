@@ -1,15 +1,18 @@
 <script lang="ts">
-  import { apiClient } from "$lib/api";
-
-  import { page } from "$app/state";
-  import { t } from "svelte-i18n";
-  import { ArrowLeft, UserPlus } from "lucide-svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
   import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
   import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
   import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import { apiClient } from "$lib/api";
+  import { page } from "$app/state";
+  import { t } from "svelte-i18n";
+  import { ArrowLeft } from "lucide-svelte";
   import { createQuery } from "@tanstack/svelte-query";
 
   const projectRef = $derived(page.params.ref);
+  let userQuery = $state("");
 
   const authStatsQuery = createQuery(() => ({
     queryKey: ["auth-stats", projectRef],
@@ -20,13 +23,13 @@
         body: JSON.stringify({
           sql: `SELECT
             has_schema_privilege(current_user, 'auth', 'USAGE') as schema_usage,
-            has_table_privilege('auth.users', 'SELECT') as can_select;`
-        })
+            has_table_privilege('auth.users', 'SELECT') as can_select;`,
+        }),
       });
       const accessData = await accessRes.json();
       const access = accessData.rows?.[0];
       if (!accessRes.ok || !access?.schema_usage || !access?.can_select) {
-        return { stats: null, users: [] };
+        return { stats: null, users: [] as Record<string, unknown>[] };
       }
 
       const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
@@ -40,8 +43,8 @@
             count(*) FILTER (WHERE last_sign_in_at > now() - interval '24 hours') as logins_24h,
             count(*) FILTER (WHERE last_sign_in_at > now() - interval '7 days') as logins_7d,
             count(*) FILTER (WHERE confirmed_at IS NOT NULL) as confirmed_users
-          FROM auth.users;`
-        })
+          FROM auth.users;`,
+        }),
       });
       if (!res.ok) throw new Error("Failed to fetch auth stats");
       const data = await res.json();
@@ -54,32 +57,40 @@
         body: JSON.stringify({
           sql: `SELECT id, email, created_at::text, last_sign_in_at::text,
                 confirmed_at IS NOT NULL as confirmed
-                FROM auth.users ORDER BY created_at DESC LIMIT 20;`
-        })
+                FROM auth.users ORDER BY created_at DESC LIMIT 20;`,
+        }),
       });
       if (!res2.ok) throw new Error("Failed to fetch recent users");
       const data2 = await res2.json();
-      const users = data2.rows || [];
-      
+      const users = (data2.rows || []) as Record<string, unknown>[];
+
       return { stats, users };
-    }
+    },
   }));
 
   const authStats = $derived(authStatsQuery.data?.stats || null);
   const recentUsers = $derived(authStatsQuery.data?.users || []);
   const isLoading = $derived(authStatsQuery.isPending);
+
+  const filteredUsers = $derived.by(() => {
+    const q = userQuery.trim().toLowerCase();
+    if (!q) return recentUsers;
+    return recentUsers.filter(
+      (user) =>
+        String(user.email || "").toLowerCase().includes(q) ||
+        String(user.id || "").toLowerCase().includes(q),
+    );
+  });
 </script>
 
-
-
-<div class="h-full flex flex-col space-y-4">
+<div class="flex h-full flex-col space-y-4">
   <div class="flex items-center gap-3">
-    <a href={`/project/${projectRef}/reports`} class="p-2 hover:bg-muted/50 rounded-lg transition-colors">
+    <a href={`/project/${projectRef}/reports`} class="rounded-lg p-2 transition-colors hover:bg-muted/50">
       <ArrowLeft size={18} />
     </a>
     <div>
       <h1 class="text-2xl font-bold">{$t("Reports.auth_report_title")}</h1>
-      <p class="text-sm text-muted-foreground mt-1">{$t("Reports.auth_report_subtitle")}</p>
+      <p class="mt-1 text-sm text-muted-foreground">{$t("Reports.auth_report_subtitle")}</p>
     </div>
   </div>
 
@@ -97,41 +108,49 @@
       </div>
     {/if}
 
-    <div class="flex-1 rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-5 py-3 bg-muted/20">
-        <h2 class="text-sm font-semibold flex items-center gap-2"><UserPlus size={14} /> {$t("Reports.recent_signups")}</h2>
+    <DataPanel title={$t("Reports.recent_signups")} padding="none" class="flex-1">
+      <div class="border-b p-3">
+        <FilterToolbar bind:query={userQuery} placeholder={$t("Reports.email")} />
       </div>
-      {#if recentUsers.length === 0}
-        <DataState state="empty" title={$t("Reports.no_user_data")} class="m-4" />
+      {#if filteredUsers.length === 0}
+        <DataState
+          state={userQuery.trim() ? "filtered-empty" : "empty"}
+          title={$t("Reports.no_user_data")}
+          class="m-4"
+        />
       {:else}
-        <div class="overflow-auto max-h-[55vh]">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-muted/30 border-b sticky top-0">
-              <tr>
-                <th class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.email")}</th>
-                <th class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.signed_up_at")}</th>
-                <th class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.last_sign_in")}</th>
-                <th class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.status")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/20 font-mono">
-              {#each recentUsers as user}
-                <tr class="hover:bg-muted/10 transition-colors">
-                  <td class="px-4 py-2 text-[11px]">{user.email || '-'}</td>
-                  <td class="px-4 py-2 text-[10px] text-muted-foreground">{String(user.created_at || "").substring(0, 19) || '-'}</td>
-                  <td class="px-4 py-2 text-[10px] text-muted-foreground">{String(user.last_sign_in_at || "").substring(0, 19) || '-'}</td>
-                  <td class="px-4 py-2">
+        <div class="max-h-[55vh] overflow-auto">
+          <Table.Root class="w-full text-left text-xs">
+            <Table.Header class="sticky top-0 border-b bg-muted/30">
+              <Table.Row>
+                <Table.Head class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.email")}</Table.Head>
+                <Table.Head class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.signed_up_at")}</Table.Head>
+                <Table.Head class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.last_sign_in")}</Table.Head>
+                <Table.Head class="px-4 py-2 font-semibold text-muted-foreground">{$t("Reports.status")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y divide-border/20 font-mono">
+              {#each filteredUsers as user (String(user.id || user.email))}
+                <Table.Row class="transition-colors hover:bg-muted/10">
+                  <Table.Cell class="px-4 py-2 text-[11px]">{user.email || "-"}</Table.Cell>
+                  <Table.Cell class="px-4 py-2 text-[10px] text-muted-foreground">
+                    {String(user.created_at || "").substring(0, 19) || "-"}
+                  </Table.Cell>
+                  <Table.Cell class="px-4 py-2 text-[10px] text-muted-foreground">
+                    {String(user.last_sign_in_at || "").substring(0, 19) || "-"}
+                  </Table.Cell>
+                  <Table.Cell class="px-4 py-2">
                     <StatusBadge
                       status={user.confirmed ? "success" : "warning"}
                       label={user.confirmed ? $t("Reports.confirmed") : $t("Reports.unconfirmed")}
                     />
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
-    </div>
+    </DataPanel>
   {/if}
 </div>

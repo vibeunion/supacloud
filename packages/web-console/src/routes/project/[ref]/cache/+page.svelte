@@ -1,17 +1,16 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { onMount } from "svelte";
-  import {
-    AlertTriangle,
-    CheckCircle2,
-    Clock3,
-    Code2,
-    Loader2,
-    MemoryStick,
-    RefreshCw,
-    Trash2,
-  } from "lucide-svelte";
+  import { Loader2, MemoryStick, RefreshCw } from "lucide-svelte";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
 
@@ -45,7 +44,7 @@
   async function readPayload(response: Response): Promise<Record<string, unknown>> {
     const value: unknown = await response.json().catch(() => ({}));
     return value && typeof value === "object" && !Array.isArray(value)
-      ? value as Record<string, unknown>
+      ? (value as Record<string, unknown>)
       : {};
   }
 
@@ -187,163 +186,130 @@
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <div class="flex items-center gap-2">
-        <MemoryStick class="h-6 w-6 text-brand" />
+        <MemoryStick class="h-6 w-6 text-primary" />
         <h1 class="text-2xl font-bold">{$t("Cache.title")}</h1>
       </div>
       <p class="mt-1 text-sm text-muted-foreground">{$t("Cache.project_subtitle")}</p>
     </div>
-    <button
+    <Button
+      variant="outline"
+      size="sm"
       type="button"
-      onclick={() => status && !status.configurationCurrent ? void refreshConfiguration() : void loadStatus(true)}
+      onclick={() => (status && !status.configurationCurrent ? void refreshConfiguration() : void loadStatus(true))}
       disabled={refreshing}
-      class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-50"
     >
       <RefreshCw class={refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
       {$t("Cache.refresh")}
-    </button>
+    </Button>
   </div>
 
   {#if loading}
-    <div class="flex items-center justify-center gap-2 rounded-xl border bg-card py-16 text-sm text-muted-foreground">
-      <Loader2 class="h-5 w-5 animate-spin" />
-      {$t("Cache.loading")}
-    </div>
+    <DataState state="loading" title={$t("Cache.loading")} />
   {:else if loadError}
-    <div class="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive">
-      <AlertTriangle class="mt-0.5 h-5 w-5 shrink-0" />
-      <span>{loadError}</span>
-    </div>
+    <FeedbackNotice tone="danger" message={loadError} />
   {:else if status}
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <div class="rounded-xl border bg-card p-4">
-        <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.data_plane")}</p>
-        <div class="mt-3 flex items-center gap-2 text-lg font-semibold">
-          {#if status.configured}<CheckCircle2 class="h-5 w-5 text-emerald-500" />{:else}<AlertTriangle class="h-5 w-5 text-amber-500" />{/if}
-          {status.configured ? $t("Cache.configured") : $t("Cache.not_configured")}
-        </div>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.active")}</p>
-        <p class="mt-3 text-lg font-semibold">{status.active ? $t("Cache.active") : $t("Cache.inactive")}</p>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.leases")}</p>
-        <p class="mt-3 text-lg font-semibold tabular-nums">{status.leases}</p>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.last_used")}</p>
-        <div class="mt-3 flex items-center gap-2 text-sm font-semibold">
-          <Clock3 class="h-4 w-4 text-muted-foreground" />
-          {formatDate(status.lastUsedAt)}
-        </div>
-      </div>
+      <MetricBlock
+        label={$t("Cache.data_plane")}
+        value={status.configured ? $t("Cache.configured") : $t("Cache.not_configured")}
+        trendTone={status.configured ? "positive" : "warning"}
+      />
+      <MetricBlock
+        label={$t("Cache.active")}
+        value={status.active ? $t("Cache.active") : $t("Cache.inactive")}
+        trendTone={status.active ? "positive" : "neutral"}
+      />
+      <MetricBlock label={$t("Cache.leases")} value={status.leases} />
+      <MetricBlock label={$t("Cache.last_used")} value={formatDate(status.lastUsedAt)} />
     </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm {status.configurationCurrent ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300' : 'border-amber-500/20 bg-amber-500/5 text-amber-700 dark:text-amber-300'}">
-      <span>{status.configurationCurrent ? $t("Cache.config_current") : refreshing ? $t("Cache.config_syncing") : $t("Cache.config_stale")}</span>
-      {#if !status.configurationCurrent}
-        <button
-          type="button"
-          onclick={() => void refreshConfiguration()}
-          disabled={refreshing}
-          class="inline-flex items-center gap-2 rounded-md border border-current/20 px-2.5 py-1.5 text-xs font-semibold transition-colors hover:bg-background/30 disabled:opacity-50"
-        >
+    <FeedbackNotice
+      tone={status.configurationCurrent ? "info" : "warning"}
+      message={status.configurationCurrent ? $t("Cache.config_current") : refreshing ? $t("Cache.config_syncing") : $t("Cache.config_stale")}
+    />
+    {#if !status.configurationCurrent}
+      <div class="flex justify-end">
+        <Button variant="outline" size="sm" type="button" onclick={() => void refreshConfiguration()} disabled={refreshing}>
           <RefreshCw class={refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
           {$t("Cache.refresh")}
-        </button>
-      {/if}
-    </div>
+        </Button>
+      </div>
+    {/if}
   {/if}
 
   <div class="grid gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
-    <section class="rounded-xl border bg-card p-5">
-      <div class="flex items-start gap-3">
-        <Code2 class="mt-0.5 h-5 w-5 text-brand" />
-        <div>
-          <h2 class="font-semibold">{$t("Cache.exact_key_title")}</h2>
-          <p class="mt-1 text-xs leading-5 text-muted-foreground">{$t("Cache.exact_key_desc")}</p>
-        </div>
-      </div>
-
-      <div class="mt-5 grid gap-4 md:grid-cols-[180px_minmax(0,1fr)]">
+    <DataPanel title={$t("Cache.exact_key_title")} description={$t("Cache.exact_key_desc")}>
+      <div class="grid gap-4 md:grid-cols-[180px_minmax(0,1fr)]">
         <label class="space-y-1.5 text-sm">
           <span class="font-medium">{$t("Cache.operation")}</span>
-          <select bind:value={operation} class="w-full rounded-lg border bg-background px-3 py-2.5 font-mono text-sm">
-            <option value="get">{$t("Cache.operation_get")}</option>
-            <option value="set">{$t("Cache.operation_set")}</option>
-            <option value="delete">{$t("Cache.operation_delete")}</option>
-            <option value="ttl">{$t("Cache.operation_ttl")}</option>
-            <option value="getset">{$t("Cache.operation_getset")}</option>
-            <option value="getdel">{$t("Cache.operation_getdel")}</option>
-          </select>
+          <NativeCustomizableSelect
+            value={operation}
+            onchange={(next) => { operation = next as CacheOperation; }}
+            options={[
+              { value: "get", label: $t("Cache.operation_get") },
+              { value: "set", label: $t("Cache.operation_set") },
+              { value: "delete", label: $t("Cache.operation_delete") },
+              { value: "ttl", label: $t("Cache.operation_ttl") },
+              { value: "getset", label: $t("Cache.operation_getset") },
+              { value: "getdel", label: $t("Cache.operation_getdel") },
+            ]}
+            class="w-full font-mono text-sm"
+          />
         </label>
         <label class="space-y-1.5 text-sm">
           <span class="font-medium">{$t("Cache.key")}</span>
-          <input bind:value={key} maxlength="512" placeholder="session:user:42" class="w-full rounded-lg border bg-background px-3 py-2.5 font-mono text-sm" />
+          <Input bind:value={key} maxlength={512} placeholder="session:user:42" class="w-full font-mono text-sm" />
         </label>
       </div>
 
       {#if requiresValue}
         <label class="mt-4 block space-y-1.5 text-sm">
           <span class="font-medium">{$t("Cache.value_json")}</span>
-          <textarea bind:value={valueInput} rows="7" spellcheck="false" class="w-full rounded-lg border bg-background px-3 py-2.5 font-mono text-sm"></textarea>
+          <Textarea bind:value={valueInput} rows={7} spellcheck={false} class="w-full rounded-lg border bg-background px-3 py-2.5 font-mono text-sm" />
         </label>
       {/if}
 
       {#if operation === "set"}
         <label class="mt-4 block max-w-xs space-y-1.5 text-sm">
           <span class="font-medium">{$t("Cache.ttl_ms")}</span>
-          <input bind:value={ttlInput} inputmode="numeric" placeholder="60000" class="w-full rounded-lg border bg-background px-3 py-2.5 font-mono text-sm" />
+          <Input bind:value={ttlInput} inputmode="numeric" placeholder="60000" class="w-full font-mono text-sm" />
         </label>
       {/if}
 
-      <button
-        type="button"
-        onclick={executeOperation}
-        disabled={executing || !status?.configured}
-        class="mt-5 inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {#if executing}<Loader2 class="h-4 w-4 animate-spin" />{/if}
-        {executing ? $t("Cache.executing") : $t("Cache.execute")}
-      </button>
-    </section>
+      <div class="mt-5">
+        <Button type="button" onclick={() => void executeOperation()} disabled={executing || !status?.configured}>
+          {#if executing}<Loader2 class="h-4 w-4 animate-spin" />{/if}
+          {executing ? $t("Cache.executing") : $t("Cache.execute")}
+        </Button>
+      </div>
+    </DataPanel>
 
-    <section class="rounded-xl border bg-card p-5">
-      <h2 class="font-semibold">{$t("Cache.result")}</h2>
+    <DataPanel title={$t("Cache.result")}>
       {#if hasResult}
-        <pre class="mt-4 max-h-[420px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-5 text-slate-100">{formatJson(operationResult)}</pre>
+        <pre class="max-h-[420px] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-5">{formatJson(operationResult)}</pre>
       {:else}
-        <div class="mt-4 flex min-h-40 items-center justify-center rounded-lg border border-dashed px-6 text-center text-sm text-muted-foreground">
-          {$t("Cache.no_result")}
-        </div>
+        <DataState state="empty" title={$t("Cache.no_result")} />
       {/if}
-    </section>
+    </DataPanel>
   </div>
 
-  <section class="rounded-xl border border-destructive/30 bg-destructive/5 p-5">
-    <div class="flex items-start gap-3">
-      <Trash2 class="mt-0.5 h-5 w-5 text-destructive" />
-      <div class="flex-1">
-        <h2 class="font-semibold text-destructive">{$t("Cache.flush_title")}</h2>
-        <p class="mt-1 text-sm leading-6 text-muted-foreground">{$t("Cache.flush_desc")}</p>
-        <div class="mt-4 flex flex-col gap-3 sm:flex-row">
-          <input
-            bind:value={confirmation}
-            aria-label={$t("Cache.confirmation")}
-            placeholder={$t("Cache.confirmation_placeholder", { values: { projectRef } })}
-            class="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2.5 font-mono text-sm"
-          />
-          <button
-            type="button"
-            onclick={flushProjectCache}
-            disabled={flushing || confirmation !== projectRef || !status?.configured}
-            class="inline-flex items-center justify-center gap-2 rounded-lg bg-destructive px-4 py-2.5 text-sm font-semibold text-destructive-foreground disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {#if flushing}<Loader2 class="h-4 w-4 animate-spin" />{/if}
-            {flushing ? $t("Cache.flushing") : $t("Cache.flush")}
-          </button>
-        </div>
-      </div>
+  <DataPanel title={$t("Cache.flush_title")} description={$t("Cache.flush_desc")}>
+    <div class="flex flex-col gap-3 sm:flex-row">
+      <Input
+        bind:value={confirmation}
+        aria-label={$t("Cache.confirmation")}
+        placeholder={$t("Cache.confirmation_placeholder", { values: { projectRef } })}
+        class="min-w-0 flex-1 font-mono text-sm"
+      />
+      <Button
+        variant="destructive"
+        type="button"
+        onclick={() => void flushProjectCache()}
+        disabled={flushing || confirmation !== projectRef || !status?.configured}
+      >
+        {#if flushing}<Loader2 class="h-4 w-4 animate-spin" />{/if}
+        {flushing ? $t("Cache.flushing") : $t("Cache.flush")}
+      </Button>
     </div>
-  </section>
+  </DataPanel>
 </div>
