@@ -29,6 +29,25 @@ export function dependencyFlags(
         skipSelf: owner.skipSelfDeps?.includes(token) === true, host: owner.hostDeps?.includes(token) === true };
 }
 
+const CANONICAL_BUILTIN_TOKEN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  READ_CACHE_STORE: ["READ_CACHE_STORE", "READ_CACHE_STORE_PORT"],
+  READ_CACHE_STORE_PORT: ["READ_CACHE_STORE_PORT", "READ_CACHE_STORE"],
+  RATE_LIMIT_STORE: ["RATE_LIMIT_STORE", "RATE_LIMIT_STORE_PORT"],
+  RATE_LIMIT_STORE_PORT: ["RATE_LIMIT_STORE_PORT", "RATE_LIMIT_STORE"],
+  METRICS_COLLECTOR: ["METRICS_COLLECTOR", "METRICS_COLLECTOR_PORT"],
+  METRICS_COLLECTOR_PORT: ["METRICS_COLLECTOR_PORT", "METRICS_COLLECTOR"],
+};
+
+export function expandCanonicalTokenAliases(token: string): readonly string[] {
+  return CANONICAL_BUILTIN_TOKEN_ALIASES[token] ?? [token];
+}
+
+function matchesTokenOrCanonicalAlias(candidateToken: string, requestedToken: string): boolean {
+  if (candidateToken === requestedToken) return true;
+  const aliases = CANONICAL_BUILTIN_TOKEN_ALIASES[requestedToken];
+  return aliases !== undefined && aliases.includes(candidateToken);
+}
+
 function uniqueProviders(providers: StaticProvider[]): StaticProvider[] {
   return [...new Map(providers.map(item => [`${item.module.name}:${item.provider.token}`, item])).values()];
 }
@@ -37,8 +56,12 @@ function uniqueProviders(providers: StaticProvider[]): StaticProvider[] {
 export function exportedProviders(graph: ApplicationGraph, module: ModuleNode, token: string, seen = new Set<string>()): StaticProvider[] {
   if (seen.has(module.name)) return [];
   const ancestry = new Set(seen).add(module.name);
-  const direct = module.exports.includes(token);
-  const own = direct ? module.providers.find(provider => provider.token === token) : undefined;
+  const aliases = expandCanonicalTokenAliases(token);
+  const direct = aliases.some(alias => module.exports.includes(alias));
+  const own = direct
+    ? (module.providers.find(provider => provider.token === token)
+      ?? module.providers.find(provider => matchesTokenOrCanonicalAlias(provider.token, token)))
+    : undefined;
   if (own) return [{ module, provider: own }];
   return uniqueProviders(module.imports.flatMap(name => {
     const imported = graph.modules.find(candidate => candidate.name === name);
@@ -55,7 +78,8 @@ export function resolveDependency(
   const contextScope = isRequestContextToken(token, graph.tokenNames) ? "request"
     : isJobContextToken(token, graph.tokenNames) ? "job" : undefined;
   if (contextScope) return flags.skipSelf ? { kind: "missing" } : { kind: "context", scope: contextScope };
-  const own = module.providers.find(provider => provider.token === token);
+  const own = module.providers.find(provider => provider.token === token)
+    ?? module.providers.find(provider => matchesTokenOrCanonicalAlias(provider.token, token));
   if (own && (!flags.self || own.scope === scope) && (!flags.skipSelf || (scope !== "application" && own.scope === "application"))) {
     return { kind: "provider", relation: "local", target: { module, provider: own } };
   }
@@ -67,12 +91,13 @@ export function resolveDependency(
   if (imported.length > 1) return { kind: "ambiguous", candidates: imported };
   if (imported[0]) return { kind: "provider", relation: "imported", target: imported[0] };
   const roots = uniqueProviders(graph.modules.flatMap(candidate => candidate.providers
-    .filter(provider => provider.token === token && provider.providedIn === "root"
+    .filter(provider => matchesTokenOrCanonicalAlias(provider.token, token) && provider.providedIn === "root"
       && !(flags.skipSelf && scope === "application" && candidate === module))
     .map(provider => ({ module: candidate, provider }))));
   if (roots.length > 1) return { kind: "ambiguous", candidates: roots };
   if (roots[0]) return { kind: "provider", relation: "root", target: roots[0] };
-  return graph.externalTokens.includes(token) ? { kind: "external" } : { kind: "missing" };
+  const aliases = expandCanonicalTokenAliases(token);
+  return aliases.some(alias => graph.externalTokens.includes(alias)) ? { kind: "external" } : { kind: "missing" };
 }
 
 /** Unique identity for a woven aspect instance, distinguishing parameterized factory calls by canonical args. */
@@ -275,6 +300,7 @@ const blockingCodes = new Set([
   "effect-contract-required",
   "dynamic-aspect-reference", "invalid-aspect-reference", "aspect-operation-mismatch", "invalid-skip-aspect", "aspect-policy-conflict",
   "aspect-order-cycle", "aspect-ineligible-target", "aspect-target-contract-violation", "fabric-importer-violation", "experimental-dependency-usage",
+  "aspect-mutable-closure-state", "invalid-or-stale-diagnostic-suppression",
 ]);
 /** Invalid static wiring never becomes an executable artifact, including writeOnError. */
 export function blocksStaticCompilation(diagnostic: Diagnostic): boolean {

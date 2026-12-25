@@ -319,6 +319,68 @@ export async function applyDiagnosticFix(
           );
           content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
         }
+      } else if (fabricId.startsWith("controller:")) {
+        const targetCtrlName = fix.targetController?.trim() || fabricId.slice("controller:".length).split(".")[1];
+        if (!targetCtrlName) {
+          throw new Error("Controller fabric weave fix requires targetController");
+        }
+        const ctrlCls = findClass(tsSource, targetCtrlName);
+        const ctrlDec = unique(
+          (ts.getDecorators(ctrlCls) ?? []).filter(
+            (item) => ts.isCallExpression(item.expression) && item.expression.expression.getText(tsSource) === "Controller",
+          ),
+          "@Controller decorator",
+        );
+        const ctrlCall = ts.isCallExpression(ctrlDec.expression) ? ctrlDec.expression : undefined;
+        const ctrlObj =
+          ctrlCall?.arguments[1] && ts.isObjectLiteralExpression(ctrlCall.arguments[1])
+            ? ctrlCall.arguments[1]
+            : ctrlCall?.arguments[0] && ts.isObjectLiteralExpression(ctrlCall.arguments[0])
+              ? ctrlCall.arguments[0]
+              : undefined;
+        if (!ctrlObj) {
+          throw new Error(`@Controller on '${targetCtrlName}' has no options object`);
+        }
+        const fabricProp = property(ctrlObj, "fabric");
+        if (!fabricProp) {
+          throw new Error(`Controller '${targetCtrlName}' does not declare a static fabric property`);
+        }
+        const resolvedFabric = resolveModuleFabricObject(tsSource, fabricProp.initializer);
+        const weaveProp = property(resolvedFabric.object, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Controller '${targetCtrlName}' fabric.weave must be a static array`);
+        }
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          fabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in controller '${targetCtrlName}' fabric`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in controller '${targetCtrlName}' fabric`);
+        }
+        const hasOtherSections = Boolean(property(resolvedFabric.object, "verify"));
+        if (kept.length === 0 && !hasOtherSections) {
+          if (!resolvedFabric.inline) {
+            throw new Error(
+              `Controller '${targetCtrlName}' standalone fabric constant cannot be left empty without verify`,
+            );
+          }
+          const propEdit = removeObjectProperty(original, tsSource, fabricProp);
+          content = original.slice(0, propEdit.start) + propEdit.replacement + original.slice(propEdit.end);
+        } else {
+          const edit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+        }
       } else {
         const fabricsProps: ts.PropertyAssignment[] = [];
         const visitFabrics = (node: ts.Node): void => {
@@ -615,6 +677,117 @@ export async function applyDiagnosticFix(
         .replace(/[ \t]*\/\*\s*eslint-disable[\s\S]*?\*\//g, "");
       break;
     }
+    case "remove_diagnostic_suppression": {
+      const tsSource = source!;
+      const targetCode = fix.code.trim();
+      if (!targetCode) {
+        throw new Error("remove_diagnostic_suppression requires non-empty code");
+      }
+      const findSuppressProp = (): ts.PropertyAssignment => {
+        if (fix.ownerKind === "module") {
+          const modKey = (fix.ownerClass ?? fix.ownerName)?.trim();
+          if (!modKey) {
+            throw new Error("remove_diagnostic_suppression for module requires ownerClass or ownerName");
+          }
+          const matched = unique(
+            namedModuleEntries(tsSource).filter(
+              (e) =>
+                e.name === fix.ownerClass
+                || e.symbolName === fix.ownerClass
+                || (fix.ownerName !== undefined && (e.name === fix.ownerName || e.symbolName === fix.ownerName)),
+            ),
+            `module '${modKey}'`,
+          );
+          const prop = property(matched.object, "suppressDiagnostics");
+          if (!prop) throw new Error(`Module '${modKey}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        const clsName = fix.ownerClass?.trim();
+        if (!clsName) {
+          throw new Error("remove_diagnostic_suppression requires ownerClass");
+        }
+        const cls = findClass(tsSource, clsName);
+        if (fix.ownerKind === "controller") {
+          const ctrlDec = unique(
+            (ts.getDecorators(cls) ?? []).filter(
+              (d) => ts.isCallExpression(d.expression) && d.expression.expression.getText(tsSource) === "Controller",
+            ),
+            "@Controller decorator",
+          );
+          const call = ts.isCallExpression(ctrlDec.expression) ? ctrlDec.expression : undefined;
+          const optsObj =
+            call?.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])
+              ? call.arguments[1]
+              : call?.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])
+                ? call.arguments[0]
+                : undefined;
+          if (!optsObj) throw new Error(`@Controller on '${clsName}' has no options object`);
+          const prop = property(optsObj, "suppressDiagnostics");
+          if (!prop) throw new Error(`@Controller on '${clsName}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        if (fix.ownerKind === "command" || fix.ownerKind === "job") {
+          const decName = fix.ownerKind === "command" ? "Command" : "Job";
+          const obj = decoratorObject(cls, decName);
+          const prop = property(obj, "suppressDiagnostics");
+          if (!prop) throw new Error(`@${decName} on '${clsName}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        if (!fix.routeHandler?.trim()) {
+          throw new Error("Route diagnostic suppression quickfix requires routeHandler");
+        }
+        const method = unique(
+          cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === fix.routeHandler),
+          `route handler '${fix.routeHandler}'`,
+        );
+        const routeDec = unique(
+          (ts.getDecorators(method) ?? []).filter(
+            (d) =>
+              ts.isCallExpression(d.expression)
+              && ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Sse", "Ndjson"].includes(
+                d.expression.expression.getText(tsSource),
+              ),
+          ),
+          `route decorator on '${fix.ownerClass}.${fix.routeHandler}'`,
+        );
+        const call = ts.isCallExpression(routeDec.expression) ? routeDec.expression : undefined;
+        const optsObj =
+          call?.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])
+            ? call.arguments[1]
+            : call?.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])
+              ? call.arguments[0]
+              : undefined;
+        if (!optsObj) throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' options object not found`);
+        const prop = property(optsObj, "suppressDiagnostics");
+        if (!prop) throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' has no suppressDiagnostics property`);
+        return prop;
+      };
+
+      const suppressProp = findSuppressProp();
+      if (!ts.isArrayLiteralExpression(suppressProp.initializer)) {
+        throw new Error("suppressDiagnostics must be a static array literal");
+      }
+      const normCode = (raw: string): string => (/^sc\d{4}$/i.test(raw) ? raw.toUpperCase() : raw);
+      const targetNorm = normCode(targetCode);
+      const kept: string[] = [];
+      let removed = 0;
+      for (const el of suppressProp.initializer.elements) {
+        if (ts.isObjectLiteralExpression(el)) {
+          const c = stringProperty(el, "code")?.trim();
+          if (c && normCode(c) === targetNorm) {
+            removed += 1;
+            continue;
+          }
+        }
+        kept.push(el.getText(tsSource));
+      }
+      if (removed === 0) {
+        throw new Error(`Diagnostic suppression '${targetCode}' was not found on '${fix.ownerClass}'`);
+      }
+      const edit = removeOrUpdateObjectArrayProperty(original, tsSource, suppressProp, suppressProp.initializer, kept);
+      content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+      break;
+    }
     case "narrow_client_select_columns": {
       const table = fix.table?.trim();
       const columns = fix.columns?.map((c) => c.trim()).filter((c) => c.length > 0) ?? [];
@@ -769,7 +942,7 @@ function unwrapInlineFabricObject(expr: ts.Expression): ts.ObjectLiteralExpressi
     : undefined;
   if (
     ts.isCallExpression(cursor)
-    && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric")
+    && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric" || calleeLeaf === "defineControllerFabric")
     && cursor.arguments[0]
   ) {
     return unwrapInlineFabricObject(cursor.arguments[0]);

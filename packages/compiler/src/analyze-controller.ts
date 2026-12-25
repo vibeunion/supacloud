@@ -1,5 +1,5 @@
 import * as ts from "@supacloud/db/typescript";
-import type { AspectRefNode, AspectSkipNode, ControllerNode, DependencyOptions, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
+import type { AspectRefNode, AspectSkipNode, ControllerFabricNode, ControllerNode, DependencyOptions, DiagnosticSuppressionNode, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { routeReturnProvenanceKey, routeSchemaGraphKey } from "./route-schema-aot";
@@ -38,11 +38,13 @@ import {
   parameterName,
   parseAspectRefs,
   parseBindingOptions,
+  parseControllerFabric,
   parseInjectableOptions,
   parseObjectLiteralValues,
   parseRequirePermissionDecorator,
   parseScopeProp,
   parseSkipAspects,
+  parseSuppressDiagnostics,
   propertyName,
   recordStaticRouteSchema,
   resolveDeclaration,
@@ -1126,8 +1128,10 @@ export async function parseController(
   const controllerClassName = decl.name?.text ?? "<anonymous>";
   let path: string = "/";
   let standalone: boolean | undefined;
+  let controllerFabric: ControllerFabricNode | undefined;
   let controllerAspects: AspectRefNode[] = [];
   let controllerSkipAspects: AspectSkipNode[] = [];
+  let controllerSuppressDiagnostics: DiagnosticSuppressionNode[] = [];
   const pathArg = decoratorArguments(controllerDec)[0];
   if (pathArg) {
     if (ts.isStringLiteral(pathArg)) {
@@ -1136,6 +1140,12 @@ export async function parseController(
       const p = stringLiteralProp(pathArg, "path");
       if (p) path = p;
       standalone = booleanProp(pathArg, "standalone");
+      controllerFabric = await parseControllerFabric(
+        getProp(pathArg, "fabric"),
+        controllerClassName,
+        decl.getSourceFile().fileName,
+        ctx,
+      );
       const rawCtrlAspects = await parseAspectRefs(
         getProp(pathArg, "aspects"),
         ctx,
@@ -1148,6 +1158,11 @@ export async function parseController(
       }));
       controllerSkipAspects = parseSkipAspects(
         getProp(pathArg, "skipAspects"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
+      controllerSuppressDiagnostics = parseSuppressDiagnostics(
+        getProp(pathArg, "suppressDiagnostics"),
         ctx,
         `controller ${controllerClassName}`,
       );
@@ -2028,6 +2043,12 @@ export async function parseController(
           `route ${httpMethod} ${routePath}`,
         );
         if (skipAspects.length > 0) route.skipAspects = skipAspects;
+        const suppressDiagnostics = parseSuppressDiagnostics(
+          getProp(optionsObject, "suppressDiagnostics"),
+          ctx,
+          `route ${httpMethod} ${routePath}`,
+        );
+        if (suppressDiagnostics.length > 0) route.suppressDiagnostics = suppressDiagnostics;
       }
       if (routeGuards.length > 0) {
         route.guards = routeGuards;
@@ -2102,8 +2123,10 @@ export async function parseController(
     ...(hostDeps.length > 0 ? { hostDeps } : {}),
     ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
     ...(standalone ? { standalone: true } : {}),
+    ...(controllerFabric ? { fabric: controllerFabric } : {}),
     ...(controllerAspects.length > 0 ? { aspects: controllerAspects } : {}),
     ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
+    ...(controllerSuppressDiagnostics.length > 0 ? { suppressDiagnostics: controllerSuppressDiagnostics } : {}),
     ...(controllerRebac ? { rebac: controllerRebac } : {}),
     routes,
     file,

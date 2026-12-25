@@ -75,6 +75,7 @@ export const tieredDiQuotaFactory = defineInjectableAspectFactory<
     scope: "request",
     effectKind: "guard",
     role: "backpressure",
+    stateful: { reason: "Test fixture records quota invocations in traceEvents." },
   },
   (cfg, store, runtimeTenant) => async (ctx, next) => {
     const count = store.increment(\`\${runtimeTenant}:\${cfg.tier}:\${ctx.name}\`);
@@ -91,6 +92,7 @@ export const namespacedTelemetryFactory = defineStaticAspectFactory<{ readonly n
     effectKind: "observer",
     role: "telemetry",
     order: { before: ["tieredDiQuotaFactory"] },
+    stateful: { reason: "Test fixture records telemetry invocations in traceEvents." },
   },
   (cfg) =>
     defineInjectableAspect(
@@ -99,6 +101,7 @@ export const namespacedTelemetryFactory = defineStaticAspectFactory<{ readonly n
         scope: "application",
         effectKind: "observer",
         role: "telemetry",
+        stateful: { reason: "Test fixture records telemetry invocations in traceEvents." },
       },
       (store) => async (ctx, next) => {
         const seq = store.increment(\`telemetry:\${cfg.ns}\`);

@@ -8,6 +8,7 @@
 import {
   AspectExecutionError,
   defineBoundaryAdvice,
+  defineControllerFabric,
   defineInjectableAspect,
   defineInjectableAspectFactory,
   defineModuleFabric,
@@ -25,6 +26,10 @@ import {
   type AspectContext,
   type AspectKind,
   type BoundaryAdviceOptions,
+  type CodeMetricsThresholdsSpec,
+  type ControllerFabricSpec,
+  type ControllerFabricVerifyRule,
+  type ControllerFabricWeaveRule,
   type InferAspectDepValue,
   type InferAspectDepsTuple,
   type InjectableAspect,
@@ -55,6 +60,7 @@ import {
   type StaticAspectOrderMeta,
   type StaticAspectPrerequisiteSpec,
   type StaticAspectSemanticRole,
+  type StaticAspectStatefulMeta,
   type StaticAspectTargetContractMeta,
   type StaticAspectTargetMeta,
 } from "./aspect";
@@ -62,6 +68,7 @@ import { InjectionToken } from "./token";
 
 export {
   defineBoundaryAdvice,
+  defineControllerFabric,
   defineInjectableAspect,
   defineInjectableAspectFactory,
   defineModuleFabric,
@@ -76,6 +83,10 @@ export {
   STATIC_ASPECT_META,
   type AnyAspect,
   type BoundaryAdviceOptions,
+  type CodeMetricsThresholdsSpec,
+  type ControllerFabricSpec,
+  type ControllerFabricVerifyRule,
+  type ControllerFabricWeaveRule,
   type InferAspectDepValue,
   type InferAspectDepsTuple,
   type InjectableAspect,
@@ -106,6 +117,7 @@ export {
   type StaticAspectOrderMeta,
   type StaticAspectPrerequisiteSpec,
   type StaticAspectSemanticRole,
+  type StaticAspectStatefulMeta,
   type StaticAspectTargetContractMeta,
   type StaticAspectTargetMeta,
 };
@@ -1960,11 +1972,16 @@ export interface ReadCacheStaticAspectConfig {
   readonly allowSharedPublicCache?: boolean;
   readonly namespace?: string;
   readonly tags?: readonly string[];
+  /** Declarative `[CacheKey]` field/dot-path whitelist applied to `context.input`. */
+  readonly includeKeyFields?: readonly string[];
+  /** Declarative `[NotCacheKey]` field/dot-path blacklist applied to `context.input`. */
+  readonly excludeKeyFields?: readonly string[];
+  readonly ignoreUndefinedKeyFields?: boolean;
 }
 
 /**
- * Injectable, 6-tier `optionsStrategy: "merge"` read-through cache aspect factory
- * backed by `READ_CACHE_STORE_PORT` (defaulting to tenant-isolated `varyBy: "tenant"`).
+ * Injectable, 7-tier `optionsStrategy: "merge"` read-through cache aspect factory
+ * backed by `READ_CACHE_STORE_PORT` / `READ_CACHE_STORE` (defaulting to tenant-isolated `varyBy: "tenant"`).
  */
 export const readCacheAspect: InjectableAspectFactory<
   ReadCacheStaticAspectConfig,
@@ -1983,8 +2000,20 @@ export const readCacheAspect: InjectableAspectFactory<
       readOnlyOnly: true,
     },
   },
-  (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) =>
-    createReadCacheAspect({
+  (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) => {
+    const keyOptions: DeterministicCacheKeyOptions | undefined =
+      config.includeKeyFields !== undefined
+      || config.excludeKeyFields !== undefined
+      || config.ignoreUndefinedKeyFields !== undefined
+        ? {
+            ...(config.includeKeyFields !== undefined ? { includeFields: config.includeKeyFields } : {}),
+            ...(config.excludeKeyFields !== undefined ? { excludeFields: config.excludeKeyFields } : {}),
+            ...(config.ignoreUndefinedKeyFields !== undefined
+              ? { ignoreUndefined: config.ignoreUndefinedKeyFields }
+              : {}),
+          }
+        : undefined;
+    return createReadCacheAspect({
       store,
       ttlSeconds: config.ttlSeconds ?? 60,
       ...(config.staleWhileRevalidateSeconds !== undefined
@@ -1995,7 +2024,14 @@ export const readCacheAspect: InjectableAspectFactory<
       varyBy: config.varyBy ?? "tenant",
       ...(config.namespace !== undefined ? { namespace: config.namespace } : {}),
       ...(config.tags !== undefined ? { tags: config.tags } : {}),
-    }),
+      ...(keyOptions !== undefined
+        ? {
+            keyFn: (ctx: AspectContext) =>
+              createDeterministicCacheKey(config.namespace ?? `${ctx.kind}:${ctx.name}`, ctx.input, keyOptions),
+          }
+        : {}),
+    });
+  },
 );
 
 export interface CacheInvalidationStaticAspectConfig {
@@ -2005,7 +2041,7 @@ export interface CacheInvalidationStaticAspectConfig {
 }
 
 /**
- * Injectable post-execution cache invalidation aspect factory backed by `READ_CACHE_STORE_PORT`.
+ * Injectable post-execution cache invalidation aspect factory backed by `READ_CACHE_STORE_PORT` / `READ_CACHE_STORE`.
  * Runs strictly after `next()` resolves and preserves exact `Object.is` result identity.
  */
 export const cacheInvalidationAspect: InjectableAspectFactory<
@@ -2043,7 +2079,7 @@ export interface RateLimitStaticAspectConfig {
 }
 
 /**
- * Injectable fixed-window rate-limit aspect factory backed by optional `RATE_LIMIT_STORE_PORT`
+ * Injectable fixed-window rate-limit aspect factory backed by optional `RATE_LIMIT_STORE_PORT` / `RATE_LIMIT_STORE`
  * (falling back to an in-memory store when unbound).
  */
 export const rateLimitAspect: InjectableAspectFactory<
@@ -2069,20 +2105,34 @@ export const rateLimitAspect: InjectableAspectFactory<
   },
 );
 
-/** Canonical static DI token for `ReadCacheStore` consumed by `injectableReadCacheAspect` and `injectableCacheInvalidationAspect`. */
-export const READ_CACHE_STORE = new InjectionToken<ReadCacheStore>("READ_CACHE_STORE");
+/**
+ * Canonical static DI token for `ReadCacheStore` unified with `READ_CACHE_STORE_PORT`
+ * (`READ_CACHE_STORE === READ_CACHE_STORE_PORT`), shared across `readCacheAspect`,
+ * `cacheInvalidationAspect`, `injectableReadCacheAspect`, and `injectableCacheInvalidationAspect`.
+ */
+export const READ_CACHE_STORE: InjectionToken<ReadCacheStore> = READ_CACHE_STORE_PORT;
 
-/** Canonical static DI token for `RateLimitStore` consumed by `injectableRateLimitAspect`. */
-export const RATE_LIMIT_STORE = new InjectionToken<RateLimitStore>("RATE_LIMIT_STORE");
+/**
+ * Canonical static DI token for `RateLimitStore` unified with `RATE_LIMIT_STORE_PORT`
+ * (`RATE_LIMIT_STORE === RATE_LIMIT_STORE_PORT`), shared across `rateLimitAspect` and `injectableRateLimitAspect`.
+ */
+export const RATE_LIMIT_STORE: InjectionToken<RateLimitStore> = RATE_LIMIT_STORE_PORT;
 
-/** Canonical static DI token for `MetricsCollector` consumed by `injectableMetricsAspect`. */
-export const METRICS_COLLECTOR = new InjectionToken<MetricsCollector>("METRICS_COLLECTOR");
+/** Canonical application-scoped static DI token for `MetricsCollector` consumed by `injectableMetricsAspect`. */
+export const METRICS_COLLECTOR = new InjectionToken<MetricsCollector>("supacloud.metrics-collector", {
+  scope: "application",
+});
+
+/** Alias port token for `METRICS_COLLECTOR` (`METRICS_COLLECTOR_PORT === METRICS_COLLECTOR`). */
+export const METRICS_COLLECTOR_PORT: InjectionToken<MetricsCollector> = METRICS_COLLECTOR;
 
 export interface InjectableReadCacheAspectOptions
   extends Omit<ReadCacheAspectOptions, "store" | "ttlSeconds" | "keyFn"> {
   readonly ttlSeconds?: number;
   readonly keyFn?: (context: AspectContext) => string;
   readonly keyNamespace?: string;
+  /** Required opt-in flag when explicitly using `varyBy: "public"` on a non-public route (`SC4044`). */
+  readonly allowSharedPublicCache?: boolean;
   /** Declarative `[CacheKey]` field/dot-path whitelist applied when `keyFn` is omitted. */
   readonly includeKeyFields?: readonly string[];
   /** Declarative `[NotCacheKey]` field/dot-path blacklist applied when `keyFn` is omitted. */

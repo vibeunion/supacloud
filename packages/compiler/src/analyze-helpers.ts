@@ -1,17 +1,27 @@
-import { dirname, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, relative, resolve as resolvePath, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import type {
   ApplicationGraph,
+  AspectEligibilityConfig,
+  AspectPolicyTarget,
   AspectRefNode,
+  AspectSemanticRole,
   AspectSkipNode,
+  AspectTargetContractConfig,
   CachedFileImportsEntry,
   CachedModuleEntry,
+  CodeMetricsThresholdsConfig,
   CommandNode,
   CommandBranchNode,
+  ControllerFabricNode,
+  ControllerFabricVerifyNode,
+  ControllerFabricWeaveNode,
   ControllerNode,
   DependencyGraphCache,
   DependencyOptions,
   Diagnostic,
+  DiagnosticSuppressionNode,
   EffectErrorMappingNode,
   EffectCompilerOptions,
   EffectRouteNode,
@@ -35,10 +45,12 @@ import type {
   QueryNode,
   RebacOperationContractNode,
   ResourceUseNode,
+  RouteAuth,
   RouteNode,
   RouteReturnProvenanceNode,
   Scope,
   StaticAspectJsonValue,
+  StaticAspectRefSpec,
   TokenKind,
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
@@ -393,6 +405,35 @@ export async function parseJobOptions(
   return result;
 }
 
+export async function parseCommandSchemaOptions(
+  meta: ObjectLiteralExpression,
+  owner: string,
+  ctx: AnalysisContext,
+): Promise<Partial<Pick<CommandNode, "input" | "output" | "schemaImports">>> {
+  const result: Partial<Pick<CommandNode, "input" | "output" | "schemaImports">> = {};
+  const schemaImports: Record<string, string> = {};
+  for (const field of ["input", "output"] as const) {
+    const expression = getProp(meta, field);
+    if (!expression || !ts.isIdentifier(expression)) continue;
+    const declaration = (await resolveDeclaration(expression, ctx))[0];
+    const importPath = await importPathOf(expression, ctx);
+    if (!declaration || !importPath) {
+      void owner;
+      continue;
+    }
+    result[field] = expression.text;
+    schemaImports[expression.text] = importPath;
+    const kind = await jobSchemaKind(expression, declaration, ctx);
+    if (kind === "opaque") {
+      ctx.routeSchemaSkips.set(routeSchemaGraphKey(importPath, expression.text), "opaque");
+    } else {
+      await recordStaticRouteSchema(importPath, expression.text, declaration, ctx);
+    }
+  }
+  if (Object.keys(schemaImports).length > 0) result.schemaImports = schemaImports;
+  return result;
+}
+
 export function parseJobEnum<T extends string>(
   meta: ObjectLiteralExpression,
   field: string,
@@ -521,6 +562,13 @@ export function collectModuleSchemaKeys(module: ModuleNode): string[] {
       const symbol = job[field];
       if (!symbol) continue;
       keys.push(routeSchemaGraphKey(job.schemaImports?.[symbol], symbol));
+    }
+  }
+  for (const cmd of module.commands) {
+    for (const field of ["input", "output"] as const) {
+      const symbol = cmd[field];
+      if (!symbol) continue;
+      keys.push(routeSchemaGraphKey(cmd.schemaImports?.[symbol], symbol));
     }
   }
   return keys;
@@ -1797,6 +1845,581 @@ export function parseSkipAspects(
     });
   }
   return skips;
+}
+
+export function parseSuppressDiagnostics(
+  expression: Expression | undefined,
+  ctx: AnalysisContext,
+  owner: string,
+): DiagnosticSuppressionNode[] {
+  if (!expression) return [];
+  const suppressionMeta = COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"];
+  if (!ts.isArrayLiteralExpression(expression)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-or-stale-diagnostic-suppression",
+      ...(suppressionMeta ? { errorCode: suppressionMeta.code, docsUrl: suppressionMeta.docsUrl } : {}),
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      message: `${owner} 的 suppressDiagnostics 必须是静态数组字面量 [{ code, reason }]`,
+      suggestion: '使用 suppressDiagnostics: [{ code: "SC4249", reason: "explicit justification" }]。',
+    });
+    return [];
+  }
+
+  const suppressions: DiagnosticSuppressionNode[] = [];
+  for (const element of expression.elements) {
+    if (ts.isSpreadElement(element) || !ts.isObjectLiteralExpression(element)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-or-stale-diagnostic-suppression",
+        ...(suppressionMeta ? { errorCode: suppressionMeta.code, docsUrl: suppressionMeta.docsUrl } : {}),
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 suppressDiagnostics 只能包含静态对象字面量 { code, reason }`,
+        suggestion: '写明字面量 { code: "SC4249", reason: "explicit justification" }。',
+      });
+      continue;
+    }
+    const codeRaw = stringLiteralProp(element, "code");
+    const reasonRaw = stringLiteralProp(element, "reason");
+    if (codeRaw === undefined || reasonRaw === undefined) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-or-stale-diagnostic-suppression",
+        ...(suppressionMeta ? { errorCode: suppressionMeta.code, docsUrl: suppressionMeta.docsUrl } : {}),
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 suppressDiagnostics 条目必须提供静态字符串字面量 code 和 reason`,
+        suggestion: '补充静态字符串字面量 code 与非空审计说明 reason。',
+      });
+      continue;
+    }
+    suppressions.push({
+      code: codeRaw,
+      reason: reasonRaw,
+      file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+      line: lineOf(element),
+    });
+  }
+  return suppressions;
+}
+
+const VALID_CODE_METRICS_KEYS = [
+  "maxModuleLinesOfCode",
+  "maxControllerLinesOfCode",
+  "maxHandlerLinesOfCode",
+  "maxCommandLinesOfCode",
+  "maxJobLinesOfCode",
+  "maxHandlerStatements",
+  "maxCommandStatements",
+  "maxJobStatements",
+  "maxCyclomaticComplexity",
+  "maxHandlerParameters",
+  "maxConstructorDeps",
+] as const;
+
+export function parseCodeMetricsThresholdsAst(
+  expr: ts.Expression,
+  ctx: AnalysisContext,
+  label: string,
+): CodeMetricsThresholdsConfig | null {
+  const dynMeta = COMPILER_DIAGNOSTIC_CODES["dynamic-aspect-reference"];
+  const reportInvalid = (node: ts.Node, message: string): null => {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "dynamic-aspect-reference",
+      ...(dynMeta ? { errorCode: dynMeta.code, docsUrl: dynMeta.docsUrl } : {}),
+      file: sourcePath(ctx.rootDir, node.getSourceFile().fileName),
+      line: lineOf(node),
+      message,
+    });
+    return null;
+  };
+  if (
+    !ts.isObjectLiteralExpression(expr)
+    || expr.properties.some(
+      (prop) =>
+        !ts.isPropertyAssignment(prop)
+        || ts.isComputedPropertyName(prop.name)
+        || !(VALID_CODE_METRICS_KEYS as readonly string[]).includes(propertyName(prop.name)),
+    )
+  ) {
+    return reportInvalid(expr, `${label} 必须是仅包含合法静态阈值字段的对象字面量`);
+  }
+  const out: Record<string, number> = {};
+  for (const key of VALID_CODE_METRICS_KEYS) {
+    const valExpr = getProp(expr, key);
+    if (!valExpr) continue;
+    if (!ts.isNumericLiteral(valExpr)) {
+      return reportInvalid(valExpr, `${label}.${key} 必须是正整数字面量`);
+    }
+    const num = Number(valExpr.text);
+    if (!Number.isInteger(num) || num < 1) {
+      return reportInvalid(valExpr, `${label}.${key} 必须是 >= 1 的正整数字面量`);
+    }
+    out[key] = num;
+  }
+  if (Object.keys(out).length === 0) {
+    return reportInvalid(expr, `${label} 至少需要声明一项度量阈值`);
+  }
+  return out as CodeMetricsThresholdsConfig;
+}
+
+const CONTROLLER_FABRIC_HTTP_METHODS = new Set<RouteNode["method"]>([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+]);
+
+function normalizeRelativeFabricFrom(
+  rawFrom: string,
+  declaringFileAbs: string,
+  rootDir: string,
+): string {
+  if (!rawFrom.startsWith("./") && !rawFrom.startsWith("../")) {
+    return rawFrom;
+  }
+  const baseDir = dirname(declaringFileAbs);
+  for (const suffix of ["", ".ts", ".mts", ".js", ".mjs", "/index.ts", "/index.mts", "/index.js"]) {
+    const candidate = resolvePath(baseDir, `${rawFrom}${suffix}`);
+    if (existsSync(candidate) && isProjectSourcePath(candidate, rootDir)) {
+      return `./${sourcePath(rootDir, candidate)}`;
+    }
+  }
+  return rawFrom;
+}
+
+export async function parseControllerFabric(
+  input: Expression | undefined,
+  controllerClassName: string,
+  controllerFileAbs: string,
+  ctx: AnalysisContext,
+  seen = new Set<ts.Node>(),
+): Promise<ControllerFabricNode | undefined> {
+  if (!input || seen.has(input)) return undefined;
+  seen.add(input);
+
+  if (ts.isAsExpression(input) || ts.isSatisfiesExpression(input) || ts.isParenthesizedExpression(input)) {
+    return await parseControllerFabric(input.expression, controllerClassName, controllerFileAbs, ctx, seen);
+  }
+  if (ts.isIdentifier(input)) {
+    const resolved = (await resolveDeclaration(input, ctx))[0];
+    const decl = (resolved && ts.isVariableDeclaration(resolved) ? resolved : undefined)
+      ?? ctx.variablesByName.get(input.text);
+    if (
+      decl
+      && ts.isVariableDeclaration(decl)
+      && ts.isVariableDeclarationList(decl.parent)
+      && (decl.parent.flags & ts.NodeFlags.Const) !== 0
+      && decl.initializer
+    ) {
+      return await parseControllerFabric(
+        decl.initializer,
+        controllerClassName,
+        decl.getSourceFile().fileName,
+        ctx,
+        seen,
+      );
+    }
+  }
+  if (ts.isCallExpression(input)) {
+    const calleeName = nodeText(input.expression).split(".").pop();
+    if (calleeName === "defineControllerFabric" && input.arguments[0]) {
+      return await parseControllerFabric(input.arguments[0], controllerClassName, controllerFileAbs, ctx, seen);
+    }
+  }
+
+  const dynMeta = COMPILER_DIAGNOSTIC_CODES["dynamic-aspect-reference"];
+  const reportInvalid = (node: ts.Node, message: string, suggestion?: string): undefined => {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "dynamic-aspect-reference",
+      ...(dynMeta ? { errorCode: dynMeta.code, docsUrl: dynMeta.docsUrl } : {}),
+      file: sourcePath(ctx.rootDir, node.getSourceFile().fileName),
+      line: lineOf(node),
+      message,
+      ...(suggestion ? { suggestion } : {}),
+    });
+    return undefined;
+  };
+
+  if (
+    !ts.isObjectLiteralExpression(input)
+    || input.properties.some(
+      (prop) =>
+        !ts.isPropertyAssignment(prop)
+        || ts.isComputedPropertyName(prop.name)
+        || !["verify", "weave"].includes(propertyName(prop.name)),
+    )
+  ) {
+    return reportInvalid(
+      input,
+      `controller ${controllerClassName} 的 fabric 必须是仅包含静态属性 verify、weave 的对象字面量（或 defineControllerFabric(...) 常量）`,
+      "使用 defineControllerFabric({ verify: { ... }, weave: [...] }) 声明控制器内聚 TypeFabric。",
+    );
+  }
+
+  const readNonEmptyStringArray = (obj: ObjectLiteralExpression, key: string, label: string): string[] | undefined | null => {
+    const expr = getProp(obj, key);
+    if (!expr) return undefined;
+    if (!ts.isArrayLiteralExpression(expr) || expr.elements.length === 0) {
+      reportInvalid(expr, `${label}.${key} 必须是非空静态字符串数组`);
+      return null;
+    }
+    const items: string[] = [];
+    for (const el of expr.elements) {
+      if (!ts.isStringLiteral(el) || !el.text.trim()) {
+        reportInvalid(el, `${label}.${key} 只能包含非空字符串字面量`);
+        return null;
+      }
+      items.push(el.text.trim());
+    }
+    return items;
+  };
+
+  const parseAspectSpecOrRef = async (
+    aspectExpr: ts.Expression,
+    label: string,
+  ): Promise<StaticAspectRefSpec | undefined> => {
+    if (ts.isObjectLiteralExpression(aspectExpr)) {
+      if (
+        aspectExpr.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || !["name", "from", "args"].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(aspectExpr, `${label} 对象仅支持静态属性 name、from 与可选 args`);
+      }
+      const specName = stringLiteralProp(aspectExpr, "name")?.trim();
+      const specFromRaw = stringLiteralProp(aspectExpr, "from")?.trim();
+      if (!specName || !specFromRaw) {
+        return reportInvalid(aspectExpr, `${label} 需要非空字符串字面量 name 和 from`);
+      }
+      const specFrom = normalizeRelativeFabricFrom(specFromRaw, controllerFileAbs, ctx.rootDir);
+      let args: StaticAspectJsonValue[] | undefined;
+      const argsExpr = getProp(aspectExpr, "args");
+      if (argsExpr) {
+        if (!ts.isArrayLiteralExpression(argsExpr)) {
+          return reportInvalid(argsExpr, `${label}.args 必须是编译期静态 JSON 数组字面量`);
+        }
+        args = [];
+        for (const el of argsExpr.elements) {
+          if (ts.isSpreadElement(el)) {
+            return reportInvalid(el, `${label}.args 禁止使用展开表达式`);
+          }
+          const parsedArg = await extractStaticAspectJsonLiteral(el);
+          if (!parsedArg.ok) {
+            return reportInvalid(el, `${label}.args 包含非静态 JSON 字面量 (${parsedArg.reason})`);
+          }
+          args.push(parsedArg.value);
+        }
+      }
+      return {
+        name: specName,
+        from: specFrom,
+        ...(args !== undefined ? { args } : {}),
+      };
+    }
+    const parsedRef = await parseSingleAspectElement(aspectExpr, ctx, label);
+    if (!parsedRef) return undefined;
+    const from = parsedRef.importModule ?? (parsedRef.file ? `./${parsedRef.file}` : undefined);
+    if (!from) {
+      return reportInvalid(aspectExpr, `${label} 无法解析切面来源路径`);
+    }
+    return {
+      name: parsedRef.name,
+      from,
+      ...(parsedRef.factoryArgs !== undefined ? { args: parsedRef.factoryArgs } : {}),
+    };
+  };
+
+  let verify: ControllerFabricVerifyNode | undefined;
+  const verifyExpr = getProp(input, "verify");
+  if (verifyExpr) {
+    if (
+      !ts.isObjectLiteralExpression(verifyExpr)
+      || verifyExpr.properties.some(
+        (prop) =>
+          !ts.isPropertyAssignment(prop)
+          || ts.isComputedPropertyName(prop.name)
+          || ![
+            "forbidControllerWriteSql",
+            "forbidUnguardedMutationRoute",
+            "forbidSyncHeavyMedia",
+            "requireRouteAuthzAspect",
+            "routeMethods",
+            "requireOperationAspects",
+            "codeMetrics",
+            "severity",
+            "message",
+          ].includes(propertyName(prop.name)),
+      )
+    ) {
+      return reportInvalid(verifyExpr, `controller ${controllerClassName} 的 fabric.verify 包含不支持或动态的属性`);
+    }
+    const severityRaw = stringLiteralProp(verifyExpr, "severity");
+    if (getProp(verifyExpr, "severity") && severityRaw !== "error" && severityRaw !== "warn") {
+      return reportInvalid(getProp(verifyExpr, "severity")!, `controller ${controllerClassName} 的 fabric.verify.severity 必须是 "error" 或 "warn"`);
+    }
+    for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia", "requireRouteAuthzAspect"] as const) {
+      if (getProp(verifyExpr, bKey) !== undefined && booleanProp(verifyExpr, bKey) === undefined) {
+        return reportInvalid(getProp(verifyExpr, bKey)!, `controller ${controllerClassName} 的 fabric.verify.${bKey} 必须是布尔字面量`);
+      }
+    }
+    const rawRouteMethods = readNonEmptyStringArray(verifyExpr, "routeMethods", `controller ${controllerClassName} fabric.verify`);
+    if (rawRouteMethods === null) return undefined;
+    if (rawRouteMethods && rawRouteMethods.some((m) => !CONTROLLER_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
+      return reportInvalid(getProp(verifyExpr, "routeMethods")!, `controller ${controllerClassName} fabric.verify.routeMethods 仅支持合法大写 HTTP 方法`);
+    }
+    let requireOperationAspects: ControllerFabricVerifyNode["requireOperationAspects"];
+    const roaExpr = getProp(verifyExpr, "requireOperationAspects");
+    if (roaExpr) {
+      if (!ts.isArrayLiteralExpression(roaExpr) || roaExpr.elements.length === 0) {
+        return reportInvalid(roaExpr, `controller ${controllerClassName} fabric.verify.requireOperationAspects 必须是非空静态数组`);
+      }
+      const list: NonNullable<ControllerFabricVerifyNode["requireOperationAspects"]>[number][] = [];
+      for (const [idx, el] of roaExpr.elements.entries()) {
+        const rLabel = `controller ${controllerClassName} fabric.verify.requireOperationAspects[${idx}]`;
+        if (
+          !ts.isObjectLiteralExpression(el)
+          || el.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["methods", "requireAspects", "requireRoles", "skipPublicRoutes", "exemptCommandBoundRoutes"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(el, `${rLabel} 必须是静态对象字面量`);
+        }
+        const methods = readNonEmptyStringArray(el, "methods", rLabel);
+        if (methods === null) return undefined;
+        if (methods && methods.some((m) => !CONTROLLER_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
+          return reportInvalid(getProp(el, "methods")!, `${rLabel}.methods 仅支持合法大写 HTTP 方法`);
+        }
+        const requireAspects = readNonEmptyStringArray(el, "requireAspects", rLabel);
+        if (requireAspects === null) return undefined;
+        const rawRoles = readNonEmptyStringArray(el, "requireRoles", rLabel);
+        if (rawRoles === null) return undefined;
+        const requireRoles = rawRoles?.filter((r): r is AspectSemanticRole =>
+          ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+        );
+        const skipPublicRoutes = booleanProp(el, "skipPublicRoutes");
+        const exemptCommandBoundRoutes = booleanProp(el, "exemptCommandBoundRoutes");
+        list.push({
+          ...(methods ? { methods: methods as RouteNode["method"][] } : {}),
+          ...(requireAspects ? { requireAspects } : {}),
+          ...(requireRoles && requireRoles.length > 0 ? { requireRoles } : {}),
+          ...(skipPublicRoutes !== undefined ? { skipPublicRoutes } : {}),
+          ...(exemptCommandBoundRoutes !== undefined ? { exemptCommandBoundRoutes } : {}),
+        });
+      }
+      requireOperationAspects = list;
+    }
+    const cmExpr = getProp(verifyExpr, "codeMetrics");
+    const codeMetrics = cmExpr
+      ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `controller ${controllerClassName} fabric.verify.codeMetrics`)
+      : undefined;
+    if (cmExpr && codeMetrics === null) return undefined;
+    const message = stringLiteralProp(verifyExpr, "message")?.trim();
+    const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
+    const forbidUnguardedMutationRoute = booleanProp(verifyExpr, "forbidUnguardedMutationRoute");
+    const forbidSyncHeavyMedia = booleanProp(verifyExpr, "forbidSyncHeavyMedia");
+    const requireRouteAuthzAspect = booleanProp(verifyExpr, "requireRouteAuthzAspect");
+    verify = {
+      ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
+      ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
+      ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
+      ...(requireRouteAuthzAspect !== undefined ? { requireRouteAuthzAspect } : {}),
+      ...(rawRouteMethods ? { routeMethods: rawRouteMethods as RouteNode["method"][] } : {}),
+      ...(requireOperationAspects ? { requireOperationAspects } : {}),
+      ...(codeMetrics ? { codeMetrics } : {}),
+      ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+
+  let weave: ControllerFabricWeaveNode[] | undefined;
+  const weaveExpr = getProp(input, "weave");
+  if (weaveExpr) {
+    if (!ts.isArrayLiteralExpression(weaveExpr) || weaveExpr.elements.length === 0) {
+      return reportInvalid(weaveExpr, `controller ${controllerClassName} 的 fabric.weave 必须是非空静态数组`);
+    }
+    weave = [];
+    for (const [wIdx, rawEntry] of weaveExpr.elements.entries()) {
+      const label = `controller ${controllerClassName} fabric.weave[${wIdx}]`;
+      if (
+        !ts.isObjectLiteralExpression(rawEntry)
+        || rawEntry.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || ![
+              "id",
+              "aspect",
+              "operations",
+              "excludeOperations",
+              "httpMethods",
+              "pathPrefixes",
+              "auth",
+              "streaming",
+              "ifEligible",
+              "before",
+              "after",
+              "eligibility",
+              "requires",
+              "requireTargetContract",
+            ].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(rawEntry, `${label} 必须是静态对象字面量`);
+      }
+      const idRaw = stringLiteralProp(rawEntry, "id")?.trim();
+      if (getProp(rawEntry, "id") && !idRaw) {
+        return reportInvalid(getProp(rawEntry, "id")!, `${label}.id 必须是非空字符串字面量`);
+      }
+      const aspectExpr = getProp(rawEntry, "aspect");
+      if (!aspectExpr) {
+        return reportInvalid(rawEntry, `${label} 缺少必填属性 aspect`);
+      }
+      const aspectSpec = await parseAspectSpecOrRef(aspectExpr, `${label}.aspect`);
+      if (!aspectSpec) return undefined;
+
+      const operations = readNonEmptyStringArray(rawEntry, "operations", label);
+      if (operations === null) return undefined;
+      const excludeOperations = readNonEmptyStringArray(rawEntry, "excludeOperations", label);
+      if (excludeOperations === null) return undefined;
+      const rawHttpMethods = readNonEmptyStringArray(rawEntry, "httpMethods", label);
+      if (rawHttpMethods === null) return undefined;
+      if (rawHttpMethods && rawHttpMethods.some((m) => !CONTROLLER_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
+        return reportInvalid(getProp(rawEntry, "httpMethods")!, `${label}.httpMethods 仅支持合法大写 HTTP 方法`);
+      }
+      const pathPrefixes = readNonEmptyStringArray(rawEntry, "pathPrefixes", label);
+      if (pathPrefixes === null) return undefined;
+      if (pathPrefixes && pathPrefixes.some((p) => !p.startsWith("/"))) {
+        return reportInvalid(getProp(rawEntry, "pathPrefixes")!, `${label}.pathPrefixes 必须以 "/" 开头`);
+      }
+      const rawAuth = readNonEmptyStringArray(rawEntry, "auth", label);
+      if (rawAuth === null) return undefined;
+      if (rawAuth && rawAuth.some((a) => a !== "public" && a !== "authenticated" && a !== "permission")) {
+        return reportInvalid(getProp(rawEntry, "auth")!, `${label}.auth 仅支持 "public" | "authenticated" | "permission"`);
+      }
+      for (const boolKey of ["streaming", "ifEligible"] as const) {
+        if (getProp(rawEntry, boolKey) !== undefined && booleanProp(rawEntry, boolKey) === undefined) {
+          return reportInvalid(getProp(rawEntry, boolKey)!, `${label}.${boolKey} 必须是布尔字面量`);
+        }
+      }
+      const streaming = booleanProp(rawEntry, "streaming");
+      const ifEligible = booleanProp(rawEntry, "ifEligible");
+      const before = readNonEmptyStringArray(rawEntry, "before", label);
+      if (before === null) return undefined;
+      const after = readNonEmptyStringArray(rawEntry, "after", label);
+      if (after === null) return undefined;
+
+      let eligibility: AspectEligibilityConfig | undefined;
+      const eligExpr = getProp(rawEntry, "eligibility");
+      if (eligExpr) {
+        if (!ts.isObjectLiteralExpression(eligExpr)) {
+          return reportInvalid(eligExpr, `${label}.eligibility 必须是静态对象字面量`);
+        }
+        const rawTargets = readNonEmptyStringArray(eligExpr, "allowedTargets", `${label}.eligibility`);
+        if (rawTargets === null) return undefined;
+        const allowedTargets = rawTargets?.filter((t): t is AspectPolicyTarget => t === "route" || t === "command" || t === "job");
+        const rawMethods = readNonEmptyStringArray(eligExpr, "httpMethods", `${label}.eligibility`);
+        if (rawMethods === null) return undefined;
+        const eligHttpMethods = rawMethods?.filter((m): m is RouteNode["method"] => CONTROLLER_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        const readOnlyOnly = booleanProp(eligExpr, "readOnlyOnly");
+        const forbidInsideTransaction = booleanProp(eligExpr, "forbidInsideTransaction");
+        const requireIdempotency = booleanProp(eligExpr, "requireIdempotency");
+        const requireAuth = booleanProp(eligExpr, "requireAuth");
+        eligibility = {
+          ...(allowedTargets && allowedTargets.length > 0 ? { allowedTargets } : {}),
+          ...(eligHttpMethods && eligHttpMethods.length > 0 ? { httpMethods: eligHttpMethods } : {}),
+          ...(readOnlyOnly !== undefined ? { readOnlyOnly } : {}),
+          ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
+          ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+          ...(requireAuth !== undefined ? { requireAuth } : {}),
+        };
+      }
+
+      let requires: StaticAspectRefSpec[] | undefined;
+      const reqsExpr = getProp(rawEntry, "requires");
+      if (reqsExpr) {
+        if (!ts.isArrayLiteralExpression(reqsExpr) || reqsExpr.elements.length === 0) {
+          return reportInvalid(reqsExpr, `${label}.requires 必须是非空静态数组`);
+        }
+        requires = [];
+        for (const [rIdx, rEl] of reqsExpr.elements.entries()) {
+          if (ts.isSpreadElement(rEl)) {
+            return reportInvalid(rEl, `${label}.requires 禁止使用展开表达式`);
+          }
+          const reqSpec = await parseAspectSpecOrRef(rEl, `${label}.requires[${rIdx}]`);
+          if (!reqSpec) return undefined;
+          requires.push(reqSpec);
+        }
+      }
+
+      let requireTargetContract: AspectTargetContractConfig | undefined;
+      const contractExpr = getProp(rawEntry, "requireTargetContract");
+      if (contractExpr) {
+        if (!ts.isObjectLiteralExpression(contractExpr)) {
+          return reportInvalid(contractExpr, `${label}.requireTargetContract 必须是静态对象字面量`);
+        }
+        const requireErrorMappings = booleanProp(contractExpr, "requireErrorMappings");
+        const requireResponseSchema = booleanProp(contractExpr, "requireResponseSchema");
+        const requireAudit = booleanProp(contractExpr, "requireAudit");
+        const requireModuleTags = readNonEmptyStringArray(contractExpr, "requireModuleTags", `${label}.requireTargetContract`);
+        if (requireModuleTags === null) return undefined;
+        const forbidPublicAuth = booleanProp(contractExpr, "forbidPublicAuth");
+        const requireCacheTags = booleanProp(contractExpr, "requireCacheTags");
+        const cMsg = stringLiteralProp(contractExpr, "message")?.trim();
+        requireTargetContract = {
+          ...(requireErrorMappings !== undefined ? { requireErrorMappings } : {}),
+          ...(requireResponseSchema !== undefined ? { requireResponseSchema } : {}),
+          ...(requireAudit !== undefined ? { requireAudit } : {}),
+          ...(requireModuleTags ? { requireModuleTags } : {}),
+          ...(forbidPublicAuth !== undefined ? { forbidPublicAuth } : {}),
+          ...(requireCacheTags !== undefined ? { requireCacheTags } : {}),
+          ...(cMsg ? { message: cMsg } : {}),
+        };
+      }
+
+      weave.push({
+        ...(idRaw ? { id: idRaw } : {}),
+        aspect: aspectSpec,
+        ...(operations ? { operations } : {}),
+        ...(excludeOperations ? { excludeOperations } : {}),
+        ...(rawHttpMethods ? { httpMethods: rawHttpMethods as RouteNode["method"][] } : {}),
+        ...(pathPrefixes ? { pathPrefixes } : {}),
+        ...(rawAuth ? { auth: rawAuth as RouteAuth[] } : {}),
+        ...(streaming !== undefined ? { streaming } : {}),
+        ...(ifEligible !== undefined ? { ifEligible } : {}),
+        ...(before ? { before } : {}),
+        ...(after ? { after } : {}),
+        ...(eligibility ? { eligibility } : {}),
+        ...(requires ? { requires } : {}),
+        ...(requireTargetContract ? { requireTargetContract } : {}),
+      });
+    }
+  }
+
+  if (!verify && !weave) {
+    return reportInvalid(
+      input,
+      `controller ${controllerClassName} 的 fabric 必须至少声明 verify 或 weave 之一`,
+    );
+  }
+
+  return {
+    ...(verify ? { verify } : {}),
+    ...(weave ? { weave } : {}),
+  };
 }
 
 export function booleanProp(obj: ObjectLiteralExpression, name: string): boolean | undefined {

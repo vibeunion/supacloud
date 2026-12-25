@@ -41,6 +41,7 @@ export const lifecycleLog: string[] = [];
 export const boundaryAuditObserver = defineBoundaryAdvice({
   role: "telemetry",
   order: { before: ["quotaGuardFactory", "createRedactionAspect"] },
+  stateful: { reason: "Test fixture records boundary lifecycle events in lifecycleLog." },
   afterSuccess(ctx, result) {
     lifecycleLog.push(\`observer:ok:\${ctx.name}:\${typeof result}\`);
   },
@@ -54,6 +55,7 @@ export const boundaryAuditObserver = defineBoundaryAdvice({
 
 export const boundaryHeaderGuard = defineBoundaryAdvice({
   role: "authz",
+  stateful: { reason: "Test fixture records boundary lifecycle events in lifecycleLog." },
   before(ctx) {
     lifecycleLog.push(\`guard:before:\${ctx.name}\`);
     const payload = ctx.input;
@@ -78,6 +80,7 @@ export const quotaGuardFactory = defineStaticAspectFactory<QuotaFactoryConfig>(
   {
     effectKind: "guard",
     role: "backpressure",
+    stateful: { reason: "Test fixture keeps per-aspect invocation counters and logs quota events." },
   },
   (cfg) => {
     let seen: number = 0;

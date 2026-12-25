@@ -9,6 +9,7 @@ import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-go
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { resolveDefaultAspects } from "./default-aspects";
 import { collectDeprecationDiagnostics } from "./deprecations";
+import { applyDiagnosticSuppressions, graphHasDiagnosticSuppressions } from "./diagnostic-suppressions";
 import { canonical, digest } from "./delivery-files";
 import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
@@ -360,6 +361,27 @@ export async function compileProject(options: CompileOptions): Promise<CompileRe
   return retainTypeServers(() => compileProjectNow(options));
 }
 
+async function readGraphSourceFilesForSuppressions(rootDir: string, outDir: string): Promise<Array<{ file: string; content: string }>> {
+  const skipDirs = new Set(["node_modules", ".git", "dist", resolve(outDir)]);
+  const out: Array<{ file: string; content: string }> = [];
+  const walk = async (dir: string) => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name) && !skipDirs.has(resolve(full))) await walk(full);
+        continue;
+      }
+      if (!entry.isFile() || !/\.(?:ts|mts|cts|tsx)$/.test(entry.name) || entry.name.endsWith(".d.ts")) continue;
+      const rel = relative(rootDir, full).split(sep).join("/");
+      const content = await readFile(full, "utf8").catch(() => "");
+      out.push({ file: rel, content });
+    }
+  };
+  await walk(rootDir);
+  return out;
+}
+
 async function compileProjectNow(options: CompileOptions): Promise<CompileResult> {
   options = withDefaultGovernance(options);
   ensureCompilerEnvCache(options.cache);
@@ -405,7 +427,26 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (databaseDiagnostics.some((diagnostic) => diagnostic.severity === "error")) {
     return { diagnostics, graph, written: [] };
   }
-  if (diagnostics.some(blocksStaticCompilation)) return { diagnostics, graph, written: [] };
+  const hasSuppressions = graphHasDiagnosticSuppressions(graph);
+  const suppressionSourceFiles = hasSuppressions
+    ? await readGraphSourceFilesForSuppressions(options.rootDir, options.outDir)
+    : undefined;
+  if (diagnostics.some(blocksStaticCompilation)) {
+    if (hasSuppressions) {
+      const earlyFiltered = await applyDiagnosticSuppressions({
+        graph,
+        diagnostics,
+        ...(suppressionSourceFiles ? { sourceFiles: suppressionSourceFiles } : {}),
+        strict: options.strict === true,
+        emitStaleWarnings: false,
+      });
+      if (earlyFiltered.some(blocksStaticCompilation)) {
+        return { diagnostics: earlyFiltered, graph, written: [] };
+      }
+    } else {
+      return { diagnostics, graph, written: [] };
+    }
+  }
   const typeSafety = resolveTypeSafety(options);
   const graphql = await renderOptionalGraphql(options);
   if (graphql.contract) graph.graphql = graphql.contract;
@@ -498,6 +539,15 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false, options.cache)));
   }
+  if (hasSuppressions) {
+    const filtered = await applyDiagnosticSuppressions({
+      graph,
+      diagnostics,
+      ...(suppressionSourceFiles ? { sourceFiles: suppressionSourceFiles } : {}),
+      strict: options.strict === true || options.governance === "enterprise",
+    });
+    diagnostics.splice(0, diagnostics.length, ...filtered);
+  }
   const hasErrors = diagnostics.some((diagnostic) => diagnostic.severity === "error");
   const hasTypeErrors = diagnostics.some(({ severity, code }) =>
     severity === "error" && (code.startsWith("source-") || code === "generated-any"));
@@ -586,8 +636,25 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     return { diagnostics, graph, upToDate: false, mismatches: ["Database governance verification failed."] };
   }
 
+  const hasCheckSuppressions = graphHasDiagnosticSuppressions(graph);
+  const checkSuppressionSourceFiles = hasCheckSuppressions
+    ? await readGraphSourceFilesForSuppressions(options.rootDir, options.outDir)
+    : undefined;
   if (diagnostics.some(blocksStaticCompilation)) {
-    return { diagnostics, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+    if (hasCheckSuppressions) {
+      const earlyFiltered = await applyDiagnosticSuppressions({
+        graph,
+        diagnostics,
+        ...(checkSuppressionSourceFiles ? { sourceFiles: checkSuppressionSourceFiles } : {}),
+        strict: options.strict === true,
+        emitStaleWarnings: false,
+      });
+      if (earlyFiltered.some(blocksStaticCompilation)) {
+        return { diagnostics: earlyFiltered, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+      }
+    } else {
+      return { diagnostics, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+    }
   }
   const typeSafety = resolveTypeSafety(options);
   const graphql = await renderOptionalGraphql(options);
@@ -671,6 +738,16 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false, options.cache)));
+  }
+
+  if (hasCheckSuppressions) {
+    const filtered = await applyDiagnosticSuppressions({
+      graph,
+      diagnostics,
+      ...(checkSuppressionSourceFiles ? { sourceFiles: checkSuppressionSourceFiles } : {}),
+      strict: options.strict === true || options.governance === "enterprise",
+    });
+    diagnostics.splice(0, diagnostics.length, ...filtered);
   }
 
   const expectedFiles: Record<string, string> = {

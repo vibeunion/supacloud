@@ -2771,22 +2771,25 @@ class ModuleGenerator {
   ): string {
     const scope = kind === "services" ? "application" : kind;
     const resolution = resolveDependency(this.graph, this.module, token, scope, options);
-    const read = (bag: string, optional = options.optional === true) =>
-      `readCompiledDependency(${bag}, ${JSON.stringify(camelName(token))}, ${JSON.stringify(token)}, ${optional})`;
+    const read = (bag: string, resolvedToken = token, optional = options.optional === true) =>
+      `readCompiledDependency(${bag}, ${JSON.stringify(camelName(resolvedToken))}, ${JSON.stringify(resolvedToken)}, ${optional})`;
     if (resolution.kind === "context") return "ctx";
     if (resolution.kind === "provider") {
       const { module, provider } = resolution.target;
+      const resolvedToken = provider.token;
       if (module === this.module && provider.scope === scope) {
         if (provider.kind === "existing" && !provider.multi) {
-          return this.depExpr(provider.useExisting ?? token, kind, this.depOptions(provider, provider.useExisting ?? token));
+          return this.depExpr(provider.useExisting ?? resolvedToken, kind, this.depOptions(provider, provider.useExisting ?? resolvedToken));
         }
-        return this.locals[kind].get(token) ?? camelName(token);
+        return this.locals[kind].get(resolvedToken) ?? camelName(resolvedToken);
       }
-      return module === this.module ? read("services") : read(`imported[${JSON.stringify(module.name)}]`);
+      return module === this.module
+        ? read("services", resolvedToken)
+        : read(`imported[${JSON.stringify(module.name)}]`, resolvedToken);
     }
     if (resolution.kind === "external") return read(kind === "services" ? "deps" : "platformDependencies.get(services)");
     // Invalid graphs are blocked by compileProject. Direct render callers still fail closed.
-    return options.optional && resolution.kind === "missing" ? "null" : read("undefined", false);
+    return options.optional && resolution.kind === "missing" ? "null" : read("undefined", token, false);
 
   }
 }
