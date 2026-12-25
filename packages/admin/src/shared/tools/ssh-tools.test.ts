@@ -1635,7 +1635,7 @@ describe("ssh admin tool", () => {
         expect(ssh.uploads[0]?.content).toContain("STORAGE_MAX_SIZE_MB='2048'");
     });
 
-    test("install never wraps root bootstrap source with a proxy and forwards HTTPS proxy only to verified assets", async () => {
+    test("install uses the configured proxy first for the bootstrap clone with direct fallback and forwards it to assets", async () => {
         const ssh = new FakeSsh();
         const tool = captureSshTool(ssh);
 
@@ -1648,15 +1648,15 @@ describe("ssh admin tool", () => {
         const cloneCommand = ssh.commands.find(command => command.includes("BOOTSTRAP_OK")) ?? "";
         const directIndex = cloneCommand.indexOf("https://github.com/vibeunion/supacloud.git");
         const proxyIndex = cloneCommand.indexOf("https://proxy.example.com/https://github.com/vibeunion/supacloud.git");
-        expect(directIndex).toBeGreaterThanOrEqual(0);
-        expect(proxyIndex).toBe(-1);
+        expect(proxyIndex).toBeGreaterThanOrEqual(0);
+        expect(directIndex).toBeGreaterThan(proxyIndex);
         expect(cloneCommand).toContain("remote set-url origin");
         const launchCommand = ssh.commands.find(command => command.includes("INSTALL_STARTED")) ?? "";
         expect(launchCommand).toContain("SUPACLOUD_GITHUB_PROXY=");
         expect(launchCommand).toContain("https://proxy.example.com/");
     });
 
-    test("install fails closed when the official GitHub bootstrap source is unavailable", async () => {
+    test("install fails closed when both the configured proxy and official GitHub bootstrap source are unavailable", async () => {
         const ssh = new FakeSsh();
         ssh.bootstrapCloneFail = true;
         const tool = captureSshTool(ssh);
@@ -1670,7 +1670,8 @@ describe("ssh admin tool", () => {
         const output = result.content[0]?.text ?? "";
         const cloneCommand = ssh.commands.find(command => command.includes("BOOTSTRAP_OK")) ?? "";
         expect(output).toContain("Trusted bootstrap clone failed");
-        expect(cloneCommand).not.toContain("https://proxy.example.com/");
+        expect(cloneCommand).toContain("https://proxy.example.com/https://github.com/vibeunion/supacloud.git");
+        expect(cloneCommand).toContain("https://github.com/vibeunion/supacloud.git");
         expect(ssh.uploads).toHaveLength(0);
         expect(ssh.commands.some(command => command.includes("INSTALL_STARTED"))).toBe(false);
     });
