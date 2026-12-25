@@ -3,7 +3,7 @@
  * and `libpg-query` PostgreSQL 18 AST verification (`lintSqlAst` / `lintModule`).
  */
 
-import { parse, type Node } from 'libpg-query';
+import type { Node } from 'libpg-query';
 import type { DatabaseModule } from './module.js';
 
 export interface LintIssue {
@@ -191,6 +191,7 @@ export async function lintSqlAst(sql: string, file: string): Promise<{
 }> {
   let parsed;
   try {
+    const { parse } = await import('libpg-query');
     parsed = await parse(sql);
   } catch {
     return {

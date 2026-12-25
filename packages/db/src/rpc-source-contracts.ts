@@ -1,4 +1,4 @@
-import { parse, type Node, type TypeName } from "libpg-query";
+import type { Node, TypeName } from "libpg-query";
 import type { FunctionDecl } from "./module";
 
 export interface RpcParameter {
@@ -178,6 +178,8 @@ export async function migrationFunctionIdentities(sources: readonly string[]): P
     });
     return `${qualified(target.objname)}(${types.join(", ")})`;
   };
+  if (sources.length === 0) return identities;
+  const { parse } = await import("libpg-query");
   for (const source of sources) {
     for (const { stmt } of (await parse(source)).stmts ?? []) {
       if (!stmt) continue;
@@ -207,6 +209,7 @@ export async function migrationFunctionIdentities(sources: readonly string[]): P
 /** Source declarations, never an assertion about role inheritance or a deployed database. */
 export async function rpcSourceContract(sql: string, role: string): Promise<RpcSourceContract> {
   const headerGovernance = parseRpcGovernanceHeader(sql);
+  const { parse } = await import("libpg-query");
   const statements = (await parse(sql)).stmts ?? [];
   const functions = statements.flatMap(({ stmt }) => stmt && "CreateFunctionStmt" in stmt ? [stmt.CreateFunctionStmt] : []);
   const fn = functions[0];
