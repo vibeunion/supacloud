@@ -8,6 +8,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod control_plane_ops;
 mod personality;
 mod support;
+mod top_level;
 
 use personality::{detect_personality, resolve_effective_argv0, DaemonPersonality};
 #[cfg(feature = "role-api")]
@@ -75,6 +76,14 @@ fn role_is_compiled(role: &str) -> bool {
 fn main() {
     ensure_default_ssl_cert_file();
     let args: Vec<String> = std::env::args().collect();
+    if let Some(action) = top_level::parse_top_level_action(&args) {
+        if let Some(code) = top_level::handle_top_level_action(action) {
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return;
+        }
+    }
     let raw_argv0 = args
         .first()
         .map(String::as_str)
