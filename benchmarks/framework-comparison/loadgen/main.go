@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -30,11 +31,41 @@ type output struct {
 	DurationMs       float64 `json:"durationMs"`
 }
 
+type headerKV struct {
+	key   string
+	value string
+}
+
+type headerFlags []headerKV
+
+func (h *headerFlags) String() string {
+	parts := make([]string, 0, len(*h))
+	for _, item := range *h {
+		parts = append(parts, item.key+": "+item.value)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (h *headerFlags) Set(raw string) error {
+	idx := strings.IndexByte(raw, ':')
+	if idx <= 0 {
+		return fmt.Errorf("invalid -header %q: expected 'Key: Value'", raw)
+	}
+	key := strings.TrimSpace(raw[:idx])
+	val := strings.TrimSpace(raw[idx+1:])
+	if key == "" {
+		return fmt.Errorf("invalid -header %q: empty header name", raw)
+	}
+	*h = append(*h, headerKV{key: key, value: val})
+	return nil
+}
+
 func main() {
 	url := flag.String("url", "http://127.0.0.1:8080/json", "target url")
 	method := flag.String("method", "GET", "http method")
 	body := flag.String("body", "", "request body")
 	expectJSON := flag.String("expect-json", "", "exact expected JSON payload object")
+	expectSubset := flag.Bool("expect-subset", false, "require -expect-json keys as a subset rather than exact object match")
 	concurrency := flag.Int("c", 64, "concurrent workers")
 	requests := flag.Int64("n", 10_000, "stop after this many total requests")
 	duration := flag.Duration("d", 0, "stop after this duration (0 disables)")
@@ -43,6 +74,8 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "per-request timeout")
 	jsonOutput := flag.Bool("json", false, "emit one JSON object instead of a line")
 	requestID := flag.Bool("request-id", true, "send an x-request-id header")
+	var extraHeaders headerFlags
+	flag.Var(&extraHeaders, "header", "extra HTTP header 'Key: Value' (repeatable)")
 	flag.Parse()
 
 	var expectedMap map[string]interface{}
@@ -62,7 +95,7 @@ func main() {
 	client := &http.Client{Transport: transport, Timeout: *timeout}
 
 	if *warmupRequests > 0 {
-		warmOut := run(client, *url, *method, *body, expectedMap, *concurrency, *warmupRequests, 0, *requestID, false)
+		warmOut := run(client, *url, *method, *body, extraHeaders, expectedMap, *expectSubset, *concurrency, *warmupRequests, 0, *requestID, false)
 		if warmOut.Errors > 0 {
 			if *jsonOutput {
 				encoded, _ := json.Marshal(warmOut)
@@ -71,9 +104,9 @@ func main() {
 			panic(fmt.Sprintf("warmup failed with %d errors", warmOut.Errors))
 		}
 	} else if *warmup > 0 {
-		run(client, *url, *method, *body, expectedMap, *concurrency, 0, *warmup, *requestID, false)
+		run(client, *url, *method, *body, extraHeaders, expectedMap, *expectSubset, *concurrency, 0, *warmup, *requestID, false)
 	}
-	result := run(client, *url, *method, *body, expectedMap, *concurrency, *requests, *duration, *requestID, true)
+	result := run(client, *url, *method, *body, extraHeaders, expectedMap, *expectSubset, *concurrency, *requests, *duration, *requestID, true)
 
 	if *jsonOutput {
 		encoded, err := json.Marshal(result)
@@ -87,7 +120,7 @@ func main() {
 		result.Requests, result.Errors, result.RPS, result.P50Ms, result.P95Ms, result.P99Ms, result.MaxMs, result.ClientCpuPercent)
 }
 
-func matchesExpected(responseBody []byte, expectedMap map[string]interface{}) bool {
+func matchesExpected(responseBody []byte, expectedMap map[string]interface{}, subset bool) bool {
 	if expectedMap == nil {
 		return bytes.Contains(responseBody, []byte(`"ok":true`))
 	}
@@ -95,13 +128,24 @@ func matchesExpected(responseBody []byte, expectedMap map[string]interface{}) bo
 	if err := json.Unmarshal(responseBody, &actual); err != nil {
 		return false
 	}
-	return reflect.DeepEqual(actual, expectedMap)
+	if !subset {
+		return reflect.DeepEqual(actual, expectedMap)
+	}
+	for key, expectedVal := range expectedMap {
+		actualVal, ok := actual[key]
+		if !ok || !reflect.DeepEqual(actualVal, expectedVal) {
+			return false
+		}
+	}
+	return true
 }
 
 func run(
 	client *http.Client,
 	url, method, body string,
+	extraHeaders []headerKV,
 	expectedMap map[string]interface{},
+	expectSubset bool,
 	concurrency int,
 	requests int64,
 	duration time.Duration,
@@ -169,6 +213,9 @@ func run(
 				if body != "" {
 					request.Header.Set("content-type", "application/json")
 				}
+				for _, h := range extraHeaders {
+					request.Header.Set(h.key, h.value)
+				}
 				if requestID {
 					request.Header.Set("x-request-id", fmt.Sprintf("bench-%d", seq))
 				}
@@ -181,7 +228,7 @@ func run(
 				responseBody, err := io.ReadAll(response.Body)
 				response.Body.Close()
 				elapsed := time.Since(start).Seconds() * 1000
-				if err != nil || response.StatusCode != 200 || !matchesExpected(responseBody, expectedMap) {
+				if err != nil || response.StatusCode != 200 || !matchesExpected(responseBody, expectedMap, expectSubset) {
 					errors.Add(1)
 					continue
 				}
