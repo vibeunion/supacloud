@@ -14,7 +14,11 @@ import { APPLICATION_RUNTIME_PROBE_PATH } from "./delivery-readiness";
 import { bundleEdgeFunctionArtifact, verifyZeroEvalEdgeBundle } from "./edge-bundle";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 import { createDependencyGraphCache } from "./incremental";
-import { HTTP_COERCE_META_KEY } from "./http-decoder-aot";
+import {
+  compileStaticHttpParamsDecoder,
+  compileStaticHttpQueryDecoder,
+  HTTP_COERCE_META_KEY,
+} from "./http-decoder-aot";
 import {
   collectCompiledRouteValidators,
   extractStaticSchemaFromDeclaration,
@@ -1191,6 +1195,96 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       });
     } finally {
       await rm(project, { recursive: true, force: true });
+    }
+  });
+
+  test("emits zero per-request Set/Object.keys allocations in HTTP decoders, preserves monomorphic property order, strips prototype keys, and scans .ts bundles in verifyZeroEvalEdgeBundle", async () => {
+    const smallParams = compileStaticHttpParamsDecoder({
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        orderId: { type: "string" },
+      },
+      required: ["tenantId", "orderId"],
+    } as never, { exportName: "decodeOrderParams" });
+    expect(smallParams.code).not.toContain("new Set");
+    expect(smallParams.code).not.toContain("Object.keys");
+
+    const wideQuery = compileStaticHttpQueryDecoder({
+      type: "object",
+      properties: {
+        page: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 1 },
+        pageSize: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 20 },
+        status: { type: "string" },
+        region: { type: "string" },
+        keyword: { type: "string" },
+      },
+      required: ["status"],
+    } as never, { exportName: "decodeWideQuery" });
+    // >4 declared keys hoists ReadonlySet once at module top level and never allocates Set/Object.keys inside function body
+    expect(wideQuery.code).toContain("const __scDecSet0: ReadonlySet<string> = new Set<string>");
+    const fnBody = wideQuery.code.slice(wideQuery.code.indexOf("export function decodeWideQuery"));
+    expect(fnBody).not.toContain("new Set");
+    expect(fnBody).not.toContain("Object.keys");
+
+    const tmp = await mkdtemp(join(tmpdir(), "sc-http-dec-order-"));
+    try {
+      const decFile = join(tmp, "decoders.ts");
+      await writeFile(decFile, `${smallParams.code}\n${wideQuery.code}`, "utf8");
+      // verifyZeroEvalEdgeBundle must cleanly parse TypeScript syntax when given a .ts label under Bun
+      expect(() => verifyZeroEvalEdgeBundle(`${smallParams.code}\n${wideQuery.code}`, "generated/decoders.ts")).not.toThrow();
+      expect(() =>
+        verifyZeroEvalEdgeBundle(
+          `export type Check = (v: unknown) => boolean;\nexport const bad = () => import("./dyn.ts");`,
+          "generated/bad.ts",
+        ),
+      ).toThrow(/import/);
+
+      const mod = (await import(pathToFileURL(decFile).href)) as {
+        decodeOrderParams: (raw: Record<string, string>) => Record<string, unknown> | undefined;
+        decodeWideQuery: (url: string) => Record<string, unknown> | undefined;
+      };
+
+      // Declared keys always occupy the leading property slots in schema order even when random marketing params precede them
+      const q1 = mod.decodeWideQuery("/orders?utm_source=ad&fbclid=xyz&status=paid&region=jp&keyword=ocr");
+      const q2 = mod.decodeWideQuery("/orders?_t=170000&status=pending&page=3&region=us&keyword=ai");
+      expect(q1).toBeDefined();
+      expect(q2).toBeDefined();
+      expect(Object.keys(q1!).slice(0, 5)).toEqual(["page", "pageSize", "status", "region", "keyword"]);
+      expect(Object.keys(q2!).slice(0, 5)).toEqual(["page", "pageSize", "status", "region", "keyword"]);
+      expect(q1!["utm_source"]).toBe("ad");
+
+      // Prototype pollution keys are stripped from open params and query objects
+      const pollutedInput = JSON.parse('{"tenantId":"t_1","orderId":"o_9","__proto__":{"admin":true},"constructor":"bad","prototype":"bad","extra":"kept"}') as Record<string, string>;
+      const cleanParams = mod.decodeOrderParams(pollutedInput);
+      expect(cleanParams).toEqual({ tenantId: "t_1", orderId: "o_9", extra: "kept" });
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "constructor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "prototype")).toBe(false);
+
+      const pollutedQuery = mod.decodeWideQuery("/orders?status=paid&__proto__=polluted&constructor=bad&prototype=bad&custom=ok");
+      expect(pollutedQuery?.["custom"]).toBe("ok");
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "constructor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "prototype")).toBe(false);
+
+      // Missing required field returns undefined cleanly
+      expect(mod.decodeWideQuery("/orders?utm_source=ad")).toBeUndefined();
+      // Query-less URL works when all fields have defaults/optional
+      const allDefault = compileStaticHttpQueryDecoder({
+        type: "object",
+        properties: { page: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 1 } },
+      } as never, { exportName: "decodeOptionalQuery" });
+      const optFile = join(tmp, "opt.ts");
+      await writeFile(optFile, allDefault.code, "utf8");
+      const optMod = (await import(pathToFileURL(optFile).href)) as {
+        decodeOptionalQuery: (url: string) => Record<string, unknown> | undefined;
+      };
+      expect(optMod.decodeOptionalQuery("/orders")).toEqual({ page: 1 });
+      expect(optMod.decodeOptionalQuery("/orders?")).toEqual({ page: 1 });
+      expect(optMod.decodeOptionalQuery("/orders?#top")).toEqual({ page: 1 });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 });

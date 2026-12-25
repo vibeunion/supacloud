@@ -316,12 +316,30 @@ function isAllowedRuntimeBuiltin(specifier: string): boolean {
   return isBuiltin(specifier) || specifier === "bun" || specifier.startsWith("bun:");
 }
 
-let jsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
+type BunImportScannerLoader = "js" | "jsx" | "ts" | "tsx";
+const importScanners = new Map<
+  BunImportScannerLoader,
+  { scanImports(code: string): Iterable<{ kind: string; path: string }> }
+>();
 
-function scanJsImports(code: string): Iterable<{ kind: string; path: string }> {
+function detectImportScannerLoader(label?: string): BunImportScannerLoader {
+  if (!label) return "js";
+  const clean = label.split(/[?#]/u, 1)[0]?.toLowerCase() ?? "";
+  if (clean.endsWith(".tsx")) return "tsx";
+  if (clean.endsWith(".ts") || clean.endsWith(".mts") || clean.endsWith(".cts")) return "ts";
+  if (clean.endsWith(".jsx")) return "jsx";
+  return "js";
+}
+
+function scanJsImports(code: string, label?: string): Iterable<{ kind: string; path: string }> {
   if (typeof Bun === "undefined" || typeof Bun.Transpiler !== "function") return [];
-  jsImportScanner ??= new Bun.Transpiler({ loader: "js" });
-  return jsImportScanner.scanImports(code);
+  const loader = detectImportScannerLoader(label);
+  let scanner = importScanners.get(loader);
+  if (!scanner) {
+    scanner = new Bun.Transpiler({ loader });
+    importScanners.set(loader, scanner);
+  }
+  return scanner.scanImports(code);
 }
 
 /**
@@ -426,7 +444,7 @@ export function verifySelfContainedZeroEvalBundle(
     }
   };
 
-  for (const imported of scanJsImports(code)) {
+  for (const imported of scanJsImports(code, label)) {
     if (disallowDynamicImport && imported.kind === "dynamic-import") {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_IMPORT",

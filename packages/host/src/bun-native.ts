@@ -584,6 +584,9 @@ const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
 const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
 const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
 const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_200_TEXT_INIT: ResponseInit = Object.freeze({ status: 200, headers: TEXT_CONTENT_TYPE_HEADERS });
+const STATIC_200_EMPTY_INIT: ResponseInit = Object.freeze({ status: 200 });
+const STATIC_204_EMPTY_INIT: ResponseInit = Object.freeze({ status: 204 });
 const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
@@ -602,6 +605,19 @@ const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
 const EMPTY_UNKNOWN_RECORD: Record<string, unknown> = Object.freeze({});
 const READONLY_EMPTY_SET_STATE: { status?: number; headers: Record<string, string | number | string[]> } =
   Object.freeze({ headers: EMPTY_STRING_RECORD });
+const INVALID_PARAMS_ERROR = Object.freeze(new Error("Invalid path parameters"));
+const INVALID_QUERY_ERROR = Object.freeze(new Error("Invalid query parameters"));
+const INVALID_HEADERS_ERROR = Object.freeze(new Error("Invalid request headers"));
+const INVALID_COOKIE_ERROR = Object.freeze(new Error("Invalid request cookies"));
+const INVALID_BODY_ERROR = Object.freeze(new Error("Invalid request body"));
+
+function isJsonContentTypeHeader(contentType: string | null): boolean {
+  return contentType !== null && (contentType.includes("application/json") || contentType.includes("+json"));
+}
+
+function isEmptyBodyJsonSyntaxError(error: unknown): boolean {
+  return error instanceof SyntaxError && error.message === "Unexpected end of JSON input";
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1477,18 +1493,35 @@ function serializeResultToResponse(
   set: { status?: number; headers: Record<string, string | number | string[]> },
   method: string,
 ): Response {
+  const status = set.status ?? 200;
+  const hasCustomHeaders = set === READONLY_EMPTY_SET_STATE ? false : hasAnyOwnKey(set.headers);
+  if (
+    status === 200
+    && !hasCustomHeaders
+    && method !== "HEAD"
+    && value !== null
+    && typeof value === "object"
+    && (value.constructor === Object || Array.isArray(value))
+  ) {
+    return Response.json(value);
+  }
   if (value instanceof Response) {
     return mergeSetHeadersOntoResponse(value, set.headers);
   }
-  const status = set.status ?? 200;
-  const hasCustomHeaders = hasAnyOwnKey(set.headers);
   if (status === 204 || status === 205 || status === 304 || value === undefined) {
+    if (!hasCustomHeaders) {
+      if (status === 200) return new Response(null, STATIC_200_EMPTY_INIT);
+      if (status === 204) return new Response(null, STATIC_204_EMPTY_INIT);
+    }
     return new Response(null, {
       status,
       ...(hasCustomHeaders ? { headers: stringifySetHeaders(set.headers) } : {}),
     });
   }
   if (typeof value === "string") {
+    if (status === 200 && !hasCustomHeaders) {
+      return new Response(method === "HEAD" ? null : value, STATIC_200_TEXT_INIT);
+    }
     const headers = hasCustomHeaders
       ? withDefaultContentType(set.headers, "text/plain;charset=utf-8")
       : TEXT_CONTENT_TYPE_HEADERS;
@@ -1501,9 +1534,12 @@ function serializeResultToResponse(
     });
   }
   if (!hasCustomHeaders && method !== "HEAD") {
-    return Response.json(value, { status });
+    return status === 200 ? Response.json(value) : Response.json(value, { status });
   }
   const body = JSON.stringify(value);
+  if (status === 200 && !hasCustomHeaders) {
+    return new Response(method === "HEAD" ? null : body, STATIC_200_JSON_INIT);
+  }
   const headers = hasCustomHeaders
     ? withDefaultContentType(set.headers, "application/json")
     : JSON_CONTENT_TYPE_HEADERS;
@@ -1637,8 +1673,22 @@ function resolveBunServe(): BunServeFn {
 function readBunNativeParams(request: Request): Readonly<Record<string, string>> | undefined {
   const candidate = (request as unknown as { params?: unknown }).params;
   if (!isRecord(candidate)) return undefined;
+  let needsCopyOrDecode = false;
+  for (const key in candidate) {
+    if (!Object.prototype.hasOwnProperty.call(candidate, key)) continue;
+    const value = candidate[key];
+    if (typeof value !== "string" || value.includes("%")) {
+      needsCopyOrDecode = true;
+      break;
+    }
+  }
+  if (!needsCopyOrDecode) {
+    return candidate as Readonly<Record<string, string>>;
+  }
   const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(candidate)) {
+  for (const key in candidate) {
+    if (!Object.prototype.hasOwnProperty.call(candidate, key)) continue;
+    const value = candidate[key];
     if (typeof value === "string") {
       try {
         out[key] = value.includes("%") ? decodeURIComponent(value) : value;
@@ -2842,7 +2892,33 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
-      const serializeContextFreeSingleOutput = (
+      const hasUncheckedResponse =
+        responseMapEntry === undefined
+        && fast200ResponseSerializer === undefined
+        && validateSingleResponse === undefined;
+
+      const serializeUncheckedContextFreeOutput = (
+        output: unknown,
+        request: Request,
+      ): Response => {
+        if (
+          output !== null
+          && typeof output === "object"
+          && (output.constructor === Object || Array.isArray(output))
+        ) {
+          return request.method === "HEAD"
+            ? new Response(null, STATIC_200_JSON_INIT)
+            : Response.json(output);
+        }
+        if (output instanceof Response) {
+          return request.method === "HEAD" && output.body !== null
+            ? new Response(null, { status: output.status, headers: output.headers })
+            : output;
+        }
+        return serializeResultToResponse(output, READONLY_EMPTY_SET_STATE, request.method);
+      };
+
+      const serializeCheckedContextFreeOutput = (
         output: unknown,
         request: Request,
       ): Response | Promise<Response> => {
@@ -2878,26 +2954,32 @@ export function createBunNativeApplication<RequestContext = unknown>(
         return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, undefined);
       };
 
-      const finishContextFreeDirectOutput = (
+      const serializeContextFreeSingleOutput: (
+        output: unknown,
+        request: Request,
+      ) => Response | Promise<Response> = hasUncheckedResponse
+        ? serializeUncheckedContextFreeOutput
+        : serializeCheckedContextFreeOutput;
+
+      const finishContextFreeDirectOutput: (
         rawOutput: unknown,
         request: Request,
-      ): Response | Promise<Response> => {
-        if (routeEffect === undefined) {
-          return serializeContextFreeSingleOutput(rawOutput, request);
-        }
-        try {
-          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
-          if (isPromiseLike(evaluated)) {
-            return evaluated.then(
-              (resolved) => serializeContextFreeSingleOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
-          }
-          return serializeContextFreeSingleOutput(evaluated, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
-        }
-      };
+      ) => Response | Promise<Response> = routeEffect === undefined
+        ? serializeContextFreeSingleOutput
+        : (rawOutput: unknown, request: Request): Response | Promise<Response> => {
+            try {
+              const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+              if (isPromiseLike(evaluated)) {
+                return evaluated.then(
+                  (resolved) => serializeContextFreeSingleOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return serializeContextFreeSingleOutput(evaluated, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
+            }
+          };
 
       const finishStatefulDirectOutput = (
         rawOutput: unknown,
@@ -3546,17 +3628,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
-      const canUseUltraZeroArgRoute =
+      const canUseContextFreePositionalBase =
         directEligible
         && !hasPendingWorkTracking
         && canUsePositionalFastDispatch
-        && zeroArgInvoker !== undefined
-        && !parseBodyEnabled
-        && !hasDynamicSegments
-        && staticParamsDecoder === undefined
-        && validateParams === undefined
-        && effectiveParamTransforms === undefined
-        && effectiveParamDefaults === undefined
         && staticQueryDecoder === undefined
         && !needsQuery
         && staticHeadersDecoder === undefined
@@ -3564,6 +3639,33 @@ export function createBunNativeApplication<RequestContext = unknown>(
         && staticCookieDecoder === undefined
         && !needsRawCookieObject
         && route.idempotency !== "required";
+
+      const hasNoPathParams =
+        !hasDynamicSegments
+        && staticParamsDecoder === undefined
+        && validateParams === undefined
+        && effectiveParamTransforms === undefined
+        && effectiveParamDefaults === undefined;
+
+      const canUseUltraZeroArgRoute =
+        canUseContextFreePositionalBase
+        && zeroArgInvoker !== undefined
+        && !parseBodyEnabled
+        && hasNoPathParams;
+
+      const canUseUltraParamsOnlyRoute =
+        canUseContextFreePositionalBase
+        && positionalInvoker !== undefined
+        && !parseBodyEnabled
+        && staticParamsDecoder !== undefined;
+
+      const canUseUltraJsonBodyOnlyRoute =
+        canUseContextFreePositionalBase
+        && positionalInvoker !== undefined
+        && parseBodyEnabled
+        && validateBody !== undefined
+        && hasNoPathParams;
+
       const ultraZeroArgExecuteRoute = (request: Request): Response | Promise<Response> => {
         try {
           const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
@@ -3578,6 +3680,77 @@ export function createBunNativeApplication<RequestContext = unknown>(
           return mapFailure(error, undefined, request, undefined);
         }
       };
+
+      const ultraParamsOnlyExecuteRoute = (
+        request: Request,
+        preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+      ): Response | Promise<Response> => {
+        const decoded = staticParamsDecoder!(preExtractedParams);
+        if (decoded === undefined) {
+          return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+        }
+        try {
+          const rawResult = positionalInvoker!(
+            directController!,
+            directMethod as (...args: unknown[]) => unknown,
+            decoded,
+            EMPTY_UNKNOWN_RECORD,
+            EMPTY_UNKNOWN_RECORD,
+            EMPTY_UNKNOWN_RECORD,
+            undefined,
+          );
+          if (isPromiseLike(rawResult)) {
+            return rawResult.then(
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return finishContextFreeDirectOutput(rawResult, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+
+      const dispatchUltraJsonBody = (
+        request: Request,
+        parsedBody: unknown,
+      ): Response | Promise<Response> => {
+        if (!validateBody!(parsedBody)) {
+          return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
+        }
+        try {
+          const rawResult = positionalInvoker!(
+            directController!,
+            directMethod as (...args: unknown[]) => unknown,
+            EMPTY_UNKNOWN_RECORD,
+            EMPTY_UNKNOWN_RECORD,
+            EMPTY_UNKNOWN_RECORD,
+            EMPTY_UNKNOWN_RECORD,
+            parsedBody,
+          );
+          if (isPromiseLike(rawResult)) {
+            return rawResult.then(
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return finishContextFreeDirectOutput(rawResult, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+
+      const ultraJsonBodyOnlyExecuteRoute = (request: Request): Response | Promise<Response> =>
+        request.json().then(
+          (parsedBody: unknown) => dispatchUltraJsonBody(request, parsedBody),
+          (parseError: unknown) => {
+            if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+              return dispatchUltraJsonBody(request, undefined);
+            }
+            return mapFailure(parseError, "PARSE", request, undefined);
+          },
+        );
+
       const generalExecuteRoute = (
         request: Request,
         preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
@@ -3587,7 +3760,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (staticParamsDecoder !== undefined) {
           const decoded = staticParamsDecoder(preExtractedParams);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
           }
           params = decoded;
         } else if (!hasDynamicSegments && effectiveParamTransforms === undefined && effectiveParamDefaults === undefined) {
@@ -3604,7 +3777,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (staticQueryDecoder !== undefined) {
           const decoded = staticQueryDecoder(request.url);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid query parameters"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_QUERY_ERROR, "VALIDATION", request, undefined);
           }
           query = decoded;
         } else {
@@ -3618,7 +3791,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (staticHeadersDecoder !== undefined) {
           const decoded = staticHeadersDecoder(needsRawHeadersObject ? headers : request.headers);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_HEADERS_ERROR, "VALIDATION", request, undefined);
           }
           handlerHeaders = decoded;
         }
@@ -3628,7 +3801,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (staticCookieDecoder !== undefined) {
           const decoded = staticCookieDecoder(needsRawCookieObject ? cookie : request.headers.get("cookie"));
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_COOKIE_ERROR, "VALIDATION", request, undefined);
           }
           handlerCookie = decoded;
         }
@@ -3639,26 +3812,31 @@ export function createBunNativeApplication<RequestContext = unknown>(
             : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie, server);
         }
 
-        const contentType = request.headers.get("content-type") ?? "";
-        const isJson = contentType.includes("application/json") || contentType.includes("+json");
-        if (isJson && validateBody !== undefined) {
+        const dispatchWithBody = (parsedBody: unknown): Response | Promise<Response> =>
+          directEligible
+            ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
+            : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server);
+
+        if (validateBody !== undefined) {
           return request.json().then(
-            (parsedBody: unknown) => directEligible
-              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server),
-            (parseError: unknown) => mapFailure(parseError, "PARSE", request, undefined),
+            dispatchWithBody,
+            (parseError: unknown) => {
+              if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                return dispatchWithBody(undefined);
+              }
+              return mapFailure(parseError, "PARSE", request, undefined);
+            },
           );
         }
+
+        const isJson = isJsonContentTypeHeader(request.headers.get("content-type"));
         const expectsJsonBody = hasDeclaredBodyContract(route);
         return request.text().then(
           (rawText) => {
             let parsedBody: unknown;
             if (rawText.length === 0) {
-              if (isJson && validateBody !== undefined) {
-                return mapFailure(new Error("Empty JSON request body"), "PARSE", request, undefined);
-              }
               parsedBody = undefined;
-            } else if (isJson || expectsJsonBody || validateBody !== undefined) {
+            } else if (isJson || expectsJsonBody) {
               try {
                 parsedBody = JSON.parse(rawText);
               } catch (parseError) {
@@ -3667,21 +3845,24 @@ export function createBunNativeApplication<RequestContext = unknown>(
             } else {
               parsedBody = rawText;
             }
-            return directEligible
-              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server);
+            return dispatchWithBody(parsedBody);
           },
           (readError: unknown) => mapFailure(readError, "PARSE", request, undefined),
         );
       };
 
+      const ignoresPreExtractedParams = canUseUltraZeroArgRoute || canUseUltraJsonBodyOnlyRoute;
       const rawExecuteRoute: (
         request: Request,
         preExtractedParams?: Readonly<Record<string, string>>,
         server?: BunServerTimeoutLike,
       ) => Response | Promise<Response> = canUseUltraZeroArgRoute
-        ? (request) => ultraZeroArgExecuteRoute(request)
-        : generalExecuteRoute;
+        ? ultraZeroArgExecuteRoute
+        : canUseUltraParamsOnlyRoute
+          ? ultraParamsOnlyExecuteRoute
+          : canUseUltraJsonBodyOnlyRoute
+            ? ultraJsonBodyOnlyExecuteRoute
+            : generalExecuteRoute;
       const executeRoute = wrapRouteWithTelemetry(path, rawExecuteRoute);
 
       const entry: RegisteredNativeRoute = {
@@ -3705,9 +3886,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       if (parsedPath.isBunServeNativePath) {
         const pathHandlers = bunServeRoutes[path] ?? {};
-        pathHandlers[route.method] = !hasDynamicSegments
-          ? (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, EMPTY_STRING_RECORD, server)
-          : (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
+        pathHandlers[route.method] = ignoresPreExtractedParams && !telemetryObserver
+          ? (rawExecuteRoute as (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>)
+          : !hasDynamicSegments
+            ? (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, EMPTY_STRING_RECORD, server)
+            : (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
         bunServeRoutes[path] = pathHandlers;
       }
     };

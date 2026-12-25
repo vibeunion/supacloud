@@ -221,4 +221,289 @@ describe("bun-native fast-path optimizations", () => {
       await app.destroy();
     }
   });
+
+  test("preserves full business semantics across specialized zero-arg, zero-copy params, and non-materializing JSON body fast paths", async () => {
+    const RequiredBodySchema = Type.Object({
+      amount: Type.Number(),
+      memo: Type.String(),
+    });
+    const OptionalBodySchema = Type.Optional(RequiredBodySchema);
+
+    const moduleDef: BunNativeCompiledModule = {
+      name: "BusinessFastPathSemanticsModule",
+      createServices: () => ({
+        bizController: {
+          plainJson: () => ({ ok: true, items: [1, 2] }),
+          emptyNoContent: () => undefined,
+          textReply: () => "hello-supacloud",
+          binaryReply: () => new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+          customResponse: () =>
+            new Response('{"created":true}', {
+              status: 201,
+              headers: { "content-type": "application/json", "x-biz": "order-1" },
+            }),
+          readSlug: (tenantId: string, slug: string) => ({ tenantId, slug }),
+          submitRequired: (body: { amount: number; memo: string }) => ({ accepted: true, ...body }),
+          submitOptional: (body: { amount: number; memo: string } | undefined) => ({
+            hasBody: body !== undefined,
+            memo: body?.memo ?? "default",
+          }),
+        },
+      }),
+      controllers: [
+        {
+          path: "/biz",
+          serviceKey: "bizController",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/json",
+              handler: "plainJson",
+              inputFields: [],
+              executionMode: "direct",
+              directInvoker: (c) => (c as unknown as { plainJson: () => unknown }).plainJson(),
+              directInvokerZeroArg: (c, h) => h.call(c),
+            },
+            {
+              method: "GET",
+              path: "/empty",
+              handler: "emptyNoContent",
+              inputFields: [],
+              executionMode: "direct",
+              directInvoker: (c) => (c as unknown as { emptyNoContent: () => unknown }).emptyNoContent(),
+              directInvokerZeroArg: (c, h) => h.call(c),
+            },
+            {
+              method: "GET",
+              path: "/text",
+              handler: "textReply",
+              inputFields: [],
+              executionMode: "direct",
+              directInvoker: (c) => (c as unknown as { textReply: () => unknown }).textReply(),
+              directInvokerZeroArg: (c, h) => h.call(c),
+            },
+            {
+              method: "GET",
+              path: "/bin",
+              handler: "binaryReply",
+              inputFields: [],
+              executionMode: "direct",
+              directInvoker: (c) => (c as unknown as { binaryReply: () => unknown }).binaryReply(),
+              directInvokerZeroArg: (c, h) => h.call(c),
+            },
+            {
+              method: "GET",
+              path: "/custom-res",
+              handler: "customResponse",
+              inputFields: [],
+              executionMode: "direct",
+              directInvoker: (c) => (c as unknown as { customResponse: () => unknown }).customResponse(),
+              directInvokerZeroArg: (c, h) => h.call(c),
+            },
+            {
+              method: "GET",
+              path: "/tenants/:tenantId/docs/:slug",
+              handler: "readSlug",
+              inputFields: ["params"],
+              executionMode: "direct",
+              decoders: {
+                params: (raw) =>
+                  typeof raw["tenantId"] === "string"
+                  && raw["tenantId"].length > 0
+                  && typeof raw["slug"] === "string"
+                  && raw["slug"].length > 0
+                    ? { tenantId: raw["tenantId"], slug: raw["slug"] }
+                    : undefined,
+              },
+              directInvoker: (c, ctx) => {
+                const p = (ctx as { params: { tenantId: string; slug: string } }).params;
+                return (c as unknown as { readSlug: (t: string, s: string) => unknown }).readSlug(p.tenantId, p.slug);
+              },
+              directInvokerPositional: (c, h, params) =>
+                h.call(c, params["tenantId"], params["slug"]),
+            },
+            {
+              method: "POST",
+              path: "/submit-required",
+              handler: "submitRequired",
+              body: RequiredBodySchema,
+              inputFields: ["body"],
+              executionMode: "direct",
+              validators: {
+                body: (v): boolean =>
+                  typeof v === "object"
+                  && v !== null
+                  && !Array.isArray(v)
+                  && typeof (v as Record<string, unknown>)["amount"] === "number"
+                  && Number.isFinite((v as Record<string, unknown>)["amount"])
+                  && typeof (v as Record<string, unknown>)["memo"] === "string",
+              },
+              directInvoker: (c, ctx) =>
+                (c as unknown as { submitRequired: (b: unknown) => unknown }).submitRequired(
+                  (ctx as { body: unknown }).body,
+                ),
+              directInvokerPositional: (c, h, _p, _q, _hd, _ck, body) => h.call(c, body),
+            },
+            {
+              method: "POST",
+              path: "/submit-optional",
+              handler: "submitOptional",
+              body: OptionalBodySchema,
+              inputFields: ["body"],
+              executionMode: "direct",
+              validators: {
+                body: (v): boolean =>
+                  v === undefined
+                  || (typeof v === "object"
+                    && v !== null
+                    && !Array.isArray(v)
+                    && typeof (v as Record<string, unknown>)["amount"] === "number"
+                    && Number.isFinite((v as Record<string, unknown>)["amount"])
+                    && typeof (v as Record<string, unknown>)["memo"] === "string"),
+              },
+              directInvoker: (c, ctx) =>
+                (c as unknown as { submitOptional: (b: unknown) => unknown }).submitOptional(
+                  (ctx as { body: unknown }).body,
+                ),
+              directInvokerPositional: (c, h, _p, _q, _hd, _ck, body) => h.call(c, body),
+            },
+          ],
+        },
+      ],
+      registerRoutes(register) {
+        for (const controller of this.controllers) {
+          for (const route of controller.routes) {
+            register(controller, route, `${controller.path}${route.path}`);
+          }
+        }
+      },
+    };
+
+    const app = createBunNativeApplication({
+      modules: [moduleDef],
+      requireStaticValidators: true,
+    });
+    await app.initialize();
+
+    try {
+      // 1. Unchecked response fast path preserves JSON, HEAD, 204 undefined, text, binary, and custom Response
+      const jsonRoute = app.routes["/biz/json"]!["GET"]!;
+      const jsonRes = await jsonRoute(new Request("http://localhost/biz/json"));
+      expect(jsonRes.status).toBe(200);
+      expect(jsonRes.headers.get("content-type")).toContain("application/json");
+      expect(await jsonRes.json()).toEqual({ ok: true, items: [1, 2] });
+
+      const headJsonRes = await app.routes["/biz/json"]!["HEAD"]!(
+        new Request("http://localhost/biz/json", { method: "HEAD" }),
+      );
+      expect(headJsonRes.status).toBe(200);
+      expect(headJsonRes.headers.get("content-type")).toContain("application/json");
+      expect(await headJsonRes.text()).toBe("");
+
+      const emptyRes = await app.fetch(new Request("http://localhost/biz/empty"));
+      expect(emptyRes.status).toBe(200);
+      expect(await emptyRes.text()).toBe("");
+
+      const textRes = await app.fetch(new Request("http://localhost/biz/text"));
+      expect(textRes.status).toBe(200);
+      expect(textRes.headers.get("content-type")).toContain("text/plain");
+      expect(await textRes.text()).toBe("hello-supacloud");
+
+      const binRes = await app.fetch(new Request("http://localhost/biz/bin"));
+      expect(binRes.status).toBe(200);
+      expect(new Uint8Array(await binRes.arrayBuffer())).toEqual(new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
+
+      const customResponse = await app.fetch(new Request("http://localhost/biz/custom-res"));
+      expect(customResponse.status).toBe(201);
+      expect(customResponse.headers.get("x-biz")).toBe("order-1");
+      expect(await customResponse.json()).toEqual({ created: true });
+
+      const headCustomRes = await app.fetch(new Request("http://localhost/biz/custom-res", { method: "HEAD" }));
+      expect(headCustomRes.status).toBe(201);
+      expect(headCustomRes.headers.get("x-biz")).toBe("order-1");
+      expect(await headCustomRes.text()).toBe("");
+
+      // 2. Zero-copy readBunNativeParams handles ASCII without copying/mutating, decodes UTF-8 %, and survives malformed %
+      const slugHandler = app.routes["/biz/tenants/:tenantId/docs/:slug"]!["GET"]!;
+      const rawAsciiParams = Object.freeze({ tenantId: "t_prod_01", slug: "annual-report-2026" });
+      const asciiRes = await slugHandler(
+        Object.assign(new Request("http://localhost/biz/tenants/t_prod_01/docs/annual-report-2026"), {
+          params: rawAsciiParams,
+        }),
+      );
+      expect(asciiRes.status).toBe(200);
+      expect(await asciiRes.json()).toEqual({ tenantId: "t_prod_01", slug: "annual-report-2026" });
+
+      const utf8Res = await slugHandler(
+        Object.assign(new Request("http://localhost/biz/tenants/t_1/docs/%E8%B4%A2%E6%8A%A5%2F2026"), {
+          params: { tenantId: "t_1", slug: "%E8%B4%A2%E6%8A%A5%2F2026" },
+        }),
+      );
+      expect(await utf8Res.json()).toEqual({ tenantId: "t_1", slug: "财报/2026" });
+
+      const malformedRes = await slugHandler(
+        Object.assign(new Request("http://localhost/biz/tenants/t_1/docs/%E0%A4%A"), {
+          params: { tenantId: "t_1", slug: "%E0%A4%A" },
+        }),
+      );
+      expect(malformedRes.status).toBe(200);
+      expect(await malformedRes.json()).toEqual({ tenantId: "t_1", slug: "%E0%A4%A" });
+
+      // 3. Non-materializing request.json() body path preserves required vs optional empty-body & Content-Type contracts
+      const reqBodyHandler = app.routes["/biz/submit-required"]!["POST"]!;
+      const optBodyHandler = app.routes["/biz/submit-optional"]!["POST"]!;
+
+      const okJson = await reqBodyHandler(
+        new Request("http://localhost/biz/submit-required", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ amount: 99, memo: "invoice" }),
+        }),
+      );
+      expect(okJson.status).toBe(200);
+      expect(await okJson.json()).toEqual({ accepted: true, amount: 99, memo: "invoice" });
+
+      // Valid JSON without Content-Type header still parses cleanly
+      const okNoHeader = await reqBodyHandler(
+        new Request("http://localhost/biz/submit-required", {
+          method: "POST",
+          body: JSON.stringify({ amount: 12, memo: "webhook" }),
+        }),
+      );
+      expect(okNoHeader.status).toBe(200);
+      expect(await okNoHeader.json()).toEqual({ accepted: true, amount: 12, memo: "webhook" });
+
+      // Empty body WITH application/json -> 400 PARSE_ERROR
+      const emptyWithJsonHeader = await reqBodyHandler(
+        new Request("http://localhost/biz/submit-required", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "",
+        }),
+      );
+      expect(emptyWithJsonHeader.status).toBe(400);
+
+      // Empty body WITHOUT application/json on required body -> 422 VALIDATION_ERROR
+      const emptyWithoutHeaderRequired = await reqBodyHandler(
+        new Request("http://localhost/biz/submit-required", { method: "POST" }),
+      );
+      expect(emptyWithoutHeaderRequired.status).toBe(422);
+
+      // Empty body WITHOUT application/json on optional body -> 200 OK (body === undefined)
+      const emptyWithoutHeaderOptional = await optBodyHandler(
+        new Request("http://localhost/biz/submit-optional", { method: "POST" }),
+      );
+      expect(emptyWithoutHeaderOptional.status).toBe(200);
+      expect(await emptyWithoutHeaderOptional.json()).toEqual({ hasBody: false, memo: "default" });
+
+      // Whitespace-only or malformed JSON -> 400 PARSE_ERROR regardless of Content-Type
+      const whitespaceBody = await optBodyHandler(
+        new Request("http://localhost/biz/submit-optional", { method: "POST", body: "   " }),
+      );
+      expect(whitespaceBody.status).toBe(400);
+    } finally {
+      await app.destroy();
+    }
+  });
 });
