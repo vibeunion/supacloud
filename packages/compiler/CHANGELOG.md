@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.102.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.101.0...compiler-v0.102.0) (2026-12-25)
+
+
+### Features
+
+* **db,compiler:** split @supacloud/db runtime/governance exports and enforce portability across all bundlers ([#3502](https://github.com/vibeunion/supacloud/issues/3502)) ([96f43bb](https://github.com/vibeunion/supacloud/commit/96f43bb0bf36b4f6f30129255c3fbea2a610be03))
+
 ## [0.101.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.1...compiler-v0.101.0) (2026-12-25)
 
 
