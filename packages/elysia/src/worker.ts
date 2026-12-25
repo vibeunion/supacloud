@@ -1,4 +1,5 @@
 import { PendingWorkRegistry } from "@supacloud/app/pending-work";
+import { isNonRetryableAspectProtocolError } from "./command-errors";
 import {
   executeJob,
   type CompiledJob,
@@ -473,7 +474,7 @@ export function createQueueWorkerTransport<
         : 1;
       const failure = workerFailureMessage(error);
       const maxAttempts = policy.maxAttempts;
-      if (attempt < maxAttempts) {
+      if (attempt < maxAttempts && !isNonRetryableAspectProtocolError(error)) {
         if (typeof queue.release !== "function") {
           throw new TypeError("Queue worker retry requires queue release support");
         }

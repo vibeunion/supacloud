@@ -377,6 +377,14 @@ export interface ModuleFabricVerifyQueueGovernanceRule {
   /** Optional semantic aspect roles required on queue-consuming `@Job`s (`SC4245`). */
   readonly requireRoles?: readonly StaticAspectSemanticRole[];
 }
+export interface ModuleFabricImplementContractRule {
+  readonly target: "controller" | "command" | "job" | "provider";
+  readonly classNamePattern?: string;
+  readonly requireImplements?: readonly string[];
+  readonly requireExtends?: readonly string[];
+  readonly message?: string;
+}
+
 export type ModuleFabricScope = "module" | "importers" | "module-and-importers";
 
 export interface ModuleFabricVerifyRule {
@@ -399,6 +407,8 @@ export interface ModuleFabricVerifyRule {
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
   readonly codeMetrics?: CodeMetricsThresholdsSpec;
+  /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
+  readonly requireImplementContracts?: readonly ModuleFabricImplementContractRule[];
   readonly severity?: "error" | "warn";
 }
 
@@ -412,6 +422,10 @@ export interface ModuleFabricWeaveRule {
   readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;
   readonly operations?: readonly string[];
   readonly excludeOperations?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) implementing at least one of these TypeScript interfaces (`IAspect<INamedType>` interface-targeted weaving). */
+  readonly implements?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) extending one of these base classes. */
+  readonly extendsClasses?: readonly string[];
   readonly httpMethods?: readonly StaticAspectHttpMethod[];
   readonly pathPrefixes?: readonly string[];
   readonly operationPrefixes?: readonly string[];
@@ -446,6 +460,10 @@ export interface ControllerFabricVerifyRule {
   readonly routeMethods?: readonly StaticAspectHttpMethod[];
   readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, "targets">[];
   readonly codeMetrics?: CodeMetricsThresholdsSpec;
+  /** Require this controller class to implement all listed TypeScript interfaces (`SC4252`). */
+  readonly requireImplements?: readonly string[];
+  /** Require this controller class to extend one of the listed base classes (`SC4252`). */
+  readonly requireExtends?: readonly string[];
   readonly severity?: "error" | "warn";
 }
 

@@ -177,7 +177,14 @@ class StdioLspBridge {
       rootPath: this.rootDir,
       rootUri: `file://${this.rootDir}`,
       capabilities: {},
-    }).then(() => this.notify("initialized", {}));
+    }).then(
+      () => this.notify("initialized", {}),
+      (err: unknown) => {
+        this.output.appendLine(
+          `[supacloud-lsp] initialize cancelled: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      },
+    );
   }
 
   private drain(): void {
@@ -477,6 +484,24 @@ export function activate(context: VsCodeExtensionContext): void {
           await vscode.window.showTextDocument(previewDoc, { preview: true });
         } else {
           output.appendLine(code);
+          output.show(true);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
+    vscode.commands.registerCommand("supacloud.previewAspectDiff", async (arg: unknown) => {
+      try {
+        const result = (await bridge.request("workspace/executeCommand", {
+          command: "supacloud.previewAspectDiff",
+          arguments: [arg],
+        })) as { subject?: string; diff?: string };
+        const diff = result.diff ?? "# No aspect diff returned.";
+        if (vscode.workspace.openTextDocument && vscode.window.showTextDocument) {
+          const previewDoc = await vscode.workspace.openTextDocument({ content: diff, language: "diff" });
+          await vscode.window.showTextDocument(previewDoc, { preview: true });
+        } else {
+          output.appendLine(diff);
           output.show(true);
         }
       } catch (err) {

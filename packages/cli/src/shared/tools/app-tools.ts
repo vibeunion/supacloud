@@ -2640,7 +2640,7 @@ function explainProvider(manifest: AppManifest, module: ModuleNode, index: numbe
     return lines.join("\n");
 }
 
-function explainController(manifest: AppManifest, module: ModuleNode, index: number): string {
+function explainController(_manifest: AppManifest, module: ModuleNode, index: number): string {
     const controller = module.controllers[index];
     if (!controller) throw new Error("Controller does not exist in the manifest");
     const lines = [
@@ -2651,14 +2651,23 @@ function explainController(manifest: AppManifest, module: ModuleNode, index: num
         `scope: ${controller.scope}`,
         `deps: ${controller.deps.length > 0 ? controller.deps.join(", ") : "(none)"}`,
     ];
+    if (controller.fabric) {
+        lines.push(`typeFabric: weave=${controller.fabric.weave?.length ?? 0}, verify=${Object.keys(controller.fabric.verify ?? {}).length}`);
+    }
     for (const route of controller.routes) {
-        lines.push(`路由: ${route.method} ${controller.path}${route.path} -> ${route.handler}`);
+        const aspectSuffix = route.aspects && route.aspects.length > 0
+            ? ` [aspects: ${route.aspects.map((a) => a.name).join(" -> ")}]`
+            : "";
+        const contractSuffix = route.contracts && route.contracts.length > 0
+            ? ` [contracts: ${route.contracts.map((c) => c.path).join(", ")}]`
+            : "";
+        lines.push(`路由: ${route.method} ${controller.path}${route.path} -> ${route.handler}${aspectSuffix}${contractSuffix}`);
     }
     return lines.join("\n");
 }
 
 async function runAspectsTool(args: AppToolArguments): Promise<ToolResult> {
-    const { root, sourceDir, loadedConfig, result } = await projectCompileConfig(args);
+    const { root, sourceDir, outDir, loadedConfig, result } = await projectCompileConfig(args);
     const target = args.target?.trim();
     if (args.metrics === true) {
         const srcFiles: Array<{ file: string; content: string }> = [];
@@ -2688,10 +2697,15 @@ async function runAspectsTool(args: AppToolArguments): Promise<ToolResult> {
         const mat = await materializeProjectAspects({
             rootDir: sourceDir,
             projectDir: root,
+            outDir,
             ...(loadedConfig.defaultAspects ? { defaultAspects: loadedConfig.defaultAspects } : {}),
             ...(loadedConfig.aspectPolicies ? { aspectPolicies: loadedConfig.aspectPolicies } : {}),
             ...(loadedConfig.aspectRules ? { aspectRules: loadedConfig.aspectRules } : {}),
             ...(loadedConfig.fabrics ? { fabrics: loadedConfig.fabrics } : {}),
+            ...(loadedConfig.contracts ? { contracts: loadedConfig.contracts } : {}),
+            ...(loadedConfig.strictExplicitAspectOrder !== undefined
+                ? { strictExplicitAspectOrder: loadedConfig.strictExplicitAspectOrder }
+                : {}),
             stripConfigPolicies,
             dryRun,
         });
@@ -2743,7 +2757,10 @@ async function runExplain(args: AppToolArguments): Promise<ToolResult> {
         const { loadedConfig, result } = await projectCompileConfig(args);
         const report = inspectApplicationAspects(
             result.graph,
-            buildGovernanceInspectionOptions(loadedConfig),
+            {
+                ...buildGovernanceInspectionOptions(loadedConfig),
+                ...(loadedConfig.aspectPolicies ? { aspectPolicies: loadedConfig.aspectPolicies } : {}),
+            },
             args.target?.trim(),
         );
         return textResult(
@@ -2773,6 +2790,12 @@ async function runExplain(args: AppToolArguments): Promise<ToolResult> {
             if (job.timeoutSec !== undefined) lines.push(`timeoutSec: ${job.timeoutSec}`);
             if (job.maxAttempts !== undefined) lines.push(`maxAttempts: ${job.maxAttempts}`);
             if (job.idempotency) lines.push(`idempotency: ${job.idempotency}`);
+            if (job.aspects && job.aspects.length > 0) {
+                lines.push(`aspects: ${job.aspects.map((a) => a.name).join(" -> ")}`);
+            }
+            if (job.contracts && job.contracts.length > 0) {
+                lines.push(`contracts: ${job.contracts.map((c) => c.path).join(", ")}`);
+            }
             const dependents = reverseDependencies(manifest, job.className);
             lines.push(`被依赖: ${dependents.length > 0 ? dependents.join(", ") : "(none)"}`);
             return textResult(lines.join("\n"));
@@ -2802,6 +2825,12 @@ async function runExplain(args: AppToolArguments): Promise<ToolResult> {
             if (command.transaction) lines.push(`transaction: ${command.transaction}`);
             if (command.audit) lines.push(`audit: ${command.audit}`);
             if (command.idempotency) lines.push(`idempotency: ${command.idempotency}`);
+            if (command.aspects && command.aspects.length > 0) {
+                lines.push(`aspects: ${command.aspects.map((a) => a.name).join(" -> ")}`);
+            }
+            if (command.contracts && command.contracts.length > 0) {
+                lines.push(`contracts: ${command.contracts.map((c) => c.path).join(", ")}`);
+            }
             const dependents = reverseDependencies(manifest, command.className);
             lines.push(`被依赖: ${dependents.length > 0 ? dependents.join(", ") : "(none)"}`);
             return textResult(lines.join("\n"));
@@ -2817,6 +2846,26 @@ async function runExplain(args: AppToolArguments): Promise<ToolResult> {
                 `所属模块: ${module.name}`,
                 `类: ${query.className}`,
             ].join("\n"));
+        }
+    }
+
+    for (const module of manifest.modules) {
+        if (module.name === target || module.className === target) {
+            const lines = [
+                `对象: ${module.name}`,
+                "类型: module",
+                `类: ${module.className}`,
+                `位置: ${module.file}:${module.line}`,
+                `imports: ${module.imports.length > 0 ? module.imports.join(", ") : "(none)"}`,
+                `exports: ${module.exports.length > 0 ? module.exports.join(", ") : "(none)"}`,
+            ];
+            if (module.aspects && module.aspects.length > 0) {
+                lines.push(`aspects: ${module.aspects.map((a) => a.name).join(" -> ")}`);
+            }
+            if (module.fabric) {
+                lines.push(`fabric: weave=${module.fabric.weave?.length ?? 0}, verify=${Object.keys(module.fabric.verify ?? {}).length}${module.fabric.importers ? ", importers=yes" : ""}`);
+            }
+            return textResult(lines.join("\n"));
         }
     }
 

@@ -390,6 +390,7 @@ function commandContractSchemaDigests(
 export function computeContractStageSignature(graph: ApplicationGraph): string {
   const modulesProjection = graph.modules.map((module) => ({
     name: module.name,
+    ...(module.aspects && module.aspects.length > 0 ? { aspects: aspectNames(module.aspects) } : {}),
     featureSpec: module.featureSpec ? safeValue(module.featureSpec) : undefined,
     commands: module.commands.map((cmd) => ({
       name: cmd.name,
@@ -398,6 +399,7 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
       ...(cmd.output === undefined ? {} : { output: cmd.output }),
       schemaImports: cmd.schemaImports,
       schemaDigests: commandContractSchemaDigests(graph, cmd),
+      ...(cmd.aspects && cmd.aspects.length > 0 ? { aspects: aspectNames(cmd.aspects) } : {}),
       ...(cmd.contracts === undefined ? {} : { contracts: cmd.contracts }),
       permission: cmd.permission,
       transaction: cmd.transaction,
@@ -479,6 +481,8 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
         queryDefaults: route.queryDefaults,
         title: route.title,
         data: route.data,
+        ...(route.aspects && route.aspects.length > 0 ? { aspects: aspectNames(route.aspects) } : {}),
+        ...(route.contracts === undefined ? {} : { contracts: route.contracts }),
       })),
     })),
   }));

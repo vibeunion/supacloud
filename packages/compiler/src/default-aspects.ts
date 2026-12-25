@@ -245,6 +245,8 @@ export interface AspectPolicyMatchCandidate {
   readonly moduleName: string;
   readonly moduleTags: readonly string[];
   readonly operationName: string;
+  readonly classImplements?: readonly string[];
+  readonly classExtends?: readonly string[];
   readonly httpMethod?: RouteNode["method"];
   readonly routePath?: string;
   readonly effectiveAuth?: RouteAuth;
@@ -318,6 +320,20 @@ export function matchesAspectPolicy(
     && !match.operationPrefixes.some((prefix) => candidate.operationName.startsWith(prefix))
   ) {
     return false;
+  }
+  if (match.implements !== undefined) {
+    const impls = candidate.classImplements ?? [];
+    const matchedImpl = useGlob
+      ? match.implements.some((pat) => impls.some((iface) => matchAspectWildcardPattern(pat, iface)))
+      : match.implements.some((iface) => impls.includes(iface));
+    if (!matchedImpl) return false;
+  }
+  if (match.extendsClasses !== undefined) {
+    const bases = candidate.classExtends ?? [];
+    const matchedBase = useGlob
+      ? match.extendsClasses.some((pat) => bases.some((base) => matchAspectWildcardPattern(pat, base)))
+      : match.extendsClasses.some((base) => bases.includes(base));
+    if (!matchedBase) return false;
   }
   if (match.httpMethods !== undefined) {
     if (candidate.target !== "route" || !candidate.httpMethod || !match.httpMethods.includes(candidate.httpMethod)) {
@@ -2404,6 +2420,8 @@ export async function resolveDefaultAspects(
             moduleName: mod.name,
             moduleTags,
             operationName,
+            ...(ctrl.implements ? { classImplements: ctrl.implements } : {}),
+            ...(ctrl.extendsClasses ? { classExtends: ctrl.extendsClasses } : {}),
             httpMethod: route.method,
             routePath: fullRoutePath,
             effectiveAuth,
@@ -2497,6 +2515,8 @@ export async function resolveDefaultAspects(
           moduleName: mod.name,
           moduleTags,
           operationName: cmd.name,
+          ...(cmd.implements ? { classImplements: cmd.implements } : {}),
+          ...(cmd.extendsClasses ? { classExtends: cmd.extendsClasses } : {}),
           transactional: isTransactionalCmd,
           streaming: false,
         }),
@@ -2569,6 +2589,8 @@ export async function resolveDefaultAspects(
               moduleName: mod.name,
               moduleTags,
               operationName: job.name,
+              ...(job.implements ? { classImplements: job.implements } : {}),
+              ...(job.extendsClasses ? { classExtends: job.extendsClasses } : {}),
               transactional: false,
               streaming: false,
             }),

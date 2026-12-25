@@ -329,6 +329,10 @@ COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"] = {
   code: "SC4251",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4251`,
 };
+COMPILER_DIAGNOSTIC_CODES["arch-implement-contract"] = {
+  code: "SC4252",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4252`,
+};
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014`,
@@ -1749,6 +1753,7 @@ export function validateGraph(
   diagnostics.push(...validateWebMcpInputCollisions(graph, typeof options === "object" ? {
     ...(options.generateWebMcp !== undefined ? { generateWebMcp: options.generateWebMcp } : {}),
     ...(options.webMcp !== undefined ? { webMcp: options.webMcp } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
   } : {}));
   return diagnostics;
 }

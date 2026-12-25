@@ -22,6 +22,7 @@ import {
   decoratorName,
   decoratorsOf,
   descendantsOfKind,
+  extractClassHeritageContract,
   findDecorator,
   getProp,
   hasDestroyHook,
@@ -415,6 +416,7 @@ export async function parseProvider(
       ? await classDeps(cls, ctx)
       : { deps: [], dependencyOptions: [], optionalDeps: [], selfDeps: [], skipSelfDeps: [], hostDeps: [], functionalInjects: [], missing: false };
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
     if (missing) {
       warn(ctx, "missing-deps", `provider ${className} 的部分构造依赖无法静态解析`, file, line);
     }
@@ -435,6 +437,7 @@ export async function parseProvider(
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasDestroyHook(cls) ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
+      ...(heritage ?? {}),
       exported: exportsSet.has(className),
       file,
       line,
@@ -489,6 +492,7 @@ export async function parseProvider(
       }
     }
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
     await validateProviderCompatibility(provideExpr, useClassExpr, "class", token, ctx, file, line, multi === true);
     return {
       token,
@@ -510,6 +514,7 @@ export async function parseProvider(
       ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasMethod(cls, "onDestroy") ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
+      ...(heritage ?? {}),
       exported: exportsSet.has(token),
       file,
       line,
@@ -2115,6 +2120,7 @@ export async function parseController(
   const hasOnDestroyFlag = hasDestroyHook(decl);
   const effectiveScope: Scope = injectable?.scope
     ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
+  const controllerHeritage = await extractClassHeritageContract(decl, ctx);
 
   return {
     className: controllerClassName,
@@ -2135,6 +2141,7 @@ export async function parseController(
     ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
     ...(controllerSuppressDiagnostics.length > 0 ? { suppressDiagnostics: controllerSuppressDiagnostics } : {}),
     ...(controllerRebac ? { rebac: controllerRebac } : {}),
+    ...controllerHeritage,
     routes,
     file,
     importPath: modulePath(ctx.rootDir, decl.getSourceFile().fileName),

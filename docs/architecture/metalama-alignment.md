@@ -69,7 +69,23 @@ supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--mater
 supacloud app generate --kind aspect --module <module> --name <aspect-name>
 ```
 
-## Wave 7, Wave 8, Wave 9 & Wave 10 Final Convergence — Cross-Package Compile-Time & Native Host Ceiling Closure
+## Wave 7 – Wave 11 Final Convergence — Full-Monorepo Compile-Time, Dual-Host & Agent-Contract Ceiling Closure
+
+### Wave 11 Capabilities (Dual-Host Protocol Parity, OpenAPI/WebMCP/Agent-Surface Contract Projection, Tooling Closure & Type-Hierarchy Contract Governance)
+
+1. **Dual-Host (`@supacloud/host` & `@supacloud/elysia`) HTTP/SSE Aspect Protocol & Queue Worker Dead-Letter Parity**:
+   - Unified zero-`any`, zero-assertion `resolveAspectHttpError` (`422` `ASPECT_PRECONDITION_FAILED` with structured `violations` details, `401`, `403`, `429`, `503`, `504`, and sanitized `500` `INTERNAL_ERROR` for `ASPECT_POSTCONDITION_FAILED` / continuation / identity violations) across both `bun-native` and `elysia` (`defaultErrorResponse`, `plugin.onError`, `formatElysiaSanitizedSseError`).
+   - Added `isNonRetryableAspectProtocolError` to `createQueueWorkerTransport.fail` in both `@supacloud/host/worker` and `@supacloud/elysia/worker`: deterministic contract/identity/permission rejections (`ASPECT_PRECONDITION_FAILED`, `ASPECT_CACHE_IDENTITY_REQUIRED`, `ROUTE_PERMISSION_DENIED`, `ROUTE_PERMISSION_MISSING`) route immediately to `queue.deadLetter(...)` without burning `maxAttempts`, while transient resilience rejections (`ASPECT_RATE_LIMITED`, `ASPECT_BULKHEAD_REJECTED`, `ASPECT_CIRCUIT_OPEN`, `ASPECT_TIMEOUT`) remain retryable via `queue.release(...)`.
+2. **OpenAPI 3.1, W3C WebMCP, & `.well-known/model-context.json` Projection of Woven Static Aspects & Precondition Contracts**:
+   - `resolveRouteContractProjection`, `applyContractRuleToJsonSchema`, `applyContractRuleAtRelativePath`, and `deepMergeJsonSchemaConstraints` project woven precondition contracts (`required`, `notEmpty`, `integer`, `min`/`max`, `exclusiveMin`/`exclusiveMax`, `multipleOf`, `positive`, `nonNegative`, `minLength`/`maxLength`, `pattern`, `email`/`uuid`/`url` -> `format`, `uniqueItems`, `oneOf` -> `enum`, `notOneOf` -> `not.enum`, nested dot/array paths) onto OpenAPI 3.1 `parameters` & `requestBody` (`allOf` overlay preserving `$ref`), `generated/webmcp.ts` (`WEBMCP_TOOL_CATALOG`), and `/.well-known/model-context.json`.
+   - OpenAPI 3.1 & WebMCP automatically derive implied authentication (`bearerAuth` / `"authenticated"`) and error status responses (`401`, `403`, `429`, `503`, `504`) from woven `authz`, tenant `read-cache`, `backpressure`, and `timeout` aspects, and emit `x-supacloud.aspects` (`executionMode`, `chain`) and `x-supacloud.contracts` (`validators`, `preconditionCount`, `postconditionCount`, `preconditionPaths`).
+3. **Type-Hierarchy & Interface Contract Governance (`SC4252` `arch-implement-contract`) & `implements` / `extendsClasses` Selectors**:
+   - `extractClassHeritageContract` statically extracts transitive `extends` base classes (`extendsClass`, `extendsClasses`) and `implements` TypeScript interfaces (including super-interfaces via `interface A extends B`) onto `ControllerNode`, `CommandNode`, `JobNode`, and `ProviderNode` with zero runtime reflection.
+   - `AspectPolicyConfig.match`, `FabricConfig.match`, `FabricWeaveConfig`, and `ModuleFabricWeaveRule` support `implements` and `extendsClasses` selectors (`IAspect<INamedType>` interface-targeted weaving).
+   - `ArchitectureRule` `kind: "implement-contract"` (plus `fabrics[].verify.requireImplementContracts`, `moduleFabric.verify.requireImplementContracts`, and `controllerFabric.verify.requireImplements` / `requireExtends`) enforces `SC4252` (`arch-implement-contract`, suppressible via `SC4052`, ratcheted via `SC4230`).
+4. **`@supacloud/cli` & `packages/vscode-extension` Full-Monorepo Tooling Closure**:
+   - `supacloud app aspects --materialize` forwards `outDir`, `contracts`, and `strictExplicitAspectOrder` to `materializeProjectAspects`; `supacloud app explain` forwards `aspectPolicies` and surfaces `typeFabric` / `fabric`, woven `aspects`, and colocated `contracts`.
+   - `packages/vscode-extension` registers `supacloud.previewAspectDiff`, opening the compiler LSP's unified static aspect diff preview directly in a `"diff"` editor tab.
 
 ### Wave 10 Capabilities (Cross-Package Runtime/Host Envelope Parity, Architecture Symmetry, Lossless Contract Divorce & Incremental Soundness)
 

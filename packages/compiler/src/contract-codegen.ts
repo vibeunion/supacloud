@@ -1312,6 +1312,13 @@ export function collectEffectiveContractSpecs(
   configuredSpecs?: readonly ContractValidatorSpec[],
 ): ContractValidatorSpec[] {
   const out: ContractValidatorSpec[] = [...(configuredSpecs ?? [])];
+  const existingInlineKeys = new Set<string>();
+  for (const s of out) {
+    if (s.origin !== "inline" || !s.target) continue;
+    if (s.target.route) existingInlineKeys.add(`${s.target.module ?? ""}::route::${s.target.route}`);
+    if (s.target.command) existingInlineKeys.add(`${s.target.module ?? ""}::command::${s.target.command}`);
+    if (s.target.job) existingInlineKeys.add(`${s.target.module ?? ""}::job::${s.target.job}`);
+  }
   const usedNames = new Set<string>(out.map((s) => s.name.trim()).filter(Boolean));
   const allocUniqueName = (base: string): string => {
     let candidate = base;
@@ -1331,6 +1338,9 @@ export function collectEffectiveContractSpecs(
       for (const route of ctrl.routes) {
         if (!route.contracts || route.contracts.length === 0) continue;
         const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+        const inlineKey = `${mod.name}::route::${opName}`;
+        if (existingInlineKeys.has(inlineKey)) continue;
+        existingInlineKeys.add(inlineKey);
         const name = allocUniqueName(
           `inline_${modSeg}_${ctrlSeg}_${sanitizeContractIdentifierSegment(route.handler)}`,
         );
@@ -1346,6 +1356,9 @@ export function collectEffectiveContractSpecs(
     }
     for (const cmd of mod.commands) {
       if (!cmd.contracts || cmd.contracts.length === 0) continue;
+      const inlineKey = `${mod.name}::command::${cmd.name}`;
+      if (existingInlineKeys.has(inlineKey)) continue;
+      existingInlineKeys.add(inlineKey);
       const name = allocUniqueName(
         `inline_${modSeg}_cmd_${sanitizeContractIdentifierSegment(cmd.className)}`,
       );
@@ -1361,6 +1374,9 @@ export function collectEffectiveContractSpecs(
     }
     for (const job of mod.jobs ?? []) {
       if (!job.contracts || job.contracts.length === 0) continue;
+      const inlineKey = `${mod.name}::job::${job.name}`;
+      if (existingInlineKeys.has(inlineKey)) continue;
+      existingInlineKeys.add(inlineKey);
       const name = allocUniqueName(
         `inline_${modSeg}_job_${sanitizeContractIdentifierSegment(job.className)}`,
       );
@@ -1489,4 +1505,431 @@ export function resolveAutoWovenContractRefsForGraph(
   }
 
   return { byRoute, byCommand, byJob, allNames };
+}
+
+export interface ResolvedRouteContractProjection {
+  readonly validatorNames: readonly string[];
+  readonly preconditionRules: readonly ContractFieldRuleSpec[];
+  readonly postconditionRules: readonly ContractFieldRuleSpec[];
+  readonly paramConstraints: Readonly<Record<string, Record<string, unknown>>>;
+  readonly paramRequired: ReadonlySet<string>;
+  readonly queryConstraints: Readonly<Record<string, Record<string, unknown>>>;
+  readonly queryRequired: ReadonlySet<string>;
+  readonly headerConstraints: Readonly<Record<string, Record<string, unknown>>>;
+  readonly headerRequired: ReadonlySet<string>;
+  readonly cookieConstraints: Readonly<Record<string, Record<string, unknown>>>;
+  readonly cookieRequired: ReadonlySet<string>;
+  readonly bodyOverlaySchema?: Record<string, unknown>;
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function cloneJsonSchemaNode(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (isSchemaRecord(v)) {
+      out[k] = cloneJsonSchemaNode(v);
+    } else if (isUnknownArray(v)) {
+      out[k] = v.map((item: unknown) => (isSchemaRecord(item) ? cloneJsonSchemaNode(item) : item));
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Projects a single `ContractFieldRuleSpec` precondition onto a JSON Schema 2020-12 /
+ * OpenAPI 3.1 property node without mutating the input object.
+ */
+export function applyContractRuleToJsonSchema(
+  baseSchema: Readonly<Record<string, unknown>>,
+  rule: ContractFieldRuleSpec,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = cloneJsonSchemaNode({ ...baseSchema });
+  const isArraySchema = out["type"] === "array" || isSchemaRecord(out["items"]);
+
+  if (rule.integer === true && (out["type"] === undefined || out["type"] === "number")) {
+    out["type"] = "integer";
+  }
+  if (rule.notEmpty === true) {
+    if (isArraySchema) {
+      const prev = typeof out["minItems"] === "number" ? out["minItems"] : 0;
+      out["minItems"] = Math.max(prev, 1);
+    } else {
+      const prev = typeof out["minLength"] === "number" ? out["minLength"] : 0;
+      out["minLength"] = Math.max(prev, 1);
+    }
+  }
+  if (rule.minLength !== undefined) {
+    if (isArraySchema) {
+      const prev = typeof out["minItems"] === "number" ? out["minItems"] : 0;
+      out["minItems"] = Math.max(prev, rule.minLength);
+    } else {
+      const prev = typeof out["minLength"] === "number" ? out["minLength"] : 0;
+      out["minLength"] = Math.max(prev, rule.minLength);
+    }
+  }
+  if (rule.maxLength !== undefined) {
+    if (isArraySchema) {
+      const prev = typeof out["maxItems"] === "number" ? out["maxItems"] : undefined;
+      out["maxItems"] = prev !== undefined ? Math.min(prev, rule.maxLength) : rule.maxLength;
+    } else {
+      const prev = typeof out["maxLength"] === "number" ? out["maxLength"] : undefined;
+      out["maxLength"] = prev !== undefined ? Math.min(prev, rule.maxLength) : rule.maxLength;
+    }
+  }
+  if (rule.min !== undefined) {
+    const prev = typeof out["minimum"] === "number" ? out["minimum"] : undefined;
+    out["minimum"] = prev !== undefined ? Math.max(prev, rule.min) : rule.min;
+  }
+  if (rule.nonNegative === true) {
+    const prev = typeof out["minimum"] === "number" ? out["minimum"] : undefined;
+    out["minimum"] = prev !== undefined ? Math.max(prev, 0) : 0;
+  }
+  if (rule.max !== undefined) {
+    const prev = typeof out["maximum"] === "number" ? out["maximum"] : undefined;
+    out["maximum"] = prev !== undefined ? Math.min(prev, rule.max) : rule.max;
+  }
+  if (rule.positive === true) {
+    const prev = typeof out["exclusiveMinimum"] === "number" ? out["exclusiveMinimum"] : undefined;
+    out["exclusiveMinimum"] = prev !== undefined ? Math.max(prev, 0) : 0;
+  }
+  if (rule.exclusiveMin !== undefined) {
+    const prev = typeof out["exclusiveMinimum"] === "number" ? out["exclusiveMinimum"] : undefined;
+    out["exclusiveMinimum"] = prev !== undefined ? Math.max(prev, rule.exclusiveMin) : rule.exclusiveMin;
+  }
+  if (rule.exclusiveMax !== undefined) {
+    const prev = typeof out["exclusiveMaximum"] === "number" ? out["exclusiveMaximum"] : undefined;
+    out["exclusiveMaximum"] = prev !== undefined ? Math.min(prev, rule.exclusiveMax) : rule.exclusiveMax;
+  }
+  if (rule.multipleOf !== undefined) {
+    out["multipleOf"] = rule.multipleOf;
+  }
+  if (rule.email === true) {
+    out["format"] = "email";
+  } else if (rule.uuid === true) {
+    out["format"] = "uuid";
+  } else if (rule.url === true) {
+    out["format"] = "uri";
+  }
+  if (rule.uniqueItems === true) {
+    out["uniqueItems"] = true;
+  }
+  if (rule.pattern !== undefined) {
+    const existingPattern = typeof out["pattern"] === "string" ? out["pattern"] : undefined;
+    if (existingPattern !== undefined && existingPattern !== rule.pattern) {
+      const existingAllOf = isUnknownArray(out["allOf"]) ? [...out["allOf"]] : [];
+      out["allOf"] = [...existingAllOf, { pattern: rule.pattern }];
+    } else {
+      out["pattern"] = rule.pattern;
+    }
+  }
+  if (rule.oneOf !== undefined && rule.oneOf.length > 0) {
+    out["enum"] = [...rule.oneOf];
+  }
+  if (rule.notOneOf !== undefined && rule.notOneOf.length > 0) {
+    out["not"] = { enum: [...rule.notOneOf] };
+  }
+  return out;
+}
+
+export function applyContractRuleAtRelativePath(
+  rootObjectSchema: Readonly<Record<string, unknown>>,
+  relativePath: string,
+  rule: ContractFieldRuleSpec,
+): Record<string, unknown> {
+  const segments = relativePath.split(".").filter((s) => s.length > 0);
+  if (segments.length === 0) return cloneJsonSchemaNode({ ...rootObjectSchema });
+
+  const applySegments = (
+    current: Record<string, unknown>,
+    index: number,
+  ): Record<string, unknown> => {
+    const rawSeg = segments[index]!;
+    const isArraySeg = rawSeg.endsWith("[]");
+    const propKey = isArraySeg ? rawSeg.slice(0, -2) : rawSeg;
+    const isLast = index === segments.length - 1;
+
+    const nextObj = cloneJsonSchemaNode(current);
+    if (nextObj["type"] === undefined) nextObj["type"] = "object";
+    const props: Record<string, unknown> = isSchemaRecord(nextObj["properties"])
+      ? { ...nextObj["properties"] }
+      : {};
+    const existingProp: Record<string, unknown> = isSchemaRecord(props[propKey])
+      ? cloneJsonSchemaNode(props[propKey])
+      : {};
+
+    if (isArraySeg) {
+      if (existingProp["type"] === undefined) existingProp["type"] = "array";
+      const existingItems: Record<string, unknown> = isSchemaRecord(existingProp["items"])
+        ? cloneJsonSchemaNode(existingProp["items"])
+        : {};
+      if (isLast) {
+        existingProp["items"] = applyContractRuleToJsonSchema(existingItems, rule);
+        if (rule.notEmpty === true) {
+          const prevMin = typeof existingProp["minItems"] === "number" ? existingProp["minItems"] : 0;
+          existingProp["minItems"] = Math.max(prevMin, 1);
+        }
+      } else {
+        existingProp["items"] = applySegments(existingItems, index + 1);
+      }
+      props[propKey] = existingProp;
+    } else if (isLast) {
+      props[propKey] = applyContractRuleToJsonSchema(existingProp, rule);
+    } else {
+      props[propKey] = applySegments(existingProp, index + 1);
+    }
+
+    nextObj["properties"] = props;
+    if (rule.required === true && (isLast || (isArraySeg && index === 0))) {
+      const reqList: string[] = isUnknownArray(nextObj["required"])
+        ? nextObj["required"].filter((r: unknown): r is string => typeof r === "string")
+        : [];
+      if (!reqList.includes(propKey)) {
+        reqList.push(propKey);
+      }
+      nextObj["required"] = reqList;
+    }
+    return nextObj;
+  };
+
+  return applySegments(cloneJsonSchemaNode({ ...rootObjectSchema }), 0);
+}
+
+export function resolveRouteContractProjection(input: {
+  readonly module: ApplicationGraph["modules"][number];
+  readonly controller: ApplicationGraph["modules"][number]["controllers"][number];
+  readonly route: ApplicationGraph["modules"][number]["controllers"][number]["routes"][number];
+  readonly effectiveSpecs: readonly ContractValidatorSpec[];
+  readonly boundCommandName?: string;
+  readonly boundCommandClassName?: string;
+  readonly pathParamNames?: readonly string[];
+  readonly queryParamNames?: readonly string[];
+  readonly headerParamNames?: readonly string[];
+  readonly cookieParamNames?: readonly string[];
+  readonly bodyPropertyNames?: readonly string[];
+  readonly hasBody: boolean;
+}): ResolvedRouteContractProjection {
+  const fullPath = joinRoutePaths(input.controller.path, input.route.path);
+  const opName = `${input.route.method} ${fullPath}`;
+  const validatorNames: string[] = [];
+  const preconditionRules: ContractFieldRuleSpec[] = [];
+  const postconditionRules: ContractFieldRuleSpec[] = [];
+
+  for (const spec of input.effectiveSpecs) {
+    if (spec.autoWeave === false) continue;
+    const target = spec.target;
+    if (!target) continue;
+    if (
+      target.module
+      && target.module !== input.module.name
+      && target.module !== input.module.className
+    ) {
+      continue;
+    }
+    let matches = false;
+    if (target.route) {
+      const needle = target.route.trim();
+      matches = needle === opName || needle === fullPath;
+    } else if (target.command) {
+      const needle = target.command.trim();
+      matches =
+        (input.boundCommandName !== undefined && needle === input.boundCommandName)
+        || (input.boundCommandClassName !== undefined && needle === input.boundCommandClassName);
+    }
+    if (!matches) continue;
+    validatorNames.push(spec.name);
+    for (const rule of spec.fields) {
+      if (!PATH_RE.test(rule.path) || hasInvalidRuleBounds(rule) !== undefined) continue;
+      if (rule.phase === "postcondition") {
+        postconditionRules.push(rule);
+      } else {
+        preconditionRules.push(rule);
+      }
+    }
+  }
+
+  const paramConstraints: Record<string, Record<string, unknown>> = {};
+  const paramRequired = new Set<string>();
+  const queryConstraints: Record<string, Record<string, unknown>> = {};
+  const queryRequired = new Set<string>();
+  const headerConstraints: Record<string, Record<string, unknown>> = {};
+  const headerRequired = new Set<string>();
+  const cookieConstraints: Record<string, Record<string, unknown>> = {};
+  const cookieRequired = new Set<string>();
+  let bodyOverlay: Record<string, unknown> | undefined;
+
+  const pathSet = new Set(input.pathParamNames ?? []);
+  const querySet = new Set(input.queryParamNames ?? []);
+  const headerSet = new Set(input.headerParamNames ?? []);
+  const cookieSet = new Set(input.cookieParamNames ?? []);
+  const bodyPropSet = new Set(input.bodyPropertyNames ?? []);
+
+  const mergeFlatConstraint = (
+    bag: Record<string, Record<string, unknown>>,
+    reqSet: Set<string>,
+    key: string,
+    rule: ContractFieldRuleSpec,
+  ): void => {
+    const prev = bag[key] ?? {};
+    const next = applyContractRuleToJsonSchema(prev, rule);
+    if (Object.keys(next).length > 0) {
+      bag[key] = next;
+    }
+    if (rule.required === true) {
+      reqSet.add(key);
+    }
+  };
+
+  const mergeBodyRule = (relPath: string, rule: ContractFieldRuleSpec): void => {
+    const candidate = applyContractRuleAtRelativePath(bodyOverlay ?? {}, relPath, rule);
+    const hasProps = isSchemaRecord(candidate["properties"])
+      && Object.values(candidate["properties"]).some(
+        (v: unknown) => isSchemaRecord(v) && Object.keys(v).length > 0,
+      );
+    const hasReq = isUnknownArray(candidate["required"]) && candidate["required"].length > 0;
+    if (hasProps || hasReq) {
+      bodyOverlay = candidate;
+    }
+  };
+
+  for (const rule of preconditionRules) {
+    const p = rule.path;
+    if (p.startsWith("params.") && !p.slice(7).includes(".") && !p.slice(7).endsWith("[]")) {
+      mergeFlatConstraint(paramConstraints, paramRequired, p.slice(7), rule);
+      continue;
+    }
+    if (p.startsWith("query.") && !p.slice(6).includes(".") && !p.slice(6).endsWith("[]")) {
+      mergeFlatConstraint(queryConstraints, queryRequired, p.slice(6), rule);
+      continue;
+    }
+    if (p.startsWith("headers.") && !p.slice(8).includes(".") && !p.slice(8).endsWith("[]")) {
+      mergeFlatConstraint(headerConstraints, headerRequired, p.slice(8), rule);
+      continue;
+    }
+    if (p.startsWith("cookie.") && !p.slice(7).includes(".") && !p.slice(7).endsWith("[]")) {
+      mergeFlatConstraint(cookieConstraints, cookieRequired, p.slice(7), rule);
+      continue;
+    }
+    if (p.startsWith("body.")) {
+      mergeBodyRule(p.slice(5), rule);
+      continue;
+    }
+
+    const isScalarIdent = !p.includes(".") && !p.endsWith("[]");
+    if (isScalarIdent) {
+      if (pathSet.has(p)) {
+        mergeFlatConstraint(paramConstraints, paramRequired, p, rule);
+      } else if (querySet.has(p) && (!input.hasBody || !bodyPropSet.has(p))) {
+        mergeFlatConstraint(queryConstraints, queryRequired, p, rule);
+      } else if (headerSet.has(p) && !input.hasBody) {
+        mergeFlatConstraint(headerConstraints, headerRequired, p, rule);
+      } else if (cookieSet.has(p) && !input.hasBody) {
+        mergeFlatConstraint(cookieConstraints, cookieRequired, p, rule);
+      } else if (input.hasBody) {
+        mergeBodyRule(p, rule);
+      } else {
+        mergeFlatConstraint(queryConstraints, queryRequired, p, rule);
+      }
+    } else if (input.hasBody) {
+      mergeBodyRule(p, rule);
+    }
+  }
+
+  return {
+    validatorNames,
+    preconditionRules,
+    postconditionRules,
+    paramConstraints,
+    paramRequired,
+    queryConstraints,
+    queryRequired,
+    headerConstraints,
+    headerRequired,
+    cookieConstraints,
+    cookieRequired,
+    ...(bodyOverlay ? { bodyOverlaySchema: bodyOverlay } : {}),
+  };
+}
+
+/**
+ * Recursively merges JSON Schema 2020-12 constraint overlays (`properties`, `required`,
+ * `items`, scalar numeric/string/array bounds, `enum`, `format`, `not`) into an expanded
+ * JSON Schema object without mutating either input.
+ */
+export function deepMergeJsonSchemaConstraints(
+  baseSchema: Readonly<Record<string, unknown>>,
+  overlaySchema: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const out = cloneJsonSchemaNode({ ...baseSchema });
+  for (const [key, overlayVal] of Object.entries(overlaySchema)) {
+    if (key === "properties" && isSchemaRecord(overlayVal)) {
+      const mergedProps: Record<string, unknown> = isSchemaRecord(out["properties"])
+        ? cloneJsonSchemaNode(out["properties"])
+        : {};
+      for (const [propName, propOverlay] of Object.entries(overlayVal)) {
+        if (!isSchemaRecord(propOverlay)) continue;
+        const existingProp = mergedProps[propName];
+        mergedProps[propName] = isSchemaRecord(existingProp)
+          ? deepMergeJsonSchemaConstraints(existingProp, propOverlay)
+          : cloneJsonSchemaNode(propOverlay);
+      }
+      out["properties"] = mergedProps;
+      continue;
+    }
+    if (key === "required" && isUnknownArray(overlayVal)) {
+      const existingReq: string[] = isUnknownArray(out["required"])
+        ? out["required"].filter((r: unknown): r is string => typeof r === "string")
+        : [];
+      for (let i: number = 0; i < overlayVal.length; i += 1) {
+        const reqItem = overlayVal[i];
+        if (typeof reqItem === "string" && !existingReq.includes(reqItem)) {
+          existingReq.push(reqItem);
+        }
+      }
+      out["required"] = existingReq;
+      continue;
+    }
+    if (key === "items" && isSchemaRecord(overlayVal)) {
+      const existingItems = out["items"];
+      out["items"] = isSchemaRecord(existingItems)
+        ? deepMergeJsonSchemaConstraints(existingItems, overlayVal)
+        : cloneJsonSchemaNode(overlayVal);
+      continue;
+    }
+    if (
+      (key === "minimum" || key === "exclusiveMinimum" || key === "minLength" || key === "minItems")
+      && typeof overlayVal === "number"
+    ) {
+      const existingNum = out[key];
+      out[key] = typeof existingNum === "number" ? Math.max(existingNum, overlayVal) : overlayVal;
+      continue;
+    }
+    if (
+      (key === "maximum" || key === "exclusiveMaximum" || key === "maxLength" || key === "maxItems")
+      && typeof overlayVal === "number"
+    ) {
+      const existingNum = out[key];
+      out[key] = typeof existingNum === "number" ? Math.min(existingNum, overlayVal) : overlayVal;
+      continue;
+    }
+    if (key === "type" && overlayVal === "integer" && (out["type"] === undefined || out["type"] === "number")) {
+      out["type"] = "integer";
+      continue;
+    }
+    if (key === "type" && out["type"] !== undefined) {
+      continue;
+    }
+    if (isSchemaRecord(overlayVal)) {
+      out[key] = cloneJsonSchemaNode(overlayVal);
+    } else if (isUnknownArray(overlayVal)) {
+      out[key] = overlayVal.map((item: unknown) => (isSchemaRecord(item) ? cloneJsonSchemaNode(item) : item));
+    } else {
+      out[key] = overlayVal;
+    }
+  }
+  return out;
 }

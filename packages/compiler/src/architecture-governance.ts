@@ -234,6 +234,19 @@ export type ArchitectureRule =
       readonly excludeModules?: readonly string[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "implement-contract";
+      readonly target: "controller" | "command" | "job" | "provider";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
+      readonly classNamePattern?: string;
+      readonly requireImplements?: readonly string[];
+      readonly requireExtends?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
     };
 
 export interface EnvVarRule {
@@ -1954,6 +1967,90 @@ export function lintArchitectureRules(input: {
                 }
               : {}),
           });
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "implement-contract") {
+      const implMeta = COMPILER_DIAGNOSTIC_CODES["arch-implement-contract"];
+      const classRe = rule.classNamePattern ? new RegExp(rule.classNamePattern) : undefined;
+      const verifyClassHeritage = (
+        ownerKind: "controller" | "command" | "job" | "provider",
+        className: string,
+        moduleName: string,
+        actualImplements: readonly string[] | undefined,
+        actualExtends: readonly string[] | undefined,
+        file: string,
+        line?: number,
+      ): void => {
+        if (classRe && !classRe.test(className)) return;
+        const implSet = new Set(actualImplements ?? []);
+        const extSet = new Set(actualExtends ?? []);
+        for (const reqIface of rule.requireImplements ?? []) {
+          if (!implSet.has(reqIface)) {
+            diagnostics.push({
+              severity,
+              code: "arch-implement-contract",
+              errorCode: implMeta?.code ?? "SC4252",
+              ...(implMeta ? { docsUrl: implMeta.docsUrl } : {}),
+              file,
+              ...(line !== undefined ? { line } : {}),
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": ${ownerKind} class "${className}" in module "${moduleName}" must implement interface "${reqIface}".`,
+              suggestion: `Add \`implements ${reqIface}\` to ${ownerKind} class "${className}" (or satisfy it via a base class / super-interface).`,
+            });
+          }
+        }
+        if (rule.requireExtends && rule.requireExtends.length > 0) {
+          const extendsSatisfied = rule.requireExtends.some((reqBase) => extSet.has(reqBase));
+          if (!extendsSatisfied) {
+            diagnostics.push({
+              severity,
+              code: "arch-implement-contract",
+              errorCode: implMeta?.code ?? "SC4252",
+              ...(implMeta ? { docsUrl: implMeta.docsUrl } : {}),
+              file,
+              ...(line !== undefined ? { line } : {}),
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": ${ownerKind} class "${className}" in module "${moduleName}" must extend ${rule.requireExtends.length === 1 ? `"${rule.requireExtends[0]}"` : `one of [${rule.requireExtends.join(", ")}]`}.`,
+              suggestion: `Extend ${rule.requireExtends.join(" or ")} on ${ownerKind} class "${className}".`,
+            });
+          }
+        }
+      };
+
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+
+        if (rule.target === "controller") {
+          for (const ctrl of mod.controllers) {
+            if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
+            verifyClassHeritage("controller", ctrl.className, mod.name, ctrl.implements, ctrl.extendsClasses, ctrl.file);
+          }
+        } else if (rule.target === "command") {
+          for (const cmd of mod.commands) {
+            verifyClassHeritage("command", cmd.className, mod.name, cmd.implements, cmd.extendsClasses, cmd.file ?? mod.file, cmd.line ?? mod.line);
+          }
+        } else if (rule.target === "job") {
+          for (const job of mod.jobs ?? []) {
+            verifyClassHeritage("job", job.className, mod.name, job.implements, job.extendsClasses, job.file ?? mod.file, job.line ?? mod.line);
+          }
+        } else if (rule.target === "provider") {
+          const cmdAndJobClasses = new Set<string>([
+            ...mod.commands.map((c) => c.className),
+            ...(mod.jobs ?? []).map((j) => j.className),
+          ]);
+          for (const p of mod.providers) {
+            if (p.kind !== "class") continue;
+            const clsName = p.useClass ?? p.token;
+            if (cmdAndJobClasses.has(clsName)) continue;
+            verifyClassHeritage("provider", clsName, mod.name, p.implements, p.extendsClasses, p.file, p.line);
+          }
         }
       }
       continue;

@@ -97,6 +97,10 @@ export interface AspectPolicyMatchConfig {
   readonly excludeOperations?: readonly string[];
   readonly tags?: readonly string[];
   readonly excludeTags?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) implementing at least one of these TypeScript interfaces (`IAspect<INamedType>` interface-targeted weaving). */
+  readonly implements?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) extending one of these base classes. */
+  readonly extendsClasses?: readonly string[];
   readonly httpMethods?: readonly RouteNode["method"][];
   readonly pathPrefixes?: readonly string[];
   readonly operationPrefixes?: readonly string[];
@@ -252,6 +256,14 @@ export interface FabricVerifyConfig {
   readonly forbidSyncHeavyMedia?: boolean;
   /** Compile-time AST code metrics & complexity thresholds across matched modules (`SC4249`). */
   readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
+  readonly requireImplementContracts?: readonly {
+    readonly target: "controller" | "command" | "job" | "provider";
+    readonly classNamePattern?: string;
+    readonly requireImplements?: readonly string[];
+    readonly requireExtends?: readonly string[];
+    readonly message?: string;
+  }[];
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -265,6 +277,8 @@ export interface FabricWeaveConfig extends AspectOrderConfig {
   readonly aspect: StaticAspectRefSpec;
   readonly operations?: readonly string[];
   readonly excludeOperations?: readonly string[];
+  readonly implements?: readonly string[];
+  readonly extendsClasses?: readonly string[];
   readonly httpMethods?: readonly RouteNode["method"][];
   readonly pathPrefixes?: readonly string[];
   readonly operationPrefixes?: readonly string[];
@@ -659,6 +673,12 @@ export interface ProviderNode {
   hasOnDestroy?: boolean;
   /** Class exposes an application startup hook. */
   hasOnInit?: boolean;
+  /** Immediate TypeScript base class name when the provider class declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the provider class (`SC4252`). */
+  implements?: string[];
   /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on consuming `@Module` (`SC4039`). */
   experimental?: string;
   exported: boolean;
@@ -889,6 +909,8 @@ export interface ControllerFabricVerifyNode {
     readonly exemptCommandBoundRoutes?: boolean;
   }[];
   readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  readonly requireImplements?: readonly string[];
+  readonly requireExtends?: readonly string[];
   readonly severity?: "error" | "warn";
   readonly message?: string;
 }
@@ -945,6 +967,12 @@ export interface ControllerNode {
   suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Optional ReBAC contract metadata parsed from class-level `@RequirePermission(...)`. */
   rebac?: RebacOperationContractNode;
+  /** Immediate TypeScript base class name when the controller declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the controller (`SC4252` / Fabric `implements`). */
+  implements?: string[];
   routes: RouteNode[];
   file: string;
   importPath: string;
@@ -960,6 +988,12 @@ export interface CommandNode {
   name: string;
   file?: string;
   line?: number;
+  /** Immediate TypeScript base class name when the command declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the command (`SC4252` / Fabric `implements`). */
+  implements?: string[];
   permission?: string;
   transaction: "required" | "none";
   audit?: string;
@@ -1045,6 +1079,12 @@ export interface JobNode {
   schedule?: JobScheduleNode;
   /** Marks this job as experimental (`SC4039`). */
   experimental?: string;
+  /** Immediate TypeScript base class name when the job declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the job (`SC4252` / Fabric `implements`). */
+  implements?: string[];
   /** Project-relative source file declaring the @Job class. */
   file?: string;
   /** 1-based declaration line of the @Job class. */
@@ -1684,6 +1724,8 @@ export interface ValidateOptions {
   generateWebMcp?: boolean;
   /** WebMCP exposure configuration used during validation. */
   webMcp?: WebMcpOptions;
+  /** Compile-time contract validator specs projected during WebMCP validation. */
+  contracts?: readonly ContractValidatorSpec[];
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
   /**

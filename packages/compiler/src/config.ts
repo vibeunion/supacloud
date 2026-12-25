@@ -473,6 +473,20 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      for (const [idx, ic] of (fabric.verify.requireImplementContracts ?? []).entries()) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:implement-contract:${idx}`,
+          kind: "implement-contract",
+          target: ic.target,
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          ...(ic.classNamePattern !== undefined ? { classNamePattern: ic.classNamePattern } : {}),
+          ...(ic.requireImplements !== undefined ? { requireImplements: [...ic.requireImplements] } : {}),
+          ...(ic.requireExtends !== undefined ? { requireExtends: [...ic.requireExtends] } : {}),
+          ...(ic.message !== undefined ? { message: ic.message } : {}),
+          severity,
+        });
+      }
     }
 
     for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
@@ -488,6 +502,8 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           : fabric.match.operations.filter((op) => weave.operations!.includes(op)))
         : (weave.operations ? [...weave.operations] : (fabric.match?.operations ? [...fabric.match.operations] : undefined));
       const excludeOperations = unionOptionalArrays(fabric.match?.excludeOperations, weave.excludeOperations);
+      const implementsList = intersectOptionalArrays(fabric.match?.implements, weave.implements);
+      const extendsClassesList = intersectOptionalArrays(fabric.match?.extendsClasses, weave.extendsClasses);
       const httpMethods = intersectOptionalArrays(fabric.match?.httpMethods, weave.httpMethods);
       const pathPrefixes = intersectOptionalPrefixes(fabric.match?.pathPrefixes, weave.pathPrefixes);
       const operationPrefixes = intersectOptionalPrefixes(fabric.match?.operationPrefixes, weave.operationPrefixes);
@@ -502,6 +518,8 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
         || excludeTags !== undefined
         || operations !== undefined
         || excludeOperations !== undefined
+        || implementsList !== undefined
+        || extendsClassesList !== undefined
         || httpMethods !== undefined
         || pathPrefixes !== undefined
         || operationPrefixes !== undefined
@@ -517,6 +535,8 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
             ...(excludeTags !== undefined ? { excludeTags } : {}),
             ...(operations !== undefined ? { operations } : {}),
             ...(excludeOperations !== undefined ? { excludeOperations } : {}),
+            ...(implementsList !== undefined ? { implements: implementsList } : {}),
+            ...(extendsClassesList !== undefined ? { extendsClasses: extendsClassesList } : {}),
             ...(httpMethods !== undefined ? { httpMethods } : {}),
             ...(pathPrefixes !== undefined ? { pathPrefixes } : {}),
             ...(operationPrefixes !== undefined ? { operationPrefixes } : {}),
@@ -752,6 +772,19 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             severity,
           });
         }
+        for (const [idx, ic] of (fabric.verify.requireImplementContracts ?? []).entries()) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:implement-contract:${idx}`,
+            kind: "implement-contract",
+            target: ic.target,
+            modules: targetModules,
+            ...(ic.classNamePattern !== undefined ? { classNamePattern: ic.classNamePattern } : {}),
+            ...(ic.requireImplements !== undefined ? { requireImplements: [...ic.requireImplements] } : {}),
+            ...(ic.requireExtends !== undefined ? { requireExtends: [...ic.requireExtends] } : {}),
+            ...(ic.message !== undefined ? { message: ic.message } : {}),
+            severity,
+          });
+        }
       }
     }
 
@@ -774,6 +807,8 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             modules,
             ...(weave.operations !== undefined ? { operations: [...weave.operations] } : {}),
             ...(weave.excludeOperations !== undefined ? { excludeOperations: [...weave.excludeOperations] } : {}),
+            ...(weave.implements !== undefined ? { implements: [...weave.implements] } : {}),
+            ...(weave.extendsClasses !== undefined ? { extendsClasses: [...weave.extendsClasses] } : {}),
             ...(weave.httpMethods !== undefined ? { httpMethods: [...weave.httpMethods] } : {}),
             ...(weave.pathPrefixes !== undefined ? { pathPrefixes: [...weave.pathPrefixes] } : {}),
             ...(weave.operationPrefixes !== undefined ? { operationPrefixes: [...weave.operationPrefixes] } : {}),
@@ -920,6 +955,19 @@ export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
             modules: [mod.name],
             controllers: [ctrl.className],
             thresholds: { ...fabric.verify.codeMetrics },
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.requireImplements || fabric.verify.requireExtends) {
+          architectureRules.push({
+            id: `${fabricId}:implement-contract`,
+            kind: "implement-contract",
+            target: "controller",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            ...(fabric.verify.requireImplements ? { requireImplements: [...fabric.verify.requireImplements] } : {}),
+            ...(fabric.verify.requireExtends ? { requireExtends: [...fabric.verify.requireExtends] } : {}),
             severity,
             ...msgField,
           });
@@ -1246,8 +1294,35 @@ function validateGovernanceConfig(config: {
         "require-queue-governance",
         "code-metrics",
         "layer-architecture",
+        "implement-contract",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
+      }
+      if (rule["kind"] === "implement-contract") {
+        if (!["controller", "command", "job", "provider"].includes(String(rule["target"] ?? ""))) {
+          throw new Error(`architectureRules "${rule["id"]}" (implement-contract) requires target: "controller" | "command" | "job" | "provider".`);
+        }
+        if (rule["classNamePattern"] !== undefined) {
+          if (typeof rule["classNamePattern"] !== "string" || !rule["classNamePattern"].trim()) {
+            throw new Error(`architectureRules "${rule["id"]}" classNamePattern must be a non-empty regex pattern string.`);
+          }
+          try {
+            void new RegExp(rule["classNamePattern"]);
+          } catch {
+            throw new Error(`architectureRules "${rule["id"]}" classNamePattern contains an invalid regular expression: ${JSON.stringify(rule["classNamePattern"])}.`);
+          }
+        }
+        const hasImpl = rule["requireImplements"] !== undefined;
+        const hasExt = rule["requireExtends"] !== undefined;
+        if (!hasImpl && !hasExt) {
+          throw new Error(`architectureRules "${rule["id"]}" (implement-contract) requires at least requireImplements or requireExtends.`);
+        }
+        if (hasImpl && (!isStrings(rule["requireImplements"]) || rule["requireImplements"].length === 0)) {
+          throw new Error(`architectureRules "${rule["id"]}" requireImplements must be a non-empty string array.`);
+        }
+        if (hasExt && (!isStrings(rule["requireExtends"]) || rule["requireExtends"].length === 0)) {
+          throw new Error(`architectureRules "${rule["id"]}" requireExtends must be a non-empty string array.`);
+        }
       }
       if (rule["kind"] === "layer-architecture") {
         if (rule["allowSameLayer"] !== undefined && typeof rule["allowSameLayer"] !== "boolean") {
@@ -1474,6 +1549,8 @@ function validateGovernanceConfig(config: {
         "excludeOperations",
         "tags",
         "excludeTags",
+        "implements",
+        "extendsClasses",
         "httpMethods",
         "pathPrefixes",
         "operationPrefixes",
@@ -1494,6 +1571,8 @@ function validateGovernanceConfig(config: {
       "excludeOperations",
       "tags",
       "excludeTags",
+      "implements",
+      "extendsClasses",
       "pathPrefixes",
       "operationPrefixes",
     ] as const) {
@@ -1728,6 +1807,7 @@ function validateGovernanceConfig(config: {
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
             "codeMetrics",
+            "requireImplementContracts",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1882,6 +1962,24 @@ function validateGovernanceConfig(config: {
             }
           }
         }
+        if (verify["requireImplementContracts"] !== undefined) {
+          if (!Array.isArray(verify["requireImplementContracts"]) || verify["requireImplementContracts"].length === 0) {
+            throw new Error(`fabrics "${fabricId}" verify.requireImplementContracts must be a non-empty array.`);
+          }
+          for (const item of verify["requireImplementContracts"] as unknown[]) {
+            if (
+              !isPlainRecord(item)
+              || !["controller", "command", "job", "provider"].includes(String(item["target"] ?? ""))
+              || Object.keys(item).some((k) => !["target", "classNamePattern", "requireImplements", "requireExtends", "message"].includes(k))
+              || (item["requireImplements"] === undefined && item["requireExtends"] === undefined)
+            ) {
+              throw new Error(`fabrics "${fabricId}" verify.requireImplementContracts entries require valid target and requireImplements/requireExtends.`);
+            }
+            if (item["classNamePattern"] !== undefined) {
+              validateRegexString(item["classNamePattern"], `fabrics "${fabricId}" verify.requireImplementContracts.classNamePattern`);
+            }
+          }
+        }
       }
       if (weave !== undefined) {
         if (!Array.isArray(weave) || weave.length === 0) {
@@ -1896,6 +1994,8 @@ function validateGovernanceConfig(config: {
               "aspect",
               "operations",
               "excludeOperations",
+              "implements",
+              "extendsClasses",
               "httpMethods",
               "pathPrefixes",
               "operationPrefixes",
