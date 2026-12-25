@@ -1,5 +1,89 @@
 # Changelog
 
+## [0.25.0](https://github.com/vibeunion/supacloud/compare/supacloud-v0.24.9...supacloud-v0.25.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,db:** upgrade workspace to TypeScript 7.1.2 GA, add offline Content Mapper and Snapshot layer LSP ([#3341](https://github.com/vibeunion/supacloud/issues/3341)) ([a2a242d](https://github.com/vibeunion/supacloud/commit/a2a242dcd0696c2f5e42862b135128ade067e309))
+* **runtime,aot:** upgrade Bun baseline to 1.5.0 with TypeBox static AOT codegen and native Bun.serve host ([#3262](https://github.com/vibeunion/supacloud/issues/3262)) ([21f8ba3](https://github.com/vibeunion/supacloud/commit/21f8ba39628a55314c3c83eb9c2e88aa5de6a9e6))
+* **rust:** implement Waves 33-37 default-on cutover, edge container, pg-tune, control-bff model-candidate, repo-doctor gates & realtime switch ([5b1e0e7](https://github.com/vibeunion/supacloud/commit/5b1e0e74074e5c53a4f1914ebf0ce9b80d3df207))
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+* **supacloud:** sync published CLI dependencies ([#3055](https://github.com/vibeunion/supacloud/issues/3055)) ([3e71aac](https://github.com/vibeunion/supacloud/commit/3e71aac747af07a77562d0b28f1f09ae312f154e))
+* **supacloud:** sync published CLI dependencies ([#3074](https://github.com/vibeunion/supacloud/issues/3074)) ([995e1d1](https://github.com/vibeunion/supacloud/commit/995e1d11a1658902d16f4a066f32d67fb76103d8))
+* **supacloud:** sync published CLI dependencies ([#3079](https://github.com/vibeunion/supacloud/issues/3079)) ([26b3ff6](https://github.com/vibeunion/supacloud/commit/26b3ff6c711cc95948d43087b0cdf829a73a13f9))
+* **supacloud:** sync published CLI dependencies ([#3101](https://github.com/vibeunion/supacloud/issues/3101)) ([0e4657f](https://github.com/vibeunion/supacloud/commit/0e4657f23546c1efc4674dc95a14a037b1686efb))
+* **supacloud:** sync published CLI dependencies ([#3106](https://github.com/vibeunion/supacloud/issues/3106)) ([31d2a15](https://github.com/vibeunion/supacloud/commit/31d2a15a59b911a7e836ee9be678134fcb4966b8))
+* **supacloud:** sync published CLI dependencies ([#3114](https://github.com/vibeunion/supacloud/issues/3114)) ([0df738c](https://github.com/vibeunion/supacloud/commit/0df738c9740e1c49f36d333230506a381d2fafd3))
+* **supacloud:** sync published CLI dependencies ([#3116](https://github.com/vibeunion/supacloud/issues/3116)) ([b84c973](https://github.com/vibeunion/supacloud/commit/b84c9732b25f04940b8c5ce1b2ad37330c3620d3))
+* **supacloud:** sync published CLI dependencies ([#3121](https://github.com/vibeunion/supacloud/issues/3121)) ([1808369](https://github.com/vibeunion/supacloud/commit/1808369f5e39776f3b9685c44de6bcfae4ef26f0))
+* **supacloud:** sync published CLI dependencies ([#3127](https://github.com/vibeunion/supacloud/issues/3127)) ([521b04b](https://github.com/vibeunion/supacloud/commit/521b04beb4b804a873fdc6b3106e1f63d67f816b))
+* **supacloud:** sync published CLI dependencies ([#3140](https://github.com/vibeunion/supacloud/issues/3140)) ([3f174c8](https://github.com/vibeunion/supacloud/commit/3f174c8eb6c1d885f4835a189f0af496a480e2f4))
+* **supacloud:** sync published CLI dependencies ([#3148](https://github.com/vibeunion/supacloud/issues/3148)) ([2ee6774](https://github.com/vibeunion/supacloud/commit/2ee67748c2ece20fa964f3b514752b6d4d671a43))
+* **supacloud:** sync published CLI dependencies ([#3160](https://github.com/vibeunion/supacloud/issues/3160)) ([0798ef9](https://github.com/vibeunion/supacloud/commit/0798ef94d6754df53e1a92313090c0be9a501507))
+* **supacloud:** sync published CLI dependencies ([#3169](https://github.com/vibeunion/supacloud/issues/3169)) ([26a8c49](https://github.com/vibeunion/supacloud/commit/26a8c49f6560e459cefea8b47f51607ceb48dd0b))
+* **supacloud:** sync published CLI dependencies ([#3175](https://github.com/vibeunion/supacloud/issues/3175)) ([1b316be](https://github.com/vibeunion/supacloud/commit/1b316be7be2c75a45ae160f6d083c4651b56ce57))
+* **supacloud:** sync published CLI dependencies ([#3193](https://github.com/vibeunion/supacloud/issues/3193)) ([fcb18e9](https://github.com/vibeunion/supacloud/commit/fcb18e9c97e9b4e8d2c1bcd9cfe8595ccd48d0a6))
+* **supacloud:** sync published CLI dependencies ([#3213](https://github.com/vibeunion/supacloud/issues/3213)) ([8e2bd94](https://github.com/vibeunion/supacloud/commit/8e2bd9423e8899c2ad22db4eec3a99340a56ed45))
+* **supacloud:** sync published CLI dependencies ([#3244](https://github.com/vibeunion/supacloud/issues/3244)) ([846187f](https://github.com/vibeunion/supacloud/commit/846187f7ef259a7c91b2d1dcfb95c2edd3942190))
+* **supacloud:** sync published CLI dependencies ([#3256](https://github.com/vibeunion/supacloud/issues/3256)) ([b7c8df3](https://github.com/vibeunion/supacloud/commit/b7c8df38a871d6b8471c688f915c0bd32dc63113))
+* **supacloud:** sync published CLI dependencies ([#3272](https://github.com/vibeunion/supacloud/issues/3272)) ([15461a5](https://github.com/vibeunion/supacloud/commit/15461a5cce5c2199050584e9bd1a1aa541c8963b))
+* **supacloud:** sync published CLI dependencies ([#3368](https://github.com/vibeunion/supacloud/issues/3368)) ([1faa2a9](https://github.com/vibeunion/supacloud/commit/1faa2a9457a93ecd0709a0ac0b610b7d43e31947))
+* **supacloud:** sync published CLI dependencies ([#3454](https://github.com/vibeunion/supacloud/issues/3454)) ([2bedbb2](https://github.com/vibeunion/supacloud/commit/2bedbb29b572eb6f57a3ce6c972a8cfd5364d5a2))
+* **supacloud:** sync published CLI dependencies ([#3474](https://github.com/vibeunion/supacloud/issues/3474)) ([aced549](https://github.com/vibeunion/supacloud/commit/aced549ea6d4ff0d74fdaed9c17576d81f05e15c))
+* **supacloud:** sync published CLI dependencies ([#3476](https://github.com/vibeunion/supacloud/issues/3476)) ([f6c63bf](https://github.com/vibeunion/supacloud/commit/f6c63bf1c5e61865122b3bdc51a039540eba4f8e))
+* **supacloud:** sync published CLI dependencies ([#3496](https://github.com/vibeunion/supacloud/issues/3496)) ([44f1b14](https://github.com/vibeunion/supacloud/commit/44f1b147b792d475cffd137e3297ec1f0bf88db7))
+* **supacloud:** sync published CLI dependencies ([#3546](https://github.com/vibeunion/supacloud/issues/3546)) ([d8abbaf](https://github.com/vibeunion/supacloud/commit/d8abbafa30f7de254bd4ad2b1d8011bf30b1242c))
+* **supacloud:** sync published CLI dependencies ([#3549](https://github.com/vibeunion/supacloud/issues/3549)) ([5379209](https://github.com/vibeunion/supacloud/commit/5379209c321e84e0d628973430b0d1ede8d1d276))
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+* release main ([#3049](https://github.com/vibeunion/supacloud/issues/3049)) ([ff28e20](https://github.com/vibeunion/supacloud/commit/ff28e207c270dc7684943787c40f58ef89734bf7))
+* release main ([#3053](https://github.com/vibeunion/supacloud/issues/3053)) ([326ba47](https://github.com/vibeunion/supacloud/commit/326ba474a52cb425c8f2f5c238c5c02d287e0af2))
+* release main ([#3076](https://github.com/vibeunion/supacloud/issues/3076)) ([1a1062e](https://github.com/vibeunion/supacloud/commit/1a1062e5b9efa5360fae03975252f159340de6d0))
+* release main ([#3100](https://github.com/vibeunion/supacloud/issues/3100)) ([60cdd74](https://github.com/vibeunion/supacloud/commit/60cdd74c7b0bf504c29e6c1b0ed3173d3c71adc3))
+* release main ([#3108](https://github.com/vibeunion/supacloud/issues/3108)) ([4d9ecf2](https://github.com/vibeunion/supacloud/commit/4d9ecf27db6de99f1187daab4ff1dcf83b925dbd))
+* release main ([#3115](https://github.com/vibeunion/supacloud/issues/3115)) ([b64e210](https://github.com/vibeunion/supacloud/commit/b64e2105a9e52a34838a14f5beffb49c462babf6))
+* release main ([#3117](https://github.com/vibeunion/supacloud/issues/3117)) ([f8e0af0](https://github.com/vibeunion/supacloud/commit/f8e0af0f15505d3d3e675f778227694ff5f46a2e))
+* release main ([#3122](https://github.com/vibeunion/supacloud/issues/3122)) ([78280d2](https://github.com/vibeunion/supacloud/commit/78280d2e3c4c0553f87e7c40006bf928aa0ec2ae))
+* release main ([#3128](https://github.com/vibeunion/supacloud/issues/3128)) ([33ca711](https://github.com/vibeunion/supacloud/commit/33ca7116be3e2066c956d377193cb211316dc5cb))
+* release main ([#3143](https://github.com/vibeunion/supacloud/issues/3143)) ([96973ee](https://github.com/vibeunion/supacloud/commit/96973ee95c91618c52cfb386cf706aaa23e30e1f))
+* release main ([#3151](https://github.com/vibeunion/supacloud/issues/3151)) ([ddf508a](https://github.com/vibeunion/supacloud/commit/ddf508a6f90a918028374a03f74fdef3d5f70cc9))
+* release main ([#3162](https://github.com/vibeunion/supacloud/issues/3162)) ([1ae8022](https://github.com/vibeunion/supacloud/commit/1ae802213d8339d12b848f87d2053d4c5d868031))
+* release main ([#3171](https://github.com/vibeunion/supacloud/issues/3171)) ([01fd97a](https://github.com/vibeunion/supacloud/commit/01fd97ad6db964568dd93b5f745024f17f2e1716))
+* release main ([#3176](https://github.com/vibeunion/supacloud/issues/3176)) ([9a7d715](https://github.com/vibeunion/supacloud/commit/9a7d7157deb2cea21c13092dbce05c683ffc7a0e))
+* release main ([#3198](https://github.com/vibeunion/supacloud/issues/3198)) ([3d085df](https://github.com/vibeunion/supacloud/commit/3d085df283ceead41581a92f7363b50ea1527ac7))
+* release main ([#3214](https://github.com/vibeunion/supacloud/issues/3214)) ([90d1e34](https://github.com/vibeunion/supacloud/commit/90d1e34e4a3b1c3112c4dfe8674aabb119dd2cf2))
+* release main ([#3247](https://github.com/vibeunion/supacloud/issues/3247)) ([3c2938a](https://github.com/vibeunion/supacloud/commit/3c2938a4fda21dde64da1309e410c679d01fc145))
+* release main ([#3254](https://github.com/vibeunion/supacloud/issues/3254)) ([9c35df7](https://github.com/vibeunion/supacloud/commit/9c35df7bfbcf631108faa0598c73f3007d7a85da))
+* release main ([#3263](https://github.com/vibeunion/supacloud/issues/3263)) ([067dc1b](https://github.com/vibeunion/supacloud/commit/067dc1b8fc02faf340b110436dd7a48d37303a48))
+* release main ([#3274](https://github.com/vibeunion/supacloud/issues/3274)) ([131d222](https://github.com/vibeunion/supacloud/commit/131d222c9c2c29d19d96bf0f2bce90b79febaad9))
+* release main ([#3282](https://github.com/vibeunion/supacloud/issues/3282)) ([2d4498c](https://github.com/vibeunion/supacloud/commit/2d4498cb3ff53585a300a62a8aef33ff60c68f13))
+* release main ([#3324](https://github.com/vibeunion/supacloud/issues/3324)) ([419668d](https://github.com/vibeunion/supacloud/commit/419668d4f3dc1f543d87666bb20d1ed81033decb))
+* release main ([#3342](https://github.com/vibeunion/supacloud/issues/3342)) ([92077ae](https://github.com/vibeunion/supacloud/commit/92077ae0f9c85f9a7353137bd79b58dd8173014a))
+* release main ([#3372](https://github.com/vibeunion/supacloud/issues/3372)) ([5b32eec](https://github.com/vibeunion/supacloud/commit/5b32eececde17fac5d8728f7650252f6e7e58f7c))
+* release main ([#3433](https://github.com/vibeunion/supacloud/issues/3433)) ([c838b09](https://github.com/vibeunion/supacloud/commit/c838b09f0b638a66244df34387379951f6d6af72))
+* release main ([#3463](https://github.com/vibeunion/supacloud/issues/3463)) ([d0e851b](https://github.com/vibeunion/supacloud/commit/d0e851b1b135ec90961c0492ca589ab15bd11031))
+* release main ([#3475](https://github.com/vibeunion/supacloud/issues/3475)) ([6820b3f](https://github.com/vibeunion/supacloud/commit/6820b3f3cef265e52aed4890f546c74e14ac8b1b))
+* release main ([#3487](https://github.com/vibeunion/supacloud/issues/3487)) ([cd31ea3](https://github.com/vibeunion/supacloud/commit/cd31ea3b47b30e1ba1719558d77e7e990f88e600))
+* release main ([#3499](https://github.com/vibeunion/supacloud/issues/3499)) ([22b79bb](https://github.com/vibeunion/supacloud/commit/22b79bbb960b6b3766f9d88ad2d99bc61521f9b8))
+* release main ([#3507](https://github.com/vibeunion/supacloud/issues/3507)) ([76204b1](https://github.com/vibeunion/supacloud/commit/76204b133e874d3508d22fbe0de01130e3f8854e))
+* release main ([#3513](https://github.com/vibeunion/supacloud/issues/3513)) ([0078fe4](https://github.com/vibeunion/supacloud/commit/0078fe4bf8317124b16625ea3f803e177b1e0781))
+* release main ([#3547](https://github.com/vibeunion/supacloud/issues/3547)) ([f1237ae](https://github.com/vibeunion/supacloud/commit/f1237ae90317193541c123eaeae2ec6ae70968e2))
+
 ## [0.24.9](https://github.com/vibeunion/supacloud/compare/supacloud-v0.24.8...supacloud-v0.24.9) (2026-12-25)
 
 
