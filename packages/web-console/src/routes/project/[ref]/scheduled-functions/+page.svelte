@@ -120,7 +120,7 @@
     triggering = true;
     runsError = "";
     try {
-      const response = await apiClient(`/v1/projects/${projectRef}/scheduled-functions/${selectedId}/run`, {
+      const response = await apiClient(`/v1/projects/${projectRef}/scheduled-functions/${selectedId}/trigger`, {
         method: "POST",
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
