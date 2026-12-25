@@ -256,12 +256,16 @@ import type {
   CommandRuntimeMiddleware,
 } from "@supacloud/app";
 import { requireFeatureRequestContext } from "@supacloud/app/core";
-import { composeAspects as composeApplicationAspects } from "@supacloud/app/execution";
+import {
+  composeAspects as composeApplicationAspects,
+  executionTrace,
+  observeExecution,
+  type ExecutionObserver,
+} from "@supacloud/app/execution";
 import type { PendingWorkRegistry } from "@supacloud/app/pending-work";
 import { commandFailureMetadata, decodeCommandPreview, type CommandPreview } from "@supacloud/contracts";
 import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
 import type { CompiledEffectDescriptor } from "./effect.js";
-import { executionTrace, observeExecution, type ExecutionObserver } from "./execution.js";
 
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
@@ -377,6 +381,7 @@ export interface CompiledRoute {
     cookie: Record<string, unknown>,
     body: unknown,
   ) => unknown | Promise<unknown>;
+  positionalParamsScalarOnly?: boolean;
   executionMode?: "direct" | "pipeline";
   command?: string;
   permission?: string;

@@ -276,6 +276,7 @@ export interface CompiledRoute {
     cookie: Record<string, unknown>,
     body: unknown,
   ) => Promise<unknown> | unknown;
+  positionalParamsScalarOnly?: boolean;
   executionMode?: "direct" | "pipeline";
 }
 
@@ -2322,6 +2323,14 @@ class ModuleGenerator {
               fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, _handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => ${typedReceiverExpr}.${route.handler}(${typedPosArgs})`);
             } else {
               fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+            }
+            const paramsSchemaOmitted = canOmitSchemas
+              && Boolean(route.params && this.routeValidators?.isRouteBoundaryStaticallyCovered(controller, route, "params"));
+            if (
+              handlerParams.some((hp) => hp.kind === "param")
+              && (!paramsSchemaOmitted || this.routeValidators?.isPureZeroCoerceStringParams(controller, route) === true)
+            ) {
+              fields.push("positionalParamsScalarOnly: true");
             }
           }
         }

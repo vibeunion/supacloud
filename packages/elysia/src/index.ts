@@ -304,6 +304,8 @@ export interface CompiledRoute {
     cookie: Record<string, unknown>,
     body: unknown,
   ) => unknown | Promise<unknown>;
+  /** True when directInvokerPositional reads only scalar params[key] fields and never exposes the params record. */
+  positionalParamsScalarOnly?: boolean;
   /** Compiler-selected execution plan. Older artifacts default to the full pipeline. */
   executionMode?: "direct" | "pipeline";
   /** Class name of the @Command explicitly bound to this route. */
@@ -1479,7 +1481,7 @@ export function createModulePlugin<
     "effectMode",
     "effect",
     "directInvoker", "directInvokerFast",
-    "directInvokerZeroArg", "directInvokerPositional", "executionMode",
+    "directInvokerZeroArg", "directInvokerPositional", "positionalParamsScalarOnly", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency",

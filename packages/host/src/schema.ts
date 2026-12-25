@@ -100,7 +100,7 @@ function buildArrayString(
   });
 }
 
-export const t = Object.freeze({
+export const t = /* @__PURE__ */ Object.freeze({
   ...Type,
   Numeric(options: HostNumberSchemaOptions = {}): TNumber {
     return Type.Number({
@@ -186,11 +186,11 @@ export const t = Object.freeze({
     return Type.With(schema, options);
   },
   File(options: TSchemaOptions = {}): TUnsafe<File> {
-    return Type.Unsafe<File>({
+    return Type.Unsafe({
       ...options,
       type: "object",
       format: "binary",
-    });
+    }) as TUnsafe<File>;
   },
 });
 
@@ -380,7 +380,7 @@ export function status<const Code extends number, const Value>(
 const RESPONSE_STATUS_MIN = 100;
 const RESPONSE_STATUS_MAX = 599;
 
-const HTTP_STATUS_NAME_MAP: Readonly<Record<string, number>> = Object.freeze({
+const HTTP_STATUS_NAME_MAP: Readonly<Record<string, number>> = /* @__PURE__ */ Object.freeze({
   OK: 200,
   Created: 201,
   Accepted: 202,

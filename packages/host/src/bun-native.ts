@@ -313,6 +313,7 @@ export interface BunNativeCompiledRoute {
     context: unknown,
   ) => unknown | Promise<unknown>;
   directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;
+  positionalParamsScalarOnly?: boolean;
   directInvokerPositional?: (
     controller: Record<string, unknown>,
     handler: (...args: unknown[]) => unknown,
@@ -1700,7 +1701,22 @@ function readBunNativeParams(request: Request): Readonly<Record<string, string>>
   return out;
 }
 
-function isPureZeroCoerceStringParamsSchema(schema: unknown): boolean {
+function hasOnlyNamedParamDynamicSegments(segments: readonly CompiledPatternSegment[]): boolean {
+  let paramCount = 0;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment) continue;
+    if (segment.kind === "wildcard") return false;
+    if (segment.kind === "param") paramCount += 1;
+  }
+  return paramCount > 0;
+}
+
+function isPureZeroCoerceStringParamsSchema(
+  schema: unknown,
+  segments: readonly CompiledPatternSegment[],
+): boolean {
+  if (!hasOnlyNamedParamDynamicSegments(segments)) return false;
   if (!isRecord(schema) || schema["type"] !== "object" || hasTypeBoxCodec(schema)) return false;
   if (
     "allOf" in schema
@@ -1724,7 +1740,14 @@ function isPureZeroCoerceStringParamsSchema(schema: unknown): boolean {
     if ("default" in prop || "x-supacloud-http-coerce" in prop || "~codec" in prop) return false;
     count += 1;
   }
-  return count > 0;
+  if (count === 0) return false;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment?.kind === "param" && !Object.prototype.hasOwnProperty.call(props, segment.value)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function canUseDirectRoute(
@@ -2122,7 +2145,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     "validators", "decoders", "serializers",
     "response", "responses", "sse", "ndjson", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode", "effect", "directInvoker", "directInvokerFast",
-    "directInvokerZeroArg", "directInvokerPositional", "executionMode",
+    "directInvokerZeroArg", "directInvokerPositional", "positionalParamsScalarOnly", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency", "input", "result", "request", "parse", "allowDeleteBody",
@@ -3681,10 +3704,15 @@ export function createBunNativeApplication<RequestContext = unknown>(
         && hasNoPathParams;
 
       const inPlaceRawParamsValidator: CompiledValueValidator | undefined =
-        typeof route.validators?.params === "function"
+        route.positionalParamsScalarOnly === true
+        && typeof route.validators?.params === "function"
         && effectiveParamTransforms === undefined
         && effectiveParamDefaults === undefined
-        && isPureZeroCoerceStringParamsSchema(route.params)
+        && (
+          route.params !== undefined
+            ? isPureZeroCoerceStringParamsSchema(route.params, parsedPath.segments)
+            : hasOnlyNamedParamDynamicSegments(parsedPath.segments)
+        )
           ? route.validators.params
           : undefined;
 
@@ -3800,19 +3828,14 @@ export function createBunNativeApplication<RequestContext = unknown>(
         server?: BunServerTimeoutLike,
       ): Response | Promise<Response> => {
         let params: Record<string, unknown>;
-        if (inPlaceRawParamsValidator !== undefined) {
-          if (!inPlaceRawParamsValidator(preExtractedParams)) {
-            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
-          }
-          params = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
-        } else if (staticParamsDecoder !== undefined) {
+        if (staticParamsDecoder !== undefined) {
           const decoded = staticParamsDecoder(preExtractedParams);
           if (decoded === undefined) {
             return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
           }
           params = decoded;
         } else if (!hasDynamicSegments && effectiveParamTransforms === undefined && effectiveParamDefaults === undefined) {
-          params = EMPTY_UNKNOWN_RECORD;
+          params = {};
         } else {
           params = applyParamTransforms(
             preExtractedParams,
@@ -3964,19 +3987,23 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const initialize = (): Promise<void> => {
     if (destroyed) return Promise.reject(new Error("Application has already been destroyed"));
     if (initializationPromise) return initializationPromise;
-    const startup = pendingWork.run({ name: "application.startup", kind: "startup" }, async () => {
-      for (const { module, services } of moduleServices) {
-        await module.initializeServices?.(services);
-      }
-      initialized = !destroyed;
-    }).catch(async (error: unknown) => {
+    const startup: Promise<void> = (async (): Promise<void> => {
       try {
-        await destroy();
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "Application initialization failed and cleanup failed");
+        await pendingWork.run({ name: "application.startup", kind: "startup" }, async (): Promise<void> => {
+          for (const { module, services } of moduleServices) {
+            await module.initializeServices?.(services);
+          }
+          initialized = !destroyed;
+        });
+      } catch (error) {
+        try {
+          await destroy();
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Application initialization failed and cleanup failed");
+        }
+        throw error;
       }
-      throw error;
-    });
+    })();
     initializationPromise = startup;
     return startup;
   };
@@ -3985,7 +4012,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     if (destructionPromise) return destructionPromise;
     destroyed = true;
     pendingWork.close();
-    destructionPromise = Promise.resolve().then(async () => {
+    destructionPromise = Promise.resolve().then(async (): Promise<void> => {
       pendingWork.dispose();
       const errors: unknown[] = [];
       try {
@@ -4238,7 +4265,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
       startServer(typeof portOrOptions === "number" ? { port: portOrOptions } : portOrOptions),
     initialize,
     destroy,
-    waitForIdle: (idleOptions) => pendingWork.waitForIdle(idleOptions),
+    waitForIdle: async (idleOptions?: { timeoutMs?: number; includeBackground?: boolean }): Promise<void> => {
+      await pendingWork.waitForIdle(idleOptions);
+    },
   };
   return appInstance;
 }
