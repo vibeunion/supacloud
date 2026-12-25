@@ -95,7 +95,90 @@ export interface HostedCompatPreflightReport {
         declaredSecrets: string[];
         requireSecrets: boolean;
         oauthRedirectUris: string[];
+        oauthClientIds: string[];
+        packageManager: string | null;
     };
+}
+
+const PLACEHOLDER_CLIENT_ID_PATTERN =
+    /^(?:ci-placeholder(?:[-_].*)?|placeholder(?:[-_].*)?|todo(?:[-_].*)?|changeme(?:[-_].*)?|00000000-0000-0000-0000-000000000000)$/i;
+const OAUTH_CLIENT_ID_ENV_KEY_PATTERN = /(?:^|_)(?:SUPAUTH_CLIENT_ID|OAUTH_CLIENT_ID)$/i;
+
+function parseOAuthClientIdList(value: unknown, field: string): string[] {
+    if (!Array.isArray(value) || value.length > 64) {
+        throw new Error(`${field} must be an array of 0-64 OAuth client_id strings`);
+    }
+    return value.map((item) => {
+        if (typeof item !== "string" || !item.trim()) {
+            throw new Error(`${field} entries must be non-empty strings`);
+        }
+        return item.trim();
+    });
+}
+
+async function detectCiBunVersionDrift(projectDir: string): Promise<{
+    packageManager: string | null;
+    findings: PreflightFinding[];
+}> {
+    const findings: PreflightFinding[] = [];
+    const pkgRaw = await safeReadText(join(projectDir, "package.json"));
+    if (!pkgRaw) return { packageManager: null, findings };
+    let packageManager: string | null = null;
+    try {
+        const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+        if (typeof pkg["packageManager"] === "string" && pkg["packageManager"].trim()) {
+            packageManager = pkg["packageManager"].trim();
+        }
+    } catch {
+        return { packageManager: null, findings };
+    }
+    if (!packageManager) return { packageManager: null, findings };
+    const pmMatch = /^bun@(\d+\.\d+\.\d+)(?:\+.*)?$/.exec(packageManager);
+    if (!pmMatch || !pmMatch[1]) return { packageManager, findings };
+    const expectedBunVersion = pmMatch[1];
+
+    const ciCandidates: string[] = [".cnb.yml", ".cnb.yaml"];
+    const workflowsDir = join(projectDir, ".github", "workflows");
+    const wfEntries = await readdir(workflowsDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of wfEntries) {
+        if (entry.isFile() && /\.(?:yml|yaml)$/i.test(entry.name)) {
+            ciCandidates.push(`.github/workflows/${entry.name}`);
+        }
+    }
+
+    const ciBunPatterns: readonly RegExp[] = [
+        /\bbun-version\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?/g,
+        /\bBUN_VERSION\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?/g,
+        /\boven\/bun:(\d+\.\d+\.\d+)(?:-[A-Za-z0-9._-]+)?\b/g,
+        /\bbun@(\d+\.\d+\.\d+)\b/g,
+    ];
+
+    for (const relFile of ciCandidates.sort()) {
+        const text = await safeReadText(join(projectDir, relFile));
+        if (!text) continue;
+        const mismatched = new Set<string>();
+        for (const pattern of ciBunPatterns) {
+            pattern.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = pattern.exec(text)) !== null) {
+                const pinned = match[1];
+                if (pinned && pinned !== expectedBunVersion) {
+                    mismatched.add(pinned);
+                }
+            }
+        }
+        if (mismatched.size > 0) {
+            findings.push({
+                severity: "warning",
+                code: "ci_runtime_version_drift",
+                file: relFile,
+                message: `CI configuration "${relFile}" pins Bun ${[...mismatched].sort().join(", ")}, which drifts from package.json packageManager ("${packageManager}").`,
+                hint: `Update "${relFile}" to Bun ${expectedBunVersion} so CI and local standalone verification run the exact same Bun runtime.`,
+            });
+        }
+    }
+
+    return { packageManager, findings };
 }
 
 const HOSTED_SUPPORTED_EXTENSIONS = new Set([
@@ -666,6 +749,7 @@ async function resolveBackendConfig(
     requireSecrets: boolean;
     declaredEnvSecrets: string[];
     oauthRedirectUris: string[];
+    oauthClientIds: string[];
     environmentFrontendId?: string | null;
     findings: PreflightFinding[];
 }> {
@@ -687,6 +771,7 @@ async function resolveBackendConfig(
     let requireSecrets = false;
     const declaredEnvSecretsSet = new Set<string>();
     const oauthRedirectUriSet = new Set<string>();
+    const oauthClientIdSet = new Set<string>();
     let environmentFrontendId: string | null | undefined;
 
     const configFile = findProjectConfigFile(projectDir);
@@ -733,6 +818,14 @@ async function resolveBackendConfig(
                                         `context.environments.${envName}.oauth_redirect_uris`,
                                     )) {
                                         oauthRedirectUriSet.add(uri);
+                                    }
+                                }
+                                if (typedEnv["oauth_client_ids"] !== undefined) {
+                                    for (const cid of parseOAuthClientIdList(
+                                        typedEnv["oauth_client_ids"],
+                                        `context.environments.${envName}.oauth_client_ids`,
+                                    )) {
+                                        oauthClientIdSet.add(cid);
                                     }
                                 }
                                 if (Object.hasOwn(typedEnv, "frontend_id")) {
@@ -856,6 +949,14 @@ async function resolveBackendConfig(
                                 oauthRedirectUriSet.add(uri);
                             }
                         }
+                        if (preflightRecord["oauthClientIds"] !== undefined) {
+                            for (const cid of parseOAuthClientIdList(
+                                preflightRecord["oauthClientIds"],
+                                "backend.preflight.oauthClientIds",
+                            )) {
+                                oauthClientIdSet.add(cid);
+                            }
+                        }
                     }
                     if (backendRecord["schedules"] !== undefined) {
                         schedulesManaged = true;
@@ -924,6 +1025,7 @@ async function resolveBackendConfig(
         requireSecrets,
         declaredEnvSecrets: [...declaredEnvSecretsSet].sort(),
         oauthRedirectUris: [...oauthRedirectUriSet].sort(),
+        oauthClientIds: [...oauthClientIdSet].sort(),
         ...(environmentFrontendId === undefined ? {} : { environmentFrontendId }),
         findings,
     };
@@ -1878,8 +1980,66 @@ export async function runHostedCompatPreflight(options: {
         }
     }
 
-    // 4b. Optional OAuth client callback URI verification
-    if (options.http && options.projectRef && backend.oauthRedirectUris.length > 0) {
+    // 4b. CI Bun runtime drift + OAuth/SupAuth client_id placeholder & remote registration verification
+    const ciDrift = await detectCiBunVersionDrift(projectDir);
+    findings.push(...ciDrift.findings);
+
+    const discoveredOAuthClients = new Map<string, { source: string }>();
+    for (const cid of backend.oauthClientIds) {
+        discoveredOAuthClients.set(cid, { source: "supacloud.json" });
+    }
+    for (const [k, v] of Object.entries(backend.configuredPublicVars)) {
+        if (OAUTH_CLIENT_ID_ENV_KEY_PATTERN.test(k) && v.trim()) {
+            discoveredOAuthClients.set(v.trim(), { source: `supacloud.json (${k})` });
+        }
+    }
+    if (options.env) {
+        for (const [k, v] of Object.entries(options.env)) {
+            if (OAUTH_CLIENT_ID_ENV_KEY_PATTERN.test(k) && typeof v === "string" && v.trim()) {
+                discoveredOAuthClients.set(v.trim(), { source: `env (${k})` });
+            }
+        }
+    }
+    for (const envRel of [".env.production", "web/.env.production", ".env", "web/.env"]) {
+        const rawEnv = await safeReadText(join(projectDir, envRel));
+        if (!rawEnv) continue;
+        for (const rawLine of rawEnv.split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
+            if (!trimmed || trimmed.startsWith("#")) continue;
+            const normalized = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+            const m = normalized.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+            if (!m || !m[1] || m[2] === undefined || !OAUTH_CLIENT_ID_ENV_KEY_PATTERN.test(m[1])) continue;
+            const val = m[2].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+            if (val && !discoveredOAuthClients.has(val)) {
+                discoveredOAuthClients.set(val, { source: envRel });
+            }
+        }
+    }
+
+    const allOAuthClientIds = [...discoveredOAuthClients.keys()].sort();
+    const nonPlaceholderOAuthClientIds: string[] = [];
+    for (const cid of allOAuthClientIds) {
+        const meta = discoveredOAuthClients.get(cid);
+        if (PLACEHOLDER_CLIENT_ID_PATTERN.test(cid)) {
+            findings.push({
+                severity: options.projectRef ? "blocker" : "warning",
+                code: "placeholder_oauth_client_id",
+                ...(meta && !meta.source.startsWith("env ") && !meta.source.includes("(") ? { file: meta.source } : {}),
+                message: `OAuth/SupAuth client_id uses non-production placeholder "${cid}" (from ${meta?.source ?? "configuration"}).`,
+                hint: options.projectRef
+                    ? `Configure the registered OAuth client_id for project ${options.projectRef} in supacloud.json context.environments.<env>.public (and enable frontend.runtimeConfig: true so CI builds need no baked placeholder).`
+                    : "Enable frontend.runtimeConfig: true in supacloud.json to inject environment-bound OAuth client_id values via /_supacloud/runtime-config.json at deploy time instead of baking CI placeholders.",
+            });
+        } else {
+            nonPlaceholderOAuthClientIds.push(cid);
+        }
+    }
+
+    if (
+        options.http
+        && options.projectRef
+        && (backend.oauthRedirectUris.length > 0 || nonPlaceholderOAuthClientIds.length > 0)
+    ) {
         const oauthRes = await options.http
             .get(`/v1/projects/${encodeURIComponent(options.projectRef)}/auth/oauth-clients`)
             .catch(() => null);
@@ -1887,8 +2047,13 @@ export async function runHostedCompatPreflight(options: {
             const clientsRaw = (oauthRes.data as Record<string, unknown>)["clients"];
             if (Array.isArray(clientsRaw)) {
                 const registeredUris = new Set<string>();
+                const registeredClientIds = new Set<string>();
                 for (const client of clientsRaw) {
                     if (!client || typeof client !== "object" || Array.isArray(client)) continue;
+                    const rawCid = (client as Record<string, unknown>)["client_id"];
+                    if (typeof rawCid === "string" && rawCid.trim()) {
+                        registeredClientIds.add(rawCid.trim());
+                    }
                     const uris = (client as Record<string, unknown>)["redirect_uris"];
                     if (!Array.isArray(uris)) continue;
                     for (const uri of uris) {
@@ -1908,6 +2073,15 @@ export async function runHostedCompatPreflight(options: {
                         code: "missing_oauth_redirect_uri",
                         message: `Required OAuth redirect URI(s) are not registered on project ${options.projectRef}: ${missingUris.join(", ")}.`,
                         hint: `Run: supacloud auth oauth-clients list --ref ${options.projectRef} (and create/update client redirect_uris).`,
+                    });
+                }
+                const missingClients = nonPlaceholderOAuthClientIds.filter((cid) => !registeredClientIds.has(cid));
+                if (missingClients.length > 0) {
+                    findings.push({
+                        severity: "blocker",
+                        code: "unregistered_oauth_client_id",
+                        message: `Configured OAuth/SupAuth client_id(s) are not registered on project ${options.projectRef}: ${missingClients.join(", ")}.`,
+                        hint: `Run: supacloud oauth_clients --action list --ref ${options.projectRef} (or register the client before promoting).`,
                     });
                 }
             }
@@ -1975,6 +2149,8 @@ export async function runHostedCompatPreflight(options: {
             declaredSecrets,
             requireSecrets: backend.requireSecrets,
             oauthRedirectUris: backend.oauthRedirectUris,
+            oauthClientIds: allOAuthClientIds,
+            packageManager: ciDrift.packageManager,
         },
     };
 }

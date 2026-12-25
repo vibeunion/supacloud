@@ -9,6 +9,11 @@
       "signature": "export type AgentActionSideEffect = \"read\" | \"write\" | \"destructive\";"
     },
     {
+      "name": "AgentDiscoveryAsset",
+      "kind": "type",
+      "signature": "export interface AgentDiscoveryAsset {\n    readonly fileName: string;\n    readonly routePath: string;\n    readonly contentType: string;\n    readonly content: string;\n}"
+    },
+    {
       "name": "AgentOperationSemantics",
       "kind": "type",
       "signature": "export interface AgentOperationSemantics {\n    readonly sideEffect: AgentActionSideEffect;\n    readonly readOnlyHint: boolean;\n    readonly destructiveHint: boolean;\n    readonly idempotentHint: boolean;\n    readonly requiresConfirmation: boolean;\n    readonly permission: string | null;\n}"
@@ -17,6 +22,11 @@
       "name": "AgentSurfaceOptions",
       "kind": "type",
       "signature": "export interface AgentSurfaceOptions {\n    readonly name?: string;\n    readonly version?: string;\n    readonly description?: string;\n    readonly llmsTxtPath?: string;\n    readonly openapiPath?: string;\n    readonly catalog?: DataCatalogDocument;\n    readonly allowedPermissions?: readonly string[];\n    readonly browserRuntimeTools?: readonly string[];\n}"
+    },
+    {
+      "name": "AllowedRollupWarningRule",
+      "kind": "type",
+      "signature": "export interface AllowedRollupWarningRule {\n    readonly code: string;\n    readonly reason: string;\n    readonly match?: string | RegExp;\n}"
     },
     {
       "name": "analyzeProject",
@@ -384,6 +394,16 @@
       "signature": "export declare function buildCatalogFieldTrustPlan(rawSchema: TSchema, provenance: RouteReturnProvenanceNode | undefined, catalog: DataCatalogDocument | undefined): FieldTrustPlan;"
     },
     {
+      "name": "buildClientEnvDefineMap",
+      "kind": "value",
+      "signature": "export declare function buildClientEnvDefineMap(envSchema: EnvSchemaConfig, envSource?: Readonly<Record<string, string | undefined>>, options?: BuildClientEnvDefineOptions): ClientEnvDefineResult;"
+    },
+    {
+      "name": "BuildClientEnvDefineOptions",
+      "kind": "type",
+      "signature": "export interface BuildClientEnvDefineOptions {\n    readonly rejectPlaceholders?: boolean;\n    readonly allowMissingRequired?: boolean;\n}"
+    },
+    {
       "name": "buildCompilerModelContextManifest",
       "kind": "value",
       "signature": "export declare function buildCompilerModelContextManifest(graph: ApplicationGraph, options?: AgentSurfaceOptions): ModelContextManifest;"
@@ -489,6 +509,16 @@
       "signature": "export declare function checkAotCoverageRatchet(baseCoverage: AotCoverageReport, currentCoverage: AotCoverageReport, waivedOwners?: ReadonlySet<string>): Diagnostic[];"
     },
     {
+      "name": "checkClientEnvConsistency",
+      "kind": "value",
+      "signature": "export declare function checkClientEnvConsistency(input: CheckClientEnvConsistencyInput): Diagnostic[];"
+    },
+    {
+      "name": "CheckClientEnvConsistencyInput",
+      "kind": "type",
+      "signature": "export interface CheckClientEnvConsistencyInput {\n    readonly envSchema: EnvSchemaConfig;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly viteEnvDtsFiles?: readonly SourceTextFile[];\n    readonly allowedClientEnvFiles?: readonly string[];\n    readonly clientPathPatterns?: readonly RegExp[];\n}"
+    },
+    {
       "name": "checkGovernanceRatchet",
       "kind": "value",
       "signature": "export declare function checkGovernanceRatchet(input: GovernanceRatchetInput): GovernanceRatchetResult;"
@@ -512,6 +542,11 @@
       "name": "checkSchemaContractRatchet",
       "kind": "value",
       "signature": "export declare function checkSchemaContractRatchet(baseGraph: ApplicationGraph, currentGraph: ApplicationGraph, waivedOwners?: ReadonlySet<string>): Diagnostic[];"
+    },
+    {
+      "name": "ChunkBudgetViolation",
+      "kind": "type",
+      "signature": "export interface ChunkBudgetViolation {\n    readonly fileName: string;\n    readonly sizeBytes: number;\n    readonly maxBytes: number;\n}"
     },
     {
       "name": "ClassifyAgentOperationInput",
@@ -544,9 +579,24 @@
       "signature": "export declare const CLIENT_QUERY_DIAGNOSTIC_CODES: {\n    readonly \"client-unprotected-table-access\": {\n        readonly code: \"SC4214\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4214\";\n    };\n    readonly \"client-sensitive-column-exposure\": {\n        readonly code: \"SC4215\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4215\";\n    };\n};"
     },
     {
+      "name": "ClientEnvDefineResult",
+      "kind": "type",
+      "signature": "export interface ClientEnvDefineResult {\n    readonly define: Record<string, string>;\n    readonly resolved: Record<string, string | undefined>;\n    readonly runtimeConfigJson: string;\n    readonly diagnostics: Diagnostic[];\n}"
+    },
+    {
       "name": "CLUSTER_LOGIN_ROLES",
       "kind": "value",
       "signature": "export declare const CLUSTER_LOGIN_ROLES: [\"supabase_auth_admin\", \"supabase_admin\"];"
+    },
+    {
+      "name": "collectAgentDiscoveryAssets",
+      "kind": "value",
+      "signature": "export declare function collectAgentDiscoveryAssets(options?: CollectAgentDiscoveryAssetsOptions): ReadonlyMap<string, AgentDiscoveryAsset>;"
+    },
+    {
+      "name": "CollectAgentDiscoveryAssetsOptions",
+      "kind": "type",
+      "signature": "export interface CollectAgentDiscoveryAssetsOptions {\n    readonly generatedDir?: string;\n    readonly graph?: ApplicationGraph;\n    readonly agentSurface?: AgentSurfaceOptions;\n    readonly extraAssets?: ReadonlyArray<{\n        readonly fileName: string;\n        readonly contentType?: string;\n        readonly content: string;\n    }>;\n}"
     },
     {
       "name": "collectCompiledRouteValidators",
@@ -701,7 +751,7 @@
     {
       "name": "CompilerStageCache",
       "kind": "type",
-      "signature": "export interface CompilerStageCache {\n    zmodel?: {\n        readonly inputHash: string;\n        readonly catalogHash: string;\n        readonly catalog?: DataCatalogDocument;\n        readonly zmodelSource?: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    databaseGovernance?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    rlsIndexLint?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    sqlCatalogLintByFile?: Map<string, CachedSqlCatalogLintEntry>;\n    catalogArtifacts?: {\n        readonly stageHash: string;\n        readonly piiCode?: string;\n        readonly modelsSchemaCode?: string;\n        readonly txCode?: string;\n        readonly factoriesCode?: string;\n        readonly uiCatalogCode?: string;\n        readonly rlsMatrixCode?: string;\n        readonly fsmCode?: string;\n        readonly hybridSearchCode?: string;\n        readonly devPersonasCode?: string;\n        readonly outboxEventsCode?: string;\n        readonly approvalsCode?: string;\n        readonly officeContractsCode?: string;\n        readonly contractSnapshotJson?: string;\n    };\n    validators?: {\n        readonly stageHash: string;\n        readonly compiled: CollectedCompiledRouteValidators;\n    };\n    publicContracts?: {\n        readonly stageHash: string;\n        readonly contractsManifestJson: string;\n        readonly trustAxiomsManifestJson?: string;\n        readonly clientCode?: string;\n        readonly webMcpCode?: string;\n        readonly openApiCode?: string;\n        readonly llmsTxt?: string;\n        readonly modelContextManifestJson?: string;\n        readonly commandsCode?: string;\n        readonly cacheTagsCode?: string;\n        readonly apiSmokeCode?: string;\n    };\n    permissions?: {\n        readonly stageHash: string;\n        readonly permissionsCode?: string;\n        readonly permissionsManifestJson?: string;\n    };\n    application?: {\n        readonly stageHash: string;\n        readonly applicationCode: string;\n        readonly manifestJson: string;\n        readonly executionPlan: CompiledExecutionManifest;\n        readonly healthCode?: string;\n        readonly envCode?: string;\n        readonly featureManifestCode?: string;\n        readonly slicesCode?: string;\n        readonly queryBridgeCode?: string;\n        readonly i18nCode?: string;\n        readonly aiDigestMarkdown?: string;\n    };\n    lastStageStats?: {\n        readonly reusedStages: CompilerIncrementalStage[];\n        readonly regeneratedStages: CompilerIncrementalStage[];\n        readonly semanticHash: string;\n        readonly contractStageHash: string;\n    };\n}"
+      "signature": "export interface CompilerStageCache {\n    zmodel?: {\n        readonly inputHash: string;\n        readonly catalogHash: string;\n        readonly catalog?: DataCatalogDocument;\n        readonly zmodelSource?: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    databaseGovernance?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    rlsIndexLint?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    sqlCatalogLintByFile?: Map<string, CachedSqlCatalogLintEntry>;\n    catalogArtifacts?: {\n        readonly stageHash: string;\n        readonly piiCode?: string;\n        readonly modelsSchemaCode?: string;\n        readonly txCode?: string;\n        readonly factoriesCode?: string;\n        readonly uiCatalogCode?: string;\n        readonly rlsMatrixCode?: string;\n        readonly fsmCode?: string;\n        readonly hybridSearchCode?: string;\n        readonly devPersonasCode?: string;\n        readonly outboxEventsCode?: string;\n        readonly approvalsCode?: string;\n        readonly officeContractsCode?: string;\n        readonly contractSnapshotJson?: string;\n    };\n    validators?: {\n        readonly stageHash: string;\n        readonly compiled: CollectedCompiledRouteValidators;\n    };\n    publicContracts?: {\n        readonly stageHash: string;\n        readonly contractsManifestJson: string;\n        readonly trustAxiomsManifestJson?: string;\n        readonly clientCode?: string;\n        readonly webMcpCode?: string;\n        readonly openApiCode?: string;\n        readonly llmsTxt?: string;\n        readonly modelContextManifestJson?: string;\n        readonly commandsCode?: string;\n        readonly cacheTagsCode?: string;\n        readonly apiSmokeCode?: string;\n    };\n    permissions?: {\n        readonly stageHash: string;\n        readonly permissionsCode?: string;\n        readonly permissionsManifestJson?: string;\n    };\n    application?: {\n        readonly stageHash: string;\n        readonly applicationCode: string;\n        readonly manifestJson: string;\n        readonly executionPlan: CompiledExecutionManifest;\n        readonly healthCode?: string;\n        readonly envCode?: string;\n        readonly clientEnvCode?: string;\n        readonly viteEnvDtsCode?: string;\n        readonly featureManifestCode?: string;\n        readonly slicesCode?: string;\n        readonly queryBridgeCode?: string;\n        readonly i18nCode?: string;\n        readonly aiDigestMarkdown?: string;\n    };\n    lastStageStats?: {\n        readonly reusedStages: CompilerIncrementalStage[];\n        readonly regeneratedStages: CompilerIncrementalStage[];\n        readonly semanticHash: string;\n        readonly contractStageHash: string;\n    };\n}"
     },
     {
       "name": "compileStandaloneBunBinary",
@@ -984,6 +1034,11 @@
       "signature": "export declare function createSemanticSnapshot(graph: ApplicationGraph, options?: SemanticSnapshotOptions): SemanticSnapshot;"
     },
     {
+      "name": "createStrictRollupOnWarn",
+      "kind": "value",
+      "signature": "export declare function createStrictRollupOnWarn(options?: StrictRollupOnWarnOptions): (warning: RollupWarningLike, defaultHandler: RollupWarnHandler) => void;"
+    },
+    {
       "name": "createSupaCloudContentLoaderPlugin",
       "kind": "value",
       "signature": "export declare function createSupaCloudContentLoaderPlugin(options?: SupaCloudContentLoaderPluginOptions): SupaCloudBundlerPlugin;"
@@ -1044,9 +1099,19 @@
       "signature": "export type DataCatalogGap = (typeof DATA_CATALOG_GAPS)[number];"
     },
     {
+      "name": "DEFAULT_ALLOWED_CLIENT_ENV_FILES",
+      "kind": "value",
+      "signature": "export declare const DEFAULT_ALLOWED_CLIENT_ENV_FILES: readonly string[];"
+    },
+    {
       "name": "DEFAULT_ANTI_SPAGHETTI_RULES",
       "kind": "value",
       "signature": "export declare const DEFAULT_ANTI_SPAGHETTI_RULES: readonly ArchitectureRule[];"
+    },
+    {
+      "name": "DEFAULT_MAX_JS_CHUNK_BYTES",
+      "kind": "value",
+      "signature": "export declare const DEFAULT_MAX_JS_CHUNK_BYTES: number;"
     },
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
@@ -1441,7 +1506,7 @@
     {
       "name": "EnvVarRule",
       "kind": "type",
-      "signature": "export interface EnvVarRule {\n    readonly required?: boolean;\n    readonly secret?: boolean;\n    readonly pattern?: string;\n    readonly enum?: readonly string[];\n    readonly description?: string;\n}"
+      "signature": "export interface EnvVarRule {\n    readonly required?: boolean;\n    readonly secret?: boolean;\n    readonly client?: boolean;\n    readonly pattern?: string;\n    readonly enum?: readonly string[];\n    readonly description?: string;\n}"
     },
     {
       "name": "escapeTrustPathSegment",
@@ -1572,6 +1637,11 @@
       "name": "extractPredicateColumnsFromRlsExpr",
       "kind": "value",
       "signature": "export declare function extractPredicateColumnsFromRlsExpr(expr: string, tableName: string, knownColumns?: ReadonlySet<string>): string[];"
+    },
+    {
+      "name": "extractPublicClientEnvSchema",
+      "kind": "value",
+      "signature": "export declare function extractPublicClientEnvSchema(envSchema: EnvSchemaConfig): EnvSchemaConfig;"
     },
     {
       "name": "extractStaticAspectJsonLiteral",
@@ -1774,6 +1844,11 @@
       "signature": "export declare function generateCacheTagsFromGraph(graph: ApplicationGraph, catalog?: DataCatalogDocument): string;"
     },
     {
+      "name": "generateClientEnvModule",
+      "kind": "value",
+      "signature": "export declare function generateClientEnvModule(envSchema: EnvSchemaConfig): string | undefined;"
+    },
+    {
       "name": "generateCommandContractsFromGraph",
       "kind": "value",
       "signature": "export declare function generateCommandContractsFromGraph(graph: ApplicationGraph): string;"
@@ -1902,6 +1977,11 @@
       "name": "generateUiCatalogFromCatalog",
       "kind": "value",
       "signature": "export declare function generateUiCatalogFromCatalog(catalog: DataCatalogDocument, zmodelSource?: string): string;"
+    },
+    {
+      "name": "generateViteEnvDts",
+      "kind": "value",
+      "signature": "export declare function generateViteEnvDts(envSchema: EnvSchemaConfig): string | undefined;"
     },
     {
       "name": "getDeprecationEntry",
@@ -2124,6 +2204,16 @@
       "signature": "export declare function introspectionQuery(): string;"
     },
     {
+      "name": "isPlaceholderEnvValue",
+      "kind": "value",
+      "signature": "export declare function isPlaceholderEnvValue(value: string): boolean;"
+    },
+    {
+      "name": "isPublicClientEnvKey",
+      "kind": "value",
+      "signature": "export declare function isPublicClientEnvKey(key: string, rule?: EnvVarRule): boolean;"
+    },
+    {
       "name": "isSchemaCompletelyOptional",
       "kind": "value",
       "signature": "export declare function isSchemaCompletelyOptional(schema: Record<string, unknown> | undefined): boolean;"
@@ -2169,6 +2259,11 @@
       "signature": "export interface JsonRpcResponse {\n    readonly jsonrpc: \"2.0\";\n    readonly id: string | number | null;\n    readonly result?: unknown;\n    readonly error?: {\n        readonly code: number;\n        readonly message: string;\n        readonly data?: unknown;\n    };\n}"
     },
     {
+      "name": "KNOWN_CJS_INTEROP_PACKAGES",
+      "kind": "value",
+      "signature": "export declare const KNOWN_CJS_INTEROP_PACKAGES: readonly string[];"
+    },
+    {
       "name": "lintArchitectureRules",
       "kind": "value",
       "signature": "export declare function lintArchitectureRules(input: {\n    readonly graph: ApplicationGraph;\n    readonly rules: readonly ArchitectureRule[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n    readonly catalog?: DataCatalogDocument;\n}): Diagnostic[];"
@@ -2177,6 +2272,16 @@
       "name": "lintAspectUsage",
       "kind": "value",
       "signature": "export declare function lintAspectUsage(graph: ApplicationGraph): Diagnostic[];"
+    },
+    {
+      "name": "lintClientCjsInterop",
+      "kind": "value",
+      "signature": "export declare function lintClientCjsInterop(input: LintClientCjsInteropInput): Diagnostic[];"
+    },
+    {
+      "name": "LintClientCjsInteropInput",
+      "kind": "type",
+      "signature": "export interface LintClientCjsInteropInput {\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly knownCjsPackages?: readonly string[];\n}"
     },
     {
       "name": "lintClientDataQueries",
@@ -2196,7 +2301,7 @@
     {
       "name": "lintEnvContract",
       "kind": "value",
-      "signature": "export declare function lintEnvContract(input: {\n    readonly envSchema: EnvSchemaConfig;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly providedEnv?: Readonly<Record<string, string | undefined>>;\n    readonly clientPathPatterns?: readonly RegExp[];\n}): Diagnostic[];"
+      "signature": "export declare function lintEnvContract(input: {\n    readonly envSchema: EnvSchemaConfig;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly providedEnv?: Readonly<Record<string, string | undefined>>;\n    readonly clientPathPatterns?: readonly RegExp[];\n    readonly viteEnvDtsFiles?: readonly SourceTextFile[];\n    readonly allowedClientEnvFiles?: readonly string[];\n}): Diagnostic[];"
     },
     {
       "name": "lintRlsIndexes",
@@ -2549,6 +2654,21 @@
       "signature": "export declare const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string>;"
     },
     {
+      "name": "OutputAssetLike",
+      "kind": "type",
+      "signature": "export interface OutputAssetLike {\n    readonly type: \"asset\";\n    readonly fileName: string;\n    readonly source: string | Uint8Array;\n}"
+    },
+    {
+      "name": "OutputBundleEntryLike",
+      "kind": "type",
+      "signature": "export type OutputBundleEntryLike = OutputChunkLike | OutputAssetLike;"
+    },
+    {
+      "name": "OutputChunkLike",
+      "kind": "type",
+      "signature": "export interface OutputChunkLike {\n    readonly type: \"chunk\";\n    readonly fileName: string;\n    readonly code: string;\n}"
+    },
+    {
       "name": "parseApplicationDevelopmentContext",
       "kind": "value",
       "signature": "export declare function parseApplicationDevelopmentContext(input: unknown): ApplicationDevelopmentContext;"
@@ -2614,6 +2734,11 @@
       "signature": "export declare function parseEnvironmentBindings(value: unknown): EnvironmentBindingsDocument;"
     },
     {
+      "name": "parseImportMetaEnvKeysFromDts",
+      "kind": "value",
+      "signature": "export declare function parseImportMetaEnvKeysFromDts(dtsContent: string): string[];"
+    },
+    {
       "name": "parseOpenApiDocument",
       "kind": "value",
       "signature": "export declare function parseOpenApiDocument(value: unknown): OpenApiDocument;"
@@ -2652,6 +2777,11 @@
       "name": "PiiRedactorSpec",
       "kind": "type",
       "signature": "export interface PiiRedactorSpec {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}"
+    },
+    {
+      "name": "PLACEHOLDER_ENV_VALUE_PATTERN",
+      "kind": "value",
+      "signature": "export declare const PLACEHOLDER_ENV_VALUE_PATTERN: RegExp;"
     },
     {
       "name": "planDeliveryProject",
@@ -2717,6 +2847,11 @@
       "name": "ProviderNode",
       "kind": "type",
       "signature": "export interface ProviderNode {\n    token: string;\n    tokenKind: TokenKind;\n    kind: ProviderKind;\n    useClass?: string;\n    useValueExpr?: string;\n    useFactoryName?: string;\n    useExisting?: string;\n    scope: Scope;\n    deps: string[];\n    dependencyOptions?: DependencyOptions[];\n    optionalDeps?: string[];\n    selfDeps?: string[];\n    skipSelfDeps?: string[];\n    hostDeps?: string[];\n    functionalInjects?: FunctionalInjectNode[];\n    multi?: boolean;\n    providedIn?: \"root\";\n    hasOnDestroy?: boolean;\n    hasOnInit?: boolean;\n    experimental?: string;\n    exported: boolean;\n    file: string;\n    line: number;\n    importPath?: string;\n    importModule?: string;\n}"
+    },
+    {
+      "name": "PUBLIC_CLIENT_ENV_PREFIXES",
+      "kind": "value",
+      "signature": "export declare const PUBLIC_CLIENT_ENV_PREFIXES: readonly string[];"
     },
     {
       "name": "PUBLIC_GRAPHQL_CONTRACT",
@@ -2841,7 +2976,7 @@
     {
       "name": "RenderedArtifacts",
       "kind": "type",
-      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    validatorsCode?: string;\n    clientCode?: string;\n    webMcpCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    permissionsManifestJson?: string;\n    healthCode?: string;\n    piiCode?: string;\n    contractsCode?: string;\n    storageBucketsCode?: string;\n    imagePresetsCode?: string;\n    modelsSchemaCode?: string;\n    txCode?: string;\n    envCode?: string;\n    featureManifestCode?: string;\n    slicesCode?: string;\n    commandsCode?: string;\n    factoriesCode?: string;\n    uiCatalogCode?: string;\n    rlsMatrixCode?: string;\n    fsmCode?: string;\n    hybridSearchCode?: string;\n    devPersonasCode?: string;\n    cacheTagsCode?: string;\n    queryBridgeCode?: string;\n    outboxEventsCode?: string;\n    approvalsCode?: string;\n    apiSmokeCode?: string;\n    i18nCode?: string;\n    officeContractsCode?: string;\n    aiDigestMarkdown?: string;\n    contractSnapshotJson?: string;\n    trustAxiomsManifestJson?: string;\n    llmsTxt?: string;\n    modelContextManifestJson?: string;\n}"
+      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    validatorsCode?: string;\n    clientCode?: string;\n    webMcpCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    permissionsManifestJson?: string;\n    healthCode?: string;\n    piiCode?: string;\n    contractsCode?: string;\n    storageBucketsCode?: string;\n    imagePresetsCode?: string;\n    modelsSchemaCode?: string;\n    txCode?: string;\n    envCode?: string;\n    clientEnvCode?: string;\n    viteEnvDtsCode?: string;\n    featureManifestCode?: string;\n    slicesCode?: string;\n    commandsCode?: string;\n    factoriesCode?: string;\n    uiCatalogCode?: string;\n    rlsMatrixCode?: string;\n    fsmCode?: string;\n    hybridSearchCode?: string;\n    devPersonasCode?: string;\n    cacheTagsCode?: string;\n    queryBridgeCode?: string;\n    outboxEventsCode?: string;\n    approvalsCode?: string;\n    apiSmokeCode?: string;\n    i18nCode?: string;\n    officeContractsCode?: string;\n    aiDigestMarkdown?: string;\n    contractSnapshotJson?: string;\n    trustAxiomsManifestJson?: string;\n    llmsTxt?: string;\n    modelContextManifestJson?: string;\n}"
     },
     {
       "name": "renderExpandedStaticPipeline",
@@ -3012,6 +3147,21 @@
       "name": "RlsPolicySqlCommand",
       "kind": "type",
       "signature": "export type RlsPolicySqlCommand = \"select\" | \"insert\" | \"update\" | \"delete\" | \"all\" | \"SELECT\" | \"INSERT\" | \"UPDATE\" | \"DELETE\" | \"ALL\";"
+    },
+    {
+      "name": "RollupPluginContextLike",
+      "kind": "type",
+      "signature": "export interface RollupPluginContextLike {\n    emitFile(emittedFile: {\n        readonly type: \"asset\";\n        readonly fileName: string;\n        readonly source: string | Uint8Array;\n    }): string;\n    error(message: string | Error): never;\n}"
+    },
+    {
+      "name": "RollupWarnHandler",
+      "kind": "type",
+      "signature": "export type RollupWarnHandler = (warning: RollupWarningLike | string) => void;"
+    },
+    {
+      "name": "RollupWarningLike",
+      "kind": "type",
+      "signature": "export interface RollupWarningLike {\n    readonly code?: string | undefined;\n    readonly message: string;\n    readonly id?: string | undefined;\n    readonly plugin?: string | undefined;\n}"
     },
     {
       "name": "RouteContractBoundary",
@@ -3369,6 +3519,11 @@
       "signature": "export type StorageBucketContractSpec = DeclarativeStorageBucketSpec;"
     },
     {
+      "name": "StrictRollupOnWarnOptions",
+      "kind": "type",
+      "signature": "export interface StrictRollupOnWarnOptions {\n    readonly allowedWarnings?: readonly AllowedRollupWarningRule[];\n    readonly logger?: (line: string) => void;\n}"
+    },
+    {
       "name": "stripJsCommentsAndStringPayloads",
       "kind": "value",
       "signature": "export declare function stripJsCommentsAndStringPayloads(source: string): string;"
@@ -3427,6 +3582,21 @@
       "name": "SupaCloudMigration",
       "kind": "type",
       "signature": "export interface SupaCloudMigration {\n    id: string;\n    from: string;\n    to: string;\n    description: string;\n    apply(source: string, fileName: string): SourceMigrationResult | Promise<SourceMigrationResult>;\n}"
+    },
+    {
+      "name": "supacloudVitePlugin",
+      "kind": "value",
+      "signature": "export declare function supacloudVitePlugin(options?: SupaCloudVitePluginOptions): SupaCloudVitePlugin;"
+    },
+    {
+      "name": "SupaCloudVitePlugin",
+      "kind": "type",
+      "signature": "export interface SupaCloudVitePlugin {\n    readonly name: \"supacloud-web-governance\";\n    config(userConfig: ViteUserConfigInputLike): ViteConfigPatch;\n    configureServer(server: ViteDevServerLike): void;\n    generateBundle(this: RollupPluginContextLike, outputOptions: unknown, bundle: Record<string, OutputBundleEntryLike>): void;\n}"
+    },
+    {
+      "name": "SupaCloudVitePluginOptions",
+      "kind": "type",
+      "signature": "export interface SupaCloudVitePluginOptions extends CollectAgentDiscoveryAssetsOptions, BuildClientEnvDefineOptions {\n    readonly envSchema?: EnvSchemaConfig;\n    readonly envSource?: Readonly<Record<string, string | undefined>>;\n    readonly strictWarnings?: boolean;\n    readonly allowedWarnings?: readonly AllowedRollupWarningRule[];\n    readonly warningLogger?: (line: string) => void;\n    readonly maxJsChunkBytes?: number | false;\n    readonly serveRuntimeConfigInDev?: boolean;\n}"
     },
     {
       "name": "TokenKind",
@@ -3584,6 +3754,11 @@
       "signature": "export declare function verifyGeneratedModelMatchesZModel(document: DataCatalogDocument, modelSchemaSource: string, parsedSourceFile?: ts.SourceFile): Promise<ModelEquivalenceReport>;"
     },
     {
+      "name": "verifyJsChunkSizeBudget",
+      "kind": "value",
+      "signature": "export declare function verifyJsChunkSizeBudget(bundle: Readonly<Record<string, OutputBundleEntryLike>>, maxJsChunkBytes?: number): ChunkBudgetViolation[];"
+    },
+    {
       "name": "verifySelfContainedZeroEvalBundle",
       "kind": "value",
       "signature": "export declare function verifySelfContainedZeroEvalBundle(code: string, options: VerifySelfContainedZeroEvalOptions): VerifiedZeroEvalBundleSummary;"
@@ -3602,6 +3777,26 @@
       "name": "verifyZeroEvalEdgeBundle",
       "kind": "value",
       "signature": "export declare function verifyZeroEvalEdgeBundle(code: string, slug: string): void;"
+    },
+    {
+      "name": "VITE_BUILTIN_ENV_KEYS",
+      "kind": "value",
+      "signature": "export declare const VITE_BUILTIN_ENV_KEYS: ReadonlySet<string>;"
+    },
+    {
+      "name": "ViteConfigPatch",
+      "kind": "type",
+      "signature": "export interface ViteConfigPatch {\n    define?: Record<string, string>;\n    build?: {\n        chunkSizeWarningLimit?: number;\n        rollupOptions?: {\n            onwarn?: (warning: RollupWarningLike, defaultHandler: RollupWarnHandler) => void;\n        };\n    };\n}"
+    },
+    {
+      "name": "ViteDevServerLike",
+      "kind": "type",
+      "signature": "export interface ViteDevServerLike {\n    readonly middlewares: {\n        use(handler: (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => void): void;\n    };\n}"
+    },
+    {
+      "name": "ViteUserConfigInputLike",
+      "kind": "type",
+      "signature": "export interface ViteUserConfigInputLike {\n    readonly build?: {\n        readonly rollupOptions?: {\n            readonly onwarn?: (warning: RollupWarningLike, defaultHandler: RollupWarnHandler) => void;\n        };\n    };\n}"
     },
     {
       "name": "WatchEvent",

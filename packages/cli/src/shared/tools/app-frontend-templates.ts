@@ -73,13 +73,18 @@ export function syncSliceFrontendRegistry(
     return null;
   }
   const extSuffix = entry.framework === "react" ? "" : `.${entry.framework}`;
+  const supportsLazyLoad = existingSource.includes("readonly load?:");
   const importLine = entry.framework === "react"
     ? `import { ${entry.className}Panel } from "./${entry.slug}/${entry.className}Panel";`
     : `import ${entry.className}Panel from "./${entry.slug}/${entry.className}Panel${extSuffix}";`;
-  const panelEntry = `  { slug: ${JSON.stringify(entry.slug)}, title: ${JSON.stringify(entry.title)}, component: ${entry.className}Panel },`;
+  const panelEntry = supportsLazyLoad
+    ? (entry.framework === "react"
+        ? `  { slug: ${JSON.stringify(entry.slug)}, title: ${JSON.stringify(entry.title)}, load: () => import("./${entry.slug}/${entry.className}Panel").then((m) => m.${entry.className}Panel) },`
+        : `  { slug: ${JSON.stringify(entry.slug)}, title: ${JSON.stringify(entry.title)}, load: () => import("./${entry.slug}/${entry.className}Panel${extSuffix}").then((m) => m.default) },`)
+    : `  { slug: ${JSON.stringify(entry.slug)}, title: ${JSON.stringify(entry.title)}, component: ${entry.className}Panel },`;
 
   let next = existingSource;
-  if (!next.includes(importLine)) {
+  if (!supportsLazyLoad && !next.includes(importLine)) {
     const marker = "export interface SlicePanelRegistration";
     const markerIdx = next.indexOf(marker);
     if (markerIdx >= 0) {
@@ -466,8 +471,13 @@ export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetry
 
 export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+function readRuntimeOverlay(key: string): string | undefined {
+  const host = globalThis as unknown as { __SUPACLOUD_RUNTIME_CONFIG__?: Readonly<Record<string, string>> };
+  return host.__SUPACLOUD_RUNTIME_CONFIG__?.[key];
+}
+
 function readPublicEnv(key: "VITE_SUPABASE_URL" | "VITE_SUPABASE_ANON_KEY"): string {
-  const value = import.meta.env[key];
+  const value = readRuntimeOverlay(key) ?? import.meta.env[key];
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(\`Missing public environment variable: \${key}. Run \\\`supacloud dev\\\` (local stack) or \\\`supacloud env pull\\\` (linked project) to populate .env.local.\`);
   }
@@ -547,7 +557,7 @@ const SUPPORTED_OAUTH_PROVIDERS = {
 export type SupportedOAuthProvider = (typeof SUPPORTED_OAUTH_PROVIDERS)[keyof typeof SUPPORTED_OAUTH_PROVIDERS];
 
 export function getConfiguredOAuthProviders(): readonly SupportedOAuthProvider[] {
-  const raw = import.meta.env["VITE_OAUTH_PROVIDERS"];
+  const raw = readRuntimeOverlay("VITE_OAUTH_PROVIDERS") ?? import.meta.env["VITE_OAUTH_PROVIDERS"];
   if (typeof raw !== "string" || !raw.trim()) return [];
   const seen = new Set<SupportedOAuthProvider>();
   for (const part of raw.split(",")) {
@@ -678,12 +688,70 @@ function viteConfigSource(framework: Exclude<FrontendFramework, "none">): string
       ? 'import vue from "@vitejs/plugin-vue";'
       : 'import { svelte } from "@sveltejs/vite-plugin-svelte";';
   const pluginCall = framework === "react" ? "react()" : framework === "vue" ? "vue()" : "svelte()";
-  return `import { defineConfig } from "vite";
+  return `import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { defineConfig, type Plugin } from "vite";
 ${pluginImport}
 import tailwindcss from "@tailwindcss/vite";
 
+const MAX_JS_CHUNK_BYTES = 600 * 1024;
+const ALLOWED_BUILD_WARNINGS: ReadonlyArray<{ readonly code: string; readonly reason: string }> = [];
+
+function supacloudWebGovernance(): Plugin {
+  const generatedDir = resolve(import.meta.dirname, "../generated");
+  const discoveryRoutes: ReadonlyArray<{ readonly route: string; readonly fileName: string; readonly contentType: string }> = [
+    { route: "/llms.txt", fileName: "llms.txt", contentType: "text/plain; charset=utf-8" },
+    { route: "/.well-known/model-context.json", fileName: ".well-known/model-context.json", contentType: "application/json; charset=utf-8" },
+  ];
+  return {
+    name: "supacloud-web-governance",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+        const hit = discoveryRoutes.find((d) => d.route === pathname);
+        if (!hit) return next();
+        const filePath = resolve(generatedDir, hit.fileName);
+        if (!existsSync(filePath)) return next();
+        res.statusCode = 200;
+        res.setHeader("Content-Type", hit.contentType);
+        res.end(readFileSync(filePath, "utf8"));
+      });
+    },
+    generateBundle(_options, bundle) {
+      for (const item of discoveryRoutes) {
+        const filePath = resolve(generatedDir, item.fileName);
+        if (existsSync(filePath)) {
+          this.emitFile({ type: "asset", fileName: item.fileName, source: readFileSync(filePath, "utf8") });
+        }
+      }
+      for (const entry of Object.values(bundle)) {
+        if (entry.type === "chunk" && /\\.(?:m?js)$/i.test(entry.fileName)) {
+          const bytes = Buffer.byteLength(entry.code, "utf8");
+          if (bytes > MAX_JS_CHUNK_BYTES) {
+            this.error(\`JS chunk size budget exceeded: \${entry.fileName} (\${Math.round(bytes / 1024)} KiB > \${Math.round(MAX_JS_CHUNK_BYTES / 1024)} KiB)\`);
+          }
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [${pluginCall}, tailwindcss()],
+  plugins: [${pluginCall}, tailwindcss(), supacloudWebGovernance()],
+  build: {
+    chunkSizeWarningLimit: 600,
+    rollupOptions: {
+      onwarn(warning) {
+        const code = warning.code ?? "UNKNOWN_WARNING";
+        const allowed = ALLOWED_BUILD_WARNINGS.find((item) => item.code === code);
+        if (allowed) {
+          console.warn(\`[supacloud:allowed-warning] \${code}: \${warning.message} (reason: \${allowed.reason})\`);
+          return;
+        }
+        throw new Error(\`[supacloud:strict-build-warning] Unallowed build warning (\${code}): \${warning.message}\`);
+      },
+    },
+  },
   server: {
     proxy: {
       "/api": {
@@ -809,7 +877,8 @@ export function webDirectoryFiles(
 export interface SlicePanelRegistration {
   readonly slug: string;
   readonly title: string;
-  readonly component: ComponentType<{ readonly userKey: string }>;
+  readonly component?: ComponentType<{ readonly userKey: string }>;
+  readonly load?: () => Promise<ComponentType<{ readonly userKey: string }>>;
 }
 
 export const SLICE_PANELS: readonly SlicePanelRegistration[] = [
@@ -820,7 +889,8 @@ export const SLICE_PANELS: readonly SlicePanelRegistration[] = [
 export interface SlicePanelRegistration {
   readonly slug: string;
   readonly title: string;
-  readonly component: Component<{ readonly userKey: string }>;
+  readonly component?: Component<{ readonly userKey: string }>;
+  readonly load?: () => Promise<Component<{ readonly userKey: string }>>;
 }
 
 export const SLICE_PANELS: readonly SlicePanelRegistration[] = [
@@ -1045,7 +1115,19 @@ function Workspace({ session }: { session: Session }) {
   }, []);
 
   const activePanel = SLICE_PANELS.find((entry) => entry.slug === activeSlug) ?? SLICE_PANELS[0];
-  const ActiveComponent = activePanel?.component;
+  const [loadedPanel, setLoadedPanel] = useState<{ slug: string; comp: NonNullable<typeof activePanel>["component"] } | null>(null);
+
+  useEffect(() => {
+    if (!activePanel || activePanel.component || !activePanel.load) return;
+    let alive = true;
+    const slug = activePanel.slug;
+    void activePanel.load().then((comp) => {
+      if (alive) setLoadedPanel({ slug, comp });
+    });
+    return () => { alive = false; };
+  }, [activePanel]);
+
+  const ActiveComponent = activePanel?.component ?? (loadedPanel?.slug === activePanel?.slug ? loadedPanel?.comp : undefined);
 
   function selectPanel(slug: string) {
     setActiveSlug(slug);
@@ -1274,7 +1356,7 @@ async function handleSwitchPersona(persona: DevPersonaItem) {
 </template>
 `,
       "web/src/App.vue": `<script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import AuthShell from "./components/AuthShell.vue";
 import { SLICE_PANELS } from "./features/registry";
 import { apiClient } from "./lib/api";
@@ -1287,6 +1369,12 @@ function readSlugFromHash(): string {
 const health = ref("checking...");
 const activeSlug = ref(readSlugFromHash());
 const activePanel = computed(() => SLICE_PANELS.find((entry) => entry.slug === activeSlug.value) ?? SLICE_PANELS[0]);
+const activeComponent = computed(() => {
+  const panel = activePanel.value;
+  if (!panel) return null;
+  if (panel.component) return panel.component;
+  return panel.load ? defineAsyncComponent(panel.load) : null;
+});
 
 function selectPanel(slug: string) {
   activeSlug.value = slug;
@@ -1341,7 +1429,7 @@ onUnmounted(() => {
           </button>
         </aside>
         <div class="min-w-0">
-          <component v-if="activePanel" :is="activePanel.component" :key="activePanel.slug + ':' + session.user.id" :userKey="session.user.id" />
+          <component v-if="activePanel && activeComponent" :is="activeComponent" :key="activePanel.slug + ':' + session.user.id" :userKey="session.user.id" />
         </div>
       </div>
       <div v-else class="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-400">
@@ -1544,6 +1632,22 @@ function readSlugFromHash(): string {
 let health = $state("checking...");
 let activeSlug = $state(readSlugFromHash());
 let activePanel = $derived(SLICE_PANELS.find((entry) => entry.slug === activeSlug) ?? SLICE_PANELS[0]);
+let lazyComponent = $state<{ slug: string; comp: NonNullable<typeof activePanel>["component"] } | null>(null);
+
+$effect(() => {
+  const panel = activePanel;
+  if (!panel || panel.component || !panel.load) return;
+  let alive = true;
+  const slug = panel.slug;
+  void panel.load().then((comp) => {
+    if (alive) lazyComponent = { slug, comp };
+  });
+  return () => { alive = false; };
+});
+
+let resolvedPanelComponent = $derived(
+  activePanel?.component ?? (lazyComponent?.slug === activePanel?.slug ? lazyComponent?.comp : undefined),
+);
 
 function selectPanel(slug: string) {
   activeSlug = slug;
@@ -1595,9 +1699,9 @@ onMount(() => {
             {/each}
           </aside>
           <div class="min-w-0">
-            {#if activePanel}
+            {#if activePanel && resolvedPanelComponent}
               {#key activePanel.slug + ":" + session.user.id}
-                {@const ActivePanel = activePanel.component}
+                {@const ActivePanel = resolvedPanelComponent}
                 <ActivePanel userKey={session.user.id} />
               {/key}
             {/if}

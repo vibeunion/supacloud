@@ -1,4 +1,4 @@
-import { access, lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -43,6 +43,7 @@ interface DeployConfig {
         buildCommand?: string;
         outputDirectory?: string;
         buildEnv?: string[];
+        runtimeConfig?: boolean;
     };
 }
 
@@ -55,6 +56,7 @@ interface DeployTargetConfig {
     buildCommand?: string;
     outputDirectory?: string;
     buildEnv?: string[];
+    runtimeConfig?: boolean;
     bundleDirectory?: string;
     entrypoint?: string;
     verifyJwt?: boolean;
@@ -93,6 +95,7 @@ interface ToolResponse {
 
 const PUBLIC_BUILD_ENV_PREFIXES = ["PUBLIC_", "VITE_", "NEXT_PUBLIC_", "NUXT_PUBLIC_", "ASTRO_PUBLIC_"];
 const SENSITIVE_BUILD_ENV = /(?:^|_)(?:PASSWORD|PASS|SECRET|TOKEN|KEY|CREDENTIAL|AUTHORIZATION|COOKIE|SESSION)(?:_|$)|(?:DATABASE_URL|DATABASE_URI|CONNECTION_STRING|DSN|PRIVATE_KEY)/i;
+const PLACEHOLDER_PUBLIC_ENV_VALUE = /^(?:ci-placeholder(?:[-_].*)?|placeholder(?:[-_].*)?|todo(?:[-_].*)?|changeme(?:[-_].*)?|00000000-0000-0000-0000-000000000000)$/i;
 
 function isPublicBuildEnv(name: string): boolean {
     return PUBLIC_BUILD_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
@@ -103,6 +106,68 @@ function isProtectedBuildEnv(name: string): boolean {
         || name === "SUPABASE_SERVICE_ROLE_KEY"
         || name === "SUPABASE_ACCESS_TOKEN"
         || name === "MANAGEMENT_API_TOKEN";
+}
+
+function isServiceRoleJwtCandidate(value: string): boolean {
+    const parts = value.trim().split(".");
+    if (parts.length !== 3 || !parts[1]) return false;
+    try {
+        const claims = JSON.parse(
+            Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+        ) as { role?: unknown };
+        return claims.role === "service_role";
+    } catch {
+        return false;
+    }
+}
+
+export function synthesizeFrontendRuntimeConfig(
+    candidateVars: Readonly<Record<string, string | undefined>>,
+    allowlist?: readonly string[],
+): { json: string; keys: string[]; values: Record<string, string> } {
+    const allowSet = allowlist ? new Set(allowlist) : null;
+    const values: Record<string, string> = {};
+    for (const key of Object.keys(candidateVars).sort((a, b) => a.localeCompare(b))) {
+        const raw = candidateVars[key];
+        if (typeof raw !== "string" || !raw.trim()) continue;
+        if (!isPublicBuildEnv(key) || isProtectedBuildEnv(key)) continue;
+        if (allowSet && !allowSet.has(key)) continue;
+        if (/\bSERVICE_ROLE\b/i.test(key) || isServiceRoleJwtCandidate(raw)) {
+            throw new Error(`Refusing to expose privileged service_role value in /_supacloud/runtime-config.json (${key})`);
+        }
+        if (PLACEHOLDER_PUBLIC_ENV_VALUE.test(raw.trim())) {
+            throw new Error(
+                `Refusing to publish placeholder value "${raw.trim()}" for ${key} in /_supacloud/runtime-config.json; configure the real environment value in supacloud.json context.environments.<env>.public`,
+            );
+        }
+        values[key] = raw;
+    }
+    return {
+        json: `${JSON.stringify(values, null, 2)}\n`,
+        keys: Object.keys(values),
+        values,
+    };
+}
+
+async function writeRuntimeConfigIntoOutputDir(
+    outputDirectory: string,
+    candidateVars: Readonly<Record<string, string | undefined>>,
+    allowlist?: readonly string[],
+): Promise<string[]> {
+    const synthesized = synthesizeFrontendRuntimeConfig(candidateVars, allowlist);
+    const runtimeDir = join(outputDirectory, "_supacloud");
+    const existingDirStat = await lstat(runtimeDir).catch(() => null);
+    if (existingDirStat?.isSymbolicLink()) {
+        throw new Error(`Frontend output _supacloud directory must not be a symbolic link: ${runtimeDir}`);
+    }
+    await mkdir(runtimeDir, { recursive: true });
+    const targetFile = join(runtimeDir, "runtime-config.json");
+    const existingFileStat = await lstat(targetFile).catch(() => null);
+    if (existingFileStat?.isSymbolicLink()) {
+        throw new Error(`Frontend output runtime-config.json must not be a symbolic link: ${targetFile}`);
+    }
+    await writeFile(targetFile, synthesized.json, "utf8");
+    return synthesized.keys;
 }
 
 export const deployToolSchema = {
@@ -247,6 +312,7 @@ function deployTargetConfig(candidate: unknown, name: string): DeployTargetConfi
         buildCommand: optionalText(value.buildCommand, `targets.${name}.buildCommand`),
         outputDirectory: optionalText(value.outputDirectory, `targets.${name}.outputDirectory`),
         buildEnv: optionalStringArray(value.buildEnv, `targets.${name}.buildEnv`),
+        runtimeConfig: optionalBoolean(value.runtimeConfig, `targets.${name}.runtimeConfig`),
         bundleDirectory: optionalText(value.bundleDirectory, `targets.${name}.bundleDirectory`),
         entrypoint: optionalText(value.entrypoint, `targets.${name}.entrypoint`),
         verifyJwt: optionalBoolean(value.verifyJwt, `targets.${name}.verifyJwt`),
@@ -364,6 +430,7 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
             buildCommand: optionalText(frontend.buildCommand, "frontend.buildCommand"),
             outputDirectory: optionalText(frontend.outputDirectory, "frontend.outputDirectory"),
             buildEnv: optionalStringArray(frontend.buildEnv, "frontend.buildEnv"),
+            runtimeConfig: optionalBoolean(frontend.runtimeConfig, "frontend.runtimeConfig"),
         } : (!targetValues && typeof environmentFrontendId === "string" ? {
             id: environmentFrontendId,
             ...(resolvedFrontendName ? { name: resolvedFrontendName } : {}),
@@ -474,6 +541,7 @@ function selectFrontendTarget(configRoot: string, config: DeployConfig): Selecte
             buildCommand: config.frontend?.buildCommand,
             outputDirectory: config.frontend?.outputDirectory,
             buildEnv: config.frontend?.buildEnv,
+            runtimeConfig: config.frontend?.runtimeConfig,
         }]];
     if (targets.length === 0) return null;
     const applyEnvironmentFrontendId = (target: DeployTargetConfig): DeployTargetConfig => (
@@ -767,6 +835,9 @@ async function publishConfiguredFrontend(
             framework: target.config.framework || "static",
             ...(target.config.buildCommand ? { build_command: target.config.buildCommand } : {}),
             ...(target.config.outputDirectory ? { output_dir: target.config.outputDirectory } : {}),
+            ...(target.config.runtimeConfig
+                ? { cache_rules: [{ path: "/_supacloud/runtime-config.json", cache_control: "no-store" }] }
+                : {}),
         });
         if (!created.ok) {
             throw new Error(`Failed to create frontend deployment (HTTP ${created.status})`);
@@ -793,7 +864,7 @@ async function publishConfiguredFrontend(
         ? { ...localPublicVars, ...environmentVariables }
         : (Object.keys(localPublicVars).length > 0 ? { ...localPublicVars, ...process.env } as Readonly<Record<string, string>> : undefined);
     let build = createBuildEnvironment(target.config.buildEnv, mergedBuildValues);
-    if (!skipBuild && build.missing.length > 0) {
+    if ((!skipBuild || target.config.runtimeConfig === true) && build.missing.length > 0) {
         const remotePublicVars = await resolvePublicProjectBuildVars(http, projectRef, build.missing);
         if (Object.keys(remotePublicVars).length > 0) {
             build = createBuildEnvironment(
@@ -809,6 +880,9 @@ async function publishConfiguredFrontend(
 
     const actualOutput = await realpath(outputDirectory).catch(() => null);
     if (actualOutput !== null) resolveInsideProject(await realpath(projectDirectory), actualOutput);
+    if (target.config.runtimeConfig === true) {
+        await writeRuntimeConfigIntoOutputDir(outputDirectory, build.env, target.config.buildEnv);
+    }
     const manifest = await collectFrontendManifest(outputDirectory);
     return publishFrontendRelease(
         http, projectRef, selected.id,
@@ -835,6 +909,7 @@ export async function buildAndPublishFrontendDirectory(
         buildCommand?: string;
         outputDirectory?: string;
         buildEnv?: string[];
+        runtimeConfig?: boolean;
         defaultBuildEnv?: readonly string[];
         environmentName?: string;
         skipBuild?: boolean;
@@ -851,6 +926,7 @@ export async function buildAndPublishFrontendDirectory(
     if (!listResponse.ok) {
         throw new Error(`Failed to list frontend deployments (HTTP ${listResponse.status})`);
     }
+    const parsedDeployCfgForCreate = await readDeployConfig(input.configRoot, input.environmentName).catch(() => ({} as DeployConfig));
     let deployments = deploymentList(listResponse.data);
     let selected: FrontendDeployment;
     const pkgName = await packageName(projectDirectory);
@@ -862,6 +938,9 @@ export async function buildAndPublishFrontendDirectory(
             framework,
             ...(input.buildCommand ? { build_command: input.buildCommand } : {}),
             ...(input.outputDirectory ? { output_dir: input.outputDirectory } : {}),
+            ...((input.runtimeConfig ?? parsedDeployCfgForCreate?.frontend?.runtimeConfig)
+                ? { cache_rules: [{ path: "/_supacloud/runtime-config.json", cache_control: "no-store" }] }
+                : {}),
         });
         if (!created.ok) {
             throw new Error(`Failed to create frontend deployment (HTTP ${created.status})`);
@@ -880,7 +959,8 @@ export async function buildAndPublishFrontendDirectory(
         projectDirectory,
         configuredOutput || remoteOutput || defaultOutputDirectory(selected.framework),
     );
-    const parsedDeployCfg = await readDeployConfig(input.configRoot, input.environmentName).catch(() => ({} as DeployConfig));
+    const parsedDeployCfg = parsedDeployCfgForCreate;
+    const runtimeConfigEnabled = input.runtimeConfig ?? parsedDeployCfg.frontend?.runtimeConfig === true;
     const localPublicVars: Record<string, string> = {
         ...(parsedDeployCfg.publicVars ?? {}),
         ...readPublicLocalVars(input.configRoot),
@@ -891,7 +971,7 @@ export async function buildAndPublishFrontendDirectory(
         : (Object.keys(localPublicVars).length > 0 ? { ...localPublicVars, ...process.env } as Readonly<Record<string, string>> : undefined);
     let build = createBuildEnvironment(input.buildEnv, mergedBuildValues, input.defaultBuildEnv);
     const injectedPublicEnv: string[] = [];
-    if (!skipBuild && build.missing.length > 0) {
+    if ((!skipBuild || runtimeConfigEnabled) && build.missing.length > 0) {
         const remotePublicVars = await resolvePublicProjectBuildVars(http, input.projectRef, build.missing);
         if (Object.keys(remotePublicVars).length > 0) {
             injectedPublicEnv.push(...Object.keys(remotePublicVars));
@@ -909,6 +989,9 @@ export async function buildAndPublishFrontendDirectory(
 
     const actualOutput = await realpath(outputDirectory).catch(() => null);
     if (actualOutput !== null) resolveInsideProject(await realpath(projectDirectory), actualOutput);
+    if (runtimeConfigEnabled) {
+        await writeRuntimeConfigIntoOutputDir(outputDirectory, build.env, input.buildEnv);
+    }
     const manifest = await collectFrontendManifest(outputDirectory);
     const releaseResponse = await publishFrontendRelease(
         http, input.projectRef, selected.id,

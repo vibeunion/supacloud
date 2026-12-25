@@ -811,3 +811,50 @@ export type {
   FlattenedWebMcpToolSpec,
   WebMcpRouteMeta,
 } from "./webmcp-codegen";
+export {
+  DEFAULT_ALLOWED_CLIENT_ENV_FILES,
+  KNOWN_CJS_INTEROP_PACKAGES,
+  PLACEHOLDER_ENV_VALUE_PATTERN,
+  PUBLIC_CLIENT_ENV_PREFIXES,
+  VITE_BUILTIN_ENV_KEYS,
+  buildClientEnvDefineMap,
+  checkClientEnvConsistency,
+  extractPublicClientEnvSchema,
+  generateClientEnvModule,
+  generateViteEnvDts,
+  isPlaceholderEnvValue,
+  isPublicClientEnvKey,
+  lintClientCjsInterop,
+  parseImportMetaEnvKeysFromDts,
+} from "./client-web-governance";
+export type {
+  BuildClientEnvDefineOptions,
+  CheckClientEnvConsistencyInput,
+  ClientEnvDefineResult,
+  LintClientCjsInteropInput,
+} from "./client-web-governance";
+export {
+  DEFAULT_MAX_JS_CHUNK_BYTES,
+  collectAgentDiscoveryAssets,
+  createStrictRollupOnWarn,
+  supacloudVitePlugin,
+  verifyJsChunkSizeBudget,
+} from "./vite-plugin";
+export type {
+  AgentDiscoveryAsset,
+  AllowedRollupWarningRule,
+  ChunkBudgetViolation,
+  CollectAgentDiscoveryAssetsOptions,
+  OutputAssetLike,
+  OutputBundleEntryLike,
+  OutputChunkLike,
+  RollupPluginContextLike,
+  RollupWarnHandler,
+  RollupWarningLike,
+  StrictRollupOnWarnOptions,
+  SupaCloudVitePlugin,
+  SupaCloudVitePluginOptions,
+  ViteConfigPatch,
+  ViteDevServerLike,
+  ViteUserConfigInputLike,
+} from "./vite-plugin";

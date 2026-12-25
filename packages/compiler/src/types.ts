@@ -1789,6 +1789,8 @@ export interface CompilerStageCache {
     readonly executionPlan: CompiledExecutionManifest;
     readonly healthCode?: string;
     readonly envCode?: string;
+    readonly clientEnvCode?: string;
+    readonly viteEnvDtsCode?: string;
     readonly featureManifestCode?: string;
     readonly slicesCode?: string;
     readonly queryBridgeCode?: string;
