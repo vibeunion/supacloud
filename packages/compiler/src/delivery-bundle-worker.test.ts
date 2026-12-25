@@ -106,3 +106,46 @@ test("delivery bundle enforces disallowEval by default even on legacy @supacloud
     await rm(project, { recursive: true, force: true });
   }
 });
+
+test("delivery bundle rejects embedded build-host node_modules paths and non-portable libpg-query wasm loaders", async () => {
+  const project = await mkdtemp(join(tmpdir(), "delivery-portable-check-"));
+  try {
+    const parserCode = `const wasmFile = "libpg-query.wasm";\nexport default { fetch() { return new Response(wasmFile); } };\n`;
+    await expect(
+      bundleDeliveryTargetInProcess("http", parserCode, project, project, { version: 1 }),
+    ).rejects.toThrow(/non-portable SQL parser asset reference/);
+
+    const modDir = join(project, "node_modules", "leaky-cjs");
+    await Bun.write(
+      join(modDir, "package.json"),
+      JSON.stringify({ name: "leaky-cjs", version: "1.0.0", main: "index.cjs" }),
+    );
+    await Bun.write(
+      join(modDir, "index.cjs"),
+      `module.exports = { assetDir: __dirname };\n`,
+    );
+    const leakyCode = `import leaky from "leaky-cjs";\nconst quoteRegex = /'/;\nconst urlRegex = /https?:\\/\\//;\nexport default { fetch() { return new Response(String(quoteRegex.test(leaky.assetDir)) + String(urlRegex.test(leaky.assetDir)) + leaky.assetDir); } };\n`;
+    await expect(
+      bundleDeliveryTargetInProcess("http", leakyCode, project, project, { version: 1 }),
+    ).rejects.toThrow(/non-portable build-host node_modules path/);
+
+    // Comments emitted when minify is disabled must not trigger false positives on clean code.
+    const cleanModDir = join(project, "node_modules", "clean-esm");
+    await Bun.write(
+      join(cleanModDir, "package.json"),
+      JSON.stringify({ name: "clean-esm", version: "1.0.0", type: "module", main: "index.js" }),
+    );
+    await Bun.write(
+      join(cleanModDir, "index.js"),
+      `export const greeting = "hello-portable";\n`,
+    );
+    const cleanCode = `import { greeting } from "clean-esm";\nexport default { fetch() { return new Response(greeting); } };\n`;
+    const cleanBundle = await bundleDeliveryTargetInProcess("http", cleanCode, project, project, {
+      version: 1,
+      build: { minify: false },
+    });
+    expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});

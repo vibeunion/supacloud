@@ -58,6 +58,97 @@ test("detached command bundle does not initialize the optional SQL parser", asyn
   }
 });
 
+test("detached @supacloud/db root and runtime bundles omit libpg-query and stay portable", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "supacloud-db-root-bundle-"));
+  try {
+    const first = await Bun.build({
+      entrypoints: [
+        join(import.meta.dir, "../src/index.ts"),
+        join(import.meta.dir, "../src/runtime.ts"),
+      ],
+      root: join(import.meta.dir, "../src"),
+      outdir: join(directory, "package"),
+      target: "node",
+      external: [
+        "bun",
+        "@supacloud/db-zenstack",
+        "@supacloud/db-zenstack/model",
+        "@supacloud/db-zenstack/cli",
+        "libpg-query",
+        "typescript",
+        "typescript/*",
+      ],
+    });
+    expect(first.success).toBe(true);
+
+    for (const [label, targetFile] of [
+      ["root", "./package/index.js"],
+      ["runtime", "./package/runtime.js"],
+    ] as const) {
+      const entry = join(directory, `entry-${label}.ts`);
+      await Bun.write(entry, `
+        import { createPostgresCommandStore, isSafeDefinerSearchPath } from ${JSON.stringify(targetFile)};
+        if (!isSafeDefinerSearchPath(["search_path=public"])) {
+          throw new Error("Unexpected search_path check failure");
+        }
+        const store = createPostgresCommandStore({
+          transaction: async (run) => run({ query: async () => [] }),
+        });
+        const value = await store.transaction(async () => 42);
+        if (value !== 42) throw new Error("Command store transaction failed");
+      `);
+
+      let parserResolved = false;
+      const bundled = await Bun.build({
+        entrypoints: [entry],
+        outdir: join(directory, `detached-${label}`),
+        target: "bun",
+        format: "esm",
+        packages: "bundle",
+        splitting: false,
+        minify: true,
+        plugins: [{
+          name: "unavailable-parser",
+          setup(build) {
+            build.onResolve({ filter: /^libpg-query(?:\/.*)?$/ }, () => {
+              parserResolved = true;
+              return { path: "parser", namespace: "unavailable-parser" };
+            });
+            build.onLoad({ filter: /.*/, namespace: "unavailable-parser" }, () => ({
+              contents: `throw new Error("libpg-query must never be bundled or loaded for runtime command apps");
+                export const loadModule = async () => {}; export const parse = async () => ({});`,
+              loader: "js",
+            }));
+          },
+        }],
+      });
+      expect(bundled.success).toBe(true);
+      if (label === "runtime") {
+        expect(parserResolved).toBe(false);
+      }
+
+      const bundledText = await bundled.outputs[0]!.text();
+      expect(bundledText).not.toContain("libpg-query");
+      expect(bundledText).not.toContain("libpg-query.wasm");
+      expect(bundledText).not.toContain("must never be bundled");
+      expect(/\bnew\s+Function\s*\(/u.test(bundledText)).toBe(false);
+      expect(/(?<![.$\w])eval\s*\(/u.test(bundledText)).toBe(false);
+      expect(/(?<![.$\w])import\s*\(/u.test(bundledText)).toBe(false);
+
+      const child = Bun.spawn([process.execPath, join(directory, `detached-${label}/entry-${label}.js`)], {
+        cwd: directory,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stderr = await new Response(child.stderr).text();
+      expect(await child.exited).toBe(0);
+      expect(stderr).toBe("");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("static zero-eval read SQL admission accepts read CTEs and rejects multi-statement, write CTEs, INTO, and FOR UPDATE/SHARE", async () => {
   const { assertStaticReadOnlySql, createBunReadDatabase, createCompiledReadQuery } = await import("../src/command-bun");
   const fp1 = assertStaticReadOnlySql("SELECT id, title FROM public.orders WHERE tenant_id = 'secret-a'");
