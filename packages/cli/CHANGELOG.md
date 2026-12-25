@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.160.0](https://github.com/vibeunion/supacloud/compare/cli-v0.159.2...cli-v0.160.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
 ## [0.159.2](https://github.com/vibeunion/supacloud/compare/cli-v0.159.1...cli-v0.159.2) (2026-12-25)
 
 

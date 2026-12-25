@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.64.0](https://github.com/vibeunion/supacloud/compare/app-v0.63.0...app-v0.64.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
 ## [0.63.0](https://github.com/vibeunion/supacloud/compare/app-v0.62.0...app-v0.63.0) (2026-12-25)
 
 

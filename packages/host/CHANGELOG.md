@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/vibeunion/supacloud/compare/host-v0.10.0...host-v0.11.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
+
+### Performance Improvements
+
+* **host,compiler:** optimize authenticated SupAuth routes & positional context dispatch ([#3556](https://github.com/vibeunion/supacloud/issues/3556)) ([ed48eea](https://github.com/vibeunion/supacloud/commit/ed48eea30117c8b4357660a44dacb21956700115))
+
 ## [0.10.0](https://github.com/vibeunion/supacloud/compare/host-v0.9.0...host-v0.10.0) (2026-12-25)
 
 
