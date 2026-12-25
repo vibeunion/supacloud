@@ -41,7 +41,7 @@
   "scripts": {
     "generate:example": "bun src/generate-webhook-example.ts",
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/bun-aot.ts src/bun-native.ts src/bun-native-router.ts --outdir dist --target node --external elysia --external effect --external jose --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands --external @supacloud/host",
+    "build:js": "bun build src/index.ts src/bun-aot.ts src/bun-native.ts src/bun-native-router.ts --outdir dist --target node --external elysia --external effect --external jose --external @supacloud/app --external @supacloud/db --external @supacloud/db/runtime --external @supacloud/contracts --external @supacloud/commands --external @supacloud/host",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",

@@ -5,55 +5,12 @@ import { digest } from "./delivery-files";
 import { staticDeliveryImports } from "./delivery-imports";
 import { parseDeliveryBundleResponse, type DeliveryBundleRequest } from "./delivery-bundle-protocol";
 import type { DeliveryOptions } from "./delivery-schema";
-import { stripJsComments, verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
+import { assertPortableBundle, verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
 
 export interface BundledDeliveryTarget {
   files: Map<string, Uint8Array>;
   inputs: Map<string, string>;
   runtimeImports: string[];
-}
-
-const NON_PORTABLE_PARSER_PATTERN = /(?:libpg-query[\\/]wasm[\\/]libpg-query\.js|libpg-query\.wasm)/u;
-
-function collectNodeModulesPrefixes(inputs: ReadonlyMap<string, string>): string[] {
-  const prefixes = new Set<string>();
-  for (const inputPath of inputs.keys()) {
-    const normalized = inputPath.replaceAll("\\", "/");
-    let searchFrom = 0;
-    while (true) {
-      const idx = normalized.indexOf("/node_modules/", searchFrom);
-      if (idx === -1) break;
-      const posixPrefix = normalized.slice(0, idx + "/node_modules/".length);
-      prefixes.add(posixPrefix);
-      if (inputPath.includes("\\")) {
-        prefixes.add(posixPrefix.replaceAll("/", "\\"));
-        prefixes.add(posixPrefix.replaceAll("/", "\\\\"));
-      }
-      searchFrom = idx + "/node_modules/".length;
-    }
-  }
-  return [...prefixes];
-}
-
-function assertPortableDeliveryBundle(
-  label: string,
-  code: string,
-  inputs: ReadonlyMap<string, string>,
-): void {
-  const withoutComments = stripJsComments(code);
-  const parserMatch = NON_PORTABLE_PARSER_PATTERN.exec(withoutComments);
-  if (parserMatch) {
-    throw new Error(
-      `Bundle '${label}' embeds non-portable SQL parser asset reference '${parserMatch[0]}'.`,
-    );
-  }
-  for (const prefix of collectNodeModulesPrefixes(inputs)) {
-    if (withoutComments.includes(prefix)) {
-      throw new Error(
-        `Bundle '${label}' embeds non-portable build-host node_modules path '${prefix}'.`,
-      );
-    }
-  }
 }
 
 export async function bundleDeliveryTarget(
@@ -174,7 +131,10 @@ export async function bundleDeliveryTargetInProcess(
         disallowEval: !legacyAllowRuntimeEval,
         disallowElysiaAdapter: !legacyAllowRuntimeEval,
       });
-      assertPortableDeliveryBundle(`${name}:${path}`, decodedText, inputs);
+      assertPortableBundle(decodedText, {
+        label: `${name}:${path}`,
+        inputPaths: inputs.keys(),
+      });
       for (const rtImport of verified.runtimeImports) {
         runtimeImports.add(rtImport);
       }

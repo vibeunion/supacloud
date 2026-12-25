@@ -1,5 +1,14 @@
 # @supacloud/db
 
+## Entrypoint Boundaries (`@supacloud/db/runtime` vs `@supacloud/db/governance`)
+
+`@supacloud/db` separates deployed runtime database helpers from build-time/CLI governance and SQL AST tooling:
+
+- `@supacloud/db/runtime`: pure runtime primitives (`createPostgresCommandStore`, `isSafeDefinerSearchPath`, `createDatabaseAccessBoundary`, `defineReadQuery`, `createRpcClient`, `createPostgresWorkflowCheckpointStore`, and command/workflow SQL constants). Never imports `libpg-query`, `typescript`, or `node:fs`.
+- `@supacloud/db/bun` and `@supacloud/db/model-contract`: Bun SQL command/read host helpers and backend-neutral model/command ports.
+- `@supacloud/db/governance`: build-time/CLI governance, catalog reconciliation, SQL linting (`lintModule`/`lintSqlAst`), migration planning/rebasing, ZModel IR/RLS/ReBAC/data-plane codegen, and RPC source contract extraction.
+- `@supacloud/db`: backwards-compatible barrel re-exporting both `./runtime` and `./governance`. Runtime adapters and deployed backend code should prefer `@supacloud/db/runtime` so bundlers never traverse build-time governance modules.
+
 ## Reverse Adoption and Role Guards
 
 `reverseDatabase(executor, schemas)` captures a review-only catalog/column

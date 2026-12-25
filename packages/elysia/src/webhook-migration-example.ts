@@ -1,5 +1,5 @@
 import { decodeCommandIdentity, type CommandAuthorization, type CommandIdentity } from "@supacloud/contracts";
-import { createPostgresCommandStore, type CommandDatabase, type CommandTransaction } from "@supacloud/db";
+import { createPostgresCommandStore, type CommandDatabase, type CommandTransaction } from "@supacloud/db/runtime";
 import { ApplicationError, createApplication, type CommandExecutor } from "./index";
 import { createPersistentCommandAdapter } from "./persistent-command";
 import { WebhookEnvironment } from "./fixtures/webhook/environment";

@@ -1,7 +1,7 @@
 import { InjectionToken } from "@supacloud/app";
 import type { CommandAuthorization, CommandIdentity } from "@supacloud/contracts";
 import type { CommandStore } from "@supacloud/commands";
-import type { CommandTransaction } from "@supacloud/db";
+import type { CommandTransaction } from "@supacloud/db/runtime";
 
 export class WebhookEnvironment {
   constructor(

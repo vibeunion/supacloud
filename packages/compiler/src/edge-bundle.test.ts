@@ -140,4 +140,47 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("rejects non-portable libpg-query wasm loaders and build-host node_modules paths", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "compiler-edge-portable-"));
+    try {
+      await writeFile(
+        join(dir, "wasm-fn.ts"),
+        'const asset = "libpg-query/wasm/libpg-query.js";\nexport default { fetch: () => new Response(asset) };\n',
+        "utf8",
+      );
+      await expect(
+        bundleEdgeFunctionArtifact({
+          entrypoint: "wasm-fn.ts",
+          cwd: dir,
+          slug: "wasm-fn",
+        }),
+      ).rejects.toThrow(/non-portable SQL parser asset reference/);
+
+      const modDir = join(dir, "node_modules", "leaky-edge-cjs");
+      await Bun.write(
+        join(modDir, "package.json"),
+        JSON.stringify({ name: "leaky-edge-cjs", version: "1.0.0", main: "index.cjs" }),
+      );
+      await Bun.write(
+        join(modDir, "index.cjs"),
+        "module.exports = { dir: __dirname };\n",
+      );
+      await writeFile(
+        join(dir, "leaky-fn.ts"),
+        'import leaky from "leaky-edge-cjs";\nexport default { fetch: () => new Response(leaky.dir) };\n',
+        "utf8",
+      );
+      await expect(
+        bundleEdgeFunctionArtifact({
+          entrypoint: "leaky-fn.ts",
+          cwd: dir,
+          slug: "leaky-fn",
+          verifyZeroEval: false,
+        }),
+      ).rejects.toThrow(/non-portable build-host node_modules path/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

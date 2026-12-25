@@ -9,6 +9,7 @@
  * - Self-contained bundle imports (only Node builtins and non-FFI `bun`/`bun:*` allowed)
  * - Optional strict zero-Elysia enforcement (`ElysiaAdapter` rejected on `bun-native` / Edge AOT)
  */
+import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 
 export type ZeroEvalBundleViolationCode =
@@ -446,4 +447,80 @@ export function verifySelfContainedZeroEvalBundle(
   return {
     runtimeImports: [...runtimeImports].sort(),
   };
+}
+
+export interface AssertPortableBundleOptions {
+  /** Human-readable bundle or target label for diagnostics. */
+  readonly label: string;
+  /** Optional resolved input paths captured during bundling to detect host-specific `node_modules` leaks. */
+  readonly inputPaths?: Iterable<string>;
+}
+
+const NON_PORTABLE_PARSER_PATTERN = /(?:libpg-query[\\/]wasm(?:[\\/]|["'`])|libpg-query\.wasm)/u;
+const NON_PORTABLE_CI_RUNNER_PATH_PATTERN = /(["'`])\/home\/runner\/work\//u;
+const NON_PORTABLE_HOST_NODE_MODULES_PATTERN =
+  /(["'`])(?:\/(?:Users|home|private\/tmp|tmp|var\/folders|opt|srv|root)\/|[A-Za-z]:\\\\)[^"'`\n]*[\\/]node_modules[\\/]/u;
+
+function collectHostNodeModulesPrefixes(inputPaths: Iterable<string>): string[] {
+  const prefixes = new Set<string>();
+  const record = (rawPath: string): void => {
+    const normalized = rawPath.replaceAll("\\", "/");
+    let searchFrom = 0;
+    while (true) {
+      const idx = normalized.indexOf("/node_modules/", searchFrom);
+      if (idx === -1) break;
+      const posixPrefix = normalized.slice(0, idx + "/node_modules/".length);
+      prefixes.add(posixPrefix);
+      if (rawPath.includes("\\")) {
+        prefixes.add(posixPrefix.replaceAll("/", "\\"));
+        prefixes.add(posixPrefix.replaceAll("/", "\\\\"));
+      }
+      searchFrom = idx + "/node_modules/".length;
+    }
+  };
+  for (const inputPath of inputPaths) {
+    record(inputPath);
+    try {
+      const real = realpathSync(inputPath);
+      if (real !== inputPath) record(real);
+    } catch {
+      // Virtual or already-removed inputs do not have a distinct realpath.
+    }
+  }
+  return [...prefixes];
+}
+
+/**
+ * Verifies that an emitted JS bundle contains no non-portable SQL parser WASM loader
+ * references or hardcoded build-host absolute `node_modules` / CI workspace paths.
+ */
+export function assertPortableBundle(code: string, options: AssertPortableBundleOptions): void {
+  const withoutComments = stripJsComments(code);
+  const parserMatch = NON_PORTABLE_PARSER_PATTERN.exec(withoutComments);
+  if (parserMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable SQL parser asset reference '${parserMatch[0]}'.`,
+    );
+  }
+  if (options.inputPaths) {
+    for (const prefix of collectHostNodeModulesPrefixes(options.inputPaths)) {
+      if (withoutComments.includes(prefix)) {
+        throw new Error(
+          `Bundle '${options.label}' embeds non-portable build-host node_modules path '${prefix}'.`,
+        );
+      }
+    }
+  }
+  const ciMatch = NON_PORTABLE_CI_RUNNER_PATH_PATTERN.exec(withoutComments);
+  if (ciMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable CI build path '/home/runner/work/'.`,
+    );
+  }
+  const hostNmMatch = NON_PORTABLE_HOST_NODE_MODULES_PATTERN.exec(withoutComments);
+  if (hostNmMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable build-host node_modules path.`,
+    );
+  }
 }

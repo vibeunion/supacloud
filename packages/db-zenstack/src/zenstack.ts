@@ -9,7 +9,7 @@ import {
   type CommandDatabase,
   type CommandTransaction,
   type CommandSubmissionBinding,
-} from "@supacloud/db";
+} from "@supacloud/db/runtime";
 import {
   type CallFunctionOptions,
   type CallFunctionPolicy,

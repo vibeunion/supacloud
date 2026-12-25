@@ -42,6 +42,7 @@ function eagerLibpgImports(source: string, loader: "ts" | "js"): string[] {
 const PACKAGE_ENTRYPOINTS = [
   "src/index.ts",
   "src/runtime.ts",
+  "src/governance.ts",
   "src/typescript.ts",
   "src/command-bun.ts",
   "src/model.ts",
@@ -112,7 +113,7 @@ test("all built packages/db JS entrypoints omit top-level static libpg-query imp
         const allImports = new Bun.Transpiler({ loader: "js" }).scanImports(cleaned);
         expect(allImports.some((entry) => LIBPG_QUERY_SPECIFIER(entry.path))).toBe(false);
         expect(allImports.some((entry) => entry.path === "typescript" || entry.path.startsWith("typescript/"))).toBe(false);
-        expect(allImports.some((entry) => entry.path === "node:fs" || entry.path === "node:fs/promises")).toBe(false);
+        expect(allImports.some((entry) => entry.path === "node:fs" || entry.path === "node:fs/promises" || entry.path === "node:path")).toBe(false);
         expect(code).not.toContain("libpg-query");
       }
     }
@@ -121,6 +122,29 @@ test("all built packages/db JS entrypoints omit top-level static libpg-query imp
   } finally {
     await rm(outdir, { recursive: true, force: true });
   }
+});
+
+test("@supacloud/db/runtime and @supacloud/db/governance partition @supacloud/db cleanly without overlap", async () => {
+  const [runtimeMod, governanceMod, rootMod] = await Promise.all([
+    import("./runtime"),
+    import("./governance"),
+    import("./index"),
+  ]);
+  const runtimeKeys = Object.keys(runtimeMod).sort();
+  const governanceKeys = Object.keys(governanceMod).sort();
+  const rootKeys = Object.keys(rootMod).sort();
+
+  const runtimeSet = new Set(runtimeKeys);
+  const overlap = governanceKeys.filter((key) => runtimeSet.has(key));
+  expect(overlap).toEqual([]);
+  expect([...runtimeKeys, ...governanceKeys].sort()).toEqual(rootKeys);
+
+  // Guard runtime.ts source against importing governance.ts or any build-time governance modules.
+  const runtimeSource = readFileSync(join(import.meta.dir, "runtime.ts"), "utf8");
+  const runtimeSpecifiers = new Bun.Transpiler({ loader: "ts" })
+    .scanImports(runtimeSource)
+    .map((entry) => entry.path);
+  expect(runtimeSpecifiers.some((spec) => /governance|lint|policy-rls|rpc-source-contracts|sql-to-zmodel|rebac-codegen|data-plane-codegen|module-inference|reconcile|catalog|plan|apply/.test(spec))).toBe(false);
 });
 
 test("lintSqlAst fails loudly when libpg-query fails to load while still falling back on SQL syntax errors", async () => {
