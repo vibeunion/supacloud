@@ -30,7 +30,7 @@ const ADAPTER_METADATA = [
   },
   {
     id: "hono-bun",
-    shortLabel: "Hono 4",
+    shortLabel: "Hono 5",
     runtimeTemplate: (meta) => `Bun ${meta.bun} (hono ${meta.hono})`,
     validation: "TypeBox Compile() middleware",
     isSupaCloud: false,
@@ -101,7 +101,7 @@ export function normalizeBenchmarkReport(report, nodeFetchReport) {
     node,
     go,
     elysia: deps.elysia ?? "2.0.0-rc.9",
-    hono: deps.hono ?? "4.13.26",
+    hono: deps.hono ?? "5.0.5",
     gin: report.adapters?.find((item) => item.id === "gin-go")?.observed?.packageVersions?.gin ?? "1.11.0",
     fastify: deps.fastify ?? "5.12.8",
     nestjs: deps["@nestjs/core"] ?? "12.3.2",

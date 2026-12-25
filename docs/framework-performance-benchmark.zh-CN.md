@@ -16,7 +16,7 @@
 | `supacloud-bun-native-compiled` | Bun 1.5 `--compile --bytecode --trim` 独立二进制 | `@supacloud/compiler` 静态 TypeBox `Code()` AOT | 单二进制生产交付主路径 |
 | `supacloud-bun-native-aot` | Bun 1.5 + `@supacloud/host` | `@supacloud/compiler` 静态 TypeBox `Code()` AOT (`requireStaticValidators: true`) | 原生 `Bun.serve({ routes })` 宿主主路径 |
 | `elysia-native-contract-bun` | Bun 1.5 + Elysia 2 原生 | Elysia 2 TypeBox route schema | Bun 内部对照基线 |
-| `hono-bun` | Bun 1.5 + Hono 4 | TypeBox `Compile()` 预编译校验 | Bun 生态轻量框架对手 |
+| `hono-bun` | Bun 1.5 + Hono 5 | TypeBox `Compile()` 预编译校验 | Bun 生态轻量框架对手 |
 | `gin-go` | Go 1.27 独立编译二进制 | `go-playground/validator` 标签（指针字段区分零值） | 编译型语言对手 |
 | `fastify` | Node 24 + Fastify 5 | TypeBox JSON Schema + Ajv (`coerceTypes: false`) | Node 高性能对手 |
 | `nestjs-node` | Node 24 + NestJS 12 (`@nestjs/platform-node`) | TypeBox Pipe | Node 企业级框架对照 |

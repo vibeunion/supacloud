@@ -6,7 +6,7 @@ hosts and native mainstream framework installations:
 - **SupaCloud native AOT binary** (`@supacloud/host` compiled with `bun build --compile --bytecode --trim --format=esm`);
 - **SupaCloud native `Bun.serve` host** (`@supacloud/host` with `requireStaticValidators: true` and compiler-emitted static TypeBox `Code()` AOT route validators);
 - **Native Elysia 2** on Bun with the same TypeBox contracts;
-- **Hono 4** on Bun with precompiled TypeBox `Compile()` checks;
+- **Hono 5** on Bun with precompiled TypeBox `Compile()` checks;
 - **Gin** on Go 1.27 (`go-playground/validator` tags);
 - **Fastify 5** on Node 24 (TypeBox JSON Schema + Ajv `coerceTypes: false`);
 - **NestJS 12** on `@nestjs/platform-node` and `@nestjs/platform-express`;

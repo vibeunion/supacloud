@@ -55,7 +55,7 @@ const allAdapters = [
   },
   {
     id: "hono-bun",
-    label: "Hono 4 / Bun",
+    label: "Hono 5 / Bun",
     runtime: "bun",
     validation: "TypeBox Compile() middleware",
   },
