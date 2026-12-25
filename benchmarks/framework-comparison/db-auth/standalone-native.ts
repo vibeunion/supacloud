@@ -6,8 +6,8 @@ import {
   type BunNativeRouteAuthContext,
   type SupAuthRequestContext,
 } from "@supacloud/host";
-import { decodeJwt, importJWK, type JWK } from "jose";
-import { configureSupaCloudAuthService } from "./controller.ts";
+import { importJWK, type JWK } from "jose";
+import { configureSupaCloudAuthService, type BenchSupAuthAccess } from "./controller.ts";
 import { createCompiledModules } from "./generated/application.ts";
 
 const HOST = "127.0.0.1";
@@ -53,11 +53,14 @@ configureSupaCloudAuthService({
 });
 
 interface DbSessionAccessRow {
+  readonly email: string;
+  readonly display_name: string;
   readonly tenant_id: string;
+  readonly role: string;
   readonly permissions: readonly string[];
 }
 
-const supAuthContext = createSupAuthRequestContext({
+const supAuthContext = createSupAuthRequestContext<BenchSupAuthAccess>({
   issuer: AUTH_ISSUER,
   audience: AUTH_AUDIENCE,
   clientId: AUTH_CLIENT_ID,
@@ -65,14 +68,11 @@ const supAuthContext = createSupAuthRequestContext({
   jwksUrl: AUTH_JWKS_URL,
   algorithms: ["ES256"],
   keyResolver: () => verifyKey,
-  resolveAccess: async (identity) => {
-    const rawToken = identity.accessToken;
-    if (!rawToken) return null;
-    const decoded = decodeJwt(rawToken);
-    const sessionId = typeof decoded["sid"] === "string" ? decoded["sid"] : "";
+  resolveAccess: async (identity, _request, claims) => {
+    const sessionId = identity.sessionId ?? (typeof claims["sid"] === "string" ? claims["sid"] : "");
     if (!sessionId) return null;
     const rows = (await sqlHost.pool`
-      SELECT s.tenant_id, u.permissions
+      SELECT u.email, u.display_name, s.tenant_id, u.role, u.permissions
       FROM auth_sessions s
       INNER JOIN auth_users u ON u.id = s.user_id
       WHERE s.id = ${sessionId}
@@ -88,14 +88,16 @@ const supAuthContext = createSupAuthRequestContext({
       projectId: AUTH_PROJECT_ID,
       tenantId: row.tenant_id,
       permissions: row.permissions,
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      sessionId,
     };
   },
 });
 
-const PUBLIC_AUTH_PATHS = new Set<string>(["/auth/login"]);
-
 const authorizeRoute = (authCtx: BunNativeRouteAuthContext): void => {
-  const ctx = authCtx.requestContext as SupAuthRequestContext | undefined;
+  const ctx = authCtx.requestContext as SupAuthRequestContext<BenchSupAuthAccess> | undefined;
   if (!ctx?.identity?.authenticated) {
     throw new ApplicationError("Authentication required", { status: 401, code: "AUTHENTICATION_REQUIRED" });
   }
@@ -109,16 +111,7 @@ const authorizeRoute = (authCtx: BunNativeRouteAuthContext): void => {
 const app = createBunNativeApplication({
   modules: createCompiledModules(),
   requireStaticValidators: true,
-  requestContext: (request) => {
-    const url = request.url;
-    const pathStart = url.indexOf("/", url.indexOf("://") + 3);
-    const qIdx = url.indexOf("?", pathStart);
-    const pathname = pathStart === -1 ? "/" : (qIdx === -1 ? url.slice(pathStart) : url.slice(pathStart, qIdx));
-    if (PUBLIC_AUTH_PATHS.has(pathname)) {
-      return undefined;
-    }
-    return supAuthContext(request);
-  },
+  requestContext: supAuthContext,
   authorizeRoute,
 });
 

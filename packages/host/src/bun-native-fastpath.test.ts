@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Type } from "typebox";
 import {
+  ApplicationError,
   createBunNativeApplication,
   type BunNativeCompiledModule,
 } from "./bun-native";
@@ -791,6 +792,200 @@ describe("bun-native fast-path optimizations", () => {
       expect(rawGovParams).toEqual({ id: "gov_1" });
     } finally {
       await governedApp.destroy();
+    }
+  });
+
+  test("ultraAuth positional routes dispatch requestContext as 8th arg, preserve 400 -> 422 -> 401 -> 403 -> 200 precedence, and support lazy fallback context", async () => {
+    interface TestPrincipal {
+      readonly userId: string;
+      readonly permissions: readonly string[];
+    }
+    const bodySchema = Type.Object({ displayName: Type.String({ minLength: 2 }) });
+    const validateBody = (v: unknown): boolean =>
+      typeof v === "object"
+      && v !== null
+      && typeof (v as Record<string, unknown>)["displayName"] === "string"
+      && ((v as Record<string, unknown>)["displayName"] as string).length >= 2;
+    const validateItemParams = (v: unknown): boolean =>
+      typeof v === "object"
+      && v !== null
+      && typeof (v as Record<string, unknown>)["id"] === "string"
+      && ((v as Record<string, unknown>)["id"] as string).length >= 2;
+
+    const authModule: BunNativeCompiledModule = {
+      name: "UltraAuthFastPathModule",
+      createServices: () => ({
+        authCtrl: {
+          me(ctx: TestPrincipal) {
+            return { ok: true, userId: ctx.userId };
+          },
+          item(id: string, ctx: TestPrincipal) {
+            return { ok: true, id, userId: ctx.userId };
+          },
+          updateProfile(body: { displayName: string }, ctx: TestPrincipal) {
+            return { ok: true, displayName: body.displayName, userId: ctx.userId };
+          },
+          fallbackInspect(ctx: { headers: Record<string, string>; cookie: Record<string, string> }) {
+            return { custom: ctx.headers["x-custom"] ?? "none", sid: ctx.cookie["sid"] ?? "none" };
+          },
+        },
+      }),
+      controllers: [
+        {
+          path: "/uauth",
+          serviceKey: "authCtrl",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/me",
+              handler: "me",
+              auth: "authenticated",
+              executionMode: "direct",
+              inputFields: ["context"],
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { context?: unknown }).context ?? ctx),
+              directInvokerPositional: (ctrl, handler, _p, _q, _hd, _ck, _b, reqCtx) =>
+                handler.call(ctrl, reqCtx),
+            },
+            {
+              method: "GET",
+              path: "/items/:id",
+              handler: "item",
+              auth: "authenticated",
+              executionMode: "direct",
+              inputFields: ["params", "context"],
+              decoders: {
+                params: (raw) => (validateItemParams(raw) ? { id: String(raw["id"]) } : undefined),
+              },
+              directInvokerFast: (ctrl, handler, ctx) => {
+                const c = ctx as { params?: Record<string, unknown>; context?: unknown };
+                return handler.call(ctrl, c.params?.["id"], c.context ?? c);
+              },
+              directInvokerPositional: (ctrl, handler, params, _q, _hd, _ck, _b, reqCtx) =>
+                handler.call(ctrl, params["id"], reqCtx),
+            },
+            {
+              method: "POST",
+              path: "/profile",
+              handler: "updateProfile",
+              auth: "permission",
+              permission: "profile:write",
+              body: bodySchema,
+              executionMode: "direct",
+              inputFields: ["body", "context"],
+              validators: { body: validateBody },
+              directInvokerFast: (ctrl, handler, ctx) => {
+                const c = ctx as { body?: unknown; context?: unknown };
+                return handler.call(ctrl, c.body, c.context ?? c);
+              },
+              directInvokerPositional: (ctrl, handler, _p, _q, _hd, _ck, body, reqCtx) =>
+                handler.call(ctrl, body, reqCtx),
+            },
+            {
+              method: "GET",
+              path: "/fallback",
+              handler: "fallbackInspect",
+              auth: "public",
+              executionMode: "direct",
+              inputFields: ["context"],
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { context?: unknown }).context ?? ctx),
+              directInvokerPositional: (ctrl, handler, _p, _q, _hd, _ck, _b, reqCtx) =>
+                handler.call(ctrl, reqCtx),
+            },
+          ],
+        },
+      ],
+      registerRoutes(register) {
+        for (const controller of this.controllers) {
+          for (const route of controller.routes) {
+            register(controller, route, `${controller.path}${route.path}`);
+          }
+        }
+      },
+    };
+
+    const app = createBunNativeApplication({
+      modules: [authModule],
+      requestContext: (req) => {
+        if (new URL(req.url).pathname === "/uauth/fallback") return undefined;
+        const auth = req.headers.get("authorization");
+        if (!auth) {
+          throw new ApplicationError("Missing token", { status: 401, code: "AUTHENTICATION_REQUIRED" });
+        }
+        if (auth === "Bearer readonly") {
+          return { userId: "u_ro", permissions: ["profile:read"] };
+        }
+        return { userId: "u_rw", permissions: ["profile:read", "profile:write"] };
+      },
+      authorizeRoute: (authCtx) => {
+        const principal = authCtx.requestContext as TestPrincipal | undefined;
+        if (!principal) {
+          throw new ApplicationError("Authentication required", { status: 401, code: "AUTHENTICATION_REQUIRED" });
+        }
+        if (authCtx.auth === "permission" && authCtx.permission && !principal.permissions.includes(authCtx.permission)) {
+          throw new ApplicationError("Forbidden", { status: 403, code: "FORBIDDEN" });
+        }
+      },
+    });
+
+    await app.initialize();
+    try {
+      expect((await app.fetch(new Request("http://localhost/uauth/me"))).status).toBe(401);
+      const meOk = await app.fetch(new Request("http://localhost/uauth/me", { headers: { authorization: "Bearer rw" } }));
+      expect(meOk.status).toBe(200);
+      expect(await meOk.json()).toEqual({ ok: true, userId: "u_rw" });
+
+      expect((await app.fetch(new Request("http://localhost/uauth/items/x"))).status).toBe(422);
+      expect((await app.fetch(new Request("http://localhost/uauth/items/ab"))).status).toBe(401);
+      const itemOk = await app.fetch(new Request("http://localhost/uauth/items/ab", { headers: { authorization: "Bearer rw" } }));
+      expect(itemOk.status).toBe(200);
+      expect(await itemOk.json()).toEqual({ ok: true, id: "ab", userId: "u_rw" });
+
+      const badJson = await app.fetch(new Request("http://localhost/uauth/profile", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{bad",
+      }));
+      expect(badJson.status).toBe(400);
+
+      const badBody = await app.fetch(new Request("http://localhost/uauth/profile", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ displayName: "a" }),
+      }));
+      expect(badBody.status).toBe(422);
+
+      const noAuth = await app.fetch(new Request("http://localhost/uauth/profile", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ displayName: "Ada" }),
+      }));
+      expect(noAuth.status).toBe(401);
+
+      const noPerm = await app.fetch(new Request("http://localhost/uauth/profile", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer readonly" },
+        body: JSON.stringify({ displayName: "Ada" }),
+      }));
+      expect(noPerm.status).toBe(403);
+
+      const profOk = await app.fetch(new Request("http://localhost/uauth/profile", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer rw" },
+        body: JSON.stringify({ displayName: "Ada" }),
+      }));
+      expect(profOk.status).toBe(200);
+      expect(await profOk.json()).toEqual({ ok: true, displayName: "Ada", userId: "u_rw" });
+
+      const fbRes = await app.fetch(new Request("http://localhost/uauth/fallback", {
+        headers: { "X-Custom": "hello", cookie: "sid=s_42" },
+      }));
+      expect(fbRes.status).toBe(200);
+      expect(await fbRes.json()).toEqual({ custom: "hello", sid: "s_42" });
+    } finally {
+      await app.destroy();
     }
   });
 });
