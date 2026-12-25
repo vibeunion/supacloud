@@ -16,7 +16,7 @@ import { validateEffectPolicies, validateJobPolicies } from "./effect-governance
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
 import { ensureCompilerEnvCache } from "./incremental";
-import { renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
+import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { validateRouteContracts } from "./route-contracts";
@@ -387,8 +387,12 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, { ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}) });
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, {
+    ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
+  });
   const graph = woven.graph;
+  const effectiveContracts = collectEffectiveContractSpecs(graph, options.contracts);
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
@@ -478,6 +482,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   }));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
     ...(zmodelLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelLoaded.zmodelSource }),
@@ -487,9 +492,9 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
-  if (options.contracts && options.contracts.length > 0) {
-    diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
-    diagnostics.push(...validateContractsAgainstGraph(options.contracts, graph));
+  if (effectiveContracts.length > 0) {
+    diagnostics.push(...renderContractsModule(effectiveContracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(effectiveContracts, graph));
   }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
@@ -598,8 +603,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, { ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}) });
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, {
+    ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
+  });
   const graph = woven.graph;
+  const effectiveCheckContracts = collectEffectiveContractSpecs(graph, options.contracts);
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
@@ -687,6 +696,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(effectiveCheckContracts.length > 0 ? { contracts: effectiveCheckContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
     ...(zmodelCheckLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelCheckLoaded.zmodelSource }),
@@ -696,9 +706,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
-  if (options.contracts && options.contracts.length > 0) {
-    diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
-    diagnostics.push(...validateContractsAgainstGraph(options.contracts, graph));
+  if (effectiveCheckContracts.length > 0) {
+    diagnostics.push(...renderContractsModule(effectiveCheckContracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(effectiveCheckContracts, graph));
   }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({

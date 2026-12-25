@@ -4,7 +4,7 @@
  */
 
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
-import type { ContractValidatorSpec } from "./contract-codegen";
+import type { ContractFieldRuleSpec, ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import type {
   CacheGovernanceOptions,
@@ -58,15 +58,22 @@ export type AspectSemanticRole =
   | "redaction"
   | "timeout"
   | "authz"
+  | "contract"
   | "custom";
 
 export interface AspectTargetContractConfig {
   /** Require target route to declare non-empty Effect error mappings (`effect.errors`). */
   readonly requireErrorMappings?: boolean;
+  /** Require target route (`body`/`params`/`query`) or command/job (`input`) to declare an explicit input schema. */
+  readonly requireInputSchema?: boolean;
   /** Require target route or job to declare an explicit output/response schema. */
   readonly requireResponseSchema?: boolean;
   /** Require target command (or route's bound command) to declare a non-empty `audit` action. */
   readonly requireAudit?: boolean;
+  /** Require target route, command (or route's bound command), or job to declare `idempotency: "required"`. */
+  readonly requireIdempotency?: boolean;
+  /** Require target command (or route's bound command) to declare `transaction: "required"`. */
+  readonly requireTransaction?: boolean;
   /** Require enclosing `@Module` to carry all listed module tags. */
   readonly requireModuleTags?: readonly string[];
   /** Forbid weaving onto unauthenticated `auth: "public"` routes. */
@@ -111,6 +118,14 @@ export interface AspectEligibilityConfig {
   readonly requireIdempotency?: boolean;
   /** When true, forbids weaving onto routes with auth: "public". */
   readonly requireAuth?: boolean;
+  /** When true, forbids weaving onto `@Sse` / `@Ndjson` / `contract.response: "stream"` streaming routes (`SC4035`). */
+  readonly forbidStreaming?: boolean;
+  /** Restrict route weaving to specific effective auth classifications (`SC4035`). */
+  readonly allowedAuth?: readonly RouteAuth[];
+  /** Require enclosing `@Module` to carry all listed module tags (`SC4035`). */
+  readonly requireModuleTags?: readonly string[];
+  /** Forbid weaving into `@Module`s carrying any of the listed module tags (`SC4035`). */
+  readonly forbidModuleTags?: readonly string[];
 }
 
 export interface AspectOrderConfig {
@@ -125,6 +140,8 @@ export interface AspectRuleConfig extends AspectOrderConfig {
   readonly eligibility?: AspectEligibilityConfig;
   /** Prerequisite child aspects transitively woven with this aspect (Metalama IAspect.AddAspect equivalent). */
   readonly requires?: readonly StaticAspectRefSpec[];
+  /** Aspect names or `"role:<role>"` classes mutually exclusive with this aspect on the same boundary (`SC4053`). */
+  readonly conflictsWith?: readonly string[];
   /** Compile-time structural contract assertions enforced on any target weaving this aspect (`SC4036`). */
   readonly requireTargetContract?: AspectTargetContractConfig;
 }
@@ -140,6 +157,8 @@ export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly ifEligible?: boolean;
   readonly eligibility?: AspectEligibilityConfig;
   readonly requires?: readonly StaticAspectRefSpec[];
+  /** Aspect names or `"role:<role>"` classes mutually exclusive with this aspect on the same boundary (`SC4053`). */
+  readonly conflictsWith?: readonly string[];
   readonly requireTargetContract?: AspectTargetContractConfig;
   /** Set when lowered from a unified Metalama-style Fabric declaration. */
   readonly fabricId?: string;
@@ -256,6 +275,7 @@ export interface FabricWeaveConfig extends AspectOrderConfig {
   readonly ifEligible?: boolean;
   readonly eligibility?: AspectEligibilityConfig;
   readonly requires?: readonly StaticAspectRefSpec[];
+  readonly conflictsWith?: readonly string[];
   readonly requireTargetContract?: AspectTargetContractConfig;
 }
 
@@ -364,6 +384,7 @@ export type AspectDeclaredBy =
   | "inherited"
   | "controllerFabric"
   | "controller"
+  | "contracts"
   | "route"
   | "command"
   | "job";
@@ -417,6 +438,8 @@ export interface AspectRefNode {
   intrinsicTargetContract?: AspectTargetContractConfig;
   /** Intrinsic prerequisite child aspects (`requires`) extracted from the aspect declaration. */
   intrinsicRequires?: StaticAspectRefSpec[];
+  /** Intrinsic mutual-exclusion aspect names or `"role:<role>"` targets (`SC4053`). */
+  intrinsicConflictsWith?: string[];
   /** Explicit audit-justified mutable closure state opt-in (`SC4051`). */
   stateful?: { readonly reason: string };
 }
@@ -842,6 +865,8 @@ export interface RouteNode {
   handlerParams?: HandlerParamNode[];
   /** Explicit aspects applied around this route. */
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
   /** Scoped audit-justified diagnostic suppressions declared on this route (`SC4052`). */
@@ -880,6 +905,7 @@ export interface ControllerFabricWeaveNode extends AspectOrderConfig {
   readonly ifEligible?: boolean;
   readonly eligibility?: AspectEligibilityConfig;
   readonly requires?: readonly StaticAspectRefSpec[];
+  readonly conflictsWith?: readonly string[];
   readonly requireTargetContract?: AspectTargetContractConfig;
 }
 
@@ -951,6 +977,8 @@ export interface CommandNode {
   uses?: InfraResourceUseRef[];
   /** Explicit aspects applied around this command. */
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
   /** Scoped audit-justified diagnostic suppressions declared on this command (`SC4052`). */
@@ -1006,6 +1034,8 @@ export interface JobNode {
   /** Infrastructure resources this job uses, with the declared operations. */
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   skipAspects?: AspectSkipNode[];
   /** Scoped audit-justified diagnostic suppressions declared on this job (`SC4052`). */
   suppressDiagnostics?: DiagnosticSuppressionNode[];

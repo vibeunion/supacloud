@@ -85,6 +85,7 @@ import {
   parseCommandSchemaOptions,
   parseInfraResourceUseRefs,
   parseInjectableOptions,
+  parseInlineContracts,
   parseJobInteger,
   parseJobOptions,
   parseModuleInfraResources,
@@ -669,6 +670,11 @@ async function analyzeProjectNow(
             ctx,
             `command ${classInfo.decl.name?.text ?? name}`,
           );
+          const standaloneContracts = await parseInlineContracts(
+            getProp(meta, "contracts"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
           const standaloneSuppress = parseSuppressDiagnostics(
             getProp(meta, "suppressDiagnostics"),
             ctx,
@@ -694,6 +700,7 @@ async function analyzeProjectNow(
             idempotency: checkedCommandMode(meta, "idempotency", ctx, classInfo.decl.name?.text ?? name) ?? "none",
             standalone: true,
             ...(standaloneUses.length > 0 ? { uses: standaloneUses } : {}),
+            ...(standaloneContracts.length > 0 ? { contracts: standaloneContracts } : {}),
             ...(standaloneSuppress.length > 0 ? { suppressDiagnostics: standaloneSuppress } : {}),
             ...(experimental ? { experimental } : {}),
             aspects: [...inheritedCmdAspects, ...ownCmdAspects],
@@ -1258,6 +1265,11 @@ async function parseModule(
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         );
+        const cmdContracts = await parseInlineContracts(
+          getProp(meta, "contracts"),
+          ctx,
+          `command ${cls.name?.text ?? "<anonymous>"}`,
+        );
         const cmdSuppressDiagnostics = parseSuppressDiagnostics(
           getProp(meta, "suppressDiagnostics"),
           ctx,
@@ -1299,6 +1311,7 @@ async function parseModule(
           ...(booleanProp(meta, "standalone") ? { standalone: true } : {}),
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(cmdContracts.length > 0 ? { contracts: cmdContracts } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
           ...(cmdSuppressDiagnostics.length > 0 ? { suppressDiagnostics: cmdSuppressDiagnostics } : {}),
           ...(cmdRebac ? { rebac: cmdRebac } : {}),
@@ -1337,6 +1350,11 @@ async function parseModule(
         const aspects = [...inheritedJobAspects, ...ownJobAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
+          ctx,
+          `job ${className}`,
+        );
+        const jobContracts = await parseInlineContracts(
+          getProp(meta, "contracts"),
           ctx,
           `job ${className}`,
         );
@@ -1391,6 +1409,7 @@ async function parseModule(
           ...(tenantScope === undefined ? {} : { tenantScope }),
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(jobContracts.length > 0 ? { contracts: jobContracts } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
           ...(jobSuppressDiagnostics.length > 0 ? { suppressDiagnostics: jobSuppressDiagnostics } : {}),
           ...(jobRebac ? { rebac: jobRebac } : {}),
@@ -1773,7 +1792,7 @@ async function parseModuleFabric(
         const requireAspects = readNonEmptyStringArray(el, "requireAspects", `module ${moduleName} fabric.verify.requireOperationAspects`);
         const requireRoles = readNonEmptyStringArray(el, "requireRoles", `module ${moduleName} fabric.verify.requireOperationAspects`)
           ?.filter((r): r is AspectSemanticRole =>
-            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "contract", "custom"].includes(r),
           );
         items.push({
           ...(targets && targets.length > 0 ? { targets } : {}),
@@ -1866,7 +1885,7 @@ async function parseModuleFabric(
         const requireProducerConsumerClosure = booleanProp(rqueueExpr, "requireProducerConsumerClosure");
         const requireRoles = readNonEmptyStringArray(rqueueExpr, "requireRoles", `module ${moduleName} fabric.verify.requireQueueGovernance`)
           ?.filter((r): r is AspectSemanticRole =>
-            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "contract", "custom"].includes(r),
           );
         requireQueueGovernance = {
           ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
@@ -2107,6 +2126,7 @@ async function parseModuleFabric(
               "after",
               "eligibility",
               "requires",
+              "conflictsWith",
               "requireTargetContract",
             ].includes(propertyName(prop.name)),
         )
@@ -2177,6 +2197,7 @@ async function parseModuleFabric(
       const ifEligible = booleanProp(rawEntry, "ifEligible");
       const before = readNonEmptyStringArray(rawEntry, "before", label);
       const after = readNonEmptyStringArray(rawEntry, "after", label);
+      const conflictsWith = readNonEmptyStringArray(rawEntry, "conflictsWith", label);
 
       let eligibility: AspectEligibilityConfig | undefined;
       const eligExpr = getProp(rawEntry, "eligibility");
@@ -2192,6 +2213,11 @@ async function parseModuleFabric(
         const forbidInsideTransaction = booleanProp(eligExpr, "forbidInsideTransaction");
         const requireIdempotency = booleanProp(eligExpr, "requireIdempotency");
         const requireAuth = booleanProp(eligExpr, "requireAuth");
+        const forbidStreaming = booleanProp(eligExpr, "forbidStreaming");
+        const rawAllowedAuth = readNonEmptyStringArray(eligExpr, "allowedAuth", `${label}.eligibility`);
+        const allowedAuth = rawAllowedAuth?.filter((a): a is RouteAuth => a === "public" || a === "authenticated" || a === "permission");
+        const eligRequireTags = readNonEmptyStringArray(eligExpr, "requireModuleTags", `${label}.eligibility`);
+        const eligForbidTags = readNonEmptyStringArray(eligExpr, "forbidModuleTags", `${label}.eligibility`);
         eligibility = {
           ...(allowedTargets && allowedTargets.length > 0 ? { allowedTargets } : {}),
           ...(eligHttpMethods && eligHttpMethods.length > 0 ? { httpMethods: eligHttpMethods } : {}),
@@ -2199,6 +2225,10 @@ async function parseModuleFabric(
           ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
           ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
           ...(requireAuth !== undefined ? { requireAuth } : {}),
+          ...(forbidStreaming !== undefined ? { forbidStreaming } : {}),
+          ...(allowedAuth && allowedAuth.length > 0 ? { allowedAuth } : {}),
+          ...(eligRequireTags && eligRequireTags.length > 0 ? { requireModuleTags: eligRequireTags } : {}),
+          ...(eligForbidTags && eligForbidTags.length > 0 ? { forbidModuleTags: eligForbidTags } : {}),
         };
       }
 
@@ -2226,16 +2256,22 @@ async function parseModuleFabric(
           return reportInvalid(contractExpr, `${label}.requireTargetContract 必须是静态对象字面量`);
         }
         const requireErrorMappings = booleanProp(contractExpr, "requireErrorMappings");
+        const requireInputSchema = booleanProp(contractExpr, "requireInputSchema");
         const requireResponseSchema = booleanProp(contractExpr, "requireResponseSchema");
         const requireAudit = booleanProp(contractExpr, "requireAudit");
+        const cRequireIdempotency = booleanProp(contractExpr, "requireIdempotency");
+        const requireTransaction = booleanProp(contractExpr, "requireTransaction");
         const requireModuleTags = readNonEmptyStringArray(contractExpr, "requireModuleTags", `${label}.requireTargetContract`);
         const forbidPublicAuth = booleanProp(contractExpr, "forbidPublicAuth");
         const requireCacheTags = booleanProp(contractExpr, "requireCacheTags");
         const message = stringLiteralProp(contractExpr, "message")?.trim();
         requireTargetContract = {
           ...(requireErrorMappings !== undefined ? { requireErrorMappings } : {}),
+          ...(requireInputSchema !== undefined ? { requireInputSchema } : {}),
           ...(requireResponseSchema !== undefined ? { requireResponseSchema } : {}),
           ...(requireAudit !== undefined ? { requireAudit } : {}),
+          ...(cRequireIdempotency !== undefined ? { requireIdempotency: cRequireIdempotency } : {}),
+          ...(requireTransaction !== undefined ? { requireTransaction } : {}),
           ...(requireModuleTags !== undefined ? { requireModuleTags } : {}),
           ...(forbidPublicAuth !== undefined ? { forbidPublicAuth } : {}),
           ...(requireCacheTags !== undefined ? { requireCacheTags } : {}),
@@ -2262,6 +2298,7 @@ async function parseModuleFabric(
         ...(after !== undefined ? { after } : {}),
         ...(eligibility !== undefined ? { eligibility } : {}),
         ...(requires !== undefined ? { requires } : {}),
+        ...(conflictsWith !== undefined ? { conflictsWith } : {}),
         ...(requireTargetContract !== undefined ? { requireTargetContract } : {}),
       });
     }

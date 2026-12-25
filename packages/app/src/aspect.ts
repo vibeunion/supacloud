@@ -31,7 +31,49 @@ export type StaticAspectSemanticRole =
   | "redaction"
   | "timeout"
   | "authz"
+  | "contract"
   | "custom";
+
+/**
+ * Zero-reflection compile-time field contract rule colocated on `@Get`/`@Post`/... routes,
+ * `@Command({ contracts })`, or `@Job({ contracts })` (`Metalama.Patterns.Contracts` equivalent).
+ *
+ * Lowered by `@supacloud/compiler` into `generated/contracts.ts` (`SC6014`/`SC6015` schema-checked,
+ * `SC4230` ratcheted) and auto-woven around the operation boundary with zero `src -> generated` imports.
+ */
+export interface InlineContractFieldRule {
+  readonly path: string;
+  /** Contract phase: `"precondition"` checks `context.input` before `next()` (default); `"postcondition"` checks `result` after `next()` while preserving `Object.is` identity. */
+  readonly phase?: "precondition" | "postcondition";
+  readonly required?: boolean;
+  readonly notEmpty?: boolean;
+  readonly trimmed?: boolean;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly min?: number;
+  readonly max?: number;
+  readonly exclusiveMin?: number;
+  readonly exclusiveMax?: number;
+  readonly multipleOf?: number;
+  readonly integer?: boolean;
+  readonly positive?: boolean;
+  readonly nonNegative?: boolean;
+  readonly email?: boolean;
+  readonly uuid?: boolean;
+  readonly url?: boolean;
+  readonly phone?: boolean;
+  readonly uniqueItems?: boolean;
+  readonly pattern?: string;
+  readonly oneOf?: readonly (string | number | boolean)[];
+  readonly notOneOf?: readonly (string | number | boolean)[];
+  readonly lessThanField?: string;
+  readonly lessThanOrEqualField?: string;
+  readonly greaterThanField?: string;
+  readonly greaterThanOrEqualField?: string;
+  readonly equalsField?: string;
+  readonly notEqualsField?: string;
+  readonly message?: string;
+}
 
 /**
  * Pre-frozen compile-time reflection constant emitted at module top-level in
@@ -63,6 +105,14 @@ export interface StaticAspectEligibilityMeta {
   readonly forbidInsideTransaction?: boolean;
   readonly requireIdempotency?: boolean;
   readonly requireAuth?: boolean;
+  /** Forbid weaving onto `@Sse` / `@Ndjson` / `contract.response: "stream"` streaming routes (`SC4035`). */
+  readonly forbidStreaming?: boolean;
+  /** Restrict route weaving to specific effective auth tiers (`SC4035`). */
+  readonly allowedAuth?: readonly ("public" | "authenticated" | "permission")[];
+  /** Require enclosing `@Module` to carry all listed module tags (`SC4035`). */
+  readonly requireModuleTags?: readonly string[];
+  /** Forbid weaving into `@Module`s carrying any of the listed module tags (`SC4035`). */
+  readonly forbidModuleTags?: readonly string[];
 }
 
 export interface StaticAspectOrderMeta {
@@ -77,10 +127,16 @@ export interface StaticAspectOrderMeta {
 export interface StaticAspectTargetContractMeta {
   /** Require target route to declare non-empty Effect error mappings (`effect.errors`). */
   readonly requireErrorMappings?: boolean;
+  /** Require target route (`body`/`params`/`query`) or command/job (`input`) to declare a concrete input schema. */
+  readonly requireInputSchema?: boolean;
   /** Require target route or job to declare a concrete output/response schema. */
   readonly requireResponseSchema?: boolean;
   /** Require target command (or route's bound command) to declare a non-empty `audit` action. */
   readonly requireAudit?: boolean;
+  /** Require target route, command (or route's bound command), or job to declare `idempotency: "required"`. */
+  readonly requireIdempotency?: boolean;
+  /** Require target command (or route's bound command) to declare `transaction: "required"`. */
+  readonly requireTransaction?: boolean;
   /** Require enclosing `@Module` to declare all listed module tags. */
   readonly requireModuleTags?: readonly string[];
   /** Forbid weaving onto unauthenticated `auth: "public"` routes. */
@@ -138,6 +194,8 @@ export interface StaticAspectMeta {
   readonly eligibility?: StaticAspectEligibilityMeta;
   /** Prerequisite child aspects transitively woven and topologically ordered (`IAspect.AddAspect` equivalent). */
   readonly requires?: readonly StaticAspectPrerequisiteSpec[];
+  /** Aspect names or `"role:<role>"` classes mutually exclusive with this aspect on the same boundary (`SC4053`). */
+  readonly conflictsWith?: readonly string[];
   /** Structural contracts required on any target boundary weaving this aspect (`SC4036`). */
   readonly requireTargetContract?: StaticAspectTargetContractMeta;
   /**
@@ -366,6 +424,7 @@ export interface ModuleFabricWeaveRule {
   readonly after?: readonly string[];
   readonly eligibility?: StaticAspectEligibilityMeta;
   readonly requires?: readonly StaticAspectPrerequisiteSpec[];
+  readonly conflictsWith?: readonly string[];
   readonly requireTargetContract?: StaticAspectTargetContractMeta;
 }
 
@@ -405,6 +464,7 @@ export interface ControllerFabricWeaveRule {
   readonly after?: readonly string[];
   readonly eligibility?: StaticAspectEligibilityMeta;
   readonly requires?: readonly StaticAspectPrerequisiteSpec[];
+  readonly conflictsWith?: readonly string[];
   readonly requireTargetContract?: StaticAspectTargetContractMeta;
 }
 
@@ -458,10 +518,23 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
               ? { requireIdempotency: meta.eligibility.requireIdempotency }
               : {}),
             ...(meta.eligibility.requireAuth !== undefined ? { requireAuth: meta.eligibility.requireAuth } : {}),
+            ...(meta.eligibility.forbidStreaming !== undefined
+              ? { forbidStreaming: meta.eligibility.forbidStreaming }
+              : {}),
+            ...(meta.eligibility.allowedAuth !== undefined
+              ? { allowedAuth: freezeShallowArray(meta.eligibility.allowedAuth)! }
+              : {}),
+            ...(meta.eligibility.requireModuleTags !== undefined
+              ? { requireModuleTags: freezeShallowArray(meta.eligibility.requireModuleTags)! }
+              : {}),
+            ...(meta.eligibility.forbidModuleTags !== undefined
+              ? { forbidModuleTags: freezeShallowArray(meta.eligibility.forbidModuleTags)! }
+              : {}),
           }),
         }
       : {}),
     ...(meta.requires !== undefined ? { requires: freezeShallowArray(meta.requires)! } : {}),
+    ...(meta.conflictsWith !== undefined ? { conflictsWith: freezeShallowArray(meta.conflictsWith)! } : {}),
     ...(meta.requireTargetContract !== undefined
       ? {
           requireTargetContract: Object.freeze({

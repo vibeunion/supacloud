@@ -240,13 +240,18 @@ function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][nu
     canDeactivate: sorted(route.canDeactivate ?? []),
     resolvers: route.resolvers,
     aspects: aspectNames(route.aspects),
+    ...(route.contracts === undefined ? {} : { contracts: route.contracts }),
+    ...(route.suppressDiagnostics === undefined ? {} : { suppressDiagnostics: sortedValues(route.suppressDiagnostics) }),
   };
 }
 
-function commandValue(command: CommandNode): unknown {
+function commandValue(command: CommandNode, schemaDigests?: Record<string, string>): unknown {
   return {
     name: command.name,
     className: command.className,
+    ...(command.input === undefined ? {} : { input: command.input }),
+    ...(command.output === undefined ? {} : { output: command.output }),
+    ...(schemaDigests === undefined ? {} : { schemaDigests }),
     rpc: command.rpc,
     permission: command.permission,
     transaction: command.transaction,
@@ -257,6 +262,8 @@ function commandValue(command: CommandNode): unknown {
     branchesFallback: command.branchesFallback,
     uses: sortedValues(command.uses),
     aspects: aspectNames(command.aspects),
+    ...(command.contracts === undefined ? {} : { contracts: command.contracts }),
+    ...(command.suppressDiagnostics === undefined ? {} : { suppressDiagnostics: sortedValues(command.suppressDiagnostics) }),
     ...(command.experimental === undefined ? {} : { experimental: command.experimental }),
   };
 }
@@ -359,6 +366,21 @@ function jobContractSchemaDigests(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function commandContractSchemaDigests(
+  graph: ApplicationGraph,
+  command: CommandNode,
+): Record<string, string> | undefined {
+  if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
+  const out: Record<string, string> = {};
+  for (const field of ["input", "output"] as const) {
+    const symbol = command[field];
+    if (!symbol) continue;
+    const resolved = resolveSymbolSchemaDigest(graph, command.schemaImports?.[symbol], symbol);
+    if (resolved !== undefined) out[field] = resolved;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Deterministic contract-level semantic signature covering public HTTP routes,
  * resolved static JSON Schema / TypeBox digests, governed commands, jobs, queries,
@@ -372,6 +394,11 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
     commands: module.commands.map((cmd) => ({
       name: cmd.name,
       className: cmd.className,
+      ...(cmd.input === undefined ? {} : { input: cmd.input }),
+      ...(cmd.output === undefined ? {} : { output: cmd.output }),
+      schemaImports: cmd.schemaImports,
+      schemaDigests: commandContractSchemaDigests(graph, cmd),
+      ...(cmd.contracts === undefined ? {} : { contracts: cmd.contracts }),
       permission: cmd.permission,
       transaction: cmd.transaction,
       audit: cmd.audit,
@@ -397,6 +424,7 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
       schemaKinds: job.schemaKinds,
       schemaImports: job.schemaImports,
       schemaDigests: jobContractSchemaDigests(graph, job),
+      ...(job.contracts === undefined ? {} : { contracts: job.contracts }),
       mode: job.mode,
       timeoutSec: job.timeoutSec,
       maxAttempts: job.maxAttempts,
@@ -489,6 +517,8 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
         ...(controller.hasOnDestroy ? { hasOnDestroy: controller.hasOnDestroy } : {}),
         ...(controller.aspects ? { aspects: aspectNames(controller.aspects) } : {}),
         ...(controller.skipAspects ? { skipAspects: sorted(controller.skipAspects.map(s => s.name)) } : {}),
+        ...(controller.fabric === undefined ? {} : { fabric: controller.fabric }),
+        ...(controller.suppressDiagnostics === undefined ? {} : { suppressDiagnostics: sortedValues(controller.suppressDiagnostics) }),
       }));
     nodes.push(node("module", moduleId, module.name, {
       name: module.name,
@@ -498,6 +528,7 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
       resources: sorted(module.resources ?? []),
       aspects: aspectNames(module.aspects),
       ...(module.fabric === undefined ? {} : { fabric: module.fabric }),
+      ...(module.suppressDiagnostics === undefined ? {} : { suppressDiagnostics: sortedValues(module.suppressDiagnostics) }),
       ...(module.experimental === undefined ? {} : { experimental: module.experimental }),
       ...(module.allowExperimental === undefined ? {} : { allowExperimental: sorted(module.allowExperimental) }),
       featureSpec: module.featureSpec,
@@ -548,8 +579,9 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
 
     for (const command of [...module.commands].sort((left, right) => compare(left.name, right.name))) {
       const commandId = `${moduleId}/command:${command.name}`;
-      nodes.push(node("command", commandId, command.name, commandValue(command),
-        [moduleId, ...(command.uses ?? []).map(use => `resource:${use.resource}`)], module.name, module.file, sourceHashes));
+      const cmdSchemaDigests = commandContractSchemaDigests(graph, command);
+      nodes.push(node("command", commandId, command.name, commandValue(command, cmdSchemaDigests),
+        [moduleId, ...(command.uses ?? []).map(use => `resource:${use.resource}`)], module.name, command.file ?? module.file, sourceHashes));
       addPermission(command.permission, commandId);
     }
     for (const job of [...(module.jobs ?? [])].sort((left, right) => compare(left.name, right.name))) {
@@ -559,9 +591,11 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
         input: job.input, output: job.output, schemaKinds: job.schemaKinds, mode: job.mode,
         timeoutSec: job.timeoutSec, maxAttempts: job.maxAttempts, idempotency: job.idempotency,
         tenantScope: job.tenantScope, uses: sortedValues(job.uses), aspects: aspectNames(job.aspects),
+        ...(job.contracts === undefined ? {} : { contracts: job.contracts }),
+        ...(job.suppressDiagnostics === undefined ? {} : { suppressDiagnostics: sortedValues(job.suppressDiagnostics) }),
         ...(job.experimental === undefined ? {} : { experimental: job.experimental }),
         ...(schemaDigests === undefined ? {} : { schemaDigests }),
-      }, [moduleId, ...(job.uses ?? []).map(use => `resource:${use.resource}`)], module.name, module.file, sourceHashes));
+      }, [moduleId, ...(job.uses ?? []).map(use => `resource:${use.resource}`)], module.name, job.file ?? module.file, sourceHashes));
     }
     for (const query of [...module.queries].sort((left, right) => compare(left.name, right.name))) {
       const queryId = `${moduleId}/query:${query.name}`;

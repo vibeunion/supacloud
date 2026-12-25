@@ -199,9 +199,14 @@
       "signature": "export declare function applyDiagnosticSuppressions(input: {\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: readonly Diagnostic[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n    readonly strict?: boolean;\n    readonly emitStaleWarnings?: boolean;\n}): Promise<Diagnostic[]>;"
     },
     {
+      "name": "ArchitectureLayerSpec",
+      "kind": "type",
+      "signature": "export interface ArchitectureLayerSpec {\n    readonly name: string;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly mayDependOnLayers?: readonly string[];\n}"
+    },
+    {
       "name": "ArchitectureRule",
       "kind": "type",
-      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"module-dependency\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-operation-aspects\";\n    readonly targets?: readonly (\"route\" | \"command\" | \"job\")[];\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    readonly requireAspects?: readonly string[];\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly skipPublicRoutes?: boolean;\n    readonly exemptCommandBoundRoutes?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"experimental-api\";\n    readonly experimentalModules?: readonly string[];\n    readonly experimentalTokens?: readonly string[];\n    readonly experimentalImportPattern?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"naming-convention\";\n    readonly target: NamingConventionTarget;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly pattern?: string;\n    readonly prefix?: string;\n    readonly suffix?: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-naming-convention\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly namingConventions: NamingConventionsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-sync-heavy-media\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly maxInlineBase64Bytes?: number;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-queue-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"code-metrics\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly thresholds: CodeMetricsThresholdsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"module-dependency\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-operation-aspects\";\n    readonly targets?: readonly (\"route\" | \"command\" | \"job\")[];\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    readonly requireAspects?: readonly string[];\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly skipPublicRoutes?: boolean;\n    readonly exemptCommandBoundRoutes?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"experimental-api\";\n    readonly experimentalModules?: readonly string[];\n    readonly experimentalTokens?: readonly string[];\n    readonly experimentalImportPattern?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"naming-convention\";\n    readonly target: NamingConventionTarget;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly pattern?: string;\n    readonly prefix?: string;\n    readonly suffix?: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-naming-convention\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly namingConventions: NamingConventionsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-sync-heavy-media\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly maxInlineBase64Bytes?: number;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-queue-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"code-metrics\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly thresholds: CodeMetricsThresholdsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"layer-architecture\";\n    readonly layers: readonly ArchitectureLayerSpec[];\n    readonly allowSameLayer?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
     },
     {
       "name": "AspectBindingBoundary",
@@ -216,7 +221,7 @@
     {
       "name": "AspectDeclaredBy",
       "kind": "type",
-      "signature": "export type AspectDeclaredBy = \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"transitiveModuleFabric\" | \"moduleFabric\" | \"module\" | \"inherited\" | \"controllerFabric\" | \"controller\" | \"route\" | \"command\" | \"job\";"
+      "signature": "export type AspectDeclaredBy = \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"transitiveModuleFabric\" | \"moduleFabric\" | \"module\" | \"inherited\" | \"controllerFabric\" | \"controller\" | \"contracts\" | \"route\" | \"command\" | \"job\";"
     },
     {
       "name": "AspectDiffEntry",
@@ -236,7 +241,7 @@
     {
       "name": "AspectEligibilityConfig",
       "kind": "type",
-      "signature": "export interface AspectEligibilityConfig {\n    readonly allowedTargets?: readonly AspectPolicyTarget[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly readOnlyOnly?: boolean;\n    readonly forbidInsideTransaction?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAuth?: boolean;\n}"
+      "signature": "export interface AspectEligibilityConfig {\n    readonly allowedTargets?: readonly AspectPolicyTarget[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly readOnlyOnly?: boolean;\n    readonly forbidInsideTransaction?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAuth?: boolean;\n    readonly forbidStreaming?: boolean;\n    readonly allowedAuth?: readonly RouteAuth[];\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidModuleTags?: readonly string[];\n}"
     },
     {
       "name": "AspectInspectionReport",
@@ -266,7 +271,7 @@
     {
       "name": "AspectPolicyConfig",
       "kind": "type",
-      "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n    readonly fabricId?: string;\n}"
+      "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n    readonly fabricId?: string;\n}"
     },
     {
       "name": "AspectPolicyMatchConfig",
@@ -281,12 +286,12 @@
     {
       "name": "AspectRefNode",
       "kind": "type",
-      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: AspectDeclaredBy;\n    policyId?: string;\n    fabricId?: string;\n    requiredBy?: string;\n    factoryArgs?: StaticAspectJsonValue[];\n    optionsStrategy?: AspectOptionsStrategy;\n    inheritable?: boolean;\n    experimental?: string;\n    effectKind?: AspectEffectKind;\n    role?: AspectSemanticRole;\n    diScope?: Scope;\n    deps?: string[];\n    dependencyOptions?: DependencyOptions[];\n    intrinsicOrder?: AspectOrderConfig;\n    intrinsicEligibility?: AspectEligibilityConfig;\n    intrinsicTargetContract?: AspectTargetContractConfig;\n    intrinsicRequires?: StaticAspectRefSpec[];\n    stateful?: {\n        readonly reason: string;\n    };\n}"
+      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: AspectDeclaredBy;\n    policyId?: string;\n    fabricId?: string;\n    requiredBy?: string;\n    factoryArgs?: StaticAspectJsonValue[];\n    optionsStrategy?: AspectOptionsStrategy;\n    inheritable?: boolean;\n    experimental?: string;\n    effectKind?: AspectEffectKind;\n    role?: AspectSemanticRole;\n    diScope?: Scope;\n    deps?: string[];\n    dependencyOptions?: DependencyOptions[];\n    intrinsicOrder?: AspectOrderConfig;\n    intrinsicEligibility?: AspectEligibilityConfig;\n    intrinsicTargetContract?: AspectTargetContractConfig;\n    intrinsicRequires?: StaticAspectRefSpec[];\n    intrinsicConflictsWith?: string[];\n    stateful?: {\n        readonly reason: string;\n    };\n}"
     },
     {
       "name": "AspectRuleConfig",
       "kind": "type",
-      "signature": "export interface AspectRuleConfig extends AspectOrderConfig {\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
+      "signature": "export interface AspectRuleConfig extends AspectOrderConfig {\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
       "name": "AspectRulesMap",
@@ -296,7 +301,7 @@
     {
       "name": "AspectSemanticRole",
       "kind": "type",
-      "signature": "export type AspectSemanticRole = \"telemetry\" | \"backpressure\" | \"read-cache\" | \"redaction\" | \"timeout\" | \"authz\" | \"custom\";"
+      "signature": "export type AspectSemanticRole = \"telemetry\" | \"backpressure\" | \"read-cache\" | \"redaction\" | \"timeout\" | \"authz\" | \"contract\" | \"custom\";"
     },
     {
       "name": "AspectSkipNode",
@@ -306,7 +311,7 @@
     {
       "name": "AspectTargetContractConfig",
       "kind": "type",
-      "signature": "export interface AspectTargetContractConfig {\n    readonly requireErrorMappings?: boolean;\n    readonly requireResponseSchema?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidPublicAuth?: boolean;\n    readonly requireCacheTags?: boolean;\n    readonly message?: string;\n}"
+      "signature": "export interface AspectTargetContractConfig {\n    readonly requireErrorMappings?: boolean;\n    readonly requireInputSchema?: boolean;\n    readonly requireResponseSchema?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireTransaction?: boolean;\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidPublicAuth?: boolean;\n    readonly requireCacheTags?: boolean;\n    readonly message?: string;\n}"
     },
     {
       "name": "AspectTestModuleFabricSummary",
@@ -649,6 +654,11 @@
       "signature": "export interface CollectedCompiledRouteValidators {\n    readonly inlineValidatorsBlock: string;\n    readonly validatorsModuleCode?: string;\n    readonly validatorCount: number;\n    readonly decoderCount: number;\n    readonly serializerCount: number;\n    renderRouteValidatorsProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderRouteDecodersProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderRouteSerializersProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderJobValidatorsProperty(job: JobNode): string | undefined;\n    isRouteBoundaryStaticallyCovered(controller: ControllerNode, route: RouteNode, field: RouteContractBoundary): boolean;\n    classifyRouteResponseSelectorCoverage(controller: ControllerNode, route: RouteNode, selector: string, symbol: string): \"static\" | \"opaque\" | \"runtime\";\n    classifyRouteSseEventCoverage(controller: ControllerNode, route: RouteNode, eventName: string, symbol: string): \"static\" | \"opaque\" | \"runtime\";\n    isJobBoundaryStaticallyCovered(job: JobNode, field: JobContractBoundary): boolean;\n}"
     },
     {
+      "name": "collectEffectiveContractSpecs",
+      "kind": "value",
+      "signature": "export declare function collectEffectiveContractSpecs(graph: ApplicationGraph, configuredSpecs?: readonly ContractValidatorSpec[]): ContractValidatorSpec[];"
+    },
+    {
       "name": "collectWebMcpToolSpecs",
       "kind": "value",
       "signature": "export declare function collectWebMcpToolSpecs(graph: ApplicationGraph, options?: {\n    readonly webMcp?: WebMcpOptions;\n    readonly catalog?: DataCatalogDocument;\n    readonly inspectExplicitOnlyWhenDisabled?: boolean;\n}): FlattenedWebMcpToolSpec[];"
@@ -661,7 +671,7 @@
     {
       "name": "CommandNode",
       "kind": "type",
-      "signature": "export interface CommandNode {\n    rpc?: string;\n    branches?: CommandBranchNode[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    file?: string;\n    line?: number;\n    permission?: string;\n    transaction: \"required\" | \"none\";\n    audit?: string;\n    idempotency: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    input?: string;\n    output?: string;\n    schemaImports?: Record<string, string>;\n    standalone?: boolean;\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n    experimental?: string;\n}"
+      "signature": "export interface CommandNode {\n    rpc?: string;\n    branches?: CommandBranchNode[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    file?: string;\n    line?: number;\n    permission?: string;\n    transaction: \"required\" | \"none\";\n    audit?: string;\n    idempotency: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    input?: string;\n    output?: string;\n    schemaImports?: Record<string, string>;\n    standalone?: boolean;\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    contracts?: ContractFieldRuleSpec[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n    experimental?: string;\n}"
     },
     {
       "name": "compareSemver",
@@ -939,6 +949,11 @@
       "signature": "export declare const CONTRACT_CODEGEN_DIAGNOSTIC_CODES: {\n    readonly \"contract-unknown-field\": {\n        readonly errorCode: \"SC6014\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6014\";\n    };\n    readonly \"contract-invalid-rule\": {\n        readonly errorCode: \"SC6015\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6015\";\n    };\n};"
     },
     {
+      "name": "contractAspectExportName",
+      "kind": "value",
+      "signature": "export declare function contractAspectExportName(specName: string): string;"
+    },
+    {
       "name": "ContractDiffChange",
       "kind": "type",
       "signature": "export interface ContractDiffChange {\n    readonly surface: ContractDiffSurface;\n    readonly kind: \"breaking\" | \"non-breaking\";\n    readonly code: string;\n    readonly path: string;\n    readonly message: string;\n}"
@@ -976,7 +991,7 @@
     {
       "name": "ContractValidatorSpec",
       "kind": "type",
-      "signature": "export interface ContractValidatorSpec {\n    readonly name: string;\n    readonly fields: readonly ContractFieldRuleSpec[];\n    readonly knownPaths?: readonly string[];\n    readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;\n    readonly target?: ContractTargetBinding;\n}"
+      "signature": "export interface ContractValidatorSpec {\n    readonly name: string;\n    readonly fields: readonly ContractFieldRuleSpec[];\n    readonly knownPaths?: readonly string[];\n    readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;\n    readonly target?: ContractTargetBinding;\n    readonly autoWeave?: boolean;\n    readonly origin?: \"config\" | \"inline\";\n    readonly sourceFile?: string;\n    readonly sourceLine?: number;\n}"
     },
     {
       "name": "ControllerFabricNode",
@@ -991,7 +1006,7 @@
     {
       "name": "ControllerFabricWeaveNode",
       "kind": "type",
-      "signature": "export interface ControllerFabricWeaveNode extends AspectOrderConfig {\n    readonly id?: string;\n    readonly aspect: StaticAspectRefSpec;\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly pathPrefixes?: readonly string[];\n    readonly auth?: readonly RouteAuth[];\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
+      "signature": "export interface ControllerFabricWeaveNode extends AspectOrderConfig {\n    readonly id?: string;\n    readonly aspect: StaticAspectRefSpec;\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly pathPrefixes?: readonly string[];\n    readonly auth?: readonly RouteAuth[];\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
       "name": "ControllerNode",
@@ -1751,7 +1766,7 @@
     {
       "name": "FabricWeaveConfig",
       "kind": "type",
-      "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly RouteAuth[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
+      "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly RouteAuth[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
       "name": "FeatureDatabaseSourceNode",
@@ -2311,7 +2326,7 @@
     {
       "name": "JobNode",
       "kind": "type",
-      "signature": "export interface JobNode {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: Scope;\n    input?: string;\n    output?: string;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", JobSchemaKind>>;\n    schemaImports?: Record<string, string>;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    queue?: string;\n    tenantScope?: \"required\" | \"none\";\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n    schedule?: JobScheduleNode;\n    experimental?: string;\n    file?: string;\n    line?: number;\n}"
+      "signature": "export interface JobNode {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: Scope;\n    input?: string;\n    output?: string;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", JobSchemaKind>>;\n    schemaImports?: Record<string, string>;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    queue?: string;\n    tenantScope?: \"required\" | \"none\";\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    contracts?: ContractFieldRuleSpec[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n    schedule?: JobScheduleNode;\n    experimental?: string;\n    file?: string;\n    line?: number;\n}"
     },
     {
       "name": "JobScheduleNode",
@@ -2456,7 +2471,7 @@
     {
       "name": "MaterializeAspectsOptions",
       "kind": "type",
-      "signature": "export interface MaterializeAspectsOptions {\n    readonly rootDir: string;\n    readonly projectDir?: string;\n    readonly defaultAspects?: DefaultAspectsConfig;\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n    readonly aspectRules?: AspectRulesMap;\n    readonly fabrics?: readonly FabricConfig[];\n    readonly stripConfigPolicies?: boolean;\n    readonly dryRun?: boolean;\n}"
+      "signature": "export interface MaterializeAspectsOptions {\n    readonly rootDir: string;\n    readonly projectDir?: string;\n    readonly outDir?: string;\n    readonly defaultAspects?: DefaultAspectsConfig;\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n    readonly aspectRules?: AspectRulesMap;\n    readonly fabrics?: readonly FabricConfig[];\n    readonly contracts?: readonly ContractValidatorSpec[];\n    readonly stripConfigPolicies?: boolean;\n    readonly dryRun?: boolean;\n}"
     },
     {
       "name": "MaterializeAspectsResult",
@@ -3159,9 +3174,19 @@
       "signature": "export declare function renderWebMcpModule(graph: ApplicationGraph, options?: {\n    readonly webMcp?: WebMcpOptions;\n    readonly catalog?: DataCatalogDocument;\n}): string;"
     },
     {
+      "name": "resolveAutoWovenContractRefsForGraph",
+      "kind": "value",
+      "signature": "export declare function resolveAutoWovenContractRefsForGraph(graph: ApplicationGraph, specs: readonly ContractValidatorSpec[] | undefined): ResolvedAutoWovenContracts;"
+    },
+    {
+      "name": "ResolvedAutoWovenContracts",
+      "kind": "type",
+      "signature": "export interface ResolvedAutoWovenContracts {\n    readonly byRoute: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly byCommand: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly byJob: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly allNames: ReadonlySet<string>;\n}"
+    },
+    {
       "name": "resolveDefaultAspects",
       "kind": "value",
-      "signature": "export declare function resolveDefaultAspects(graph: ApplicationGraph, defaultAspects: DefaultAspectsConfig | undefined, rootDir: string, aspectPolicies?: readonly AspectPolicyConfig[], aspectRules?: AspectRulesMap, options?: {\n    readonly strictExplicitAspectOrder?: boolean;\n}): Promise<{\n    graph: ApplicationGraph;\n    diagnostics: Diagnostic[];\n}>;"
+      "signature": "export declare function resolveDefaultAspects(graph: ApplicationGraph, defaultAspects: DefaultAspectsConfig | undefined, rootDir: string, aspectPolicies?: readonly AspectPolicyConfig[], aspectRules?: AspectRulesMap, options?: {\n    readonly strictExplicitAspectOrder?: boolean;\n    readonly contracts?: readonly ContractValidatorSpec[];\n}): Promise<{\n    graph: ApplicationGraph;\n    diagnostics: Diagnostic[];\n}>;"
     },
     {
       "name": "resolveEnvironmentBindings",
@@ -3266,7 +3291,7 @@
     {
       "name": "RouteNode",
       "kind": "type",
-      "signature": "export interface RouteNode {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: string[];\n    invalidateTags?: string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    body?: string;\n    params?: string;\n    query?: string;\n    headers?: string;\n    cookie?: string;\n    response?: string;\n    responses?: Record<string, string>;\n    sse?: string | Record<string, string>;\n    ndjson?: string;\n    effect?: EffectRouteNode;\n    effectMode?: \"simple\";\n    command?: string;\n    guards?: string[];\n    canMatch?: string[];\n    canDeactivate?: string[];\n    resolvers?: Record<string, string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    pathParams?: string[];\n    paramBindings?: string[];\n    queryBindings?: string[];\n    hasBodyBinding?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    title?: string;\n    data?: Record<string, unknown>;\n    handlerParams?: HandlerParamNode[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n}"
+      "signature": "export interface RouteNode {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: string[];\n    invalidateTags?: string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    body?: string;\n    params?: string;\n    query?: string;\n    headers?: string;\n    cookie?: string;\n    response?: string;\n    responses?: Record<string, string>;\n    sse?: string | Record<string, string>;\n    ndjson?: string;\n    effect?: EffectRouteNode;\n    effectMode?: \"simple\";\n    command?: string;\n    guards?: string[];\n    canMatch?: string[];\n    canDeactivate?: string[];\n    resolvers?: Record<string, string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    pathParams?: string[];\n    paramBindings?: string[];\n    queryBindings?: string[];\n    hasBodyBinding?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    title?: string;\n    data?: Record<string, unknown>;\n    handlerParams?: HandlerParamNode[];\n    aspects?: AspectRefNode[];\n    contracts?: ContractFieldRuleSpec[];\n    skipAspects?: AspectSkipNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    rebac?: RebacOperationContractNode;\n}"
     },
     {
       "name": "routeReturnProvenanceKey",
@@ -3362,6 +3387,11 @@
       "name": "scanQuerySql",
       "kind": "value",
       "signature": "export declare function scanQuerySql(sourceFile: ts.SourceFile, checker: ts.TypeChecker, file: string, strict: boolean): Promise<Diagnostic[]>;"
+    },
+    {
+      "name": "scanUnusedProjectStaticAspects",
+      "kind": "value",
+      "signature": "export declare function scanUnusedProjectStaticAspects(input: UnusedStaticAspectScanInput): Promise<Diagnostic[]>;"
     },
     {
       "name": "schemaFromSource",
@@ -3787,6 +3817,11 @@
       "name": "TypeSafetyScanOptions",
       "kind": "type",
       "signature": "export interface TypeSafetyScanOptions extends TypeSafetyOptions {\n    rootDir: string;\n    include?: readonly string[];\n    outDir?: string;\n    strict?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: readonly string[];\n}"
+    },
+    {
+      "name": "UnusedStaticAspectScanInput",
+      "kind": "type",
+      "signature": "export interface UnusedStaticAspectScanInput {\n    readonly graph: ApplicationGraph;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly defaultAspects?: DefaultAspectsConfig;\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n    readonly fabrics?: readonly FabricConfig[];\n}"
     },
     {
       "name": "validateContractsAgainstGraph",

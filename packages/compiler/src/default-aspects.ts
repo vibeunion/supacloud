@@ -9,6 +9,11 @@ import {
   type ExtractedStaticAspectMetadata,
 } from "./aspect-metadata-ast";
 import { lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
+import {
+  collectEffectiveContractSpecs,
+  resolveAutoWovenContractRefsForGraph,
+  type ContractValidatorSpec,
+} from "./contract-codegen";
 import { canonical } from "./delivery-files";
 import { collectModuleWovenAspects, expandCanonicalTokenAliases } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
@@ -176,6 +181,9 @@ function mergeAspectIntrinsicMetadata(
     ...(ref.intrinsicRequires === undefined && meta.intrinsicRequires !== undefined
       ? { intrinsicRequires: meta.intrinsicRequires }
       : {}),
+    ...(ref.intrinsicConflictsWith === undefined && meta.intrinsicConflictsWith !== undefined
+      ? { intrinsicConflictsWith: meta.intrinsicConflictsWith }
+      : {}),
     ...(ref.deps === undefined && meta.deps !== undefined ? { deps: meta.deps } : {}),
     ...(ref.dependencyOptions === undefined && meta.dependencyOptions !== undefined
       ? { dependencyOptions: meta.dependencyOptions }
@@ -190,6 +198,9 @@ async function hydrateExplicitAspectRef(
   rootDir: string,
   metaCache: AspectMetadataCache,
 ): Promise<AspectRefNode> {
+  if (ref.declaredBy === "contracts" || ref.importModule === "./contracts") {
+    return ref;
+  }
   if (ref.importModule) {
     const meta = await getCachedIntrinsicMetadata(
       projectRoot,
@@ -735,18 +746,26 @@ interface ResolvedPolicyEntry {
 type AspectTargetEligibilityContext =
   | {
       readonly kind: "route";
+      readonly moduleName: string;
+      readonly moduleTags: readonly string[];
       readonly method: RouteNode["method"];
       readonly auth?: RouteAuth;
+      readonly effectiveAuth: RouteAuth;
+      readonly streaming: boolean;
       readonly idempotencyRequired: boolean;
       readonly insideTransaction: boolean;
     }
   | {
       readonly kind: "command";
+      readonly moduleName: string;
+      readonly moduleTags: readonly string[];
       readonly idempotencyRequired: boolean;
       readonly insideTransaction: boolean;
     }
   | {
       readonly kind: "job";
+      readonly moduleName: string;
+      readonly moduleTags: readonly string[];
       readonly idempotencyRequired: boolean;
       readonly insideTransaction: boolean;
     };
@@ -756,8 +775,11 @@ interface AspectTargetContractContext {
   readonly moduleName: string;
   readonly moduleTags: readonly string[];
   readonly hasErrorMappings: boolean;
+  readonly hasInputSchema: boolean;
   readonly hasResponseSchema: boolean;
   readonly hasAudit: boolean;
+  readonly idempotencyRequired: boolean;
+  readonly insideTransaction: boolean;
   readonly isPublicAuth: boolean;
   readonly hasCacheTags: boolean;
 }
@@ -791,6 +813,13 @@ function evaluateSingleEligibilityFailure(
     }
   }
 
+  if (rule.forbidStreaming === true && targetCtx.kind === "route" && targetCtx.streaming) {
+    return {
+      reason: `forbidStreaming forbids weaving "${aspectName}" onto streaming (@Sse / @Ndjson / stream) route boundaries.`,
+      suggestion: `Remove "${aspectName}" from ${ownerLabel}, exclude streaming routes, or set ifEligible: true on the weave policy.`,
+    };
+  }
+
   if (rule.readOnlyOnly === true) {
     const isReadOnlyRoute =
       targetCtx.kind === "route"
@@ -818,11 +847,38 @@ function evaluateSingleEligibilityFailure(
     };
   }
 
-  if (rule.requireAuth === true && targetCtx.kind === "route" && targetCtx.auth === "public") {
+  if (rule.requireAuth === true && targetCtx.kind === "route" && (targetCtx.auth === "public" || targetCtx.effectiveAuth === "public")) {
     return {
       reason: `requireAuth forbids weaving "${aspectName}" onto an unauthenticated auth: "public" route.`,
       suggestion: `Require authentication/permission on ${ownerLabel} or narrow the aspect selector to exclude public routes.`,
     };
+  }
+
+  if (rule.allowedAuth && rule.allowedAuth.length > 0 && targetCtx.kind === "route" && !rule.allowedAuth.includes(targetCtx.effectiveAuth)) {
+    return {
+      reason: `effective auth "${targetCtx.effectiveAuth}" is not in allowedAuth [${rule.allowedAuth.join(", ")}].`,
+      suggestion: `Align ${ownerLabel} auth with [${rule.allowedAuth.join(", ")}] or narrow the aspect selector.`,
+    };
+  }
+
+  if (rule.requireModuleTags && rule.requireModuleTags.length > 0) {
+    const missing = rule.requireModuleTags.filter((tag) => !targetCtx.moduleTags.includes(tag));
+    if (missing.length > 0) {
+      return {
+        reason: `enclosing module "${targetCtx.moduleName}" is missing required tag(s) [${missing.join(", ")}].`,
+        suggestion: `Add tags [${rule.requireModuleTags.join(", ")}] to @Module("${targetCtx.moduleName}") or narrow the aspect selector.`,
+      };
+    }
+  }
+
+  if (rule.forbidModuleTags && rule.forbidModuleTags.length > 0) {
+    const hit = rule.forbidModuleTags.find((tag) => targetCtx.moduleTags.includes(tag));
+    if (hit !== undefined) {
+      return {
+        reason: `enclosing module "${targetCtx.moduleName}" carries forbidden tag "${hit}".`,
+        suggestion: `Exclude modules tagged "${hit}" from "${aspectName}" or remove the aspect from ${ownerLabel}.`,
+      };
+    }
   }
 
   return undefined;
@@ -903,6 +959,16 @@ function checkSingleTargetContractRule(
     return;
   }
 
+  if (contract.requireInputSchema === true && !contractCtx.hasInputSchema) {
+    report(
+      `requireInputSchema requires a concrete non-opaque input schema on ${ownerLabel}.`,
+      contractCtx.kind === "route"
+        ? `Declare body / params / query schema on ${ownerLabel} before weaving "${aspectName}".`
+        : `Declare an input TypeBox schema on ${ownerLabel} before weaving "${aspectName}".`,
+    );
+    return;
+  }
+
   if (contract.requireResponseSchema === true && !contractCtx.hasResponseSchema) {
     report(
       `requireResponseSchema requires a concrete non-opaque output/response schema on ${ownerLabel}.`,
@@ -921,6 +987,22 @@ function checkSingleTargetContractRule(
       contractCtx.kind === "command"
         ? `Add audit: "${contractCtx.moduleName}.<action>" to @Command on ${ownerLabel}.`
         : `Bind ${ownerLabel} to an audited @Command / feature transition, or remove "${aspectName}".`,
+    );
+    return;
+  }
+
+  if (contract.requireIdempotency === true && !contractCtx.idempotencyRequired) {
+    report(
+      `requireIdempotency requires idempotency: "required" on ${ownerLabel}.`,
+      `Declare idempotency: "required" on ${ownerLabel} before weaving "${aspectName}".`,
+    );
+    return;
+  }
+
+  if (contract.requireTransaction === true && !contractCtx.insideTransaction) {
+    report(
+      `requireTransaction requires transaction: "required" on ${ownerLabel}.`,
+      `Declare transaction: "required" on ${ownerLabel} (or bind a transactional @Command) before weaving "${aspectName}".`,
     );
     return;
   }
@@ -1396,9 +1478,123 @@ function emitExplicitAspectOrderViolationIfReordered(
   });
 }
 
+function checkAspectMutualExclusion(
+  pipeline: readonly AspectRefNode[],
+  policyByAspect: ReadonlyMap<string, AspectPolicyConfig>,
+  aspectRules: AspectRulesMap | undefined,
+  ownerLabel: string,
+  fallbackFile: string,
+  moduleFileByFabricId: ReadonlyMap<string, string>,
+  diagnostics: Diagnostic[],
+  explicitTarget?: {
+    readonly ownerKind: "module" | "route" | "command" | "job";
+    readonly ownerClass: string;
+    readonly routeHandler?: string;
+  },
+  alreadyReportedPairs?: Set<string>,
+): void {
+  if (pipeline.length < 2) return;
+  const mutexMeta = COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"];
+  const seenPairs = new Set<string>(alreadyReportedPairs ?? []);
+
+  const effectiveRoleOf = (ref: AspectRefNode): string | undefined =>
+    ref.role ?? BUILTIN_ASPECT_INTRINSIC_META[ref.name]?.role;
+
+  const conflictsFor = (ref: AspectRefNode): readonly string[] => {
+    const list: string[] = [];
+    for (const c of ref.intrinsicConflictsWith ?? []) list.push(c.trim());
+    for (const c of aspectRules?.[ref.name]?.conflictsWith ?? []) list.push(c.trim());
+    for (const c of policyByAspect.get(ref.name)?.conflictsWith ?? []) list.push(c.trim());
+    return list.filter(Boolean);
+  };
+
+  const buildFixFor = (candidate: AspectRefNode): DiagnosticFix | undefined => {
+    const isDirectExplicit =
+      explicitTarget !== undefined
+      && (candidate.binding === undefined || candidate.binding === "explicit")
+      && candidate.declaredBy !== "inherited"
+      && candidate.declaredBy !== "controller"
+      && candidate.declaredBy !== "module"
+      && !candidate.requiredBy;
+    if (isDirectExplicit && explicitTarget) {
+      return {
+        type: "remove_explicit_aspect",
+        targetFile: fallbackFile,
+        ownerKind: explicitTarget.ownerKind,
+        ownerClass: explicitTarget.ownerClass,
+        ...(explicitTarget.routeHandler ? { routeHandler: explicitTarget.routeHandler } : {}),
+        aspect: candidate.name,
+      };
+    }
+    const pol = policyByAspect.get(candidate.name);
+    if (pol?.fabricId) {
+      const targetFile = moduleFileByFabricId.get(pol.fabricId) ?? "supacloud.config.ts";
+      const targetModule = pol.fabricId.startsWith("module:")
+        ? pol.fabricId.slice("module:".length)
+        : pol.fabricId.startsWith("transitive-module:")
+          ? pol.fabricId.slice("transitive-module:".length)
+          : undefined;
+      const targetController = pol.fabricId.startsWith("controller:")
+        ? pol.fabricId.slice("controller:".length).split(".").pop()
+        : undefined;
+      return {
+        type: "remove_fabric_weave_rule",
+        targetFile,
+        policyId: pol.id,
+        fabricId: pol.fabricId,
+        ...(targetModule ? { targetModule } : {}),
+        ...(targetController ? { targetController } : {}),
+      };
+    }
+    if (pol) {
+      return {
+        type: "remove_aspect_policy",
+        targetFile: "supacloud.config.ts",
+        policyId: pol.id,
+      };
+    }
+    return undefined;
+  };
+
+  for (let i = 0; i < pipeline.length; i += 1) {
+    const left = pipeline[i]!;
+    const rules = conflictsFor(left);
+    if (rules.length === 0) continue;
+    for (let j = 0; j < pipeline.length; j += 1) {
+      if (i === j) continue;
+      const right = pipeline[j]!;
+      const rightRole = effectiveRoleOf(right);
+      const matchedSelector = rules.find((sel) =>
+        sel.startsWith("role:")
+          ? rightRole !== undefined && rightRole === sel.slice("role:".length)
+          : right.name === sel,
+      );
+      if (!matchedSelector) continue;
+      const pairKey = [left.name, right.name].sort().join("<>");
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      alreadyReportedPairs?.add(pairKey);
+      const fix = buildFixFor(right) ?? buildFixFor(left);
+      diagnostics.push({
+        severity: "error",
+        code: "aspect-mutual-exclusion-violation",
+        errorCode: mutexMeta?.code ?? "SC4053",
+        ...(mutexMeta ? { docsUrl: mutexMeta.docsUrl } : {}),
+        file: fallbackFile,
+        message: `Mutually exclusive aspects "${left.name}" and "${right.name}" cannot be woven onto ${ownerLabel} simultaneously (conflictsWith: "${matchedSelector}").`,
+        suggestion: `Remove or skip one of "${left.name}" / "${right.name}" on ${ownerLabel}, or narrow the conflicting policy/fabric selector.`,
+        ...(fix ? { fix } : {}),
+      });
+    }
+  }
+}
+
 async function weaveAspects(
   defaults: readonly AspectRefNode[],
   matchedPolicies: readonly ResolvedPolicyEntry[],
+  autoContractRefs: readonly AspectRefNode[] | undefined,
+  wovenModuleAspects: readonly AspectRefNode[] | undefined,
+  reportedModuleConflictPairs: ReadonlySet<string>,
   explicit: readonly AspectRefNode[] | undefined,
   skips: readonly AspectSkipNode[] | undefined,
   configuredNames: ReadonlySet<string>,
@@ -1552,11 +1748,16 @@ async function weaveAspects(
   // Tier 6: @Controller({ aspects })
   // Tier 7: operation-explicit @Get/@Post/@Command/@Job
   const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
+  const explicitNameSet = new Set(activeExplicit.map((r) => r.name));
+  const activeAutoContracts = (autoContractRefs ?? []).filter(
+    (ref) => !skipSet.has(ref.name) && !explicitNameSet.has(ref.name),
+  );
   const allOccurrences: TierAspectOccurrence[] = [
     ...defaults
       .filter((ref) => !skipSet.has(ref.name))
       .map((ref): TierAspectOccurrence => ({ tier: 0, ref })),
     ...tier1Policies.map((e): TierAspectOccurrence => ({ tier: 1, ref: e.ref, policy: e.policy })),
+    ...activeAutoContracts.map((ref): TierAspectOccurrence => ({ tier: 1, ref })),
     ...tier2TransitivePolicies.map((e): TierAspectOccurrence => ({ tier: 2, ref: e.ref, policy: e.policy })),
     ...tier3ModulePolicies.map((e): TierAspectOccurrence => ({ tier: 3, ref: e.ref, policy: e.policy })),
     ...activeExplicit
@@ -1715,7 +1916,20 @@ async function weaveAspects(
     }
   }
 
-  // 3. Apply deterministic Kahn topological sort over intrinsic + configured `before` / `after` constraints (`SC4034` on cycle)
+  // 3. Verify mutual-exclusion constraints (`conflictsWith` -> `SC4053`) across module + boundary pipeline
+  checkAspectMutualExclusion(
+    [...(wovenModuleAspects ?? []), ...combined],
+    policyByAspect,
+    aspectRules,
+    ownerLabel,
+    fallbackFile,
+    moduleFileByFabricId,
+    diagnostics,
+    explicitTarget,
+    new Set(reportedModuleConflictPairs),
+  );
+
+  // 4. Apply deterministic Kahn topological sort over intrinsic + configured `before` / `after` constraints (`SC4034` on cycle)
   const localOrderDiags: Diagnostic[] = [];
   const ordered = sortAspectsTopologically(
     combined,
@@ -1769,10 +1983,15 @@ export async function resolveDefaultAspects(
   rootDir: string,
   aspectPolicies?: readonly AspectPolicyConfig[],
   aspectRules?: AspectRulesMap,
-  options?: { readonly strictExplicitAspectOrder?: boolean },
+  options?: {
+    readonly strictExplicitAspectOrder?: boolean;
+    readonly contracts?: readonly ContractValidatorSpec[];
+  },
 ): Promise<{ graph: ApplicationGraph; diagnostics: Diagnostic[] }> {
   const diagnostics: Diagnostic[] = [];
   const strictExplicitOrder = options?.strictExplicitAspectOrder === true;
+  const effectiveContracts = collectEffectiveContractSpecs(graph, options?.contracts);
+  const autoWovenContracts = resolveAutoWovenContractRefsForGraph(graph, effectiveContracts);
   const routeSpecs = defaultAspects?.route ?? [];
   const commandSpecs = defaultAspects?.command ?? [];
   const jobSpecs = defaultAspects?.job ?? [];
@@ -1815,6 +2034,7 @@ export async function resolveDefaultAspects(
     && commandSpecs.length === 0
     && jobSpecs.length === 0
     && policies.length === 0
+    && autoWovenContracts.allNames.size === 0
     && !hasAnySkip
     && !hasAnyExplicitAspect
   ) {
@@ -1888,12 +2108,22 @@ export async function resolveDefaultAspects(
   const routeConfiguredNames = configuredNamesForTarget("route", routeSpecs, resolvedRouteDefaults);
   const commandConfiguredNames = configuredNamesForTarget("command", commandSpecs, resolvedCommandDefaults);
   const jobConfiguredNames = configuredNamesForTarget("job", jobSpecs, resolvedJobDefaults);
+  for (const refs of autoWovenContracts.byRoute.values()) {
+    for (const r of refs) routeConfiguredNames.add(r.name);
+  }
+  for (const refs of autoWovenContracts.byCommand.values()) {
+    for (const r of refs) commandConfiguredNames.add(r.name);
+  }
+  for (const refs of autoWovenContracts.byJob.values()) {
+    for (const r of refs) jobConfiguredNames.add(r.name);
+  }
 
   const modules = await Promise.all(graph.modules.map(async (mod) => {
     const moduleTags = mod.tags ?? [];
 
     // Hydrate cross-file explicit module-wide aspects, expand their prerequisites, and topologically sort them
     let wovenModuleAspects: AspectRefNode[] | undefined;
+    const reportedModuleConflictPairs = new Set<string>();
     if (mod.aspects && mod.aspects.length > 0) {
       const hydratedModAspects = await Promise.all(
         mod.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)),
@@ -1909,6 +2139,17 @@ export async function resolveDefaultAspects(
         diagnostics,
         `module ${mod.name}`,
         mod.file,
+      );
+      checkAspectMutualExclusion(
+        expandedModAspects,
+        new Map(),
+        aspectRules,
+        `module ${mod.name}`,
+        mod.file,
+        moduleFileByFabricId,
+        diagnostics,
+        { ownerKind: "module", ownerClass: mod.className },
+        reportedModuleConflictPairs,
       );
       const modOrderDiags: Diagnostic[] = [];
       wovenModuleAspects = sortAspectsTopologically(
@@ -1972,14 +2213,19 @@ export async function resolveDefaultAspects(
         const isTransactionalRoute =
           (route.command !== undefined && boundCommand?.transaction === "required")
           || featureTransition?.transaction === "required";
+        const routeIdempotencyRequired =
+          route.idempotency === "required"
+          || featureTransition?.idempotency === "required"
+          || boundCommand?.idempotency === "required";
         const targetCtx: AspectTargetEligibilityContext = {
           kind: "route",
+          moduleName: mod.name,
+          moduleTags,
           method: route.method,
           ...(route.auth !== undefined ? { auth: route.auth } : {}),
-          idempotencyRequired:
-            route.idempotency === "required"
-            || featureTransition?.idempotency === "required"
-            || boundCommand?.idempotency === "required",
+          effectiveAuth,
+          streaming: isStreamingRoute,
+          idempotencyRequired: routeIdempotencyRequired,
           insideTransaction:
             route.command !== undefined && boundCommand?.transaction === "required",
         };
@@ -1989,6 +2235,11 @@ export async function resolveDefaultAspects(
           moduleName: mod.name,
           moduleTags,
           hasErrorMappings: (route.effect?.errors?.length ?? 0) > 0,
+          hasInputSchema:
+            (route.body !== undefined && route.schemaKinds?.body !== "opaque")
+            || (route.params !== undefined && route.schemaKinds?.params !== "opaque")
+            || (route.query !== undefined && route.schemaKinds?.query !== "opaque")
+            || Boolean(boundCommand?.input),
           hasResponseSchema:
             (route.response !== undefined && route.schemaKinds?.response !== "opaque")
             || (route.responses !== undefined && Object.keys(route.responses).length > 0)
@@ -1999,7 +2250,9 @@ export async function resolveDefaultAspects(
             || featureTransition?.audit?.trim()
             || (boundCommand?.branches && boundCommand.branches.length > 0 && boundCommand.branches.every((b) => Boolean(b.audit?.trim()))),
           ),
-          isPublicAuth: route.auth === "public",
+          idempotencyRequired: routeIdempotencyRequired,
+          insideTransaction: isTransactionalRoute,
+          isPublicAuth: effectiveAuth === "public",
           hasCacheTags: isReadRoute
             ? (route.tags?.length ?? 0) > 0
             : (route.invalidateTags?.length ?? 0) > 0
@@ -2012,6 +2265,7 @@ export async function resolveDefaultAspects(
         const hydratedExplicit = route.aspects
           ? await Promise.all(route.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
           : undefined;
+        const autoRouteContracts = autoWovenContracts.byRoute.get(`${mod.name}::${ctrl.className}::${route.handler}`);
         const matchedPolicies = resolvedPolicies.filter((entry) => {
           if (
             entry.policy.fabricId?.startsWith("controller:")
@@ -2034,6 +2288,9 @@ export async function resolveDefaultAspects(
         const woven = await weaveAspects(
           resolvedRouteDefaults,
           matchedPolicies,
+          autoRouteContracts,
+          wovenModuleAspects,
+          reportedModuleConflictPairs,
           hydratedExplicit,
           route.skipAspects,
           routeConfiguredNames,
@@ -2065,8 +2322,18 @@ export async function resolveDefaultAspects(
       const isTransactionalCmd =
         cmd.transaction === "required"
         || (cmd.branches?.some((b) => b.transaction === "required") ?? false);
+      const hasBoundRouteBodySchema = mod.controllers.some((c) =>
+        c.routes.some(
+          (r) =>
+            (r.command === cmd.name || r.command === cmd.className)
+            && r.body !== undefined
+            && r.schemaKinds?.body !== "opaque",
+        ),
+      );
       const targetCtx: AspectTargetEligibilityContext = {
         kind: "command",
+        moduleName: mod.name,
+        moduleTags,
         idempotencyRequired: cmd.idempotency === "required",
         insideTransaction: isTransactionalCmd,
       };
@@ -2075,11 +2342,14 @@ export async function resolveDefaultAspects(
         moduleName: mod.name,
         moduleTags,
         hasErrorMappings: false,
-        hasResponseSchema: false,
+        hasInputSchema: Boolean(cmd.input) || hasBoundRouteBodySchema,
+        hasResponseSchema: Boolean(cmd.output),
         hasAudit: Boolean(
           cmd.audit?.trim()
           || (cmd.branches && cmd.branches.length > 0 && cmd.branches.every((b) => Boolean(b.audit?.trim()))),
         ),
+        idempotencyRequired: cmd.idempotency === "required",
+        insideTransaction: isTransactionalCmd,
         isPublicAuth: false,
         hasCacheTags: Boolean(
           mod.featureSpec?.transitions.some(
@@ -2093,6 +2363,7 @@ export async function resolveDefaultAspects(
       const hydratedExplicit = cmd.aspects
         ? await Promise.all(cmd.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
         : undefined;
+      const autoCmdContracts = autoWovenContracts.byCommand.get(`${mod.name}::${cmd.className}::${cmd.name}`);
       const matchedPolicies = resolvedPolicies.filter((entry) =>
         matchesAspectPolicy(entry.policy, {
           target: "command",
@@ -2106,6 +2377,9 @@ export async function resolveDefaultAspects(
       const woven = await weaveAspects(
         resolvedCommandDefaults,
         matchedPolicies,
+        autoCmdContracts,
+        wovenModuleAspects,
+        reportedModuleConflictPairs,
         hydratedExplicit,
         cmd.skipAspects,
         commandConfiguredNames,
@@ -2137,6 +2411,8 @@ export async function resolveDefaultAspects(
       : await Promise.all(mod.jobs.map(async (job) => {
           const targetCtx: AspectTargetEligibilityContext = {
             kind: "job",
+            moduleName: mod.name,
+            moduleTags,
             idempotencyRequired: job.idempotency === "required",
             insideTransaction: false,
           };
@@ -2145,8 +2421,11 @@ export async function resolveDefaultAspects(
             moduleName: mod.name,
             moduleTags,
             hasErrorMappings: false,
+            hasInputSchema: Boolean(job.input !== undefined && job.schemaKinds?.input !== "opaque"),
             hasResponseSchema: Boolean(job.output !== undefined && job.schemaKinds?.output !== "opaque"),
             hasAudit: false,
+            idempotencyRequired: job.idempotency === "required",
+            insideTransaction: false,
             isPublicAuth: false,
             hasCacheTags: false,
           };
@@ -2156,6 +2435,7 @@ export async function resolveDefaultAspects(
           const hydratedExplicit = job.aspects
             ? await Promise.all(job.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
             : undefined;
+          const autoJobContracts = autoWovenContracts.byJob.get(`${mod.name}::${job.className}::${job.name}`);
           const matchedPolicies = resolvedPolicies.filter((entry) =>
             matchesAspectPolicy(entry.policy, {
               target: "job",
@@ -2169,6 +2449,9 @@ export async function resolveDefaultAspects(
           const woven = await weaveAspects(
             resolvedJobDefaults,
             matchedPolicies,
+            autoJobContracts,
+            wovenModuleAspects,
+            reportedModuleConflictPairs,
             hydratedExplicit,
             job.skipAspects,
             jobConfiguredNames,

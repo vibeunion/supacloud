@@ -934,6 +934,12 @@ async function run(): Promise<void> {
       resolvedRoot,
       effectivePolicies,
       compileDefaults.aspectRules,
+      {
+        ...(compileDefaults.strictExplicitAspectOrder !== undefined
+          ? { strictExplicitAspectOrder: compileDefaults.strictExplicitAspectOrder }
+          : {}),
+        ...(compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {}),
+      },
     );
     return {
       ...woven.graph,
@@ -1261,10 +1267,12 @@ async function run(): Promise<void> {
         const result = await materializeProjectAspects({
           rootDir: resolvedRoot,
           projectDir,
+          outDir: resolvedOut,
           ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
           ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
           ...(compileDefaults.aspectRules ? { aspectRules: compileDefaults.aspectRules } : {}),
           ...(compileDefaults.fabrics ? { fabrics: compileDefaults.fabrics } : {}),
+          ...(compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {}),
           dryRun,
           stripConfigPolicies: stripConfig,
         });

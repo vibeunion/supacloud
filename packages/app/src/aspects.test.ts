@@ -582,6 +582,7 @@ test("defineStaticAspect, defineInjectableAspect, and built-in aspects expose in
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   });
 

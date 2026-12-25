@@ -518,7 +518,7 @@ test("enriched contract codegen: hoisted patterns, bounds, formats, uniqueItems,
     const asp = mod.createScheduleWindowContractAspect();
     expect(asp[Symbol.for("supacloud.staticAspectMeta")]).toEqual({
       effectKind: "guard",
-      role: "custom",
+      role: "contract",
     });
 
     const okObj = { ok: true };

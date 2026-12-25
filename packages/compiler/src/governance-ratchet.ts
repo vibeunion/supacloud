@@ -1029,6 +1029,26 @@ function collectGraphBoundarySchemas(graph: ApplicationGraph): Map<string, Colle
       }
     }
 
+    for (const cmd of mod.commands) {
+      const owner = `command:${mod.name}.${cmd.name}`;
+      for (const field of ["input", "output"] as const) {
+        const sym = cmd[field];
+        if (!sym) continue;
+        const exactKey = routeSchemaGraphKey(cmd.schemaImports?.[sym], sym);
+        const opaque = graph.routeSchemaSkips?.[exactKey] === "opaque";
+        const schema = opaque ? undefined : resolveExpanded(cmd.schemaImports, sym);
+        entries.set(`${owner}::${field}`, {
+          owner,
+          boundary: field,
+          slot: field,
+          symbol: sym,
+          opaque,
+          ...(schema === undefined ? {} : { schema }),
+          file: cmd.file ?? mod.file,
+        });
+      }
+    }
+
     for (const job of mod.jobs ?? []) {
       const owner = `job:${mod.name}.${job.name}`;
       for (const field of ["input", "output"] as const) {
@@ -1043,6 +1063,7 @@ function collectGraphBoundarySchemas(graph: ApplicationGraph): Map<string, Colle
           symbol: sym,
           opaque,
           ...(schema === undefined ? {} : { schema }),
+          ...(job.file ? { file: job.file } : { file: mod.file }),
         });
       }
     }
@@ -1065,6 +1086,9 @@ export function checkSchemaContractRatchet(
       for (const route of ctrl.routes) {
         activeOwners.add(`${route.method} ${joinRoutePaths(ctrl.path, route.path)}`);
       }
+    }
+    for (const cmd of mod.commands) {
+      activeOwners.add(`command:${mod.name}.${cmd.name}`);
     }
     for (const job of mod.jobs ?? []) {
       activeOwners.add(`job:${mod.name}.${job.name}`);
@@ -1355,6 +1379,57 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               suggestion: "Keep error-level enforcement on existing architectureRules entries.",
             });
           }
+          if (astStringOf(obj.get("kind")) === "layer-architecture") {
+            if (astBooleanOf(obj.get("allowSameLayer")) === false && astBooleanOf(currObj.get("allowSameLayer")) !== false) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected relaxing allowSameLayer: false on layer-architecture rule "${id}".`,
+                suggestion: "Keep intra-layer isolation intact on existing layer-architecture rules.",
+              });
+            }
+            const baseLayers = astArrayOf(obj.get("layers")) ?? [];
+            const currLayers = astArrayOf(currObj.get("layers")) ?? [];
+            const currLayerByName = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
+            for (const lNode of currLayers) {
+              const lObj = astObjectOf(lNode);
+              const lName = astStringOf(lObj?.get("name"));
+              if (lObj && lName) currLayerByName.set(lName, lObj);
+            }
+            for (const bNode of baseLayers) {
+              const bLayer = astObjectOf(bNode);
+              const lName = astStringOf(bLayer?.get("name"));
+              if (!bLayer || !lName) continue;
+              const cLayer = currLayerByName.get(lName);
+              if (!cLayer) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected removing layer "${lName}" from layer-architecture rule "${id}".`,
+                  suggestion: "Preserve existing architectural layers and resolve cross-layer dependencies cleanly.",
+                });
+                continue;
+              }
+              const bAllowed = astStringSetOf(bLayer.get("mayDependOnLayers")) ?? new Set<string>();
+              const cAllowed = astStringSetOf(cLayer.get("mayDependOnLayers")) ?? new Set<string>();
+              for (const addedLayer of cAllowed) {
+                if (!bAllowed.has(addedLayer)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected widening layer "${lName}" mayDependOnLayers with "${addedLayer}" on rule "${id}".`,
+                    suggestion: "Keep layer dependency edges acyclic and narrow instead of adding upward layer edges.",
+                  });
+                }
+              }
+            }
+          }
           if (astStringOf(obj.get("kind")) === "code-metrics") {
             const baseThresh = astObjectOf(obj.get("thresholds"));
             const currThresh = astObjectOf(currObj.get("thresholds"));
@@ -1602,7 +1677,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           const baseRuleObj = astObjectOf(baseRuleNode);
           const currRuleObj = astObjectOf(currRuleNode);
           if (baseRuleObj && currRuleObj) {
-            for (const subKey of ["eligibility", "requireTargetContract", "requires", "before", "after"] as const) {
+            for (const subKey of ["eligibility", "requireTargetContract", "requires", "before", "after", "conflictsWith"] as const) {
               if (baseRuleObj.has(subKey) && !currRuleObj.has(subKey)) {
                 diagnostics.push({
                   severity: "error",
@@ -2256,8 +2331,25 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             }
           }
         }
-        if ((baseCtrl.fabric.weave?.length ?? 0) > 0 && (currCtrl.fabric?.weave?.length ?? 0) === 0) {
-          droppedCtrl.push("weave");
+        if (baseCtrl.fabric.weave && baseCtrl.fabric.weave.length > 0) {
+          const currCtrlWeave = currCtrl.fabric?.weave ?? [];
+          if (currCtrlWeave.length === 0) {
+            droppedCtrl.push("weave");
+          } else {
+            const currKeys = new Set(
+              currCtrlWeave.map((w, idx) => w.id?.trim() || `route:${w.aspect.name}#${String(idx)}`),
+            );
+            const currAspects = new Set(currCtrlWeave.map((w) => w.aspect.name));
+            for (const [idx, bw] of baseCtrl.fabric.weave.entries()) {
+              const exactKey = bw.id?.trim() || `route:${bw.aspect.name}#${String(idx)}`;
+              if (bw.id ? !currKeys.has(exactKey) : !currAspects.has(bw.aspect.name)) {
+                droppedCtrl.push(`weave(${bw.id ?? bw.aspect.name})`);
+              }
+            }
+          }
+        }
+        if ((baseCtrl.fabric.verify?.requireOperationAspects?.length ?? 0) > (currCtrl.fabric?.verify?.requireOperationAspects?.length ?? 0)) {
+          droppedCtrl.push("verify.requireOperationAspects");
         }
         if (droppedCtrl.length > 0) {
           diagnostics.push({
@@ -2269,6 +2361,67 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             suggestion: "Preserve colocated @Controller({ fabric }) architecture and weave contracts.",
           });
         }
+      }
+    }
+
+    // Colocated @Get/@Post/@Command/@Job({ contracts }) anti-weakening ratchet (SC4230)
+    const checkColocatedContracts = (
+      ownerLabel: string,
+      file: string,
+      baseRules: readonly { readonly path: string; readonly phase?: string }[] | undefined,
+      currRules: readonly { readonly path: string; readonly phase?: string }[] | undefined,
+    ): void => {
+      if (!baseRules || baseRules.length === 0) return;
+      if (!currRules || currRules.length === 0) {
+        diagnostics.push({
+          severity: "error",
+          code: "ratchet-governance-downgrade",
+          errorCode: "SC4230",
+          file,
+          message: `Governance ratchet rejected removal of colocated contracts from ${ownerLabel}.`,
+          suggestion: "Preserve colocated contracts rules on existing route, command, and job boundaries.",
+        });
+        return;
+      }
+      const currKeys = new Set(currRules.map((r) => `${r.phase ?? "precondition"}:${r.path}`));
+      for (const br of baseRules) {
+        const key = `${br.phase ?? "precondition"}:${br.path}`;
+        if (!currKeys.has(key)) {
+          diagnostics.push({
+            severity: "error",
+            code: "ratchet-governance-downgrade",
+            errorCode: "SC4230",
+            file,
+            message: `Governance ratchet rejected dropping colocated contract rule "${key}" from ${ownerLabel}.`,
+            suggestion: "Keep existing colocated contract field assertions intact.",
+          });
+        }
+      }
+    };
+    for (const baseMod of input.baseGraph.modules) {
+      const currMod = input.currentGraph.modules.find((m) => m.name === baseMod.name);
+      if (!currMod) continue;
+      for (const baseCtrl of baseMod.controllers) {
+        const currCtrl = currMod.controllers.find((c) => c.className === baseCtrl.className);
+        if (!currCtrl) continue;
+        for (const baseRoute of baseCtrl.routes) {
+          const currRoute = currCtrl.routes.find(
+            (r) => r.method === baseRoute.method && r.path === baseRoute.path,
+          );
+          if (!currRoute) continue;
+          const op = `${baseRoute.method} ${joinRoutePaths(baseCtrl.path, baseRoute.path)}`;
+          checkColocatedContracts(`route ${op}`, currCtrl.file, baseRoute.contracts, currRoute.contracts);
+        }
+      }
+      for (const baseCmd of baseMod.commands) {
+        const currCmd = currMod.commands.find((c) => c.name === baseCmd.name);
+        if (!currCmd) continue;
+        checkColocatedContracts(`command ${baseCmd.name}`, currCmd.file ?? currMod.file, baseCmd.contracts, currCmd.contracts);
+      }
+      for (const baseJob of baseMod.jobs ?? []) {
+        const currJob = (currMod.jobs ?? []).find((j) => j.name === baseJob.name);
+        if (!currJob) continue;
+        checkColocatedContracts(`job ${baseJob.name}`, currJob.file ?? currMod.file, baseJob.contracts, currJob.contracts);
       }
     }
 

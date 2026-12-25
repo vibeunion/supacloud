@@ -277,6 +277,14 @@ COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = {
   code: "SC4052",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052`,
 };
+COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = {
+  code: "SC4053",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053`,
+};
+COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = {
+  code: "SC4054",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054`,
+};
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
@@ -312,6 +320,10 @@ COMPILER_DIAGNOSTIC_CODES["arch-require-queue-governance"] = {
 COMPILER_DIAGNOSTIC_CODES["arch-code-metrics-threshold"] = {
   code: "SC4249",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4249`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"] = {
+  code: "SC4250",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4250`,
 };
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",

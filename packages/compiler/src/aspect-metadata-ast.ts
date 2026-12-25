@@ -12,6 +12,7 @@ import type {
   AspectSemanticRole,
   AspectTargetContractConfig,
   DependencyOptions,
+  RouteAuth,
   RouteNode,
   Scope,
   StaticAspectJsonValue,
@@ -32,6 +33,7 @@ export type ExtractedAspectIntrinsicMeta = Pick<
   | "intrinsicEligibility"
   | "intrinsicTargetContract"
   | "intrinsicRequires"
+  | "intrinsicConflictsWith"
   | "stateful"
 >;
 
@@ -45,8 +47,10 @@ const VALID_ROLES = new Set<AspectSemanticRole>([
   "redaction",
   "timeout",
   "authz",
+  "contract",
   "custom",
 ]);
+const VALID_ROUTE_AUTH = new Set<RouteAuth>(["public", "authenticated", "permission"]);
 const VALID_TARGETS = new Set<AspectPolicyTarget>(["route", "command", "job"]);
 const VALID_HTTP_METHODS = new Set<RouteNode["method"]>([
   "GET",
@@ -87,6 +91,7 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   },
   readCacheAspect: {
@@ -100,6 +105,7 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   },
   createRedactionAspect: { effectKind: "interceptor", role: "redaction" },
@@ -149,7 +155,7 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
     },
   },
-  createContractAspect: { effectKind: "guard", role: "custom" },
+  createContractAspect: { effectKind: "guard", role: "contract" },
   createMetricsAspect: { effectKind: "observer", role: "telemetry" },
   injectableReadCacheAspect: {
     effectKind: "interceptor",
@@ -163,6 +169,7 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   },
   injectableCacheInvalidationAspect: {
@@ -519,6 +526,11 @@ function parseEligibilityObject(obj: ts.ObjectLiteralExpression): AspectEligibil
   const forbidInsideTransaction = readBooleanProp(obj, "forbidInsideTransaction");
   const requireIdempotency = readBooleanProp(obj, "requireIdempotency");
   const requireAuth = readBooleanProp(obj, "requireAuth");
+  const forbidStreaming = readBooleanProp(obj, "forbidStreaming");
+  const rawAllowedAuth = readStringArrayProp(obj, "allowedAuth");
+  const allowedAuth = rawAllowedAuth?.filter((a): a is RouteAuth => VALID_ROUTE_AUTH.has(a as RouteAuth));
+  const requireModuleTags = readStringArrayProp(obj, "requireModuleTags");
+  const forbidModuleTags = readStringArrayProp(obj, "forbidModuleTags");
 
   if (
     (!allowedTargets || allowedTargets.length === 0)
@@ -527,6 +539,10 @@ function parseEligibilityObject(obj: ts.ObjectLiteralExpression): AspectEligibil
     && forbidInsideTransaction === undefined
     && requireIdempotency === undefined
     && requireAuth === undefined
+    && forbidStreaming === undefined
+    && (!allowedAuth || allowedAuth.length === 0)
+    && (!requireModuleTags || requireModuleTags.length === 0)
+    && (!forbidModuleTags || forbidModuleTags.length === 0)
   ) {
     return undefined;
   }
@@ -537,13 +553,20 @@ function parseEligibilityObject(obj: ts.ObjectLiteralExpression): AspectEligibil
     ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
     ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
     ...(requireAuth !== undefined ? { requireAuth } : {}),
+    ...(forbidStreaming !== undefined ? { forbidStreaming } : {}),
+    ...(allowedAuth && allowedAuth.length > 0 ? { allowedAuth } : {}),
+    ...(requireModuleTags && requireModuleTags.length > 0 ? { requireModuleTags } : {}),
+    ...(forbidModuleTags && forbidModuleTags.length > 0 ? { forbidModuleTags } : {}),
   };
 }
 
 function parseTargetContractObject(obj: ts.ObjectLiteralExpression): AspectTargetContractConfig | undefined {
   const requireErrorMappings = readBooleanProp(obj, "requireErrorMappings");
+  const requireInputSchema = readBooleanProp(obj, "requireInputSchema");
   const requireResponseSchema = readBooleanProp(obj, "requireResponseSchema");
   const requireAudit = readBooleanProp(obj, "requireAudit");
+  const requireIdempotency = readBooleanProp(obj, "requireIdempotency");
+  const requireTransaction = readBooleanProp(obj, "requireTransaction");
   const requireModuleTags = readStringArrayProp(obj, "requireModuleTags");
   const forbidPublicAuth = readBooleanProp(obj, "forbidPublicAuth");
   const requireCacheTags = readBooleanProp(obj, "requireCacheTags");
@@ -551,8 +574,11 @@ function parseTargetContractObject(obj: ts.ObjectLiteralExpression): AspectTarge
 
   if (
     requireErrorMappings === undefined
+    && requireInputSchema === undefined
     && requireResponseSchema === undefined
     && requireAudit === undefined
+    && requireIdempotency === undefined
+    && requireTransaction === undefined
     && (!requireModuleTags || requireModuleTags.length === 0)
     && forbidPublicAuth === undefined
     && requireCacheTags === undefined
@@ -562,8 +588,11 @@ function parseTargetContractObject(obj: ts.ObjectLiteralExpression): AspectTarge
   }
   return {
     ...(requireErrorMappings !== undefined ? { requireErrorMappings } : {}),
+    ...(requireInputSchema !== undefined ? { requireInputSchema } : {}),
     ...(requireResponseSchema !== undefined ? { requireResponseSchema } : {}),
     ...(requireAudit !== undefined ? { requireAudit } : {}),
+    ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+    ...(requireTransaction !== undefined ? { requireTransaction } : {}),
     ...(requireModuleTags && requireModuleTags.length > 0 ? { requireModuleTags } : {}),
     ...(forbidPublicAuth !== undefined ? { forbidPublicAuth } : {}),
     ...(requireCacheTags !== undefined ? { requireCacheTags } : {}),
@@ -900,6 +929,7 @@ export async function extractStaticAspectMetadataFromExpression(
     : undefined;
   const stateful = statefulReason ? { reason: statefulReason } : undefined;
   const intrinsicRequires = parseRequiresArray(metaArg, sf, options.projectRoot);
+  const intrinsicConflictsWith = readStringArrayProp(metaArg, "conflictsWith");
 
   let diFields: Pick<ExtractedAspectIntrinsicMeta, "diScope" | "deps" | "dependencyOptions"> = {};
   if (leaf === "defineInjectableAspect" || leaf === "defineInjectableAspectFactory") {
@@ -939,6 +969,7 @@ export async function extractStaticAspectMetadataFromExpression(
     ...(intrinsicEligibility ? { intrinsicEligibility } : {}),
     ...(intrinsicTargetContract ? { intrinsicTargetContract } : {}),
     ...(intrinsicRequires ? { intrinsicRequires } : {}),
+    ...(intrinsicConflictsWith ? { intrinsicConflictsWith } : {}),
     ...(stateful ? { stateful } : {}),
     ...diFields,
   };

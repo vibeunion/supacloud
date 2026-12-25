@@ -1905,6 +1905,93 @@ export function parseSuppressDiagnostics(
   return suppressions;
 }
 
+const ALLOWED_INLINE_CONTRACT_KEYS = new Set([
+  "path",
+  "phase",
+  "required",
+  "notEmpty",
+  "trimmed",
+  "minLength",
+  "maxLength",
+  "min",
+  "max",
+  "exclusiveMin",
+  "exclusiveMax",
+  "multipleOf",
+  "integer",
+  "positive",
+  "nonNegative",
+  "email",
+  "uuid",
+  "url",
+  "phone",
+  "uniqueItems",
+  "pattern",
+  "oneOf",
+  "notOneOf",
+  "lessThanField",
+  "lessThanOrEqualField",
+  "greaterThanField",
+  "greaterThanOrEqualField",
+  "equalsField",
+  "notEqualsField",
+  "message",
+]);
+
+export async function parseInlineContracts(
+  expression: Expression | undefined,
+  ctx: AnalysisContext,
+  owner: string,
+): Promise<import("./contract-codegen").ContractFieldRuleSpec[]> {
+  if (!expression) return [];
+  const invalidMeta = COMPILER_DIAGNOSTIC_CODES["contract-invalid-rule"];
+  const reportInvalid = (node: ts.Node, message: string): void => {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "contract-invalid-rule",
+      ...(invalidMeta ? { errorCode: invalidMeta.code, docsUrl: invalidMeta.docsUrl } : {}),
+      file: sourcePath(ctx.rootDir, node.getSourceFile().fileName),
+      line: lineOf(node),
+      message,
+      suggestion: 'Use static object literals [{ path: "amount", required: true, positive: true }] on contracts.',
+    });
+  };
+  if (!ts.isArrayLiteralExpression(expression)) {
+    reportInvalid(expression, `${owner} 的 contracts 必须是静态数组字面量`);
+    return [];
+  }
+  const out: import("./contract-codegen").ContractFieldRuleSpec[] = [];
+  for (const el of expression.elements) {
+    if (ts.isSpreadElement(el) || !ts.isObjectLiteralExpression(el)) {
+      reportInvalid(el, `${owner} 的 contracts 条目必须是静态对象字面量`);
+      continue;
+    }
+    const parsed = await extractStaticAspectJsonLiteral(el);
+    if (!parsed.ok || parsed.value === null || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+      reportInvalid(el, `${owner} 的 contracts 条目必须完全由编译期静态字面量组成`);
+      continue;
+    }
+    const rec = parsed.value as Readonly<Record<string, StaticAspectJsonValue>>;
+    const unknownKey = Object.keys(rec).find((k) => !ALLOWED_INLINE_CONTRACT_KEYS.has(k));
+    if (unknownKey) {
+      reportInvalid(el, `${owner} 的 contracts 条目包含不支持的属性 "${unknownKey}"`);
+      continue;
+    }
+    const pathVal = rec["path"];
+    if (typeof pathVal !== "string" || pathVal.trim().length === 0) {
+      reportInvalid(el, `${owner} 的 contracts 条目必须提供非空字符串字面量 path`);
+      continue;
+    }
+    const phaseVal = rec["phase"];
+    if (phaseVal !== undefined && phaseVal !== "precondition" && phaseVal !== "postcondition") {
+      reportInvalid(el, `${owner} 的 contracts 条目 phase 仅支持 "precondition" | "postcondition"`);
+      continue;
+    }
+    out.push(rec as unknown as import("./contract-codegen").ContractFieldRuleSpec);
+  }
+  return out;
+}
+
 const VALID_CODE_METRICS_KEYS = [
   "maxModuleLinesOfCode",
   "maxControllerLinesOfCode",
@@ -2208,7 +2295,7 @@ export async function parseControllerFabric(
         const rawRoles = readNonEmptyStringArray(el, "requireRoles", rLabel);
         if (rawRoles === null) return undefined;
         const requireRoles = rawRoles?.filter((r): r is AspectSemanticRole =>
-          ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+          ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "contract", "custom"].includes(r),
         );
         const skipPublicRoutes = booleanProp(el, "skipPublicRoutes");
         const exemptCommandBoundRoutes = booleanProp(el, "exemptCommandBoundRoutes");
@@ -2274,6 +2361,7 @@ export async function parseControllerFabric(
               "after",
               "eligibility",
               "requires",
+              "conflictsWith",
               "requireTargetContract",
             ].includes(propertyName(prop.name)),
         )
@@ -2321,6 +2409,8 @@ export async function parseControllerFabric(
       if (before === null) return undefined;
       const after = readNonEmptyStringArray(rawEntry, "after", label);
       if (after === null) return undefined;
+      const conflictsWith = readNonEmptyStringArray(rawEntry, "conflictsWith", label);
+      if (conflictsWith === null) return undefined;
 
       let eligibility: AspectEligibilityConfig | undefined;
       const eligExpr = getProp(rawEntry, "eligibility");
@@ -2338,6 +2428,14 @@ export async function parseControllerFabric(
         const forbidInsideTransaction = booleanProp(eligExpr, "forbidInsideTransaction");
         const requireIdempotency = booleanProp(eligExpr, "requireIdempotency");
         const requireAuth = booleanProp(eligExpr, "requireAuth");
+        const forbidStreaming = booleanProp(eligExpr, "forbidStreaming");
+        const rawAllowedAuth = readNonEmptyStringArray(eligExpr, "allowedAuth", `${label}.eligibility`);
+        if (rawAllowedAuth === null) return undefined;
+        const allowedAuth = rawAllowedAuth?.filter((a): a is RouteAuth => a === "public" || a === "authenticated" || a === "permission");
+        const eligRequireTags = readNonEmptyStringArray(eligExpr, "requireModuleTags", `${label}.eligibility`);
+        if (eligRequireTags === null) return undefined;
+        const eligForbidTags = readNonEmptyStringArray(eligExpr, "forbidModuleTags", `${label}.eligibility`);
+        if (eligForbidTags === null) return undefined;
         eligibility = {
           ...(allowedTargets && allowedTargets.length > 0 ? { allowedTargets } : {}),
           ...(eligHttpMethods && eligHttpMethods.length > 0 ? { httpMethods: eligHttpMethods } : {}),
@@ -2345,6 +2443,10 @@ export async function parseControllerFabric(
           ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
           ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
           ...(requireAuth !== undefined ? { requireAuth } : {}),
+          ...(forbidStreaming !== undefined ? { forbidStreaming } : {}),
+          ...(allowedAuth && allowedAuth.length > 0 ? { allowedAuth } : {}),
+          ...(eligRequireTags && eligRequireTags.length > 0 ? { requireModuleTags: eligRequireTags } : {}),
+          ...(eligForbidTags && eligForbidTags.length > 0 ? { forbidModuleTags: eligForbidTags } : {}),
         };
       }
 
@@ -2372,8 +2474,11 @@ export async function parseControllerFabric(
           return reportInvalid(contractExpr, `${label}.requireTargetContract 必须是静态对象字面量`);
         }
         const requireErrorMappings = booleanProp(contractExpr, "requireErrorMappings");
+        const requireInputSchema = booleanProp(contractExpr, "requireInputSchema");
         const requireResponseSchema = booleanProp(contractExpr, "requireResponseSchema");
         const requireAudit = booleanProp(contractExpr, "requireAudit");
+        const cRequireIdempotency = booleanProp(contractExpr, "requireIdempotency");
+        const requireTransaction = booleanProp(contractExpr, "requireTransaction");
         const requireModuleTags = readNonEmptyStringArray(contractExpr, "requireModuleTags", `${label}.requireTargetContract`);
         if (requireModuleTags === null) return undefined;
         const forbidPublicAuth = booleanProp(contractExpr, "forbidPublicAuth");
@@ -2381,8 +2486,11 @@ export async function parseControllerFabric(
         const cMsg = stringLiteralProp(contractExpr, "message")?.trim();
         requireTargetContract = {
           ...(requireErrorMappings !== undefined ? { requireErrorMappings } : {}),
+          ...(requireInputSchema !== undefined ? { requireInputSchema } : {}),
           ...(requireResponseSchema !== undefined ? { requireResponseSchema } : {}),
           ...(requireAudit !== undefined ? { requireAudit } : {}),
+          ...(cRequireIdempotency !== undefined ? { requireIdempotency: cRequireIdempotency } : {}),
+          ...(requireTransaction !== undefined ? { requireTransaction } : {}),
           ...(requireModuleTags ? { requireModuleTags } : {}),
           ...(forbidPublicAuth !== undefined ? { forbidPublicAuth } : {}),
           ...(requireCacheTags !== undefined ? { requireCacheTags } : {}),
@@ -2404,6 +2512,7 @@ export async function parseControllerFabric(
         ...(after ? { after } : {}),
         ...(eligibility ? { eligibility } : {}),
         ...(requires ? { requires } : {}),
+        ...(conflictsWith ? { conflictsWith } : {}),
         ...(requireTargetContract ? { requireTargetContract } : {}),
       });
     }

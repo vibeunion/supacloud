@@ -18,7 +18,7 @@ import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
  * Command transaction/permission/receipt/audit ledger invariants (`SC4001`–`SC4037`),
  * tenant cache isolation (`SC4044`), transactional external storage writes (`SC4046`),
  * unprotected storage buckets (`SC4047`), aspect immutability (`SC4051`), suppression
- * self-bypass (`SC4052`), read-cache on write (`SC4105`), controller write SQL (`SC4203`),
+ * self-bypass (`SC4052`), aspect mutual exclusion (`SC4053`), read-cache on write (`SC4105`), controller write SQL (`SC4203`),
  * client write bypass (`SC4206`), governance ratchets (`SC4230`–`SC4236`), and compiled
  * schema/feature contracts (`SC6xxx`, `SC8xxx`) are NEVER suppressible.
  */
@@ -29,6 +29,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4048", // queue-topology-mismatch
   "SC4049", // outbox-job-schema-mismatch
   "SC4050", // invalid-image-preset
+  "SC4054", // unused-static-aspect
   "SC4101", // aot-codec-unsupported
   "SC4102", // aot-schema-fallback / sql-unknown-table
   "SC4103", // sql-unknown-column
@@ -61,6 +62,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4247", // client-cjs-default-import
   "SC4248", // vite-env-dts-drift
   "SC4249", // arch-code-metrics-threshold
+  "SC4250", // arch-layer-violation
   "SC5001", // unused-root-provider
   "SC9001",
   "SC9002",

@@ -548,6 +548,7 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
               })),
             }
           : {}),
+        ...(weave.conflictsWith !== undefined ? { conflictsWith: [...weave.conflictsWith] } : {}),
         ...(weave.requireTargetContract !== undefined
           ? { requireTargetContract: weave.requireTargetContract }
           : {}),
@@ -793,6 +794,7 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
                 })),
               }
             : {}),
+          ...(weave.conflictsWith !== undefined ? { conflictsWith: [...weave.conflictsWith] } : {}),
           ...(weave.requireTargetContract !== undefined
             ? { requireTargetContract: weave.requireTargetContract }
             : {}),
@@ -957,6 +959,7 @@ export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
                 })),
               }
             : {}),
+          ...(weave.conflictsWith !== undefined ? { conflictsWith: [...weave.conflictsWith] } : {}),
           ...(weave.requireTargetContract !== undefined
             ? { requireTargetContract: weave.requireTargetContract }
             : {}),
@@ -1241,8 +1244,25 @@ function validateGovernanceConfig(config: {
         "forbid-sync-heavy-media",
         "require-queue-governance",
         "code-metrics",
+        "layer-architecture",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
+      }
+      if (rule["kind"] === "layer-architecture") {
+        const layers = rule["layers"];
+        if (!Array.isArray(layers) || layers.length === 0) {
+          throw new Error(`architectureRules "${rule["id"]}" (layer-architecture) requires a non-empty layers array.`);
+        }
+        for (const [lIdx, layer] of (layers as unknown[]).entries()) {
+          if (
+            !isRecord(layer)
+            || typeof layer["name"] !== "string"
+            || !layer["name"].trim()
+            || Object.keys(layer).some((k) => !["name", "modules", "matchTags", "mayDependOnLayers"].includes(k))
+          ) {
+            throw new Error(`architectureRules "${rule["id"]}" layers[${lIdx}] requires non-empty name and optional modules/matchTags/mayDependOnLayers.`);
+          }
+        }
       }
     }
   }
@@ -1377,6 +1397,10 @@ function validateGovernanceConfig(config: {
         "forbidInsideTransaction",
         "requireIdempotency",
         "requireAuth",
+        "forbidStreaming",
+        "allowedAuth",
+        "requireModuleTags",
+        "forbidModuleTags",
       ].includes(k))
     ) {
       throw new Error(`${label} eligibility contains unsupported or dynamic properties.`);
@@ -1399,7 +1423,21 @@ function validateGovernanceConfig(config: {
         throw new Error(`${label} eligibility.httpMethods must be a non-empty array of valid uppercase HTTP methods.`);
       }
     }
-    for (const boolKey of ["readOnlyOnly", "forbidInsideTransaction", "requireIdempotency", "requireAuth"] as const) {
+    if (elig["allowedAuth"] !== undefined) {
+      if (
+        !Array.isArray(elig["allowedAuth"])
+        || elig["allowedAuth"].length === 0
+        || (elig["allowedAuth"] as unknown[]).some((a) => typeof a !== "string" || !VALID_ROUTE_AUTH.has(a as RouteAuth))
+      ) {
+        throw new Error(`${label} eligibility.allowedAuth must be a non-empty array of "public" | "authenticated" | "permission".`);
+      }
+    }
+    for (const tagArrKey of ["requireModuleTags", "forbidModuleTags"] as const) {
+      if (elig[tagArrKey] !== undefined && (!isStrings(elig[tagArrKey]) || elig[tagArrKey].length === 0)) {
+        throw new Error(`${label} eligibility.${tagArrKey} must be a non-empty string array.`);
+      }
+    }
+    for (const boolKey of ["readOnlyOnly", "forbidInsideTransaction", "requireIdempotency", "requireAuth", "forbidStreaming"] as const) {
       if (elig[boolKey] !== undefined && typeof elig[boolKey] !== "boolean") {
         throw new Error(`${label} eligibility.${boolKey} must be boolean.`);
       }
@@ -1503,8 +1541,11 @@ function validateGovernanceConfig(config: {
       !isPlainRecord(contract)
       || Object.keys(contract).some((k) => ![
         "requireErrorMappings",
+        "requireInputSchema",
         "requireResponseSchema",
         "requireAudit",
+        "requireIdempotency",
+        "requireTransaction",
         "requireModuleTags",
         "forbidPublicAuth",
         "requireCacheTags",
@@ -1515,8 +1556,11 @@ function validateGovernanceConfig(config: {
     }
     for (const bKey of [
       "requireErrorMappings",
+      "requireInputSchema",
       "requireResponseSchema",
       "requireAudit",
+      "requireIdempotency",
+      "requireTransaction",
       "forbidPublicAuth",
       "requireCacheTags",
     ] as const) {
@@ -1531,6 +1575,12 @@ function validateGovernanceConfig(config: {
       throw new Error(`${label} requireTargetContract.message must be a non-empty string.`);
     }
     return contract as AspectTargetContractConfig;
+  };
+  const validateConflictsWithArray = (val: unknown, label: string): void => {
+    if (val === undefined) return;
+    if (!isStrings(val) || val.length === 0) {
+      throw new Error(`${label} conflictsWith must be a non-empty array of aspect names or "role:<role>" strings.`);
+    }
   };
 
   const seenPolicyIds = new Set<string>();
@@ -1551,11 +1601,12 @@ function validateGovernanceConfig(config: {
           "after",
           "eligibility",
           "requires",
+          "conflictsWith",
           "requireTargetContract",
           "fabricId",
         ].includes(key))
       ) {
-        throw new Error("Each aspectPolicies entry must be a static object with id, target, aspect, and optional match/ifEligible/before/after/eligibility/requires/requireTargetContract.");
+        throw new Error("Each aspectPolicies entry must be a static object with id, target, aspect, and optional match/ifEligible/before/after/eligibility/requires/conflictsWith/requireTargetContract.");
       }
       const id = entry["id"];
       if (typeof id !== "string" || !id.trim()) {
@@ -1587,6 +1638,7 @@ function validateGovernanceConfig(config: {
         throw new Error(`aspectPolicies "${trimmedId}" ifEligible must be boolean.`);
       }
       validateOrderFields(entry, `aspectPolicies "${trimmedId}"`);
+      validateConflictsWithArray(entry["conflictsWith"], `aspectPolicies "${trimmedId}"`);
       if (entry["eligibility"] !== undefined) {
         validateEligibilityObject(entry["eligibility"], `aspectPolicies "${trimmedId}"`);
       }
@@ -1604,10 +1656,11 @@ function validateGovernanceConfig(config: {
       throw new Error("aspectRules must be a static plain object keyed by aspect name.");
     }
     for (const [aspectName, rule] of Object.entries(config.aspectRules)) {
-      if (!aspectName.trim() || !isPlainRecord(rule) || Object.keys(rule).some((k) => !["before", "after", "eligibility", "requires", "requireTargetContract"].includes(k))) {
+      if (!aspectName.trim() || !isPlainRecord(rule) || Object.keys(rule).some((k) => !["before", "after", "eligibility", "requires", "conflictsWith", "requireTargetContract"].includes(k))) {
         throw new Error(`Invalid aspectRules entry for "${aspectName}".`);
       }
       validateOrderFields(rule, `aspectRules["${aspectName}"]`);
+      validateConflictsWithArray(rule["conflictsWith"], `aspectRules["${aspectName}"]`);
       if (rule["eligibility"] !== undefined) {
         validateEligibilityObject(rule["eligibility"], `aspectRules["${aspectName}"]`);
       }
@@ -1844,6 +1897,7 @@ function validateGovernanceConfig(config: {
               "after",
               "eligibility",
               "requires",
+              "conflictsWith",
               "requireTargetContract",
             ].includes(k))
           ) {
@@ -1907,6 +1961,7 @@ function validateGovernanceConfig(config: {
             }
           }
           validateOrderFields(wEntry, `fabrics "${fabricId}" weave[${wIdx}]`);
+          validateConflictsWithArray(wEntry["conflictsWith"], `fabrics "${fabricId}" weave[${wIdx}]`);
           if (wEntry["eligibility"] !== undefined) {
             validateEligibilityObject(wEntry["eligibility"], `fabrics "${fabricId}" weave[${wIdx}]`);
           }

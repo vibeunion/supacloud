@@ -1,5 +1,5 @@
 import { expandNonRecursiveJsonRefs, routeSchemaGraphKey } from "./route-schema-aot";
-import type { ApplicationGraph, Diagnostic } from "./types";
+import type { ApplicationGraph, AspectRefNode, Diagnostic } from "./types";
 import { joinRoutePaths } from "./util";
 
 export type ContractFieldPrimitiveKind =
@@ -63,8 +63,16 @@ export interface ContractValidatorSpec {
   readonly knownPaths?: readonly string[];
   /** Optional explicit primitive field types keyed by contract path (verified for SC6015 rule-type compatibility). */
   readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;
-  /** Optional compile-time binding to a Graph route or job TypeBox schema (`SC6014` path existence & `SC6015` type compatibility). */
+  /** Optional compile-time binding to a Graph route, command, or job TypeBox schema (`SC6014` path existence & `SC6015` type compatibility). */
   readonly target?: ContractTargetBinding;
+  /** When true (default whenever `target` is bound), automatically weaves `create<Pascal>ContractAspect()` into `generated/application.ts` without `src -> generated` circular imports. */
+  readonly autoWeave?: boolean;
+  /** Provenance discriminator distinguishing `supacloud.config.ts` contracts from colocated `@Get/@Post/@Command/@Job({ contracts })`. */
+  readonly origin?: "config" | "inline";
+  /** Optional source file path for colocated contract diagnostics. */
+  readonly sourceFile?: string;
+  /** Optional 1-indexed source line for colocated contract diagnostics. */
+  readonly sourceLine?: number;
 }
 
 export interface CompiledContractValidatorArtifact {
@@ -543,7 +551,7 @@ const __EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
 const __UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const __URL_RE = /^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i;
 const __PHONE_RE = /^\\+?[1-9]\\d{6,14}$/;
-const __CONTRACT_STATIC_META = Object.freeze({ effectKind: "guard" as const, role: "custom" as const });
+const __CONTRACT_STATIC_META = Object.freeze({ effectKind: "guard" as const, role: "contract" as const });
 const __CONTRACT_META_SYMBOL = Symbol.for("supacloud.staticAspectMeta");`;
 
 /**
@@ -558,6 +566,10 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
   const pascal = `${safeName.charAt(0).toUpperCase()}${safeName.slice(1)}`;
   const validatorExportName = `validate${pascal}Contract`;
   const aspectExportName = `create${pascal}ContractAspect`;
+  const locFields = {
+    ...(spec.sourceFile ? { file: spec.sourceFile } : {}),
+    ...(spec.sourceLine !== undefined ? { line: spec.sourceLine } : {}),
+  };
   const diagnostics: Diagnostic[] = [];
   const validRules: ContractFieldRuleSpec[] = [];
   const knownSet = spec.knownPaths ? new Set(spec.knownPaths) : null;
@@ -568,6 +580,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
         severity: "error",
         code: "contract-invalid-rule",
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+        ...locFields,
         message: `Invalid contract field path syntax "${rule.path}". Use dot-separated identifiers with optional [] array segments.`,
       });
       continue;
@@ -578,6 +591,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
         severity: "error",
         code: "contract-invalid-rule",
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+        ...locFields,
         message: `Invalid contract rule on "${rule.path}": ${boundErr}.`,
       });
       continue;
@@ -587,6 +601,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
         severity: "error",
         code: "contract-unknown-field",
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+        ...locFields,
         message: `Contract rule path "${rule.path}" does not exist in known contract schema paths.`,
       });
       continue;
@@ -600,6 +615,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
           severity: "error",
           code: "contract-invalid-rule",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          ...locFields,
           message: `Invalid cross-field target "${peerPath}" for ${key} on "${rule.path}".`,
         });
         peerInvalid = true;
@@ -610,6 +626,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
           severity: "error",
           code: "contract-invalid-rule",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          ...locFields,
           message: `Cross-field rule ${key} on "${rule.path}" cannot compare a field against itself.`,
         });
         peerInvalid = true;
@@ -620,6 +637,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
           severity: "error",
           code: "contract-unknown-field",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+          ...locFields,
           message: `Cross-field rule ${key} target "${peerPath}" does not exist in known contract schema paths.`,
         });
         peerInvalid = true;
@@ -638,6 +656,7 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
           severity: "error",
           code: "contract-invalid-rule",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          ...locFields,
           message: `Invalid contract rule on "${rule.path}": ${typeErr}.`,
         });
         continue;
@@ -952,12 +971,14 @@ export function validateContractsAgainstGraph(
     const target = spec.target;
     if (!target || (!target.route && !target.command && !target.job)) continue;
     const boundCount = [target.route, target.command, target.job].filter(Boolean).length;
+    const diagLineField = spec.sourceLine !== undefined ? { line: spec.sourceLine } : {};
     if (boundCount > 1) {
       diagnostics.push({
         severity: "error",
         code: "contract-invalid-rule",
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
-        file: "supacloud.config.ts",
+        file: spec.sourceFile ?? "supacloud.config.ts",
+        ...diagLineField,
         message: `Contract validator "${spec.name}" must bind exactly one of target.route, target.command, or target.job.`,
       });
       continue;
@@ -971,7 +992,7 @@ export function validateContractsAgainstGraph(
     const postTable: ExtractedSchemaPathTable = { fieldTypes: new Map(), openPrefixes: [], hasClosedRoot: false };
     let hasPreSchema = false;
     let hasPostSchema = false;
-    let diagFile = "supacloud.config.ts";
+    let diagFile = spec.sourceFile ?? "supacloud.config.ts";
 
     if (target.route) {
       const needle = target.route.trim();
@@ -1167,6 +1188,7 @@ export function validateContractsAgainstGraph(
           code: "contract-unknown-field",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
           file: diagFile,
+          ...diagLineField,
           message: `Contract "${spec.name}" (${phase}) path "${rule.path}" does not exist on ${targetDesc} schema.`,
           suggestion: `Available ${phase} schema paths: ${[...table.fieldTypes.keys()].slice(0, 12).join(", ") || "(none)"}.`,
         });
@@ -1184,6 +1206,7 @@ export function validateContractsAgainstGraph(
             code: "contract-unknown-field",
             ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
             file: diagFile,
+            ...diagLineField,
             message: `Contract "${spec.name}" (${phase}) cross-field ${key} target "${peerPath}" does not exist on ${targetDesc} schema.`,
           });
           peerMissing = true;
@@ -1203,6 +1226,7 @@ export function validateContractsAgainstGraph(
           code: "contract-invalid-rule",
           ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
           file: diagFile,
+          ...diagLineField,
           message: `Contract "${spec.name}" (${phase}) rule on "${rule.path}" is incompatible with ${targetDesc} schema: ${typeErr}.`,
         });
       }
@@ -1210,4 +1234,212 @@ export function validateContractsAgainstGraph(
   }
 
   return diagnostics;
+}
+
+function sanitizeContractIdentifierSegment(raw: string): string {
+  const cleaned = raw
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!cleaned) return "item";
+  return /^[0-9]/.test(cleaned) ? `n_${cleaned}` : cleaned;
+}
+
+export function contractAspectExportName(specName: string): string {
+  const safeName = specName.trim();
+  if (!IDENT_RE.test(safeName)) {
+    throw new TypeError(`contractAspectExportName: invalid TypeScript identifier "${specName}"`);
+  }
+  const pascal = `${safeName.charAt(0).toUpperCase()}${safeName.slice(1)}`;
+  return `create${pascal}ContractAspect`;
+}
+
+/**
+ * Merges project-configured `contracts` with colocated `@Get/@Post/@Command/@Job({ contracts })`
+ * declarations from `ApplicationGraph` into deterministic `ContractValidatorSpec[]` entries
+ * ready for `generated/contracts.ts` emission, schema verification (`SC6014`/`SC6015`),
+ * and zero-import auto-weaving into `generated/application.ts`.
+ */
+export function collectEffectiveContractSpecs(
+  graph: ApplicationGraph,
+  configuredSpecs?: readonly ContractValidatorSpec[],
+): ContractValidatorSpec[] {
+  const out: ContractValidatorSpec[] = [...(configuredSpecs ?? [])];
+  const usedNames = new Set<string>(out.map((s) => s.name.trim()).filter(Boolean));
+  const allocUniqueName = (base: string): string => {
+    let candidate = base;
+    let suffix = 2;
+    while (usedNames.has(candidate)) {
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    usedNames.add(candidate);
+    return candidate;
+  };
+
+  for (const mod of graph.modules) {
+    const modSeg = sanitizeContractIdentifierSegment(mod.name);
+    for (const ctrl of mod.controllers) {
+      const ctrlSeg = sanitizeContractIdentifierSegment(ctrl.className);
+      for (const route of ctrl.routes) {
+        if (!route.contracts || route.contracts.length === 0) continue;
+        const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+        const name = allocUniqueName(
+          `inline_${modSeg}_${ctrlSeg}_${sanitizeContractIdentifierSegment(route.handler)}`,
+        );
+        out.push({
+          name,
+          fields: route.contracts,
+          target: { module: mod.name, route: opName },
+          autoWeave: true,
+          origin: "inline",
+          sourceFile: ctrl.file,
+        });
+      }
+    }
+    for (const cmd of mod.commands) {
+      if (!cmd.contracts || cmd.contracts.length === 0) continue;
+      const name = allocUniqueName(
+        `inline_${modSeg}_cmd_${sanitizeContractIdentifierSegment(cmd.className)}`,
+      );
+      out.push({
+        name,
+        fields: cmd.contracts,
+        target: { module: mod.name, command: cmd.name },
+        autoWeave: true,
+        origin: "inline",
+        sourceFile: cmd.file ?? mod.file,
+        ...(cmd.line !== undefined ? { sourceLine: cmd.line } : {}),
+      });
+    }
+    for (const job of mod.jobs ?? []) {
+      if (!job.contracts || job.contracts.length === 0) continue;
+      const name = allocUniqueName(
+        `inline_${modSeg}_job_${sanitizeContractIdentifierSegment(job.className)}`,
+      );
+      out.push({
+        name,
+        fields: job.contracts,
+        target: { module: mod.name, job: job.name },
+        autoWeave: true,
+        origin: "inline",
+        sourceFile: job.file ?? mod.file,
+        ...(job.line !== undefined ? { sourceLine: job.line } : {}),
+      });
+    }
+  }
+
+  return out;
+}
+
+export interface ResolvedAutoWovenContracts {
+  readonly byRoute: ReadonlyMap<string, readonly AspectRefNode[]>;
+  readonly byCommand: ReadonlyMap<string, readonly AspectRefNode[]>;
+  readonly byJob: ReadonlyMap<string, readonly AspectRefNode[]>;
+  readonly allNames: ReadonlySet<string>;
+}
+
+/**
+ * Resolves bound `ContractValidatorSpec` entries (`autoWeave !== false`) to static
+ * `AspectRefNode` bindings (`importModule: "./contracts"`, `role: "contract"`, `effectKind: "guard"`)
+ * keyed by target route, command, and job.
+ */
+export function resolveAutoWovenContractRefsForGraph(
+  graph: ApplicationGraph,
+  specs: readonly ContractValidatorSpec[] | undefined,
+): ResolvedAutoWovenContracts {
+  const byRoute = new Map<string, AspectRefNode[]>();
+  const byCommand = new Map<string, AspectRefNode[]>();
+  const byJob = new Map<string, AspectRefNode[]>();
+  const allNames = new Set<string>();
+  if (!specs || specs.length === 0) {
+    return { byRoute, byCommand, byJob, allNames };
+  }
+
+  const appendRef = (map: Map<string, AspectRefNode[]>, key: string, ref: AspectRefNode): void => {
+    const list = map.get(key) ?? [];
+    if (!list.some((r) => r.name === ref.name)) {
+      list.push(ref);
+      map.set(key, list);
+      allNames.add(ref.name);
+    }
+  };
+
+  for (const spec of specs) {
+    if (spec.autoWeave === false) continue;
+    const target = spec.target;
+    if (!target) continue;
+    const boundCount = [target.route, target.command, target.job].filter(Boolean).length;
+    if (boundCount !== 1) continue;
+    const safeName = spec.name.trim();
+    if (!IDENT_RE.test(safeName)) continue;
+
+    const aspectName = contractAspectExportName(safeName);
+    const policyId = spec.origin === "inline"
+      ? `inline-contract:${safeName}`
+      : `contract:${safeName}`;
+    const ref: AspectRefNode = {
+      name: aspectName,
+      expression: `${aspectName}()`,
+      importModule: "./contracts",
+      factoryArgs: [],
+      binding: "policy",
+      declaredBy: "contracts",
+      policyId,
+      effectKind: "guard",
+      role: "contract",
+    };
+
+    const candidateModules = target.module
+      ? graph.modules.filter((m) => m.name === target.module || m.className === target.module)
+      : graph.modules;
+
+    if (target.route) {
+      const needle = target.route.trim();
+      let matched = false;
+      for (const mod of candidateModules) {
+        for (const ctrl of mod.controllers) {
+          for (const route of ctrl.routes) {
+            const fullPath = joinRoutePaths(ctrl.path, route.path);
+            const opName = `${route.method} ${fullPath}`;
+            if (opName === needle || fullPath === needle) {
+              appendRef(byRoute, `${mod.name}::${ctrl.className}::${route.handler}`, ref);
+              matched = true;
+              break;
+            }
+          }
+          if (matched) break;
+        }
+        if (matched) break;
+      }
+    } else if (target.command) {
+      const needle = target.command.trim();
+      let matched = false;
+      for (const mod of candidateModules) {
+        for (const cmd of mod.commands) {
+          if (cmd.name === needle || cmd.className === needle) {
+            appendRef(byCommand, `${mod.name}::${cmd.className}::${cmd.name}`, ref);
+            matched = true;
+            break;
+          }
+        }
+        if (matched) break;
+      }
+    } else if (target.job) {
+      const needle = target.job.trim();
+      let matched = false;
+      for (const mod of candidateModules) {
+        for (const job of mod.jobs ?? []) {
+          if (job.name === needle || job.className === needle) {
+            appendRef(byJob, `${mod.name}::${job.className}::${job.name}`, ref);
+            matched = true;
+            break;
+          }
+        }
+        if (matched) break;
+      }
+    }
+  }
+
+  return { byRoute, byCommand, byJob, allNames };
 }

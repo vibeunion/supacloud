@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
-import { scanAspectImmutability } from "./aspect-immutability";
+import { scanAspectImmutability, scanUnusedProjectStaticAspects } from "./aspect-immutability";
 import { lintClientDataQueries } from "./client-query-lint";
 import { lintClientCjsInterop } from "./client-web-governance";
 import { computeApplicationCodeMetrics } from "./code-metrics";
@@ -90,6 +90,13 @@ export async function runDeepGovernanceChecks(input: {
     ...lintAspectUsage(graph),
     ...lintEffectErrorExhaustiveness(graph),
     ...(await scanAspectImmutability(serverFiles)),
+    ...(await scanUnusedProjectStaticAspects({
+      graph,
+      sourceFiles: serverFiles,
+      ...(options.defaultAspects ? { defaultAspects: options.defaultAspects } : {}),
+      ...(options.aspectPolicies ? { aspectPolicies: options.aspectPolicies } : {}),
+      ...(options.fabrics ? { fabrics: options.fabrics } : {}),
+    })),
   ];
 
   const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);

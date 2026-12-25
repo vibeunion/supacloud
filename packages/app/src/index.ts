@@ -33,6 +33,7 @@ export type {
   InjectableAspectFactory,
   InjectableAspectOptions,
   InjectableAspectRuntimeMeta,
+  InlineContractFieldRule,
   ModuleFabricAspectRefSpec,
   ModuleFabricImporterRule,
   ModuleFabricNamingConventionRule,
