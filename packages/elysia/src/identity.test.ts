@@ -2,7 +2,7 @@ import type { CompiledRouteRegistrar } from "./index";
 import { testInvoker } from "./testing";
 import { beforeAll, expect, test } from "bun:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { createApplication, createSupAuthRequestContext, requireTrustedIdentity, type CompiledModule, type SupAuthContextOptions } from "./index";
+import { ApplicationError, createApplication, createSupAuthRequestContext, requireTrustedIdentity, type CompiledModule, type SupAuthAccess, type SupAuthContextOptions } from "./index";
 
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
 let resolveKey: ReturnType<typeof createLocalJWKSet>;
@@ -131,4 +131,54 @@ test("actual HTTP handlers run only for verified users with access to the curren
   active = false;
   expect((await app.handle(request(credential))).status).toBe(403);
   expect(calls).toBe(1);
+});
+
+test("resolveAccess receives verified claims, preserves custom TAccess properties, exposes sessionId, and rethrows public ApplicationError", async () => {
+  interface ExtendedAccess extends SupAuthAccess {
+    readonly email: string;
+    readonly roleName: string;
+  }
+  let observedSid: unknown;
+  const resolveCtx = createSupAuthRequestContext<ExtendedAccess>({
+    issuer,
+    audience: "enterprise",
+    clientId: "app-a",
+    projectId: "app-a",
+    jwksUrl: "https://identity.example/auth/v1/.well-known/jwks.json",
+    keyResolver: resolveKey,
+    resolveAccess: async (identity, _req, claims) => {
+      observedSid = claims["sid"];
+      if (claims["suspended"] === true) {
+        throw new ApplicationError("Account suspended", { status: 403, code: "ACCOUNT_SUSPENDED" });
+      }
+      return {
+        projectId: "app-a",
+        tenantId: "tenant-a",
+        permissions: ["profile:write", "profile:write"],
+        email: `${identity.subject}@example.com`,
+        roleName: "owner",
+      };
+    },
+  });
+
+  const signed = await token({ sid: "sess_verified_01" });
+  const ctx = await resolveCtx(request(signed));
+  expect(observedSid).toBe("sess_verified_01");
+  expect(ctx.identity.sessionId).toBe("sess_verified_01");
+  expect(JSON.stringify(ctx.identity)).not.toContain(signed);
+  expect(requireTrustedIdentity(ctx).accessToken).toBe(signed);
+  expect(ctx.access).toEqual({
+    projectId: "app-a",
+    tenantId: "tenant-a",
+    permissions: ["profile:write"],
+    email: "person@example.com",
+    roleName: "owner",
+  });
+  expect(Object.isFrozen(ctx.access)).toBe(true);
+
+  const suspendedToken = await token({ sid: "sess_2", suspended: true });
+  await expect(resolveCtx(request(suspendedToken))).rejects.toMatchObject({
+    status: 403,
+    code: "ACCOUNT_SUSPENDED",
+  });
 });

@@ -97,13 +97,14 @@ export type HttpTelemetryObserver = (event: Readonly<HttpTelemetryEvent>) => voi
 
 const requestIds = new WeakMap<Request, string>();
 const requestTraces = new WeakMap<Request, HttpTraceContext>();
+let hasTelemetryEntries = false;
 
 export function httpRequestId(request: Request): string | undefined {
-  return requestIds.get(request);
+  return hasTelemetryEntries ? requestIds.get(request) : undefined;
 }
 
 export function httpTraceContext(request: Request): HttpTraceContext | undefined {
-  return requestTraces.get(request);
+  return hasTelemetryEntries ? requestTraces.get(request) : undefined;
 }
 
 export function beginHttpRequestTelemetry(request: Request): {
@@ -124,6 +125,7 @@ export function beginHttpRequestTelemetry(request: Request): {
     traceFlags: ctx.traceFlags,
     traceparent: formatTraceparent(ctx),
   };
+  hasTelemetryEntries = true;
   requestIds.set(request, requestId);
   requestTraces.set(request, trace);
   return {
@@ -160,11 +162,32 @@ export function createOtlpHttpTelemetryObserver(
   };
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function safeHeaderValue(value: string | null, maxLength: number): string | undefined {
-  if (!value || value.length > maxLength || /[\u0000-\u001f\u007f]/u.test(value)) {
+  if (!value || value.length > maxLength || hasControlChar(value)) {
     return undefined;
   }
   return value;
+}
+
+export function resolveRequestCorrelationIds(request: Request): {
+  readonly requestId: string;
+  readonly idempotencyKey: string | undefined;
+} {
+  const headers = request.headers;
+  const requestId = httpRequestId(request)
+    ?? safeHeaderValue(headers.get(EXECUTION_ID_HEADER), 256)
+    ?? safeHeaderValue(headers.get("x-request-id"), 256)
+    ?? crypto.randomUUID();
+  const idempotencyKey = safeHeaderValue(headers.get(IDEMPOTENCY_KEY_HEADER), 512);
+  return { requestId, idempotencyKey };
 }
 
 function bearerToken(request: Request): string | undefined {
@@ -204,14 +227,7 @@ export const createSupaCloudRequestContext = (
     1_024,
   );
   const accessToken = subject ? bearerToken(request) : undefined;
-  const requestId = httpRequestId(request)
-    ?? safeHeaderValue(request.headers.get(EXECUTION_ID_HEADER), 256)
-    ?? safeHeaderValue(request.headers.get("x-request-id"), 256)
-    ?? crypto.randomUUID();
-  const idempotencyKey = safeHeaderValue(
-    request.headers.get(IDEMPOTENCY_KEY_HEADER),
-    512,
-  );
+  const { requestId, idempotencyKey } = resolveRequestCorrelationIds(request);
 
   const identity: TrustedRequestIdentity = {
     authenticated: subject !== undefined,
