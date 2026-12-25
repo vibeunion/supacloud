@@ -534,6 +534,23 @@ try {
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `${mdText}\n`);
   }
+  if (process.env.GITHUB_ACTIONS === "true") {
+    const meta = {
+      generatedAt: report.generatedAt,
+      gitSha: report.gitSha,
+      host: report.host,
+      configuration: report.configuration,
+      compiledArtifacts: report.compiledArtifacts,
+    };
+    console.log(`::notice title=PG18 Auth Benchmark Metadata::${JSON.stringify(meta)}`);
+    for (const scenario of scenarios) {
+      const scRows = summaryRows
+        .filter((r) => r.scenario === scenario.id)
+        .sort((a, b) => b.rpsMedian - a.rpsMedian)
+        .map(({ samples: _samples, ...rest }) => rest);
+      console.log(`::notice title=PG18 Auth Benchmark (${scenario.id})::${JSON.stringify(scRows)}`);
+    }
+  }
   console.log(mdText);
 } finally {
   await rm(buildDir, { recursive: true, force: true }).catch(() => undefined);
