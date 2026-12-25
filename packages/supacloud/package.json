@@ -33,7 +33,7 @@
     "directory": "packages/supacloud"
   },
   "dependencies": {
-    "@supacloud/cli": "^0.158.3",
+    "@supacloud/cli": "^0.159.0",
     "@supacloud/admin": "^0.44.5"
   },
   "overrides": {
