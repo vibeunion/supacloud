@@ -17,6 +17,20 @@
 - Documentation-only edits need link/source consistency checks (`node scripts/check-readme-docs.mjs`, `bun run check:diagnostic-docs` when diagnostics change) and `git diff --check`; do not add tests that merely restate prose.
 - Report local verification, push, merge, publication, migration and deployment separately. A generated plan or passing compile is not runtime or deployment evidence.
 
+## Mechanically enforced invariants
+
+Extend the enforcing check instead of repeating these in prose:
+
+| Invariant | Enforced by |
+| --- | --- |
+| No explicit `any` or `@ts-ignore` / `@ts-nocheck` | [check_platform_source.ts](scripts/check_platform_source.ts), `SC4233` |
+| Strict TS, Effect `4.2.1`, and starter governance defaults | [check_strict_governance.ts](scripts/check_strict_governance.ts) |
+| AOT (`--aot`) / JSC FTL JIT (`--bytecode`) zero-eval static bundles | [zero-eval-bundle.ts](packages/compiler/src/zero-eval-bundle.ts) (`verifyZeroEval`) |
+| Package/crate directions, feature isolation, `@Command` guards, client RLS/PII, Metalama Fabrics (`SC4010`–`SC4011`, `SC4034`–`SC4037`, `SC4230`) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), `SC40xx`–`SC43xx` |
+| `@supacloud/app` subpaths (Angular-free root/`./core`/`./http`; runtime in `./runtime`; no `createApplication.injector`) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), [core-boundary.test.ts](packages/app/src/core-boundary.test.ts) |
+| ZenStack/Kysely isolated in `@supacloud/db-zenstack` (absent from catalog/RLS/control plane) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), [control-plane-dependencies.test.ts](packages/db/src/control-plane-dependencies.test.ts) |
+| Separate ledgers: bootstrap `supacloud_commands.receipts` ([commands-public.sql](crates/meta-db/sql/sql-modules/commands-public.sql)) vs app `execution_receipts` / `execution_audit` ([command-schema.ts](packages/db/src/command-schema.ts)) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts) |
+
 ## Architecture defaults
 
 - Primary references: Micronaut for compile-time AOP/DI analysis and direct code generation; Metalama for compile-time Fabrics (`match -> verify + weave`), hierarchical options, eligibility, contracts and governance ratchets; NestJS for feature Module/Provider/Controller organization; Angular for constructor token, modifier, alias/multi and lifecycle semantics. The frozen runtime profile and hard compile-time ceiling are documented in `docs/architecture/static-aop.md` and `docs/architecture/metalama-alignment.md`.

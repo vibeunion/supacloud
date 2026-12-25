@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkBoundaries, type ProjectConfig } from "./check_workspace_boundaries";
+import {
+  checkAgentStructuralGuardrails,
+  checkBoundaries,
+  type ProjectConfig,
+} from "./check_workspace_boundaries";
 
 function project(name: string, tags: string[], dependencies: string[] = []): ProjectConfig {
   return { name, tags, dependencies, path: `/workspace/${name}` };
@@ -35,5 +41,53 @@ describe("Workspace Boundaries Check", () => {
     expect(violations.join("\n")).toContain("@supacloud/edge-runtime");
     expect(violations.join("\n")).toContain("web-console");
     expect(violations.join("\n")).toContain("supacloud");
+  });
+
+  test("fails with actionable replacements on structural guardrail violations", async () => {
+    const fakeRepo = await mkdtemp(join(tmpdir(), "supacloud-guardrails-"));
+    try {
+      await mkdir(join(fakeRepo, "packages/app/src"), { recursive: true });
+      await mkdir(join(fakeRepo, "packages/host/src"), { recursive: true });
+      await mkdir(join(fakeRepo, "packages/db/src"), { recursive: true });
+      await mkdir(join(fakeRepo, "crates/meta-db/sql/sql-modules"), { recursive: true });
+
+      await writeFile(
+        join(fakeRepo, "packages/app/src/http.ts"),
+        `import "@angular/core";\nexport { HttpClient, provideHttpClient } from "./http_client";\n`,
+      );
+      await writeFile(
+        join(fakeRepo, "packages/host/src/bun-native.ts"),
+        `export interface BunNativeApplicationOptions {\n  readonly injector?: unknown;\n}\n`,
+      );
+      await writeFile(
+        join(fakeRepo, "crates/meta-db/sql/sql-modules/commands-public.sql"),
+        `CREATE TABLE supacloud_commands.execution_receipts (id text);\n`,
+      );
+      await writeFile(
+        join(fakeRepo, "packages/db/src/command-schema.ts"),
+        `export const SQL = "CREATE TABLE IF NOT EXISTS supacloud_commands.receipts (id uuid)";\n`,
+      );
+      await writeFile(
+        join(fakeRepo, "packages/db/src/catalog.ts"),
+        `import { createZenStackDatabase } from "@supacloud/db-zenstack";\nexport { createZenStackDatabase };\n`,
+      );
+      await writeFile(
+        join(fakeRepo, "AGENTS.md"),
+        `# Rules\nSee [stale](packages/management-api/src/db/sql-modules/commands-public.sql).\n${"x".repeat(200)}`,
+      );
+
+      const errors = await checkAgentStructuralGuardrails(fakeRepo, { maxAgentsMdBytes: 120 });
+      const joined = errors.join("\n");
+      expect(joined).toContain("[App Entrypoint Boundary]");
+      expect(joined).toContain("@supacloud/app/runtime");
+      expect(joined).toContain("[Static DI Freeze]");
+      expect(joined).toContain("[Command Ledger Boundary]");
+      expect(joined).toContain("[Database Adapter Boundary]");
+      expect(joined).toContain("[Agent Prose Budget]");
+      expect(joined).toContain("[Agent Doc Drift]");
+      expect(joined).toContain("packages/management-api/src/db/sql-modules/commands-public.sql");
+    } finally {
+      await rm(fakeRepo, { recursive: true, force: true });
+    }
   });
 });

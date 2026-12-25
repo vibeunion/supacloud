@@ -56,6 +56,12 @@ Start with this minimal 8-command backbone for everyday Vibecoding and delivery;
   - Run `supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json` (or `supacloud db module_check --lite --project_dir .`), `supacloud app check --format json`, `supacloud app verify --changed`, and multi-user RLS tests using `@supacloud/testing` (`defineRlsMatrix` / `runRlsMatrix`).
   - `completion.rls_checks: "skipped"` is not done. Never ship with `--runtime-mode` weaknesses or privileged keys in client bundles.
 
+## Goal Alignment & Domain Reframing
+
+- **Align before editing**: When a request is ambiguous, restate the user's goal, problem, and pass/fail done check in plain human language before scaffolding or mutating files.
+- **Reframe into declarative primitives**: Translate informal feature descriptions into SupaCloud's ZModel & decorator primitives in [references/vibecoding-autogen.md](references/vibecoding-autogen.md) (`@@allow`, `supacloud:optimisticLock`, `supacloud:transitions`, `supacloud:approval`, `supacloud:outbox`, `supacloud:hybridSearch`, `supacloud:softDelete`, `/// @pii.mask`) rather than hand-rolling ad-hoc glue or workaround patches that future turns would copy.
+- **Prove empirically**: Fix root causes in schema, contracts, or `@Module` wiring rather than symptom guards, and verify against real command output (`completion.done: true` and focused tests), never compilation alone.
+
 ## Workflow
 
 For normal application deployment, run `supacloud --env <name> deploy`.
