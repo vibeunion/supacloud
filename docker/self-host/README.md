@@ -4,11 +4,11 @@ This stack is isolated from `docker/dev` and is intended for one-command self-ho
 
 ## Included services
 
-- PostgreSQL 18
+- PostgreSQL 19 (`postgres:19-bookworm` with Pigsty/PGEXT extensions)
 - Pingap (API gateway, managed via Admin API)
-- GoTrue
-- Postrust
-- SupaCloud Management API
+- GoTrue (`v2.200.0`)
+- Postrust (`v3.5.0`)
+- SupaCloud Control & Data Plane (`supacloud-platformd`)
 - SupaCloud Bun Edge Runtime
 - VictoriaLogs (persistent project logs)
 - FerretDB MongoDB wire protocol gateway, optional through the `ferretdb` Compose profile
@@ -245,7 +245,7 @@ Diagnosis:
 
 Resolution:
 
-- There is deliberately no public reconciliation endpoint; `POST /v1/projects/:ref/mutations/:id/reconcile` returns 403. Reconciliation is an internal, audited operation (`reconcileProjectMutation` in `packages/management-api/src/services/project-mutation.service.ts`) that must be executed by a platform maintainer through a supervised one-off privileged call inside the Management environment.
+- There is deliberately no public reconciliation endpoint; `POST /v1/projects/:ref/mutations/:id/reconcile` returns 403. Reconciliation is an internal, audited operation (`crates/opsd` / `crates/control-bff` mutation fencing ledger) that must be executed by a platform maintainer through a supervised one-off privileged call inside the control-plane environment.
 - The call must come from the mutation's original principal (`principal_type`/`principal_id`), supply the row's current `fencing_epoch` as `expectedFencingEpoch`, and include evidence whose `observedAt` falls between the row's `completed_at` and the database clock (plus skew allowance).
 - If ground truth shows the activation took effect, reconcile to `succeeded`; otherwise roll the gateway route back to the previously active release and reconcile to `failed_terminal`.
 - Never delete the row or overwrite `status` directly with SQL: that bypasses the audit event, the fencing-epoch CAS, and the evidence window, and can mask a real split-brain.

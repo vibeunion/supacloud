@@ -71,7 +71,7 @@ are unchanged; there is no separate `dist/index.cjs` or `exports.require` build.
 CommonJS callers should migrate to asynchronous `import('@supacloud/app')`.
 Removing the old CJS implementation is a breaking compatibility change, not a
 promise that synchronous `require()` works on every runtime. See the
-[ESM package policy and migration guide](../../docs/esm-packages.md).
+[ESM package policy and migration guide](../../docs/compatibility-and-deprecation-policy.md).
 
 ## Zero-configuration start
 
@@ -183,7 +183,7 @@ reject fabricated success, result replacement, swallowed downstream failures and
 reused continuations; results must be plain data. See [execution contracts](EXECUTION.md#explicit-aspects-no-service-method-interception)
 for transport behavior and limits.
 
-See the [feature development guide](../../docs/feature-development.md) and
+See the [feature development guide](../../docs/application-framework.md) and
 [static AOP decision](../../docs/architecture/static-aop.md) for ownership,
 framework references, and the distinction between enforced and planned rules.
 
@@ -414,7 +414,7 @@ caller-supplied result generics. Text, Blob and full Response modes have precise
 overloads; use `execute` to obtain a checked business result.
 
 `FormControl<T>` values now include `null`, and optional injection includes
-`undefined`. See [type safety and migration](../../docs/type-safety.md) for the
+`undefined`. See [type safety and migration](../../docs/application-framework.md) for the
 strict configurations, consumer checks and remaining coverage boundaries.
 
 ### Schema-first route contracts
@@ -473,7 +473,7 @@ handler argument. New code should use `responses: { 200: Schema }` (or the
 actual status map) instead of the legacy single `response: Schema` field.
 The compiler currently accepts `response` as a migration bridge, but it is not
 part of the long-term contract and may be removed in the next breaking release.
-See the [route contract migration guide](../../docs/route-contract-migration.md).
+See the [route contract migration guide](../../docs/compatibility-and-deprecation-policy.md).
 
 ### Authoritative Command Confirmation
 
@@ -540,7 +540,7 @@ pagination completeness and manual recovery remain application responsibilities.
 Installing `@supacloud/contracts` alone does not install Angular or the app package.
 Use `@supacloud/app-svelte` for Svelte lifecycle binding. The app package itself
 continues to install its declared Angular DI dependency.
-See [the architecture and migration guide](../../docs/command-migration.md).
+See [the architecture and migration guide](../../docs/approval-durable.md).
 
 ### HTTP Replay Safety
 

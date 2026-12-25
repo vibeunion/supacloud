@@ -35,7 +35,7 @@ attempts, fixed decisions and recovery/settlement stages, never input, output or
 raw exception data. Observers are best-effort, not awaited, and cannot turn their
 own failures into command retries. A successful recovery lookup is not a
 successful acknowledgement; check the separate `complete` stage.
-See [composition and recovery](../../docs/framework-composition.md).
+See [composition and recovery](../../docs/application-framework.md).
 
 Storage-independent durable execution. Depends only on `@supacloud/contracts`;
 no SQL driver, HTTP server, Svelte lifecycle or scheduler is bundled.
@@ -213,5 +213,5 @@ Never issue a new operation just because the old input expired.
 Already confirmed or rejected, audited receipts can still acknowledge a delayed recovery step
 after input redaction. Retention is a separate maintenance operation.
 
-See [breaking changes, schema upgrade, release and rollback](../../docs/command-migration.md).
+See [breaking changes, schema upgrade, release and rollback](../../docs/approval-durable.md).
 Run `bun run typecheck`, `bun run typecheck:test`, `bun test` and `bun run build`.

@@ -7,7 +7,7 @@
 <text x="48" y="40" class="lane">SUPACLOUD</text>
 <text x="48" y="86" class="title">Rendimiento HTTP con validación de contrato equivalente</text>
 <text x="48" y="124" class="subtitle">POST /echo (parseo JSON + validación de contrato + serialización) · mediana de 5 x 10.000 solicitudes · Go loadgen (c=64).</text>
-<text x="48" y="166" class="lane">RUNNER CI CLOUD: UBUNTU 24.04 / 4 VCPU AMD EPYC 9V74 · MAYOR RPS Y MENOR P95 SON MEJORES</text>
+<text x="48" y="166" class="lane">RUNNER CI CLOUD: UBUNTU 24.04 / 4 VCPU LINUX X64 · MAYOR RPS Y MENOR P95 SON MEJORES</text>
 <rect x="48" y="182" width="1104" height="416" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="68" y="224" class="barlbl">SupaCloud Native Host (Bun.serve)</text>
 <rect x="396" y="207" width="486" height="22" rx="6" fill="#1F7A68"/>
@@ -37,14 +37,14 @@
 <rect x="396" y="519" width="84" height="22" rx="6" fill="#8BA3B8"/>
 <text x="494" y="536" class="barval">10,296 req/s  (P95 8.29 ms)</text>
 <rect x="48" y="616" width="536" height="186" rx="16" fill="#EDF8F5" stroke="#D5E0E9"/>
-<text x="72" y="656" class="heading">Host estático AOT sin sobrecarga</text>
-<text x="72" y="694" class="body">Binario nativo AOT: 52.839 req/s, P95 2,48 ms (#1 menor latencia)</text>
-<text x="72" y="724" class="body">El host Bun.serve y el binario autónomo comparten los mismos validadores AOT estáticos</text>
-<text x="72" y="754" class="body">63.722 req/s en GET /params/:id (a 0,7% del runtime nativo puro)</text>
+<text x="72" y="656" class="heading">Host estático AOT monomórfico</text>
+<text x="72" y="694" class="body">Bun.serve (@supacloud/host) y el binario autónomo comparten validadores estáticos TypeBox Code()</text>
+<text x="72" y="724" class="body">Serializadores JSON de una pasada e invocadores posicionales sin reflexión</text>
+<text x="72" y="754" class="body">Cero eval / new Function / Proxy bajo verifyZeroEval</text>
 <rect x="616" y="616" width="536" height="186" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
-<text x="640" y="656" class="heading">Alcance y actualización automática</text>
-<text x="640" y="694" class="body">5 rondas aisladas con orden rotado y 0 errores en 3M de llamadas</text>
-<text x="640" y="724" class="body">Solo sobrecarga HTTP loopback: excluye BD, TLS, Auth e I/O de disco</text>
-<text x="640" y="754" class="body">Actualizado por PR automático de CI tras publicar paquetes core</text>
-<text x="48" y="830" class="body">Señal relativa de sobrecarga en un runner CI fijo de 4 vCPU, no una promesa de capacidad ni SLA.</text>
+<text x="640" y="656" class="heading">Alcance y sincronización CI</text>
+<text x="640" y="694" class="body">5 rondas aisladas con orden rotado y sondas idénticas de carga inválida</text>
+<text x="640" y="724" class="body">Solo sobrecarga HTTP loopback: excluye PostgreSQL, TLS, Auth e I/O de disco</text>
+<text x="640" y="754" class="body">Actualizado por PR automático de CI tras publicar paquetes principales</text>
+<text x="48" y="830" class="body">Señal relativa de sobrecarga en un runner CI de 4 vCPU, no una promesa de capacidad ni SLA.</text>
 </svg>

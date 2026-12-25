@@ -1,8 +1,10 @@
 # @supacloud/elysia
 
+> **Compatibility Host Notice**: New applications and default `supacloud app init` (`minimal`) target [`@supacloud/host`](../host/README.md) (`hostTarget: "bun-native"`, zero-Elysia native `Bun.serve`). `@supacloud/elysia` is maintained as the Elysia 2 compatibility host adapter (`SC9004`, scheduled for removal in compiler `1.0.0`; migrate via `supacloud-compiler migrate --write`).
+
 For a cross-module composition shared by HTTP, event/scheduled workers and a
 trusted CLI, see the [fulfillment example](src/examples/fulfillment.ts) and
-[developer guide](../../docs/framework-composition.md). It reuses bound commands,
+[developer guide](../../docs/application-framework.md). It reuses bound commands,
 explicit aspects and durable receipts, not a new workflow engine. Compensation
 is a separately authorized business command, never an assumed rollback.
 
@@ -55,7 +57,7 @@ execution boundary.
 2.0.0-rc.9, Effect 4.2.1, `typebox` 1.4.9, `exact-mirror` 1.2.8,
 and TypeScript 7.1.2. The matrix is a required target, not proof of an
 execution. See the dated, commit-specific
-[framework acceptance record](../../docs/framework-acceptance.md) for actual
+[framework acceptance record](../../docs/compatibility-and-deprecation-policy.md) for actual
 results. The contract-upgrade gate checks the TypeScript CLI and API. These tests
 do not establish a wider RC version matrix or Node.js runtime compatibility.
 
@@ -68,7 +70,7 @@ need not import native Elysia types. Publication rewrites
 `@supacloud/app` from `file:../app` to that sibling's exact version. Every static
 import of `@supacloud/app` or a subpath, including `@supacloud/app/pending-work`,
 must be an export of the published app tarball, runtime JavaScript file included.
-See the [dependency boundary and upgrade policy](../../docs/elysia-compatibility.md).
+See the [dependency boundary and upgrade policy](../../docs/compatibility-and-deprecation-policy.md).
 
 ## Identity-bound ZenStack read adapter
 
@@ -178,7 +180,7 @@ require their own acceptance gates.
 
 `bun run test:runtime-safety` requires `SUPACLOUD_COMMAND_TEST_URL` and fails
 instead of skipping when it is missing. Use a dedicated loopback database named
-`supacloud_commands_test`, with PostgreSQL 18 and PGMQ 1.10.0; initialize it using
+`supacloud_commands_test`, with PostgreSQL 19 and PGMQ 1.10.0; initialize it using
 `scripts/prepare-command-test-database.ts`. The gate opens real loopback HTTP
 listeners and exercises compiler-generated request-scoped controllers. It proves
 overlapping tenant/actor requests, duplicate-key concurrency, authorization
@@ -193,7 +195,7 @@ executes the restored application. Build local contracts, app and compiler
 (including declarations) before installing this package's copied file dependencies.
 
 These gates prove the stated scenarios, not a full historical npm upgrade matrix
-or all business-domain isolation. See [framework acceptance](../../docs/framework-acceptance.md)
+or all business-domain isolation. See [framework acceptance](../../docs/compatibility-and-deprecation-policy.md)
 for the evidence boundaries and upgrade policy.
 
 ## Native HTTP Context And Static DI
@@ -282,7 +284,7 @@ use `createTransactionalCommandGovernance` with `createPostgresCommandStore`.
 It supplies the governance callbacks and a request-isolated `transaction()`
 accessor, delegating receipt, authorization-on-replay and audit to the existing
 durable executor. The approval starter uses this binding and derives decoders
-from its HTTP contracts. See [transactional defaults](../../docs/transactional-command-defaults.md)
+from its HTTP contracts. See [transactional defaults](../../docs/approval-durable.md)
 for ownership, migration and native acceptance boundaries.
 
 `createPersistentCommandAdapter(command, { identity, input })` binds a
@@ -303,7 +305,7 @@ loads those artifacts for native HTTP/PostgreSQL acceptance. Tests reject stale
 artifacts and cover writes, authorization, audit rollback and receipt recovery.
 The runtime maps protocol errors without importing DB: explicit denial is 403,
 authorization infrastructure failure is 503, and redacted-input lookup is 410.
-See [the migration plan](../../docs/command-migration.md) for compiler policy,
+See [the migration plan](../../docs/approval-durable.md) for compiler policy,
 authentication replay changes, deployment order and rollback limitations.
 
 ## Bind A Command Once
@@ -820,7 +822,7 @@ intentionally leave successful transport statuses unschematized when only their
 JSON error responses are declared. Unsupported selectors fail during
 registration instead of silently disabling response validation.
 
-See [type safety and migration](../../docs/type-safety.md) and [command migration](../../docs/command-migration.md) for examples and
+See [type safety and migration](../../docs/application-framework.md) and [command migration](../../docs/approval-durable.md) for examples and
 the distinction between contract declarations and runtime verification.
 
 ## Declarative HTTP Policies
@@ -998,4 +1000,4 @@ the throughput timer.
 Loopback results include the same-process fetch client; heap deltas are affected
 by GC and are **not total allocation counts**. Full-policy results include local
 ES256 verification, not remote identity/database latency. See
-[acceptance evidence](../../docs/http-policy-acceptance.md) for the measured scope.
+[acceptance evidence](../../docs/application-framework.md) for the measured scope.

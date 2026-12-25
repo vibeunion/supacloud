@@ -2,9 +2,9 @@
 
 ## Start here
 
-- Feature workflow: [feature-development.md](docs/feature-development.md). Static DI/AOP: [static-aop.md](docs/architecture/static-aop.md). ZenStack adoption: [zenstack-upgrade.md](docs/architecture/zenstack-upgrade.md).
+- Feature workflow: [application-framework.md](docs/application-framework.md). Static DI/AOP: [static-aop.md](docs/architecture/static-aop.md). ZenStack adoption: [zenstack-upgrade.md](docs/architecture/zenstack-upgrade.md).
 - Operator baseline: [self-hosted-stable-baseline.md](docs/self-hosted-stable-baseline.md). Merging ≠ deploy (合码≠上线); `docker/self-host` ≠ multi-project Pigsty; claim Gates 2–4 and HA only after a dated real-host pass.
-- Check linked implementations before extending boundaries. Proposals ([encore-alignment-roadmap.md](docs/encore-alignment-roadmap.md)) do not drive provisioning, starters, or control-plane behavior.
+- Check linked implementations before extending boundaries. Proposals do not drive provisioning, starters, or control-plane behavior.
 
 ## Scope and empirical verification
 

@@ -162,7 +162,7 @@ Source contracts checked in the adjacent example-app repository:
 - `supacloud/example/migrations/20260817170000_quality_return_preserves_technical_approval.sql`
 - `supacloud/example/migrations/20260911140000_separate_authorized_report_sign.sql`
 - `supacloud/example/migrations/20260912235700_freeze_authorized_report_signer.sql`
-- `docs/adr/ADR-003-workflow-definition-reservation-boundary.md`
+- `docs/approval-durable.md`
 
 These files informed synthetic local fixtures. The tests do **not** execute Example
 RPCs, prove parity with the complete migration history, or validate a deployed

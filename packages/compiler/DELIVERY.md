@@ -600,7 +600,7 @@ context output limit.
 manifest and caller-supplied event identity are not authenticated runtime
 attestations; `eventsTrusted` and `deploymentVerified` stay false. Hosts still own
 metadata collection, naming, retention and access control. See
-`docs/execution-context.md` for the envelope and interpretation boundaries.
+`docs/application-framework.md` for the envelope and interpretation boundaries.
 
 ## Migration Artifact Identity
 

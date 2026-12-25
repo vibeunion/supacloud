@@ -1,228 +1,121 @@
-# Application Framework
+# Application Framework & Native Host Guide
 
-日常迭代先读[功能开发手册](feature-development.md)。AOP、DI 和服务端框架的
-参考取舍见[静态 AOP 设计](architecture/static-aop.md)。
+SupaCloud's optional application engineering stack brings NestJS-style modular organization, Angular-style static constructor DI, Micronaut-style ahead-of-time code generation, and Metalama-style compile-time Fabrics to TypeScript backends running on native `Bun.serve` (`@supacloud/host`) and Edge Workers.
 
-SupaCloud 应用框架为大型项目提供 Angular 风格的工程模型：**模块、依赖注入、作用域、命令/查询分层**，但通过静态编译消除运行时反射开销，并编译为 Elysia 插件在 Edge Runtime 上运行。
+For static DI semantics and compile-time AOP ceiling specifications, see [architecture/static-aop.md](architecture/static-aop.md) and [architecture/metalama-alignment.md](architecture/metalama-alignment.md).
 
-```
-Angular 风格源代码（装饰器）
-  -> @supacloud/compiler（AST 分析 + 依赖图 + 校验）
-    -> 生成的静态工厂（无反射、无容器查找）
-      -> @supacloud/elysia（Elysia 插件适配）
-        -> Edge Runtime（framework: "elysia"）
-```
+## 1. Execution Pipeline & Core Packages
 
-## 包
-
-| 包 | 职责 |
-|---|---|
-| `@supacloud/app` | 装饰器与元数据：`@Module` `@Injectable` `@Inject` `@Controller` `@Command` `@Query`、`InjectionToken`、Provider 类型、Scope、内置 Token（`DB_CLIENT`、`REQUEST_CONTEXT`、`JOB_CONTEXT`） |
-| `@supacloud/compiler` | 静态编译器：依赖图、循环依赖/作用域/模块边界校验、静态工厂与 manifest 生成 |
-| `@supacloud/elysia` | 把编译产物适配为 Elysia 插件，管理 application/request 作用域与路由校验，提供 `commandGovernance` 与 `composeCommandExecutors` 命令管道 |
-
-路由契约采用 schema-first：`body`、`params`、`query`、`headers`、`cookie` 和
-`responses` 同时驱动编译期 handler 类型、Elysia 请求校验、生成客户端和
-OpenAPI。升级旧路由时，按[路由契约升级迁移](./route-contract-migration.md)
-将 `response: Schema` 替换为显式状态映射。
-
-## 编写业务模块
-
-默认应用栈执行 `supacloud app init --root ./orders --name orders`，再进入目录运行
-`bun install`、`bun run check`、`bun run dev`。默认 `app init`（`minimal`）生成强制的编译器/Effect 应用栈，并以 `@supabase/supabase-js` 作为数据面客户端；Management API 开通项目时仍不编译该项目。
-默认 `minimal` 预置严格编译、状态声明、静态切面、内存治理测试和隔离的环境配置；生产需要显式接入持久化与可信身份适配器。仅客户端目录使用 `--template client`。
-静态 AOP 与现有 Angular 风格 DI 已冻结，不要新增运行时切点或新的 Angular API。
-完整边界与验收见 [Application Starter](./application-starter.md)。
-
-```ts
-// features/case/case.module.ts
-import { Module, DB_CLIENT } from "@supacloud/app";
-
-@Module({
-  name: "case",
-  tags: ["scope:case", "type:feature"],
-  imports: [AuditModule],
-  providers: [
-    CaseService,
-    { provide: CASE_REPOSITORY, useClass: CaseRepository, deps: [DB_CLIENT] },
-    AcceptCaseCommand,
-  ],
-  controllers: [CaseController],
-  exports: [CaseService],
-})
-export class CaseModule {}
+```text
+TypeScript Declarations (@supacloud/app) + ZModel (zenstack/schema.zmodel)
+  -> @supacloud/compiler (DI graph, Fabrics, SC1xxx–SC9xxx diagnostics, zero-eval AOT codegen)
+    -> generated/* (monomorphic factories, TypeBox decoders, single-pass serializers, typed client)
+      -> @supacloud/host (default zero-Elysia native Bun.serve host; bytecode & native AOT ready)
 ```
 
-```ts
-@Injectable()
-export class CaseService {
-  constructor(
-    @Inject(CASE_REPOSITORY) private readonly repository: CaseRepository,
-    private readonly audit: AuditService,
-  ) {}
-}
+| Package | Responsibility |
+| --- | --- |
+| `@supacloud/app` | Decorators (`@Module`, `@Injectable`, `@Inject`, `@Controller`, `@Get`/`@Post`/..., `@Command`, `@Query`, `@Job`, `@Schedule`, `@InfraResource`, `@RequirePermission`), static AOP primitives (`defineStaticAspect`, `defineInjectableAspect`, `defineModuleFabric`, `defineTransitiveModuleFabric`), DI-backed built-in aspects, and built-in tokens (`DB_CLIENT`, `REQUEST_CONTEXT`, `JOB_CONTEXT`, `READ_CACHE_STORE`, `RATE_LIMIT_STORE`, `METRICS_COLLECTOR`). `@supacloud/app` and `@supacloud/app/core` stay Angular-free (`@supacloud/app/runtime` isolates optional Angular `inject()` bridging). |
+| `@supacloud/compiler` | Static dependency/scope/boundary verifier, 7-tier Metalama Fabric weaver, monomorphic TypeBox AOT validator & JSON serializer emitter, OpenAPI 3.1 generator, `.supacloud/ai-digest.md` emitter, automated `migrate` codemods, and `SupaCloudLanguageServer` LSP. |
+| `@supacloud/host` | Default zero-Elysia HTTP and Worker application host (`hostTarget: "bun-native"`) built directly on `Bun.serve` and Web Standard `Request`/`Response`, enforcing `commandGovernance`, Effect error mappings, and structured request/job lifetimes. |
+| `@supacloud/elysia` | Optional Elysia 2 compatibility plugin adapter (`hostTarget: "elysia"` emits deprecation warning `SC9004`, scheduled for removal in compiler `1.0.0`). Useful for Strangler-pattern incremental migration of legacy Elysia apps. |
+| `@supacloud/testing` | `createTestModule` provider overrides, `testRequest` / `testJson` / `testJsonError` HTTP assertions, `runAspectTestScenario` AOP snapshot runner, and PostgreSQL RLS policy assertion helpers. |
 
-@Command({
-  name: "case.accept",
-  permission: "case.accept",
-  transaction: "required",
-  audit: "case.accepted",
-  idempotency: "required",
-})
-export class AcceptCaseCommand { /* ... */ }
-
-@Controller("/cases")
-export class CaseController {
-  constructor(private readonly acceptCase: AcceptCaseCommand) {}
-
-  @Post("/:caseId/accept", {
-    body: CaseAcceptInput,
-    responses: { 200: CaseAcceptResult },
-    command: AcceptCaseCommand,
-  })
-  accept(ctx: { body: unknown; params: Record<string, string> }) {
-    return this.acceptCase.execute(ctx.params.caseId, ctx.body);
-  }
-}
-```
-
-## 作用域规则
-
-| Scope | 生命周期 | 允许依赖 |
-|---|---|---|
-| `application`（默认） | 整个 Function 实例 | 仅 `application` |
-| `request` | 单次 HTTP 请求 | `application`、`request` |
-| `job` | 单次后台任务 | `application`、`job` |
-
-编译器在构建期拒绝作用域违规（如 application provider 依赖 request provider），防止用户/租户上下文泄漏到长生命周期对象。
-
-内置 token：`DB_CLIENT`（数据库客户端，`application` 作用域）、`REQUEST_CONTEXT`（请求上下文，`request` 作用域）、`JOB_CONTEXT`（任务上下文，`job` 作用域），在对应作用域工厂中解析。
-
-## 编译
-
-```ts
-import { compileProject } from "@supacloud/compiler";
-
-const result = await compileProject({
-  rootDir: ".",
-  include: ["src/**/*.ts"],
-  outDir: "generated",
-  strict: true,
-  // Built-in architecture boundary preset: 'modular-monolith' | 'angular-enterprise' | 'clean-architecture'
-  moduleBoundaryPreset: "modular-monolith",
-  // Optional: merge custom rules with the preset.
-  moduleBoundaries: [
-    {
-      sourceTag: "type:ui",
-      bannedDependenciesWithTags: ["type:data-access"],
-    },
-  ],
-});
-```
-
-Diagnostic codes: `circular-dependency`, `scope-violation`, `module-boundary`, `module-boundary-violation`, `invalid-boundary-preset`, `unresolved-token`, `duplicate-token`, `duplicate-module`, `duplicate-command`, `duplicate-route`, `route-command-unresolved`, `command-missing-permission` (always an error), and `missing-deps`.
-
-### Module Boundary Profiles
-
-`@supacloud/compiler` includes three built-in architecture governance profiles:
-
-- **`modular-monolith`** (aliases: `feature-slices`, `vertical-slices`): for vertical slices and modular monoliths. Blocks cross-feature dependencies; `type:root` / `type:app` may aggregate only `feature` / `core` / `shared` / `domain` modules; `type:core` / `type:shared` cannot depend upward on feature slices.
-- **`angular-enterprise`** (alias: `angular`): for Angular / Nx enterprise monorepos. Enforces one-way flow across `type:feature`, `type:ui`, `type:data-access`, `type:util`, `type:shared`, and `type:core`.
-- **`clean-architecture`** (alias: `domain-driven`): for Clean Architecture / Spring Boot DDD layering. Enforces `presentation/API -> application -> domain <- infrastructure` dependency inversion and domain purity.
-
-### Drift Detection & Preflight (`checkProject`)
-
-Use `checkProject` in CI or pre-commit checks to verify that committed `application.ts` and `app.manifest.json` have not drifted, without overwriting files on disk:
-
-```ts
-import { checkProject } from "@supacloud/compiler";
-
-const check = await checkProject({
-  rootDir: ".",
-  outDir: "generated",
-  strict: true,
-  moduleBoundaryPreset: "modular-monolith",
-  allowRouteCommandBindings: false,
-  commandCapabilities: {
-    permission: true,
-    audit: true,
-    idempotency: true,
-    transaction: "rpc-only",
-  },
-});
-
-if (!check.upToDate) {
-  console.error("Artifact drift detected:", check.mismatches);
-}
-```
-
-CLI usage:
+## 2. Scaffolding Templates & Governance Tiers (`supacloud app init`)
 
 ```bash
-# Full compilation
-bunx supacloud-compiler compile -r ./src -o ./src/generated --preset modular-monolith
-
-# Preflight / CI drift check
-bunx supacloud-compiler check -r ./src -o ./src/generated --preset modular-monolith --strict
+supacloud app init --root ./orders-api --name orders-api
 ```
 
-产物：
+| Template (`--template`) | Generated Stack & Use Case |
+| --- | --- |
+| `minimal` (default; alias `app`) | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supabase/supabase-js` + `@supacloud/js` + `.mcp.json` |
+| `client` | `@supabase/supabase-js`-only frontend/client scaffold without the compiler or server framework |
+| `command` | Durable `@Command` HTTP & worker execution scaffold backed by `@supacloud/commands` and PostgreSQL receipts |
+| `model-command` | Full ZModel + `@supacloud/db-zenstack` + durable `@Command` + `FORCE ROW LEVEL SECURITY` recipe |
 
-- `generated/application.ts`：拓扑序静态工厂 `createCompiledModules()`，纯 `new` 实例化
-- `generated/app.manifest.json`：模块/Provider/路由/Command 清单，供 CLI 与部署治理使用
+Progressive governance tiers (`--governance starter | standard | enterprise`) scale strictness cleanly:
 
-## 运行（Elysia）
+- **`starter`**: Allows `effect: false` plain `Promise` route handlers while enforcing static route schemas and module DI.
+- **`standard`** (default): Requires explicit Effect typed error contracts (`SC3030`–`SC3050`) and zero-escape type safety (`SC6001`–`SC6012`).
+- **`enterprise`**: Adds offline `databaseGovernance` (`mode: "check"`, `ownership: "enforce"`), ReBAC/cache/queue Fabric checks, and `SC4230` anti-regression governance ratchets.
+
+## 3. Authoring a Feature Slice
 
 ```ts
-import { composeCommandExecutors, createApplication, requireIdempotencyKey } from "@supacloud/elysia";
-import { createCompiledModules } from "./generated/application";
+import { Body, Command, Controller, Injectable, Module, Param, Post } from "@supacloud/app/core";
+import { Effect } from "effect";
+import { Type, type Static } from "typebox";
 
-export default createApplication({
-  name: "example-api",
+const ApproveOrderParams = Type.Object({ orderId: Type.String({ format: "uuid" }) });
+const ApproveOrderBody = Type.Object({ note: Type.Optional(Type.String({ maxLength: 200 })) });
+const ApproveOrderResult = Type.Object({ orderId: Type.String(), status: Type.Literal("approved") });
+
+@Command({
+  name: "orders.approve",
+  permission: "orders:approve",
+  idempotency: "required",
+  transaction: "required",
+  audit: "orders.approved",
+})
+export class ApproveOrderCommand {
+  execute(orderId: string, _input: Static<typeof ApproveOrderBody>) {
+    return Effect.succeed({ orderId, status: "approved" as const });
+  }
+}
+
+@Controller("/orders")
+export class OrdersController {
+  constructor(private readonly approveOrder: ApproveOrderCommand) {}
+
+  @Post("/:orderId/approve", {
+    params: ApproveOrderParams,
+    body: ApproveOrderBody,
+    responses: { 200: ApproveOrderResult },
+    command: ApproveOrderCommand,
+    effect: { required: true, dependencies: [], errors: [] },
+  })
+  approve(@Param("orderId") orderId: string, @Body() body: Static<typeof ApproveOrderBody>) {
+    return this.approveOrder.execute(orderId, body);
+  }
+}
+
+@Module({
+  name: "orders",
+  tags: ["scope:orders", "type:feature"],
+  providers: [ApproveOrderCommand],
+  controllers: [OrdersController],
+})
+export class OrdersModule {}
+```
+
+Notice the key contracts enforced at compile time:
+
+- **Status-mapped `responses` (`{ 200: Schema }`)**: Drives handler return-type checking, single-pass JSON serialization, typed client decoding, and OpenAPI 3.1 generation (legacy single `response: Schema` emits `SC9001` and auto-migrates via `supacloud-compiler migrate --write`).
+- **Colon permission syntax (`orders:approve`)**: Validated statically (`SC4032`; legacy dot syntax emits `SC9009`).
+- **Strict Scope Isolation**: `application` (singleton) -> `application` only (`SC1002`); `request` -> `application | request`; `job` -> `application | job`. Request and job providers stay private to their owning feature (`SC2015`).
+- **Module Boundary Presets**: Set `moduleBoundaryPreset: "modular-monolith" | "angular-enterprise" | "clean-architecture"` in `supacloud.config.ts` to block cross-slice or inverted layer imports (`SC1003`).
+
+## 4. Hosting on `@supacloud/host` & Drift Verification
+
+```ts
+import { createApplication } from "@supacloud/host";
+import { createCompiledModules } from "../generated/application";
+
+export const app = createApplication({
+  name: "orders-api",
   modules: createCompiledModules(),
-  deps: { dbClient },
+  deps: {},
   commandGovernance: {
-    authorize: async (invocation) => {
-      await authorize(invocation.requestContext, invocation.command.permission);
-    },
-    idempotency: async (invocation, next) => {
-      const key = requireIdempotencyKey(invocation);
-      return idempotencyStore.run(key, next);
-    },
-    transaction: (invocation, next) => transactionManager.run(invocation, next),
+    authorize: async (invocation) => { /* verify permission against actor */ },
+    idempotency: async (_invocation, next) => next(),
+    transaction: async (_invocation, next) => next(),
     audit: {
-      succeeded: (invocation, result) => auditLog.record(invocation, result),
-      failed: (invocation, error) => auditLog.recordFailure(invocation, error),
+      succeeded: async () => {},
+      failed: async () => {},
     },
   },
-  // 也可配置自定义洋葱管道 commandExecutor: composeCommandExecutors(...)
 });
 ```
 
-- application 级服务经 `.decorate()` 挂载，全实例共享
-- request 级 provider 经 `.resolve()` 每请求新建，并发请求互不串扰
-- 路由自动接 TypeBox body/params/query/headers/cookie/response 校验（失败返回 422）
-- 绑定 `command` 的路由必须配置 `commandGovernance` 或 `commandExecutor`；缺少治理配置时应用启动即失败（fail-closed）
-- 治理链按授权 → 幂等 → 事务 → 业务处理 → 审计执行；具体存储和事务语义由平台适配器提供
-- 可使用 `composeCommandExecutors` 灵活组合扩展中间件
-- `errorMapper` 可把业务异常映射为统一错误协议
-- 部署清单使用 `framework: "elysia"`，Edge Runtime 直接调用 `app.handle(request)`
-
-## 大型项目迁移模式（Strangler）
-
-不重写存量巨型 Function，而是逐垂直切片迁移：
-
-1. 新模块写在 `features/<domain>/`（controller / command / query / repository / tests）
-2. 编译产物以 Elysia 插件形式 `.use()` 挂载到现有入口
-3. 旧路径优先、新插件兜底；验证响应契约一致后删除旧路由
-4. 每个迁移完成的模块获得编译期依赖图与边界保护
-
-## 测试
-
-`@supacloud/testing` 提供：
-
-- `createTestModule(meta, overrides)`：Provider 替换（fake repository、fake OCR provider 等）
-- `testRequest` / `testJson` / `testJsonError`：HTTP 与统一错误协议测试
-- `runSqlTests` / `assertPolicyAllows` / `assertPolicyDenies`：数据库与 RLS 测试
-
-参见 [Database Governance](./database-governance.md)。
+Bind persistent PostgreSQL adapters (`createDeliveryApplication` / `createPostgresCommandStore`) before deploying to production, and run `bunx supacloud-compiler check --strict` in CI to reject uncommitted drift across `generated/**` and `.supacloud/ai-digest.md`.

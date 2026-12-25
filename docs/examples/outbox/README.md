@@ -1,7 +1,8 @@
 # Transactional Business Outbox
 
-This template implements the pattern described in
-`docs/hasura-patterns-and-supacloud.zh-CN.md`:
+This template implements the transactional outbox pattern documented in
+[Durable Commands, State Machines & Approval Workflows](../../approval-durable.md)
+and [Edge Runtime & Queues](../../edge-runtime-guide.md):
 
 ```text
 business transaction
@@ -37,7 +38,9 @@ business transaction
 ## Adoption
 
 1. Copy `outbox.sql` into an application migration and review the grants/role
-   names for the target project.
+   names for the target project. For ZModel projects, prefer the declarative
+   `@@meta("supacloud:outbox", "queue=...;events=insert,update")` annotation in
+   `zenstack/schema.zmodel`.
 2. Add the outbox insert to the appropriate domain RPC/Command transaction.
 3. Copy the worker into `supabase/functions/app-worker/` and register the
    topics you own.

@@ -1,12 +1,11 @@
 # @supacloud/db-zenstack
 
-The required ZenStack adapter for model compilation and `createZenStackDatabase`.
+ZenStack v3 ZModel (`ZModelIR`) and Kysely PostgreSQL runtime adapter implementing the SupaCloud [Database Contract](../../docs/architecture/database-contract.md) over Bun SQL (`@supacloud/db`).
 
-Install `@supacloud/model-tooling` for the development-only `supacloud-model`
-commands. This adapter keeps the Bun SQL runtime path separate from the
-Management API's PostgreSQL introspection path; the user CLI never opens a
-database connection.
+See [ZenStack v3 ZModel & Bun SQL Adapter](../../docs/architecture/zenstack-upgrade.md) and [Database Governance](../../docs/database-governance.md) for usage and security boundaries.
 
-`@supacloud/db` re-exports `@supacloud/db/zenstack` and `@supacloud/db/model` from this package so existing imports keep working. The selected Vibecoding stack installs this adapter together with `@supacloud/db`.
+## Ownership Boundaries
 
-`@supacloud/db` catalog, RLS, and command-receipt code does not import this adapter.
+- **`createZenStackDatabase(schema, pool, {})`**: Instantiated exclusively in reviewed `trustedHosts` (default `src/host`). Calling `forIdentity(identity)` returns read-only identity-bound `models` and `commandStore`.
+- **Five Transaction Primitives**: Inside a durable `@Command`, `session.transaction` exposes only `db`, `lock(keys)`, `readFunction(name, args)`, `readFunctionByRow(name, row)`, and `callFunction(name, args, options)` on a single reserved PostgreSQL connection.
+- **Clean Runtime Split**: `@supacloud/db` contains zero ZenStack dependency and keeps `libpg-query` lazy-loaded strictly in offline governance paths; install `@supacloud/model-tooling` in `devDependencies` for `supacloud-model generate / check / pull`.
