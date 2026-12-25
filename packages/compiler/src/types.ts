@@ -333,6 +333,7 @@ export type AspectDeclaredBy =
   | "defaultAspects"
   | "aspectPolicies"
   | "fabrics"
+  | "transitiveModuleFabric"
   | "moduleFabric"
   | "module"
   | "inherited"
@@ -655,7 +656,7 @@ export interface PermissionGovernanceOptions {
   /**
    * Explicit permission token syntax validated by the compiler.
    *
-   * @deprecated `"dot"` permission syntax triggers SC9009 (auto-retires in 0.101.0); migrate to `"colon"` (`resource:action`).
+   * @deprecated `"dot"` permission syntax triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
    */
   readonly syntax?: PermissionSyntax;
 }
@@ -1120,14 +1121,22 @@ export interface ModuleFabricImporterNode {
   readonly message?: string;
 }
 
+export type ModuleFabricScope = "module" | "importers" | "module-and-importers";
+
 export interface ModuleFabricVerifyNode extends FabricVerifyConfig {
-  readonly scope?: "module" | "module-and-importers";
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
+}
+
+export interface ModuleFabricWeaveNode extends FabricWeaveConfig {
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
 }
 
 export interface ModuleFabricNode {
   readonly importers?: ModuleFabricImporterNode;
   readonly verify?: ModuleFabricVerifyNode;
-  readonly weave?: FabricWeaveConfig[];
+  readonly weave?: ModuleFabricWeaveNode[];
 }
 
 export interface ModuleNode {
@@ -1223,7 +1232,7 @@ export interface CompileOptions {
   /**
    * Explicit permission syntax governance; omitted preserves legacy mixed projects.
    *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.101.0); migrate to `"colon"` (`resource:action`).
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
    */
   permissions?: PermissionGovernanceOptions;
   /** Project root directory (containing tsconfig). */
@@ -1306,6 +1315,8 @@ export interface CompileOptions {
   aspectRules?: AspectRulesMap;
   /** Unified Metalama-style compile-time Fabrics combining architecture verification and static aspect weaving. */
   fabrics?: readonly FabricConfig[];
+  /** Emit error-level SC4038 instead of warn when explicit decorator aspects violate topological ordering. */
+  strictExplicitAspectOrder?: boolean;
   /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
   generateCommandContracts?: boolean;
   /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */
@@ -1346,7 +1357,7 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 0.101.0). */
+  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 1.0.0). */
   hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
   omitRuntimeSchemas?: boolean;
@@ -1441,7 +1452,7 @@ export interface OpenApiOptions {
   /**
    * Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true.
    *
-   * @deprecated Explicit `snapshots: true` triggers SC9007 (auto-retires in 0.101.0); prefer `snapshots: false` and `createOpenApiDocument()`.
+   * @deprecated Explicit `snapshots: true` triggers SC9007 (auto-retires in 1.0.0); prefer `snapshots: false` and `createOpenApiDocument()`.
    */
   snapshots?: boolean;
   /** Attach sanitized compile-time AOT & streaming event trust summaries under `x-supacloud.aot` (default: false). */
@@ -1509,7 +1520,7 @@ export interface DatabaseGovernanceOptions {
     /**
      * JSON list/object containing explicitly historical RPC capability names.
      *
-     * @deprecated Triggers SC9008 (auto-retires in 0.101.0); migrate legacy RPC entries into governed `registry` / `catalog` contracts.
+     * @deprecated Triggers SC9008 (auto-retires in 1.0.0); migrate legacy RPC entries into governed `registry` / `catalog` contracts.
      */
     legacy?: string;
   };
@@ -1553,7 +1564,7 @@ export interface ValidateOptions {
   /**
    * Explicit permission syntax governance; omitted preserves legacy mixed projects.
    *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.101.0); migrate to `"colon"` (`resource:action`).
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
    */
   permissions?: PermissionGovernanceOptions;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;

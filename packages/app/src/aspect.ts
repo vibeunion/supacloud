@@ -297,10 +297,13 @@ export interface ModuleFabricVerifyQueueGovernanceRule {
   /** Optional semantic aspect roles required on queue-consuming `@Job`s (`SC4245`). */
   readonly requireRoles?: readonly StaticAspectSemanticRole[];
 }
+export type ModuleFabricScope = "module" | "importers" | "module-and-importers";
 
 export interface ModuleFabricVerifyRule {
-  /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
-  readonly scope?: "module" | "module-and-importers";
+  /** Scope of `verify` enforcement: `"module"` (default), `"importers"`, or `"module-and-importers"`. */
+  readonly scope?: ModuleFabricScope;
+  /** Propagate `importers` / `module-and-importers` verification across multi-hop module import chains (defaults to `importers.includeTransitive ?? false`). */
+  readonly includeTransitive?: boolean;
   readonly forbidImports?: readonly string[];
   readonly onlyDependOnModules?: readonly string[];
   readonly forbidDependOnModules?: readonly string[];
@@ -320,6 +323,10 @@ export interface ModuleFabricVerifyRule {
 
 export interface ModuleFabricWeaveRule {
   readonly id?: string;
+  /** Scope of `weave` propagation: `"module"` (default), `"importers"`, or `"module-and-importers"` (`TransitiveProjectFabric` equivalent). */
+  readonly scope?: ModuleFabricScope;
+  /** Propagate `importers` / `module-and-importers` aspect weaving across multi-hop module import chains (defaults to `importers.includeTransitive ?? false`). */
+  readonly includeTransitive?: boolean;
   readonly target: AspectKind;
   readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;
   readonly operations?: readonly string[];
@@ -592,6 +599,54 @@ export function defineModuleFabric(
     throw new TypeError("defineModuleFabric requires at least one of importers, verify, or weave");
   }
   return Object.freeze({ ...spec });
+}
+
+/**
+ * Pure compile-time marker helper declaring a transitive module Fabric
+ * (`Metalama.Framework.Fabrics.TransitiveProjectFabric` equivalent).
+ *
+ * Defaults `verify.scope` and `weave[i].scope` to `"importers"` and `includeTransitive` to `true`
+ * when omitted, so any `@Module` importing this platform/SDK module (directly or transitively)
+ * automatically inherits its verification rules and woven aspects.
+ */
+export function defineTransitiveModuleFabric(
+  spec: ModuleFabricSpec,
+): Readonly<ModuleFabricSpec> {
+  if (spec === null || typeof spec !== "object" || Array.isArray(spec)) {
+    throw new TypeError("defineTransitiveModuleFabric requires a static ModuleFabricSpec object");
+  }
+  if (spec.importers === undefined && spec.verify === undefined && spec.weave === undefined) {
+    throw new TypeError("defineTransitiveModuleFabric requires at least one of importers, verify, or weave");
+  }
+  const importers = spec.importers !== undefined
+    ? Object.freeze({
+        ...spec.importers,
+        includeTransitive: spec.importers.includeTransitive ?? true,
+      })
+    : undefined;
+  const verify = spec.verify !== undefined
+    ? Object.freeze({
+        ...spec.verify,
+        scope: spec.verify.scope ?? "importers",
+        includeTransitive: spec.verify.includeTransitive ?? true,
+      })
+    : undefined;
+  const weave = spec.weave !== undefined
+    ? Object.freeze(
+        spec.weave.map((rule) =>
+          Object.freeze({
+            ...rule,
+            scope: rule.scope ?? "importers",
+            includeTransitive: rule.includeTransitive ?? true,
+          }),
+        ),
+      )
+    : undefined;
+  return Object.freeze({
+    ...(importers !== undefined ? { importers } : {}),
+    ...(verify !== undefined ? { verify } : {}),
+    ...(weave !== undefined ? { weave } : {}),
+  });
 }
 
 export type InferAspectDepValue<TDep> =

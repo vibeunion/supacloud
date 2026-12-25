@@ -273,7 +273,19 @@ ensure_bun_version() {
         install_url="https://bunjs.cn/install"
     fi
 
-    curl -fsSL "$install_url" | bash -s "bun-v${required_version}"
+    local installer_file
+    installer_file=$(mktemp)
+    if ! curl -fsSL --connect-timeout 15 --max-time 120 "$install_url" -o "$installer_file"; then
+        rm -f "$installer_file"
+        log_error "Timed out downloading Bun installer from $install_url"
+        return 1
+    fi
+    if ! bash "$installer_file" "bun-v${required_version}"; then
+        rm -f "$installer_file"
+        log_error "Bun installer failed"
+        return 1
+    fi
+    rm -f "$installer_file"
     export PATH="$HOME/.bun/bin:$PATH"
     ln -sf ~/.bun/bin/bun /usr/local/bin/bun 2>/dev/null || true
     ln -sf ~/.bun/bin/bunx /usr/local/bin/bunx 2>/dev/null || true
@@ -1683,7 +1695,9 @@ install_edge_runtime() {
         log_error "Edge Runtime source not found at $EDGE_RT_SRC"
         return 1
     fi
-    ensure_bun_version || return 1
+    if [[ "$USE_COMPILED_BINARY" == "false" ]]; then
+        ensure_bun_version || return 1
+    fi
     log_info "Edge Runtime source validated; transactional activation will occur with the Management API"
 
     # 4. Determine ExecStart command
@@ -1947,7 +1961,7 @@ install_edge_gateway() {
         ln -f /usr/local/bin/supacloud-platformd "$target"
         log_info "Linked supacloud-edge-gateway from multicall supacloud-platformd"
     elif [[ -x "$target" ]]; then
-        log_info "supacloud-edge-gateway already installed: $($target --version 2>/dev/null | head -1 || echo installed)"
+        log_info "supacloud-edge-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null | head -1 || echo installed)"
     elif [[ -n "${SUPACLOUD_EDGE_GATEWAY_URL:-}" ]]; then
         curl -fsSL "$SUPACLOUD_EDGE_GATEWAY_URL" -o "$target"
         chmod 0755 "$target"
@@ -3886,11 +3900,6 @@ install_management_api() {
 
 install_jit_gateway_binary() {
     local target="/usr/local/bin/supacloud-jit-gateway"
-    if [[ -x "$target" ]]; then
-        log_info "supacloud-jit-gateway already installed: $($target --version 2>/dev/null || echo installed)"
-        return 0
-    fi
-
     local arch
     case "$(uname -m)" in
         x86_64|amd64) arch="amd64" ;;
@@ -3900,6 +3909,21 @@ install_jit_gateway_binary() {
             return 1
             ;;
     esac
+
+    supacloud_resolve_artifact_policy || return 1
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        local release_candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
+        [[ -f "$release_candidate" ]] || release_candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+        if [[ -f "$release_candidate" ]] && supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")"; then
+            install -m 0755 "$release_candidate" "$target"
+            log_info "Installed supacloud-jit-gateway binary from $release_candidate"
+            return 0
+        fi
+    fi
+    if [[ -x "$target" ]]; then
+        log_info "supacloud-jit-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null || echo installed)"
+        return 0
+    fi
 
     if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
         ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
@@ -5362,7 +5386,7 @@ install_realtime_gateway_binary() {
         return 0
     fi
     if [[ -x "$target" ]]; then
-        log_info "supacloud-realtime-gateway already installed: $($target --version 2>/dev/null || echo installed)"
+        log_info "supacloud-realtime-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null || echo installed)"
         return 0
     fi
 

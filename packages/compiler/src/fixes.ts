@@ -265,8 +265,9 @@ export async function applyDiagnosticFix(
         throw new Error("Fabric weave fix requires non-empty policyId and fabricId");
       }
       const tsSource = source!;
-      if (fabricId.startsWith("module:")) {
-        const targetModName = fix.targetModule?.trim() || fabricId.slice("module:".length);
+      if (fabricId.startsWith("module:") || fabricId.startsWith("transitive-module:")) {
+        const prefix = fabricId.startsWith("transitive-module:") ? "transitive-module:" : "module:";
+        const targetModName = fix.targetModule?.trim() || fabricId.slice(prefix.length);
         const targetEntry = unique(
           namedModuleEntries(tsSource).filter(
             (entry) => entry.name === targetModName || entry.symbolName === targetModName,
@@ -282,10 +283,13 @@ export async function applyDiagnosticFix(
         if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
           throw new Error(`Module '${targetModName}' fabric.weave must be a static array`);
         }
+        const baseFabricId = fabricId.startsWith("transitive-module:")
+          ? `module:${fabricId.slice("transitive-module:".length)}`
+          : fabricId;
         const { kept, matchCount } = filterWeaveArrayElements(
           tsSource,
           weaveProp.initializer,
-          fabricId,
+          baseFabricId,
           policyId,
         );
         if (matchCount === 0) {
@@ -362,10 +366,13 @@ export async function applyDiagnosticFix(
         if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
           throw new Error(`Fabric '${fabricId}' weave must be a static array`);
         }
+        const baseFabricId = fabricId.startsWith("transitive-module:")
+          ? `module:${fabricId.slice("transitive-module:".length)}`
+          : fabricId;
         const { kept, matchCount } = filterWeaveArrayElements(
           tsSource,
           weaveProp.initializer,
-          fabricId,
+          baseFabricId,
           policyId,
         );
         if (matchCount === 0) {
@@ -728,6 +735,9 @@ function filterWeaveArrayElements(
   fabricId: string,
   targetPolicyId: string,
 ): { readonly kept: string[]; readonly matchCount: number } {
+  const strippedPolicyId = targetPolicyId.endsWith("@importers")
+    ? targetPolicyId.slice(0, -"@importers".length)
+    : undefined;
   const kept: string[] = [];
   let matchCount = 0;
   for (const [idx, elem] of weaveArray.elements.entries()) {
@@ -735,7 +745,7 @@ function filterWeaveArrayElements(
       throw new Error("Fabric weave entries must be static object literals");
     }
     const entryId = stringProperty(elem, "id")?.trim() || `${fabricId}#${idx}`;
-    if (entryId === targetPolicyId) {
+    if (entryId === targetPolicyId || (strippedPolicyId !== undefined && entryId === strippedPolicyId)) {
       matchCount += 1;
       continue;
     }
@@ -754,9 +764,12 @@ function unwrapInlineFabricObject(expr: ts.Expression): ts.ObjectLiteralExpressi
     cursor = cursor.expression;
   }
   if (ts.isObjectLiteralExpression(cursor)) return cursor;
+  const calleeLeaf = ts.isCallExpression(cursor)
+    ? cursor.expression.getText().split(".").pop()
+    : undefined;
   if (
     ts.isCallExpression(cursor)
-    && cursor.expression.getText().split(".").pop() === "defineModuleFabric"
+    && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric")
     && cursor.arguments[0]
   ) {
     return unwrapInlineFabricObject(cursor.arguments[0]);
@@ -786,7 +799,7 @@ function resolveModuleFabricObject(
       }
     }
   }
-  throw new Error("Module fabric must be a static object literal or defineModuleFabric({...})");
+  throw new Error("Module fabric must be a static object literal, defineModuleFabric({...}), or defineTransitiveModuleFabric({...})");
 }
 
 async function replaceProperty(

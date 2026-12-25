@@ -217,6 +217,10 @@ COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
   code: "SC4037",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4037`,
 };
+COMPILER_DIAGNOSTIC_CODES["explicit-aspect-order-violation"] = {
+  code: "SC4038",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4038`,
+};
 COMPILER_DIAGNOSTIC_CODES["experimental-dependency-usage"] = {
   code: "SC4039",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4039`,

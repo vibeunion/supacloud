@@ -690,7 +690,8 @@ export async function materializeProjectAspects(
 
     if (stripFabricWeaveFiles.has(absFile)) {
       const visitFabric = (node: ts.Node): void => {
-        if (ts.isCallExpression(node) && node.expression.getText(sf).split(".").pop() === "defineModuleFabric") {
+        const calleeLeaf = ts.isCallExpression(node) ? node.expression.getText(sf).split(".").pop() : undefined;
+        if (ts.isCallExpression(node) && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric")) {
           const arg = node.arguments[0];
           if (arg && ts.isObjectLiteralExpression(arg)) {
             const weaveProp = arg.properties.find(

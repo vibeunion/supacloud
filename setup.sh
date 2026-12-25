@@ -146,21 +146,40 @@ clone_repo() {
     INSTALL_DIR="${SUPACLOUD_INSTALL_DIR:-/opt/supacloud}"
     local official_origin="https://github.com/vibeunion/supacloud.git"
     local expected_branch="${SUPACLOUD_SETUP_BRANCH:-main}"
+    local proxy="${SUPACLOUD_GITHUB_PROXY:-${GH_PROXY:-}}"
+    local proxy_prefix=""
+    if [[ -n "$proxy" && "${proxy,,}" != "direct" && "${proxy,,}" != "none" ]]; then
+        proxy_prefix="${proxy%/}"
+    fi
 
     if [[ -e "$INSTALL_DIR" ]]; then
         verify_setup_checkout "$INSTALL_DIR" "$official_origin" "$expected_branch" false || return 1
         log_info "Trusted checkout found at $INSTALL_DIR; fast-forwarding $expected_branch..."
-        if ! git -C "$INSTALL_DIR" pull --ff-only origin "$expected_branch"; then
-            log_error "Fast-forward update from the official GitHub HTTPS origin failed; refusing to execute proxied or stale source"
+        local pulled="false"
+        if [[ -n "$proxy_prefix" ]] && git -C "$INSTALL_DIR" pull --ff-only "${proxy_prefix}/${official_origin}" "$expected_branch"; then
+            pulled="true"
+        fi
+        if [[ "$pulled" != "true" ]] && ! git -C "$INSTALL_DIR" pull --ff-only origin "$expected_branch"; then
+            log_error "Fast-forward update from the official GitHub HTTPS origin failed; refusing to execute stale source"
             return 1
         fi
         verify_setup_checkout "$INSTALL_DIR" "$official_origin" "$expected_branch" true || return 1
     else
         log_step "Cloning trusted SupaCloud repository to $INSTALL_DIR..."
-        git clone --depth 1 --branch "$expected_branch" "$official_origin" "$INSTALL_DIR" || {
-            log_error "Clone from the official GitHub HTTPS origin failed; SUPACLOUD_GITHUB_PROXY is only used for verified Release assets"
+        local cloned="false"
+        if [[ -n "$proxy_prefix" ]]; then
+            log_info "Trying GitHub proxy for repository clone: $proxy_prefix"
+            if git clone --depth 1 --branch "$expected_branch" "${proxy_prefix}/${official_origin}" "$INSTALL_DIR"; then
+                cloned="true"
+            else
+                rm -rf -- "$INSTALL_DIR"
+            fi
+        fi
+        if [[ "$cloned" != "true" ]] && ! git clone --depth 1 --branch "$expected_branch" "$official_origin" "$INSTALL_DIR"; then
+            log_error "Clone from the official GitHub HTTPS origin failed (direct and configured proxy were unavailable)"
             return 1
-        }
+        fi
+        git -C "$INSTALL_DIR" remote set-url origin "$official_origin"
         verify_setup_checkout "$INSTALL_DIR" "$official_origin" "$expected_branch" true || return 1
     fi
     cd "$INSTALL_DIR"
@@ -216,6 +235,11 @@ download_binaries() {
     local EDGE_GATEWAY_BIN_NAME=""
     local IMAGE_BIN_NAME=""
     local REALTIME_GATEWAY_BIN_NAME=""
+    local OPSD_BIN_NAME=""
+    local DATA_GATEWAY_BIN_NAME=""
+    local WORKER_SUPERVISOR_BIN_NAME=""
+    local JIT_GATEWAY_BIN_NAME=""
+    local PLATFORMD_BIN_NAME=""
     local artifact_mode="${SUPACLOUD_SETUP_ARTIFACT_MODE:-release}"
     
     if [[ "$ARCH" == "x86_64" ]]; then
@@ -224,12 +248,22 @@ download_binaries() {
         EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-amd64"
         IMAGE_BIN_NAME="supacloud-image-linux-amd64"
         REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"
+        OPSD_BIN_NAME="supacloud-opsd-linux-amd64"
+        DATA_GATEWAY_BIN_NAME="supacloud-data-gateway-linux-amd64"
+        WORKER_SUPERVISOR_BIN_NAME="supacloud-worker-supervisor-linux-amd64"
+        JIT_GATEWAY_BIN_NAME="supacloud-jit-gateway-linux-amd64"
+        PLATFORMD_BIN_NAME="supacloud-platformd-linux-amd64"
     elif [[ "$ARCH" == "aarch64" ]]; then
         BIN_NAME="supacloud-linux-arm64"
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-arm64"
         EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-arm64"
         IMAGE_BIN_NAME="supacloud-image-linux-arm64"
         REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-arm64"
+        OPSD_BIN_NAME="supacloud-opsd-linux-arm64"
+        DATA_GATEWAY_BIN_NAME="supacloud-data-gateway-linux-arm64"
+        WORKER_SUPERVISOR_BIN_NAME="supacloud-worker-supervisor-linux-arm64"
+        JIT_GATEWAY_BIN_NAME="supacloud-jit-gateway-linux-arm64"
+        PLATFORMD_BIN_NAME="supacloud-platformd-linux-arm64"
     else
         log_error "Unsupported CPU architecture: $ARCH"
         exit 1
@@ -251,7 +285,10 @@ download_binaries() {
             management_release=$(supacloud_fetch_component_release management-api \
                 "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" \
                 "$BIN_NAME" "$EDGE_GATEWAY_BIN_NAME" \
-                "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME") || {
+                "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME" \
+                "$OPSD_BIN_NAME" "$DATA_GATEWAY_BIN_NAME" \
+                "$WORKER_SUPERVISOR_BIN_NAME" "$JIT_GATEWAY_BIN_NAME" \
+                "$PLATFORMD_BIN_NAME") || {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
@@ -259,6 +296,11 @@ download_binaries() {
             supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$OPSD_BIN_NAME" "dist/${OPSD_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$DATA_GATEWAY_BIN_NAME" "dist/${DATA_GATEWAY_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$WORKER_SUPERVISOR_BIN_NAME" "dist/${WORKER_SUPERVISOR_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$JIT_GATEWAY_BIN_NAME" "dist/${JIT_GATEWAY_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$PLATFORMD_BIN_NAME" "dist/${PLATFORMD_BIN_NAME}" binary || return 1
 
             local web_console_release=""
             if [[ -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" || "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" == "latest" ]]; then

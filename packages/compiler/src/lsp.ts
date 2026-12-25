@@ -8,6 +8,7 @@ import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
 import { compileOptionsFromConfig, loadSupacloudConfig, lowerModuleFabricsFromGraph } from "./config";
+import { renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { resolveDefaultAspects } from "./default-aspects";
@@ -319,6 +320,14 @@ const BUILTIN_ASPECT_COMPLETIONS = [
   { label: "defineInjectableAspect", detail: "@supacloud/app · Static DI-backed aspect" },
   { label: "defineInjectableAspectFactory", detail: "@supacloud/app · Compile-time parameterized static DI aspect factory" },
   { label: "defineModuleFabric", detail: "@supacloud/app · Colocated module importers/verify/weave fabric" },
+  { label: "defineTransitiveModuleFabric", detail: "@supacloud/app · Transitive SDK/platform module fabric propagated to importers" },
+  { label: "injectableReadCacheAspect", detail: "@supacloud/app/aspects · Static DI-backed [Cache] factory injecting READ_CACHE_STORE" },
+  { label: "injectableCacheInvalidationAspect", detail: "@supacloud/app/aspects · Static DI-backed [InvalidateCache] factory injecting READ_CACHE_STORE" },
+  { label: "injectableRateLimitAspect", detail: "@supacloud/app/aspects · Static DI-backed rate limiter injecting RATE_LIMIT_STORE" },
+  { label: "injectableMetricsAspect", detail: "@supacloud/app/aspects · Static DI-backed metrics observer injecting METRICS_COLLECTOR" },
+  { label: "READ_CACHE_STORE", detail: "@supacloud/app/aspects · Canonical InjectionToken<ReadCacheStore>" },
+  { label: "RATE_LIMIT_STORE", detail: "@supacloud/app/aspects · Canonical InjectionToken<RateLimitStore>" },
+  { label: "METRICS_COLLECTOR", detail: "@supacloud/app/aspects · Canonical InjectionToken<MetricsCollector>" },
   { label: "createOtelAspect", detail: "@supacloud/app/aspects · OTel span observer" },
   { label: "createRateLimitAspect", detail: "@supacloud/app/aspects · Fixed-window rate limiter" },
   { label: "createBulkheadAspect", detail: "@supacloud/app/aspects · Concurrency bulkhead" },
@@ -555,6 +564,10 @@ export class SupaCloudLanguageServer {
       ...lintAspectUsage(graph),
       ...lintEffectErrorExhaustiveness(graph),
     ];
+    if (projectOptions?.contracts && projectOptions.contracts.length > 0) {
+      diags.push(...renderContractsModule(projectOptions.contracts).diagnostics);
+      diags.push(...validateContractsAgainstGraph(projectOptions.contracts, graph));
+    }
     const catalog = await this.loadOptionalCatalog(analyzeRoot);
     const loweredModFabrics = lowerModuleFabricsFromGraph(graph);
     const existingRuleIds = new Set((projectOptions?.architectureRules ?? []).map((r) => r.id));
@@ -702,6 +715,9 @@ export class SupaCloudLanguageServer {
       analyzeRoot,
       projectOptions?.aspectPolicies,
       projectOptions?.aspectRules,
+      projectOptions?.strictExplicitAspectOrder !== undefined
+        ? { strictExplicitAspectOrder: projectOptions.strictExplicitAspectOrder }
+        : undefined,
     );
     const graph = woven.graph;
     const validationDiagnostics = validateGraph(
