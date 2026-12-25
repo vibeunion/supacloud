@@ -90,13 +90,14 @@ under `packages/`.
       }
     }
   ],
-  "shared_paths": ["packages/*"]
+  "shared_paths": ["packages/*", "tools"]
 }
 ```
 
 Save that document as `supacloud.workspace.json` at the repository root. The
 filename is fixed so a checkout has one map. The schema name is
-`supacloud.workspace.v1`.
+`supacloud.workspace.v1`. `shared_paths` entries are package roots and may be an
+exact directory such as `tools` or a relative glob such as `packages/*`.
 
 Give each shared package and each application a `package.json` `name`. Depend on
 in-repo packages with `workspace:*`, `file:`, or `link:`, or with a version

@@ -242,10 +242,9 @@ function globMatch(pattern: string, path: string): boolean {
     return safeRelative(path) && matchFrom(pattern.split("/"), path.split("/"), 0, 0);
 }
 
-function validGlob(pattern: string): boolean {
+function validSharedPath(pattern: string): boolean {
     const parts = pattern.split("/");
-    return parts.length > 0 && parts.every(part => part === "*" || part === "**" || safeSegment(part))
-        && parts.some(part => part === "*" || part === "**");
+    return parts.length > 0 && parts.every(part => part === "*" || part === "**" || safeSegment(part));
 }
 
 function compareText(left: string, right: string): number {
@@ -588,7 +587,7 @@ function parseConfigText(text: string): WorkspaceConfig {
     }
     const sharedPaths: string[] = [];
     for (const pattern of parsed.shared_paths) {
-        if (!validGlob(pattern)) throw new WorkspacePlanError("invalid-path", "A shared path is absolute, traverses parents, or is not a relative glob");
+        if (!validSharedPath(pattern)) throw new WorkspacePlanError("invalid-path", "A shared path is absolute, traverses parents, or is not a relative path or glob");
         sharedPaths.push(pattern);
     }
     const repository = typeof parsed.repository === "string" ? parsed.repository : null;
