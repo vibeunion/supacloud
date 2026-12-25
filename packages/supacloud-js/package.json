@@ -138,7 +138,7 @@
     "@tanstack/query-core": "5.108.9",
     "@tanstack/svelte-query": "6.4.12",
     "typebox": "1.4.10",
-    "svelte": "5.62.0"
+    "svelte": "5.63.0"
   },
   "engines": {
     "node": ">=24.0.0"
