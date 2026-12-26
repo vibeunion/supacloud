@@ -18,7 +18,6 @@ import { writeFixtureProject } from "./fixtures/helpers";
 describe("SupaCloud default configuration", () => {
   test("provides a strict zero-config project baseline", () => {
     expect(defineSupacloudConfig()).toMatchObject({
-      hostTarget: "bun-native",
       root: "src",
       outDir: "generated",
       strict: true,
@@ -219,59 +218,59 @@ describe("SupaCloud default configuration", () => {
     } as const;
 
     const options = compileOptionsFromConfig(constConfig, "/workspace");
-    expect(options.hostTarget).toBe("bun-native");
+    expect("hostTarget" in options).toBe(false);
     expect(options.include).toEqual(["**/*.module.ts", "**/*.ts"]);
     expect(options.moduleBoundaries).toHaveLength(2);
     expect(options.databaseGovernance?.schemas).toEqual(["public"]);
   });
 
-  test("resolves warnOnAotFallback, requireStaticAot, and rejects retired elysia hostTarget", () => {
+  test("resolves warnOnAotFallback, requireStaticAot, and rejects retired hostTarget option", () => {
     const resolved = resolveSupacloudConfig({
-      hostTarget: "bun-native",
       warnOnAotFallback: true,
       requireStaticAot: true,
     }, "/workspace");
-    expect(resolved.hostTarget).toBe("bun-native");
+    expect("hostTarget" in resolved).toBe(false);
     expect(resolved.warnOnAotFallback).toBe(true);
     expect(resolved.requireStaticAot).toBe(true);
-    expect(() => defineSupacloudConfig({ hostTarget: "elysia" as never })).toThrow();
+    expect(() => defineSupacloudConfig({ hostTarget: "elysia" } as never)).toThrow(/hostTarget has been retired/);
+    expect(() => defineSupacloudConfig({ hostTarget: "bun-native" } as never)).toThrow(/hostTarget has been retired/);
     expect(() => defineSupacloudConfig({ warnOnAotFallback: "yes" as unknown as boolean })).toThrow("warnOnAotFallback must be a boolean.");
     expect(() => defineSupacloudConfig({ requireStaticAot: 1 as unknown as boolean })).toThrow("requireStaticAot must be a boolean.");
   });
 
-  test("enforces pure bun-native two-mode AOT governance (publishAot toggle, compatible/balanced alias vs strict) and forbids elysia or legacyAllowRuntimeEval", () => {
+  test("enforces pure bun-native three-tier AOT governance (publishAot toggle, compatible/aot-compatible/strict) and rejects retired balanced alias or hostTarget", () => {
     expect(resolveAotGovernanceProfile("compatible")).toEqual(AOT_GOVERNANCE_PROFILES.compatible);
-    expect(resolveAotGovernanceProfile("balanced")).toEqual(AOT_GOVERNANCE_PROFILES.balanced);
+    expect(resolveAotGovernanceProfile("aot-compatible")).toEqual(AOT_GOVERNANCE_PROFILES["aot-compatible"]);
     expect(resolveAotGovernanceProfile("strict")).toEqual(AOT_GOVERNANCE_PROFILES.strict);
     expect(resolveEffectiveAotGovernanceProfile({ publishAot: false })).toBe("compatible");
+    expect(resolveEffectiveAotGovernanceProfile({ publishAot: "compatible" })).toBe("aot-compatible");
     expect(resolveEffectiveAotGovernanceProfile({ publishAot: true })).toBe("strict");
-    expect(resolveEffectiveAotGovernanceProfile({ aotProfile: "balanced" })).toBe("balanced");
     expect(resolveEffectiveAotGovernanceProfile({})).toBeUndefined();
 
     const compat = resolveSupacloudConfig({ publishAot: false }, "/workspace");
     expect(compat).toMatchObject({
       publishAot: false,
-      hostTarget: "bun-native",
       warnOnAotFallback: true,
       requireStaticAot: false,
       omitRuntimeSchemas: true,
       pureAot: false,
     });
 
-    const balancedAlias = resolveSupacloudConfig({ aotProfile: "balanced" }, "/workspace");
-    expect(balancedAlias).toMatchObject({
-      aotProfile: "balanced",
-      hostTarget: "bun-native",
+    const hybridCompat = resolveSupacloudConfig({ publishAot: "compatible" }, "/workspace");
+    expect(hybridCompat).toMatchObject({
+      publishAot: "compatible",
       warnOnAotFallback: true,
       requireStaticAot: false,
       omitRuntimeSchemas: true,
       pureAot: false,
+      generateRouteValidators: true,
+      generateRouteDecoders: true,
+      generateResponseSerializers: true,
     });
 
     const strict = resolveSupacloudConfig({ publishAot: true }, "/workspace");
     expect(strict).toMatchObject({
       publishAot: true,
-      hostTarget: "bun-native",
       warnOnAotFallback: true,
       requireStaticAot: true,
       omitRuntimeSchemas: true,
@@ -282,15 +281,17 @@ describe("SupaCloud default configuration", () => {
     });
 
     expect(() => defineSupacloudConfig({ aotProfile: "legacy" as never })).toThrow(/Unsupported aotProfile/);
+    expect(() => defineSupacloudConfig({ aotProfile: "balanced" as never })).toThrow(/Unsupported aotProfile/);
+    expect(() => resolveAotGovernanceProfile("balanced" as never)).toThrow(/Unsupported aotProfile/);
     expect(() => defineSupacloudConfig({ publishAot: "yes" as unknown as boolean })).toThrow("publishAot must be a boolean.");
     expect(() => defineSupacloudConfig({ publishAot: true, aotProfile: "compatible" })).toThrow(/conflicts with aotProfile/);
-    expect(() => defineSupacloudConfig({ publishAot: true, aotProfile: "balanced" })).toThrow(/conflicts with aotProfile/);
+    expect(() => defineSupacloudConfig({ publishAot: "compatible", aotProfile: "compatible" })).toThrow(/conflicts with aotProfile/);
     expect(() => defineSupacloudConfig({ publishAot: false, aotProfile: "strict" })).toThrow(/conflicts with aotProfile/);
-    expect(() => defineSupacloudConfig({ publishAot: false, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
-    expect(() => defineSupacloudConfig({ publishAot: true, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
-    expect(() => defineSupacloudConfig({ aotProfile: "balanced", hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
-    expect(() => defineSupacloudConfig({ aotProfile: "strict", hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
-    expect(() => defineSupacloudConfig({ pureAot: true, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
+    expect(() => defineSupacloudConfig({ publishAot: false, hostTarget: "elysia" } as never)).toThrow(/hostTarget has been retired/);
+    expect(() => defineSupacloudConfig({ publishAot: true, hostTarget: "bun-native" } as never)).toThrow(/hostTarget has been retired/);
+    expect(() => defineSupacloudConfig({ aotProfile: "compatible", hostTarget: "bun-native" } as never)).toThrow(/hostTarget has been retired/);
+    expect(() => defineSupacloudConfig({ aotProfile: "strict", hostTarget: "elysia" } as never)).toThrow(/hostTarget has been retired/);
+    expect(() => defineSupacloudConfig({ pureAot: true, hostTarget: "bun-native" } as never)).toThrow(/hostTarget has been retired/);
     expect(() => defineSupacloudConfig({
       publishAot: false,
       delivery: { version: 1, build: { legacyAllowRuntimeEval: true } } as never,
@@ -366,12 +367,12 @@ describe("SupaCloud default configuration", () => {
     }
   }, 30_000);
 
-  test("rejects balanced+pureAot without requireStaticAot", async () => {
+  test("rejects compatible+pureAot without requireStaticAot", async () => {
     expect(() =>
-      defineSupacloudConfig({ aotProfile: "balanced", pureAot: true }),
+      defineSupacloudConfig({ aotProfile: "compatible", pureAot: true }),
     ).toThrow(/requireStaticAot/);
     expect(() =>
-      defineSupacloudConfig({ aotProfile: "balanced", pureAot: true, requireStaticAot: true }),
+      defineSupacloudConfig({ aotProfile: "compatible", pureAot: true, requireStaticAot: true }),
     ).not.toThrow();
     const dir = await mkdtemp(join(tmpdir(), "supacloud-pure-aot-validate-"));
     try {
@@ -379,7 +380,7 @@ describe("SupaCloud default configuration", () => {
         compileProject({
           rootDir: dir,
           outDir: join(dir, "gen"),
-          aotProfile: "balanced",
+          aotProfile: "compatible",
           pureAot: true,
         }),
       ).rejects.toThrow(/requireStaticAot/);

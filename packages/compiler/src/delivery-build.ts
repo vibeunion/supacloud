@@ -42,11 +42,7 @@ export async function buildDeliveryProject(
     const effectiveEmitAotTs =
       effectivePureAot
       || effectiveAotProfile === "compatible"
-      || effectiveAotProfile === "balanced"
       || effectiveAotProfile === "aot-compatible";
-    if (effectiveAotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`AOT governance ("${options.aotProfile ?? `publishAot=${String(options.publishAot)}`}") enforces pure "bun-native" hostTarget.`);
-    }
     if (typeof Bun === "undefined") throw new Error("Independent delivery builds require Bun.");
     const configPath = ts.findConfigFile(resolve(options.rootDir), ts.sys.fileExists);
     if (!configPath) throw new Error("Independent delivery builds require a project tsconfig.json.");
@@ -274,14 +270,13 @@ export async function buildDeliveryProject(
         await writeArtifact(stage, "bundle/execution-context.json", rendered.executionSnapshot);
         await writeArtifact(stage, "bundle/application-development.json", rendered.applicationDevelopment);
       }
-      const effectiveHostTarget = options.hostTarget ?? "bun-native";
       const aotFallbackCount = rendered?.aotFallbackCount ?? 0;
       await writeArtifact(stage, "bundle/aot.json", canonical({
         schemaVersion: 1,
-        hostTarget: effectiveHostTarget,
+        hostTarget: "bun-native",
         aotProfile: effectiveAotProfile ?? null,
         pureAot: effectivePureAot,
-        pureAotCompatible: aotFallbackCount === 0 && effectiveHostTarget === "bun-native",
+        pureAotCompatible: aotFallbackCount === 0,
         aotFallbackCount,
         hasAotTsEntrypoint: bundled.files.has("bundle/index.aot.ts"),
       }));

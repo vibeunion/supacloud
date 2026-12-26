@@ -119,12 +119,13 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
     }
   });
 
-  test("codemods remain available to migrate downstream configs and imports from retired SC9001-SC9009 patterns", async () => {
+  test("codemods remain available to migrate downstream configs and imports from retired patterns", async () => {
     const configSource = `import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
   root: "./src",
   hostTarget: "elysia",
+  aotProfile: "balanced",
   openApi: {
     snapshots: true,
   },
@@ -156,6 +157,8 @@ export default defineSupacloudConfig({
     expect(step1.changed).toBe(true);
     expect(step1.content).not.toContain("noAnyInGenerated");
     expect(step1.content).not.toContain("scanProductionSource");
+    expect(step1.content).toContain('aotProfile: "compatible"');
+    expect(step1.content).not.toContain('"balanced"');
     expect(step1.content).toContain("snapshots: false");
     expect(step1.issues.map((item) => item.code)).toEqual([
       "deprecated-dot-permission-syntax-manual",
@@ -166,7 +169,7 @@ export default defineSupacloudConfig({
 
     const step2 = await migrateElysiaHostTarget(step1.content, "supacloud.config.ts");
     expect(step2.changed).toBe(true);
-    expect(step2.content).toContain('hostTarget: "bun-native"');
+    expect(step2.content).not.toContain("hostTarget");
     expect(step2.content).not.toContain('"elysia"');
 
     const importSource = `import { createHost } from "@supacloud/elysia/bun-native";

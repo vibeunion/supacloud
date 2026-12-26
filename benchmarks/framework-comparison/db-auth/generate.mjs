@@ -104,7 +104,6 @@ const { applicationCode } = renderApplication({
 }, {
   rootDir: root,
   outDir,
-  hostTarget: "bun-native",
   omitRuntimeSchemas: false,
   generateRouteValidators: true,
   generateRouteDecoders: true,

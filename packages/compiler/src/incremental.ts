@@ -489,7 +489,6 @@ function optionsKeyOf(options: CompileOptions): string {
     generateRouteDecoders: options.generateRouteDecoders,
     generateResponseSerializers: options.generateResponseSerializers,
     generateValidators: options.generateValidators,
-    hostTarget: options.hostTarget,
     omitRuntimeSchemas: options.omitRuntimeSchemas,
     warnOnAotFallback: options.warnOnAotFallback,
     requireStaticAot: options.requireStaticAot,

@@ -197,7 +197,6 @@ describe("Strongly-typed SSE contracts & trusted-json AOT response serialization
       const compiled = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         generateClient: true,
         generateOpenApi: true,
         requireStaticAot: true,

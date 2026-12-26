@@ -11,7 +11,6 @@ export type ContextSourceKind =
     | "explicit_env_file"
     | "project_config"
     | "auth_store"
-    | "legacy_dotenv"
     | "none";
 export type ContextCredentialScope = "management" | "project_application" | "incomplete";
 
@@ -583,59 +582,28 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
         }
     }
 
-    const dotenvPath = resolve(cwd, ".env");
-    const dotenvValues = readEnvFile(dotenvPath, false);
-    const dotenvEnv = dotenvValues.SUPACLOUD_ENV ? normalizeEnvironmentName(dotenvValues.SUPACLOUD_ENV) : "";
-    const fallbackProjectEnv = dotenvEnv || inferDefaultEnvironment(projectConfig);
+    const fallbackProjectEnv = inferDefaultEnvironment(projectConfig);
     const projectDefaults = projectConfigValuesForEnvironment(projectConfig, fallbackProjectEnv);
-    const rawDotenvApiUrl = dotenvValues.SUPACLOUD_API_URL?.trim() || "";
-    const safeDotenvApiUrl = canonicalApiOrigin(rawDotenvApiUrl);
-    const hasExplicitDotenvManagement = Boolean(
-        safeDotenvApiUrl && dotenvValues.SUPACLOUD_API_TOKEN?.trim(),
-    );
-    if (!hasExplicitDotenvManagement && (!rawDotenvApiUrl || safeDotenvApiUrl)) {
-        const dotenvSupabaseUrl = canonicalApiOrigin(dotenvValues.SUPABASE_URL || "");
-        const dotenvRef = (dotenvValues.SUPACLOUD_PROJECT_REF || "").trim()
-            || inferProjectRefFromSupabaseUrl(dotenvSupabaseUrl);
-        const stored = findStoredCredential(env, {
-            environment: dotenvEnv || undefined,
-            apiUrl: safeDotenvApiUrl || undefined,
-            projectRef: dotenvRef || undefined,
-            allowDefaultFallback: true,
-        });
-        if (stored) {
-            const merged = {
-                ...projectDefaults,
-                ...dotenvValues,
-                ...storedToEnv(stored.profile),
-                ...(safeDotenvApiUrl ? { SUPACLOUD_API_URL: safeDotenvApiUrl } : {}),
-                ...(dotenvRef ? { SUPACLOUD_PROJECT_REF: dotenvRef } : {}),
-            };
-            return {
-                values: merged,
-                kind: "auth_store",
-                path: stored.path,
-                environment: dotenvEnv,
-            };
-        }
-    }
-
-    const mergedDotenv = Object.keys(projectDefaults).length > 0 && Object.keys(dotenvValues).length > 0
-        ? { ...projectDefaults, ...dotenvValues }
-        : dotenvValues;
-    if (dotenvEnv) {
+    const stored = findStoredCredential(env, {
+        environment: fallbackProjectEnv || undefined,
+        allowDefaultFallback: true,
+    });
+    if (stored) {
         return {
-            values: mergedDotenv,
-            kind: "legacy_dotenv",
-            path: existsSync(dotenvPath) ? dotenvPath : null,
-            environment: dotenvEnv,
+            values: {
+                ...projectDefaults,
+                ...storedToEnv(stored.profile),
+            },
+            kind: "auth_store",
+            path: stored.path,
+            environment: fallbackProjectEnv,
         };
     }
     return {
-        values: mergedDotenv,
-        kind: Object.keys(dotenvValues).length ? "legacy_dotenv" : "none",
-        path: existsSync(dotenvPath) ? dotenvPath : null,
-        environment: dotenvEnv,
+        values: projectDefaults,
+        kind: "none",
+        path: null,
+        environment: fallbackProjectEnv,
     };
 }
 

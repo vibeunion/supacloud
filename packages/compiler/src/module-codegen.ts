@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type {
   ApplicationGraph,
   AspectRefNode,
-  CompilerHostTarget,
   ControllerNode,
   ModuleNode,
   ProviderNode,
@@ -121,7 +120,6 @@ export class ModuleGenerator {
     private readonly imports: ImportManager,
     private readonly routeValidators?: CollectedCompiledRouteValidators,
     private readonly staticRouteValidators?: GenerateOptions["staticRouteValidators"],
-    private readonly hostTarget: CompilerHostTarget = "bun-native",
     private readonly omitRuntimeSchemas: boolean = false,
   ) {
     this.pascal = pascalName(module.name);

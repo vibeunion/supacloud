@@ -1372,8 +1372,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
 
     const basePublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(base)?.[1];
     const currPublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(curr)?.[1];
-    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|balanced|strict)["']/.exec(base)?.[1];
-    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|balanced|strict)["']/.exec(curr)?.[1];
+    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|strict)["']/.exec(base)?.[1];
+    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|strict)["']/.exec(curr)?.[1];
     const rankOfAotSetting = (
       publishAotToken: string | undefined,
       profileToken: string | undefined,
@@ -1384,7 +1384,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       if (profileToken === "aot-compatible" || publishAotToken === '"compatible"' || publishAotToken === "'compatible'") {
         return { rank: 2, label: "aot-compatible" };
       }
-      if (profileToken === "compatible" || profileToken === "balanced" || publishAotToken === "false") {
+      if (profileToken === "compatible" || publishAotToken === "false") {
         return { rank: 1, label: profileToken ?? "compatible" };
       }
       return undefined;

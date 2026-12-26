@@ -969,13 +969,13 @@ When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/c
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  // false ("compatible", alias "balanced") -> "compatible" ("aot-compatible") -> true ("strict")
+  // false ("compatible") -> "compatible" ("aot-compatible") -> true ("strict")
   publishAot: "compatible",
   governance: "standard",
 });
 ```
 
-- **`publishAot: false` (`aotProfile: "compatible"`, alias `"balanced"`, default)**: Emits monomorphic TypeBox `Code()` validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`, `warnOnAotFallback: true`). Routes with dynamic schemas fall back per-route to zero-eval `typebox/value` with an `SC4102` warning, and incompatible third-party packages emit `SC4108` warnings.
+- **`publishAot: false` (`aotProfile: "compatible"`, default)**: Emits monomorphic TypeBox `Code()` validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`, `warnOnAotFallback: true`). Routes with dynamic schemas fall back per-route to zero-eval `typebox/value` with an `SC4102` warning, and incompatible third-party packages emit `SC4108` warnings.
 - **`publishAot: "compatible"` (`aotProfile: "aot-compatible"`, Hybrid Native AOT)**: Keeps `pureAot: false` (zero-eval `Value.Check` fallbacks remain alive) while opportunistically emitting Stage-1 `bundle/index.aot.ts`, blocking **hard runtime blockers** in `SC4108` as `error` and warning on **soft JSC slow-paths**, and forbidding weakening overrides.
 - **`publishAot: true` (`aotProfile: "strict"`)**: Enforces `requireStaticAot: true` (`SC4101`/`SC4102`/`SC4108` become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 bundling to tree-shake runtime TypeBox fallbacks, and emits a type-preserving `bundle/index.aot.ts` artifact alongside `bundle/aot.json` inside the `DeliveryObject`.
 

@@ -153,32 +153,32 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     const commandCapabilities = { permission: true, audit: true, transaction: true, idempotency: true };
 
     // 1. Compatible builds keep the typed sidecar while the runtime entrypoint remains index.js.
-    const balanced = await buildDeliveryProject(
+    const compatible = await buildDeliveryProject(
       {
         rootDir: project,
-        outDir: join(project, "generated-balanced"),
+        outDir: join(project, "generated-compatible"),
         strict: false,
-        aotProfile: "balanced",
+        aotProfile: "compatible",
         commandCapabilities,
         generateClient: false,
         generatePermissions: false,
       },
       { version: 1 },
     );
-    if (!balanced.ok) throw new Error(JSON.stringify(balanced.diagnostics));
-    const balancedObj = requireValue(balanced.manifest.objects[0]);
-    expect(balancedObj.entrypoint).toBe("bundle/index.js");
-    expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(true);
-    const balancedAotMeta = JSON.parse(
+    if (!compatible.ok) throw new Error(JSON.stringify(compatible.diagnostics));
+    const compatibleObj = requireValue(compatible.manifest.objects[0]);
+    expect(compatibleObj.entrypoint).toBe("bundle/index.js");
+    expect(compatibleObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(true);
+    const compatibleAotMeta = JSON.parse(
       await readFile(
-        join(project, "generated-balanced/delivery/objects", balancedObj.objectId, "bundle/aot.json"),
+        join(project, "generated-compatible/delivery/objects", compatibleObj.objectId, "bundle/aot.json"),
         "utf8",
       ),
     ) as { schemaVersion: number; hostTarget: string; aotProfile: string; pureAot: boolean; pureAotCompatible: boolean; aotFallbackCount: number; hasAotTsEntrypoint: boolean };
-    expect(balancedAotMeta).toEqual({
+    expect(compatibleAotMeta).toEqual({
       schemaVersion: 1,
       hostTarget: "bun-native",
-      aotProfile: "balanced",
+      aotProfile: "compatible",
       pureAot: false,
       pureAotCompatible: true,
       aotFallbackCount: 0,

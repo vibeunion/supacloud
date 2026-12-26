@@ -10,7 +10,6 @@ export type ContextSourceKind =
     | "named_env_file"
     | "explicit_env_file"
     | "auth_store"
-    | "legacy_dotenv"
     | "none";
 
 export interface ContextSelection {
@@ -331,50 +330,23 @@ function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource 
     };
 }
 
-function legacyEnvironmentSource(env: NodeJS.ProcessEnv, cwd: string): ContextSource {
-    const path = resolve(cwd, ".env");
-    const environment = readEnvFile(path, false);
-    const environmentName = environment.SUPACLOUD_ENV
-        ? normalizeEnvironmentName(environment.SUPACLOUD_ENV)
-        : "";
-
-    const rawExplicitUrl = managementApiUrlCandidate(environment);
-    const safeApiUrl = normalizeUrl(rawExplicitUrl);
-    const hasExplicitDotenvManagement = Boolean(
-        safeApiUrl && environment.SUPACLOUD_API_TOKEN?.trim(),
-    );
-    if (!hasExplicitDotenvManagement && (!rawExplicitUrl || safeApiUrl)) {
-        const stored = findStoredAdminCredential(env, {
-            environment: environmentName || undefined,
-            apiUrl: safeApiUrl || undefined,
-            allowDefaultFallback: true,
-        });
-        if (stored) {
-            const safeDotenv = Object.fromEntries(
-                Object.entries(environment).filter(([key]) =>
-                    !["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY"].includes(key),
-                ),
-            );
-            return {
-                environment: {
-                    ...safeDotenv,
-                    ...storedToEnv(stored.profile),
-                    ...(safeApiUrl ? { SUPACLOUD_API_URL: safeApiUrl } : {}),
-                },
-                kind: "auth_store",
-                path: stored.path,
-                environmentName: environmentName || stored.profile.environment || "",
-            };
-        }
+function storedOrEmptyAdminContextSource(env: NodeJS.ProcessEnv): ContextSource {
+    const stored = findStoredAdminCredential(env, {
+        allowDefaultFallback: true,
+    });
+    if (stored) {
+        return {
+            environment: storedToEnv(stored.profile),
+            kind: "auth_store",
+            path: stored.path,
+            environmentName: stored.profile.environment || "",
+        };
     }
-
-    if (Object.keys(environment).length > 0) assertAdminFileContext(environment, path);
-
     return {
-        environment,
-        kind: Object.keys(environment).length ? "legacy_dotenv" : "none",
-        path: existsSync(path) ? path : null,
-        environmentName,
+        environment: {},
+        kind: "none",
+        path: null,
+        environmentName: "",
     };
 }
 
@@ -419,7 +391,7 @@ function ambientContextSource(
         }
         return processContextSource(environment, "");
     }
-    return legacyEnvironmentSource(env, cwd);
+    return storedOrEmptyAdminContextSource(env);
 }
 
 function contextSource(

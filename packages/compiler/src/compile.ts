@@ -146,9 +146,6 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
   const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
   if (effectiveAotProfile !== undefined) {
     const aotDefaults = resolveAotGovernanceProfile(effectiveAotProfile);
-    if (options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`AOT governance ("${options.aotProfile ?? `publishAot=${String(options.publishAot)}`}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
-    }
     if (effectiveAotProfile === "strict") {
       for (const invariantKey of [
         "requireStaticAot",
@@ -180,14 +177,13 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
       }
     }
     if (
-      (effectiveAotProfile === "compatible" || effectiveAotProfile === "balanced" || effectiveAotProfile === "aot-compatible")
+      (effectiveAotProfile === "compatible" || effectiveAotProfile === "aot-compatible")
       && options.pureAot === true
       && options.requireStaticAot !== true
     ) {
       throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
     }
     aotOverrides = {
-      hostTarget: "bun-native",
       warnOnAotFallback: options.warnOnAotFallback ?? aotDefaults.warnOnAotFallback,
       requireStaticAot: options.requireStaticAot ?? aotDefaults.requireStaticAot,
       omitRuntimeSchemas: options.omitRuntimeSchemas ?? aotDefaults.omitRuntimeSchemas,

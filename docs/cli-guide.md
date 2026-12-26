@@ -19,7 +19,7 @@ SupaCloud partitions developer (`supacloud`), platform-operator (`supacloud-admi
 
 1. Explicit flags: `--env <name>` (`-e`), `--env-file <path>`, `--ref <project-ref>`, and `--confirm-production <project-ref>` for guarded production writes;
 2. Environment variables: `SUPACLOUD_API_URL` or `SUPABASE_URL`, paired with `SUPACLOUD_API_TOKEN` or `SUPABASE_SERVICE_ROLE_KEY`;
-3. Workspace `.env` and `supacloud.environments.json` bindings. Always read authoritative origins via `supacloud project endpoints` rather than concatenating domain strings manually.
+3. Explicit `.env.supacloud.<name>` profiles, `supacloud.json` / `supacloud.environments.json` bindings, and stored `auth_store` credentials (bare workspace `.env` files are never implicitly auto-loaded; run `supacloud env migrate --include_dotenv` to import legacy `.env` files explicitly). Always read authoritative origins via `supacloud project endpoints` rather than concatenating domain strings manually.
 
 ## 3. Developer CLI Command Groups (`supacloud`)
 

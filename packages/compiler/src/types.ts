@@ -19,13 +19,11 @@ import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
-/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"balanced"` alias, `"aot-compatible"` Hybrid Native AOT, `"strict"` full Native AOT contract). */
-export type AotGovernanceProfile = "compatible" | "aot-compatible" | "balanced" | "strict";
+/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"aot-compatible"` Hybrid Native AOT, `"strict"` full Native AOT contract). */
+export type AotGovernanceProfile = "compatible" | "aot-compatible" | "strict";
 
 /** `.NET <PublishAot>`-style setting (`false` JSC bytecode/JIT, `"compatible"` Hybrid Native AOT preserving zero-eval fallbacks, `true` strict pure Native AOT). */
 export type PublishAotSetting = boolean | "compatible";
-
-export type CompilerHostTarget = "bun-native";
 
 export interface SliceHygieneOptions {
   readonly enabled?: boolean;
@@ -1553,12 +1551,10 @@ export interface CompileOptions {
    * - `true`: `"strict"` Native AOT profile — enforces `requireStaticAot: true`, `omitRuntimeSchemas: true`, and `pureAot: true` (`__SUPACLOUD_PURE_AOT__=true` Feature Switch + `bundle/index.aot.ts` emission) at build/check time while keeping local `dev` on fast Bun JIT.
    */
   publishAot?: PublishAotSetting;
-  /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
+  /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"aot-compatible"` Hybrid Native AOT, `"strict"` Native AOT contract). */
   aotProfile?: AotGovernanceProfile;
   /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `publishAot === true` or `aotProfile === "strict"`). */
   pureAot?: boolean;
-  /** Target HTTP runtime host ("bun-native"). */
-  hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (default: true). */
   omitRuntimeSchemas?: boolean;
   /** Emit warn-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */

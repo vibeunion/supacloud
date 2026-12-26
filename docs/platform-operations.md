@@ -46,7 +46,7 @@ The IP and domain above are placeholders. Production servers must run verified r
 
 ## CLI connections
 
-The project CLI (`supacloud`) binds via `SUPABASE_URL` or `SUPACLOUD_API_URL` together with `SUPABASE_SERVICE_ROLE_KEY` or `SUPACLOUD_API_TOKEN`, auto-discovering workspace `.env` settings when present. Never commit tokens or embed service-role keys in browser code.
+The project CLI (`supacloud`) binds via `SUPABASE_URL` or `SUPACLOUD_API_URL` together with `SUPABASE_SERVICE_ROLE_KEY` or `SUPACLOUD_API_TOKEN`, resolving explicit `--env <name>` (`.env.supacloud.<name>`), `supacloud.json`, or stored `auth_store` credentials (bare workspace `.env` files are not auto-loaded). Never commit tokens or embed service-role keys in browser code.
 
 ```bash
 supacloud status

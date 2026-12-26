@@ -30,7 +30,7 @@ export interface DeprecationEvaluationOptions {
 export interface CollectDeprecationOptions extends DeprecationEvaluationOptions {
   readonly compileOptions?: Pick<
     CompileOptions,
-    "typeSafety" | "databaseGovernance" | "hostTarget" | "strictDeprecations" | "openApi" | "permissions"
+    "typeSafety" | "databaseGovernance" | "strictDeprecations" | "openApi" | "permissions"
   >;
 }
 
