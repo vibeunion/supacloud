@@ -39,6 +39,11 @@ export async function buildDeliveryProject(
     const settings = parseDeliveryOptions(delivery);
     const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
     const effectivePureAot = options.pureAot === true || effectiveAotProfile === "strict";
+    const effectiveEmitAotTs =
+      effectivePureAot
+      || effectiveAotProfile === "compatible"
+      || effectiveAotProfile === "balanced"
+      || effectiveAotProfile === "aot-compatible";
     if (effectiveAotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
       throw new Error(`AOT governance ("${options.aotProfile ?? `publishAot=${String(options.publishAot)}`}") enforces pure "bun-native" hostTarget.`);
     }
@@ -241,7 +246,12 @@ export async function buildDeliveryProject(
         project,
         generatedDirectory,
         settings,
-        effectivePureAot ? { pureAot: true } : undefined,
+        effectivePureAot || effectiveEmitAotTs
+          ? {
+              ...(effectivePureAot ? { pureAot: true } : {}),
+              ...(effectiveEmitAotTs ? { emitAotTsEntrypoint: true } : {}),
+            }
+          : undefined,
       );
       phase = `target:${target.name}:host-resolution`;
       if (host && bundled.inputs.get(host.path) !== host.hash) {

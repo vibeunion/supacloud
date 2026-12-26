@@ -91,12 +91,17 @@
     {
       "name": "AotDeliveryTier",
       "kind": "type",
-      "signature": "export type AotDeliveryTier = \"compatible\" | \"native-aot\";"
+      "signature": "export type AotDeliveryTier = \"compatible\" | \"aot-compatible\" | \"native-aot\";"
     },
     {
       "name": "AotDeliveryTierDefaults",
       "kind": "type",
-      "signature": "export interface AotDeliveryTierDefaults {\n    readonly tier: AotDeliveryTier;\n    readonly publishAot: boolean;\n    readonly mode: StandaloneBunCompileMode;\n    readonly pureAot: boolean;\n    readonly disallowCodeGenerationFromStrings: boolean | \"strict\";\n    readonly stripFunctionSource: boolean;\n    readonly disallowElysiaAdapter: true;\n    readonly verifyZeroEval: true;\n}"
+      "signature": "export interface AotDeliveryTierDefaults {\n    readonly tier: AotDeliveryTier;\n    readonly publishAot: boolean | \"compatible\";\n    readonly mode: StandaloneBunCompileMode;\n    readonly pureAot: boolean;\n    readonly disallowCodeGenerationFromStrings: boolean | \"strict\";\n    readonly stripFunctionSource: boolean;\n    readonly disallowElysiaAdapter: true;\n    readonly verifyZeroEval: true;\n}"
+    },
+    {
+      "name": "AotDependencyBlockerKind",
+      "kind": "type",
+      "signature": "export type AotDependencyBlockerKind = \"hard-runtime-blocker\" | \"soft-slow-path\";"
     },
     {
       "name": "AotDependencyClassification",
@@ -106,7 +111,7 @@
     {
       "name": "AotDependencyInspectionEntry",
       "kind": "type",
-      "signature": "export interface AotDependencyInspectionEntry {\n    readonly packageName: string;\n    readonly specifier: string;\n    readonly file: string;\n    readonly line: number;\n    readonly classification: AotDependencyClassification;\n    readonly compatible: boolean;\n    readonly reason: string;\n}"
+      "signature": "export interface AotDependencyInspectionEntry {\n    readonly packageName: string;\n    readonly specifier: string;\n    readonly file: string;\n    readonly line: number;\n    readonly classification: AotDependencyClassification;\n    readonly compatible: boolean;\n    readonly blockerKind?: AotDependencyBlockerKind;\n    readonly reason: string;\n}"
     },
     {
       "name": "AotDependencyPolicyConfig",
@@ -126,7 +131,7 @@
     {
       "name": "AotGovernanceProfile",
       "kind": "type",
-      "signature": "export type AotGovernanceProfile = \"compatible\" | \"balanced\" | \"strict\";"
+      "signature": "export type AotGovernanceProfile = \"compatible\" | \"aot-compatible\" | \"balanced\" | \"strict\";"
     },
     {
       "name": "AotGovernanceProfileDefaults",
@@ -564,6 +569,16 @@
       "signature": "export declare const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAspectIntrinsicMeta>>;"
     },
     {
+      "name": "BunAotAccessStats",
+      "kind": "type",
+      "signature": "export interface BunAotAccessStats {\n    readonly byName: number;\n    readonly tested: number;\n    readonly free: number;\n    readonly testedSlotOnly: number;\n    readonly provenWithoutAnyTest: number;\n    readonly needNoFix: number;\n}"
+    },
+    {
+      "name": "BunAotCallStats",
+      "kind": "type",
+      "signature": "export interface BunAotCallStats {\n    readonly unknown: number;\n    readonly guarded: number;\n    readonly proven: number;\n}"
+    },
+    {
       "name": "BunAotCheckOptions",
       "kind": "type",
       "signature": "export interface BunAotCheckOptions {\n    readonly entrypoint: string;\n    readonly cwd?: string;\n    readonly all?: boolean;\n    readonly explainTrim?: boolean;\n    readonly bunExecutable?: string;\n    readonly timeoutMs?: number;\n}"
@@ -572,6 +587,21 @@
       "name": "BunAotCheckResult",
       "kind": "type",
       "signature": "export interface BunAotCheckResult {\n    readonly ok: boolean;\n    readonly exitCode: number;\n    readonly args: readonly string[];\n    readonly stdout: string;\n    readonly stderr: string;\n}"
+    },
+    {
+      "name": "BunAotExplainOptions",
+      "kind": "type",
+      "signature": "export interface BunAotExplainOptions {\n    readonly entrypoint: string;\n    readonly cwd?: string;\n    readonly includeDependencies?: boolean;\n    readonly limit?: number;\n    readonly bunExecutable?: string;\n    readonly timeoutMs?: number;\n}"
+    },
+    {
+      "name": "BunAotExplainReport",
+      "kind": "type",
+      "signature": "export interface BunAotExplainReport {\n    readonly ok: boolean;\n    readonly exitCode: number;\n    readonly args: readonly string[];\n    readonly totalCauses: number;\n    readonly appCausesCount: number;\n    readonly dependencyCausesCount: number;\n    readonly accesses?: BunAotAccessStats;\n    readonly dependencyAccesses?: BunAotAccessStats;\n    readonly calls?: BunAotCallStats;\n    readonly causes: readonly BunAotSlowPathCause[];\n    readonly rawStdout: string;\n    readonly stderr: string;\n}"
+    },
+    {
+      "name": "BunAotSlowPathCause",
+      "kind": "type",
+      "signature": "export interface BunAotSlowPathCause {\n    readonly rank: number;\n    readonly level: string;\n    readonly runs: string;\n    readonly reason: string;\n    readonly file: string;\n    readonly line?: number;\n    readonly column?: number;\n    readonly inDependency: boolean;\n    readonly source?: string;\n    readonly message: string;\n    readonly fix?: string;\n    readonly url?: string;\n    readonly why?: string;\n    readonly functionName?: string;\n    readonly accesses: number;\n    readonly dependencyAccesses: number;\n    readonly calls: number;\n    readonly operators: number;\n    readonly inLoops: number;\n    readonly withOtherCauses: number;\n}"
     },
     {
       "name": "bundleEdgeFunctionArtifact",
@@ -866,7 +896,7 @@
     {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    strictDeprecations?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateTrustAxioms?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    publishAot?: boolean;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    strictDeprecations?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateTrustAxioms?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    publishAot?: PublishAotSetting;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
@@ -1819,6 +1849,11 @@
       "signature": "export declare function expandNonRecursiveJsonRefs(rootSchema: TSchema, externalSchemas?: ReadonlyMap<string, TSchema>): TSchema | undefined;"
     },
     {
+      "name": "explainBunAotSlowPaths",
+      "kind": "value",
+      "signature": "export declare function explainBunAotSlowPaths(options: BunAotExplainOptions): Promise<BunAotExplainReport>;"
+    },
+    {
       "name": "explainGraph",
       "kind": "value",
       "signature": "export declare function explainGraph(graph: ApplicationGraph, subject: string): string;"
@@ -2454,6 +2489,11 @@
       "signature": "export declare function isDiagnosticCodeSuppressible(rawCode: string): boolean;"
     },
     {
+      "name": "isHardAotRuntimeBlockerPackage",
+      "kind": "value",
+      "signature": "export declare function isHardAotRuntimeBlockerPackage(specifierOrPackageName: string): boolean;"
+    },
+    {
       "name": "isPlaceholderEnvValue",
       "kind": "value",
       "signature": "export declare function isPlaceholderEnvValue(value: string): boolean;"
@@ -2536,7 +2576,7 @@
     {
       "name": "LegacyAotPackageReplacementSpec",
       "kind": "type",
-      "signature": "export interface LegacyAotPackageReplacementSpec {\n    readonly packageName: string;\n    readonly category: LegacyAotPackageCategory;\n    readonly replacement: string;\n    readonly suggestion: string;\n    readonly autofixKind?: LegacyAotImportAutofixKind;\n}"
+      "signature": "export interface LegacyAotPackageReplacementSpec {\n    readonly packageName: string;\n    readonly category: LegacyAotPackageCategory;\n    readonly aotBlockerKind: \"hard-runtime-blocker\" | \"soft-slow-path\";\n    readonly replacement: string;\n    readonly suggestion: string;\n    readonly autofixKind?: LegacyAotImportAutofixKind;\n}"
     },
     {
       "name": "LegacyAotViolation",
@@ -2989,6 +3029,11 @@
       "signature": "export declare function parseApplicationDevelopmentContext(input: unknown): ApplicationDevelopmentContext;"
     },
     {
+      "name": "parseBunAotExplainJsonOutput",
+      "kind": "value",
+      "signature": "export declare function parseBunAotExplainJsonOutput(rawStdout: string, options?: {\n    readonly includeDependencies?: boolean;\n    readonly limit?: number;\n}): {\n    readonly totalCauses: number;\n    readonly appCausesCount: number;\n    readonly dependencyCausesCount: number;\n    readonly accesses?: BunAotAccessStats;\n    readonly dependencyAccesses?: BunAotAccessStats;\n    readonly calls?: BunAotCallStats;\n    readonly causes: readonly BunAotSlowPathCause[];\n};"
+    },
+    {
       "name": "parseDatabaseContractManifest",
       "kind": "value",
       "signature": "export declare function parseDatabaseContractManifest(value: unknown): DatabaseContractManifest;"
@@ -3177,6 +3222,11 @@
       "name": "PUBLIC_GRAPHQL_CONTRACT",
       "kind": "value",
       "signature": "export declare const PUBLIC_GRAPHQL_CONTRACT: {\n    readonly path: \"/graphql/v1\";\n    readonly rewritePath: \"/v1/graphql\";\n    readonly acceptProfile: null;\n    readonly contentProfile: null;\n    readonly dialect: \"postrust-hasura\";\n};"
+    },
+    {
+      "name": "PublishAotSetting",
+      "kind": "type",
+      "signature": "export type PublishAotSetting = boolean | \"compatible\";"
     },
     {
       "name": "pullGraphqlSchema",
@@ -3426,7 +3476,7 @@
     {
       "name": "resolveEffectiveAotGovernanceProfile",
       "kind": "value",
-      "signature": "export declare function resolveEffectiveAotGovernanceProfile(input: {\n    readonly publishAot?: boolean | undefined;\n    readonly aotProfile?: AotGovernanceProfile | undefined;\n}): AotGovernanceProfile | undefined;"
+      "signature": "export declare function resolveEffectiveAotGovernanceProfile(input: {\n    readonly publishAot?: PublishAotSetting | undefined;\n    readonly aotProfile?: AotGovernanceProfile | undefined;\n}): AotGovernanceProfile | undefined;"
     },
     {
       "name": "resolveEnvironmentBindings",
@@ -3461,7 +3511,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    strictDeprecations?: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    publishAot?: boolean;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    strictDeprecations?: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    publishAot?: PublishAotSetting;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n};"
     },
     {
       "name": "resolveWebMcpRouteMeta",
@@ -3841,7 +3891,7 @@
     {
       "name": "Stage2DerivedBinaryOptions",
       "kind": "type",
-      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly publishAot?: boolean;\n    readonly tier?: AotDeliveryTier;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly compileRuntime?: boolean;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly disallowCodeGenerationFromStrings?: boolean | \"strict\";\n    readonly invariantGlobalization?: boolean;\n    readonly trimLocales?: string | readonly string[];\n    readonly stripFunctionSource?: boolean;\n    readonly externalSourcemap?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
+      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly publishAot?: boolean | \"compatible\";\n    readonly tier?: AotDeliveryTier;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly compileRuntime?: boolean;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly disallowCodeGenerationFromStrings?: boolean | \"strict\";\n    readonly invariantGlobalization?: boolean;\n    readonly trimLocales?: string | readonly string[];\n    readonly stripFunctionSource?: boolean;\n    readonly externalSourcemap?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
     },
     {
       "name": "Stage2PgoDeriveOptions",
@@ -3871,7 +3921,7 @@
     {
       "name": "StandaloneBunBinaryOptions",
       "kind": "type",
-      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly publishAot?: boolean;\n    readonly tier?: AotDeliveryTier;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly compileRuntime?: boolean;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly disallowCodeGenerationFromStrings?: boolean | \"strict\";\n    readonly invariantGlobalization?: boolean;\n    readonly trimLocales?: string | readonly string[];\n    readonly stripFunctionSource?: boolean;\n    readonly externalSourcemap?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
+      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly publishAot?: boolean | \"compatible\";\n    readonly tier?: AotDeliveryTier;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly compileRuntime?: boolean;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly disallowCodeGenerationFromStrings?: boolean | \"strict\";\n    readonly invariantGlobalization?: boolean;\n    readonly trimLocales?: string | readonly string[];\n    readonly stripFunctionSource?: boolean;\n    readonly externalSourcemap?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
     },
     {
       "name": "StandaloneBunCompileMode",
@@ -3961,7 +4011,7 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    strictDeprecations?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    publishAot?: boolean;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    strictDeprecations?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateSqlRowMappers?: boolean;\n    publishAot?: PublishAotSetting;\n    aotProfile?: AotGovernanceProfile;\n    pureAot?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    aotDependencies?: AotDependencyPolicyConfig;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    strictExplicitAspectOrder?: boolean;\n    contracts?: readonly ContractValidatorSpec[];\n    storageBuckets?: readonly StorageBucketContractSpec[];\n    cacheGovernance?: CacheGovernanceOptions;\n    queueGovernance?: QueueGovernanceOptions;\n    imagePresets?: readonly ImagePresetSpec[];\n}"
     },
     {
       "name": "SupaCloudContentLoaderPluginOptions",

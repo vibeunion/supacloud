@@ -18,6 +18,7 @@ import { bundleEdgeFunctionArtifact } from "./edge-bundle";
 import {
   compileDerivedDeliveryBinary,
   derivePgoOptimizedDeliveryBinary,
+  explainBunAotSlowPaths,
   type AotDeliveryTier,
   type StandaloneBunCompileMode,
 } from "./standalone-binary";
@@ -125,7 +126,8 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <compatible|native-aot>] [--publish-aot|--no-publish-aot] [--mode <bytecode|aot>] [--pure-aot] [--no-compile-runtime] [--disallow-code-generation-from-strings [strict|true|false]] [--invariant-globalization] [--trim-locales <csv>] [--no-compile-function-source|--keep-function-source] [--external-sourcemap] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <compatible|aot-compatible|native-aot>] [--publish-aot|--publish-aot=compatible|--no-publish-aot] [--mode <bytecode|aot>] [--pure-aot] [--no-compile-runtime] [--disallow-code-generation-from-strings [strict|true|false]] [--invariant-globalization] [--trim-locales <csv>] [--no-compile-function-source|--keep-function-source] [--external-sourcemap] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--timeout-ms <ms>] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -148,6 +150,7 @@ Commands:
   explain             Explain a module, provider, or external token
   context             Extract an AI-sized module context pack
   aot                 Inspect static AOT coverage and streaming/route catalog field-trust proofs
+  explain-aot         Analyze Bun 1.5 --compile --aot --explain=json slow-path causes
   aspects             Inspect woven aspects, preview unified diffs, or materialize (divorce) them into source
   lens                Print a read-only semantic lens over the compiler graph
   semantic-diff       Compare two persisted semantic snapshots
@@ -303,7 +306,7 @@ async function run(): Promise<void> {
     let expectedSha256: string | undefined;
     let outfile: string | undefined;
     let objectId: string | undefined;
-    let publishAot: boolean | undefined;
+    let publishAot: boolean | "compatible" | undefined;
     let tier: AotDeliveryTier | undefined;
     let mode: StandaloneBunCompileMode | undefined;
     let pureAot: boolean | undefined;
@@ -337,13 +340,15 @@ async function run(): Promise<void> {
       } else if (flag === "--object-id" && next && !next.startsWith("-")) {
         objectId = args[++idx];
       } else if (flag === "--tier") {
-        if (next === "compatible" || next === "native-aot") {
+        if (next === "compatible" || next === "aot-compatible" || next === "native-aot") {
           tier = args[++idx] as AotDeliveryTier;
         } else {
-          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "compatible" | "native-aot".`);
+          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "compatible" | "aot-compatible" | "native-aot".`);
         }
       } else if (flag === "--publish-aot") {
         publishAot = true;
+      } else if (flag === "--publish-aot=compatible") {
+        publishAot = "compatible";
       } else if (flag === "--no-publish-aot") {
         publishAot = false;
       } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
@@ -469,6 +474,64 @@ async function run(): Promise<void> {
         `Stage-2 ${derived.mode.toUpperCase()} artifact derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
       );
     }
+    return;
+  }
+  if (command === "explain-aot") {
+    const entrypoint = args[1];
+    if (!entrypoint || entrypoint.startsWith("-")) {
+      throw new Error(
+        "explain-aot requires <entrypoint> and optional --app-only, --limit <n>, --timeout-ms <ms>, --json",
+      );
+    }
+    let includeDependencies = true;
+    let limit: number | undefined;
+    let timeoutMs: number | undefined;
+    let jsonOut = false;
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const next = args[idx + 1];
+      if (flag === "--app-only") {
+        includeDependencies = false;
+      } else if (flag === "--limit" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--limit must be a positive integer");
+        }
+        limit = parsed;
+      } else if (flag === "--timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--timeout-ms must be a positive integer");
+        }
+        timeoutMs = parsed;
+      } else if (flag === "--json") {
+        jsonOut = true;
+      } else {
+        throw new Error(`Unsupported explain-aot option: ${flag ?? ""}`);
+      }
+    }
+    const report = await explainBunAotSlowPaths({
+      entrypoint,
+      includeDependencies,
+      ...(limit === undefined ? {} : { limit }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    if (jsonOut) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (!report.ok) {
+      console.error(`AOT explain failed (exit ${String(report.exitCode)}): ${report.stderr.trim()}`);
+    } else {
+      console.log(
+        `AOT explain: ${String(report.totalCauses)} cause(s) (${String(report.appCausesCount)} app, ${String(report.dependencyCausesCount)} dependency)`,
+      );
+      for (const cause of report.causes) {
+        const loc = cause.file ? `${cause.file}${cause.line !== undefined ? `:${String(cause.line)}` : ""}` : "<unknown>";
+        console.log(
+          `  #${String(cause.rank)} [${cause.level}] ${cause.reason}${cause.why ? ` (${cause.why})` : ""} at ${loc}${cause.functionName ? ` in ${cause.functionName}` : ""}: ${cause.message}`,
+        );
+      }
+    }
+    if (!report.ok) process.exitCode = 1;
     return;
   }
   if (command === "bundle-edge") {

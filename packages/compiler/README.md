@@ -961,33 +961,37 @@ metadata, not an authorization boundary.
 When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with `/_supacloud/runtime-config.json` overlay priority) and `generated/vite-env.d.ts`, enforcing `SC4246` (no scattered `import.meta.env` reads), `SC4247` (no bare CJS default imports in client/Svelte modules), and `SC4248` (`vite-env.d.ts` drift check). Pair frontend builds with `supacloudVitePlugin` from `@supacloud/compiler/vite` to unify `define` bindings, enforce dev/build byte-parity for `/llms.txt` and `/.well-known/model-context.json`, fail on unlisted bundler warnings, and cap per-chunk JS size. See [Frontend Hosting](../../docs/frontend-hosting.md).
 
 
-## Two-Mode AOT Governance (`publishAot` / `aotProfile`) & Stage-2 `derive-binary`
+## Progressive AOT Governance (`publishAot` / `aotProfile`), Stage-2 `derive-binary` & `explain-aot`
 
-`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes two compile-time AOT governance modes in `supacloud.config.ts`:
+`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes a progressive three-step AOT governance ladder in `supacloud.config.ts`:
 
 ```ts
 import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
-  publishAot: true, // false -> "compatible" (alias "balanced"); true -> "strict"
+  // false ("compatible", alias "balanced") -> "compatible" ("aot-compatible") -> true ("strict")
+  publishAot: "compatible",
   governance: "standard",
 });
 ```
 
 - **`publishAot: false` (`aotProfile: "compatible"`, alias `"balanced"`, default)**: Emits monomorphic TypeBox `Code()` validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`, `warnOnAotFallback: true`). Routes with dynamic schemas fall back per-route to zero-eval `typebox/value` with an `SC4102` warning, and incompatible third-party packages emit `SC4108` warnings.
+- **`publishAot: "compatible"` (`aotProfile: "aot-compatible"`, Hybrid Native AOT)**: Keeps `pureAot: false` (zero-eval `Value.Check` fallbacks remain alive) while opportunistically emitting Stage-1 `bundle/index.aot.ts`, blocking **hard runtime blockers** in `SC4108` as `error` and warning on **soft JSC slow-paths**, and forbidding weakening overrides.
 - **`publishAot: true` (`aotProfile: "strict"`)**: Enforces `requireStaticAot: true` (`SC4101`/`SC4102`/`SC4108` become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 bundling to tree-shake runtime TypeBox fallbacks, and emits a type-preserving `bundle/index.aot.ts` artifact alongside `bundle/aot.json` inside the `DeliveryObject`.
 
-Derive verified Stage-2 standalone binaries in CI or host-local sandboxes via `derive-binary`:
+Derive verified Stage-2 standalone binaries or inspect concrete Bun 1.5 Native AOT slow-path causes via:
 
 ```sh
 supacloud-compiler derive-binary <bundlePath> \
   --expected-sha256 <64-hex-sha256> \
   --out <outfile> \
-  --tier <compatible|native-aot> \ # or --publish-aot / --no-publish-aot
+  --tier <compatible|aot-compatible|native-aot> \ # or --publish-aot / --publish-aot=compatible / --no-publish-aot
   [--json]
+
+supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
 ```
 
-See [DELIVERY.md](./DELIVERY.md) and [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md).
+See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## License
 

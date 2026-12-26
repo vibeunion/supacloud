@@ -187,7 +187,7 @@ async function linkAncestorNodeModules(realProject: string, stageProject: string
   }
 }
 
-async function tryEmitAotTsBundle(params: {
+async function tryEmitPureAotTsBundle(params: {
   readonly name: string;
   readonly code: string;
   readonly project: string;
@@ -471,6 +471,8 @@ export interface BundledDeliveryTarget {
 export interface DeliveryBundleCompileOptions {
   /** Inject `__SUPACLOUD_PURE_AOT__=true` to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks. */
   readonly pureAot?: boolean;
+  /** Emit type-preserving `bundle/index.aot.ts` even when `pureAot` is false (Hybrid `aot-compatible`). */
+  readonly emitAotTsEntrypoint?: boolean;
 }
 
 export async function bundleDeliveryTarget(
@@ -505,6 +507,7 @@ export async function bundleDeliveryTarget(
       generatedDirectory,
       options,
       ...(compileOptions?.pureAot === true ? { pureAot: true } : {}),
+      ...(compileOptions?.emitAotTsEntrypoint === true ? { emitAotTsEntrypoint: true } : {}),
     };
     child.stdin.write(JSON.stringify(request));
     child.stdin.end();
@@ -536,6 +539,7 @@ export async function bundleDeliveryTargetInProcess(
   compileOptions?: DeliveryBundleCompileOptions,
 ): Promise<BundledDeliveryTarget> {
   const pureAot = compileOptions?.pureAot === true;
+  const emitAotTs = pureAot || compileOptions?.emitAotTsEntrypoint === true;
   const inputs = new Map<string, string>();
   const workingDirectory = process.cwd();
   const entry = resolve(generatedDirectory, `delivery-${name}.ts`);
@@ -619,21 +623,20 @@ export async function bundleDeliveryTargetInProcess(
     files.set(`bundle/${path}`, bytes);
   }
   if (!files.has("bundle/index.js")) throw new Error("Independent bundle has no index.js entrypoint.");
-  // Keep a type-preserving sidecar in both delivery modes. Compatible mode still
-  // executes `index.js` as bytecode + FTL JIT; the `.aot.ts` sidecar enables a
-  // later native-AOT promotion without rebuilding from project sources.
-  const aotTsBundle = await tryEmitAotTsBundle({
-    name,
-    code,
-    project,
-    entry,
-    inputs,
-    pureAot,
-  });
-  if (aotTsBundle !== undefined) {
-    files.set("bundle/index.aot.ts", aotTsBundle.bytes);
-    for (const rtImport of aotTsBundle.runtimeImports) {
-      runtimeImports.add(rtImport);
+  if (emitAotTs) {
+    const aotTsBundle = await tryEmitPureAotTsBundle({
+      name,
+      code,
+      project,
+      entry,
+      inputs,
+      pureAot,
+    });
+    if (aotTsBundle !== undefined) {
+      files.set("bundle/index.aot.ts", aotTsBundle.bytes);
+      for (const rtImport of aotTsBundle.runtimeImports) {
+        runtimeImports.add(rtImport);
+      }
     }
   }
   // Some native loaders do not appear as normal module imports. Their emitted assets

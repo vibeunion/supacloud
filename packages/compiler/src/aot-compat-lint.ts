@@ -29,6 +29,8 @@ export type AotDependencyClassification =
   | "forbidden-by-policy"
   | "unverified-third-party";
 
+export type AotDependencyBlockerKind = "hard-runtime-blocker" | "soft-slow-path";
+
 export interface AotDependencyInspectionEntry {
   readonly packageName: string;
   readonly specifier: string;
@@ -36,6 +38,7 @@ export interface AotDependencyInspectionEntry {
   readonly line: number;
   readonly classification: AotDependencyClassification;
   readonly compatible: boolean;
+  readonly blockerKind?: AotDependencyBlockerKind;
   readonly reason: string;
 }
 
@@ -43,31 +46,142 @@ const AOT_INCOMPATIBLE_CODE = "aot-incompatible-dependency";
 const AOT_INCOMPATIBLE_ERROR_CODE = "SC4108";
 const AOT_INCOMPATIBLE_DOCS_URL = "https://supacloud.dev/errors/SC4108";
 
-const KNOWN_INCOMPATIBLE_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
-  "reflect-metadata": "Requires runtime decorator reflection metadata incompatible with static AOT.",
-  tsyringe: "Relies on reflect-metadata runtime DI container resolution.",
-  inversify: "Relies on reflect-metadata runtime DI container resolution.",
-  typedi: "Relies on reflect-metadata runtime DI container resolution.",
-  awilix: "Relies on dynamic runtime container lookup/proxying.",
-  "routing-controllers": "Relies on runtime reflection metadata for route discovery.",
-  "@nestjs/core": "Relies on reflect-metadata runtime DI container resolution.",
-  "@nestjs/common": "Relies on reflect-metadata decorator metadata.",
-  "class-validator": "Relies on runtime reflection metadata and dynamic validation traversal.",
-  "class-transformer": "Relies on runtime reflection metadata and dynamic instantiation.",
-  ajv: "Compiles JSON Schemas at runtime via new Function/eval codegen.",
-  "ajv-formats": "Companion to AJV runtime JIT schema compilation.",
-  elysia: "Legacy dynamic HTTP adapter; use pure @supacloud/host (bun-native) for AOT builds.",
-  "@supacloud/elysia": "Legacy Elysia compatibility adapter; use pure @supacloud/host (bun-native) for AOT builds.",
-  typeorm: "Relies on runtime reflection metadata and dynamic entity registration outside the compiler lane.",
-  sequelize: "Relies on dynamic runtime model reflection outside the compiler lane.",
-  vm: "Dynamic code evaluation via vm is forbidden in zero-eval AOT bundles.",
-  "node:vm": "Dynamic code evaluation via node:vm is forbidden in zero-eval AOT bundles.",
-  vm2: "Dynamic sandbox code evaluation is forbidden in zero-eval AOT bundles.",
-  "isolated-vm": "Dynamic runtime isolate compilation is incompatible with zero-eval AOT bundles.",
-  "bun:ffi": "Native FFI bindings are excluded from portable zero-eval Stage-2 AOT sandboxes.",
-  repl: "Interactive dynamic evaluation via repl is forbidden in zero-eval AOT bundles.",
-  "node:repl": "Interactive dynamic evaluation via node:repl is forbidden in zero-eval AOT bundles.",
+interface KnownIncompatiblePackageSpec {
+  readonly reason: string;
+  readonly blockerKind: AotDependencyBlockerKind;
+}
+
+const KNOWN_INCOMPATIBLE_PACKAGES: Readonly<Record<string, KnownIncompatiblePackageSpec>> = Object.freeze({
+  // Soft slow-paths: pure JS reflection / legacy DI / ORMs run on JSC slow paths under Hybrid `aot-compatible`.
+  "reflect-metadata": {
+    blockerKind: "soft-slow-path",
+    reason: "Requires runtime decorator reflection metadata incompatible with static pure AOT.",
+  },
+  tsyringe: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on reflect-metadata runtime DI container resolution.",
+  },
+  inversify: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on reflect-metadata runtime DI container resolution.",
+  },
+  typedi: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on reflect-metadata runtime DI container resolution.",
+  },
+  awilix: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on dynamic runtime container lookup/proxying.",
+  },
+  "routing-controllers": {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on runtime reflection metadata for route discovery.",
+  },
+  "@nestjs/core": {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on reflect-metadata runtime DI container resolution.",
+  },
+  "@nestjs/common": {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on reflect-metadata decorator metadata.",
+  },
+  "class-validator": {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on runtime reflection metadata and dynamic validation traversal.",
+  },
+  "class-transformer": {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on runtime reflection metadata and dynamic instantiation.",
+  },
+  typeorm: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on runtime reflection metadata and dynamic entity registration outside the compiler lane.",
+  },
+  sequelize: {
+    blockerKind: "soft-slow-path",
+    reason: "Relies on dynamic runtime model reflection outside the compiler lane.",
+  },
+  // Hard runtime blockers: eval/new Function, native .node addons, retired dynamic adapters, or unsafe FFI/VM builtins.
+  ajv: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Compiles JSON Schemas at runtime via new Function/eval codegen.",
+  },
+  "ajv-formats": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Companion to AJV runtime JIT schema compilation.",
+  },
+  depd: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Uses dynamic eval/new Function to synthesize deprecation wrappers.",
+  },
+  bcrypt: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/N-API addon incompatible with zero-eval portable AOT builds; use Bun.password.",
+  },
+  argon2: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/N-API addon incompatible with zero-eval portable AOT builds; use Bun.password.",
+  },
+  sharp: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/libvips addon incompatible with zero-eval portable AOT builds; offload to image-gateway.",
+  },
+  canvas: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/N-API addon incompatible with zero-eval portable AOT builds.",
+  },
+  "better-sqlite3": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/N-API addon incompatible with zero-eval portable AOT builds; use bun:sqlite.",
+  },
+  sqlite3: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native C++/N-API addon incompatible with zero-eval portable AOT builds; use bun:sqlite.",
+  },
+  elysia: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Legacy dynamic HTTP adapter; use pure @supacloud/host (bun-native) for AOT builds.",
+  },
+  "@supacloud/elysia": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Legacy Elysia compatibility adapter; use pure @supacloud/host (bun-native) for AOT builds.",
+  },
+  vm: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Dynamic code evaluation via vm is forbidden in zero-eval AOT bundles.",
+  },
+  "node:vm": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Dynamic code evaluation via node:vm is forbidden in zero-eval AOT bundles.",
+  },
+  vm2: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Dynamic sandbox code evaluation is forbidden in zero-eval AOT bundles.",
+  },
+  "isolated-vm": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Dynamic runtime isolate compilation is incompatible with zero-eval AOT bundles.",
+  },
+  "bun:ffi": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Native FFI bindings are excluded from portable zero-eval Stage-2 AOT sandboxes.",
+  },
+  repl: {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Interactive dynamic evaluation via repl is forbidden in zero-eval AOT bundles.",
+  },
+  "node:repl": {
+    blockerKind: "hard-runtime-blocker",
+    reason: "Interactive dynamic evaluation via node:repl is forbidden in zero-eval AOT bundles.",
+  },
 });
+
+/** Returns true when the given specifier/package is a hard runtime blocker under Bun `--compile --aot`. */
+export function isHardAotRuntimeBlockerPackage(specifierOrPackageName: string): boolean {
+  const pkgName = extractPackageName(specifierOrPackageName);
+  const spec = KNOWN_INCOMPATIBLE_PACKAGES[specifierOrPackageName] ?? KNOWN_INCOMPATIBLE_PACKAGES[pkgName];
+  return spec?.blockerKind === "hard-runtime-blocker";
+}
 
 const FIRST_PARTY_KNOWN_COMPATIBLE: ReadonlySet<string> = new Set([
   "@supabase/supabase-js",
@@ -355,11 +469,12 @@ function classifyPackage(
   allowSet: ReadonlySet<string>,
   forbidSet: ReadonlySet<string>,
   pkgCache: Map<string, PackageJsonAotMeta | null>,
-): Pick<AotDependencyInspectionEntry, "classification" | "compatible" | "reason"> {
+): Pick<AotDependencyInspectionEntry, "classification" | "compatible" | "blockerKind" | "reason"> {
   if (forbidSet.has(packageName) || forbidSet.has(specifier)) {
     return {
       classification: "forbidden-by-policy",
       compatible: false,
+      blockerKind: "hard-runtime-blocker",
       reason: `Package "${packageName}" is explicitly forbidden by aotDependencies.forbid.`,
     };
   }
@@ -370,12 +485,13 @@ function classifyPackage(
       reason: `Package "${packageName}" is explicitly allowed by aotDependencies.allow.`,
     };
   }
-  const knownReason = KNOWN_INCOMPATIBLE_PACKAGES[specifier] ?? KNOWN_INCOMPATIBLE_PACKAGES[packageName];
-  if (knownReason !== undefined) {
+  const knownEntry = KNOWN_INCOMPATIBLE_PACKAGES[specifier] ?? KNOWN_INCOMPATIBLE_PACKAGES[packageName];
+  if (knownEntry !== undefined) {
     return {
       classification: "known-incompatible",
       compatible: false,
-      reason: knownReason,
+      blockerKind: knownEntry.blockerKind,
+      reason: knownEntry.reason,
     };
   }
   const pkgMeta = isSafeRuntimeBuiltin(specifier, packageName)
@@ -386,6 +502,7 @@ function classifyPackage(
       return {
         classification: "declared-incompatible",
         compatible: false,
+        blockerKind: "soft-slow-path",
         reason: `Package "${packageName}" explicitly declares aotCompatible: false in package.json.`,
       };
     }
@@ -428,6 +545,7 @@ function classifyPackage(
     return {
       classification: "unverified-third-party",
       compatible: false,
+      blockerKind: "soft-slow-path",
       reason: `Package "${packageName}" lacks explicit AOT compatibility metadata ("aot" .aot.ts exports, aotCompatible: true, or aotDependencies.allow).`,
     };
   }
@@ -519,12 +637,18 @@ export async function lintAotDependencyCompatibility(input: {
     || options.pureAot === true
     || options.requireStaticAot === true
     || options.aotDependencies?.requireExplicitCompat === true;
+  const hybridAotMode = !strictMode && effectiveProfile === "aot-compatible";
 
   const diagnostics: Diagnostic[] = [];
   for (const entry of entries) {
     if (entry.compatible) continue;
+    const isHardBlocker = entry.blockerKind === "hard-runtime-blocker";
     const severity: "error" | "warn" =
-      strictMode || entry.classification === "forbidden-by-policy" ? "error" : "warn";
+      strictMode
+      || entry.classification === "forbidden-by-policy"
+      || (hybridAotMode && isHardBlocker)
+        ? "error"
+        : "warn";
     diagnostics.push({
       severity,
       code: AOT_INCOMPATIBLE_CODE,
@@ -532,11 +656,13 @@ export async function lintAotDependencyCompatibility(input: {
       docsUrl: AOT_INCOMPATIBLE_DOCS_URL,
       file: entry.file,
       line: entry.line,
-      message: `Dependency "${entry.specifier}" (${entry.packageName}) is not AOT-compatible: ${entry.reason}`,
+      message: `Dependency "${entry.specifier}" (${entry.packageName}) is not AOT-compatible${isHardBlocker ? " (hard runtime blocker)" : " (soft JSC slow-path)"}: ${entry.reason}`,
       suggestion:
         entry.classification === "unverified-third-party"
-          ? `Add an "aot" .aot.ts export condition or "supacloud": { "aotCompatible": true } to "${entry.packageName}", explicitly allow it in aotDependencies.allow, keep publishAot: false (compatible JSC FTL JIT mode), or scope-suppress SC4108 with an audit reason.`
-          : `Replace "${entry.packageName}" with a static zero-eval alternative (or convert to "import type" if type-only). If intentionally relying on dynamic third-party behavior, keep publishAot: false (compatible JSC FTL JIT mode) or suppress SC4108 with an explicit audit reason.`,
+          ? `Add an "aot" .aot.ts export condition or "supacloud": { "aotCompatible": true } to "${entry.packageName}", explicitly allow it in aotDependencies.allow, keep publishAot: false (compatible JSC FTL JIT mode) or publishAot: "compatible" (Hybrid aot-compatible mode), or scope-suppress SC4108 with an audit reason.`
+          : isHardBlocker
+            ? `Replace hard AOT blocker "${entry.packageName}" with a zero-eval pure-ESM / native Bun alternative (or convert to "import type" if type-only). Hard eval/native-addon blockers cannot execute under --compile --aot --disallow-code-generation-from-strings=strict; keep publishAot: false only for non-AOT legacy runtimes or suppress SC4108 with an explicit audit reason.`
+            : `Replace "${entry.packageName}" with a static zero-eval alternative (or convert to "import type" if type-only). Pure-JS slow-paths remain runnable under Hybrid publishAot: "compatible" (aot-compatible) or publishAot: false (compatible JSC FTL JIT mode); suppress SC4108 with an explicit audit reason if intentionally retained.`,
     });
   }
   return diagnostics;

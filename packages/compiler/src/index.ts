@@ -245,6 +245,7 @@ export {
 } from "./profiles";
 export type {
   AotGovernanceProfile,
+  PublishAotSetting,
   ApplicationGraph,
   AspectDeclaredBy,
   AspectEligibilityConfig,
@@ -590,9 +591,11 @@ export type {
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
   inspectProjectAotDependencies,
+  isHardAotRuntimeBlockerPackage,
   lintAotDependencyCompatibility,
 } from "./aot-compat-lint";
 export type {
+  AotDependencyBlockerKind,
   AotDependencyClassification,
   AotDependencyInspectionEntry,
   AotDependencyPolicyConfig,
@@ -747,15 +750,22 @@ export {
   derivePgoOptimizedDeliveryBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
+  explainBunAotSlowPaths,
   normalizePgoOrderForSandboxEntry,
+  parseBunAotExplainJsonOutput,
   probeBunToolchainAbi,
   resolveAotDeliveryTier,
 } from "./standalone-binary";
 export type {
   AotDeliveryTier,
   AotDeliveryTierDefaults,
+  BunAotAccessStats,
+  BunAotCallStats,
   BunAotCheckOptions,
   BunAotCheckResult,
+  BunAotExplainOptions,
+  BunAotExplainReport,
+  BunAotSlowPathCause,
   BunRuntimeAbiDescriptor,
   BunRuntimeLibc,
   BunToolchainAttestation,

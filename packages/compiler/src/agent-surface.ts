@@ -533,7 +533,7 @@ export function renderCompilerLlmsTxt(
     "## Backend AOT & Monomorphic Codegen Rules",
     "- Author backend code as Pure ESM + Strict TypeScript (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`); avoid `require()`, `module.exports`, and `exports.*` (`SC4253`).",
     "- Prefer built-in / Pure-ESM AOT APIs: `Bun.password` over `bcrypt`/`bcryptjs`/`argon2`, `jose` over `jsonwebtoken`, `crypto.randomUUID()` / `Bun.randomUUIDv7()` over `uuid`/`cuid`, native `fetch` over `axios`/`got`/`node-fetch`, static `TypeBox` schemas over `ajv`/`joi`/`yup`, native `console.warn` / `@Deprecated` over `depd`, and `READ_CACHE_STORE_PORT` / `@Job` (PGMQ) over `ioredis`/`bullmq` (`SC4108` / `SC4253`).",
-    "- Under `publishAot: true` (`native-aot` / `strict`), keep third-party dependencies AOT-compatible (`SC4108`) and isolate unavoidable legacy adapters behind DI Ports (`allowModules`).",
+    "- Under `publishAot: true` (`native-aot` / `strict`), keep third-party dependencies AOT-compatible (`SC4108`) and isolate unavoidable legacy adapters behind DI Ports (`allowModules`). For gradual migration, use Hybrid `publishAot: \"compatible\"` (`aotProfile: \"aot-compatible\"`) to run `--compile --aot --disallow-code-generation-from-strings=strict` while blocking hard eval/native-addon blockers as errors and warning on soft JS slow-paths, then inspect hot paths via `supacloud-compiler explain-aot`.",
     "- Keep object shapes monomorphic for JSC Hidden Classes / Structure IDs (`SC4254`): emit object literal properties in a consistent canonical order across return branches and avoid `delete obj.prop` (initialize optional fields to `undefined` or use `compileCanonicalObjectMaterializer`).",
     "",
   );

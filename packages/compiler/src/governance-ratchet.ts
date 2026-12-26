@@ -1370,28 +1370,35 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
 
-    const basePublishAot = parseBooleanSetting(base, "publishAot");
-    const currPublishAot = parseBooleanSetting(curr, "publishAot");
-    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|balanced|strict)["']/.exec(base)?.[1];
-    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|balanced|strict)["']/.exec(curr)?.[1];
-    if (basePublishAot === true && currPublishAot !== true && currAotProfile !== "strict") {
+    const basePublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(base)?.[1];
+    const currPublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(curr)?.[1];
+    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|balanced|strict)["']/.exec(base)?.[1];
+    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|balanced|strict)["']/.exec(curr)?.[1];
+    const rankOfAotSetting = (
+      publishAotToken: string | undefined,
+      profileToken: string | undefined,
+    ): { readonly rank: number; readonly label: string } | undefined => {
+      if (profileToken === "strict" || publishAotToken === "true") {
+        return { rank: 3, label: "strict" };
+      }
+      if (profileToken === "aot-compatible" || publishAotToken === '"compatible"' || publishAotToken === "'compatible'") {
+        return { rank: 2, label: "aot-compatible" };
+      }
+      if (profileToken === "compatible" || profileToken === "balanced" || publishAotToken === "false") {
+        return { rank: 1, label: profileToken ?? "compatible" };
+      }
+      return undefined;
+    };
+    const baseAotRank = rankOfAotSetting(basePublishAotMatch, baseAotProfile);
+    const currAotRank = rankOfAotSetting(currPublishAotMatch, currAotProfile);
+    if (baseAotRank !== undefined && baseAotRank.rank >= 2 && (currAotRank?.rank ?? 0) < baseAotRank.rank) {
       diagnostics.push({
         severity: "error",
         code: "ratchet-governance-downgrade",
         errorCode: "SC4230",
         file: "supacloud.config.ts",
-        message: `Governance ratchet rejected disabling publishAot (from true to ${currPublishAot === undefined ? "(removed)" : String(currPublishAot)}).`,
-        suggestion: "Keep publishAot: true (or aotProfile: \"strict\") and resolve AOT compatibility diagnostics instead of lowering the mode.",
-      });
-    }
-    if (baseAotProfile === "strict" && currAotProfile !== "strict" && currPublishAot !== true) {
-      diagnostics.push({
-        severity: "error",
-        code: "ratchet-governance-downgrade",
-        errorCode: "SC4230",
-        file: "supacloud.config.ts",
-        message: `Governance ratchet rejected downgrade of aotProfile from "strict" to "${currAotProfile ?? "(removed)"}".`,
-        suggestion: "Keep aotProfile: \"strict\" (or publishAot: true) and resolve AOT fallback diagnostics instead of lowering the profile.",
+        message: `Governance ratchet rejected downgrade of publishAot / aotProfile from "${baseAotRank.label}" to "${currAotRank?.label ?? "(removed)"}".`,
+        suggestion: `Keep publishAot / aotProfile at "${baseAotRank.label}" or higher (compatible -> aot-compatible -> strict) and resolve AOT compatibility diagnostics instead of lowering the mode.`,
       });
     }
     for (const aotFlag of ["pureAot", "requireStaticAot", "warnOnAotFallback"] as const) {

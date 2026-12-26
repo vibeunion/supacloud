@@ -166,7 +166,24 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
         throw new Error(`aotProfile "strict" (publishAot: true) forbids disabling "pureAot: false".`);
       }
     }
-    if ((effectiveAotProfile === "compatible" || effectiveAotProfile === "balanced") && options.pureAot === true && options.requireStaticAot !== true) {
+    if (effectiveAotProfile === "aot-compatible") {
+      for (const invariantKey of [
+        "warnOnAotFallback",
+        "omitRuntimeSchemas",
+        "generateRouteValidators",
+        "generateRouteDecoders",
+        "generateResponseSerializers",
+      ] as const) {
+        if (options[invariantKey] === false) {
+          throw new Error(`aotProfile "aot-compatible" (publishAot: "compatible") forbids weakening static AOT invariant "${invariantKey}: false".`);
+        }
+      }
+    }
+    if (
+      (effectiveAotProfile === "compatible" || effectiveAotProfile === "balanced" || effectiveAotProfile === "aot-compatible")
+      && options.pureAot === true
+      && options.requireStaticAot !== true
+    ) {
       throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
     }
     aotOverrides = {
