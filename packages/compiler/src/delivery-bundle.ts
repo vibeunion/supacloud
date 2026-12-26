@@ -446,7 +446,8 @@ async function tryEmitAotTsBundle(params: {
     };
   } catch (error) {
     if (error instanceof ZeroEvalBundleVerificationError) {
-      throw error;
+      if (params.pureAot) throw error;
+      return undefined;
     }
     if (
       error instanceof Error
