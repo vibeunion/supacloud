@@ -912,15 +912,13 @@ mod tests {
         std::fs::create_dir_all(&legacy_bucket).unwrap();
         std::fs::write(legacy_bucket.join("old.pdf"), b"legacy-pdf").unwrap();
 
-        assert!(
-            resolve_confined_object_path(
-                dir.path(),
-                "vxmnblbzsxzutzrjntyu",
-                "public-assets",
-                "docs/old.pdf",
-            )
-            .is_none()
-        );
+        assert!(resolve_confined_object_path(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "docs/old.pdf",
+        )
+        .is_none());
         assert!(open_confined_object_file(
             dir.path(),
             "vxmnblbzsxzutzrjntyu",

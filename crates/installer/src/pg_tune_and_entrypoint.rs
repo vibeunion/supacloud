@@ -192,7 +192,6 @@ pub fn compute_pg18_autotune_plan(
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +210,5 @@ mod tests {
             .alter_system_sql
             .contains(&"ALTER SYSTEM SET io_combine_limit = '128kB';".to_owned()));
         assert!(compute_pg18_autotune_plan(ram_mib, 8, 17, true).is_err());
-
     }
 }

@@ -347,11 +347,7 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         .or_else(|| non_empty_env("PGREDIS_RUNTIME_INTERNAL_TOKEN"))
         .map_or_else(|| token_urlsafe(32), Ok)?;
 
-    validate_bff_signing_secret(
-        &bff_signing_secret,
-        &master_token,
-        &secrets_encryption_key,
-    )?;
+    validate_bff_signing_secret(&bff_signing_secret, &master_token, &secrets_encryption_key)?;
     let reserved = BTreeSet::from([
         master_token.as_str(),
         secrets_encryption_key.as_str(),

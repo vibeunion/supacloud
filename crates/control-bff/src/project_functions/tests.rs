@@ -286,7 +286,10 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
     assert_eq!(receipt["project_ref"], "demo");
     assert_eq!(receipt["slug"], "cards");
     assert_eq!(receipt["previous_active_version"], "absent");
-    assert_eq!(receipt["expected_activation_id"], "00000000-0000-4000-8000-000000000000");
+    assert_eq!(
+        receipt["expected_activation_id"],
+        "00000000-0000-4000-8000-000000000000"
+    );
     assert_eq!(receipt["active_version"], "1");
     assert_eq!(receipt["version"], "1");
     assert_eq!(receipt["config"]["version"], "1");
