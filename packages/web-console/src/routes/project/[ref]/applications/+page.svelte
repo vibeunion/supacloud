@@ -13,7 +13,8 @@
   import { apiClient } from "$lib/api";
   import {
     ApplicationRuntimeChanged, validApplicationScope, loadApplicationRuntime, loadApplicationReleases,
-    loadApplicationDeploymentEvidence, type RuntimeResponse, type ReleasePage, type DeploymentEvidenceResponse,
+    loadApplicationDeploymentEvidence, summarizeDeploymentEvidence,
+    type RuntimeResponse, type ReleasePage, type DeploymentEvidenceResponse,
   } from "$lib/application-dashboard";
   import {
     loadApplicationDevelopment, type ApplicationDevelopmentResponse,
@@ -72,6 +73,9 @@
     environment: page.url.searchParams.get("environment") ?? "",
   });
   const valid = $derived(validApplicationScope(scope));
+  const evidenceSummary = $derived(
+    evidence?.evidence ? summarizeDeploymentEvidence($state.snapshot(evidence.evidence)) : null,
+  );
 
   $effect(() => {
     const selected = scope;
@@ -356,15 +360,35 @@
       {:else if evidenceState === "error"}<DataState state="error" title={$t("Applications.unavailable")} description="" retry={refresh} retryLabel={$t("Common.retry")} />
       {:else if evidence?.evidence === null}<DataState state="empty" title={$t("Applications.no_evidence")} description="" />
       {:else if evidence?.evidence}
-        <p class="text-sm font-medium">Status: <span class="font-mono">{evidence.evidence.status}</span></p>
+        {#if evidenceSummary}
+          <div class="flex flex-wrap items-center gap-3 text-sm font-medium">
+            <span>{$t("Applications.customer_assessment")}: <span class="font-mono">{evidenceSummary.status}</span></span>
+            <span class="text-muted-foreground">{$t("Applications.recorded_status")}: <span class="font-mono">{evidenceSummary.recordedStatus}</span></span>
+          </div>
+        {/if}
         <DescriptionList columns={3} items={[
-          { label: "Migration", value: evidence.evidence.database.migration.status },
+          { label: "Database", value: `${evidence.evidence.database.provider} ${evidence.evidence.database.version} (${evidence.evidence.database.topology})` },
+          { label: "Migration", value: `${evidence.evidence.database.migration.status} (${evidence.evidence.database.migration.compatibility})` },
           { label: "Backup", value: evidence.evidence.database.backup.status },
           { label: "Recovery", value: evidence.evidence.database.recovery.status },
           { label: "Authenticated smoke", value: evidence.evidence.health.authenticated_smoke },
           { label: "Rollback", value: evidence.evidence.rollback.status },
           { label: "Recorded", value: evidence.evidence.recorded_at },
         ]} />
+        {#if evidenceSummary && evidenceSummary.issues.length > 0}
+          <div class="rounded-md border bg-muted/20 p-3 space-y-1.5">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{$t("Applications.next_actions")}</h3>
+            <ul class="space-y-1 text-xs">
+              {#each evidenceSummary.issues as issue (`${issue.component}:${issue.status}`)}
+                <li>
+                  <span class="font-mono font-medium">{issue.component}</span>
+                  <span class="mx-1 rounded bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px]">{issue.status}</span>
+                  <span class="text-muted-foreground">{issue.nextAction}</span>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
       {/if}
     </section>
     <section class="space-y-3" aria-busy={capacityState === "loading"}>
@@ -517,6 +541,55 @@
             { label: $t("Applications.jobs"), value: development.context.jobs.length },
             { label: $t("Applications.resources"), value: development.context.resources.length },
           ]} />
+          <div class="grid gap-3 md:grid-cols-2">
+            {#if development.release_evidence}
+              {let re = $derived(development.release_evidence)}
+              <div class="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold">{$t("Applications.build_evidence")}</h3>
+                  <span class="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px]">{re.schema}</span>
+                </div>
+                <DescriptionList columns={2} items={[
+                  { label: "Manifest", value: re.build.manifestSha256.slice(0, 12) },
+                  { label: "Entry", value: `${re.build.entryKind} (${re.build.files} / ${re.build.bytes} B)` },
+                  { label: $t("Applications.recommended_tier"), value: re.aot.recommendedDeliveryTier },
+                  { label: $t("Applications.zero_eval"), value: `${String(re.aot.zeroEvalVerified)} (fallbacks=${re.aot.aotFallbackCount})` },
+                  { label: "Governance", value: `${re.governance.commands} cmd / ${re.governance.jobs} job` },
+                  { label: $t("Applications.migration_inventory"), value: re.migrations.status === "present" ? `${re.migrations.count} (${re.migrations.latestVersion ?? "—"})` : "absent" },
+                ]} />
+                <div class="space-y-1 border-t pt-2">
+                  <div class="font-semibold text-muted-foreground">{$t("Applications.rollback_boundaries")}</div>
+                  <p><span class="font-mono">app:</span> {re.rollback.application}</p>
+                  <p><span class="font-mono">db:</span> {re.rollback.database}</p>
+                  <p><span class="font-mono">storage:</span> {re.rollback.storage}</p>
+                </div>
+              </div>
+            {/if}
+            <div class="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold">{$t("Applications.deployment_correlation")}</h3>
+                {#if evidence?.evidence}
+                  {let matched = $derived(evidence.evidence.activation.release_id === development.release_id)}
+                  <span class="rounded px-1.5 py-0.5 font-mono text-[10px] {matched ? 'bg-emerald-500/10 text-emerald-700' : 'bg-amber-500/10 text-amber-700'}">
+                    {$t(matched ? "Applications.correlated_active_release" : "Applications.different_active_release")}
+                  </span>
+                {/if}
+              </div>
+              {#if evidence?.evidence}
+                {let dep = $derived(evidence.evidence)}
+                <DescriptionList columns={2} items={[
+                  { label: $t("Applications.customer_assessment"), value: evidenceSummary?.status ?? dep.status },
+                  { label: $t("Applications.recorded_status"), value: dep.status },
+                  { label: "Database", value: `${dep.database.provider} ${dep.database.version}` },
+                  { label: "Migration", value: `${dep.database.migration.status} (${dep.database.migration.compatibility})` },
+                  { label: "Backup / Recovery", value: `${dep.database.backup.status} / ${dep.database.recovery.status}` },
+                  { label: "Smoke / Rollback", value: `${dep.health.authenticated_smoke} / ${dep.rollback.status}` },
+                ]} />
+              {:else}
+                <p class="text-muted-foreground">{$t("Applications.no_evidence")}</p>
+              {/if}
+            </div>
+          </div>
           <div class="space-y-3 rounded-lg border bg-muted/20 p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>

@@ -1,5 +1,12 @@
 import { requestValidatedJson } from "./validated-json";
-import { parseDeploymentEvidence, type DeploymentEvidence } from "@supacloud/delivery/deployment-evidence";
+import {
+  parseDeploymentEvidence,
+  summarizeDeploymentEvidence,
+  type DeploymentEvidence,
+  type DeploymentEvidenceIssue,
+} from "@supacloud/delivery/deployment-evidence";
+
+export { summarizeDeploymentEvidence, type DeploymentEvidenceIssue };
 
 export interface ApplicationScope { ref: string; application: string; environment: string }
 export const readinessCodes = [

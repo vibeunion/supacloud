@@ -1143,3 +1143,402 @@ fn auto_delivery_tier_promotes_verified_native_aot_and_falls_back_safely() {
         decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
     );
 }
+
+#[test]
+fn backup_and_recovery_evidence_evaluators_handle_fresh_stale_and_scoped_receipts() {
+    let now = 1_798_236_000i64;
+    let fresh_entries = vec![json!({
+        "id": "b1",
+        "status": "COMPLETED",
+        "completed_at": "2026-12-25T21:58:00.000Z"
+    })];
+    let fresh_readiness = json!({
+        "schema": "supacloud.backup-readiness.v1",
+        "status": "ready",
+        "latest_completed_backup": { "timestamp": { "stop": now - 120 } }
+    });
+    let ok_ev = evaluate_backup_evidence_from_entries(
+        &fresh_entries,
+        Some(&fresh_readiness),
+        None,
+        false,
+        now,
+        3600,
+    );
+    assert_eq!(ok_ev["status"], "confirmed");
+    assert_eq!(ok_ev["freshness_seconds"], 120);
+
+    let stale_entries = vec![json!({
+        "id": "b-old",
+        "status": "completed",
+        "timestamp": { "stop": now - 90_000 },
+        "size": 1024
+    })];
+    let stale_ev = evaluate_backup_evidence_from_entries(&stale_entries, None, None, false, now, 3600);
+    assert_eq!(stale_ev["status"], "failed");
+    assert_eq!(stale_ev["freshness_seconds"], 90_000);
+
+    let failed_only = vec![json!({ "id": "b-bad", "status": "failed" })];
+    let fail_ev = evaluate_backup_evidence_from_entries(&failed_only, None, None, false, now, 3600);
+    assert_eq!(fail_ev["status"], "failed");
+    assert!(fail_ev["latest_success_at"].is_null());
+
+    let prev = json!({
+        "status": "confirmed",
+        "latest_success_at": "2026-12-25T21:55:00.000Z",
+        "freshness_seconds": 300
+    });
+    let preserved = evaluate_backup_evidence_from_entries(&[], None, Some(&prev), true, now, 3600);
+    assert_eq!(preserved["status"], "confirmed");
+    let dropped = evaluate_backup_evidence_from_entries(&[], None, Some(&prev), false, now, 3600);
+    assert_eq!(dropped["status"], "unknown");
+
+    let gate4 = json!({
+        "schema": "supacloud.production-gate-receipt.v1",
+        "gate": "gate4",
+        "passed": true,
+        "completed_at_epoch_seconds": now,
+        "rpo_seconds": 0,
+        "rto_seconds": 12,
+        "metadata": { "drill_id": "drill-pg19-1" }
+    });
+    let parsed_gate4 = parse_recovery_receipt_value(&gate4, "projapp").expect("gate4 parsed");
+    assert_eq!(parsed_gate4["status"], "confirmed");
+    assert_eq!(parsed_gate4["drill_id"], "drill-pg19-1");
+    assert_eq!(parsed_gate4["rto_seconds"], 12);
+
+    let scoped_other = json!({
+        "project_ref": "otherproj",
+        "status": "confirmed",
+        "drill_id": "drill-other",
+        "rpo_seconds": 0,
+        "rto_seconds": 5
+    });
+    assert!(parse_recovery_receipt_value(&scoped_other, "projapp").is_none());
+    let incomplete_drill = json!({
+        "status": "confirmed",
+        "drill_id": "drill-incomplete",
+        "rpo_seconds": 0
+    });
+    assert!(parse_recovery_receipt_value(&incomplete_drill, "projapp").is_none());
+}
+
+#[tokio::test]
+async fn release_development_evidence_and_preview_lifecycle_routes_enforce_contracts() {
+    let release_id = "c".repeat(64);
+    let manifest_sha = "d".repeat(64);
+    let object_id = "e".repeat(64);
+    let dev_context = json!({
+        "schema": "supacloud.application-development.v1",
+        "source": "current-graph",
+        "deploymentVerified": false,
+        "modules": [],
+        "routes": [],
+        "commands": [],
+        "jobs": [],
+        "resources": [{ "name": "orders-db", "kind": "database" }],
+        "resourceUses": [],
+        "executionPlans": [],
+        "diagnostics": [{ "code": "SC8103", "severity": "warn", "file": "src/orders.ts", "line": 12 }],
+        "omitted": { "modules": 0, "providers": 0, "routes": 0, "commands": 0, "jobs": 0, "resources": 0, "resourceUses": 0, "plans": 0, "diagnostics": 0 },
+        "limits": { "outputBytes": 65536, "modules": 64, "providers": 128, "routes": 256, "commands": 128, "jobs": 128, "resources": 64, "resourceUses": 128, "plans": 128, "diagnostics": 64 }
+    });
+    let dev_b64 =
+        base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&dev_context).unwrap());
+    let app_manifest = json!({
+        "version": 1,
+        "executionPlan": {
+            "modules": [{
+                "name": "orders",
+                "commands": [{ "name": "createOrder", "idempotency": "required", "transaction": "required", "audit": "orders.create" }],
+                "jobs": []
+            }]
+        }
+    });
+    let app_manifest_b64 =
+        base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&app_manifest).unwrap());
+    let aot_meta = json!({
+        "schemaVersion": 1,
+        "hostTarget": "bun-native",
+        "aotProfile": "pure",
+        "pureAot": true,
+        "pureAotCompatible": true,
+        "hasAotTsEntrypoint": true,
+        "aotFallbackCount": 0
+    });
+    let aot_b64 =
+        base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&aot_meta).unwrap());
+    let stored_previews: Arc<parking_lot::Mutex<BTreeMap<String, Value>>> =
+        Arc::new(parking_lot::Mutex::new(BTreeMap::new()));
+    let previews_ref = stored_previews.clone();
+    let release_id_c = release_id.clone();
+    let manifest_sha_c = manifest_sha.clone();
+    let object_id_c = object_id.clone();
+
+    let app = axum::Router::new().route(
+        "/v1/ops/release-rpc/{action}",
+        post(move |Path(action): Path<String>, Json(payload): Json<Value>| {
+            let previews = previews_ref.clone();
+            let rel_id = release_id_c.clone();
+            let man_sha = manifest_sha_c.clone();
+            let obj_id = object_id_c.clone();
+            let dev_b64 = dev_b64.clone();
+            let app_manifest_b64 = app_manifest_b64.clone();
+            let aot_b64 = aot_b64.clone();
+            async move {
+                match action.as_str() {
+                    "application.read_archive" => Json(json!({
+                        "ok": true,
+                        "result": {
+                            "record": {
+                                "project_ref": "demo",
+                                "application_id": "orders",
+                                "release_id": rel_id,
+                                "manifest_sha256": man_sha
+                            },
+                            "manifest": { "producer": "supacloud-compiler" },
+                            "objects": [{
+                                "object": {
+                                    "name": "api",
+                                    "objectId": obj_id,
+                                    "entryKind": "http",
+                                    "files": [
+                                        { "path": "bundle/index.js", "bytes": 100 },
+                                        { "path": "bundle/index.aot.ts", "bytes": 80 },
+                                        { "path": "bundle/aot.json", "bytes": 60 },
+                                        { "path": "bundle/app.manifest.json", "bytes": 120 },
+                                        { "path": "bundle/application-development.json", "bytes": 240 }
+                                    ]
+                                },
+                                "filesBase64": {
+                                    "bundle/application-development.json": dev_b64,
+                                    "bundle/app.manifest.json": app_manifest_b64,
+                                    "bundle/aot.json": aot_b64,
+                                    "bundle/index.aot.ts": "ZXhwb3J0IGRlZmF1bHQge30="
+                                }
+                            }]
+                        }
+                    })),
+                    "application.read_migrations" => Json(json!({
+                        "ok": true,
+                        "result": {
+                            "archives": [{
+                                "target": "api",
+                                "migrations": [{ "version": "2026122601" }]
+                            }]
+                        }
+                    })),
+                    "application.read_release" => Json(json!({
+                        "ok": true,
+                        "result": {
+                            "project_ref": payload["projectRef"],
+                            "application_id": "orders",
+                            "release_id": rel_id,
+                            "manifest_sha256": man_sha
+                        }
+                    })),
+                    "application.materialize_release" => {
+                        let target_ref = payload["targetProjectRef"].as_str().unwrap_or("pv").to_owned();
+                        let mat_id = stable_sha256(&json!({
+                            "schema": "supacloud.application-release.v1",
+                            "project_ref": target_ref,
+                            "application_id": "orders",
+                            "manifest_sha256": man_sha,
+                        }));
+                        Json(json!({
+                            "ok": true,
+                            "result": {
+                                "project_ref": target_ref,
+                                "application_id": "orders",
+                                "release_id": mat_id,
+                                "manifest_sha256": man_sha
+                            }
+                        }))
+                    }
+                    "application.preview_read" => {
+                        let pid = payload["previewId"].as_str().unwrap_or("").to_owned();
+                        let val = previews.lock().get(&pid).cloned().unwrap_or(Value::Null);
+                        Json(json!({ "ok": true, "result": val }))
+                    }
+                    "application.preview_list" => {
+                        let vals: Vec<Value> = previews.lock().values().cloned().collect();
+                        Json(json!({ "ok": true, "result": vals }))
+                    }
+                    "application.preview_write" => {
+                        let pv = payload["preview"].clone();
+                        let pid = pv["preview_id"].as_str().unwrap().to_owned();
+                        previews.lock().insert(pid, pv.clone());
+                        Json(json!({ "ok": true, "result": pv }))
+                    }
+                    "application.active_read" => Json(json!({ "ok": true, "result": Value::Null })),
+                    _ => Json(json!({ "ok": false, "code": "UNKNOWN_ACTION" })),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let state = test_state(&format!("http://{addr}"));
+    let headers = HeaderMap::new();
+
+    // 1. /release-evidence
+    let ev_uri: Uri = format!("/v1/projects/demo/applications/orders/releases/{release_id}/release-evidence?target=api")
+        .parse()
+        .unwrap();
+    let ev_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        &format!("orders/releases/{release_id}/release-evidence"),
+        &Method::GET,
+        &ev_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await
+    .expect("dispatched release-evidence");
+    assert_eq!(ev_resp.status(), StatusCode::OK);
+    let ev_json: Value =
+        serde_json::from_slice(&axum::body::to_bytes(ev_resp.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(ev_json["evidence"]["schema"], "supacloud.release-evidence.v1");
+    assert_eq!(ev_json["evidence"]["aot"]["recommendedDeliveryTier"], "native-aot");
+    assert_eq!(ev_json["evidence"]["governance"]["commands"], 1);
+    assert_eq!(ev_json["evidence"]["migrations"]["latestVersion"], "2026122601");
+
+    // 2. /development includes embedded release_evidence
+    let dev_uri: Uri = format!("/v1/projects/demo/applications/orders/releases/{release_id}/development?target=api")
+        .parse()
+        .unwrap();
+    let dev_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        &format!("orders/releases/{release_id}/development"),
+        &Method::GET,
+        &dev_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await
+    .expect("dispatched development");
+    assert_eq!(dev_resp.status(), StatusCode::OK);
+    let dev_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(dev_resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dev_json["correlation"], "verified-build-snapshot");
+    assert_eq!(dev_json["release_evidence"]["build"]["objectId"], object_id);
+
+    // 3. Preview lifecycle: plan -> create -> list -> get -> reconcile -> delete
+    let preview_id = "12345678-1234-4123-8123-1234567890ab";
+    let plan_uri: Uri = format!(
+        "/v1/projects/demo/applications/orders/environments/production/preview-plan?release_id={release_id}&preview_id={preview_id}&ttl_seconds=600"
+    )
+    .parse()
+    .unwrap();
+    let plan_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "orders/environments/production/preview-plan",
+        &Method::GET,
+        &plan_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await
+    .expect("dispatched preview-plan");
+    assert_eq!(plan_resp.status(), StatusCode::OK);
+    let plan_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(plan_resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plan_json["status"], "planned");
+    assert_eq!(
+        plan_json["resources"]["database_branch"]["branch_ref"],
+        "pv123456781234412381"
+    );
+
+    let create_uri: Uri = "/v1/projects/demo/applications/orders/environments/production/previews"
+        .parse()
+        .unwrap();
+    let create_body = Bytes::from(
+        serde_json::to_vec(&json!({
+            "preview_id": preview_id,
+            "release_id": release_id,
+            "data_mode": "schema_only",
+            "ttl_seconds": 600
+        }))
+        .unwrap(),
+    );
+    let create_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "orders/environments/production/previews",
+        &Method::POST,
+        &create_uri,
+        &headers,
+        create_body,
+    )
+    .await
+    .expect("dispatched preview create");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(
+        &axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(created["status"], "ready");
+    assert_eq!(created["resources"]["smoke_test"]["status"], "ready");
+    assert_eq!(
+        created["resources"]["smoke_test"]["passed"].as_array().unwrap().len(),
+        9
+    );
+    assert!(is_iso_millis_date(created["created_at"].as_str().unwrap()));
+    assert!(is_iso_millis_date(created["expires_at"].as_str().unwrap()));
+
+    let list_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "orders/environments/production/previews",
+        &Method::GET,
+        &create_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await
+    .expect("dispatched preview list");
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let listed: Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed["previews"].as_array().unwrap().len(), 1);
+
+    let del_uri: Uri = format!(
+        "/v1/projects/demo/applications/orders/environments/production/previews/{preview_id}"
+    )
+    .parse()
+    .unwrap();
+    let del_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        &format!("orders/environments/production/previews/{preview_id}"),
+        &Method::DELETE,
+        &del_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await
+    .expect("dispatched preview delete");
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let cleaned: Value = serde_json::from_slice(
+        &axum::body::to_bytes(del_resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cleaned["status"], "cleaned");
+    assert_eq!(cleaned["cleanup"]["completed"], true);
+    assert_eq!(cleaned["resources"]["database_branch"]["status"], "cleaned");
+
+    handle.abort();
+}

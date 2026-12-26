@@ -86,3 +86,77 @@ test("development transport rejects oversized, malformed UTF-8 and cancelled res
   }, controller.signal)).rejects.toThrow();
   expect(calls).toBe(0);
 });
+
+test("development decoder validates embedded release_evidence and rejects object mismatches", () => {
+  const releaseEvidence = {
+    schema: "supacloud.release-evidence.v1" as const,
+    correlation: "verified-build-snapshot" as const,
+    deploymentVerified: false as const,
+    target,
+    build: {
+      producer: "supacloud-compiler",
+      deploymentReady: false as const,
+      manifestSha256: "d".repeat(64),
+      objectId: response.object_id,
+      entryKind: "http",
+      entrypoint: "bundle/index.js" as const,
+      files: 5,
+      bytes: 2048,
+    },
+    contract: {
+      status: "present" as const,
+      schema: "supacloud.application-development.v1",
+      resources: 1,
+      diagnostics: { errors: 0, warnings: 1 },
+    },
+    aot: {
+      status: "present" as const,
+      zeroEvalVerified: true as const,
+      hostTarget: "bun-native",
+      aotProfile: "pure",
+      pureAot: true,
+      pureAotCompatible: true,
+      hasAotTsEntrypoint: true,
+      aotFallbackCount: 0,
+      recommendedDeliveryTier: "native-aot" as const,
+    },
+    governance: {
+      status: "present" as const,
+      commands: 1,
+      jobs: 0,
+      requiredCapabilities: {
+        authorize: true,
+        idempotency: true,
+        transaction: true,
+        audit: true,
+        rpc: [],
+      },
+    },
+    migrations: {
+      status: "present" as const,
+      count: 1,
+      latestVersion: "2026122601",
+      executionPerformed: false as const,
+      compatibility: "not-proven" as const,
+      dataRecovery: "separate-required" as const,
+    },
+    rollback: {
+      application: "Activate previous release.",
+      database: "Apply reviewed repair migration.",
+      storage: "Restore object version.",
+    },
+    notes: ["Local artifact integrity only."],
+  };
+
+  const parsed = parseApplicationDevelopment({ ...response, release_evidence: releaseEvidence }, scope, releaseId, target);
+  expect(parsed.release_evidence?.aot.recommendedDeliveryTier).toBe("native-aot");
+  expect(parsed.release_evidence?.migrations.latestVersion).toBe("2026122601");
+  expect(() => parseApplicationDevelopment(
+    { ...response, release_evidence: { ...releaseEvidence, build: { ...releaseEvidence.build, objectId: "f".repeat(64) } } },
+    scope, releaseId, target,
+  )).toThrow();
+  expect(() => parseApplicationDevelopment(
+    { ...response, release_evidence: { ...releaseEvidence, deploymentVerified: true } },
+    scope, releaseId, target,
+  )).toThrow();
+});

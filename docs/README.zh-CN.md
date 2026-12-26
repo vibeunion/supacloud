@@ -39,6 +39,7 @@
 - [统一 CLI 与 MCP 参考手册](./cli-guide.md) — `@supacloud/cli`（`supacloud`）、`@supacloud/admin`（`supacloud-admin`）、`supacloudctl`、`supacloud-standalone`、原子函数清单发布 `edge_functions deploy_manifest --atomic` 及本地/远端 MCP 服务
 - [前端静态托管（SupaCloud Pages）](./frontend-hosting.md) — 不可变归档哈希、CAS 原子激活、自定义域名与证书、Pingap `file_server` 预压缩及 `.avif`/`.webp` sidecar 交付优化、GitHub Webhook 自动发布
 - [Edge Runtime、后台异步函数、定时任务与 Realtime](./edge-runtime-guide.md) — Bun Worker 线程池、`/proc/self/fd` 文件描述符绑定激活、`worker-supervisor` 异步任务与 DLQ、Cron 定时调度、PGMQ 队列、Webhook Outbox 与 Rust Realtime 网关
+- [发布与部署证据规范](./release-evidence.md) — `supacloud.release-evidence.v1` 构建快照、在线 `supacloud.deployment-evidence.v1` 观测（数据库版本、备份、恢复演练、回滚日志与 Preview Smoke）、Preview 生命周期及 Web Console 统一证据视图
 - [持久化命令、业务状态机与审批工作流](./approval-durable.md) — `@supacloud/commands`、`@supacloud/approval`、ZModel `supacloud:transitions` / `supacloud:approval` 声明式状态机、Maker-Checker 双人复核与单一执行所有者准则（附 [Outbox 示例](./examples/outbox/README.md)）
 
 ## 5. 应用工程、Vibecoding 与数据库治理

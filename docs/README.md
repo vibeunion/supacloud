@@ -39,6 +39,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [Unified CLI & MCP Reference](./cli-guide.md) — `@supacloud/cli` (`supacloud`), `@supacloud/admin` (`supacloud-admin`), `supacloudctl`, `supacloud-standalone`, atomic `edge_functions deploy_manifest --atomic`, and local/remote MCP servers
 - [Frontend Static Hosting (SupaCloud Pages)](./frontend-hosting.md) — Immutable archive digests, CAS activation, custom domains, Pingap `file_server` precompressed/sidecar delivery optimization, and GitHub Webhook CI/CD
 - [Edge Runtime, Background Functions, Schedules & Realtime](./edge-runtime-guide.md) — Bun Worker Thread Pool, `/proc/self/fd` attested activations, `worker-supervisor` async tasks/DLQ, cron/one-shot schedules, PGMQ queues, outbound webhooks, and Rust Realtime gateway
+- [Release & Deployment Evidence](./release-evidence.md) — `supacloud.release-evidence.v1` build snapshots, live `supacloud.deployment-evidence.v1` observation (DB version, backups, recovery drills, rollback journals, preview smoke), Preview lifecycle, and unified Web Console view
 - [Durable Commands, State Machines & Approval Workflows](./approval-durable.md) — `@supacloud/commands`, `@supacloud/approval`, ZModel `supacloud:transitions` / `supacloud:approval`, Maker-Checker workflows, and single execution-owner rules ([Outbox SQL Example](./examples/outbox/README.md))
 
 ## 5. Application Engineering, Vibecoding & Database Governance

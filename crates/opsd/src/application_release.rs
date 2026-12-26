@@ -1433,6 +1433,233 @@ impl ApplicationStateStorage {
         }
         Ok(read_back)
     }
+
+    pub fn read_preview(
+        &self,
+        project_ref: &str,
+        application_id: &str,
+        environment_id: &str,
+        preview_id: &str,
+    ) -> Result<Option<Value>, String> {
+        if !is_valid_preview_id(preview_id) {
+            return Err("APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned());
+        }
+        let Some(dir) = self.scope_dir(
+            project_ref,
+            application_id,
+            environment_id,
+            false,
+            "APPLICATION_PREVIEW_IDENTITY_INVALID",
+            "APPLICATION_PREVIEW_DIRECTORY_INVALID",
+        )?
+        else {
+            return Ok(None);
+        };
+        let previews_dir = dir.join("previews");
+        match fs::symlink_metadata(&previews_dir) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned()),
+        }
+        let path = previews_dir.join(format!("{preview_id}.json"));
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("APPLICATION_PREVIEW_INVALID".to_owned()),
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
+            return Err("APPLICATION_PREVIEW_INVALID".to_owned());
+        }
+        let bytes = fs::read(&path).map_err(|_| "APPLICATION_PREVIEW_INVALID".to_owned())?;
+        let val: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "APPLICATION_PREVIEW_INVALID".to_owned())?;
+        validate_preview_identity(&val, project_ref, application_id, environment_id, preview_id)?;
+        Ok(Some(val))
+    }
+
+    pub fn list_previews(
+        &self,
+        project_ref: &str,
+        application_id: &str,
+        environment_id: &str,
+    ) -> Result<Vec<Value>, String> {
+        let Some(dir) = self.scope_dir(
+            project_ref,
+            application_id,
+            environment_id,
+            false,
+            "APPLICATION_PREVIEW_IDENTITY_INVALID",
+            "APPLICATION_PREVIEW_DIRECTORY_INVALID",
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        let previews_dir = dir.join("previews");
+        match fs::symlink_metadata(&previews_dir) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned()),
+        }
+        let entries = fs::read_dir(&previews_dir)
+            .map_err(|_| "APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned())?;
+        let mut items = Vec::new();
+        for entry in entries.flatten() {
+            if items.len() >= 1000 {
+                break;
+            }
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(preview_id) = file_name.strip_suffix(".json") else {
+                continue;
+            };
+            if !is_valid_preview_id(preview_id) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if validate_preview_identity(
+                &val,
+                project_ref,
+                application_id,
+                environment_id,
+                preview_id,
+            )
+            .is_ok()
+            {
+                items.push(val);
+            }
+        }
+        items.sort_by(|left, right| {
+            let l_ts = left.get("created_at").and_then(Value::as_str).unwrap_or("");
+            let r_ts = right.get("created_at").and_then(Value::as_str).unwrap_or("");
+            let l_id = left.get("preview_id").and_then(Value::as_str).unwrap_or("");
+            let r_id = right.get("preview_id").and_then(Value::as_str).unwrap_or("");
+            r_ts.cmp(l_ts).then_with(|| r_id.cmp(l_id))
+        });
+        Ok(items)
+    }
+
+    pub fn write_preview(&self, preview: &Value) -> Result<Value, String> {
+        if preview.get("schema").and_then(Value::as_str) != Some("supacloud.application-preview.v1")
+        {
+            return Err("APPLICATION_PREVIEW_INVALID".to_owned());
+        }
+        let project_ref = preview
+            .get("project_ref")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned())?;
+        let application_id = preview
+            .get("application_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned())?;
+        let environment_id = preview
+            .get("environment_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned())?;
+        let preview_id = preview
+            .get("preview_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned())?;
+        validate_preview_identity(
+            preview,
+            project_ref,
+            application_id,
+            environment_id,
+            preview_id,
+        )?;
+        let dir = self
+            .scope_dir(
+                project_ref,
+                application_id,
+                environment_id,
+                true,
+                "APPLICATION_PREVIEW_IDENTITY_INVALID",
+                "APPLICATION_PREVIEW_DIRECTORY_INVALID",
+            )?
+            .ok_or_else(|| "APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned())?;
+        let previews_dir = dir.join("previews");
+        if let Err(e) = fs::create_dir(&previews_dir) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned());
+            }
+        }
+        let meta = fs::symlink_metadata(&previews_dir)
+            .map_err(|_| "APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("APPLICATION_PREVIEW_DIRECTORY_INVALID".to_owned());
+        }
+        let _ = fs::set_permissions(&previews_dir, fs::Permissions::from_mode(0o700));
+
+        let tmp = previews_dir.join(format!(".preview-{}-{}", preview_id, Uuid::new_v4()));
+        let mut bytes =
+            serde_json::to_vec(preview).map_err(|_| "APPLICATION_PREVIEW_INVALID".to_owned())?;
+        bytes.push(b'\n');
+        if bytes.len() > 256 * 1024 {
+            return Err("APPLICATION_PREVIEW_INVALID".to_owned());
+        }
+        write_durable_exclusive(&tmp, &bytes, 0o600)
+            .map_err(|_| "APPLICATION_PREVIEW_INVALID".to_owned())?;
+        fs::rename(&tmp, previews_dir.join(format!("{preview_id}.json"))).map_err(|_| {
+            let _ = fs::remove_file(&tmp);
+            "APPLICATION_PREVIEW_INVALID".to_owned()
+        })?;
+        sync_ancestors(&previews_dir);
+        let read_back = self
+            .read_preview(project_ref, application_id, environment_id, preview_id)?
+            .ok_or_else(|| "APPLICATION_PREVIEW_READBACK_MISMATCH".to_owned())?;
+        if canonical_json(&read_back) != canonical_json(preview) {
+            return Err("APPLICATION_PREVIEW_READBACK_MISMATCH".to_owned());
+        }
+        Ok(read_back)
+    }
+}
+
+fn is_valid_preview_id(preview_id: &str) -> bool {
+    (8..=64).contains(&preview_id.len())
+        && preview_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
+fn validate_preview_identity(
+    val: &Value,
+    expected_project: &str,
+    expected_app: &str,
+    expected_env: &str,
+    expected_preview_id: &str,
+) -> Result<(), String> {
+    if !is_valid_preview_id(expected_preview_id) {
+        return Err("APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned());
+    }
+    if val.get("schema").and_then(Value::as_str) != Some("supacloud.application-preview.v1") {
+        return Err("APPLICATION_PREVIEW_INVALID".to_owned());
+    }
+    if val.get("project_ref").and_then(Value::as_str) != Some(expected_project)
+        || val.get("application_id").and_then(Value::as_str) != Some(expected_app)
+        || val.get("environment_id").and_then(Value::as_str) != Some(expected_env)
+        || val.get("preview_id").and_then(Value::as_str) != Some(expected_preview_id)
+    {
+        return Err("APPLICATION_PREVIEW_IDENTITY_INVALID".to_owned());
+    }
+    Ok(())
 }
 
 fn extract_active_scope(record: &Value) -> Result<(String, String, String, String), String> {

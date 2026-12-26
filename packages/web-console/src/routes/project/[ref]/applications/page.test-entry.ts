@@ -31,6 +31,65 @@ function development(ref: string, app: string) {
       limits: { outputBytes: 65536, modules: 64, providers: 128, routes: 256, commands: 128, jobs: 128,
         resources: 64, resourceUses: 128, plans: 128, diagnostics: 64 },
     },
+    release_evidence: {
+      schema: "supacloud.release-evidence.v1",
+      correlation: "verified-build-snapshot",
+      deploymentVerified: false,
+      target: "api",
+      build: {
+        producer: "supacloud-compiler",
+        deploymentReady: false,
+        manifestSha256: "d".repeat(64),
+        objectId: "c".repeat(64),
+        entryKind: "http",
+        entrypoint: "bundle/index.js",
+        files: 5,
+        bytes: 1024,
+      },
+      contract: {
+        status: "present",
+        schema: "supacloud.application-development.v1",
+        resources: 1,
+        diagnostics: { errors: 0, warnings: 2 },
+      },
+      aot: {
+        status: "present",
+        zeroEvalVerified: true,
+        hostTarget: "bun-native",
+        aotProfile: "pure",
+        pureAot: true,
+        pureAotCompatible: true,
+        hasAotTsEntrypoint: true,
+        aotFallbackCount: 0,
+        recommendedDeliveryTier: "native-aot",
+      },
+      governance: {
+        status: "present",
+        commands: 1,
+        jobs: 0,
+        requiredCapabilities: {
+          authorize: true,
+          idempotency: true,
+          transaction: true,
+          audit: true,
+          rpc: [],
+        },
+      },
+      migrations: {
+        status: "present",
+        count: 1,
+        latestVersion: "2026122601",
+        executionPerformed: false,
+        compatibility: "not-proven",
+        dataRecovery: "separate-required",
+      },
+      rollback: {
+        application: "Activate the previous immutable release.",
+        database: "Apply the reviewed migration repair path.",
+        storage: "Restore the referenced object version.",
+      },
+      notes: ["Local artifact integrity only."],
+    },
   };
 }
 function evidence(ref: string, app: string, env: string) {
@@ -152,6 +211,12 @@ try {
   await eventually(() => ok(text().includes("Verified build snapshot")));
   strictEqual(text().match(/SC8103/g)?.length, 2);
   ok(text().includes("src/reviews.ts:10") && text().includes("src/reviews.ts:20"));
+  ok(text().includes("Build release evidence"));
+  ok(text().includes("Active deployment correlation"));
+  ok(text().includes("Matches active environment release"));
+  ok(text().includes("native-aot"));
+  ok(text().includes("2026122601"));
+  ok(text().includes("Required checks & next actions"));
   ok(section("Application development").querySelector('table[data-slot="table"]'));
   ok(urls.some(url => url.includes(`/releases/${a}/development?target=api`)));
 

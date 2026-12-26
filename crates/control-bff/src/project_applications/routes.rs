@@ -1,3 +1,4 @@
+use super::development_and_previews::*;
 use super::evidence::*;
 use super::*;
 
@@ -127,6 +128,26 @@ pub async fn try_dispatch_application_route(
                         Err(resp) => resp,
                     }
                 }
+            }
+            (Some(release_id), Some("development"), None, None) if method == Method::GET => {
+                release_development_handler(
+                    state,
+                    project_ref.to_owned(),
+                    application_id,
+                    (*release_id).to_owned(),
+                    query.get("target").cloned(),
+                )
+                .await
+            }
+            (Some(release_id), Some("release-evidence"), None, None) if method == Method::GET => {
+                release_evidence_handler(
+                    state,
+                    project_ref.to_owned(),
+                    application_id,
+                    (*release_id).to_owned(),
+                    query.get("target").cloned(),
+                )
+                .await
             }
             _ => return None,
         },
@@ -343,6 +364,77 @@ pub async fn try_dispatch_application_route(
                         project_ref.to_owned(),
                         application_id,
                         environment_id,
+                    )
+                    .await
+                }
+                (Some("preview-plan"), None, None, Method::GET)
+                | (Some("previews"), Some("plan"), None, Method::POST) => {
+                    preview_plan_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        &query,
+                        body,
+                    )
+                    .await
+                }
+                (Some("previews"), None, None, Method::GET) => {
+                    list_previews_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                    )
+                    .await
+                }
+                (Some("previews"), None, None, Method::POST) => {
+                    create_preview_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        body,
+                    )
+                    .await
+                }
+                (Some("previews"), Some(preview_id), None, Method::GET) => {
+                    get_preview_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        preview_id.to_owned(),
+                    )
+                    .await
+                }
+                (Some("previews"), Some(preview_id), Some("reconcile"), Method::POST) => {
+                    reconcile_preview_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        preview_id.to_owned(),
+                    )
+                    .await
+                }
+                (Some("previews"), Some(preview_id), None, Method::DELETE) => {
+                    cleanup_preview_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        preview_id.to_owned(),
+                    )
+                    .await
+                }
+                (Some("preview-pull-requests"), None, None, Method::POST) => {
+                    preview_pull_request_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        body,
                     )
                     .await
                 }

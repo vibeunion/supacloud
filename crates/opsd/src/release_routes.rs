@@ -723,6 +723,36 @@ async fn dispatch_inner(
                 .write_evidence(ev)
                 .map_err(|err| app_err(err, 409))
         }
+        "application.preview_read" => {
+            let state_store = app_state_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let e = str_field(&payload, "environmentId")?;
+            let preview_id = str_field(&payload, "previewId")?;
+            let preview = state_store
+                .read_preview(p, a, e, preview_id)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(preview.unwrap_or(Value::Null))
+        }
+        "application.preview_list" => {
+            let state_store = app_state_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let e = str_field(&payload, "environmentId")?;
+            let previews = state_store
+                .list_previews(p, a, e)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(Value::Array(previews))
+        }
+        "application.preview_write" => {
+            let state_store = app_state_storage(&payload);
+            let preview = payload
+                .get("preview")
+                .ok_or_else(|| app_err("APPLICATION_PREVIEW_INVALID", 400))?;
+            state_store
+                .write_preview(preview)
+                .map_err(|err| app_err(err, 409))
+        }
         "application.verify_compatibility" => {
             let req: ApplicationCompatibilityVerifyRequest = serde_json::from_value(payload)
                 .map_err(|_| app_err("APPLICATION_COMPATIBILITY_NOT_VERIFIED", 409))?;

@@ -601,6 +601,103 @@ pub(super) async fn history_handler(
     .into_response()
 }
 
+pub(super) async fn inspect_verified_rollback_target(
+    state: &ControlBffState,
+    project_ref: &str,
+    current: &Value,
+) -> Result<(Value, Option<Value>), Response> {
+    let Some(activation_id) = current
+        .pointer("/runtime/activationId")
+        .and_then(Value::as_str)
+    else {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_ROLLBACK_UNVERIFIED",
+            "Active application runtime is invalid",
+        ));
+    };
+    let client = meta_client(state).await?;
+    let journal = match read_activation_journal(&client, project_ref, activation_id).await {
+        Ok(Some(journal)) => journal,
+        Ok(None) => {
+            return Err(app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_ROLLBACK_UNVERIFIED",
+                "Active activation journal is unavailable",
+            ))
+        }
+        Err(resp) => return Err(resp),
+    };
+    let active_release = current
+        .pointer("/runtime/release/release_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if journal.desired_release_id != active_release
+        || encode_active_for_checkpoint(current)
+            .is_none_or(|encoded| canonical_json(&encoded) != canonical_json(&journal.desired))
+    {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_ROLLBACK_UNVERIFIED",
+            "Active activation journal does not match runtime",
+        ));
+    }
+    let Some(configuration_id) = current
+        .get("configurationId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_ROLLBACK_UNVERIFIED",
+            "Active application configuration is missing",
+        ));
+    };
+    let active = json!({
+        "release_id": active_release,
+        "configuration_id": configuration_id,
+        "activation_id": activation_id,
+    });
+    let previous = if let Some(previous_id) = journal.previous_activation_id {
+        if previous_id == activation_id {
+            return Err(app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_ROLLBACK_UNVERIFIED",
+                "Previous activation identity is invalid",
+            ));
+        }
+        match read_activation_journal(&client, project_ref, &previous_id).await {
+            Ok(Some(previous)) => {
+                if previous.configuration_id.is_none()
+                    || canonical_json(&previous.desired) != canonical_json(&journal.previous)
+                {
+                    return Err(app_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "APPLICATION_ROLLBACK_UNVERIFIED",
+                        "Previous activation journal does not match runtime",
+                    ));
+                }
+                Some(json!({
+                    "release_id": previous.desired_release_id,
+                    "configuration_id": previous.configuration_id,
+                    "activation_id": previous_id,
+                }))
+            }
+            Ok(None) => {
+                return Err(app_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "APPLICATION_ROLLBACK_UNVERIFIED",
+                    "Previous activation journal is unavailable",
+                ))
+            }
+            Err(resp) => return Err(resp),
+        }
+    } else {
+        None
+    };
+    Ok((active, previous))
+}
+
 pub(super) async fn rollback_snapshot_handler(
     state: &ControlBffState,
     project_ref: String,
@@ -624,96 +721,12 @@ pub(super) async fn rollback_snapshot_handler(
         "previous": Value::Null,
     });
     if let Some(current) = current {
-        let Some(activation_id) = current
-            .pointer("/runtime/activationId")
-            .and_then(Value::as_str)
-        else {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_ROLLBACK_UNVERIFIED",
-                "Active application runtime is invalid",
-            );
-        };
-        let client = match meta_client(state).await {
-            Ok(client) => client,
-            Err(resp) => return resp,
-        };
-        let journal = match read_activation_journal(&client, &project_ref, activation_id).await {
-            Ok(Some(journal)) => journal,
-            Ok(None) => {
-                return app_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "APPLICATION_ROLLBACK_UNVERIFIED",
-                    "Active activation journal is unavailable",
-                )
+        match inspect_verified_rollback_target(state, &project_ref, &current).await {
+            Ok((active, previous)) => {
+                snapshot["active"] = active;
+                snapshot["previous"] = previous.unwrap_or(Value::Null);
             }
             Err(resp) => return resp,
-        };
-        let active_release = current
-            .pointer("/runtime/release/release_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if journal.desired_release_id != active_release
-            || encode_active_for_checkpoint(&current)
-                .is_none_or(|encoded| canonical_json(&encoded) != canonical_json(&journal.desired))
-        {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_ROLLBACK_UNVERIFIED",
-                "Active activation journal does not match runtime",
-            );
-        }
-        let Some(configuration_id) = current
-            .get("configurationId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_ROLLBACK_UNVERIFIED",
-                "Active application configuration is missing",
-            );
-        };
-        snapshot["active"] = json!({
-            "release_id": active_release,
-            "configuration_id": configuration_id,
-            "activation_id": activation_id,
-        });
-        if let Some(previous_id) = journal.previous_activation_id {
-            if previous_id == activation_id {
-                return app_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "APPLICATION_ROLLBACK_UNVERIFIED",
-                    "Previous activation identity is invalid",
-                );
-            }
-            let previous = read_activation_journal(&client, &project_ref, &previous_id).await;
-            match previous {
-                Ok(Some(previous)) => {
-                    if previous.configuration_id.is_none()
-                        || canonical_json(&previous.desired) != canonical_json(&journal.previous)
-                    {
-                        return app_error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "APPLICATION_ROLLBACK_UNVERIFIED",
-                            "Previous activation journal does not match runtime",
-                        );
-                    }
-                    snapshot["previous"] = json!({
-                        "release_id": previous.desired_release_id,
-                        "configuration_id": previous.configuration_id,
-                        "activation_id": previous_id,
-                    });
-                }
-                Ok(None) => {
-                    return app_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "APPLICATION_ROLLBACK_UNVERIFIED",
-                        "Previous activation journal is unavailable",
-                    )
-                }
-                Err(resp) => return resp,
-            }
         }
     }
     Json(snapshot).into_response()

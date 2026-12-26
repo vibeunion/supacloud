@@ -490,6 +490,458 @@ pub(super) fn derive_deployment_evidence_status(evidence: &Value) -> Option<&'st
     Some(derived)
 }
 
+const MAX_RECEIPT_BYTES: u64 = 256 * 1024;
+const DEFAULT_MAX_BACKUP_AGE_SECONDS: i64 = 86_400;
+
+fn read_bounded_json_file(path: &std::path::Path) -> Option<Value> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_RECEIPT_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+fn configured_database_provider() -> String {
+    std::env::var("SUPACLOUD_DATABASE_PROVIDER")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.as_bytes()[0].is_ascii_lowercase()
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+                })
+        })
+        .unwrap_or_else(|| "postgresql".to_owned())
+}
+
+fn configured_database_topology() -> &'static str {
+    if std::env::var("SUPACLOUD_DATABASE_TOPOLOGY")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        == Some("distributed")
+    {
+        "distributed"
+    } else {
+        "single-node"
+    }
+}
+
+fn configured_max_backup_age_seconds() -> i64 {
+    std::env::var("SUPACLOUD_MAX_BACKUP_AGE_SECONDS")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MAX_BACKUP_AGE_SECONDS)
+}
+
+fn configured_project_backups_dir() -> PathBuf {
+    std::env::var("SUPACLOUD_PROJECT_BACKUPS_DIR")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.starts_with('/') && !s.split('/').any(|seg| seg == ".."))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/supacloud/backups/projects"))
+}
+
+fn parse_epoch_seconds_from_timestamp(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(num) => num.as_i64().filter(|v| *v > 0),
+        Value::String(raw) => raw
+            .trim()
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(jiff::Timestamp::as_second),
+        _ => None,
+    }
+}
+
+fn epoch_seconds_to_iso_ms(epoch_sec: i64) -> String {
+    let ms = u64::try_from(epoch_sec.max(0))
+        .unwrap_or(0)
+        .saturating_mul(1000);
+    supacloud_runtime_core::security::format_iso8601_utc_ms(ms)
+}
+
+pub(super) fn evaluate_backup_evidence_from_entries(
+    entries: &[Value],
+    readiness_doc: Option<&Value>,
+    existing_backup: Option<&Value>,
+    same_activation: bool,
+    now_sec: i64,
+    max_age_secs: i64,
+) -> Value {
+    let mut latest_success_sec: Option<i64> = None;
+    let mut saw_failed = false;
+
+    for entry in entries {
+        let status = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_lowercase());
+        let is_completed_status = matches!(
+            status.as_deref(),
+            Some("completed" | "ready" | "confirmed" | "succeeded")
+        );
+        let is_failed_status = matches!(status.as_deref(), Some("failed" | "error"));
+        let stop_sec = entry
+            .pointer("/timestamp/stop")
+            .and_then(parse_epoch_seconds_from_timestamp)
+            .or_else(|| {
+                entry
+                    .get("completed_at")
+                    .and_then(parse_epoch_seconds_from_timestamp)
+            })
+            .or_else(|| {
+                entry
+                    .get("latest_success_at")
+                    .and_then(parse_epoch_seconds_from_timestamp)
+            })
+            .or_else(|| {
+                entry
+                    .get("created_at")
+                    .and_then(parse_epoch_seconds_from_timestamp)
+            });
+        let has_positive_size = entry
+            .get("size")
+            .and_then(Value::as_u64)
+            .is_some_and(|s| s > 0);
+        if is_completed_status
+            || (entry
+                .pointer("/timestamp/stop")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v > 0)
+                && has_positive_size)
+        {
+            if let Some(sec) = stop_sec {
+                latest_success_sec =
+                    Some(latest_success_sec.map_or(sec, |current| current.max(sec)));
+            }
+        } else if is_failed_status {
+            saw_failed = true;
+        }
+    }
+
+    if let Some(doc) = readiness_doc {
+        let doc_ready = doc.get("schema").and_then(Value::as_str)
+            == Some("supacloud.backup-readiness.v1")
+            && doc.get("status").and_then(Value::as_str) == Some("ready");
+        if doc_ready {
+            if let Some(stop_sec) = doc
+                .pointer("/latest_completed_backup/timestamp/stop")
+                .and_then(parse_epoch_seconds_from_timestamp)
+            {
+                latest_success_sec =
+                    Some(latest_success_sec.map_or(stop_sec, |current| current.max(stop_sec)));
+            }
+        } else if doc.get("status").and_then(Value::as_str) == Some("failed") {
+            saw_failed = true;
+        }
+    }
+
+    if let Some(sec) = latest_success_sec {
+        let freshness = now_sec.saturating_sub(sec).max(0);
+        let iso = epoch_seconds_to_iso_ms(sec);
+        return json!({
+            "status": if freshness <= max_age_secs { "confirmed" } else { "failed" },
+            "latest_success_at": iso,
+            "freshness_seconds": freshness,
+        });
+    }
+    if saw_failed {
+        return json!({
+            "status": "failed",
+            "latest_success_at": Value::Null,
+            "freshness_seconds": Value::Null,
+        });
+    }
+    if same_activation {
+        if let Some(existing) = existing_backup {
+            if existing.get("status").and_then(Value::as_str) == Some("confirmed") {
+                if let Some(sec) = existing
+                    .get("latest_success_at")
+                    .and_then(parse_epoch_seconds_from_timestamp)
+                {
+                    let freshness = now_sec.saturating_sub(sec).max(0);
+                    if freshness <= max_age_secs {
+                        return json!({
+                            "status": "confirmed",
+                            "latest_success_at": epoch_seconds_to_iso_ms(sec),
+                            "freshness_seconds": freshness,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    json!({
+        "status": "unknown",
+        "latest_success_at": Value::Null,
+        "freshness_seconds": Value::Null,
+    })
+}
+
+pub(super) fn parse_recovery_receipt_value(doc: &Value, project_ref: &str) -> Option<Value> {
+    let obj = doc.as_object()?;
+    if let Some(ref_val) = obj.get("project_ref").and_then(Value::as_str) {
+        if ref_val != project_ref {
+            return None;
+        }
+    }
+    if obj.get("schema").and_then(Value::as_str) == Some("supacloud.production-gate-receipt.v1") {
+        if obj.get("gate").and_then(Value::as_str) != Some("gate4")
+            || obj.get("passed").and_then(Value::as_bool) != Some(true)
+        {
+            return None;
+        }
+        let rpo = obj
+            .get("rpo_seconds")
+            .and_then(Value::as_i64)
+            .filter(|v| *v >= 0)?;
+        let rto = obj
+            .get("rto_seconds")
+            .and_then(Value::as_i64)
+            .filter(|v| *v >= 0)?;
+        let drill_id = doc
+            .pointer("/metadata/drill_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !has_control_chars(s))
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let ts = obj
+                    .get("completed_at_epoch_seconds")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                format!("gate4-{ts}")
+            });
+        return Some(json!({
+            "status": "confirmed",
+            "drill_id": drill_id,
+            "rpo_seconds": rpo,
+            "rto_seconds": rto,
+        }));
+    }
+    let status = obj.get("status").and_then(Value::as_str)?;
+    let normalized = match status {
+        "confirmed" | "passed" | "succeeded" => "confirmed",
+        "failed" => "failed",
+        _ => return None,
+    };
+    let drill_id = obj
+        .get("drill_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !has_control_chars(s));
+    let rpo = obj
+        .get("rpo_seconds")
+        .and_then(Value::as_i64)
+        .filter(|v| *v >= 0);
+    let rto = obj
+        .get("rto_seconds")
+        .and_then(Value::as_i64)
+        .filter(|v| *v >= 0);
+    if normalized == "confirmed" && (drill_id.is_none() || rpo.is_none() || rto.is_none()) {
+        return None;
+    }
+    Some(json!({
+        "status": normalized,
+        "drill_id": drill_id.map(Value::from).unwrap_or(Value::Null),
+        "rpo_seconds": rpo.map(Value::from).unwrap_or(Value::Null),
+        "rto_seconds": rto.map(Value::from).unwrap_or(Value::Null),
+    }))
+}
+
+fn observe_recovery_evidence(project_ref: &str, existing_evidence: Option<&Value>) -> Value {
+    let project_receipt_path = configured_project_backups_dir()
+        .join(project_ref)
+        .join("recovery-drill.json");
+    if let Some(doc) = read_bounded_json_file(&project_receipt_path) {
+        if let Some(parsed) = parse_recovery_receipt_value(&doc, project_ref) {
+            return parsed;
+        }
+    }
+    if let Ok(path_raw) = std::env::var("SUPACLOUD_RESTORE_DRILL_RECEIPT_PATH") {
+        let trimmed = path_raw.trim();
+        if !trimmed.is_empty() {
+            if let Some(doc) = read_bounded_json_file(std::path::Path::new(trimmed)) {
+                if let Some(parsed) = parse_recovery_receipt_value(&doc, project_ref) {
+                    return parsed;
+                }
+            }
+        }
+    }
+    if let Some(existing) = existing_evidence {
+        if existing.pointer("/scope/project_ref").and_then(Value::as_str) == Some(project_ref) {
+            if let Some(recovery) = existing.pointer("/database/recovery") {
+                let confirmed = recovery.get("status").and_then(Value::as_str) == Some("confirmed");
+                let has_drill = recovery
+                    .get("drill_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 128 && !has_control_chars(s));
+                let has_rpo = recovery
+                    .get("rpo_seconds")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|v| v >= 0);
+                let has_rto = recovery
+                    .get("rto_seconds")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|v| v >= 0);
+                if confirmed && has_drill && has_rpo && has_rto {
+                    return recovery.clone();
+                }
+            }
+        }
+    }
+    json!({
+        "status": "unknown",
+        "drill_id": Value::Null,
+        "rpo_seconds": Value::Null,
+        "rto_seconds": Value::Null,
+    })
+}
+
+async fn observe_database_version(state: &ControlBffState, project_ref: &str) -> String {
+    let client = match resolve_tenant_client(state, project_ref).await {
+        Ok(client) => Some(client),
+        Err(_) => meta_client(state).await.ok(),
+    };
+    let Some(client) = client else {
+        return "unknown".to_owned();
+    };
+    let Ok(row) = client
+        .query_one("SELECT current_setting('server_version')", &[])
+        .await
+    else {
+        return "unknown".to_owned();
+    };
+    let raw: String = row.get(0);
+    let token = raw.split_whitespace().next().unwrap_or("").trim();
+    if !token.is_empty() && token.len() <= 64 && !has_control_chars(token) {
+        token.to_owned()
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+async fn observe_contract_schema(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    release_id: &str,
+) -> Value {
+    let Ok(archive) = opsd_rpc(
+        state,
+        "application.read_archive",
+        json!({
+            "projectRef": project_ref,
+            "applicationId": application_id,
+            "releaseId": release_id,
+        }),
+    )
+    .await
+    else {
+        return Value::Null;
+    };
+    let Some(objects) = archive.get("objects").and_then(Value::as_array) else {
+        return Value::Null;
+    };
+    for obj in objects {
+        let Some(b64) = obj
+            .pointer("/filesBase64/bundle~1application-development.json")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if parsed.get("schema").and_then(Value::as_str)
+            == Some("supacloud.application-development.v1")
+        {
+            return json!("supacloud.application-development.v1");
+        }
+    }
+    Value::Null
+}
+
+async fn observe_preview_smoke_confirmed(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+    active_release_id: &str,
+    active_manifest_sha256: &str,
+) -> bool {
+    let Ok(Value::Array(previews)) = opsd_rpc(
+        state,
+        "application.preview_list",
+        json!({
+            "projectRef": project_ref,
+            "applicationId": application_id,
+            "environmentId": environment_id,
+        }),
+    )
+    .await
+    else {
+        return false;
+    };
+    for preview in previews {
+        if preview.get("status").and_then(Value::as_str) != Some("ready") {
+            continue;
+        }
+        let smoke_ready = preview
+            .pointer("/resources/smoke_test/status")
+            .and_then(Value::as_str)
+            == Some("ready");
+        let no_failures = preview
+            .pointer("/resources/smoke_test/failed")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if !smoke_ready || !no_failures {
+            continue;
+        }
+        let preview_release_id = preview
+            .get("release_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if preview_release_id == active_release_id {
+            return true;
+        }
+        let Some(branch_ref) = preview
+            .pointer("/resources/database_branch/branch_ref")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if preview_release_id.is_empty() {
+            continue;
+        }
+        if let Ok(branch_release) = opsd_rpc(
+            state,
+            "application.read_release",
+            json!({
+                "projectRef": branch_ref,
+                "applicationId": application_id,
+                "releaseId": preview_release_id,
+            }),
+        )
+        .await
+        {
+            if branch_release.get("manifest_sha256").and_then(Value::as_str)
+                == Some(active_manifest_sha256)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) async fn observe_deployment_evidence(
     state: &ControlBffState,
     project_ref: &str,
@@ -548,6 +1000,30 @@ pub(crate) async fn observe_deployment_evidence(
         _ => Value::Null,
     };
 
+    let existing_evidence: Option<Value> = opsd_rpc(
+        state,
+        "application.evidence_read",
+        json!({
+            "projectRef": project_ref,
+            "applicationId": application_id,
+            "environmentId": environment_id,
+        }),
+    )
+    .await
+    .ok()
+    .filter(|val| !val.is_null() && valid_deployment_evidence(val));
+    let same_activation = existing_evidence.as_ref().is_some_and(|ev| {
+        ev.pointer("/activation/release_id").and_then(Value::as_str) == Some(release_id.as_str())
+            && ev
+                .pointer("/activation/configuration_id")
+                .and_then(Value::as_str)
+                == Some(configuration_id.as_str())
+            && ev
+                .pointer("/activation/activation_id")
+                .and_then(Value::as_str)
+                == Some(activation_id.as_str())
+    });
+
     let release = opsd_rpc(
         state,
         "application.read_release",
@@ -591,6 +1067,83 @@ pub(crate) async fn observe_deployment_evidence(
             "Application release targets are invalid",
         ));
     };
+
+    let commit_sha = existing_evidence
+        .as_ref()
+        .filter(|ev| {
+            ev.pointer("/activation/release_id").and_then(Value::as_str)
+                == Some(release_id.as_str())
+                && ev
+                    .pointer("/source/manifest_sha256")
+                    .and_then(Value::as_str)
+                    == Some(manifest_sha256.as_str())
+        })
+        .and_then(|ev| ev.pointer("/source/commit_sha").cloned())
+        .unwrap_or(Value::Null);
+    let contract_schema =
+        observe_contract_schema(state, project_ref, application_id, &release_id).await;
+    let db_provider = configured_database_provider();
+    let db_topology = configured_database_topology();
+    let db_version = observe_database_version(state, project_ref).await;
+
+    let backup_entries = crate::orgs_and_projects::load_project_backup_entries(project_ref);
+    let backup_readiness_doc = std::env::var("SUPACLOUD_BACKUP_READINESS_PATH")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .and_then(|p| read_bounded_json_file(std::path::Path::new(&p)));
+    let now_sec = jiff::Timestamp::now().as_second();
+    let backup_evidence = evaluate_backup_evidence_from_entries(
+        &backup_entries,
+        backup_readiness_doc.as_ref(),
+        existing_evidence
+            .as_ref()
+            .and_then(|ev| ev.pointer("/database/backup")),
+        same_activation,
+        now_sec,
+        configured_max_backup_age_seconds(),
+    );
+    let recovery_evidence = observe_recovery_evidence(project_ref, existing_evidence.as_ref());
+
+    let rollback_evidence =
+        match state::inspect_verified_rollback_target(state, project_ref, &current).await {
+            Ok((_, Some(prev))) => {
+                let preserved_result = existing_evidence
+                    .as_ref()
+                    .filter(|_| same_activation)
+                    .and_then(|ev| ev.pointer("/rollback/result").cloned())
+                    .unwrap_or(Value::Null);
+                json!({
+                    "release_id": prev.get("release_id").cloned().unwrap_or(Value::Null),
+                    "configuration_id": prev.get("configuration_id").cloned().unwrap_or(Value::Null),
+                    "status": "ready",
+                    "result": preserved_result,
+                })
+            }
+            Ok((_, None)) => {
+                let preserved = existing_evidence
+                    .as_ref()
+                    .filter(|_| same_activation)
+                    .and_then(|ev| ev.get("rollback"))
+                    .filter(|rb| rb.get("status").and_then(Value::as_str) == Some("ready"));
+                if let Some(rb) = preserved {
+                    rb.clone()
+                } else {
+                    json!({
+                        "release_id": Value::Null,
+                        "configuration_id": Value::Null,
+                        "status": "not-ready",
+                        "result": Value::Null,
+                    })
+                }
+            }
+            Err(_) => json!({
+                "release_id": Value::Null,
+                "configuration_id": Value::Null,
+                "status": "unknown",
+                "result": Value::Null,
+            }),
+        };
 
     let migration_evidence =
         match inspect_migrations(state, project_ref, application_id, &release_id).await {
@@ -652,6 +1205,31 @@ pub(crate) async fn observe_deployment_evidence(
             "Application activation changed during observation",
         ));
     }
+
+    let preview_smoke_confirmed = observe_preview_smoke_confirmed(
+        state,
+        project_ref,
+        application_id,
+        environment_id,
+        &release_id,
+        &manifest_sha256,
+    )
+    .await;
+    let authenticated_smoke = if preview_smoke_confirmed {
+        "confirmed"
+    } else if same_activation {
+        match existing_evidence
+            .as_ref()
+            .and_then(|ev| ev.pointer("/health/authenticated_smoke"))
+            .and_then(Value::as_str)
+        {
+            Some("confirmed") => "confirmed",
+            Some("failed") => "failed",
+            _ => "unknown",
+        }
+    } else {
+        "unknown"
+    };
 
     let recorded_at = crate::state::now_utc_iso();
     let readiness_identity_ok = readiness
@@ -743,27 +1321,18 @@ pub(crate) async fn observe_deployment_evidence(
             "environment_id": environment_id,
         },
         "source": {
-            "commit_sha": Value::Null,
+            "commit_sha": commit_sha,
             "manifest_sha256": manifest_sha256,
-            "contract_schema": Value::Null,
+            "contract_schema": contract_schema,
             "environment_binding_version": env_binding_version,
         },
         "database": {
-            "provider": "postgresql",
-            "version": "unknown",
-            "topology": "single-node",
+            "provider": db_provider,
+            "version": db_version,
+            "topology": db_topology,
             "migration": migration_evidence,
-            "backup": {
-                "status": "unknown",
-                "latest_success_at": Value::Null,
-                "freshness_seconds": Value::Null,
-            },
-            "recovery": {
-                "status": "unknown",
-                "drill_id": Value::Null,
-                "rpo_seconds": Value::Null,
-                "rto_seconds": Value::Null,
-            },
+            "backup": backup_evidence,
+            "recovery": recovery_evidence,
         },
         "components": components,
         "activation": {
@@ -774,17 +1343,12 @@ pub(crate) async fn observe_deployment_evidence(
         "health": {
             "status": health_status,
             "checked_at": recorded_at,
-            "authenticated_smoke": "unknown",
+            "authenticated_smoke": authenticated_smoke,
         },
-        "rollback": {
-            "release_id": Value::Null,
-            "configuration_id": Value::Null,
-            "status": "unknown",
-            "result": Value::Null,
-        },
+        "rollback": rollback_evidence,
         "notes": [
-            "Observed from the active runtime, release migration ledger and readiness probes.",
-            "Backup, recovery, authenticated smoke and rollback readiness require independent evidence.",
+            "Observed from active runtime readiness, release archive metadata, migration ledger, backup inventory, recovery drill receipts, activation journal, and preview smoke receipts.",
+            "Missing or stale independent checks remain unknown or incomplete rather than passing automatically.",
         ],
     });
     let Some(derived_status) = derive_deployment_evidence_status(&evidence) else {

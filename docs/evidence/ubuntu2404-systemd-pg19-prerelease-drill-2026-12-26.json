@@ -1,0 +1,481 @@
+{
+  "schema": "supacloud.prerelease-host-drill-evidence.v1",
+  "recorded_at": "2026-12-26T17:09:15.000Z",
+  "evidence_state": "locally_verified",
+  "production_acceptance": false,
+  "pigsty_real_host_acceptance": "skipped_pending_named_host",
+  "provenance": {
+    "execution_environment": "Ubuntu 24.04.5 LTS x86_64 VM with real systemd (running) and dual native PostgreSQL 19.0 / 18.7 clusters",
+    "baseline_classification": "locally_verified pre-release drill (NOT named Pigsty v4.7.0 production host accepted_online sign-off)",
+    "uname": "Linux 6.18.65 x86_64",
+    "os_release": "Ubuntu 24.04.5 LTS",
+    "systemd_state": "running",
+    "postgres_18_version": "postgres (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg24.04+5)",
+    "postgres_19_version": "postgres (PostgreSQL) 19.0 (Ubuntu 19.0-2.pgdg24.04+1)",
+    "bun_version": "1.5.0",
+    "rustc_version": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "pigsty_note": "Named Pigsty v4.7.0 real-host Gate 2-4 acceptance explicitly skipped/pending per operator baseline and user instruction."
+  },
+  "suites": {
+    "native_postgres_18_to_19_upgrade_drill": {
+      "status": "locally_verified_passed",
+      "evidence_state": "locally_verified",
+      "production_acceptance": false,
+      "measured_at": "20261226T163252Z",
+      "upgrade_id": "517c3c3b-5d9a-4abe-8112-1ed00cdb9659",
+      "fencing_token": "9e73b935-3947-4072-b563-663040910e63",
+      "current_major": 18,
+      "target_major": 19,
+      "live_server_version_num": 190000,
+      "rollback_server_version_num": 180007,
+      "restore_verified": true,
+      "cutover_verified": true,
+      "rollback_verified": true,
+      "isolation_preserved_after_upgrade": true,
+      "validation": {
+        "target_drill_items": 2,
+        "target_orders": 2,
+        "rollback_drill_items": 2,
+        "rollback_orders": 2
+      },
+      "executor": "supacloud-postgres-major-upgrade-native-provider",
+      "execute_status": "succeeded",
+      "transfer_mode": "link",
+      "rollback_status": "rolled_back",
+      "notes": [
+        "Native Ubuntu 24.04 PG 18 -> 19 cutover and rollback drill (locally_verified).",
+        "Named Pigsty v4.7.0 production host Gate 3/4 sign-off remains pending."
+      ]
+    },
+    "cloud_production_readiness_drill": {
+      "status": "locally_verified_passed",
+      "evidence_state": "locally_verified",
+      "production_acceptance": false,
+      "static_production_readiness": {
+        "ok": true,
+        "cratesClassified": 29,
+        "packagesClassified": 22,
+        "alertsChecked": 10,
+        "metricsChecked": 14,
+        "violations": []
+      },
+      "fault_drill": {
+        "drill": "supacloud.rust-ops-fault-drill.v1",
+        "ok": true,
+        "verified_stages": [
+          "sql_rollback_safety_gate",
+          "downtime_quiesce_fence",
+          "canary_5xx_auto_cas_rollback",
+          "signed_snapshot_publish_and_gateway_reload",
+          "crash_mid_saga_fencing_and_replay_recovery",
+          "upstream_dependency_fault_fail_closed_isolation",
+          "multi_tenant_noisy_neighbor_fair_share_fence"
+        ]
+      },
+      "gate2_receipt": {
+        "schema": "supacloud.production-gate-receipt.v1",
+        "gate": "gate2",
+        "status": "confirmed",
+        "evidence_state": "locally_verified",
+        "recorded_at": "2026-12-26T16:48:33.682510799Z",
+        "completed_at_epoch_seconds": 1798303713,
+        "passed": true,
+        "checks": [
+          {
+            "name": "control_plane_health",
+            "passed": true,
+            "detail": "GET /health -> HTTP 200"
+          },
+          {
+            "name": "control_plane_pg19_baseline",
+            "passed": true,
+            "detail": "GET /version -> HTTP 200, pg19=true"
+          },
+          {
+            "name": "tenant_a_self_access",
+            "passed": true,
+            "detail": "GET /storage/v1/constraints -> HTTP 200"
+          },
+          {
+            "name": "tenant_b_self_access",
+            "passed": true,
+            "detail": "GET /storage/v1/constraints -> HTTP 200"
+          },
+          {
+            "name": "deny_a_to_b:/storage/v1/constraints",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/storage/v1/constraints",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_a_to_b:/storage/v1/bucket",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/storage/v1/bucket",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_a_to_b:/functions/v1/_health",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/functions/v1/_health",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          }
+        ],
+        "metadata": {
+          "project_a_ref": "projalpha00000000001",
+          "project_b_ref": "projbeta000000000002"
+        }
+      },
+      "gate3_receipt": {
+        "schema": "supacloud.production-gate-receipt.v1",
+        "gate": "gate3",
+        "status": "confirmed",
+        "evidence_state": "locally_verified",
+        "recorded_at": "2026-12-26T16:48:33.991532016Z",
+        "completed_at_epoch_seconds": 1798303713,
+        "passed": true,
+        "checks": [
+          {
+            "name": "pre_upgrade_safety_receipt",
+            "passed": true,
+            "detail": "backup_id=control-plane-20261226T164833Z-6cb42bc5-ab22-46b8-a122-ab4870ae6862 bytes=2723"
+          },
+          {
+            "name": "version_transition_distinct",
+            "passed": true,
+            "detail": "0.0.0-pre -> 0.1.0"
+          },
+          {
+            "name": "post_upgrade_health",
+            "passed": true,
+            "detail": "GET /health -> HTTP 200"
+          },
+          {
+            "name": "post_upgrade_version_match",
+            "passed": true,
+            "detail": "observed='0.1.0' expected='0.1.0'"
+          },
+          {
+            "name": "live_tenant_post_upgrade_traffic",
+            "passed": true,
+            "detail": "GET /storage/v1/constraints -> HTTP 200"
+          }
+        ],
+        "metadata": {
+          "before_version": "0.0.0-pre",
+          "expected_version": "0.1.0"
+        }
+      },
+      "gate4_receipt": {
+        "schema": "supacloud.production-gate-receipt.v1",
+        "gate": "gate4",
+        "status": "confirmed",
+        "evidence_state": "locally_verified",
+        "recorded_at": "2026-12-26T16:48:34.246771145Z",
+        "completed_at_epoch_seconds": 1798303714,
+        "passed": true,
+        "checks": [
+          {
+            "name": "independent_recovery_host",
+            "passed": true,
+            "detail": "source='pg19-primary.internal' recovery='127.0.0.1'"
+          },
+          {
+            "name": "backup_readiness_verified",
+            "passed": true,
+            "detail": "status=confirmed reasons=[]"
+          },
+          {
+            "name": "measured_rpo_rto_positive",
+            "passed": true,
+            "detail": "rpo=0s rto=1s"
+          },
+          {
+            "name": "recovery_control_plane_health",
+            "passed": true,
+            "detail": "GET /health -> HTTP 200"
+          },
+          {
+            "name": "tenant_a_self_access",
+            "passed": true,
+            "detail": "GET /storage/v1/constraints -> HTTP 200"
+          },
+          {
+            "name": "tenant_b_self_access",
+            "passed": true,
+            "detail": "GET /storage/v1/constraints -> HTTP 200"
+          },
+          {
+            "name": "deny_a_to_b:/storage/v1/constraints",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/storage/v1/constraints",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_a_to_b:/storage/v1/bucket",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/storage/v1/bucket",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_a_to_b:/functions/v1/_health",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          },
+          {
+            "name": "deny_b_to_a:/functions/v1/_health",
+            "passed": true,
+            "detail": "cross-tenant HTTP 401"
+          }
+        ],
+        "rpo_seconds": 0,
+        "rto_seconds": 1,
+        "metadata": {
+          "recovery_host": "127.0.0.1",
+          "source_host": "pg19-primary.internal"
+        }
+      },
+      "soak_report": {
+        "schema": "supacloud.soak-report.v1",
+        "ok": true,
+        "totalRequests": 57196,
+        "totalSucceeded": 57196,
+        "totalFailed": 0,
+        "overallErrorRate": 0.0,
+        "baselineP99Us": 6050,
+        "finalP99Us": 5488,
+        "p99RegressionRatio": 0.907,
+        "windows": [
+          {
+            "windowIndex": 0,
+            "requests": 18753,
+            "succeeded": 18753,
+            "failed": 0,
+            "errorRate": 0.0,
+            "rps": 3748.98,
+            "p50Us": 1873,
+            "p95Us": 4281,
+            "p99Us": 6050,
+            "scrapedGauges": {
+              "supacloud_worker_pool_workers{state=\"quarantined\"}": 0.0
+            }
+          },
+          {
+            "windowIndex": 1,
+            "requests": 18664,
+            "succeeded": 18664,
+            "failed": 0,
+            "errorRate": 0.0,
+            "rps": 3731.83,
+            "p50Us": 1882,
+            "p95Us": 4338,
+            "p99Us": 6166,
+            "scrapedGauges": {
+              "supacloud_worker_pool_workers{state=\"quarantined\"}": 0.0
+            }
+          },
+          {
+            "windowIndex": 2,
+            "requests": 19779,
+            "succeeded": 19779,
+            "failed": 0,
+            "errorRate": 0.0,
+            "rps": 3984.12,
+            "p50Us": 1773,
+            "p95Us": 3989,
+            "p99Us": 5488,
+            "scrapedGauges": {
+              "supacloud_worker_pool_workers{state=\"quarantined\"}": 0.0
+            }
+          }
+        ],
+        "violations": []
+      }
+    },
+    "application_systemd_pg19_e2e_drill": {
+      "status": "locally_verified_passed",
+      "evidence_state": "locally_verified",
+      "production_acceptance": false,
+      "wall_clock_ms": 24349,
+      "gate2_dual_project_isolation": {
+        "status": "locally_verified_passed",
+        "projects_created": [
+          "projstd",
+          "projapp"
+        ],
+        "catalog_zero_plaintext_secrets": true,
+        "catalog_all_secrets_aes256_gcm_enc_v1": true,
+        "privilege_matrix_projstd_vs_projapp": "t|f|f|f",
+        "tcp_scram_cross_project_connect_denied": true
+      },
+      "gate3_stateful_upgrade_pre_gate4": {
+        "status": "awaiting_gate4_recovery_drill",
+        "reason": "Consistent stage status: recovery_drill and deployment_confirmed remain false until independent PG 19.0 Cluster B restore completes.",
+        "edge_runtime_mode": "external",
+        "release_v1_id": "02a1511af594a0aa35c10deaf09c4906f41f286d69cd74d4a5942b9b2b087946",
+        "release_v2_id": "a1184663ad4e5e58e79770aa4150ec43a60d9387c7c107e9f06090e221d00f94",
+        "activation_v1": {
+          "activation_id": "2416613e-f5e1-4409-b7c9-e60039340e45",
+          "port": 20480,
+          "systemd_active": "active"
+        },
+        "activation_v2": {
+          "activation_id": "9f1f2b64-e92f-44f9-8777-6fd6f7d826d2",
+          "port": 22241,
+          "systemd_active": "active"
+        },
+        "gateway_events": {
+          "reconcile_calls": 2,
+          "verified_cutovers": [
+            {
+              "web": 20480
+            },
+            {
+              "web": 20480
+            },
+            {
+              "web": 22241
+            },
+            {
+              "web": 22241
+            }
+          ],
+          "verify_absent_calls": 0
+        },
+        "preserved_and_upgraded_rows": [
+          "ORD-1001|45000|standard",
+          "ORD-1002|68000|standard",
+          "ORD-1003|129000|urgent"
+        ],
+        "release_evidence_schema": "supacloud.release-evidence.v1",
+        "development_embedded_release_evidence": true,
+        "preview": {
+          "preview_id": "5bbcc19d-bbe9-4d20-ab2f-068bb2c9472d",
+          "status": "ready",
+          "passed_smoke_checks": 9,
+          "failed_smoke_checks": 0
+        },
+        "pre_gate4_refresh": {
+          "evidence_status": "unknown",
+          "database_version": "19.0",
+          "migration": {
+            "compatibility": "verified",
+            "inventory_sha256": "3e9bd64d3df26ab71489144b4a700e2ed10082a69e53d1e8e8daa6e2dd6a104d",
+            "status": "confirmed"
+          },
+          "backup": {
+            "freshness_seconds": 4,
+            "latest_success_at": "2026-12-26T17:08:34.000Z",
+            "status": "confirmed"
+          },
+          "recovery": {
+            "drill_id": null,
+            "rpo_seconds": null,
+            "rto_seconds": null,
+            "status": "unknown"
+          },
+          "rollback_status": "ready",
+          "rollback_release_id": "02a1511af594a0aa35c10deaf09c4906f41f286d69cd74d4a5942b9b2b087946",
+          "health": {
+            "authenticated_smoke": "confirmed",
+            "checked_at": "2026-12-26T17:08:38.320Z",
+            "status": "confirmed"
+          },
+          "single_node_acceptance_pre_gate4": {
+            "backup_http_status": 200,
+            "checks": {
+              "authenticated_smoke": true,
+              "backup_freshness": true,
+              "backup_inventory": true,
+              "deployment_confirmed": false,
+              "deployment_evidence": true,
+              "management_health": true,
+              "recovery_drill": false,
+              "rollback_ready": true,
+              "runtime_http": true,
+              "runtime_ready": true
+            },
+            "evidence_recorded_at": "2026-12-26T17:08:38.320Z",
+            "evidence_status": "unknown",
+            "recorded_at": "2026-12-26T17:08:38.439330193Z",
+            "refresh_requested": false,
+            "schema": "supacloud.single-node-acceptance.v1",
+            "scope": {
+              "application_id": "orders",
+              "environment_id": "production",
+              "project_ref": "projapp"
+            },
+            "status": "incomplete"
+          }
+        }
+      },
+      "gate4_independent_cluster_restore_and_final_acceptance": {
+        "status": "locally_verified_passed",
+        "backup_id": "backup-20261226-pg19-001",
+        "drill_id": "drill-pg19-cluster-b-20261226170840",
+        "snapshot_capture_window_ms": 177.6,
+        "rpo_seconds_to_snapshot_point": 0,
+        "measured_rto_ms": 231.49,
+        "recorded_rto_seconds": 1,
+        "post_snapshot_sentinel_excluded_on_cluster_b": true,
+        "restored_orders_rows": [
+          "ORD-1001|45000|standard",
+          "ORD-1002|68000|standard",
+          "ORD-1003|129000|urgent"
+        ],
+        "restored_force_rls": "t|t",
+        "restored_migration_ledger": [
+          "2026122601",
+          "2026122602"
+        ],
+        "restored_tcp_scram_cross_project_denied": true,
+        "single_node_acceptance_final": {
+          "backup_http_status": 200,
+          "checks": {
+            "authenticated_smoke": true,
+            "backup_freshness": true,
+            "backup_inventory": true,
+            "deployment_confirmed": true,
+            "deployment_evidence": true,
+            "management_health": true,
+            "recovery_drill": true,
+            "rollback_ready": true,
+            "runtime_http": true,
+            "runtime_ready": true
+          },
+          "evidence_recorded_at": "2026-12-26T17:08:40.260Z",
+          "evidence_status": "confirmed",
+          "recorded_at": "2026-12-26T17:08:40.275294688Z",
+          "refresh_requested": true,
+          "schema": "supacloud.single-node-acceptance.v1",
+          "scope": {
+            "application_id": "orders",
+            "environment_id": "production",
+            "project_ref": "projapp"
+          },
+          "status": "confirmed"
+        },
+        "final_evidence_status": "confirmed"
+      }
+    }
+  }
+}
