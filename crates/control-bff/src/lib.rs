@@ -4,6 +4,7 @@ pub mod auth_and_dataplane_compat;
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
 pub mod auth_surfaces;
+mod auth_template_store;
 pub mod compat_routes;
 pub mod database_sql;
 pub mod legacy_api_governance;
