@@ -39,6 +39,9 @@ export async function buildDeliveryProject(
     if (options.aotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
       throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget.`);
     }
+    if (effectivePureAot && options.hostTarget === "elysia") {
+      throw new Error('pureAot supports only pure "bun-native" hostTarget; "elysia" is forbidden.');
+    }
     if ((options.aotProfile !== undefined || effectivePureAot) && settings.build?.legacyAllowRuntimeEval === true) {
       throw new Error("Tiered pure bun-native AOT governance forbids delivery.build.legacyAllowRuntimeEval.");
     }
@@ -258,6 +261,17 @@ export async function buildDeliveryProject(
         await writeArtifact(stage, "bundle/execution-context.json", rendered.executionSnapshot);
         await writeArtifact(stage, "bundle/application-development.json", rendered.applicationDevelopment);
       }
+      const effectiveHostTarget = options.hostTarget ?? "bun-native";
+      const aotFallbackCount = rendered?.aotFallbackCount ?? 0;
+      await writeArtifact(stage, "bundle/aot.json", canonical({
+        schemaVersion: 1,
+        hostTarget: effectiveHostTarget,
+        aotProfile: options.aotProfile ?? null,
+        pureAot: effectivePureAot,
+        pureAotCompatible: aotFallbackCount === 0 && effectiveHostTarget === "bun-native",
+        aotFallbackCount,
+        hasAotTsEntrypoint: bundled.files.has("bundle/index.aot.ts"),
+      }));
       for (const [path, bytes] of migrations.files) await writeArtifact(stage, path, bytes);
       await writeArtifact(stage, "bundle/target.json", canonical({
         target, entryKind, deploymentReady: false,

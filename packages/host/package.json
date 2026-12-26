@@ -42,7 +42,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
-    "build:aot": "bun build src/index.ts src/router.ts src/schema.ts --dts --outdir dist --target bun --external effect --external jose --external typebox --external @supacloud/app --external '@supacloud/app/*' --external @supacloud/db --external '@supacloud/db/*' --external @supacloud/contracts --external @supacloud/commands",
+    "build:aot": "bun ../../scripts/build-aot-barrels.mjs --outdir dist --tsconfig tsconfig.json --external effect --external 'effect/*' --external jose --external 'jose/*' --external typebox --external 'typebox/*' --external @supacloud/app --external '@supacloud/app/*' --external @supacloud/db --external '@supacloud/db/*' --external @supacloud/contracts --external '@supacloud/contracts/*' --external @supacloud/commands --external '@supacloud/commands/*' --group _aot-host:index=src/index.ts,router=src/router.ts,schema=src/schema.ts",
     "build:js": "bun build src/index.ts src/router.ts src/schema.ts --outdir dist --target node --external effect --external jose --external typebox --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",

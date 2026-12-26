@@ -53,7 +53,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
-    "build:aot": "bun build src/index.ts src/client.ts src/browser.ts --dts --outdir dist --target bun && rm -f dist/index.js dist/client.js dist/browser.js dist/*.d.ts",
+    "build:aot": "bun ../../scripts/build-aot-barrels.mjs --outdir dist --tsconfig tsconfig.json --group _aot-contracts:index=src/index.ts,client=src/client.ts,browser=src/browser.ts",
     "build:js": "bun run build:js:esm && bun run build:js:cjs",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly && node ../../scripts/copy-dual-declarations.mjs dist",
     "typecheck": "bun check --no-script -i -p tsconfig.json",

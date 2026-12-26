@@ -500,12 +500,19 @@ async fn dispatch_inner(
             {
                 stage2_opts.derived_cache_root = PathBuf::from(cache_dir);
             }
-            if let Some(bun_bin) = payload
-                .get("bunExecutable")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                stage2_opts.bun_executable_override = Some(PathBuf::from(bun_bin));
+            let allow_bun_override = cfg!(test)
+                || std::env::var("SUPACLOUD_ALLOW_STAGE2_BUN_OVERRIDE")
+                    .ok()
+                    .as_deref()
+                    == Some("1");
+            if allow_bun_override {
+                if let Some(bun_bin) = payload
+                    .get("bunExecutable")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    stage2_opts.bun_executable_override = Some(PathBuf::from(bun_bin));
+                }
             }
             if let Some(timeout_ms) = payload.get("stage2TimeoutMs").and_then(Value::as_u64) {
                 stage2_opts.timeout_ms = timeout_ms;

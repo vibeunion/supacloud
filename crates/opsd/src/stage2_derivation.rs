@@ -24,6 +24,7 @@ pub const STAGE2_COMPILE_TIMEOUT_MS: u64 = 60_000;
 pub const STAGE2_TOOLCHAIN_PROBE_TIMEOUT_MS: u64 = 5_000;
 pub const STAGE2_MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 const CACHE_METADATA_MAX_BYTES: u64 = 16_384;
+const STAGE2_MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ApplicationDeliveryTier {
@@ -155,6 +156,14 @@ static DIRECT_EVAL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])eval\s*\(").expect("eval regex"));
 static DYNAMIC_IMPORT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])import\s*\(").expect("dynamic import regex"));
+static DYNAMIC_REQUIRE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]"#)
+        .expect("dynamic require regex")
+});
+static IMPORT_META_REQUIRE_DYNAMIC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bimport\.meta\.require\s*\(\s*[^"'\s)]"#)
+        .expect("import meta require dynamic regex")
+});
 static DLOPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bdlopen\s*\(").expect("dlopen regex"));
 static STATIC_SPECIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -169,13 +178,12 @@ static FALLBACK_BOUNDARY_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("fallback prop regex")
 });
-static FALLBACK_MAP_CONTAINER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[,{\s])(?:responses|sse)\s*:\s*\{([^{}]*)\}")
-        .expect("fallback map container regex")
+static MAP_PROP_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[,{\s])(?:responses|sse)\s*:\s*\{").expect("map prop start regex")
 });
-static FALLBACK_MAP_ENTRY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:"[^"]*"|'[^']*'|[A-Za-z0-9_$]+)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)"#)
-        .expect("fallback map entry regex")
+static MAP_TOP_LEVEL_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_$]+)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)"#)
+        .expect("map top level key regex")
 });
 
 const REGEX_PRECEDING_KEYWORDS: &[&str] = &[
@@ -195,7 +203,12 @@ const REGEX_PRECEDING_KEYWORDS: &[&str] = &[
     "do",
 ];
 
-fn try_mask_regex_literal(bytes: &[u8], slash_idx: usize) -> Option<(usize, String)> {
+fn try_mask_regex_literal(
+    source: &str,
+    slash_idx: usize,
+    mask_literals: bool,
+) -> Option<(usize, String)> {
+    let bytes = source.as_bytes();
     let len = bytes.len();
     let mut j = slash_idx + 1;
     let mut in_char_class = false;
@@ -205,10 +218,12 @@ fn try_mask_regex_literal(bytes: &[u8], slash_idx: usize) -> Option<(usize, Stri
             return None;
         }
         if b == b'\\' {
-            if j + 1 >= len || bytes[j + 1] == b'\n' || bytes[j + 1] == b'\r' {
+            j += 1;
+            if j >= len || bytes[j] == b'\n' || bytes[j] == b'\r' {
                 return None;
             }
-            j += 2;
+            let escaped = source[j..].chars().next()?;
+            j += escaped.len_utf8();
             continue;
         }
         if b == b'[' {
@@ -226,75 +241,20 @@ fn try_mask_regex_literal(bytes: &[u8], slash_idx: usize) -> Option<(usize, Stri
             while end < len && bytes[end].is_ascii_alphabetic() {
                 end += 1;
             }
+            if !mask_literals {
+                return Some((end, source[slash_idx..end].to_owned()));
+            }
             let body_len = (j - slash_idx - 1).max(1);
             let flags = std::str::from_utf8(&bytes[j + 1..end]).unwrap_or("");
             return Some((end, format!("/{}/{flags}", " ".repeat(body_len))));
         }
-        j += 1;
+        let ch = source[j..].chars().next()?;
+        j += ch.len_utf8();
     }
     None
 }
 
-/// Strips JS comments without masking string literals so static import/require specifiers can be inspected.
-fn strip_js_comments_preserving_strings(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut out = Vec::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        let b = bytes[i];
-        let next = bytes.get(i + 1).copied();
-        if b == b'/' && next == Some(b'/') {
-            out.extend_from_slice(b"  ");
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                out.push(b' ');
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && next == Some(b'*') {
-            out.extend_from_slice(b"  ");
-            i += 2;
-            while i < len && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                i += 1;
-            }
-            if i < len {
-                out.extend_from_slice(b"  ");
-                i += 2;
-            }
-            continue;
-        }
-        if b == b'"' || b == b'\'' || b == b'`' {
-            let quote = b;
-            out.push(quote);
-            i += 1;
-            while i < len {
-                let c = bytes[i];
-                out.push(c);
-                if c == b'\\' && i + 1 < len {
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                if c == quote {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(b);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Masks comments, regex literal bodies, and non-interpolated string characters with spaces
-/// while keeping `${...}` template expression payloads unmasked.
-pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
+fn scan_js_lexically(source: &str, mask_literals: bool) -> String {
     let bytes = source.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
@@ -326,8 +286,22 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
         while *idx < len {
             let c = bytes[*idx];
             if c == b'\\' {
-                out_buf.push_str("  ");
-                *idx = (*idx + 2).min(len);
+                *idx += 1;
+                if *idx < len {
+                    let escaped = source[*idx..].chars().next().unwrap_or(' ');
+                    if mask_literals {
+                        out_buf.push(' ');
+                        out_buf.push(if escaped == '\n' { '\n' } else { ' ' });
+                    } else {
+                        out_buf.push('\\');
+                        out_buf.push(escaped);
+                    }
+                    *idx += escaped.len_utf8();
+                } else if mask_literals {
+                    out_buf.push(' ');
+                } else {
+                    out_buf.push('\\');
+                }
                 continue;
             }
             if c == b'`' {
@@ -346,15 +320,13 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
                 *b_depth += 1;
                 return;
             }
-            if c == b'\n' {
-                out_buf.push('\n');
-                *idx += 1;
+            let ch = source[*idx..].chars().next().unwrap_or(' ');
+            if mask_literals {
+                out_buf.push(if ch == '\n' { '\n' } else { ' ' });
             } else {
-                // Advance full UTF-8 scalar cleanly
-                let ch = source[*idx..].chars().next().unwrap_or(' ');
-                out_buf.push(' ');
-                *idx += ch.len_utf8();
+                out_buf.push(ch);
             }
+            *idx += ch.len_utf8();
         }
     };
 
@@ -396,8 +368,8 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
             && next_b != Some(b'*')
             && can_start_regex(&prev_token, &prev_word)
         {
-            if let Some((next_idx, masked)) = try_mask_regex_literal(bytes, i) {
-                out.push_str(&masked);
+            if let Some((next_idx, scanned)) = try_mask_regex_literal(source, i, mask_literals) {
+                out.push_str(&scanned);
                 prev_token = "/".to_owned();
                 prev_word.clear();
                 i = next_idx;
@@ -411,8 +383,22 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
             while i < len {
                 let cur = bytes[i];
                 if cur == b'\\' {
-                    out.push_str("  ");
-                    i = (i + 2).min(len);
+                    i += 1;
+                    if i < len {
+                        let escaped = source[i..].chars().next().unwrap_or(' ');
+                        if mask_literals {
+                            out.push(' ');
+                            out.push(if escaped == '\n' { '\n' } else { ' ' });
+                        } else {
+                            out.push('\\');
+                            out.push(escaped);
+                        }
+                        i += escaped.len_utf8();
+                    } else if mask_literals {
+                        out.push(' ');
+                    } else {
+                        out.push('\\');
+                    }
                     continue;
                 }
                 if cur == ch_b {
@@ -420,14 +406,13 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
                     i += 1;
                     break;
                 }
-                if cur == b'\n' {
-                    out.push('\n');
-                    i += 1;
+                let c = source[i..].chars().next().unwrap_or(' ');
+                if mask_literals {
+                    out.push(if c == '\n' { '\n' } else { ' ' });
                 } else {
-                    let c = source[i..].chars().next().unwrap_or(' ');
-                    out.push(' ');
-                    i += c.len_utf8();
+                    out.push(c);
                 }
+                i += c.len_utf8();
             }
             prev_token = quote.to_string();
             prev_word.clear();
@@ -512,6 +497,81 @@ pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
     out
 }
 
+/// Strips JS comments without masking string literals so static import/require specifiers can be inspected.
+fn strip_js_comments_preserving_strings(source: &str) -> String {
+    scan_js_lexically(source, false)
+}
+
+/// Masks comments, regex literal bodies, and non-interpolated string characters with spaces
+/// while keeping `${...}` template expression payloads unmasked.
+pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
+    scan_js_lexically(source, true)
+}
+
+fn is_allowed_runtime_builtin(specifier: &str) -> bool {
+    if specifier == "bun" || specifier.starts_with("bun:") {
+        return true;
+    }
+    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
+    matches!(
+        bare,
+        "assert"
+            | "assert/strict"
+            | "async_hooks"
+            | "buffer"
+            | "child_process"
+            | "cluster"
+            | "console"
+            | "constants"
+            | "crypto"
+            | "dgram"
+            | "diagnostics_channel"
+            | "dns"
+            | "dns/promises"
+            | "domain"
+            | "events"
+            | "fs"
+            | "fs/promises"
+            | "http"
+            | "http2"
+            | "https"
+            | "inspector"
+            | "inspector/promises"
+            | "module"
+            | "net"
+            | "os"
+            | "path"
+            | "path/posix"
+            | "path/win32"
+            | "perf_hooks"
+            | "process"
+            | "punycode"
+            | "querystring"
+            | "readline"
+            | "readline/promises"
+            | "repl"
+            | "stream"
+            | "stream/consumers"
+            | "stream/promises"
+            | "stream/web"
+            | "string_decoder"
+            | "sys"
+            | "test"
+            | "timers"
+            | "timers/promises"
+            | "tls"
+            | "trace_events"
+            | "tty"
+            | "url"
+            | "util"
+            | "util/types"
+            | "v8"
+            | "wasi"
+            | "worker_threads"
+            | "zlib"
+    )
+}
+
 pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
     let executable = strip_js_comments_and_string_payloads(source);
     if ELYSIA_MARKER_RE.is_match(&executable) {
@@ -520,6 +580,8 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
     if DYNAMIC_FN_RE.is_match(&executable)
         || DIRECT_EVAL_RE.is_match(&executable)
         || DYNAMIC_IMPORT_RE.is_match(&executable)
+        || DYNAMIC_REQUIRE_RE.is_match(&executable)
+        || IMPORT_META_REQUIRE_DYNAMIC_RE.is_match(&executable)
         || DLOPEN_RE.is_match(&executable)
     {
         return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
@@ -540,6 +602,7 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
         ) || lower.ends_with(".node")
             || lower.contains(".node?")
             || lower.contains(".node#")
+            || !is_allowed_runtime_builtin(spec)
         {
             return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
         }
@@ -550,6 +613,57 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
 fn is_allowed_non_fallback_ident(ident: &str) -> bool {
     matches!(ident, "true" | "false" | "Record" | "unknown" | "undefined")
         || ident.starts_with("__aot")
+}
+
+fn has_fallback_in_map_blocks(masked: &str) -> bool {
+    for mat in MAP_PROP_START_RE.find_iter(masked) {
+        let open_brace_idx = mat.end() - 1;
+        let bytes = masked.as_bytes();
+        let mut depth: usize = 0;
+        let mut close_brace_idx: Option<usize> = None;
+        for (offset, &b) in bytes[open_brace_idx..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_brace_idx = Some(open_brace_idx + offset);
+                    break;
+                }
+            }
+        }
+        let Some(end_idx) = close_brace_idx else {
+            return true;
+        };
+        let body = &masked[open_brace_idx + 1..end_idx];
+        let mut entry_depth: usize = 0;
+        let mut entry_start: usize = 0;
+        for (idx, b) in body.bytes().enumerate() {
+            match b {
+                b'{' | b'[' | b'(' => entry_depth += 1,
+                b'}' | b']' | b')' => entry_depth = entry_depth.saturating_sub(1),
+                b',' if entry_depth == 0 => {
+                    let segment = &body[entry_start..idx];
+                    if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(segment) {
+                        let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                        if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
+                            return true;
+                        }
+                    }
+                    entry_start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = &body[entry_start..];
+        if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(tail) {
+            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
@@ -572,16 +686,7 @@ fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
             return true;
         }
     }
-    for container in FALLBACK_MAP_CONTAINER_RE.captures_iter(&masked) {
-        let inner = container.get(1).map(|m| m.as_str()).unwrap_or("");
-        for entry in FALLBACK_MAP_ENTRY_RE.captures_iter(inner) {
-            let ident = entry.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
-                return true;
-            }
-        }
-    }
-    false
+    has_fallback_in_map_blocks(&masked)
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
@@ -628,7 +733,9 @@ pub fn select_stage2_bundle_source_for_tier(
     verify_zero_eval_and_zero_elysia_js(bundle_source)?;
 
     if tier.pure_aot() {
+        let mut saw_pure_aot_evidence = false;
         if let Some(trust_bytes) = obj.files.get("bundle/trust-axioms.manifest.json") {
+            saw_pure_aot_evidence = true;
             let trust_val: Value = serde_json::from_slice(trust_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             let fb_count = trust_val
@@ -644,6 +751,7 @@ pub fn select_stage2_bundle_source_for_tier(
             }
         }
         if let Some(aot_meta_bytes) = obj.files.get("bundle/aot.json") {
+            saw_pure_aot_evidence = true;
             let aot_val: Value = serde_json::from_slice(aot_meta_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             if aot_val.get("pureAotCompatible").and_then(Value::as_bool) == Some(false)
@@ -656,11 +764,15 @@ pub fn select_stage2_bundle_source_for_tier(
             }
         }
         if let Some(app_ts_bytes) = obj.files.get("generated/application.ts") {
+            saw_pure_aot_evidence = true;
             let app_ts = std::str::from_utf8(app_ts_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             if generated_application_has_aot_fallbacks(app_ts) {
                 return Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned());
             }
+        }
+        if !saw_pure_aot_evidence {
+            return Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned());
         }
     }
 
@@ -762,23 +874,53 @@ fn resolve_controlled_stage2_paths(
     Ok((chosen_bun, options.derived_cache_root.clone()))
 }
 
+fn drain_pipe_bounded<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if captured.len() < limit {
+                    let take = (limit - captured.len()).min(n);
+                    captured.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    captured
+}
+
 fn wait_child_bounded(
     mut child: std::process::Child,
     timeout_ms: u64,
 ) -> Result<std::process::Output, String> {
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || drain_pipe_bounded(s, STAGE2_MAX_LOG_BYTES)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || drain_pipe_bounded(s, STAGE2_MAX_LOG_BYTES)));
+
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(100));
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("failed to collect subprocess output: {e}"));
-            }
+            Ok(Some(st)) => break st,
             Ok(None) => {
                 let now = Instant::now();
                 if now >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err("TIMEOUT".to_owned());
                 }
                 let sleep_for = (deadline - now).min(Duration::from_millis(20));
@@ -787,10 +929,27 @@ fn wait_child_bounded(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(e.to_string());
             }
         }
-    }
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 pub fn probe_bun_toolchain_abi(
@@ -873,6 +1032,13 @@ pub fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
     (maj, minor, pat) >= min
 }
 
+fn stage2_minify_mode(tier: ApplicationDeliveryTier) -> &'static str {
+    match tier {
+        ApplicationDeliveryTier::L3NativeAot => "aot-full",
+        _ => "bytecode-preserve-identifiers",
+    }
+}
+
 pub fn stage2_derived_cache_key(
     object_id: &str,
     entrypoint: &str,
@@ -888,6 +1054,7 @@ pub fn stage2_derived_cache_key(
         "bundleSha256": bundle_sha256,
         "entrypoint": entrypoint,
         "libc": toolchain.libc,
+        "minifyMode": stage2_minify_mode(tier),
         "mode": tier.compile_mode_flag().unwrap_or(""),
         "objectId": object_id,
         "os": toolchain.os,
@@ -1114,7 +1281,16 @@ pub fn derive_or_load_cached_stage2_binary(
     if supports_bun_1_5 {
         args.push("--trim".to_owned());
     }
-    args.push("--minify".to_owned());
+    match tier {
+        ApplicationDeliveryTier::L3NativeAot => {
+            args.push("--minify".to_owned());
+        }
+        ApplicationDeliveryTier::L1Balanced | ApplicationDeliveryTier::L2Strict => {
+            args.push("--minify-whitespace".to_owned());
+            args.push("--minify-syntax".to_owned());
+        }
+        ApplicationDeliveryTier::JsBundle => {}
+    }
     args.push("--outfile".to_owned());
     args.push(sandbox_out_bin.to_string_lossy().into_owned());
 
@@ -1181,9 +1357,7 @@ pub fn derive_or_load_cached_stage2_binary(
         .map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
     let cache_record_canon = canonical_json(&cache_record_val);
 
-    // Commit `.bin` BEFORE `.json` so readers never observe metadata without its verified binary
-    let _ = fs::remove_file(real_cache_root.join(format!("{cache_key}.json")));
-    let _ = fs::remove_file(real_cache_root.join(format!("{cache_key}.bin")));
+    // Commit `.bin` BEFORE `.json` atomically via rename so readers never observe missing metadata/binary windows
     write_atomic_cache_file(
         &real_cache_root,
         &format!("{cache_key}.bin"),
@@ -1588,5 +1762,211 @@ chmod 755 "$outfile"
         let fb_text = String::from_utf8(derived_fallback_js.binary_bytes).expect("utf8 script");
         assert!(fb_text.contains("\\\"entry\\\":\\\"index.js\\\""));
         assert!(fb_text.contains("\\\"typed\\\":false"));
+    }
+
+    #[test]
+    fn lexical_scanner_handles_multibyte_utf8_escapes_and_template_interpolations() {
+        let src = "const s = \"\\中\"; const t = `prefix ${/* comment */ eval(x)} suffix`;";
+        let masked = strip_js_comments_and_string_payloads(src);
+        assert!(masked.contains("eval(x)"));
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js(src),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        let safe_utf8 =
+            "const s = \"\\中\"; const r = /\\中/u; const t = `\\中${/* eval(x) */ 1 + 1}`;";
+        assert!(verify_zero_eval_and_zero_elysia_js(safe_utf8).is_ok());
+    }
+
+    #[test]
+    fn zero_eval_enforces_self_contained_builtins_and_blocks_dynamic_require() {
+        assert!(
+            verify_zero_eval_and_zero_elysia_js("import { createHash } from 'node:crypto';")
+                .is_ok()
+        );
+        assert!(
+            verify_zero_eval_and_zero_elysia_js("import { Database } from 'bun:sqlite';").is_ok()
+        );
+        assert!(verify_zero_eval_and_zero_elysia_js("import { join } from 'path';").is_ok());
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("import '/etc/passwd';"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("export { x } from 'left-pad';"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const mod = require(dynamicName);"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const mod = import.meta.require(dynamicName);"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+    }
+
+    #[test]
+    fn fallback_scanner_detects_nested_opaque_siblings_and_pure_aot_fails_closed_without_evidence()
+    {
+        let nested_fallback = r#"
+export function createCompiledModules() {
+  return [{
+    controllers: [{
+      routes: [{
+        method: "POST",
+        path: "/x",
+        responses: { "204": {}, "200": DynamicSchema }
+      }]
+    }]
+  }];
+}
+export async function initializeApplication() {}
+"#;
+        let obj = sample_object(
+            "export const ok = 1;\n",
+            Some(nested_fallback),
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            None,
+        );
+        assert_eq!(
+            verify_stage2_bundle_for_tier(&obj, ApplicationDeliveryTier::L2Strict),
+            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
+        );
+
+        let no_evidence = sample_object(
+            "export const ok = 1;\n",
+            None,
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            None,
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L1Balanced)
+                .is_ok()
+        );
+        assert_eq!(
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L2Strict),
+            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
+        );
+        assert_eq!(
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L3NativeAot),
+            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
+        );
+    }
+
+    #[test]
+    fn wait_child_bounded_drains_large_stdout_and_stderr_without_deadlock() {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("head -c 131072 /dev/zero | tr '\\0' 'a'; head -c 131072 /dev/zero | tr '\\0' 'b' >&2")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn loud child");
+        let out = wait_child_bounded(child, 5_000).expect("wait child without deadlock");
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 131_072);
+        assert_eq!(out.stderr.len(), 131_072);
+    }
+
+    #[test]
+    fn bytecode_tiers_preserve_identifiers_and_differentiate_cache_key_from_l3_aot() {
+        let abi = BunToolchainAbi {
+            bun_version: "1.5.0".to_owned(),
+            bun_revision: "9749a871a".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            libc: "glibc".to_owned(),
+        };
+        assert_eq!(
+            stage2_minify_mode(ApplicationDeliveryTier::L1Balanced),
+            "bytecode-preserve-identifiers"
+        );
+        assert_eq!(
+            stage2_minify_mode(ApplicationDeliveryTier::L2Strict),
+            "bytecode-preserve-identifiers"
+        );
+        assert_eq!(
+            stage2_minify_mode(ApplicationDeliveryTier::L3NativeAot),
+            "aot-full"
+        );
+
+        let obj_id = "d".repeat(64);
+        let bundle_sha = "e".repeat(64);
+        let k_l2 = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.js",
+            &bundle_sha,
+            ApplicationDeliveryTier::L2Strict,
+            &abi,
+        );
+        let k_l3 = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.js",
+            &bundle_sha,
+            ApplicationDeliveryTier::L3NativeAot,
+            &abi,
+        );
+        assert_ne!(k_l2, k_l3);
+
+        // Verify actual CLI args emitted for L2Strict use --minify-whitespace --minify-syntax (not --minify)
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_bun = tmp.path().join("fake-bun-args");
+        fs::write(
+            &fake_bun,
+            r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+outfile=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outfile" ]; then outfile="$arg"; fi
+  prev="$arg"
+done
+printf "%s\n" "$@" > "$outfile"
+"#,
+        )
+        .expect("write fake bun");
+        fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod fake bun");
+        let obj = sample_object(
+            "export const ok = 1;\n",
+            None,
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        let opts = Stage2DeriveOptions {
+            derived_cache_root: tmp.path().join("cache"),
+            bun_executable_override: Some(fake_bun),
+            timeout_ms: 10_000,
+            max_output_bytes: 16 * 1024 * 1024,
+        };
+        let l2 = derive_or_load_cached_stage2_binary(
+            &obj,
+            "api",
+            ApplicationDeliveryTier::L2Strict,
+            "1.5.0",
+            &opts,
+        )
+        .expect("l2 derive");
+        let l2_args = String::from_utf8(l2.binary_bytes).expect("utf8 args");
+        assert!(l2_args.lines().any(|l| l == "--minify-whitespace"));
+        assert!(l2_args.lines().any(|l| l == "--minify-syntax"));
+        assert!(!l2_args.lines().any(|l| l == "--minify"));
+
+        let l3 = derive_or_load_cached_stage2_binary(
+            &obj,
+            "api",
+            ApplicationDeliveryTier::L3NativeAot,
+            "1.5.0",
+            &opts,
+        )
+        .expect("l3 derive");
+        let l3_args = String::from_utf8(l3.binary_bytes).expect("utf8 args");
+        assert!(l3_args.lines().any(|l| l == "--minify"));
+        assert!(!l3_args.lines().any(|l| l == "--minify-whitespace"));
     }
 }
