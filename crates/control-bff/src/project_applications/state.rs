@@ -726,7 +726,7 @@ pub(super) fn version_cmp(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 #[derive(Clone)]
-struct MigrationArchiveEntry {
+pub(super) struct MigrationArchiveEntry {
     version: String,
     name: String,
     executor: String,
@@ -734,19 +734,19 @@ struct MigrationArchiveEntry {
     sql: String,
 }
 
-struct MigrationArchiveView {
+pub(super) struct MigrationArchiveView {
     target: String,
     object_id: String,
     artifact_verified: bool,
     entries: Vec<MigrationArchiveEntry>,
 }
 
-pub(super) async fn inspect_migrations(
+pub(super) async fn read_verified_migration_archives(
     state: &ControlBffState,
     project_ref: &str,
     application_id: &str,
     release_id: &str,
-) -> Result<Value, Response> {
+) -> Result<(Value, Vec<MigrationArchiveView>), Response> {
     let response = opsd_rpc(
         state,
         "application.read_migrations",
@@ -842,6 +842,17 @@ pub(super) async fn inspect_migrations(
             entries: parsed,
         });
     }
+    Ok((record, archives))
+}
+
+pub(super) async fn inspect_migrations(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    release_id: &str,
+) -> Result<Value, Response> {
+    let (record, archives) =
+        read_verified_migration_archives(state, project_ref, application_id, release_id).await?;
     let tenant = resolve_tenant_client(state, project_ref).await?;
     let ledger = read_migration_ledger(&tenant).await.map_err(|err| {
         app_error(

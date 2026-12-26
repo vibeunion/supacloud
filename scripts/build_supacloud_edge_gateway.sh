@@ -44,24 +44,34 @@ build_one() {
 
 rm -f "$OUT_DIR/SHA256SUMS.edge-gateway"
 
+LINUX_LIBC="${SUPACLOUD_LINUX_LIBC:-musl}"
+
 if [[ -n "${EDGE_GATEWAY_BUILD_TARGETS:-}" ]]; then
   IFS=',' read -r -a requested_targets <<< "$EDGE_GATEWAY_BUILD_TARGETS"
   for item in "${requested_targets[@]}"; do
     case "$item" in
       linux-amd64)
-        build_one "x86_64-unknown-linux-gnu" "supacloud-edge-gateway-linux-amd64"
+        if [[ "$LINUX_LIBC" == "gnu" ]]; then
+          build_one "x86_64-unknown-linux-gnu" "supacloud-edge-gateway-linux-amd64"
+        else
+          build_one "x86_64-unknown-linux-musl" "supacloud-edge-gateway-linux-amd64"
+        fi
         ;;
       linux-amd64-musl)
         build_one "x86_64-unknown-linux-musl" "supacloud-edge-gateway-linux-amd64"
         ;;
       linux-arm64)
-        if supacloud_should_use_zigbuild "aarch64-unknown-linux-gnu"; then
-          build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
-        else
-          CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}" \
-          CXX_aarch64_unknown_linux_gnu="${CXX_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-g++}" \
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-g++}" \
+        if [[ "$LINUX_LIBC" == "gnu" ]]; then
+          if supacloud_should_use_zigbuild "aarch64-unknown-linux-gnu"; then
             build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+          else
+            CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}" \
+            CXX_aarch64_unknown_linux_gnu="${CXX_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-g++}" \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-g++}" \
+              build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+          fi
+        else
+          build_one "aarch64-unknown-linux-musl" "supacloud-edge-gateway-linux-arm64"
         fi
         ;;
       linux-arm64-musl)

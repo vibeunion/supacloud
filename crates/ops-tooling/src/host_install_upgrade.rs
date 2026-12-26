@@ -27,6 +27,14 @@ use std::process::Command;
 use uuid::Uuid;
 
 pub const DEFAULT_INSTALL_CONFIG_FILE: &str = "/etc/supabase/install.env";
+pub const PLATFORMD_CANONICAL_BINARY: &str = "supacloud-platformd";
+pub const MULTICALL_OPTIONAL_ALIASES: &[&str] = &[
+    "supacloud-opsd",
+    "supacloud-data-gateway",
+    "supacloud-worker-supervisor",
+    "supacloud-jit-gateway",
+];
+pub const DEFAULT_WEB_CONSOLE_ROOT: &str = "/opt/supacloud/web-console";
 
 pub const INSTALL_INPUT_KEYS: &[&str] = &[
     "SUPACLOUD_DEPLOYMENT_PROFILE",

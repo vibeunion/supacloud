@@ -6,8 +6,8 @@
 #   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern <glob>] <file_or_dir>...
 #
 # Exit codes:
-#   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked)
-#   1  One or more binaries exceed max_glibc or input is invalid
+#   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked when --require-static is set)
+#   1  One or more binaries fail the check or input is invalid
 
 set -euo pipefail
 
@@ -242,8 +242,16 @@ if [[ "$checked" -eq 0 ]]; then
 fi
 
 if [[ "$failed" -gt 0 ]]; then
-    echo "GLIBC baseline check failed: ${failed}/${checked} binary(ies) exceeded GLIBC_${MAX_GLIBC}" >&2
+    if [[ "$REQUIRE_STATIC" == true ]]; then
+        echo "Static ELF check failed: ${failed}/${checked} binary(ies) are not fully static" >&2
+    else
+        echo "GLIBC baseline check failed: ${failed}/${checked} binary(ies) exceeded GLIBC_${MAX_GLIBC}" >&2
+    fi
     exit 1
 fi
 
-echo "GLIBC baseline check passed: ${checked} ELF binary(ies) verified <= GLIBC_${MAX_GLIBC}"
+if [[ "$REQUIRE_STATIC" == true ]]; then
+    echo "Static ELF check passed: ${checked} binary(ies) verified fully static (zero glibc)"
+else
+    echo "GLIBC baseline check passed: ${checked} ELF binary(ies) verified <= GLIBC_${MAX_GLIBC}"
+fi

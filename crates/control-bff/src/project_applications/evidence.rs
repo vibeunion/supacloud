@@ -1,3 +1,4 @@
+use super::routes::invalid_application_request;
 use super::*;
 
 pub(super) async fn runtime_handler(
@@ -424,6 +425,23 @@ pub(super) fn valid_deployment_evidence(evidence: &Value) -> bool {
     {
         return false;
     }
+    let derived = match derive_deployment_evidence_status(evidence) {
+        Some(status) => status,
+        None => return false,
+    };
+    root.get("status").and_then(Value::as_str) == Some(derived)
+}
+
+pub(super) fn derive_deployment_evidence_status(evidence: &Value) -> Option<&'static str> {
+    let root = evidence.as_object()?;
+    let database = root.get("database")?.as_object()?;
+    let migration = database.get("migration")?.as_object()?;
+    let backup = database.get("backup")?.as_object()?;
+    let recovery = database.get("recovery")?.as_object()?;
+    let components = root.get("components")?.as_array()?;
+    let health = root.get("health")?.as_object()?;
+    let rollback = root.get("rollback")?.as_object()?;
+
     let mut statuses: Vec<&str> = vec![
         migration
             .get("status")
@@ -469,7 +487,393 @@ pub(super) fn valid_deployment_evidence(evidence: &Value) -> bool {
     } else {
         "confirmed"
     };
-    root.get("status").and_then(Value::as_str) == Some(derived)
+    Some(derived)
+}
+
+pub(crate) async fn observe_deployment_evidence(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+) -> Result<Option<Value>, Response> {
+    let Some(current) =
+        read_active_record(state, project_ref, application_id, environment_id).await?
+    else {
+        return Ok(None);
+    };
+    let Some(runtime) = current.get("runtime").cloned() else {
+        return Err(app_error(
+            StatusCode::CONFLICT,
+            "APPLICATION_ACTIVE_INVALID",
+            "Active application runtime is invalid",
+        ));
+    };
+    let Some(activation_id) = runtime
+        .get("activationId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_uuid_v4(id))
+        .map(str::to_owned)
+    else {
+        return Err(app_error(
+            StatusCode::CONFLICT,
+            "APPLICATION_ACTIVE_INVALID",
+            "Active application activation_id is invalid",
+        ));
+    };
+    let Some(release_id) = runtime
+        .pointer("/release/release_id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_sha256(id))
+        .map(str::to_owned)
+    else {
+        return Err(app_error(
+            StatusCode::CONFLICT,
+            "APPLICATION_ACTIVE_INVALID",
+            "Active application release_id is invalid",
+        ));
+    };
+    let configuration_id = match current.get("configurationId") {
+        None | Some(Value::Null) => "00000000-0000-4000-8000-000000000000".to_owned(),
+        Some(Value::String(cid)) if valid_uuid_v4(cid) => cid.clone(),
+        _ => {
+            return Err(app_error(
+                StatusCode::CONFLICT,
+                "APPLICATION_ACTIVE_INVALID",
+                "Active application configurationId is invalid",
+            ))
+        }
+    };
+    let env_binding_version = match current.get("configurationDigest") {
+        Some(Value::String(digest)) if valid_sha256(digest) => Value::String(digest.clone()),
+        _ => Value::Null,
+    };
+
+    let release = opsd_rpc(
+        state,
+        "application.read_release",
+        json!({
+            "projectRef": project_ref,
+            "applicationId": application_id,
+            "releaseId": release_id,
+        }),
+    )
+    .await?;
+    if release.get("project_ref").and_then(Value::as_str) != Some(project_ref)
+        || release.get("application_id").and_then(Value::as_str) != Some(application_id)
+        || release.get("release_id").and_then(Value::as_str) != Some(release_id.as_str())
+    {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Application release identity mismatch",
+        ));
+    }
+    let Some(manifest_sha256) = release
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .filter(|sha| valid_sha256(sha))
+        .map(str::to_owned)
+    else {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Application release manifest_sha256 is invalid",
+        ));
+    };
+    let Some(release_targets) = release
+        .get("targets")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty() && arr.len() <= 32)
+    else {
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Application release targets are invalid",
+        ));
+    };
+
+    let migration_evidence =
+        match inspect_migrations(state, project_ref, application_id, &release_id).await {
+            Ok(mig) => {
+                let applied = mig
+                    .get("project_migrations_applied")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                let compatible =
+                    mig.get("ledger_compatible").and_then(Value::as_bool) == Some(true);
+                let inventory_sha = match mig.get("ledger_digest") {
+                    Some(Value::String(digest)) if valid_sha256(digest) => {
+                        Value::String(digest.clone())
+                    }
+                    _ => Value::Null,
+                };
+                json!({
+                    "status": if applied { "confirmed" } else { "failed" },
+                    "inventory_sha256": inventory_sha,
+                    "compatibility": if compatible { "verified" } else { "failed" },
+                })
+            }
+            Err(resp) => {
+                if matches!(
+                    resp.status(),
+                    StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::BAD_REQUEST
+                ) {
+                    return Err(resp);
+                }
+                // Verify release migration archives via opsd still pass integrity checks;
+                // only degrade to unknown when the tenant database ledger itself is unreachable.
+                let _ = state::read_verified_migration_archives(
+                    state,
+                    project_ref,
+                    application_id,
+                    &release_id,
+                )
+                .await?;
+                json!({
+                    "status": "unknown",
+                    "inventory_sha256": Value::Null,
+                    "compatibility": "not-proven",
+                })
+            }
+        };
+
+    let readiness = opsd_rpc(
+        state,
+        "application.readiness_inspect",
+        json!({ "input": runtime }),
+    )
+    .await?;
+
+    let after = read_active_record(state, project_ref, application_id, environment_id).await?;
+    if canonical_json(&current) != canonical_json(&after.unwrap_or(Value::Null)) {
+        return Err(app_error(
+            StatusCode::CONFLICT,
+            "APPLICATION_RUNTIME_CHANGED",
+            "Application activation changed during observation",
+        ));
+    }
+
+    let recorded_at = crate::state::now_utc_iso();
+    let readiness_identity_ok = readiness
+        .get("project_ref")
+        .and_then(Value::as_str)
+        .is_none_or(|v| v == project_ref)
+        && readiness
+            .get("application_id")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == application_id)
+        && readiness
+            .get("environment_id")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == environment_id)
+        && readiness
+            .get("release_id")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == release_id)
+        && readiness
+            .get("activation_id")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == activation_id);
+    let overall_ready =
+        readiness_identity_ok && readiness.get("ready").and_then(Value::as_bool) == Some(true);
+    let observed_targets = readiness.get("targets").and_then(Value::as_array);
+
+    let mut seen_components = BTreeSet::new();
+    let mut components = Vec::new();
+    let mut all_components_ready = true;
+    for target in release_targets {
+        let target_kind = match target.get("kind").and_then(Value::as_str) {
+            Some("http") => "http",
+            Some("worker") => "worker",
+            _ => {
+                return Err(app_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "APPLICATION_RELEASE_INVALID",
+                    "Application release target kind is invalid",
+                ))
+            }
+        };
+        let comp_name = if target_kind == "http" {
+            "edge-runtime"
+        } else {
+            "worker"
+        };
+        if !seen_components.insert(comp_name) {
+            continue;
+        }
+        let kind_ready = match observed_targets {
+            Some(items) => {
+                let matching: Vec<&Value> = items
+                    .iter()
+                    .filter(|item| item.get("kind").and_then(Value::as_str) == Some(target_kind))
+                    .collect();
+                if matching.is_empty() {
+                    overall_ready
+                } else {
+                    readiness_identity_ok
+                        && matching
+                            .iter()
+                            .all(|item| item.get("ready").and_then(Value::as_bool) == Some(true))
+                }
+            }
+            None => overall_ready,
+        };
+        all_components_ready = all_components_ready && kind_ready;
+        components.push(json!({
+            "name": comp_name,
+            "version": Value::Null,
+            "status": if kind_ready { "confirmed" } else { "failed" },
+            "health_check": "application.readiness_inspect",
+            "checked_at": recorded_at,
+        }));
+    }
+
+    let health_status = if overall_ready && all_components_ready {
+        "confirmed"
+    } else {
+        "failed"
+    };
+    let mut evidence = json!({
+        "schema": "supacloud.deployment-evidence.v1",
+        "status": "unknown",
+        "recorded_at": recorded_at,
+        "scope": {
+            "project_ref": project_ref,
+            "application_id": application_id,
+            "environment_id": environment_id,
+        },
+        "source": {
+            "commit_sha": Value::Null,
+            "manifest_sha256": manifest_sha256,
+            "contract_schema": Value::Null,
+            "environment_binding_version": env_binding_version,
+        },
+        "database": {
+            "provider": "postgresql",
+            "version": "unknown",
+            "topology": "single-node",
+            "migration": migration_evidence,
+            "backup": {
+                "status": "unknown",
+                "latest_success_at": Value::Null,
+                "freshness_seconds": Value::Null,
+            },
+            "recovery": {
+                "status": "unknown",
+                "drill_id": Value::Null,
+                "rpo_seconds": Value::Null,
+                "rto_seconds": Value::Null,
+            },
+        },
+        "components": components,
+        "activation": {
+            "release_id": release_id,
+            "configuration_id": configuration_id,
+            "activation_id": activation_id,
+        },
+        "health": {
+            "status": health_status,
+            "checked_at": recorded_at,
+            "authenticated_smoke": "unknown",
+        },
+        "rollback": {
+            "release_id": Value::Null,
+            "configuration_id": Value::Null,
+            "status": "unknown",
+            "result": Value::Null,
+        },
+        "notes": [
+            "Observed from the active runtime, release migration ledger and readiness probes.",
+            "Backup, recovery, authenticated smoke and rollback readiness require independent evidence.",
+        ],
+    });
+    let Some(derived_status) = derive_deployment_evidence_status(&evidence) else {
+        return Err(app_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "APPLICATION_DEPLOYMENT_EVIDENCE_INVALID",
+            "Failed to derive deployment evidence status",
+        ));
+    };
+    evidence["status"] = json!(derived_status);
+    if !valid_deployment_evidence(&evidence) {
+        return Err(app_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "APPLICATION_DEPLOYMENT_EVIDENCE_INVALID",
+            "Observed deployment evidence failed closed validation",
+        ));
+    }
+    Ok(Some(evidence))
+}
+
+pub(crate) async fn persist_observed_evidence_best_effort(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+) {
+    // Evidence is a readback artifact: an observer failure must never replay or
+    // invalidate an already-committed activation or reconciliation.
+    if let Ok(Some(evidence)) =
+        observe_deployment_evidence(state, project_ref, application_id, environment_id).await
+    {
+        let _ = opsd_rpc(
+            state,
+            "application.evidence_write",
+            json!({ "evidence": evidence }),
+        )
+        .await;
+    }
+}
+
+pub(super) async fn refresh_evidence_handler(
+    state: &ControlBffState,
+    project_ref: String,
+    application_id: String,
+    environment_id: String,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = validate_environment_scope(&project_ref, &application_id, &environment_id) {
+        return resp;
+    }
+    if !body.is_empty() {
+        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&body) else {
+            return invalid_application_request();
+        };
+        if !map.is_empty() {
+            return invalid_application_request();
+        }
+    }
+    let observed =
+        match observe_deployment_evidence(state, &project_ref, &application_id, &environment_id)
+            .await
+        {
+            Ok(Some(evidence)) => evidence,
+            Ok(None) => {
+                return app_error(
+                    StatusCode::CONFLICT,
+                    "APPLICATION_DEPLOYMENT_EVIDENCE_RUNTIME_NOT_ACTIVE",
+                    "No active application runtime is available for evidence observation",
+                )
+            }
+            Err(resp) => return resp,
+        };
+    let written = match opsd_rpc(
+        state,
+        "application.evidence_write",
+        json!({ "evidence": observed }),
+    )
+    .await
+    {
+        Ok(written) => written,
+        Err(resp) => return resp,
+    };
+    Json(json!({
+        "project_ref": project_ref,
+        "application_id": application_id,
+        "environment_id": environment_id,
+        "evidence": written,
+    }))
+    .into_response()
 }
 
 pub(super) async fn put_evidence_handler(

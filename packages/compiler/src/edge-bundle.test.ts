@@ -85,9 +85,13 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
     }
   });
 
-  test("neutralizes inert Bun __require declaration while rejecting active __require calls or dynamic imports", () => {
+  test("neutralizes inert Bun __require declaration and ignores string-literal import() hints while rejecting active __require calls or dynamic imports", () => {
     const cleaned = sanitizeAndVerifyEdgeBundle(
-      'var __require = import.meta.require;\nexport default { fetch: () => new Response("ok") };\n',
+      [
+        "var __require = import.meta.require;",
+        'const hint = "set globalThis.File to import(\'node:buffer\').File or createRequire(url)";',
+        'export default { fetch: () => new Response(hint) };',
+      ].join("\n"),
       "inert-cjs",
     );
     expect(cleaned).toContain("var __require = undefined;");

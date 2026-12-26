@@ -166,6 +166,13 @@ pub(crate) async fn activate_configured_core(
             )
             .await
             .map_err(|(st, code, msg)| err_out(st, code, &msg))?;
+            super::super::evidence::persist_observed_evidence_best_effort(
+                state,
+                project_ref,
+                application_id,
+                environment_id,
+            )
+            .await;
             return Ok(activation_result_value(
                 project_ref,
                 application_id,
@@ -780,5 +787,12 @@ pub(crate) async fn activate_configured_core(
     .await?;
 
     complete_project_mutation_success(state, &lease, &result_false, 200).await?;
+    super::super::evidence::persist_observed_evidence_best_effort(
+        state,
+        project_ref,
+        application_id,
+        environment_id,
+    )
+    .await;
     Ok(result_false)
 }

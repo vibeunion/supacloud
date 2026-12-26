@@ -416,11 +416,14 @@ pub async fn create_project(
         created_at_iso: now.clone(),
         updated_at_iso: Some(now.clone()),
     };
-    let mut guard = state.mem.lock();
-    if guard.projects.contains_key(&project_ref) {
-        return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
-    }
-    let jwt_secret = format!("jwt_{}_{}", project_ref, Uuid::new_v4().simple());
+    let jwt_secret = format!(
+        "jwt_{}_{}{}",
+        project_ref,
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
+    let db_password = format!("pw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let s3_secret = format!("s3_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let anon_key =
         crate::auth_gateway_broker::mint_hs256_project_role_jwt(&project_ref, "anon", &jwt_secret);
     let service_role_key = crate::auth_gateway_broker::mint_hs256_project_role_jwt(
@@ -428,6 +431,166 @@ pub async fn create_project(
         "service_role",
         &jwt_secret,
     );
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "CONTROL_PLANE_DATABASE_UNAVAILABLE",
+                    format!("Control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        if client
+            .query_opt(
+                "SELECT 1 FROM public.projects WHERE ref = $1 LIMIT 1",
+                &[&project_ref],
+            )
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
+        }
+        let enc_key = &state.secrets_encryption_key;
+        let (Ok(db_pw_enc), Ok(jwt_enc), Ok(anon_enc), Ok(srv_enc), Ok(sec_enc), Ok(s3_enc)) = (
+            encrypt_secret_if_needed(&db_password, enc_key),
+            encrypt_secret_if_needed(&jwt_secret, enc_key),
+            encrypt_secret_if_needed(&anon_key, enc_key),
+            encrypt_secret_if_needed(&service_role_key, enc_key),
+            encrypt_secret_if_needed(&sec_key, enc_key),
+            encrypt_secret_if_needed(&s3_secret, enc_key),
+        ) else {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PROJECT_SECRET_ENCRYPTION_FAILED",
+                "Failed to encrypt project runtime material",
+            );
+        };
+        let anon_hash = supacloud_meta_db::crypto::sha256_hex(&anon_key);
+        let srv_hash = supacloud_meta_db::crypto::sha256_hex(&service_role_key);
+        let s3_bucket = format!("supacloud-{project_ref}");
+        let s3_access_key = format!("ak_{project_ref}");
+        let owner_role = entry.db_user.clone();
+        let auth_role = format!("authenticator_{project_ref}");
+        let db_name = entry.db_name.clone();
+        let escaped_pw = db_password.replace('\'', "''");
+        let role_bootstrap_sql = format!(
+            "DO $$ BEGIN
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN NOINHERIT; END IF;
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN NOINHERIT; END IF;
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; END IF;
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{owner_role}') THEN
+                 CREATE ROLE \"{owner_role}\" LOGIN PASSWORD '{escaped_pw}';
+               ELSE
+                 ALTER ROLE \"{owner_role}\" WITH LOGIN PASSWORD '{escaped_pw}';
+               END IF;
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{auth_role}') THEN
+                 CREATE ROLE \"{auth_role}\" NOINHERIT LOGIN PASSWORD '{escaped_pw}';
+               ELSE
+                 ALTER ROLE \"{auth_role}\" WITH NOINHERIT LOGIN PASSWORD '{escaped_pw}';
+               END IF;
+             END $$;
+             GRANT anon, authenticated, service_role, \"{owner_role}\" TO \"{auth_role}\";"
+        );
+        if let Err(e) = client.batch_execute(&role_bootstrap_sql).await {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PROJECT_TENANT_ROLE_BOOTSTRAP_FAILED",
+                format!("Failed to provision tenant roles: {e}"),
+            );
+        }
+        let db_exists = client
+            .query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&db_name])
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !db_exists {
+            if let Err(e) = client
+                .execute(
+                    &format!("CREATE DATABASE \"{db_name}\" OWNER \"{owner_role}\""),
+                    &[],
+                )
+                .await
+            {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "PROJECT_TENANT_DATABASE_CREATE_FAILED",
+                    format!("Failed to create tenant database: {e}"),
+                );
+            }
+        }
+        let isolation_sql = format!(
+            "REVOKE ALL ON DATABASE \"{db_name}\" FROM PUBLIC;
+             GRANT CONNECT ON DATABASE \"{db_name}\" TO \"{owner_role}\", \"{auth_role}\";"
+        );
+        if let Err(e) = client.batch_execute(&isolation_sql).await {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PROJECT_TENANT_ISOLATION_FAILED",
+                format!("Failed to enforce tenant database CONNECT isolation: {e}"),
+            );
+        }
+        let project_uuid = Uuid::parse_str(&entry.id).unwrap_or_else(|_| Uuid::new_v4());
+        if let Err(e) = client
+            .execute(
+                "INSERT INTO public.projects (
+                    id, ref, name, db_name, db_user,
+                    db_password, db_password_encrypted,
+                    jwt_secret, jwt_secret_encrypted,
+                    anon_key, anon_key_encrypted, anon_key_hash,
+                    service_role_key, service_role_key_encrypted, service_role_key_hash,
+                    publishable_key, secret_key_hash, secret_key_encrypted,
+                    s3_bucket, s3_access_key, s3_secret_key, s3_secret_key_encrypted,
+                    region, status
+                 ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    NULL, $6,
+                    NULL, $7,
+                    NULL, $8, $9,
+                    NULL, $10, $11,
+                    $12, $13, $14,
+                    $15, $16, NULL, $17,
+                    $18, $19
+                 )",
+                &[
+                    &project_uuid,
+                    &entry.project_ref,
+                    &entry.name,
+                    &entry.db_name,
+                    &entry.db_user,
+                    &db_pw_enc,
+                    &jwt_enc,
+                    &anon_enc,
+                    &anon_hash,
+                    &srv_enc,
+                    &srv_hash,
+                    &pub_key,
+                    &entry.secret_key_hash,
+                    &sec_enc,
+                    &s3_bucket,
+                    &s3_access_key,
+                    &s3_enc,
+                    &entry.region,
+                    &entry.status,
+                ],
+            )
+            .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PROJECT_CATALOG_INSERT_FAILED",
+                format!("Failed to persist project catalog record: {e}"),
+            );
+        }
+    }
+    let mut guard = state.mem.lock();
+    if guard.projects.contains_key(&project_ref) {
+        return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
+    }
     guard.projects.insert(project_ref.clone(), entry.clone());
     guard
         .project_api_keys
@@ -1117,6 +1280,44 @@ pub async fn create_project_branch(
     }
 }
 
+fn load_project_backup_entries_from_root(
+    root: &std::path::Path,
+    project_ref: &str,
+) -> Vec<serde_json::Value> {
+    if !is_valid_project_ref(project_ref) || project_ref.len() > 20 {
+        return Vec::new();
+    }
+    let dir = root.join(project_ref);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json"))
+        .collect();
+    names.sort();
+    names.reverse();
+    let mut items = Vec::new();
+    for path in names.into_iter().take(100) {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                items.push(val);
+            }
+        }
+    }
+    items
+}
+
+pub(crate) fn load_project_backup_entries(project_ref: &str) -> Vec<serde_json::Value> {
+    let root = std::env::var("SUPACLOUD_PROJECT_BACKUPS_DIR")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.starts_with('/') && !s.split('/').any(|seg| seg == ".."))
+        .unwrap_or_else(|| "/var/lib/supacloud/backups/projects".to_owned());
+    load_project_backup_entries_from_root(std::path::Path::new(&root), project_ref)
+}
+
 pub async fn list_project_backups(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -1128,12 +1329,27 @@ pub async fn list_project_backups(
     {
         return resp;
     }
+    let backups = load_project_backup_entries(&project_ref);
     Json(serde_json::json!({
         "region": "local",
         "pitr_enabled": false,
-        "backups": []
+        "backups": backups
     }))
     .into_response()
+}
+
+pub async fn list_project_database_backups(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    Json(load_project_backup_entries(&project_ref)).into_response()
 }
 
 pub async fn list_offline_packages(
@@ -1229,5 +1445,29 @@ mod tests {
         );
         assert_eq!(encoded["value"], "********");
         assert_eq!(encoded["updated_at"], "2026-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn load_project_backup_entries_returns_sorted_json_inventory_and_blocks_invalid_refs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("projapp");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(
+            proj_dir.join("20261226_01.json"),
+            r#"{"id":"b1","status":"COMPLETED"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            proj_dir.join("20261226_02.json"),
+            r#"{"id":"b2","status":"COMPLETED"}"#,
+        )
+        .unwrap();
+        std::fs::write(proj_dir.join("ignored.txt"), "skip").unwrap();
+
+        let entries = load_project_backup_entries_from_root(tmp.path(), "projapp");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["id"], "b2");
+        assert_eq!(entries[1]["id"], "b1");
+        assert!(load_project_backup_entries_from_root(tmp.path(), "../escape").is_empty());
     }
 }

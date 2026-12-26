@@ -628,7 +628,7 @@ mod tests {
         let manifest = serde_json::json!({
             "schemaVersion": 1,
             "repository": "vibeunion/supacloud",
-            "workflow": ".github/workflows/release.yml",
+            "workflow": "vibeunion/supacloud/.github/workflows/release-please.yml",
             "source": {
                 "ref": "refs/heads/main",
                 "commit": "a".repeat(40),

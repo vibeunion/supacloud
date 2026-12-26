@@ -185,6 +185,12 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         summary: "List project logical and physical backups",
     },
     DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/database/backups",
+        tag: "backups",
+        summary: "List project database backup inventory array",
+    },
+    DocumentedBffRoute {
         method: "post",
         openapi_path: "/v1/projects/{project_ref}/database/query",
         tag: "projects",
