@@ -31,7 +31,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
-    "build:aot": "bun build src/index.ts src/typebox.ts --dts --outdir dist --target bun --external @supacloud/contracts --external typebox",
+    "build:aot": "bun ../../scripts/build-aot-barrels.mjs --outdir dist --tsconfig tsconfig.json --external @supacloud/contracts --external '@supacloud/contracts/*' --external typebox --external 'typebox/*' --group _aot-commands:index=src/index.ts,typebox=src/typebox.ts",
     "build:js": "bun build src/index.ts src/typebox.ts --outdir dist --target node --external @supacloud/contracts --external typebox",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",

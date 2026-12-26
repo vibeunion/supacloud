@@ -5,6 +5,7 @@ import { renderApplication, type GenerateOptions } from "./generate";
 import { joinRoutePaths } from "./util";
 import { serializedExecutionSnapshot } from "./execution-snapshot";
 import { createApplicationDevelopmentContext, parseApplicationDevelopmentContext } from "./application-development";
+import { inspectAotCoverage } from "./route-schema-aot";
 
 /** Keep conservative service factories while restricting exposed route/job descriptors. */
 export function renderDeliveryTarget(
@@ -44,8 +45,13 @@ export function renderDeliveryTarget(
   if (executionDiagnostics.some((diagnostic) => diagnostic.severity === "error")) {
     throw new ExecutionManifestValidationError(executionDiagnostics);
   }
+  const aotCoverage = inspectAotCoverage(projected);
+  const aotFallbackCount =
+    aotCoverage.routes.reduce((sum, route) => sum + route.fallbacks.length, 0)
+    + aotCoverage.jobs.reduce((sum, job) => sum + job.fallbacks.length, 0);
   return {
     ...rendered,
+    aotFallbackCount,
     executionSnapshot: serializedExecutionSnapshot(projected),
     applicationDevelopment: JSON.stringify(development, null, 2) + "\n",
   };

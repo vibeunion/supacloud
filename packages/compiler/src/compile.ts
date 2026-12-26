@@ -168,6 +168,9 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
         throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
       }
     }
+    if (options.aotProfile === "balanced" && options.pureAot === true && options.requireStaticAot !== true) {
+      throw new Error('aotProfile "balanced" with "pureAot: true" requires "requireStaticAot: true" (or use aotProfile: "strict").');
+    }
     aotOverrides = {
       hostTarget: "bun-native",
       warnOnAotFallback: options.warnOnAotFallback ?? aotDefaults.warnOnAotFallback,
@@ -181,6 +184,9 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
       ...(aotDefaults.generateResponseSerializers !== undefined && options.generateResponseSerializers === undefined
         ? { generateResponseSerializers: aotDefaults.generateResponseSerializers } : {}),
     };
+  }
+  if (options.pureAot === true && options.hostTarget === "elysia") {
+    throw new Error('pureAot supports only pure "bun-native" hostTarget; "elysia" is forbidden.');
   }
   return mergeLoweredFabricsIntoOptions({
     ...options,

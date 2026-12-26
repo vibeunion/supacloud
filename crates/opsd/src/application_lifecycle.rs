@@ -577,38 +577,45 @@ fn collect_surviving_object_ids_across_storage(
     target_project: &str,
     target_app: &str,
     pruned_in_target_scope: &BTreeSet<String>,
-) -> BTreeSet<String> {
+) -> Result<BTreeSet<String>, String> {
     let mut surviving = BTreeSet::new();
-    let Ok(projects) = fs::read_dir(base_dir) else {
-        return surviving;
+    let projects = match fs::read_dir(base_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(surviving),
+        Err(e) => return Err(format!("APPLICATION_STORAGE_UNREADABLE: {e}")),
     };
-    for proj_ent in projects.flatten() {
-        let Ok(p_ft) = proj_ent.file_type() else {
-            continue;
-        };
+    for proj_ent in projects {
+        let proj_ent = proj_ent.map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
+        let p_ft = proj_ent
+            .file_type()
+            .map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
         if p_ft.is_symlink() || !p_ft.is_dir() {
             continue;
         }
         let proj_name = proj_ent.file_name().to_string_lossy().into_owned();
-        let Ok(apps) = fs::read_dir(proj_ent.path()) else {
-            continue;
-        };
-        for app_ent in apps.flatten() {
-            let Ok(a_ft) = app_ent.file_type() else {
-                continue;
-            };
+        let apps = fs::read_dir(proj_ent.path())
+            .map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
+        for app_ent in apps {
+            let app_ent = app_ent.map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
+            let a_ft = app_ent
+                .file_type()
+                .map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
             if a_ft.is_symlink() || !a_ft.is_dir() {
                 continue;
             }
             let app_name = app_ent.file_name().to_string_lossy().into_owned();
             let rels_dir = app_ent.path().join("releases");
-            let Ok(rels) = fs::read_dir(&rels_dir) else {
-                continue;
+            let rels = match fs::read_dir(&rels_dir) {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("APPLICATION_STORAGE_UNREADABLE: {e}")),
             };
-            for rel_ent in rels.flatten() {
-                let Ok(r_ft) = rel_ent.file_type() else {
-                    continue;
-                };
+            for rel_ent in rels {
+                let rel_ent =
+                    rel_ent.map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
+                let r_ft = rel_ent
+                    .file_type()
+                    .map_err(|e| format!("APPLICATION_STORAGE_UNREADABLE: {e}"))?;
                 if r_ft.is_symlink() || !r_ft.is_dir() {
                     continue;
                 }
@@ -620,8 +627,10 @@ fn collect_surviving_object_ids_across_storage(
                     continue;
                 }
                 let rec_path = rel_ent.path().join("release.json");
-                let Ok(bytes) = fs::read(&rec_path) else {
-                    continue;
+                let bytes = match fs::read(&rec_path) {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(format!("APPLICATION_STORAGE_UNREADABLE: {e}")),
                 };
                 if let Ok(rec) = serde_json::from_slice::<ApplicationReleaseRecord>(&bytes) {
                     for t in rec.targets {
@@ -631,7 +640,7 @@ fn collect_surviving_object_ids_across_storage(
             }
         }
     }
-    surviving
+    Ok(surviving)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -788,7 +797,7 @@ pub fn prune_application_releases_with_cache(
             project_ref,
             application_id,
             &pruned_set,
-        );
+        )?;
         prune_stage2_derived_cache(cache_root, &surviving_objects, dry_run)?
     } else {
         Vec::new()
