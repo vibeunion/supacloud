@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertElysiaAppPublication, assertPublishedDependencies, prepareCommandPackage } from './prepare-command-package.mjs';
+import { assertHostAppPublication, assertPublishedDependencies, cliRegistryReadinessSpecs, prepareCommandPackage } from './prepare-command-package.mjs';
 import { REGISTRY_RETRY_DELAYS_MS, waitForRegistryTarball } from './npm-registry-visibility.mjs';
 import { resolveManagementRecovery } from './recover-management-release.mjs';
 import { publishNpmPackage } from './publish-npm-package.mjs';
@@ -77,11 +77,12 @@ const recoveryInput = {
 };
 const recoveryCommit = 'a'.repeat(40);
 /**
- * @param {{ commit?: string, unmerged?: boolean, version?: string, release?: Record<string, unknown> }} [overrides]
+ * @param {{ commit?: string, head?: string, unmerged?: boolean, version?: string, release?: Record<string, unknown> }} [overrides]
  * @returns {(command: string, args: readonly string[]) => string}
  */
 function recoveryRunner(overrides = {}) {
   return (command, args) => {
+    if (command === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') return overrides.head ?? recoveryCommit;
     if (command === 'git' && args[0] === 'rev-parse') return overrides.commit ?? recoveryCommit;
     if (command === 'git' && args[0] === 'merge-base') {
       assert.deepEqual(args, ['merge-base', '--is-ancestor', recoveryCommit, 'HEAD']);
@@ -120,20 +121,30 @@ test('Management recovery rejects unmerged commits, mismatched versions and occu
     { release: { tagName: 'management-api-v0.86.0' } },
   ]) assert.throws(() => resolveManagementRecovery(recoveryInput, recoveryRunner(overrides)));
 });
-test('Management recovery fails closed when the signing workflow is newer than the tagged source', () => {
+test('Management recovery accepts historical tagged sources signed by the current main workflow', () => {
+  const historicalWorkflowCommit = 'b'.repeat(40);
+  assert.deepEqual(
+    resolveManagementRecovery(
+      { ...recoveryInput, workflowCommit: historicalWorkflowCommit },
+      recoveryRunner({ head: historicalWorkflowCommit }),
+    ),
+    { tag: recoveryInput.tag, sourceCommit: recoveryCommit },
+  );
+});
+test('Management recovery fails closed when checkout does not match the signing workflow commit', () => {
   assert.throws(
     () => resolveManagementRecovery({ ...recoveryInput, workflowCommit: 'b'.repeat(40) }, recoveryRunner()),
-    /provenance protocol upgrade/,
+    /checkout must match the signing workflow commit/,
   );
 });
 test('Management recovery pins source and preserves signed non-overwriting publication', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /if: \$\{\{ inputs\.recover_management_tag == '' && inputs\.recover_edge_runtime_tag == '' && inputs\.recover_web_console_tag == '' && inputs\.recover_elysia != true && inputs\.recover_query != true \}\}/);
+  assert.match(workflow, /if: \$\{\{ inputs\.recover_management_tag == '' && inputs\.recover_edge_runtime_tag == '' && inputs\.recover_web_console_tag == '' && inputs\.recover_query != true \}\}/);
   assert.match(workflow, /ref: \$\{\{ needs\.release-please\.outputs\.management_api_source_commit \|\| needs\.release-please\.outputs\.management_api_tag_name \}\}/);
   const management = workflow.split('  publish-management-api-binaries:')[1]?.split('  publish-edge-runtime-binaries:')[0] ?? '';
   assert.match(management, /--source-commit "\$\(git rev-parse HEAD\)"/);
   assert.match(management, /uses: actions\/attest-build-provenance@v4/);
-  assert.match(management, /--source-digest "\$\(git rev-parse HEAD\)"/);
+  assert.match(management, /--source-digest "\$\{\{ github\.sha \}\}"/);
   assert.ok(management.indexOf('name: Verify recovered assets') < management.indexOf('name: Upload binaries'));
   const recoveryUpload = management.split('if [[ -n "$RECOVERY_TAG" ]]; then')[1]?.split('else')[0] ?? '';
   assert.match(recoveryUpload, /refs\/tags\/\$RELEASE_TAG\^\{commit\}/);
@@ -161,14 +172,14 @@ test('compiler publication resolves the shared delivery dependency', () => {
 });
 test('publication resolves local dependencies and overrides without mutating development manifests', () => {
   const input = {
-    name: '@supacloud/elysia',
+    name: '@supacloud/host',
     dependencies: { '@supacloud/db': 'file:../db', '@supacloud/contracts': 'file:../contracts', jose: '^6.2.11' },
     overrides: { '@supacloud/contracts': 'file:../contracts' },
   };
   const result = prepareCommandPackage(input, siblings);
   assert.deepEqual(result.required, ['@supacloud/contracts@0.1.0', '@supacloud/db@0.6.0']);
   assert.deepEqual(result.package, {
-    name: '@supacloud/elysia',
+    name: '@supacloud/host',
     dependencies: { '@supacloud/db': '0.6.0', '@supacloud/contracts': '0.1.0', jose: '^6.2.11' },
     overrides: { '@supacloud/contracts': '0.1.0' },
   });
@@ -219,14 +230,14 @@ test('release order and preparation cover every package using local command depe
   const database = workflow.indexOf('name: Publish database governance');
   const app = workflow.indexOf('name: Publish app framework');
   const svelte = workflow.indexOf('name: Publish Svelte lifecycle');
-  const elysia = workflow.indexOf('name: Publish elysia adapter');
+  const host = workflow.indexOf('name: Publish native host to NPM');
   const cli = workflow.indexOf('name: Publish cli to NPM');
   const admin = workflow.indexOf('name: Publish admin to NPM');
   const delivery = workflow.indexOf('name: Publish delivery contracts to NPM');
   const compiler = workflow.indexOf('name: Publish app compiler to NPM');
   assert.ok(delivery > 0 && compiler > delivery && cli > compiler);
-  assert.ok(contracts > 0 && commands > contracts && database > commands && app > database && svelte > contracts && elysia > database);
-  assert.ok(app < elysia, 'app must publish before elysia so the rewritten app version is already on npm');
+  assert.ok(contracts > 0 && commands > contracts && database > commands && app > database && svelte > contracts && host > database);
+  assert.ok(app < host, 'app must publish before host so the rewritten app version is already on npm');
   assert.ok(cli > 0 && admin > cli, 'admin must publish after its CLI dependency');
   assert.ok(contracts < workflow.indexOf('name: Publish supacloud-js'));
   for (const name of ['admin', 'commands', 'app', 'app-svelte', 'db', 'supacloud-js']) {
@@ -247,20 +258,20 @@ test('compiler builds local database source before rewriting its publication man
   assert.match(publication, /publish-npm-package\.mjs[\s\S]*git -C "\$GITHUB_WORKSPACE" checkout -- packages\/compiler\/package\.json packages\/compiler\/bun\.lock/);
   assert.match(block, /SUPACLOUD_NPM_PUBLISH_IGNORE_SCRIPTS:\s*["']1["']/);
 });
-test('elysia builds local fixtures before preparing its isolated publication', () => {
+test('host builds local fixtures before preparing its isolated publication', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const block = workflow.split('- name: Publish elysia adapter to NPM')[1]?.split('\n      - name:')[0];
+  const block = workflow.split('- name: Publish native host to NPM')[1]?.split('\n      - name:')[0];
   assert.ok(block);
   assert.match(block, /git -C "\$GITHUB_WORKSPACE" archive HEAD \| tar -x -C "\$build_root"/);
-  assert.match(block, /cd "\$build_root\/packages\/elysia"/);
-  assert.match(block, /build-command-dependencies\.ts elysia[\s\S]*bun install --frozen-lockfile[\s\S]*bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
+  assert.match(block, /cd "\$build_root\/packages\/host"/);
+  assert.match(block, /build-command-dependencies\.ts host[\s\S]*bun install --frozen-lockfile[\s\S]*bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
   const publication = block.split('prepare-command-package.mjs')[1];
   assert.ok(publication);
   assert.doesNotMatch(publication, /bun install/);
 });
-test('elysia archive setup preserves sibling paths when invoked from its package directory', () => {
+test('host archive setup preserves sibling paths when invoked from its package directory', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const block = workflow.split('- name: Publish elysia adapter to NPM')[1]?.split('\n      - name:')[0];
+  const block = workflow.split('- name: Publish native host to NPM')[1]?.split('\n      - name:')[0];
   const setup = block?.split('run: |')[1]?.split('bun run ../../scripts/build-command-dependencies.ts')[0];
   assert.ok(setup);
   execFileSync('bash', ['-e', '-o', 'pipefail', '-c', `${setup}
@@ -268,41 +279,24 @@ test('elysia archive setup preserves sibling paths when invoked from its package
     test -f ../compiler/package.json
     test -f ../../.github/scripts/prepare-command-package.mjs
   `], {
-    cwd: fileURLToPath(new URL('../../packages/elysia', import.meta.url)),
+    cwd: fileURLToPath(new URL('../../packages/host', import.meta.url)),
     env: { ...process.env, GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url)) },
     stdio: 'pipe',
   });
 });
-test('targeted Elysia recovery skips unrelated publications and release creation', () => {
-  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /recover_elysia:\n\s+description: Retry only the Elysia adapter publication[\s\S]*?type: boolean/);
-  assert.match(workflow, /if: \$\{\{ inputs\.recover_management_tag == '' && inputs\.recover_edge_runtime_tag == '' && inputs\.recover_web_console_tag == '' && inputs\.recover_elysia != true && inputs\.recover_query != true \}\}/);
-  const job = workflow.split('\n  publish-npm:\n')[1]?.split('\n  sync-')[0];
-  assert.ok(job);
-  assert.match(job, /inputs\.recover_elysia == true && github\.ref == 'refs\/heads\/main'/);
-  const steps = job.split('\n      - name:');
-  for (const step of steps.filter((entry) => entry.trimStart().startsWith('Publish '))) {
-    const condition = step.split('\n').find((line) => line.trimStart().startsWith('if:'));
-    assert.ok(condition);
-    assert.equal(condition.includes('inputs.recover_elysia == true'), step.includes('Publish elysia adapter to NPM'));
-  }
-});
-test('elysia publication preserves RC support without waiting for build-only overrides', () => {
-  const input = JSON.parse(readFileSync(new URL('../../packages/elysia/package.json', import.meta.url), 'utf8'));
+test('host publication resolves local dependencies without waiting for build-only overrides', () => {
+  const input = JSON.parse(readFileSync(new URL('../../packages/host/package.json', import.meta.url), 'utf8'));
   const localSiblings = new Map(
-    ['app', 'contracts', 'commands', 'delivery', 'compiler', 'db', 'host'].map((directory) => {
+    ['app', 'contracts', 'commands', 'delivery', 'compiler', 'db'].map((directory) => {
       const pkg = JSON.parse(readFileSync(new URL(`../../packages/${directory}/package.json`, import.meta.url), 'utf8'));
       return [pkg.name, pkg];
     }),
   );
   const result = prepareCommandPackage(input, localSiblings);
-  assert.deepEqual(result.required, ['app', 'commands', 'contracts', 'host'].map((name) => {
+  assert.deepEqual(result.required, ['app', 'commands', 'contracts'].map((name) => {
     const pkg = localSiblings.get(`@supacloud/${name}`);
     return `${pkg.name}@${pkg.version}`;
   }));
-  const compatibility = JSON.parse(readFileSync(new URL('../../packages/elysia/compatibility.json', import.meta.url), 'utf8'));
-  assert.equal(typeof compatibility.packages?.elysia, 'string');
-  assert.deepEqual(result.package['peerDependencies'], { elysia: compatibility.packages.elysia });
   assert.equal(input.overrides['@supacloud/delivery'], 'file:../delivery');
   assert.doesNotMatch(JSON.stringify(result.package), /file:|workspace:|link:/);
 });
@@ -310,7 +304,7 @@ test('recovery runs the command package graph after a tag-only release', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   assert.match(workflow, /recover_npm:\n\s+description: Retry missing command-package publications[\s\S]*?type: boolean/);
   assert.match(workflow,
-    /publish-npm:\n\s+needs: [^\n]+[\s\S]*?if: \$\{\{ always\(\) && needs\.release-please\.result == 'success' && needs\.verify-npm-peers\.result == 'success' && inputs\.recover_management_tag == '' && inputs\.recover_edge_runtime_tag == '' && inputs\.recover_web_console_tag == '' && \(needs\.release-please\.outputs\.releases_created == 'true' \|\| inputs\.recover_npm == true \|\| \(inputs\.recover_elysia == true && github\.ref == 'refs\/heads\/main'\) \|\| \(inputs\.recover_query == true && github\.ref == 'refs\/heads\/main'\)\) \}\}/);
+    /publish-npm:\n\s+needs: [^\n]+[\s\S]*?if: \$\{\{ always\(\) && needs\.release-please\.result == 'success' && needs\.verify-npm-peers\.result == 'success' && inputs\.recover_management_tag == '' && inputs\.recover_edge_runtime_tag == '' && inputs\.recover_web_console_tag == '' && \(needs\.release-please\.outputs\.releases_created == 'true' \|\| inputs\.recover_npm == true \|\| \(inputs\.recover_query == true && github\.ref == 'refs\/heads\/main'\)\) \}\}/);
   const contracts = workflow.indexOf('name: Publish command contracts');
   const commands = workflow.indexOf('name: Publish durable commands');
   assert.match(workflow.slice(contracts, commands), /inputs\.recover_npm == true/);
@@ -321,7 +315,7 @@ test('recovery runs the command package graph after a tag-only release', () => {
     'Publish database governance to NPM',
     'Publish app framework metadata to NPM',
     'Publish Svelte lifecycle binding to NPM',
-    'Publish elysia adapter to NPM',
+    'Publish native host to NPM',
   ]) {
     const start = workflow.indexOf(`- name: ${stepName}`);
     const end = workflow.indexOf('\n      - name:', start + 1);
@@ -339,7 +333,7 @@ test('peer range validation blocks every npm publication before it starts', () =
 });
 test('build fixtures use versioned dependencies without adding them to the runtime graph', () => {
   const input = {
-    name: '@supacloud/elysia',
+    name: '@supacloud/host',
     dependencies: { '@supacloud/contracts': 'file:../contracts' },
     devDependencies: { '@supacloud/db': 'file:../db', '@supacloud/commands': 'file:../commands' },
   };
@@ -353,7 +347,7 @@ test('clean CI builds local dependencies before checking command consumers', () 
   for (const name of ['contracts', 'commands', 'app-svelte']) {
     assert.ok(workflow.includes(`working-directory: packages/${name}\n`));
   }
-  for (const name of ['app', 'db', 'commands', 'app-svelte', 'elysia', 'supacloud-js']) {
+  for (const name of ['app', 'db', 'commands', 'app-svelte', 'host', 'supacloud-js']) {
     const block = workflow.split(`working-directory: packages/${name}\n`)[1]?.split('\n          - name:')[0];
     assert.ok(block);
     if (name === 'supacloud-js') {
@@ -362,7 +356,6 @@ test('clean CI builds local dependencies before checking command consumers', () 
     } else {
       assert.match(block, new RegExp(`build-command-dependencies\\.ts ${name}[\\s\\S]*bun install --frozen-lockfile`));
     }
-    if (name === 'elysia') assert.match(block, /generate:example[\s\S]*typecheck/);
   }
 });
 
@@ -472,6 +465,14 @@ const compilerDownload404 = Object.assign(new Error('npm pack failed'), {
   stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@supacloud/compiler/-/compiler-0.62.8.tgz',
 });
 
+test('CLI publication waits for compiler and host tarballs before installing rewritten dependencies', () => {
+  const readiness = cliRegistryReadinessSpecs(new Map([
+    ['@supacloud/compiler', { name: '@supacloud/compiler', version: '0.104.0' }],
+    ['@supacloud/host', { name: '@supacloud/host', version: '0.9.0' }],
+  ]));
+  assert.deepEqual(readiness, ['@supacloud/compiler@0.104.0', '@supacloud/host@0.9.0']);
+});
+
 test('CLI compiler readiness waits for the tarball, not just version metadata', async () => {
   const responses = [Object.assign(new Error('npm pack failed'), {
     stderr: 'npm error code ETARGET\nnpm error notarget No matching version found.',
@@ -565,13 +566,13 @@ test('registry retries wait long enough for provenance visibility', () => {
 test('fresh protocol consumers all publish the same exact contracts version', () => {
   /** @param {string} name */
   const readPackage = (name) => JSON.parse(readFileSync(new URL(`../../packages/${name}/package.json`, import.meta.url), 'utf8'));
-  const names = ['contracts', 'commands', 'db', 'app', 'host', 'elysia', 'compiler', 'delivery', 'supacloud-js', 'query', 'app-svelte'];
+  const names = ['contracts', 'commands', 'db', 'app', 'host', 'compiler', 'delivery', 'supacloud-js', 'query', 'app-svelte'];
   const manifests = new Map(names.map((name) => {
     const manifest = readPackage(name);
     return [manifest.name, manifest];
   }));
   const contractsVersion = manifests.get('@supacloud/contracts').version;
-  for (const name of ['commands', 'db', 'host', 'elysia', 'app', 'app-svelte', 'supacloud-js']) {
+  for (const name of ['commands', 'db', 'host', 'app', 'app-svelte', 'supacloud-js']) {
     const prepared = prepareCommandPackage(readPackage(name), manifests);
     const dependencies = prepared.package['dependencies'];
     assert.ok(isRecord(dependencies));
@@ -580,11 +581,11 @@ test('fresh protocol consumers all publish the same exact contracts version', ()
   }
 });
 
-test('elysia publication rejects a published app version that lacks an imported subpath', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'elysia-app-subpath-'));
+test('host publication rejects a published app version that lacks an imported subpath', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'host-app-subpath-'));
   try {
     await assert.rejects(
-      () => assertElysiaAppPublication(directory, { dependencies: { '@supacloud/app': '0.39.2' } }, {
+      () => assertHostAppPublication(directory, { dependencies: { '@supacloud/app': '0.39.2' } }, {
         runNpm: async () => { throw new Error('registry must not be consulted'); },
       }),
       /requires dist\/ before rewriting @supacloud\/app/,
@@ -596,7 +597,7 @@ test('elysia publication rejects a published app version that lacks an imported 
       'import { PendingWorkRegistry } from "@supacloud/app/pending-work";',
     ].join('\n'));
     writeFileSync(join(directory, 'dist/index.d.ts'), 'import { PendingWorkRegistry } from "@supacloud/app/pending-work";\n');
-    writeFileSync(join(directory, 'dist/bun-aot.js'), 'import { PendingWorkRegistry } from "@supacloud/app/pending-work";\n');
+    writeFileSync(join(directory, 'dist/router.js'), 'import { PendingWorkRegistry } from "@supacloud/app/pending-work";\n');
     writeFileSync(join(directory, 'dist/worker.d.ts'), 'import { PendingWorkRegistry } from "@supacloud/app/pending-work";\n');
     const publishedWithoutPendingWork = {
       '.': { types: './dist/index.d.ts', import: './dist/index.js', default: './dist/index.js' },
@@ -616,14 +617,14 @@ test('elysia publication rejects a published app version that lacks an imported 
       throw new Error(`unexpected npm ${args.join(' ')}`);
     };
     const prepared = {
-      name: '@supacloud/elysia',
+      name: '@supacloud/host',
       dependencies: { '@supacloud/app': '0.39.1' },
     };
     await assert.rejects(
-      () => assertElysiaAppPublication(directory, prepared, { runNpm: runNpm(publishedWithoutPendingWork, filesWithoutPendingWork) }),
+      () => assertHostAppPublication(directory, prepared, { runNpm: runNpm(publishedWithoutPendingWork, filesWithoutPendingWork) }),
       (error) => {
         assert.ok(error instanceof Error);
-        assert.match(error.message, /Refusing to publish @supacloud\/elysia against @supacloud\/app@0\.39\.1/);
+        assert.match(error.message, /Refusing to publish @supacloud\/host against @supacloud\/app@0\.39\.1/);
         assert.match(error.message, /static import @supacloud\/app\/pending-work is not an export \(\.\/pending-work\)/);
         assert.match(error.message, /Publish a new @supacloud\/app version/);
         return true;
@@ -634,13 +635,13 @@ test('elysia publication rejects a published app version that lacks an imported 
       './pending-work': { types: './dist/pending-work.d.ts', import: './dist/pending-work.js', default: './dist/pending-work.js' },
     };
     await assert.rejects(
-      () => assertElysiaAppPublication(directory, prepared, { runNpm: runNpm(publishedWithMissingFile, filesWithoutPendingWork) }),
+      () => assertHostAppPublication(directory, prepared, { runNpm: runNpm(publishedWithMissingFile, filesWithoutPendingWork) }),
       /runtime file \.\/dist\/pending-work\.js is not in the published tarball/,
     );
     const filesWithPendingWork = [...filesWithoutPendingWork, 'dist/pending-work.js', 'dist/pending-work.d.ts'];
-    await assertElysiaAppPublication(directory, prepared, { runNpm: runNpm(publishedWithMissingFile, filesWithPendingWork) });
+    await assertHostAppPublication(directory, prepared, { runNpm: runNpm(publishedWithMissingFile, filesWithPendingWork) });
     await assert.rejects(
-      () => assertElysiaAppPublication(directory, { dependencies: { '@supacloud/app': 'file:../app' } }, { runNpm: async () => { throw new Error('registry must not be consulted'); } }),
+      () => assertHostAppPublication(directory, { dependencies: { '@supacloud/app': 'file:../app' } }, { runNpm: async () => { throw new Error('registry must not be consulted'); } }),
       /exact @supacloud\/app version, not file:\.\.\/app/,
     );
   } finally {
@@ -648,9 +649,9 @@ test('elysia publication rejects a published app version that lacks an imported 
   }
 });
 
-test('elysia publication checks the registry after the dependency rewrite and before the manifest write', () => {
+test('host publication checks the registry after the dependency rewrite and before the manifest write', () => {
   const source = readFileSync(new URL('./prepare-command-package.mjs', import.meta.url), 'utf8');
-  assert.match(source, /await assertPublishedDependencies\(result\.required\);\n {2}if \(candidate\['name'\] === '@supacloud\/elysia' \|\| candidate\['name'\] === '@supacloud\/host'\) await assertElysiaAppPublication\(directory, result\.package\);\n {2}await writeFile/);
+  assert.match(source, /await assertPublishedDependencies\(result\.required\);\n {2}if \(candidate\['name'\] === '@supacloud\/host'\) await assertHostAppPublication\(directory, result\.package\);\n {2}await writeFile/);
 });
 
 test('native host is published before all npm consumers', () => {
@@ -660,9 +661,7 @@ test('native host is published before all npm consumers', () => {
   const hostStep = workflow.slice(host).split('\n      - name:')[0] ?? '';
   assert.match(hostStep, /outputs\.host_released[\s\S]*inputs\.recover_npm/);
   assert.match(hostStep, /bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
-  for (const name of ['elysia adapter', 'cli']) {
-    const start = workflow.indexOf(`- name: Publish ${name} to NPM`);
-    assert.ok(start > host);
-    assert.match(workflow.slice(start).split('\n      - name:')[0] ?? '', /steps\.publish_host\.outcome != 'failure'/);
-  }
+  const cli = workflow.indexOf('- name: Publish cli to NPM');
+  assert.ok(cli > host);
+  assert.match(workflow.slice(cli).split('\n      - name:')[0] ?? '', /steps\.publish_host\.outcome != 'failure'/);
 });

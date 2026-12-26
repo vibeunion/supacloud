@@ -8,8 +8,7 @@ import {
 const CANONICAL_VERSION_PATTERN = /^(?:0|[1-9][0-9]*)$/;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ACTIVATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const LEGACY_ACTIVATION_ID = "legacy";
-const FUNCTION_FRAMEWORKS = ["fetch", "elysia", "hono", "sveltekit-function"] as const;
+const FUNCTION_FRAMEWORKS = ["fetch", "hono", "sveltekit-function"] as const;
 type FunctionFramework = typeof FUNCTION_FRAMEWORKS[number];
 type FunctionCapabilities = {
     secrets?: string[];
@@ -158,8 +157,7 @@ function optionalTypedFields(
 }
 
 export function validObservedFunctionActivationId(candidate: unknown): candidate is string {
-    return candidate === LEGACY_ACTIVATION_ID
-        || (typeof candidate === "string" && ACTIVATION_ID_PATTERN.test(candidate));
+    return typeof candidate === "string" && ACTIVATION_ID_PATTERN.test(candidate);
 }
 
 export function validCommittedFunctionActivationId(candidate: unknown): candidate is string {
@@ -174,7 +172,9 @@ function projectedFunctionListEntry(candidate: unknown): Record<string, unknown>
         || typeof functionRecord.version !== "number"
         || !Number.isSafeInteger(functionRecord.version)
         || functionRecord.version < 0
-        || !validObservedFunctionActivationId(functionRecord.activation_id)
+        || !(functionRecord.activation_id === "legacy"
+            ? functionRecord.version === 0 && functionRecord.compat_epoch === undefined
+            : validObservedFunctionActivationId(functionRecord.activation_id))
         || !optionalTypedFields(functionRecord, LIST_STRING_FIELDS, "string")
         || !optionalTypedFields(functionRecord, LIST_BOOLEAN_FIELDS, "boolean")
         || (functionRecord.framework !== undefined

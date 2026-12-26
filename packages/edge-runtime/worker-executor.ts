@@ -1,6 +1,6 @@
 import { heapStats } from "bun:jsc";
 import {
-  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
   edgeRuntimeCompatFingerprint,
   edgeRuntimeCompatWindowFromEnv,
   parseEdgeRuntimeCompatConfig,
@@ -128,7 +128,7 @@ type ExecuteMessage = Omit<PreheatMessage, "type"> & {
   internalBindings?: Omit<PgredisRuntimeBindingConfig, "signal">;
   platformBindings?: Omit<PlatformRuntimeBindingConfig, "signal">;
   egressPolicy?: EdgeProjectEgressPolicy;
-  framework?: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  framework?: "fetch" | "hono" | "sveltekit-function";
   capabilities?: {
     secrets?: string[];
     outbound_hosts?: string[];
@@ -419,8 +419,8 @@ const originalProcessEnv = process.env;
 const hostProcessEnv: Record<string, string | undefined> = { ...process.env };
 const workerCompatWindow = edgeRuntimeCompatWindowFromEnv(hostProcessEnv);
 const defaultCompatFingerprint = edgeRuntimeCompatFingerprint(
-  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
-  resolveEdgeRuntimeCompatFlagsForEpoch(LEGACY_EDGE_RUNTIME_COMPAT_EPOCH),
+  CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+  resolveEdgeRuntimeCompatFlagsForEpoch(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH),
 );
 const bunRuntime = (globalThis as unknown as { Bun?: { env: Record<string, string | undefined> } }).Bun;
 const originalBunEnv = bunRuntime ? { ...bunRuntime.env } : null;

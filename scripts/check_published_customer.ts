@@ -236,7 +236,7 @@ async function main(args: string[]) {
     report.stage = "install-consumer";
     await run(starterInstallArgs("consumer"));
     await run(starterInstallArgs("locked-consumer"));
-    for (const name of ["app", "compiler", "elysia", "commands", "contracts", "db", "js", "testing"]) {
+    for (const name of ["app", "compiler", "host", "commands", "contracts", "db", "js", "testing"]) {
       const installed: unknown = JSON.parse(await readFile(join(project, `node_modules/@supacloud/${name}/package.json`), "utf8"));
       report.versions[`@supacloud/${name}`] = assertPublishedPackageManifest(
         installed, `@supacloud/${name}`, name === "testing" ? testingVersion : undefined);

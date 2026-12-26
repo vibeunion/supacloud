@@ -1,121 +1,141 @@
-# Request and background task tracing
+# SLO Alert Runbooks & Request/Task Tracing
 
-The platform preserves W3C version-00 `traceparent` across Management API,
-persisted background-function tasks, each retry, Edge execution and outbound
-`fetch`. Task envelope project identity is compared against the authoritative
-task row. Trace identifiers are correlation metadata, never authorization.
-Legacy tasks without an envelope get a stable project/task-scoped trace.
+This reference documents end-to-end correlation propagation across HTTP, durable Commands, and background queues, followed by actionable operator runbooks for every alert in `infrastructure/monitoring/supacloud-slo.rules.yml`.
 
-Set `SUPACLOUD_TRACE_SAMPLE_RATE` on Management and Edge hosts (0 to 1, default
-0.1). Invalid settings disable sampling. Unsampled parents remain unsampled.
-The Edge host captures its setting before tenant environment injection. Each
-function has at most 64 emitted outbound spans; propagation continues beyond
-that limit. Async-local scopes isolate concurrent calls and close after response
-consumption and `waitUntil` completion. Cached fetch references do not capture
-another request's identity.
+## 1. Correlation & Fencing Propagation
 
-Sampled spans use `supacloud.trace-span.v1` and the existing structured log
-pipeline. They contain identifiers, project, operation, status and timing only.
-Bodies, tokens, URL paths/queries, arbitrary headers and error causes are never
-included. Unapproved `baggage` and `tracestate` are dropped. Private task/auth
-payloads remain under the existing encryption and access-control contract.
+1. **Edge Ingress (`Pingap` -> `data-gateway` / `platformd`)**: Validates incoming W3C `traceparent` and `x-request-id` headers (minting a fresh request ID when absent) and echoes `x-request-id` on every HTTP response and structured error envelope.
+2. **Compiled Application & `@Command` Ledger**: `@supacloud/host` binds `requestId`, `traceparent`, and verified identity into `REQUEST_CONTEXT` (and exports OTLP spans when `telemetry` is mounted). `@Command` commits the correlation ID atomically inside `supacloud_commands.execution_receipts` and `execution_audit`.
+3. **Async Tasks, Cron & Outbox (`worker-supervisor`)**: `202 Accepted` background admissions, PGMQ messages, `scheduled_function_runs`, and `webhook_deliveries` carry `correlation_id`, attempt index, and monotonic `fencing_token` values into `JOB_CONTEXT` and VictoriaLogs fields.
 
-This instruments platform background-function tasks. Arbitrary PGMQ JSON and
-external workflow engines keep their own payload contract; producers must
-explicitly carry `traceparent`, consumers must validate their tenant binding,
-and independent job attempts must create a fresh span. Do not silently wrap
-existing business messages or use tracing as a second execution ledger.
+## 2. Prometheus SLO Incident Runbooks
 
-## Local acceptance
+<a id="management-errors"></a>
+### Management Errors (`#management-errors`)
 
-```gherkin
-Scenario: Retry correlation survives persisted task replay
-  Given a tenant-bound trace envelope is persisted with a background task
-  When the task is dispatched twice
-  Then both attempts retain the trace ID and have distinct span IDs
-  And the Edge child spans link to their respective attempt
+- **Trigger**: 5xx error ratio on `supacloud-platformd` or `supacloud-opsd` exceeds SLO budget.
+- **Triage & Recovery**:
+  1. Run `npx @supacloud/admin status` and `npx @supacloud/admin platform logs --unit supacloud --limit 100`.
+  2. Verify metadata PostgreSQL availability and disk headroom (`df -h /pg/data /var/lib/supacloud`).
+  3. Inspect `project_mutations` for blocked `outcome_unknown` or expired fencing leases before re-issuing failed control-plane writes.
 
-Scenario: Concurrent tenants remain isolated
-  Given two tenants execute concurrent asynchronous handlers
-  When both issue outbound fetches
-  Then each request carries its own trace and emits its authoritative project
-  And a trace envelope bound to another project is rejected
+<a id="management-latency"></a>
+### Management Latency (`#management-latency`)
 
-Scenario: Tracing is safe under failure and delayed work
-  Given requests contain secrets and delayed asynchronous work
-  When a fetch fails or the request scope closes
-  Then spans contain only the approved fields
-  And closed scopes cannot leak identifiers into subsequent requests
+- **Trigger**: Control-plane P95/P99 HTTP duration exceeds threshold.
+- **Triage & Recovery**:
+  1. Distinguish metadata DB lock contention (`pg_stat_activity` waiting queries) from long Release Saga steps (`postrust_schema_synced` or candidate preheating in `supacloud-opsd :9110`).
+  2. Confirm live tenant traffic on `supacloud-data-gateway` (`127.0.0.1:9112`) and Postrust (`:310x`) remains unaffected.
+
+<a id="background-failures"></a>
+### Background Failures (`#background-failures`)
+
+- **Trigger**: Elevated failure, quarantine, or `dead_lettered` rate in `supacloud-worker-supervisor` (`:9114`).
+- **Triage & Recovery**:
+  1. Pull function error logs via `supacloud project logs --log_type edge_function --limit 100`.
+  2. Check whether workers were `Quarantined` by `SIGKILL` due to OOM or runaway timeouts, or rejected by `503 COMPAT_EPOCH_RETIRED` / egress host blocks.
+  3. Deploy the fixed bundle and replay DLQ tasks only after confirming handler idempotency.
+
+<a id="queue-delay"></a>
+### Queue Delay (`#queue-delay`)
+
+- **Trigger**: PGMQ oldest unarchived message age or `scheduled_jobs` dispatch lag breaches threshold.
+- **Triage & Recovery**:
+  1. Inspect `worker-supervisor` active slot utilization and `429` fair-share backpressure counters.
+  2. Check `supacloud queue list` for a single tenant monopolizing slow external I/O or holding long PostgreSQL row locks.
+  3. Increase worker pool concurrency or split oversized batch jobs into smaller idempotent PGMQ messages.
+
+<a id="backup-freshness"></a>
+### Backup Freshness (`#backup-freshness`)
+
+- **Trigger**: Age of the latest verified `pgBackRest` physical backup or `supacloud-opsd` scheduled platform backup exceeds RPO target.
+- **Triage & Recovery**:
+  1. Check `pgbackrest info`, PostgreSQL `pg_stat_archiver` (`failed_count`), and backup target disk/S3 reachability.
+  2. Trigger an immediate verified backup via `npx @supacloud/admin platform create_backup` once repository connectivity is healthy, and confirm the freshness gauge resets.
+
+<a id="restore-failure"></a>
+### Restore Failure (`#restore-failure`)
+
+- **Trigger**: Logical restore or automated off-host recovery verification failed schema, checksum, or health validation.
+- **Triage & Recovery**:
+  1. Keep live DNS/Pingap routes pointed away from any incomplete restore target.
+  2. Review the restore receipt deviation log, verify `SECRETS_ENCRYPTION_KEY` parity, PostgreSQL 19 extension versions (`pgvector`, `pgmq`, `wal2json`), and S3 object counts, then re-run recovery into a clean database.
+
+<a id="log-ingestion-delay"></a>
+### Log Ingestion Delay (`#log-ingestion-delay`)
+
+- **Trigger**: Collector-to-VictoriaLogs write lag or dropped-log counter rises, or external Log Drain queues stall.
+- **Triage & Recovery**:
+  1. Check VictoriaLogs process health and disk space; run `npx @supacloud/admin platform gc_plan` if retention watermarks are full.
+  2. Disable or fix unreachable external Log Drain webhook/Loki/Datadog endpoints returning 4xx/5xx or timing out.
+
+<a id="release-saga-unknown"></a>
+### Release Saga Outcome Unknown (`#release-saga-unknown`)
+
+- **Trigger**: `supacloud_release_saga_outcome_unknown_active > 0` for 5 minutes on `supacloud-opsd` (`:9110/metrics`).
+- **Triage & Recovery**:
+  1. Freeze new releases for the affected project until the original `mutation_id` is reconciled; never force-clear active leases blindly.
+  2. Query `GET /v1/projects/:ref/releases/:mutation_id` on `opsd` (`:9110`) and inspect `project_mutations` plus `/var/lib/supacloud` release pointers (`active-release.json`, `.project-release.json`).
+  3. Confirm live Postrust schema and Pingap route state, then re-submit reconciliation with the **same** `mutation_id` or execute an explicit operator rollback once observed state matches.
+
+<a id="worker-quarantine"></a>
+### Worker Quarantined (`#worker-quarantine`)
+
+- **Trigger**: `supacloud_worker_pool_workers{state="quarantined"} > 0` for 5 minutes on `supacloud-worker-supervisor` (`:9114/metrics`).
+- **Triage & Recovery**:
+  1. Pull function logs via `supacloud project logs --log_type edge_function --limit 100` and inspect `GET /internal/pool-metrics` on `:9114`.
+  2. Identify runaway memory allocations, tight CPU loops, or stuck native handles triggering `SIGKILL` quarantine isolation.
+  3. Retire the quarantined slot (`POST /internal/retire-worker`) after deploying a bounded fix and confirm `quarantined` returns to `0`.
+
+<a id="realtime-lagging-drops"></a>
+### Realtime Lagging Drops (`#realtime-lagging-drops`)
+
+- **Trigger**: `rate(supacloud_realtime_lagging_drops_total[5m]) > 1` on `supacloud-realtime-gateway` (`:4000/metrics`).
+- **Triage & Recovery**:
+  1. Inspect active connections and topics at `http://127.0.0.1:4000/healthcheck` and check tenant broadcast frequency.
+  2. Narrow overly broad Postgres CDC publications or reduce payload fan-out on noisy channels so slow mobile/browser clients keep up.
+  3. If the Rust gateway itself shows abnormal drop growth across healthy clients, follow the Realtime rollback procedure in Section 3.
+
+## 3. Top-5 Emergency 3-Command Stop-Bleeding Runbooks
+
+### 1. Realtime `:4000` Fault → Explicit Container Engine Rollback
+
+```bash
+sudo sed -i 's/^SUPACLOUD_REALTIME_ENGINE=.*/SUPACLOUD_REALTIME_ENGINE=container/' /etc/supabase/install.env
+sudo systemctl restart supacloud-realtime.service
+curl -fsS http://127.0.0.1:4000/healthcheck
 ```
 
-## SLO rule installation
+### 2. Platform Upgrade Observation Timeout Triage
 
-Load `infrastructure/monitoring/supacloud-slo.rules.yml` through the existing
-Prometheus/VictoriaMetrics rule loader, verify it with `promtool check rules`,
-and route its alerts to the platform on-call owner. Metrics come from the
-authenticated Management `/metrics` scrape endpoint. No telemetry collector,
-public port or database log table is introduced. This PR does not install rules
-on a server or claim that alert delivery has been exercised there.
+Observation timeout does **not** terminate the background transient systemd unit and does **not** mean the upgrade failed. Inspect before retrying or removing staging directories:
 
-Run `promtool test rules infrastructure/monitoring/supacloud-slo.rules.test.yml`
-to verify all four sustained-failure alerts and their healthy non-firing cases.
+```bash
+systemctl list-units 'supacloud-upgrade*' --all --no-pager
+sudo journalctl -u 'supacloud-upgrade*' -n 120 --no-pager
+ls -la /var/lib/supacloud/upgrade* /run/supacloud* 2>/dev/null || true
+```
 
-Background counters describe dispatched attempts, not unique jobs. Queue wait
-is age since original task creation, including prior retries. Sampling affects
-logs, not these counters. Silent/stalled queues with no dispatched attempts
-require a separate queue inventory/dead-man alert.
+### 3. Pigsty `pg_hba.conf` Regeneration & `samerole` Lockout Prevention
 
-## Management errors
+```bash
+sudo -u postgres psql -c "SELECT rolname, member::regrole FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE r.rolname LIKE 'supa_%' ORDER BY 1;"
+PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensure_pigsty_tenant_hba_rule'
+curl -fsS -H "Authorization: Bearer $MASTER_TOKEN" http://127.0.0.1:8080/v1/system/cluster-login-audit
+```
 
-Owner: platform on-call. Correlate the request/trace ID with the tenant and
-component health. Check recent release receipts and database connectivity.
-Do not retry mutations whose outcome is unknown; read their authoritative state.
+### 4. Noisy-Neighbor / Runaway Tenant Emergency Throttle & Pause
 
-## Management latency
+```bash
+npx @supacloud/admin gateway config --project_ref "$PROJECT_REF" --rate_limit_rps 10
+npx @supacloud/admin project pause --project_ref "$PROJECT_REF"
+curl -fsS http://127.0.0.1:9112/health
+```
 
-Owner: platform on-call. Compare database saturation, runtime pool pressure and
-recent changes. Inspect sampled spans without exporting tenant payloads.
+### 5. Disk Watermark (`> 80%`) Emergency Reclamation
 
-## Background failures
-
-Owner: platform on-call with application owner. Compare task attempts, runtime
-status and authorization failures. Reconcile durable command receipts before
-retrying a job with external side effects.
-
-## Queue delay
-
-Owner: platform on-call. Check worker liveness, tenant concurrency limits and
-retry storms. Increase capacity only after confirming shared-resource headroom.
-
-## Backup freshness
-
-Owner: platform on-call. Confirm `supacloud_backup_inventory_available` and the
-latest pgBackRest inventory first. A missing inventory is not equivalent to an
-empty backup set. If freshness exceeds one hour, stop treating the project as
-recoverable, inspect the backup job, repository access and WAL retention, and
-record the last confirmed backup timestamp in the incident. Do not report PITR
-readiness from configuration alone.
-
-## Restore failure
-
-Owner: platform on-call with the recovery owner. Read the signed restore-drill
-receipt and preserve any `running` or `outcome_unknown` receipt. Do not reuse a
-drill ID or automatically retry a non-idempotent restore. A successful command
-without verified database, object, secret, permission and application canaries
-is not a successful recovery drill.
-
-## Log ingestion delay
-
-Owner: platform on-call. Compare the collector's last successful read with
-journald and project function log files. Check collector liveness, VictoriaLogs
-write errors, disk pressure and retention. Request and task tracing remains
-authoritative only for the time range that was actually ingested; do not fill
-gaps with inferred spans.
-
-## Deployment unknown outcome
-
-Owner: platform on-call. Read the mutation receipt, active runtime, route and
-deployment evidence before taking another action. `unknown` and `incomplete`
-are operational states, not success. Reconcile an interrupted activation through
-the explicit reconcile endpoint, and never replay a non-idempotent activation
-just because the original response was lost.
+```bash
+df -h /pg/data /var/lib/supacloud /var/log
+npx @supacloud/admin platform gc_plan && npx @supacloud/admin platform gc_apply
+sudo bash scripts/lib/platformd_exec.sh task-output-retention
+```

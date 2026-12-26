@@ -78,7 +78,7 @@ pub struct ImgproxyConfig {
     pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
-    pub onnx_threads: usize,
+    pub candle_threads: usize,
     pub object_detection_confidence: f32,
     pub keep_c2pa: bool,
     pub watermark_font_path: Option<String>,
@@ -92,7 +92,7 @@ pub struct ImgproxyConfig {
     pub auto_avif: bool,
     pub enforce_avif: bool,
     pub preserve_hdr: bool,
-    pub enable_onnx: bool,
+    pub enable_candle: bool,
     pub object_detection_net_type: String,
     pub object_detection_net_size: u32,
     pub object_detection_nms_threshold: f32,
@@ -130,8 +130,6 @@ pub struct ImgproxyConfig {
     pub max_chained_pipelines: usize,
     pub video_thumbnail_second: f64,
     pub video_thumbnail_keyframes: bool,
-    pub legacy_compat_prefix: String,
-    pub legacy_compat_source: String,
 }
 
 impl Default for ImgproxyConfig {
@@ -203,7 +201,7 @@ impl Default for ImgproxyConfig {
             internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
-            onnx_threads: 1,
+            candle_threads: 1,
             object_detection_confidence: 0.2,
             keep_c2pa: false,
             watermark_font_path: None,
@@ -217,7 +215,7 @@ impl Default for ImgproxyConfig {
             auto_avif: false,
             enforce_avif: false,
             preserve_hdr: false,
-            enable_onnx: false,
+            enable_candle: false,
             object_detection_net_type: "yolov8".to_string(),
             object_detection_net_size: 416,
             object_detection_nms_threshold: 0.4,
@@ -255,8 +253,6 @@ impl Default for ImgproxyConfig {
             max_chained_pipelines: 0,
             video_thumbnail_second: 0.0,
             video_thumbnail_keyframes: false,
-            legacy_compat_prefix: String::new(),
-            legacy_compat_source: String::new(),
         }
     }
 }
@@ -532,9 +528,9 @@ impl ImgproxyConfig {
             ],
             "",
         );
-        let enable_onnx = bool_env_opt("IMGPROXY_ENABLE_ONNX").unwrap_or(false);
+        let enable_candle = bool_env_opt("IMGPROXY_ENABLE_CANDLE").unwrap_or(false);
         let object_detection_classes_path = env_str("IMGPROXY_OBJECT_DETECTION_CLASSES", "");
-        let (object_class_names, object_class_weights) = if enable_onnx {
+        let (object_class_names, object_class_weights) = if enable_candle {
             load_class_file(
                 "IMGPROXY_OBJECT_DETECTION_CLASSES",
                 &object_detection_classes_path,
@@ -544,7 +540,7 @@ impl ImgproxyConfig {
             (Vec::new(), Vec::new())
         };
         let classification_classes_path = env_str("IMGPROXY_CLASSIFICATION_CLASSES", "");
-        let (classification_class_names, _) = if enable_onnx {
+        let (classification_class_names, _) = if enable_candle {
             load_class_file(
                 "IMGPROXY_CLASSIFICATION_CLASSES",
                 &classification_classes_path,
@@ -691,7 +687,7 @@ impl ImgproxyConfig {
             },
             object_detection_model_path: detection_net,
             classification_model_path: classification_net,
-            onnx_threads: int_env("IMGPROXY_ONNX_THREADS", 1).max(1) as usize,
+            candle_threads: int_env("IMGPROXY_CANDLE_THREADS", 1).max(1) as usize,
             object_detection_confidence: (float_env(
                 "IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD",
                 float_env("IMGPROXY_OBJECT_DETECTION_CONFIDENCE", 0.2),
@@ -716,7 +712,7 @@ impl ImgproxyConfig {
                 || bool_env("IMGPROXY_ENABLE_AVIF_DETECTION", false),
             enforce_avif: bool_env("IMGPROXY_ENFORCE_AVIF", false),
             preserve_hdr: bool_env("IMGPROXY_PRESERVE_HDR", false),
-            enable_onnx,
+            enable_candle,
             object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolov8")
                 .to_ascii_lowercase(),
             object_detection_net_size: int_env(
@@ -790,53 +786,7 @@ impl ImgproxyConfig {
             max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
-            legacy_compat_prefix: env_str("IMGPROXY_LEGACY_COMPAT_PREFIX", "")
-                .trim()
-                .trim_end_matches('/')
-                .to_string(),
-            legacy_compat_source: env_str("IMGPROXY_LEGACY_COMPAT_SOURCE", "")
-                .trim()
-                .trim_end_matches('/')
-                .to_string(),
         };
-        if config.legacy_compat_prefix.is_empty() != config.legacy_compat_source.is_empty() {
-            return Err(ImgproxyConfigError(
-                "IMGPROXY_LEGACY_COMPAT_PREFIX and IMGPROXY_LEGACY_COMPAT_SOURCE must be set together".to_string(),
-            ));
-        }
-        if !config.legacy_compat_prefix.is_empty() {
-            let prefix = config.legacy_compat_prefix.as_str();
-            if !prefix.starts_with('/')
-                || prefix.contains("//")
-                || prefix.contains('{')
-                || prefix.contains('}')
-                || prefix.contains('*')
-                || prefix.chars().any(char::is_whitespace)
-            {
-                return Err(ImgproxyConfigError(format!(
-                    "Invalid IMGPROXY_LEGACY_COMPAT_PREFIX: {prefix} (expected a path like /media)"
-                )));
-            }
-            if prefix == "/health"
-                || prefix == "/healthcheck"
-                || prefix == "/metrics"
-                || prefix == "/media"
-                || prefix.starts_with("/media/")
-            {
-                return Err(ImgproxyConfigError(format!(
-                    "IMGPROXY_LEGACY_COMPAT_PREFIX cannot use reserved prefix: {prefix}"
-                )));
-            }
-            if !config.legacy_compat_source.contains("://")
-                || config.legacy_compat_source.contains('?')
-                || config.legacy_compat_source.contains('#')
-                || config.legacy_compat_source.chars().any(char::is_whitespace)
-            {
-                return Err(ImgproxyConfigError(
-                    "IMGPROXY_LEGACY_COMPAT_SOURCE must be an absolute source URL without query or fragment".to_string(),
-                ));
-            }
-        }
         if !matches!(
             config.cache_tags_format.as_str(),
             "all" | "cloudfront" | "cloudflare" | "none"
@@ -940,11 +890,13 @@ impl ImgproxyConfig {
 
 impl ImgproxyConfig {
     pub fn object_detection_ready(&self) -> bool {
-        cfg!(feature = "onnx") && self.enable_onnx && !self.object_detection_model_path.is_empty()
+        cfg!(feature = "candle")
+            && self.enable_candle
+            && !self.object_detection_model_path.is_empty()
     }
 
     pub fn classification_ready(&self) -> bool {
-        cfg!(feature = "onnx") && self.enable_onnx && !self.classification_model_path.is_empty()
+        cfg!(feature = "candle") && self.enable_candle && !self.classification_model_path.is_empty()
     }
 }
 
@@ -980,7 +932,7 @@ mod tests {
         );
     }
     #[test]
-    fn default_onnx_preprocess_and_confidence_match_env_defaults() {
+    fn default_candle_preprocess_and_confidence_match_env_defaults() {
         let default = ImgproxyConfig::default();
         assert_eq!(default.object_detection_net_type, "yolov8");
         assert_eq!(default.object_detection_confidence, 0.2);
@@ -996,31 +948,31 @@ mod tests {
     }
 
     #[test]
-    fn onnx_requires_explicit_enable_even_with_model_paths() {
+    fn candle_requires_explicit_enable_even_with_model_paths() {
         let keys = [
             "IMGPROXY_OBJECT_DETECTION_NET",
             "IMGPROXY_CLASSIFICATION_NET",
-            "IMGPROXY_ENABLE_ONNX",
+            "IMGPROXY_ENABLE_CANDLE",
         ];
         for key in keys {
             std::env::remove_var(key);
         }
-        std::env::set_var("IMGPROXY_OBJECT_DETECTION_NET", "/tmp/model.onnx");
-        std::env::set_var("IMGPROXY_CLASSIFICATION_NET", "/tmp/classifier.onnx");
+        std::env::set_var("IMGPROXY_OBJECT_DETECTION_NET", "/tmp/model.safetensors");
+        std::env::set_var("IMGPROXY_CLASSIFICATION_NET", "/tmp/classifier.safetensors");
         let disabled = ImgproxyConfig::from_env().expect("config");
-        assert!(!disabled.enable_onnx);
+        assert!(!disabled.enable_candle);
         assert!(!disabled.object_detection_ready());
         assert!(!disabled.classification_ready());
 
-        std::env::set_var("IMGPROXY_ENABLE_ONNX", "1");
+        std::env::set_var("IMGPROXY_ENABLE_CANDLE", "1");
         let enabled = ImgproxyConfig::from_env().expect("config");
-        assert!(enabled.enable_onnx);
-        assert!(enabled.object_detection_ready() == cfg!(feature = "onnx"));
-        assert!(enabled.classification_ready() == cfg!(feature = "onnx"));
+        assert!(enabled.enable_candle);
+        assert!(enabled.object_detection_ready() == cfg!(feature = "candle"));
+        assert!(enabled.classification_ready() == cfg!(feature = "candle"));
 
-        std::env::set_var("IMGPROXY_ENABLE_ONNX", "0");
+        std::env::set_var("IMGPROXY_ENABLE_CANDLE", "0");
         let overridden = ImgproxyConfig::from_env().expect("config");
-        assert!(!overridden.enable_onnx);
+        assert!(!overridden.enable_candle);
 
         for key in keys {
             std::env::remove_var(key);

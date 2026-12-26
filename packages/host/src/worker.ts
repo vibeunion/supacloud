@@ -1,5 +1,6 @@
 import { PendingWorkRegistry } from "@supacloud/app/pending-work";
 import { executeBunNativeJob as executeJob } from "./bun-native.js";
+import { isNonRetryableAspectProtocolError } from "./command-errors.js";
 import type { CompiledJob, CompiledModule, JobExecutor } from "./runtime-core.js";
 import type { ExecutionObserver } from "./execution.js";
 
@@ -469,7 +470,7 @@ export function createQueueWorkerTransport<
         : 1;
       const failure = workerFailureMessage(error);
       const maxAttempts = policy.maxAttempts;
-      if (attempt < maxAttempts) {
+      if (attempt < maxAttempts && !isNonRetryableAspectProtocolError(error)) {
         if (typeof queue.release !== "function") {
           throw new TypeError("Queue worker retry requires queue release support");
         }

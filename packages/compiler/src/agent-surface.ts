@@ -1,3 +1,8 @@
+import {
+  collectEffectiveContractSpecs,
+  resolveRouteContractProjection,
+  type ContractValidatorSpec,
+} from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
 import type { ApplicationGraph, CommandNode, ControllerNode, ModuleNode, RouteNode } from "./types";
@@ -28,6 +33,16 @@ export interface ModelContextPropertySchema {
   readonly description?: string;
   readonly enum?: readonly string[];
   readonly required?: boolean;
+  readonly format?: string;
+  readonly pattern?: string;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly exclusiveMinimum?: number;
+  readonly exclusiveMaximum?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly properties?: Readonly<Record<string, Record<string, unknown>>>;
+  readonly requiredProperties?: readonly string[];
 }
 
 export interface ModelContextInputSchema {
@@ -74,6 +89,8 @@ export interface AgentSurfaceOptions {
   readonly llmsTxtPath?: string;
   readonly openapiPath?: string;
   readonly catalog?: DataCatalogDocument;
+  /** Optional compile-time contract validator specifications projected onto tool inputSchema definitions. */
+  readonly contracts?: readonly ContractValidatorSpec[];
   /** Optional granted permissions whitelist used to prune unauthorized operations at runtime. */
   readonly allowedPermissions?: readonly string[];
   /** Host-provided browser runtime tool names advertised in llms.txt; defaults to the svadmin/WebMCP surface. */
@@ -239,7 +256,49 @@ function collectResolvedRoutes(
   return items;
 }
 
-function buildRouteToolSchema(item: ResolvedRouteSurface): ModelContextInputSchema {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUnknownList(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function applyOverlayToModelContextProperty(
+  base: ModelContextPropertySchema,
+  overlay: Readonly<Record<string, unknown>> | undefined,
+): ModelContextPropertySchema {
+  if (!overlay) return base;
+  const overlayEnum = isUnknownList(overlay["enum"])
+    ? overlay["enum"].map((v: unknown) => String(v))
+    : undefined;
+  const inferredType = overlay["type"] === "integer"
+    ? "integer"
+    : (overlay["minimum"] !== undefined
+      || overlay["maximum"] !== undefined
+      || overlay["exclusiveMinimum"] !== undefined
+      || overlay["exclusiveMaximum"] !== undefined)
+      ? "number"
+      : base.type;
+  return {
+    ...base,
+    type: inferredType,
+    ...(overlayEnum && overlayEnum.length > 0 ? { enum: overlayEnum } : {}),
+    ...(typeof overlay["format"] === "string" ? { format: overlay["format"] } : {}),
+    ...(typeof overlay["pattern"] === "string" ? { pattern: overlay["pattern"] } : {}),
+    ...(typeof overlay["minimum"] === "number" ? { minimum: overlay["minimum"] } : {}),
+    ...(typeof overlay["maximum"] === "number" ? { maximum: overlay["maximum"] } : {}),
+    ...(typeof overlay["exclusiveMinimum"] === "number" ? { exclusiveMinimum: overlay["exclusiveMinimum"] } : {}),
+    ...(typeof overlay["exclusiveMaximum"] === "number" ? { exclusiveMaximum: overlay["exclusiveMaximum"] } : {}),
+    ...(typeof overlay["minLength"] === "number" ? { minLength: overlay["minLength"] } : {}),
+    ...(typeof overlay["maxLength"] === "number" ? { maxLength: overlay["maxLength"] } : {}),
+  };
+}
+
+function buildRouteToolSchema(
+  item: ResolvedRouteSurface,
+  effectiveContractSpecs: readonly ContractValidatorSpec[],
+): ModelContextInputSchema {
   const properties: Record<string, ModelContextPropertySchema> = {};
   const required: string[] = [];
 
@@ -248,33 +307,77 @@ function buildRouteToolSchema(item: ResolvedRouteSurface): ModelContextInputSche
     ...(item.fullPath.endsWith("/*") ? ["*"] : []),
     ...(item.route.pathParams ?? []),
   ]);
-  for (const param of [...pathParams].sort()) {
-    if (!param) continue;
-    properties[param] = {
-      type: "string",
-      description: `URL path parameter '${param}'`,
-    };
-    required.push(param);
-  }
-
   const queryParams = new Set<string>([
     ...(item.route.queryBindings ?? []),
     ...(item.route.handlerParams ?? [])
       .filter((hp): hp is typeof hp & { bindingName: string } => hp.kind === "query" && hp.bindingName !== undefined)
       .map((hp) => hp.bindingName),
   ]);
+
+  const contractProjection = effectiveContractSpecs.length > 0
+    ? resolveRouteContractProjection({
+        module: item.module,
+        controller: item.controller,
+        route: item.route,
+        effectiveSpecs: effectiveContractSpecs,
+        ...(item.command
+          ? { boundCommandName: item.command.name, boundCommandClassName: item.command.className }
+          : {}),
+        pathParamNames: [...pathParams],
+        queryParamNames: [...queryParams],
+        hasBody: item.route.body !== undefined,
+      })
+    : undefined;
+
+  for (const param of [...pathParams].sort()) {
+    if (!param) continue;
+    properties[param] = applyOverlayToModelContextProperty(
+      {
+        type: "string",
+        description: `URL path parameter '${param}'`,
+      },
+      contractProjection?.paramConstraints[param],
+    );
+    required.push(param);
+  }
+
+  if (contractProjection) {
+    for (const qKey of Object.keys(contractProjection.queryConstraints)) queryParams.add(qKey);
+    for (const qReq of contractProjection.queryRequired) queryParams.add(qReq);
+  }
   for (const queryName of [...queryParams].sort()) {
     if (!queryName || properties[queryName] !== undefined) continue;
-    properties[queryName] = {
-      type: "string",
-      description: `URL query parameter '${queryName}'`,
-    };
+    properties[queryName] = applyOverlayToModelContextProperty(
+      {
+        type: "string",
+        description: `URL query parameter '${queryName}'`,
+      },
+      contractProjection?.queryConstraints[queryName],
+    );
+    if (contractProjection?.queryRequired.has(queryName) && !required.includes(queryName)) {
+      required.push(queryName);
+    }
   }
 
   if (item.route.body !== undefined) {
+    const bodyOverlay = contractProjection?.bodyOverlaySchema;
+    const rawOverlayProps = bodyOverlay && isPlainObject(bodyOverlay["properties"])
+      ? bodyOverlay["properties"]
+      : undefined;
+    const cleanOverlayProps: Record<string, Record<string, unknown>> = {};
+    if (rawOverlayProps) {
+      for (const [k, v] of Object.entries(rawOverlayProps)) {
+        if (isPlainObject(v)) cleanOverlayProps[k] = v;
+      }
+    }
+    const overlayRequired = bodyOverlay && isUnknownList(bodyOverlay["required"])
+      ? bodyOverlay["required"].filter((r: unknown): r is string => typeof r === "string")
+      : [];
     properties["body"] = {
       type: "object",
       description: `JSON request payload conforming to schema '${item.route.body}'`,
+      ...(Object.keys(cleanOverlayProps).length > 0 ? { properties: cleanOverlayProps } : {}),
+      ...(overlayRequired.length > 0 ? { requiredProperties: overlayRequired } : {}),
     };
     required.push("body");
   }
@@ -328,6 +431,7 @@ export function buildCompilerModelContextManifest(
   const description = options.description ?? `${name} agent-ready capability and route manifest`;
   const llmsTxtPath = options.llmsTxtPath ?? "/llms.txt";
   const resolvedRoutes = collectResolvedRoutes(graph, options.allowedPermissions);
+  const effectiveContractSpecs = collectEffectiveContractSpecs(graph, options.contracts);
   const usedToolNames = new Set<string>();
 
   const tools: ModelContextToolDescriptor[] = resolvedRoutes.map((item) => {
@@ -349,7 +453,7 @@ export function buildCompilerModelContextManifest(
       path: item.fullPath,
       module: item.module.name,
       command: item.command?.name ?? item.commandRef ?? null,
-      inputSchema: buildRouteToolSchema(item),
+      inputSchema: buildRouteToolSchema(item, effectiveContractSpecs),
       annotations: item.semantics,
     };
   });
@@ -425,6 +529,12 @@ export function renderCompilerLlmsTxt(
     "- Navigate directly via URL query parameters for filtering/sorting instead of simulating filter box clicks.",
     "- Separate form prefill (`fill_form`) from mutation commit (`submit_form`).",
     "- Never auto-execute operations marked `confirm-required` without explicit user approval.",
+    "",
+    "## Backend AOT & Monomorphic Codegen Rules",
+    "- Author backend code as Pure ESM + Strict TypeScript (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`); avoid `require()`, `module.exports`, and `exports.*` (`SC4253`).",
+    "- Prefer built-in / Pure-ESM AOT APIs: `Bun.password` over `bcrypt`/`bcryptjs`/`argon2`, `jose` over `jsonwebtoken`, `crypto.randomUUID()` / `Bun.randomUUIDv7()` over `uuid`/`cuid`, native `fetch` over `axios`/`got`/`node-fetch`, static `TypeBox` schemas over `ajv`/`joi`/`yup`, native `console.warn` / `@Deprecated` over `depd`, and `READ_CACHE_STORE_PORT` / `@Job` (PGMQ) over `ioredis`/`bullmq` (`SC4108` / `SC4253`).",
+    "- Under `publishAot: true` (`native-aot` / `strict`), keep third-party dependencies AOT-compatible (`SC4108`) and isolate unavoidable legacy adapters behind DI Ports (`allowModules`). For gradual migration, use Hybrid `publishAot: \"compatible\"` (`aotProfile: \"aot-compatible\"`) to run `--compile --aot --disallow-code-generation-from-strings=strict` while blocking hard eval/native-addon blockers as errors and warning on soft JS slow-paths, then inspect hot paths via `supacloud-compiler explain-aot`.",
+    "- Keep object shapes monomorphic for JSC Hidden Classes / Structure IDs (`SC4254`): emit object literal properties in a consistent canonical order across return branches and avoid `delete obj.prop` (initialize optional fields to `undefined` or use `compileCanonicalObjectMaterializer`).",
     "",
   );
 

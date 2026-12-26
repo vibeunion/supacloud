@@ -389,7 +389,7 @@ describe("auth CLI mutation contract", () => {
         const response = await callback(parsed);
 
         expect(requests).toEqual([{
-            path: "/v1/projects/project-a/config/auth",
+            path: "/v1/projects/project-a/auth/config",
             body: { jwt_expiry: 5400 },
         }]);
         expect(response.isError).toBeUndefined();
@@ -398,7 +398,7 @@ describe("auth CLI mutation contract", () => {
 
     test.each([
         ["update_settings", "/v1/projects/project-a/auth/config"],
-        ["update_config", "/v1/projects/project-a/config/auth"],
+        ["update_config", "/v1/projects/project-a/auth/config"],
     ])("returns a machine-readable persisted failure for %s", async (action, expectedPath) => {
         const responseSecret = "must-not-be-printed";
         const requests: string[] = [];

@@ -43,7 +43,7 @@ interface DispatchOptions {
   functionPath: string;
   projectRoot: string;
   projectRef: string;
-  framework?: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  framework?: "fetch" | "hono" | "sveltekit-function";
   capabilities?: {
     secrets?: string[];
     outbound_hosts?: string[];

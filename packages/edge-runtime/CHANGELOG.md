@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.53.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.52.0...edge-runtime-v0.53.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+
+## [0.52.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.51.1...edge-runtime-v0.52.0) (2026-12-24)
+
+
+### Features
+
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **control-bff:** restore legacy secrets, SQL and egress policy contracts ([#3388](https://github.com/vibeunion/supacloud/issues/3388)) ([bba43d6](https://github.com/vibeunion/supacloud/commit/bba43d6af7b1b1e2849df5c3db0546678dcd154d))
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
 ## [0.51.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.51.0...edge-runtime-v0.51.1) (2026-12-22)
 
 

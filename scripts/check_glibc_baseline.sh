@@ -3,7 +3,7 @@
 # the configured baseline (default: 2.28).
 #
 # Usage:
-#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern '*onnx*'] <file_or_dir>...
+#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern <glob>] <file_or_dir>...
 #
 # Exit codes:
 #   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked when --require-static is set)
@@ -22,7 +22,7 @@ Usage: bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static
 
 Scans Linux ELF binaries with readelf/objdump and fails if any referenced
 GLIBC_<major>.<minor> symbol version exceeds --max-glibc. With --require-static,
-fails if any binary references GLIBC symbols, PT_INTERP, or DT_NEEDED entries.
+any GLIBC symbol version reference is rejected (musl/static binaries pass).
 EOF
 }
 
@@ -185,17 +185,29 @@ for bin in "${FILES[@]}"; do
     versions="$(extract_glibc_versions "$bin")"
 
     if [[ "$REQUIRE_STATIC" == true ]]; then
+        if [[ -n "$versions" ]]; then
+            max_found="0.0"
+            while IFS= read -r ver; do
+                [[ -n "$ver" ]] || continue
+                if version_gt "$ver" "$max_found"; then
+                    max_found="$ver"
+                fi
+            done <<<"$versions"
+            echo "[FAIL] ${bin} -> dynamically linked against GLIBC_${max_found}; --require-static requires a static musl binary" >&2
+            failed=$((failed + 1))
+            continue
+        fi
         interp="$(extract_interp "$bin")"
         needed="$(extract_needed "$bin")"
-        if [[ -n "$versions" || -n "$interp" || -n "$needed" ]]; then
-            echo "[FAIL] ${bin} -> NOT fully static (glibc=$(echo "$versions" | tr '\n' ' ') interp=$(test -n "$interp" && echo yes || echo no) needed=$(test -n "$needed" && echo yes || echo no))" >&2
+        if [[ -n "$interp" || -n "$needed" ]]; then
+            echo "[FAIL] ${bin} -> NOT fully static (interp=$(test -n "$interp" && echo yes || echo no) needed=$(test -n "$needed" && echo yes || echo no)); --require-static requires a static musl binary" >&2
             if [[ -n "$needed" ]]; then
                 printf '%s\n' "$needed" | sed 's/^/  /' >&2
             fi
             failed=$((failed + 1))
-        else
-            echo "[PASS] ${bin} -> STATIC ELF (zero glibc / zero dynamic linker)"
+            continue
         fi
+        echo "[PASS] ${bin} -> STATIC ELF (zero glibc / zero dynamic linker)"
         continue
     fi
 

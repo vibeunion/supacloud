@@ -288,7 +288,7 @@ test("generated client validates structured JSON constraints and local refs", as
             method: "GET",
             path: "/structured",
             handler: "structured",
-            response: "Result",
+            responses: { "200": "Result" },
           }],
         }],
       }],
@@ -339,7 +339,7 @@ test("generated client decodes Type.Module recursive references at every depth",
       modules: [{ ...baseModule, controllers: [{
         ...baseController,
         schemaImports: { Node: "src/contracts" },
-        routes: [{ method: "GET", path: "/tree", handler: "tree", response: "Node" }],
+        routes: [{ method: "GET", path: "/tree", handler: "tree", responses: { "200": "Node" } }],
       }] }],
     };
     await writeFixtureProject(root, {
@@ -373,7 +373,7 @@ test("generated client sends encoded Codec request values without re-encoding", 
       modules: [{ ...baseModule, controllers: [{
         ...baseController,
         schemaImports: { Body: "src/contracts", Query: "src/contracts", Result: "src/contracts" },
-        routes: [{ method: "POST", path: "/codec", handler: "codec", body: "Body", query: "Query", response: "Result" }],
+        routes: [{ method: "POST", path: "/codec", handler: "codec", body: "Body", query: "Query", responses: { "200": "Result" } }],
       }] }],
     };
     await writeFixtureProject(root, {

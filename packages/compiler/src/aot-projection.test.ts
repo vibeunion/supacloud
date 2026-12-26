@@ -117,7 +117,7 @@ function makeOrdersModuleSource(returnProvenanceBacked: boolean): string {
     "",
     '  @Get("/manual-health", {',
     "    effect: false,",
-    "    response: HealthFastDto,",
+    "    responses: { 200: HealthFastDto },",
     '    contract: { response: "trusted-json", evidence: "orders.health.bench.ts" },',
     "  })",
     "  getHealth(): { ok: boolean } {",
@@ -159,7 +159,6 @@ describe("P0-P2 AOT & Streaming Field-Trust Projections", () => {
         outDir,
         zmodel: "schema.zmodel",
         generateTrustAxioms: true,
-        hostTarget: "bun-native",
         requireStaticAot: true,
         requireRouteContracts: true,
         strict: false,
@@ -239,7 +238,6 @@ describe("P0-P2 AOT & Streaming Field-Trust Projections", () => {
         outDir,
         zmodel: "schema.zmodel",
         generateTrustAxioms: true,
-        hostTarget: "bun-native",
         requireRouteContracts: true,
         strict: false,
       });
@@ -286,7 +284,6 @@ describe("P0-P2 AOT & Streaming Field-Trust Projections", () => {
         outDir,
         zmodel: "schema.zmodel",
         generateOpenApi: true,
-        hostTarget: "bun-native",
         requireRouteContracts: true,
         strict: false,
       });
@@ -324,7 +321,6 @@ describe("P0-P2 AOT & Streaming Field-Trust Projections", () => {
           outDir,
           zmodel: "schema.zmodel",
           generateOpenApi: true,
-          hostTarget: "bun-native",
           requireRouteContracts: true,
           strict: false,
         },
@@ -342,7 +338,6 @@ describe("P0-P2 AOT & Streaming Field-Trust Projections", () => {
         zmodel: "schema.zmodel",
         generateOpenApi: true,
         openApi: { includeAotMetadata: true },
-        hostTarget: "bun-native",
         requireRouteContracts: true,
         strict: false,
       });

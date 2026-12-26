@@ -28,7 +28,7 @@ const ACTIVATION_SCHEMA: &str = "supacloud.edge-function-activation.v1";
 const RELEASE_SCHEMA: &str = "supacloud.project-function-release.v1";
 const RELEASE_FILE: &str = ".project-release.json";
 const VERSION_METADATA_FILE: &str = ".supacloud-version.json";
-const LEGACY_ACTIVATION_ID: &str = "legacy";
+const UNINITIALIZED_ACTIVATION_ID: &str = "00000000-0000-4000-8000-000000000000";
 const MAX_FUNCTION_CODE_BYTES: usize = 100 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,7 +235,7 @@ fn read_function_state(
 fn public_activation_id(authority: Option<&ActivationAuthority>) -> String {
     authority
         .map(|a| a.activation_id.clone())
-        .unwrap_or_else(|| LEGACY_ACTIVATION_ID.to_owned())
+        .unwrap_or_else(|| UNINITIALIZED_ACTIVATION_ID.to_owned())
 }
 
 fn function_config_projection(state: &FunctionState) -> Value {

@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/db-zenstack",
-  "version": "0.9.1",
+  "version": "0.11.2",
   "description": "Required ZenStack model adapter for the SupaCloud Vibecoding stack.",
   "type": "module",
   "main": "./dist/index.js",
@@ -29,7 +29,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/model.ts src/model-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/db --external @supacloud/db/model-contract --external @supacloud/contracts --external @zenstackhq/orm --external @zenstackhq/schema --external @zenstackhq/plugin-policy --external kysely --external @zenstackhq/language --external @zenstackhq/sdk",
+    "build:js": "bun build src/index.ts src/model.ts src/model-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/db --external @supacloud/db/runtime --external @supacloud/db/model-contract --external @supacloud/contracts --external @zenstackhq/orm --external @zenstackhq/schema --external @zenstackhq/plugin-policy --external kysely --external @zenstackhq/language --external @zenstackhq/sdk",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "test": "bun test",

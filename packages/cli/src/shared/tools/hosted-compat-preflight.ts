@@ -19,7 +19,7 @@ export interface PreflightFinding {
     hint?: string;
 }
 
-export type HostedCompatFunctionFramework = "fetch" | "elysia" | "hono" | "sveltekit-function";
+export type HostedCompatFunctionFramework = "fetch" | "hono" | "sveltekit-function";
 export type HostedCompatFunctionBytecode = "off" | "auto" | "required";
 
 export interface HostedCompatBackendFunctionCapabilities {
@@ -227,7 +227,6 @@ const BUILTIN_FUNCTION_ENV_VARS = new Set([
 
 const FUNCTION_FRAMEWORKS: readonly HostedCompatFunctionFramework[] = [
     "fetch",
-    "elysia",
     "hono",
     "sveltekit-function",
 ];

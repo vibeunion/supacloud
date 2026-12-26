@@ -73,7 +73,7 @@
               <span class="font-medium text-sm">{cfg.name}</span>
               <p class="text-[10px] text-muted-foreground">{cfg.description}</p>
             </div>
-            <span class="px-2.5 py-1 rounded-lg bg-brand/10 text-brand font-mono text-xs font-bold">{cfg.value}{cfg.unit ? ` ${cfg.unit}` : ''}</span>
+            <span class="px-2.5 py-1 rounded-lg bg-primary/10 text-primary font-mono text-xs font-bold">{cfg.value}{cfg.unit ? ` ${cfg.unit}` : ''}</span>
           </div>
         {/each}
       </div>

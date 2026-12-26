@@ -1,5 +1,14 @@
 # @supacloud/db
 
+## Entrypoint Boundaries (`@supacloud/db/runtime` vs `@supacloud/db/governance`)
+
+`@supacloud/db` separates deployed runtime database helpers from build-time/CLI governance and SQL AST tooling:
+
+- `@supacloud/db/runtime`: pure runtime primitives (`createPostgresCommandStore`, `isSafeDefinerSearchPath`, `createDatabaseAccessBoundary`, `defineReadQuery`, `createRpcClient`, `createPostgresWorkflowCheckpointStore`, and command/workflow SQL constants). Never imports `libpg-query`, `typescript`, or `node:fs`.
+- `@supacloud/db/bun` and `@supacloud/db/model-contract`: Bun SQL command/read host helpers and backend-neutral model/command ports.
+- `@supacloud/db/governance`: build-time/CLI governance, catalog reconciliation, SQL linting (`lintModule`/`lintSqlAst`), migration planning/rebasing, ZModel IR/RLS/ReBAC/data-plane codegen, and RPC source contract extraction.
+- `@supacloud/db`: backwards-compatible barrel re-exporting both `./runtime` and `./governance`. Runtime adapters and deployed backend code should prefer `@supacloud/db/runtime` so bundlers never traverse build-time governance modules.
+
 ## Reverse Adoption and Role Guards
 
 `reverseDatabase(executor, schemas)` captures a review-only catalog/column
@@ -11,7 +20,7 @@ executing it. Review privileged function entrypoints independently.
 
 The project CLI exposes `db reverse`, `db diff`, `db plan`, `db apply`,
 `db role_check` and `db role_sql`. See
-[Database Adoption Workflow](../../docs/database-adoption-workflow.md) for the
+[Database Adoption Workflow](../../docs/database-governance.md) for the
 manual declarative SQL baseline boundary, exact-digest approval and existing-ledger
 delivery. These commands do not provide automatic production synchronization
 or down migrations.
@@ -94,7 +103,18 @@ platform-owned Bun SQL pool from its runtime settings. Pass `host.pool` to
 `createBunCommandDatabase`; application modules receive only their injected
 database port and never read or parse `DATABASE_URL`. Call `host.close()` during
 shutdown. The helper supports both `DATABASE_URL` and the private Unix socket
-settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`).
+settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`). It
+enforces a non-empty, valid database name, rejects URL fragments and unknown
+query parameters (built-in allowlist: `sslmode`, `application_name`,
+`connect_timeout`; extensible via `allowedQueryParams`), and verifies
+`expectedDatabase` / `SUPACLOUD_DB_EXPECTED_DATABASE` when configured. Pooled
+connections default to `max: 12`, `idleTimeout: 60`, `maxLifetime: 1800`,
+`connectionTimeout: 5`, and `closeTimeout: 5`. Managed runtimes can govern
+these through `SUPACLOUD_DB_POOL_MAX`, `SUPACLOUD_DB_IDLE_TIMEOUT`,
+`SUPACLOUD_DB_MAX_LIFETIME`, `SUPACLOUD_DB_CONNECTION_TIMEOUT`, and
+`SUPACLOUD_DB_CLOSE_TIMEOUT`; when `SHUTDOWN_TIMEOUT_MS` is set, `closeTimeout`
+is automatically derived and clamped to fit within the runtime shutdown budget.
+`idleTimeout` and `maxLifetime` can be overridden per host or disabled with `0`.
 This package contains transaction/receipt SQL, Workflow binding, row validation
 and input redaction. It does not own a recovery polling queue.
 
@@ -115,7 +135,7 @@ advance to reconciliation (external) or complete its Workflow (transactional).
 checks the current attempt, recorded tenant/actor/command, and original input.
 Keep its schema private and supply domain authorization, JSON-stable input/result
 decoders and a single-connection transaction adapter. Metadata cannot provide a
-distributed transaction. See [migration, deployment and recovery](../../docs/command-migration.md).
+distributed transaction. See [migration, deployment and recovery](../../docs/approval-durable.md).
 
 For reviewed deployment-time public SQL parameters, see
 [Controlled Migration Bindings](./MIGRATION_BINDINGS.md). This opt-in API preserves
@@ -138,7 +158,7 @@ db/
 
 ```ts
 import { createDatabaseAccessBoundary, defineDatabaseModule } from '@supacloud/db';
-import { requireTrustedIdentity } from '@supacloud/elysia';
+import { requireTrustedIdentity } from '@supacloud/host';
 
 export const casesModule = defineDatabaseModule({
   name: 'cases',
@@ -300,4 +320,4 @@ assessment, RPC contracts and freshness checks. Use `database.sources.json` to
 separate ZModel declarations, maintained function SQL, append-only migrations,
 derived contracts and audit output. `check` and `assess` never write or connect;
 `generate` only writes derived contracts and refuses changes to recorded migration
-history. See the repository's `docs/database-source-contracts.md` for adoption.
+history. See the repository's `docs/database-governance.md` for adoption.

@@ -91,7 +91,22 @@
     {
       "name": "ApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+    },
+    {
+      "name": "AspectHttpErrorDetail",
+      "kind": "type",
+      "signature": "export interface AspectHttpErrorDetail {\n    readonly path: string;\n    readonly message: string;\n    readonly checkId?: string;\n}"
+    },
+    {
+      "name": "AspectHttpErrorResolution",
+      "kind": "type",
+      "signature": "export interface AspectHttpErrorResolution {\n    readonly status: number;\n    readonly code: AspectProtocolErrorCode;\n    readonly message: string;\n    readonly details?: readonly AspectHttpErrorDetail[];\n}"
+    },
+    {
+      "name": "AspectProtocolErrorCode",
+      "kind": "type",
+      "signature": "export type AspectProtocolErrorCode = \"ASPECT_PRECONDITION_FAILED\" | \"ASPECT_POSTCONDITION_FAILED\" | \"ASPECT_CACHE_IDENTITY_REQUIRED\" | \"ROUTE_PERMISSION_DENIED\" | \"ROUTE_PERMISSION_MISSING\" | \"ASPECT_RATE_LIMITED\" | \"ASPECT_BULKHEAD_REJECTED\" | \"ASPECT_CIRCUIT_OPEN\" | \"ASPECT_TIMEOUT\";"
     },
     {
       "name": "assertApplicationHost",
@@ -102,6 +117,21 @@
       "name": "assertFeatureTransition",
       "kind": "value",
       "signature": "export declare function assertFeatureTransition<Spec extends FeatureTransitionSpec>(spec: Spec, state: string, event: string): Spec[\"states\"][number];"
+    },
+    {
+      "name": "assertNativeCommandGovernanceReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeCommandGovernanceReady(compiled: BunNativeCompiledModule, governance: BunNativeCommandGovernance | undefined, executor: BunNativeCommandExecutor | undefined): void;"
+    },
+    {
+      "name": "assertNativeProductionReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeProductionReady<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): void;"
+    },
+    {
+      "name": "assertProductionApplicationReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeProductionReady<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): void;"
     },
     {
       "name": "assertResponseStatusDeclared",
@@ -156,7 +186,7 @@
     {
       "name": "BunNativeApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
       "name": "BunNativeAspect",
@@ -246,7 +276,7 @@
     {
       "name": "BunNativeCompiledRoute",
       "kind": "type",
-      "signature": "export interface BunNativeCompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    sse?: unknown;\n    ndjson?: unknown;\n    effect?: CompiledEffectDescriptor;\n    effectMode?: \"simple\";\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    invoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;\n    directInvokerPositional?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => unknown | Promise<unknown>;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
+      "signature": "export interface BunNativeCompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    sse?: unknown;\n    ndjson?: unknown;\n    effect?: CompiledEffectDescriptor;\n    effectMode?: \"simple\";\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    invoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;\n    positionalParamsScalarOnly?: boolean;\n    directInvokerPositional?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown, requestContext?: unknown) => unknown | Promise<unknown>;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
     },
     {
       "name": "BunNativeControllerInvokerTarget",
@@ -374,6 +404,16 @@
       "signature": "export type CommandAuthorizer = CommandRuntimeAuthorizer<CommandInvocation>;"
     },
     {
+      "name": "commandErrorCode",
+      "kind": "value",
+      "signature": "export declare function commandErrorCode(error: unknown): CommandErrorCode | undefined;"
+    },
+    {
+      "name": "commandErrorStatus",
+      "kind": "value",
+      "signature": "export declare function commandErrorStatus(code: CommandErrorCode): number;"
+    },
+    {
       "name": "CommandExecutor",
       "kind": "type",
       "signature": "export type CommandExecutor = CommandRuntimeMiddleware<CommandInvocation>;"
@@ -476,7 +516,7 @@
     {
       "name": "CompiledRoute",
       "kind": "type",
-      "signature": "export interface CompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    sse?: unknown;\n    ndjson?: unknown;\n    effect?: CompiledEffectDescriptor;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    invoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;\n    directInvokerPositional?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => unknown | Promise<unknown>;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
+      "signature": "export interface CompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    sse?: unknown;\n    ndjson?: unknown;\n    effect?: CompiledEffectDescriptor;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\" | \"sse\" | \"ndjson\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    invoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;\n    directInvokerPositional?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown, requestContext?: unknown) => unknown | Promise<unknown>;\n    positionalParamsScalarOnly?: boolean;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
     },
     {
       "name": "CompiledRouteDecoders",
@@ -701,7 +741,7 @@
     {
       "name": "createSupAuthRequestContext",
       "kind": "value",
-      "signature": "export declare function createSupAuthRequestContext(options: SupAuthContextOptions): (request: Request) => Promise<SupAuthRequestContext>;"
+      "signature": "export declare function createSupAuthRequestContext<TAccess extends SupAuthAccess = SupAuthAccess>(options: SupAuthContextOptions<TAccess>): (request: Request) => Promise<SupAuthRequestContext<TAccess>>;"
     },
     {
       "name": "createTestApp",
@@ -1047,6 +1087,11 @@
       "name": "isApplicationHost",
       "kind": "value",
       "signature": "export declare function isApplicationHost(value: unknown): value is CreatedApplicationHost;"
+    },
+    {
+      "name": "isNonRetryableAspectProtocolError",
+      "kind": "value",
+      "signature": "export declare function isNonRetryableAspectProtocolError(error: unknown): boolean;"
     },
     {
       "name": "isPublicApplicationError",
@@ -1409,6 +1454,11 @@
       "signature": "export declare function requireTrustedIdentity(requestContext: unknown): Required<Pick<TrustedRequestIdentity, \"subject\" | \"accessToken\">> & TrustedRequestIdentity;"
     },
     {
+      "name": "resolveAspectHttpError",
+      "kind": "value",
+      "signature": "export declare function resolveAspectHttpError(error: unknown): AspectHttpErrorResolution | undefined;"
+    },
+    {
       "name": "resolveClusterWorkerCount",
       "kind": "value",
       "signature": "export declare function resolveClusterWorkerCount(requested: number | \"auto\" | undefined, options?: {\n    readonly platform?: NodeJS.Platform;\n    readonly reusePort?: boolean;\n    readonly forceMultiWorker?: boolean;\n    readonly maxWorkers?: number;\n    readonly detectedParallelism?: number;\n}): {\n    readonly workerCount: number;\n    readonly reusePort: boolean;\n};"
@@ -1416,7 +1466,7 @@
     {
       "name": "ResponseMapSelector",
       "kind": "type",
-      "signature": "export type ResponseMapSelector = AppResponseMapSelector;"
+      "signature": "export type ResponseMapSelector = number | `${number}` | \"default\" | `${StatusFamily}${\"xx\" | \"XX\"}`;"
     },
     {
       "name": "responseSchemaForStatus",
@@ -1436,7 +1486,7 @@
     {
       "name": "RouteContractSchemas",
       "kind": "type",
-      "signature": "export type RouteContractSchemas = AppRouteContractSchemas;"
+      "signature": "export interface RouteContractSchemas {\n    body?: unknown | undefined;\n    params?: unknown | undefined;\n    query?: unknown | undefined;\n    headers?: unknown | undefined;\n    cookie?: unknown | undefined;\n    responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;\n    sse?: unknown | undefined;\n    ndjson?: unknown | undefined;\n}"
     },
     {
       "name": "runCompiledEffect",
@@ -1511,17 +1561,17 @@
     {
       "name": "SupAuthContextOptions",
       "kind": "type",
-      "signature": "export interface SupAuthContextOptions {\n    issuer: string;\n    audience: string;\n    clientId: string;\n    projectId: string;\n    jwksUrl: string;\n    algorithms?: readonly (\"ES256\" | \"RS256\")[];\n    keyResolver?: JWTVerifyGetKey;\n    resolveAccess(identity: Readonly<SupAuthIdentity>, request: Request): Promise<SupAuthAccess | null>;\n}"
+      "signature": "export interface SupAuthContextOptions<TAccess extends SupAuthAccess = SupAuthAccess> {\n    issuer: string;\n    audience: string;\n    clientId: string;\n    projectId: string;\n    jwksUrl: string;\n    algorithms?: readonly (\"ES256\" | \"RS256\")[];\n    keyResolver?: JWTVerifyGetKey;\n    resolveAccess(identity: Readonly<SupAuthIdentity>, request: Request, claims: Readonly<Record<string, unknown>>): Promise<TAccess | null>;\n}"
     },
     {
       "name": "SupAuthIdentity",
       "kind": "type",
-      "signature": "export interface SupAuthIdentity extends TrustedRequestIdentity {\n    authenticated: true;\n    subject: string;\n    issuer: string;\n    clientId: string;\n}"
+      "signature": "export interface SupAuthIdentity extends TrustedRequestIdentity {\n    authenticated: true;\n    subject: string;\n    issuer: string;\n    clientId: string;\n    sessionId?: string;\n}"
     },
     {
       "name": "SupAuthRequestContext",
       "kind": "type",
-      "signature": "export interface SupAuthRequestContext extends SupaCloudRequestContext {\n    identity: SupAuthIdentity;\n    access: Readonly<SupAuthAccess>;\n}"
+      "signature": "export interface SupAuthRequestContext<TAccess extends SupAuthAccess = SupAuthAccess> extends SupaCloudRequestContext {\n    identity: SupAuthIdentity;\n    access: Readonly<TAccess>;\n}"
     },
     {
       "name": "t",

@@ -28,8 +28,7 @@ export default defineConfig({
 			'clsx',
 			'tailwind-merge',
 			'svelte-i18n',
-			'mode-watcher',
-			'next-themes'
+			'mode-watcher'
 		],
 		// @svadmin/core publishes Svelte TypeScript source code; bypass pre-bundling and pass to Svelte compiler.
 		exclude: ['bun', 'bun:sql', 'monaco-editor', '@svadmin/core']

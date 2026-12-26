@@ -103,8 +103,8 @@ pub(super) async fn persist_tus_upload_meta(upload: &TusUpload) -> std::io::Resu
         ));
     };
     tokio::fs::create_dir_all(parent).await?;
-    let payload = serde_json::to_vec(&PersistedTusUploadMeta::from(upload))
-        .map_err(std::io::Error::other)?;
+    let payload =
+        serde_json::to_vec(&PersistedTusUploadMeta::from(upload)).map_err(std::io::Error::other)?;
     let tmp_path = parent.join(format!(".{}.meta.tmp-{}", upload.id, Uuid::new_v4()));
 
     #[cfg(unix)]

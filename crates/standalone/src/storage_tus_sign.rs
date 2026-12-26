@@ -290,13 +290,29 @@ async fn stream_body_into_spool_at(
         .write(true)
         .open(spool_path)
         .await
-        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
-    file.set_len(start_offset)
-        .await
-        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
+        .map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolError",
+                e.to_string(),
+            )
+        })?;
+    file.set_len(start_offset).await.map_err(|e| {
+        storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolError",
+            e.to_string(),
+        )
+    })?;
     file.seek(std::io::SeekFrom::Start(start_offset))
         .await
-        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
+        .map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolError",
+                e.to_string(),
+            )
+        })?;
 
     let mut writer = BufWriter::with_capacity(TUS_STREAM_BUFFER_BYTES, file);
     let mut chunk_written = 0u64;

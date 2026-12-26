@@ -60,6 +60,8 @@ psql -v ON_ERROR_STOP=1 \
   --dbname "$POSTGRES_DB" \
   -v cron_database="$POSTGRES_DB" <<'SQL'
 ALTER SYSTEM SET cron.database_name = :'cron_database';
+ALTER SYSTEM SET max_connections = '300';
+ALTER SYSTEM SET reserved_connections = '10';
 ALTER SYSTEM SET wal_level = 'logical';
 ALTER SYSTEM SET max_wal_senders = '10';
 ALTER SYSTEM SET max_replication_slots = '10';

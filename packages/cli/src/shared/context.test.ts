@@ -465,20 +465,23 @@ describe("resolveSupaCloudContext", () => {
         });
     });
 
-    test("keeps legacy dotenv compatibility when process context is absent", () => {
+    test("ignores retired bare .env files when process context is absent", () => {
         const workspace = temporaryWorkspace();
-        const path = writeEnvironment(workspace, ".env", {
+        const configDir = temporaryWorkspace();
+        writeEnvironment(workspace, ".env", {
             SUPACLOUD_API_URL: "https://legacy.example.com",
             SUPACLOUD_API_TOKEN: "legacy-token",
             SUPACLOUD_PROJECT_REF: "legacy-ref",
         });
 
-        const context = resolveSupaCloudContext({}, workspace);
+        const context = resolveSupaCloudContext({ SUPACLOUD_CONFIG_DIR: configDir }, workspace);
 
         expect(context).toMatchObject({
-            source: "legacy_dotenv",
-            sourcePath: path,
-            projectRef: "legacy-ref",
+            source: "none",
+            sourcePath: null,
+            apiUrl: "",
+            apiToken: "",
+            projectRef: "",
         });
     });
 
@@ -619,8 +622,9 @@ describe("resolveSupaCloudContext", () => {
         expect(context.environmentVariables.VITE_ENV).toBe("staging");
     });
 
-    test("falls through to legacy dotenv when supacloud.json only declares application id", () => {
+    test("preserves supacloud.json application id while ignoring retired bare .env files", () => {
         const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
         writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
             application: { id: "orders" },
         }) + "\n");
@@ -630,12 +634,13 @@ describe("resolveSupaCloudContext", () => {
             SUPACLOUD_PROJECT_REF: "legacy-ref",
         });
 
-        const context = resolveSupaCloudContext({}, workspace);
+        const context = resolveSupaCloudContext({ SUPACLOUD_CONFIG_DIR: configDir }, workspace);
         expect(context).toMatchObject({
-            source: "legacy_dotenv",
-            apiUrl: "https://legacy.example.com",
-            apiToken: "legacy-token",
-            projectRef: "legacy-ref",
+            source: "none",
+            sourcePath: null,
+            apiUrl: "",
+            apiToken: "",
+            projectRef: "",
             applicationId: "orders",
         });
     });
@@ -705,18 +710,18 @@ describe("resolveSupaCloudContext", () => {
         });
 
         writeEnvironment(workspace, ".env", {
-            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_URL: "https://legacy.example.com",
             SUPACLOUD_PROJECT_REF: "proj_dotenv",
         });
-        const withPartialDotenv = resolveSupaCloudContext({
+        const withIgnoredDotenv = resolveSupaCloudContext({
             SUPACLOUD_CONFIG_DIR: configDir,
         }, workspace);
-        expect(withPartialDotenv).toMatchObject({
+        expect(withIgnoredDotenv).toMatchObject({
             source: "auth_store",
             credentialScope: "management",
             apiUrl: "https://studio.example.com",
             apiToken: "sc_cli_auth_fallback_token",
-            projectRef: "proj_dotenv",
+            projectRef: "proj_default",
         });
 
         // Explicit service_role without API token still stays project_application

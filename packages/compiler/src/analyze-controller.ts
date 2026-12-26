@@ -1,5 +1,5 @@
 import * as ts from "@supacloud/db/typescript";
-import type { ControllerNode, DependencyOptions, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
+import type { AspectRefNode, AspectSkipNode, ControllerFabricNode, ControllerNode, DependencyOptions, DiagnosticSuppressionNode, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { routeReturnProvenanceKey, routeSchemaGraphKey } from "./route-schema-aot";
@@ -17,10 +17,12 @@ import {
   booleanProp,
   canonicalRouteResponseSelector,
   classDeps,
+  collectInheritedClassAspects,
   decoratorArguments,
   decoratorName,
   decoratorsOf,
   descendantsOfKind,
+  extractClassHeritageContract,
   findDecorator,
   getProp,
   hasDestroyHook,
@@ -37,10 +39,14 @@ import {
   parameterName,
   parseAspectRefs,
   parseBindingOptions,
+  parseControllerFabric,
   parseInjectableOptions,
+  parseInlineContracts,
   parseObjectLiteralValues,
+  parseRequirePermissionDecorator,
   parseScopeProp,
   parseSkipAspects,
+  parseSuppressDiagnostics,
   propertyName,
   recordStaticRouteSchema,
   resolveDeclaration,
@@ -410,6 +416,7 @@ export async function parseProvider(
       ? await classDeps(cls, ctx)
       : { deps: [], dependencyOptions: [], optionalDeps: [], selfDeps: [], skipSelfDeps: [], hostDeps: [], functionalInjects: [], missing: false };
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
     if (missing) {
       warn(ctx, "missing-deps", `provider ${className} 的部分构造依赖无法静态解析`, file, line);
     }
@@ -427,8 +434,10 @@ export async function parseProvider(
       ...(hostDeps.length > 0 ? { hostDeps } : {}),
       ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasDestroyHook(cls) ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
+      ...(heritage ?? {}),
       exported: exportsSet.has(className),
       file,
       line,
@@ -483,6 +492,7 @@ export async function parseProvider(
       }
     }
     const injectable = cls ? await parseInjectableOptions(cls, ctx) : undefined;
+    const heritage = cls ? await extractClassHeritageContract(cls, ctx) : undefined;
     await validateProviderCompatibility(provideExpr, useClassExpr, "class", token, ctx, file, line, multi === true);
     return {
       token,
@@ -501,8 +511,10 @@ export async function parseProvider(
       ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
       ...(multi === undefined ? {} : { multi }),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasMethod(cls, "onDestroy") ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
+      ...(heritage ?? {}),
       exported: exportsSet.has(token),
       file,
       line,
@@ -1119,8 +1131,13 @@ export async function parseController(
   if (!decl) return undefined;
   const controllerDec = findDecorator(decl, "Controller");
   if (!controllerDec) return undefined;
+  const controllerClassName = decl.name?.text ?? "<anonymous>";
   let path: string = "/";
   let standalone: boolean | undefined;
+  let controllerFabric: ControllerFabricNode | undefined;
+  let controllerAspects: AspectRefNode[] = [];
+  let controllerSkipAspects: AspectSkipNode[] = [];
+  let controllerSuppressDiagnostics: DiagnosticSuppressionNode[] = [];
   const pathArg = decoratorArguments(controllerDec)[0];
   if (pathArg) {
     if (ts.isStringLiteral(pathArg)) {
@@ -1129,11 +1146,39 @@ export async function parseController(
       const p = stringLiteralProp(pathArg, "path");
       if (p) path = p;
       standalone = booleanProp(pathArg, "standalone");
+      controllerFabric = await parseControllerFabric(
+        getProp(pathArg, "fabric"),
+        controllerClassName,
+        decl.getSourceFile().fileName,
+        ctx,
+      );
+      const rawCtrlAspects = await parseAspectRefs(
+        getProp(pathArg, "aspects"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
+      controllerAspects = rawCtrlAspects.map((ref) => ({
+        ...ref,
+        binding: "explicit",
+        declaredBy: "controller",
+      }));
+      controllerSkipAspects = parseSkipAspects(
+        getProp(pathArg, "skipAspects"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
+      controllerSuppressDiagnostics = parseSuppressDiagnostics(
+        getProp(pathArg, "suppressDiagnostics"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
     }
   }
+  const inheritedControllerAspects = await collectInheritedClassAspects(decl, ctx);
 
   const { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing } = await classDeps(decl, ctx);
   const file = sourcePath(ctx.rootDir, decl.getSourceFile().fileName);
+  const controllerRebac = parseRequirePermissionDecorator(decl, file);
   if (missing) {
     warn(ctx, "missing-deps", `controller ${decl.name?.text} 的部分构造依赖无法静态解析`, file, lineOf(decl));
   }
@@ -1163,6 +1208,13 @@ export async function parseController(
         path: routePath,
         handler: propertyName(method.name),
       };
+      const routeRebac = parseRequirePermissionDecorator(method, file);
+      if (routeRebac) {
+        route.rebac = routeRebac;
+        if (routeRebac.permission) {
+          route.permission = routeRebac.permission;
+        }
+      }
       const signature = (await ctx.checker.getSignatureFromDeclaration(method));
       const returnType = (await signature?.getReturnType());
       const resultType = returnType && (await ctx.checker.typeToString(returnType));
@@ -1371,15 +1423,15 @@ export async function parseController(
         const legacyResponseExpr = (promoteSseShorthand || promoteNdjsonShorthand) ? undefined : rawResponseExpr;
         const sseExpr = promoteSseShorthand ? rawResponseExpr : rawSseExpr;
         const ndjsonExpr = promoteNdjsonShorthand ? rawResponseExpr : rawNdjsonExpr;
-        if (legacyResponseExpr !== undefined && responsesExpr !== undefined) {
+        if (legacyResponseExpr !== undefined) {
           ctx.diagnostics.push({
             severity: "error",
             code: "conflicting-route-response-schema",
             errorCode: "SC3026",
             file,
             line: lineOf(optionsObject),
-            message: `Route ${route.handler} declares both response and responses; choose the status-map responses field.`,
-            suggestion: "Remove response and represent the successful response as responses: { 200: Schema }.",
+            message: `Route ${route.handler} uses removed single-schema 'response'; declare an explicit status map in 'responses' instead.`,
+            suggestion: "Replace response: Schema with responses: { 200: Schema } (or run `supacloud-compiler migrate --write`).",
           });
         }
         if (sseExpr !== undefined && ndjsonExpr !== undefined) {
@@ -1390,16 +1442,6 @@ export async function parseController(
             line: lineOf(optionsObject),
             message: `Route ${route.handler} declares both sse and ndjson; a streaming route must choose one wire framing protocol.`,
             suggestion: "Declare either sse (text/event-stream) or ndjson (application/x-ndjson), not both.",
-          });
-        } else if ((sseExpr !== undefined || ndjsonExpr !== undefined) && legacyResponseExpr !== undefined) {
-          ctx.diagnostics.push({
-            severity: "error",
-            code: sseExpr !== undefined ? "conflicting-route-response-schema" : "conflicting-route-stream-schema",
-            ...(sseExpr !== undefined ? { errorCode: "SC3026" } : {}),
-            file,
-            line: lineOf(optionsObject),
-            message: `Route ${route.handler} declares ${sseExpr !== undefined ? "sse" : "ndjson"} alongside legacy response; use responses: { 401: ..., 404: ... } for pre-stream error status schemas instead.`,
-            suggestion: "Remove response and optionally declare non-2xx pre-flight error contracts in responses.",
           });
         }
         const contract = getProp(optionsObject, "contract");
@@ -1651,8 +1693,8 @@ export async function parseController(
           }
           }
         }
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          const schemaExpr = field === "response" ? legacyResponseExpr : getProp(optionsObject, field);
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
+          const schemaExpr = getProp(optionsObject, field);
           if (schemaExpr && ts.isIdentifier(schemaExpr)) {
             route[field] = nodeText(schemaExpr);
             const importPath = (await importPathOf(schemaExpr, ctx));
@@ -1991,12 +2033,24 @@ export async function parseController(
           `route ${httpMethod} ${routePath}`,
         ));
         if (aspects.length > 0) route.aspects = aspects;
+        const inlineContracts = await parseInlineContracts(
+          getProp(optionsObject, "contracts"),
+          ctx,
+          `route ${httpMethod} ${routePath}`,
+        );
+        if (inlineContracts.length > 0) route.contracts = inlineContracts;
         const skipAspects = parseSkipAspects(
           getProp(optionsObject, "skipAspects"),
           ctx,
           `route ${httpMethod} ${routePath}`,
         );
         if (skipAspects.length > 0) route.skipAspects = skipAspects;
+        const suppressDiagnostics = parseSuppressDiagnostics(
+          getProp(optionsObject, "suppressDiagnostics"),
+          ctx,
+          `route ${httpMethod} ${routePath}`,
+        );
+        if (suppressDiagnostics.length > 0) route.suppressDiagnostics = suppressDiagnostics;
       }
       if (routeGuards.length > 0) {
         route.guards = routeGuards;
@@ -2007,7 +2061,6 @@ export async function parseController(
       const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
       const hasOutputContract =
         isStreamingRoute
-        || route.response !== undefined
         || (route.responses !== undefined && Object.keys(route.responses).length > 0);
       if (returnType !== undefined && hasOutputContract && (!route.nativeResponse || isStreamingRoute)) {
         const streamMode: RouteStreamProvenanceMode =
@@ -2036,6 +2089,19 @@ export async function parseController(
           );
         }
       }
+      if (inheritedControllerAspects.length > 0 || controllerAspects.length > 0) {
+        route.aspects = [
+          ...inheritedControllerAspects.map((ref) => ({ ...ref })),
+          ...controllerAspects.map((ref) => ({ ...ref })),
+          ...(route.aspects ?? []),
+        ];
+      }
+      if (controllerSkipAspects.length > 0) {
+        const routeSkipByName = new Map<string, AspectSkipNode>();
+        for (const skip of controllerSkipAspects) routeSkipByName.set(skip.name, { ...skip });
+        for (const skip of route.skipAspects ?? []) routeSkipByName.set(skip.name, skip);
+        route.skipAspects = [...routeSkipByName.values()];
+      }
       routes.push(route);
     }
   }
@@ -2043,9 +2109,10 @@ export async function parseController(
   const hasOnDestroyFlag = hasDestroyHook(decl);
   const effectiveScope: Scope = injectable?.scope
     ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
+  const controllerHeritage = await extractClassHeritageContract(decl, ctx);
 
   return {
-    className: decl.name?.text ?? "<anonymous>",
+    className: controllerClassName,
     path,
     scope: effectiveScope,
     deps,
@@ -2058,6 +2125,12 @@ export async function parseController(
     ...(hostDeps.length > 0 ? { hostDeps } : {}),
     ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
     ...(standalone ? { standalone: true } : {}),
+    ...(controllerFabric ? { fabric: controllerFabric } : {}),
+    ...(controllerAspects.length > 0 ? { aspects: controllerAspects } : {}),
+    ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
+    ...(controllerSuppressDiagnostics.length > 0 ? { suppressDiagnostics: controllerSuppressDiagnostics } : {}),
+    ...(controllerRebac ? { rebac: controllerRebac } : {}),
+    ...controllerHeritage,
     routes,
     file,
     importPath: modulePath(ctx.rootDir, decl.getSourceFile().fileName),

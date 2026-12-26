@@ -3,18 +3,27 @@
  * No runtime reflection or container; all metadata is explicitly represented here and in generated code.
  */
 
+import type { AotDependencyPolicyConfig } from "./aot-compat-lint";
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
+import type { ContractFieldRuleSpec, ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
+import type {
+  CacheGovernanceOptions,
+  ImagePresetSpec,
+  QueueGovernanceOptions,
+  StorageBucketContractSpec,
+} from "./infra-governance";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
 import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
-/** Controlled pure `bun-native` AOT governance profile (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
-export type AotGovernanceProfile = "balanced" | "strict";
+/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"aot-compatible"` Hybrid Native AOT, `"strict"` full Native AOT contract). */
+export type AotGovernanceProfile = "compatible" | "aot-compatible" | "strict";
 
-export type CompilerHostTarget = "elysia" | "bun-native";
+/** `.NET <PublishAot>`-style setting (`false` JSC bytecode/JIT, `"compatible"` Hybrid Native AOT preserving zero-eval fallbacks, `true` strict pure Native AOT). */
+export type PublishAotSetting = boolean | "compatible";
 
 export interface SliceHygieneOptions {
   readonly enabled?: boolean;
@@ -24,9 +33,17 @@ export interface SliceHygieneOptions {
   readonly detectDeadCommands?: boolean;
 }
 
+export type StaticAspectJsonPrimitive = string | number | boolean | null;
+export type StaticAspectJsonValue =
+  | StaticAspectJsonPrimitive
+  | readonly StaticAspectJsonValue[]
+  | { readonly [key: string]: StaticAspectJsonValue };
+
 export interface StaticAspectRefSpec {
   readonly name: string;
   readonly from: string;
+  /** Optional compile-time static JSON arguments passed to a parameterized static aspect factory. */
+  readonly args?: readonly StaticAspectJsonValue[];
 }
 
 export interface DefaultAspectsConfig {
@@ -37,17 +54,259 @@ export interface DefaultAspectsConfig {
 
 export type AspectPolicyTarget = "route" | "command" | "job";
 
-export interface AspectPolicyMatchConfig {
-  readonly modules?: readonly string[];
-  readonly operations?: readonly string[];
-  readonly tags?: readonly string[];
+export type AspectEffectKind = "observer" | "guard" | "interceptor";
+
+export type AspectSemanticRole =
+  | "telemetry"
+  | "backpressure"
+  | "read-cache"
+  | "redaction"
+  | "timeout"
+  | "authz"
+  | "contract"
+  | "custom";
+
+export interface AspectTargetContractConfig {
+  /** Require target route to declare non-empty Effect error mappings (`effect.errors`). */
+  readonly requireErrorMappings?: boolean;
+  /** Require target route (`body`/`params`/`query`) or command/job (`input`) to declare an explicit input schema. */
+  readonly requireInputSchema?: boolean;
+  /** Require target route or job to declare an explicit output/response schema. */
+  readonly requireResponseSchema?: boolean;
+  /** Require target command (or route's bound command) to declare a non-empty `audit` action. */
+  readonly requireAudit?: boolean;
+  /** Require target route, command (or route's bound command), or job to declare `idempotency: "required"`. */
+  readonly requireIdempotency?: boolean;
+  /** Require target command (or route's bound command) to declare `transaction: "required"`. */
+  readonly requireTransaction?: boolean;
+  /** Require enclosing `@Module` to carry all listed module tags. */
+  readonly requireModuleTags?: readonly string[];
+  /** Forbid weaving onto unauthenticated `auth: "public"` routes. */
+  readonly forbidPublicAuth?: boolean;
+  /** Require route to declare `tags` (for reads) or `invalidateTags` (for mutations). */
+  readonly requireCacheTags?: boolean;
+  /** Optional custom diagnostic message emitted alongside `SC4036`. */
+  readonly message?: string;
 }
 
-export interface AspectPolicyConfig {
+export interface AspectPolicyMatchConfig {
+  /**
+   * Selector matching mode:
+   * - `"exact"` (default): literal exact string equality (fail-closed).
+   * - `"glob"`: `*` wildcard matching via `matchAspectWildcardPattern`.
+   */
+  readonly matchMode?: "exact" | "glob";
+  readonly modules?: readonly string[];
+  readonly excludeModules?: readonly string[];
+  readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly tags?: readonly string[];
+  readonly excludeTags?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) implementing at least one of these TypeScript interfaces (`IAspect<INamedType>` interface-targeted weaving). */
+  readonly implements?: readonly string[];
+  /** Select only target classes (`controller`, `command`, or `job`) extending one of these base classes. */
+  readonly extendsClasses?: readonly string[];
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly pathPrefixes?: readonly string[];
+  readonly operationPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
+}
+
+export interface AspectEligibilityConfig {
+  /** Restrict which operation boundary kinds this aspect may weave onto. */
+  readonly allowedTargets?: readonly AspectPolicyTarget[];
+  /** Restrict allowed HTTP methods when weaving onto a route boundary. */
+  readonly httpMethods?: readonly RouteNode["method"][];
+  /** When true, forbids mutating HTTP methods (POST/PUT/PATCH/DELETE), commands, and jobs. */
+  readonly readOnlyOnly?: boolean;
+  /** When true, forbids weaving onto commands (or routes bound to commands) with transaction: "required". */
+  readonly forbidInsideTransaction?: boolean;
+  /** When true, requires target route/command/job to declare idempotency: "required". */
+  readonly requireIdempotency?: boolean;
+  /** When true, forbids weaving onto routes with auth: "public". */
+  readonly requireAuth?: boolean;
+  /** When true, forbids weaving onto `@Sse` / `@Ndjson` / `contract.response: "stream"` streaming routes (`SC4035`). */
+  readonly forbidStreaming?: boolean;
+  /** Restrict route weaving to specific effective auth classifications (`SC4035`). */
+  readonly allowedAuth?: readonly RouteAuth[];
+  /** Require enclosing `@Module` to carry all listed module tags (`SC4035`). */
+  readonly requireModuleTags?: readonly string[];
+  /** Forbid weaving into `@Module`s carrying any of the listed module tags (`SC4035`). */
+  readonly forbidModuleTags?: readonly string[];
+}
+
+export interface AspectOrderConfig {
+  /** Aspect names that this aspect must execute before (outermost-first). */
+  readonly before?: readonly string[];
+  /** Aspect names that this aspect must execute after (inner). */
+  readonly after?: readonly string[];
+}
+
+export interface AspectRuleConfig extends AspectOrderConfig {
+  /** Compile-time target eligibility guard (Metalama BuildEligibility equivalent). */
+  readonly eligibility?: AspectEligibilityConfig;
+  /** Prerequisite child aspects transitively woven with this aspect (Metalama IAspect.AddAspect equivalent). */
+  readonly requires?: readonly StaticAspectRefSpec[];
+  /** Aspect names or `"role:<role>"` classes mutually exclusive with this aspect on the same boundary (`SC4053`). */
+  readonly conflictsWith?: readonly string[];
+  /** Compile-time structural contract assertions enforced on any target weaving this aspect (`SC4036`). */
+  readonly requireTargetContract?: AspectTargetContractConfig;
+}
+
+export type AspectRulesMap = Readonly<Record<string, AspectRuleConfig>>;
+
+export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly id: string;
   readonly target: AspectPolicyTarget;
   readonly aspect: StaticAspectRefSpec;
   readonly match?: AspectPolicyMatchConfig;
+  /** When true, silently skips targets failing merged eligibility instead of emitting SC4035 (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
+  readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  /** Aspect names or `"role:<role>"` classes mutually exclusive with this aspect on the same boundary (`SC4053`). */
+  readonly conflictsWith?: readonly string[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
+  /** Set when lowered from a unified Metalama-style Fabric declaration. */
+  readonly fabricId?: string;
+}
+
+export interface NamingConventionsConfig {
+  readonly controllerClassPattern?: string;
+  readonly commandClassPattern?: string;
+  readonly jobClassPattern?: string;
+  readonly commandNamePrefixMode?: "module";
+  readonly jobNamePrefixMode?: "module";
+  readonly routePathPrefix?: string;
+}
+
+export interface CodeMetricsThresholdsConfig {
+  readonly maxModuleLinesOfCode?: number;
+  readonly maxControllerLinesOfCode?: number;
+  readonly maxHandlerLinesOfCode?: number;
+  readonly maxCommandLinesOfCode?: number;
+  readonly maxJobLinesOfCode?: number;
+  readonly maxHandlerStatements?: number;
+  readonly maxCommandStatements?: number;
+  readonly maxJobStatements?: number;
+  readonly maxCyclomaticComplexity?: number;
+  readonly maxHandlerParameters?: number;
+  readonly maxConstructorDeps?: number;
+}
+
+export interface FabricVerifyConfig {
+  /** Regex patterns of module specifiers forbidden across matched modules (SC4201). */
+  readonly forbidImports?: readonly string[];
+  /** Restrict outbound module dependencies of matched modules to these exact module names (SC4217). */
+  readonly onlyDependOnModules?: readonly string[];
+  /** Forbid outbound module dependencies of matched modules on these exact module names (SC4217). */
+  readonly forbidDependOnModules?: readonly string[];
+  /** Restrict outbound module dependencies of matched modules to modules carrying at least one of these tags (SC4217). */
+  readonly onlyDependOnModulesWithTags?: readonly string[];
+  /** Forbid outbound module dependencies of matched modules on modules carrying any of these tags (SC4217). */
+  readonly forbidDependOnModulesWithTags?: readonly string[];
+  /** Mandatory @Command governance invariants across matched modules (SC4202). */
+  readonly requireCommandGovernance?: {
+    readonly requirePermission?: boolean;
+    readonly requireAudit?: boolean;
+    readonly requireIdempotency?: boolean;
+    readonly requireAspects?: readonly string[];
+  };
+  /** Structural class/operation/route naming convention invariants across matched modules (SC4216). */
+  readonly namingConventions?: NamingConventionsConfig | readonly {
+    readonly target: "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
+    readonly pattern?: string;
+    readonly prefix?: string;
+    readonly suffix?: string;
+  }[];
+  /** Mandatory operation aspect/role invariants across matched modules (SC4241). */
+  readonly requireOperationAspects?: readonly {
+    readonly targets?: readonly AspectPolicyTarget[];
+    readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+    readonly requireAspects?: readonly string[];
+    readonly requireRoles?: readonly AspectSemanticRole[];
+    readonly skipPublicRoutes?: boolean;
+    readonly exemptCommandBoundRoutes?: boolean;
+  }[];
+  /**
+   * Shorthand ReBAC v1.2 governance bundle: enforces command permission declarations (`SC4202`)
+   * and requires non-public, non-command-bound routes to weave an `authz`-role static aspect (`SC4241`).
+   */
+  readonly requireRebacGovernance?:
+    | boolean
+    | {
+        readonly requireCommandPermission?: boolean;
+        readonly requireRouteAuthzAspect?: boolean;
+        readonly routeMethods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+      };
+  /** Shorthand cache isolation & tag-closure governance bundle (`SC4044`, `SC4045`). */
+  readonly requireCacheGovernance?:
+    | boolean
+    | {
+        readonly requireTenantVary?: boolean;
+        readonly requireTagClosure?: boolean;
+      };
+  /** Shorthand queue consumer idempotency/timeout/aspect/closure bundle (`SC4048`, `SC4245`). */
+  readonly requireQueueGovernance?:
+    | boolean
+    | {
+        readonly requireIdempotency?: boolean;
+        readonly requireTimeout?: boolean;
+        readonly requireProducerConsumerClosure?: boolean;
+        readonly requireRoles?: readonly AspectSemanticRole[];
+      };
+  /** Forbid synchronous heavy media libraries or unbounded inline base64 payloads on routes (`SC4244`). */
+  readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
+  /** Compile-time AST code metrics & complexity thresholds across matched modules (`SC4249`). */
+  readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
+  readonly requireImplementContracts?: readonly {
+    readonly target: "controller" | "command" | "job" | "provider";
+    readonly classNamePattern?: string;
+    readonly requireImplements?: readonly string[];
+    readonly requireExtends?: readonly string[];
+    readonly message?: string;
+  }[];
+  /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
+  readonly forbidControllerWriteSql?: boolean;
+  /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly severity?: "error" | "warn";
+}
+
+export interface FabricWeaveConfig extends AspectOrderConfig {
+  readonly id?: string;
+  readonly target: AspectPolicyTarget;
+  readonly aspect: StaticAspectRefSpec;
+  readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly implements?: readonly string[];
+  readonly extendsClasses?: readonly string[];
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly pathPrefixes?: readonly string[];
+  readonly operationPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
+  /** Weave only onto targets satisfying merged eligibility without emitting SC4035 (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
+  readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  readonly conflictsWith?: readonly string[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
+}
+
+export interface FabricConfig {
+  readonly id: string;
+  readonly match?: AspectPolicyMatchConfig;
+  readonly verify?: FabricVerifyConfig;
+  readonly weave?: readonly FabricWeaveConfig[];
 }
 
 export interface PiiRedactorSpec {
@@ -127,6 +386,32 @@ export interface AspectSkipNode {
   line?: number;
 }
 
+export interface DiagnosticSuppressionNode {
+  /** Diagnostic code or errorCode (e.g. "SC4249" or "SC4106") to suppress within the owning scope. */
+  readonly code: string;
+  /** Mandatory non-empty audit justification (`SC4052` emitted if blank, forbidden, or unused). */
+  readonly reason: string;
+  readonly file?: string;
+  readonly line?: number;
+}
+
+export type AspectOptionsStrategy = "replace" | "merge";
+
+export type AspectDeclaredBy =
+  | "defaultAspects"
+  | "aspectPolicies"
+  | "fabrics"
+  | "transitiveModuleFabric"
+  | "moduleFabric"
+  | "module"
+  | "inherited"
+  | "controllerFabric"
+  | "controller"
+  | "contracts"
+  | "route"
+  | "command"
+  | "job";
+
 export interface AspectRefNode {
   /** Operation-specific factory binding, verified against the selected static boundary. */
   operation?: { kind: "route" | "command" | "job"; name: string };
@@ -140,12 +425,46 @@ export interface AspectRefNode {
   importPath?: string;
   /** Package module specifier for a library aspect. */
   importModule?: string;
-  /** Static binding provenance: project default, declarative policy, or explicit declaration. */
+  /** Static binding provenance: project default, declarative policy/fabric, or explicit declaration. */
   binding?: "default" | "policy" | "explicit";
-  /** Where the static binding originated; defaults and policies are woven from supacloud.config.ts. */
-  declaredBy?: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
-  /** Declarative policy identifier when woven via aspectPolicies. */
+  /** Where the static binding originated; defaults, policies, fabrics, base-class inheritance, controller cascade, or operation decorator. */
+  declaredBy?: AspectDeclaredBy;
+  /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   policyId?: string;
+  /** Unified Metalama-style Fabric identifier when woven via fabrics or colocated module fabric. */
+  fabricId?: string;
+  /** Parent composite aspect name when transitively woven via `requires`. */
+  requiredBy?: string;
+  /** Compile-time static JSON literal arguments when invoking a parameterized static aspect factory. */
+  factoryArgs?: StaticAspectJsonValue[];
+  /** Compile-time hierarchical option cascade strategy (`"replace"` default | `"merge"` plain-object recursive merge). */
+  optionsStrategy?: AspectOptionsStrategy;
+  /** When true, propagates across `extends` derived controller/command/job classes (`[Inherited]` equivalent). */
+  inheritable?: boolean;
+  /** Marks this aspect as experimental; cross-module usage requires `allowExperimental` on consuming `@Module` (`SC4039`). */
+  experimental?: string;
+  /** Intrinsic compile-time effect classification for AOT/FTL JIT pipeline unrolling. */
+  effectKind?: AspectEffectKind;
+  /** Intrinsic semantic role for deterministic compile-time governance without regex guessing. */
+  role?: AspectSemanticRole;
+  /** DI lifetime scope when declared via `defineInjectableAspect`. */
+  diScope?: Scope;
+  /** Positional DI token names when declared via `defineInjectableAspect`. */
+  deps?: string[];
+  /** Parameter-indexed DI modifiers (@Optional, @Self, @SkipSelf, @Host) for `defineInjectableAspect`. */
+  dependencyOptions?: DependencyOptions[];
+  /** Intrinsic topological ordering metadata extracted from the aspect declaration. */
+  intrinsicOrder?: AspectOrderConfig;
+  /** Intrinsic target eligibility metadata extracted from the aspect declaration. */
+  intrinsicEligibility?: AspectEligibilityConfig;
+  /** Intrinsic target contract assertions extracted from the aspect declaration. */
+  intrinsicTargetContract?: AspectTargetContractConfig;
+  /** Intrinsic prerequisite child aspects (`requires`) extracted from the aspect declaration. */
+  intrinsicRequires?: StaticAspectRefSpec[];
+  /** Intrinsic mutual-exclusion aspect names or `"role:<role>"` targets (`SC4053`). */
+  intrinsicConflictsWith?: string[];
+  /** Explicit audit-justified mutable closure state opt-in (`SC4051`). */
+  stateful?: { readonly reason: string };
 }
 
 export interface Diagnostic {
@@ -263,6 +582,43 @@ export type DiagnosticFix =
       policyId: string;
     }
   | {
+      type: "remove_fabric_weave_rule";
+      targetFile: string;
+      policyId: string;
+      fabricId: string;
+      targetModule?: string;
+      targetController?: string;
+    }
+  | {
+      type: "remove_module_import";
+      targetFile: string;
+      targetModule: string;
+      importedModule: string;
+      importedSymbol?: string;
+    }
+  | {
+      type: "reorder_explicit_aspects";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      expectedOrder: string[];
+    }
+  | {
+      type: "remove_explicit_aspect";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      aspect: string;
+    }
+  | {
+      type: "allow_experimental_dependency";
+      targetFile: string;
+      targetModule: string;
+      dependency: string;
+    }
+  | {
       type: "replace_client_service_role_env";
       targetFile: string;
     }
@@ -276,6 +632,29 @@ export type DiagnosticFix =
       targetFile: string;
       table: string;
       columns: string[];
+    }
+  | {
+      type: "remove_diagnostic_suppression";
+      targetFile: string;
+      ownerKind: "module" | "controller" | "route" | "command" | "job";
+      ownerClass?: string;
+      ownerName?: string;
+      routeHandler?: string;
+      code: string;
+    }
+  | {
+      type: "replace_legacy_aot_import";
+      targetFile: string;
+      line: number;
+      specifier: string;
+      autofixKind: "uuid-v4-to-webcrypto" | "strip-dotenv-config" | "fetch-polyfill-to-globalthis";
+      localIdentifier?: string;
+    }
+  | {
+      type: "canonicalize_object_shape";
+      targetFile: string;
+      line: number;
+      canonicalKeys: string[];
     };
 
 export interface DependencyOptions {
@@ -317,6 +696,14 @@ export interface ProviderNode {
   hasOnDestroy?: boolean;
   /** Class exposes an application startup hook. */
   hasOnInit?: boolean;
+  /** Immediate TypeScript base class name when the provider class declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the provider class (`SC4252`). */
+  implements?: string[];
+  /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on consuming `@Module` (`SC4039`). */
+  experimental?: string;
   exported: boolean;
   file: string;
   line: number;
@@ -367,14 +754,10 @@ export interface EffectRouteNode {
 
 export type RouteAuth = "public" | "authenticated" | "permission";
 
-export type PermissionSyntax = "colon" | "dot";
+export type PermissionSyntax = "colon";
 
 export interface PermissionGovernanceOptions {
-  /**
-   * Explicit permission token syntax validated by the compiler.
-   *
-   * @deprecated `"dot"` permission syntax triggers SC9009 (auto-retires in 0.95.0); migrate to `"colon"` (`resource:action`).
-   */
+  /** Explicit permission token syntax validated by the compiler (`"colon"` `resource:action`). */
   readonly syntax?: PermissionSyntax;
 }
 
@@ -435,6 +818,17 @@ export type RouteReturnProvenanceNode =
       readonly events: Readonly<Record<string, RouteReturnProvenanceNode>>;
     };
 
+export interface RebacOperationContractNode {
+  readonly domainType?: string;
+  readonly permission?: string;
+  readonly resourceParam?: string;
+  readonly staticDomainId?: string;
+  readonly forbiddenCode?: string;
+  readonly source: "aspect" | "decorator";
+  readonly file?: string;
+  readonly line?: number;
+}
+
 export interface RouteNode {
   permission?: string;
   /** Explicit auth classification; public/authenticated routes may omit permission. */
@@ -462,7 +856,6 @@ export interface RouteNode {
   query?: string;
   headers?: string;
   cookie?: string;
-  response?: string;
   responses?: Record<string, string>;
   /** Typed Server-Sent Events stream schema (single symbol or `{ eventName: SchemaSymbol }` discriminated map). */
   sse?: string | Record<string, string>;
@@ -510,8 +903,59 @@ export interface RouteNode {
   handlerParams?: HandlerParamNode[];
   /** Explicit aspects applied around this route. */
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this route (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
+}
+
+export interface ControllerFabricVerifyNode {
+  readonly forbidControllerWriteSql?: boolean;
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
+  readonly requireRouteAuthzAspect?: boolean;
+  readonly routeMethods?: readonly RouteNode["method"][];
+  readonly requireOperationAspects?: readonly {
+    readonly methods?: readonly RouteNode["method"][];
+    readonly requireAspects?: readonly string[];
+    readonly requireRoles?: readonly AspectSemanticRole[];
+    readonly skipPublicRoutes?: boolean;
+    readonly exemptCommandBoundRoutes?: boolean;
+  }[];
+  readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  readonly requireImplements?: readonly string[];
+  readonly requireExtends?: readonly string[];
+  readonly severity?: "error" | "warn";
+  readonly message?: string;
+}
+
+export interface ControllerFabricWeaveNode extends AspectOrderConfig {
+  readonly id?: string;
+  readonly aspect: StaticAspectRefSpec;
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly pathPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly streaming?: boolean;
+  readonly ifEligible?: boolean;
+  readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  readonly conflictsWith?: readonly string[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
+}
+
+export interface ControllerFabricNode {
+  readonly verify?: ControllerFabricVerifyNode;
+  readonly weave?: ControllerFabricWeaveNode[];
 }
 
 export interface ControllerNode {
@@ -535,6 +979,22 @@ export interface ControllerNode {
   functionalInjects?: FunctionalInjectNode[];
   /** Automatically registered without manual module declaration (Angular standalone controller style). */
   standalone?: boolean;
+  /** Colocated compile-time TypeFabric (`verify`, `weave`) declared on the controller. */
+  fabric?: ControllerFabricNode;
+  /** Explicit controller-level aspects cascaded onto every route of this controller. */
+  aspects?: AspectRefNode[];
+  /** Explicit controller-level skipAspects cascaded onto every route of this controller. */
+  skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this controller (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
+  /** Optional ReBAC contract metadata parsed from class-level `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
+  /** Immediate TypeScript base class name when the controller declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the controller (`SC4252` / Fabric `implements`). */
+  implements?: string[];
   routes: RouteNode[];
   file: string;
   importPath: string;
@@ -549,19 +1009,40 @@ export interface CommandNode {
   className: string;
   name: string;
   file?: string;
+  line?: number;
+  /** Immediate TypeScript base class name when the command declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the command (`SC4252` / Fabric `implements`). */
+  implements?: string[];
   permission?: string;
   transaction: "required" | "none";
   audit?: string;
   idempotency: "required" | "none";
   tenantScope?: "required" | "none";
+  /** Optional input schema symbol when declared on @Command or inferred for contract validation. */
+  input?: string;
+  /** Optional output schema symbol when declared on @Command or inferred for contract validation. */
+  output?: string;
+  /** Command schema symbol name -> relative module path for import generation / schema extraction. */
+  schemaImports?: Record<string, string>;
   /** Automatically registered without manual module declaration. */
   standalone?: boolean;
   /** Infrastructure resources this command uses, with the declared operations. */
   uses?: InfraResourceUseRef[];
   /** Explicit aspects applied around this command. */
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this command (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
+  /** Marks this command as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export interface CommandBranchNode {
@@ -603,13 +1084,33 @@ export interface JobNode {
   maxAttempts?: number;
   /** Adapter-owned idempotency requirement. */
   idempotency?: JobIdempotency;
+  /** Optional queue name subscribed by this `@Job` (cross-checked with ZModel `@@outbox` and `@InfraResource(kind: "queue")`). */
+  queue?: string;
   tenantScope?: "required" | "none";
   /** Infrastructure resources this job uses, with the declared operations. */
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
+  /** Colocated compile-time field contracts lowered to `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: ContractFieldRuleSpec[];
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this job (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
   /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
   schedule?: JobScheduleNode;
+  /** Marks this job as experimental (`SC4039`). */
+  experimental?: string;
+  /** Immediate TypeScript base class name when the job declares `extends`. */
+  extendsClass?: string;
+  /** Transitive TypeScript base class names along the `extends` chain. */
+  extendsClasses?: string[];
+  /** Transitive TypeScript interface names implemented by the job (`SC4252` / Fabric `implements`). */
+  implements?: string[];
+  /** Project-relative source file declaring the @Job class. */
+  file?: string;
+  /** 1-based declaration line of the @Job class. */
+  line?: number;
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -734,9 +1235,7 @@ export interface CompiledExecutionManifest {
     hash: string;
     nodeCount: number;
   };
-  host:
-    | { adapter: "elysia"; api: "2.x"; reflection: false; proxy: false }
-    | { adapter: "bun-native"; api: "1.5"; reflection: false; proxy: false };
+  host: { adapter: "bun-native"; api: "1.5"; reflection: false; proxy: false };
   di: { runtime: "angular-compatible"; generation: "static"; scopes: Scope[] };
   boundaries: ModuleBoundaryRule[];
   modules: ExecutionPlanModule[];
@@ -796,6 +1295,33 @@ export interface FeatureSpecNode {
   line?: number;
 }
 
+export interface ModuleFabricImporterNode {
+  readonly onlyModules?: string[];
+  readonly forbidModules?: string[];
+  readonly onlyModulesWithTags?: string[];
+  readonly forbidModulesWithTags?: string[];
+  readonly includeTransitive?: boolean;
+  readonly message?: string;
+}
+
+export type ModuleFabricScope = "module" | "importers" | "module-and-importers";
+
+export interface ModuleFabricVerifyNode extends FabricVerifyConfig {
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
+}
+
+export interface ModuleFabricWeaveNode extends FabricWeaveConfig {
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
+}
+
+export interface ModuleFabricNode {
+  readonly importers?: ModuleFabricImporterNode;
+  readonly verify?: ModuleFabricVerifyNode;
+  readonly weave?: ModuleFabricWeaveNode[];
+}
+
 export interface ModuleNode {
   /** Name from @Module({ name }) or defineModule. */
   name: string;
@@ -815,6 +1341,14 @@ export interface ModuleNode {
   resources?: string[];
   /** Explicit aspects applied to all routes and commands in this module. */
   aspects?: AspectRefNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this module (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
+  /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) declared on the module. */
+  fabric?: ModuleFabricNode;
+  /** Marks this module as experimental; cross-module consumption requires `allowExperimental` (`SC4039`). */
+  experimental?: string;
+  /** Explicit opt-in list of experimental module, provider, or aspect names (or `"*"`) permitted in this module (`SC4039`). */
+  allowExperimental?: string[];
   /** Exported token names. */
   exports: string[];
   featureSpec?: FeatureSpecNode;
@@ -883,7 +1417,7 @@ export interface CompileOptions {
   /**
    * Explicit permission syntax governance; omitted preserves legacy mixed projects.
    *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.95.0); migrate to `"colon"` (`resource:action`).
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
    */
   permissions?: PermissionGovernanceOptions;
   /** Project root directory (containing tsconfig). */
@@ -929,6 +1463,16 @@ export interface CompileOptions {
   generateHealth?: boolean;
   /** Compile zero-reflection PII redactors into pii.ts. */
   piiRedactors?: readonly PiiRedactorSpec[];
+  /** Compile zero-reflection precondition/postcondition contract validators into contracts.ts. */
+  contracts?: readonly ContractValidatorSpec[];
+  /** Declarative Storage bucket RLS/upload contracts (`SC4047`, `generated/storage-buckets.ts`). */
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  /** Compile-time read-cache tag closure options (`SC4045`). */
+  cacheGovernance?: CacheGovernanceOptions;
+  /** Compile-time queue / ZModel `@@outbox` topology options (`SC4048`, `SC4049`). */
+  queueGovernance?: QueueGovernanceOptions;
+  /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`, `generated/image-presets.ts`). */
+  imagePresets?: readonly ImagePresetSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */
@@ -952,6 +1496,12 @@ export interface CompileOptions {
   defaultAspects?: DefaultAspectsConfig;
   /** Compile-time declarative static aspect policies woven between defaultAspects and explicit aspects. */
   aspectPolicies?: readonly AspectPolicyConfig[];
+  /** Compile-time topological ordering (before/after) and target eligibility rules keyed by aspect name. */
+  aspectRules?: AspectRulesMap;
+  /** Unified Metalama-style compile-time Fabrics combining architecture verification and static aspect weaving. */
+  fabrics?: readonly FabricConfig[];
+  /** Emit error-level SC4038 instead of warn when explicit decorator aspects violate topological ordering. */
+  strictExplicitAspectOrder?: boolean;
   /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
   generateCommandContracts?: boolean;
   /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */
@@ -984,6 +1534,8 @@ export interface CompileOptions {
   generateI18n?: boolean;
   /** Emit PII-redacted Office Excel/Word contracts in office-contracts.ts. */
   generateOfficeContracts?: boolean;
+  /** Emit zero-eval monomorphic SQL row and ordinal tuple mappers in sql-mappers.ts from the ZModel data catalog. */
+  generateSqlRowMappers?: boolean;
   /** Embed static TypeBox Code() route validators into application.ts (default: true). */
   generateRouteValidators?: boolean;
   /** Embed static HTTP params/query coercing decoders into application.ts (default: true). */
@@ -992,18 +1544,25 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 per-route zero-eval fallback vs `"strict"` L2 100% static Pure-AOT). */
+  /**
+   * .NET `<PublishAot>`-style project contract toggle:
+   * - `false` (default): `"compatible"` profile — runs Stage-1 monomorphic AOT codegen while permitting per-route zero-eval `Value.Check` fallback warnings (`SC4102`) for JSC FTL JIT execution.
+   * - `"compatible"`: `"aot-compatible"` Hybrid Native AOT profile — targets `--compile --aot --disallow-code-generation-from-strings=strict` with `bundle/index.aot.ts` emission while keeping zero-eval `Value.Check` fallback branches alive (`pureAot: false`) and downgrading soft slow-path dependencies in `SC4108` to warnings.
+   * - `true`: `"strict"` Native AOT profile — enforces `requireStaticAot: true`, `omitRuntimeSchemas: true`, and `pureAot: true` (`__SUPACLOUD_PURE_AOT__=true` Feature Switch + `bundle/index.aot.ts` emission) at build/check time while keeping local `dev` on fast Bun JIT.
+   */
+  publishAot?: PublishAotSetting;
+  /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"aot-compatible"` Hybrid Native AOT, `"strict"` Native AOT contract). */
   aotProfile?: AotGovernanceProfile;
-  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `aotProfile === "strict"`). */
+  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `publishAot === true` or `aotProfile === "strict"`). */
   pureAot?: boolean;
-  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and forbidden when `aotProfile` is configured). */
-  hostTarget?: CompilerHostTarget;
-  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
+  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (default: true). */
   omitRuntimeSchemas?: boolean;
   /** Emit warn-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
   warnOnAotFallback?: boolean;
   /** Emit error-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
   requireStaticAot?: boolean;
+  /** Third-party dependency AOT compatibility policy (`SC4108`, Roslyn `IL3050` equivalent). */
+  aotDependencies?: AotDependencyPolicyConfig;
 }
 
 export interface EffectCompilerOptions {
@@ -1088,12 +1647,6 @@ export interface WebMcpOptions {
 }
 
 export interface OpenApiOptions {
-  /**
-   * Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true.
-   *
-   * @deprecated Explicit `snapshots: true` triggers SC9007 (auto-retires in 0.95.0); prefer `snapshots: false` and `createOpenApiDocument()`.
-   */
-  snapshots?: boolean;
   /** Attach sanitized compile-time AOT & streaming event trust summaries under `x-supacloud.aot` (default: false). */
   includeAotMetadata?: boolean;
   title?: string;
@@ -1115,10 +1668,6 @@ export interface GraphqlContractSummary {
 }
 
 export interface TypeSafetyOptions {
-  /** @deprecated Generated `any` checks are mandatory; false no longer disables them. */
-  noAnyInGenerated?: boolean;
-  /** @deprecated Production type checks are mandatory; false no longer disables them. */
-  scanProductionSource?: boolean;
   /** Additional relative glob patterns excluded from the production-source scan. */
   exclude?: readonly string[];
   /** Explicitly approved alternatives to the default client/stream libraries. */
@@ -1140,8 +1689,6 @@ export interface DatabaseGovernanceOptions {
   moduleFile?: string;
   /** Explicit URL for platform-internal/local integration callers. */
   databaseUrl?: string;
-  /** @deprecated Use the platform Management API context; retained for local compatibility. */
-  databaseUrlEnv?: string;
   /** Schemas included in the live Catalog query. */
   schemas?: readonly string[];
   /**
@@ -1156,12 +1703,6 @@ export interface DatabaseGovernanceOptions {
     registry?: string;
     /** Generated or exported RPC catalog JSON. */
     catalog?: string;
-    /**
-     * JSON list/object containing explicitly historical RPC capability names.
-     *
-     * @deprecated Triggers SC9008 (auto-retires in 0.95.0); migrate legacy RPC entries into governed `registry` / `catalog` contracts.
-     */
-    legacy?: string;
   };
 }
 
@@ -1198,12 +1739,14 @@ export interface ValidateOptions {
   generateWebMcp?: boolean;
   /** WebMCP exposure configuration used during validation. */
   webMcp?: WebMcpOptions;
+  /** Compile-time contract validator specs projected during WebMCP validation. */
+  contracts?: readonly ContractValidatorSpec[];
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
   /**
    * Explicit permission syntax governance; omitted preserves legacy mixed projects.
    *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.95.0); migrate to `"colon"` (`resource:action`).
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
    */
   permissions?: PermissionGovernanceOptions;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
@@ -1216,6 +1759,14 @@ export interface ValidateOptions {
   disallowControllerDirectDb?: boolean;
   /** Detect modules declared in the project that are unreachable from any root module. */
   detectOrphanModules?: boolean;
+  /** Declarative Storage bucket RLS/upload contracts (`SC4047`). */
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  /** Compile-time read-cache tag closure options (`SC4045`). */
+  cacheGovernance?: CacheGovernanceOptions;
+  /** Compile-time queue / ZModel `@@outbox` topology options (`SC4048`, `SC4049`). */
+  queueGovernance?: QueueGovernanceOptions;
+  /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`). */
+  imagePresets?: readonly ImagePresetSpec[];
   effect?: EffectCompilerOptions;
 }
 
@@ -1389,6 +1940,7 @@ export interface CompilerStageCache {
     readonly outboxEventsCode?: string;
     readonly approvalsCode?: string;
     readonly officeContractsCode?: string;
+    readonly sqlMappersCode?: string;
     readonly contractSnapshotJson?: string;
   };
   validators?: {

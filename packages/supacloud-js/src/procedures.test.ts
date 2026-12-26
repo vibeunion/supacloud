@@ -17,13 +17,13 @@ test("SDK binding retains procedure identities and can be rebound without mutati
   });
   const base = createSupaCloudClient({ supabase, projectRef: "p", managementApiUrl: "https://example.test" });
   type BaseApplicationLane = Assert<Equal<typeof base.app, undefined>>;
-  expect(base.compat.supabase).toBe(supabase);
+  expect(base.supabase).toBe(supabase);
   expect(base.app).toBeUndefined();
   expect(base.procedures).toBeUndefined();
   expect(() => base.queryAdapter({ keyPrefix: ["p", "actor"] })).toThrow("No procedure client attached");
-  const bound = base.withClient(generated);
+  const bound = base.withApp(generated);
   type BoundApplicationLane = Assert<Equal<typeof bound.app.procedures, typeof generated.procedureClient>>;
-  expect(bound.compat.supabase).toBe(supabase);
+  expect(bound.supabase).toBe(supabase);
   expect(bound.app.procedures.items.get.query).toBe(query);
   expect(bound.procedures.items.get.query).toBe(query);
   expect(createProcedureClient(generated)).toBe(generated.procedureClient);

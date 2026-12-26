@@ -110,4 +110,4 @@ without unmounting and verifies navigation invalidation and cleanup. It tests
 the router-hook contract, not a complete SvelteKit router or customer auth flow.
 
 The harness is test-only; it is not an application UI or a production endpoint.
-See [migration and recovery](../../docs/command-migration.md).
+See [migration and recovery](../../docs/approval-durable.md).

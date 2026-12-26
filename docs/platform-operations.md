@@ -1,65 +1,52 @@
-# Platform installation and operations
+# Platform Installation and Operations
 
 [English](platform-operations.md) | [简体中文](platform-operations.zh-CN.md) · [Project overview](../README.md)
 
-This guide covers the primary Full Platform product. Read the
-[Self-Hosted Stable Baseline](self-hosted-stable-baseline.md) first for the
-supported profile, acceptance gates, and evidence states. For single-file
-standalone operation, see [SupaCloud Standalone](../README.md#supacloud-lite).
+This manual covers Day-0 installation and Day-2 operations for the primary Full Platform product. Review the [Self-Hosted Stable Baseline](self-hosted-stable-baseline.md) first for the supported profile, acceptance gates, and evidence states. For single-file single-project use, see [SupaCloud Standalone](../README.md#supacloud-lite).
 
 ## Primary supported profile
 
-The first stable platform baseline is Linux with systemd, using the native
-Pigsty `v4.7.0` / PostgreSQL 19 path, SupaCloud-managed Pingap, and published
-verified artifacts. The primary acceptance target is Ubuntu 24.04 LTS on
-`amd64`; other installer paths and `arm64` require separate evidence.
+The primary platform baseline is Linux with systemd on Ubuntu 24.04 LTS (`amd64`), running Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap (`crates/pingap-edge`), the pure-Rust control and data plane (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), per-tenant Postrust `v3.5.0` and GoTrue `v2.200.0`, Edge Runtime, Web Console, and VictoriaLogs from published, checksum- and provenance-verified artifacts.
 
-This single-host profile does not claim high availability. Gates 2–4 and HA
-are not production-passed until a dated pass on a real host is recorded.
-Merging a pull request is not that pass (合码≠上线). Compose, Lite, and other
-operating systems remain bounded compatibility paths, not equivalent proof of
-the primary platform release. `docker/self-host` runs one GoTrue and one
-PostgREST; that boot is not evidence of multi-project Pigsty behavior.
+This single-host baseline does not claim multi-node high availability. Gates 2–4 and HA require dated passes on a real host; repository merges do not establish production acceptance (`合码≠上线`). `docker/self-host` runs a single GoTrue and Postrust container and never substitutes for multi-project Pigsty verification.
 
 ## Before installation
 
-Review supported host/component prerequisites in [setup.sh](../setup.sh) and [install.sh](../install.sh). Size CPU, memory and disk for project count and workload; the minimum installation footprint is not a production capacity guarantee. Prepare DNS, TLS reachability, trusted operator access and a recovery plan.
+Review host prerequisites in [setup.sh](../setup.sh) and [install.sh](../install.sh). Size CPU, RAM, and NVMe/SSD storage for your tenant count, WAL retention, and VictoriaLogs volume. Prepare DNS wildcard/project records, ACME TLS reachability (or internal certificates), operator credentials, and an off-host backup target.
 
-Tracked [config.env](../config.env) contains defaults. Installation inputs persist in `/etc/supabase/install.env`; Management API runtime settings live separately in `/etc/supabase/management-api.env`. Do not overwrite one with the other. See the [deployment guide](deploy-guide.md) for configuration and release trust boundaries.
+Tracked [config.env](../config.env) supplies baseline defaults. Persisted installer inputs live in `/etc/supabase/install.env`, while control-plane bootstrap trust anchors live separately in `0600` `/etc/supabase/management-api.env`; never overwrite one file with the other.
 
 ## Verified installation
 
-Read the installer before executing it as root. Fetch the bootstrap directly from the official repository:
+Inspect the installer before running it as root, and fetch the bootstrap script directly from the official repository:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash
 ```
 
-An operator may explicitly configure a trusted fallback for subsequent GitHub Release/API downloads:
+If GitHub Release asset downloads require an enterprise mirror or proxy, pass an explicit fallback proxy variable without wrapping the root bootstrap URL itself:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh \
   | sudo env SUPACLOUD_GITHUB_PROXY=https://your-trusted-proxy.example bash
 ```
 
-Do not wrap the root bootstrap URL in a third-party proxy. Network release artifacts require SHA256 and build-provenance verification; a proxy does not replace verification. Offline verification uses the reviewed, pinned Sigstore trusted root rather than live TUF egress. Do not disable verification for a normal installation.
+Every network release artifact must pass SHA256 and SLSA/Ed25519 provenance verification; a download proxy never replaces signature checks. For zero-egress hosts, use the signed offline bundle workflow in [offline-airgap-delivery.md](offline-airgap-delivery.md).
 
-### Source/development installation
+### Source and development installation
 
-A source checkout contains no release artifacts. Build Management API, Edge Runtime, Rust Data Gateway, Edge Gateway, and Web Console before opting into local artifact mode. Follow the package scripts and dependency installation order in [Management API CI](../.github/workflows/management-api.yml); building only Management API is insufficient. The [Edge Gateway build script](../scripts/build_supacloud_edge_gateway.sh) records toolchain pins.
-
-Only after all required local outputs exist and pass their checks, run from the repository root:
+A raw Git checkout contains no prebuilt release binaries. Before opting into local artifact mode, compile the Rust platform workspace (`crates/`), Edge Gateway (`scripts/build_supacloud_edge_gateway.sh`), Edge Runtime, and Web Console, and confirm their focused checks pass:
 
 ```bash
 sudo env SUPACLOUD_SETUP_ARTIFACT_MODE=local \
   bash install.sh --ip 203.0.113.10 --domain api.example.com --s3 juicefs
 ```
 
-The IP and domain are placeholders. Production hosts should normally use verified releases, not a partial checkout or an unverified local build. This documentation change does not establish a new source-build acceptance result.
+The IP and domain above are placeholders. Production servers must run verified release artifacts rather than ad-hoc source checkouts.
 
 ## CLI connections
 
-The project CLI uses `SUPABASE_URL` or `SUPACLOUD_API_URL`, and `SUPABASE_SERVICE_ROLE_KEY` or `SUPACLOUD_API_TOKEN`. It can auto-link from the current workspace `.env`. Keep credentials out of source control and browser bundles. Generated application environment wrappers have a separate selection contract; see the [starter guide](application-starter.md).
+The project CLI (`supacloud`) binds via `SUPABASE_URL` or `SUPACLOUD_API_URL` together with `SUPABASE_SERVICE_ROLE_KEY` or `SUPACLOUD_API_TOKEN`, resolving explicit `--env <name>` (`.env.supacloud.<name>`), `supacloud.json`, or stored `auth_store` credentials (bare workspace `.env` files are not auto-loaded). Never commit tokens or embed service-role keys in browser code.
 
 ```bash
 supacloud status
@@ -67,13 +54,13 @@ supacloud project get
 supacloud project logs --log_type database
 ```
 
-The npm entry defaults to Node.js. To explicitly use Bun, including from Windows terminals:
+The npm entrypoint runs on Node.js by default. To invoke explicitly through Bun:
 
 ```bash
 bunx --bun --package @supacloud/cli supacloud status
 ```
 
-AI agents can inspect and install the CLI's application and migration Skill:
+AI coding agents can preview and install the bundled SupaCloud CLI/Vibecoding Skill:
 
 ```bash
 supacloud ai install_skill --dry_run
@@ -81,35 +68,32 @@ supacloud ai install_skill                  # Codex default
 supacloud ai install_skill --target claude  # or agents/project
 ```
 
-Configure the operator connection in the [CLI guide](cli-guide.md), then use Admin for host/platform operations:
+Configure operator credentials as documented in the [CLI guide](cli-guide.md), then use `supacloud-admin` for platform and host operations:
 
 ```bash
 npx @supacloud/admin status
 npx @supacloud/admin ssh ping
 ```
 
-`supacloud` is the developer project CLI. Installation, upgrades, SSH
-diagnostics and platform project lifecycle belong to `supacloud-admin`.
-`supacloudctl` is an optional local dispatcher. The compiled server binary at
-`/usr/local/bin/supacloud` is a separate managed-host installation.
+`supacloud` is strictly project-scoped; host upgrades, platform settings, backups, SSH diagnostics, and tenant lifecycle belong to `supacloud-admin`. `supacloudctl` is an optional local dispatcher across both CLIs.
 
 ## Four-plane operational boundaries
 
-Day-2 delivery, platform governance, autonomous maintenance, and out-of-band break-glass recovery are separated into four planes so routine operations do not require host SSH access:
+Day-2 delivery, runtime governance, autonomous self-healing, and out-of-band disaster recovery are partitioned across four planes so routine changes never require host SSH:
 
 | Operational scenario | Owning plane | Standard entry & mechanism | Requires SSH |
 | :--- | :--- | :--- | :--- |
-| Application code, Functions, schedules, migrations, Web releases | **Project Key** | `supacloud ship preflight/deploy`, `supacloud deploy` | No |
-| Project secrets, OAuth clients, declarative storage buckets, project S3 cutover | **Project / Admin Key** | `supacloud secrets`, `auth oauth-clients`, `storage config_*` | No |
-| Tenant bootstrap, project gateway rate-limit tiers, CIDR allowlists, custom routes | **Admin Key** | `supacloud-admin project bootstrap`, `gateway config/upsert_route`, `platform update_network` | No |
-| Global API read/write rate limits, default log level, CORS, auto-GC retention thresholds | **Admin Key** | `supacloud-admin platform set_settings / effective_settings` (encrypted at rest, hot-reloaded) | No |
-| Shared runtime service restarts (Edge Runtime, Pingap, Storage) and system component logs | **Admin Key + Self-Healing** | `supacloud-admin platform service_control`, `platform logs` | No |
+| Application code, Functions, schedules, migrations, Pages releases | **Project Key** | `supacloud ship preflight/deploy`, `supacloud deploy` (via `supacloud-opsd` Release Saga) | No |
+| Project secrets, OAuth 2.1 clients, storage buckets, project S3 bindings | **Project / Admin Key** | `supacloud secrets`, `auth oauth-clients`, `storage config_*` | No |
+| Tenant bootstrap, project Pingap rate-limit tiers, CIDR allowlists, custom domains | **Admin Key** | `supacloud-admin project bootstrap`, `gateway config/upsert_route`, `platform update_network` | No |
+| Global API rate limits, default log levels, CORS, retention watermarks | **Admin Key** | `supacloud-admin platform set_settings / effective_settings` (encrypted at rest, hot-applied) | No |
+| Shared runtime restarts (`edge_runtime`, Pingap, data-plane units) and unit logs | **Admin Key + Self-Healing** | `supacloud-admin platform service_control`, `platform logs` | No |
 | PostgreSQL physical/logical backups, verified logical restore, Patroni switchover & reload | **Auto-Ops + Admin Key** | `supacloud-admin platform create_backup / db_switchover / db_reload` | No |
-| Routine published platform upgrades and status polling | **Admin Key + Host Broker** | `supacloud-admin platform upgrade_trigger / upgrade_inspect` (isolated transient systemd unit) | No (SSH break-glass only) |
-| TLS issuance/renewal, rollback-snapshot & run-record disk watermark GC, crash recovery | **Automated Operations** | Pingap On-Demand TLS, 30-day Lego auto-renewal sweep, periodic & low-disk watermark GC (`platform gc_plan/gc_apply`) | No |
-| Day-0 bare-host bootstrap, root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, KMS keys), dead-control-plane or corrupted-meta-DB disaster PITR | **Break-Glass SSH** | `cloud-init` / `supacloud-admin ssh install`, local `0600` `/etc/supabase/management-api.env`, out-of-band `pgBackRest` PITR | **Yes** |
+| Routine published platform upgrades and transaction status polling | **Admin Key + Upgrade Broker** | `supacloud-admin platform upgrade_trigger / upgrade_inspect` (isolated transient systemd unit) | No (SSH break-glass only) |
+| On-demand TLS renewal, release-generation & task-log disk watermark GC, crash recovery | **Autonomous Operations** | Pingap On-Demand TLS, 30-day Lego renewal sweep, `opsd` automatic backup & retention GC (`platform gc_plan/gc_apply`) | No |
+| Day-0 bare-host bootstrap, root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, KMS keys), dead-control-plane or meta-DB PITR | **Break-Glass SSH** | `cloud-init` / `supacloud-admin ssh install`, local `0600` `/etc/supabase/management-api.env`, out-of-band `pgBackRest` PITR | **Yes** |
 
-`/etc/supabase/management-api.env` is reserved for bootstrap root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, `SECRETS_ENCRYPTION_KEY`, `SUPAOAUTH_BFF_SIGNING_SECRET`, `SUPACLOUD_KMS_*`), which are rejected over HTTP `/v1/platform/settings` to prevent control-plane lockout. Dynamic runtime knobs are managed over HTTP with Admin Key:
+`/etc/supabase/management-api.env` holds immutable bootstrap trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, `SECRETS_ENCRYPTION_KEY`, `SUPAOAUTH_BFF_SIGNING_SECRET`, `SUPACLOUD_KMS_*`), which cannot be mutated over HTTP `/v1/platform/settings` to prevent control-plane lockout. Dynamic operational settings are managed via Admin Key:
 
 ```bash
 npx @supacloud/admin platform effective_settings
@@ -123,7 +107,7 @@ npx @supacloud/admin platform gc_plan
 
 ## Production upgrades
 
-Choose exact **published** Management and Edge Runtime versions after reviewing [component upgrade notes](platform-component-upgrade-notes.md), migrations and recovery requirements. Repository package versions alone are not publication evidence. These shell variables are operator-selected inputs, not new platform configuration keys:
+Select exact **published** platform (`management-api-v*` / `platformd`) and Edge Runtime release versions after reviewing [PostgreSQL 19 & Pigsty upgrade checks](postgres-major-upgrade.md) and [compatibility policy](compatibility-and-deprecation-policy.md):
 
 ```bash
 : "${MANAGEMENT_VERSION:?Choose an exact published Management version}"
@@ -135,11 +119,9 @@ npx @supacloud/admin ssh upgrade \
   --github_proxy direct
 ```
 
-Local transport downloads exact releases on the Admin host, verifies the manifest, SHA256, size, source commit and architecture, then uploads an atomic SFTP staging tree. After establishing root ownership, the server re-verifies offline and runs the **target** Management binary for the transaction. Local transport accepts `direct` or `none`; the server needs neither GitHub/TUF egress nor a permanent verifier. A compatible installed `gh` is reused; otherwise a pinned temporary verifier stays inside the removable staging tree.
+With `--artifact_transport local`, the Admin workstation downloads the exact release, verifies `SUPACLOUD-RELEASE.json`, SHA256 digests, file sizes, commit SHA, and architecture, and uploads an atomic SFTP staging tree. The server re-verifies digests offline as root and executes the upgrade transaction using the **target** `supacloud-platformd` binary inside an isolated transient systemd unit. Coordinated control-plane/Web Console/Edge Runtime upgrades require persisted `EDGE_RUNTIME_MODE=external`; Pingap and GoTrue remain independent upgrade surfaces.
 
-The coordinated Management/Web Console/Edge Runtime transaction requires persisted `EDGE_RUNTIME_MODE=external`. Embedded mode is rejected before coordinated activation changes artifacts or services. The Edge executable path, port, mode and enabled state are preserved. **Pingap and GoTrue are outside this transaction and are not replaced.**
-
-Remote transport also uses the target Management binary. Local, remote and direct-server upgrades share a nonblocking host-wide lock. To intentionally upgrade only Management and Web Console, use remote transport and omit `--edge_runtime_version`:
+To upgrade only the control plane and Web Console using remote release fetching on hosts with verified egress, omit `--edge_runtime_version`:
 
 ```bash
 : "${MANAGEMENT_VERSION:?Choose an exact published Management version}"
@@ -148,29 +130,14 @@ npx @supacloud/admin ssh upgrade \
   --artifact_transport remote
 ```
 
-### Observation and rollback
+### Observation, timeouts, and rollback
 
-The server transaction runs in a uniquely named transient systemd unit and publishes protected atomic status. Admin observes it through short SSH calls for up to 30 minutes. **An observation timeout does not stop the transaction and is not proof of failure.** Inspect the reported unit, stage, status, log and upload-drop paths before retrying. Do not remove staging or start a conflicting upgrade while activation may still be running.
+All upgrade paths share a non-blocking host-wide lock and publish atomic stage receipts. `supacloud-admin` polls through short SSH/API calls for up to 30 minutes. **An observation timeout never kills the transient systemd unit and is not proof of failure.** Always inspect the reported unit, stage, status file, and journal logs before retrying or cleaning staging directories. Binary rollback restores executables and Web Console assets without reversing applied SQL migrations.
 
-Production servers do not need to `git pull` application source. Do not trust an old installed binary to implement a new activation contract. An artifact rollback does not undo database migrations or business side effects; follow the component recovery procedure and verify the resulting state.
+## Data-plane routing, backups, and observability
 
-## Delivery and runtime boundaries
-
-Frontend releases use immutable archive hashes and activation compare-and-swap values. Function mutations require the observed active version; positive versions permit immutable source backup, while `0` is only the legacy active-version token. Reconcile stale mutations instead of blindly replaying them. Full commands, receipts and rollback constraints remain in the [CLI](cli-guide.md), [frontend](frontend-hosting.md) and [Edge Runtime](edge-runtime-guide.md) guides.
-
-Embedded Edge Runtime is managed by `supacloud.service`; external mode uses `supacloud-edge-runtime.service`. Do not run both at once. Public `/functions/v1/*` and `/realtime/v1/websocket` traffic enters Management API, not worker/Realtime internals directly. The Realtime socket is proxied to the Rust gateway (Elixir only when `SUPACLOUD_REALTIME_ENGINE=container`) and does not fail over to Bun LISTEN/NOTIFY. See [background functions](background-functions.md) and the [Realtime public contract](edge-runtime-guide.md#realtime-gateway-model).
-
-Pingap routing is published as validated JSON through its Admin API, not by hand-editing a production pingap.toml. See [gateway ownership and recovery](gateway-customization.md). [pgredis-runtime](pgredis-runtime.md) is a private data plane: browsers do not call its internal port and workers do not receive PostgreSQL credentials. PGMQ remains the platform queue.
-
-Authenticated REST and Auth do not enter the Management API. Functions and
-Storage try it first and fail over when the connection is refused. Realtime
-still enters it. The declared single-node contract and the local drill are in
-[control-plane brief outage](control-plane-outage.md). This is not HA.
-
-## Storage, recovery and observability
-
-[Project-scoped S3](project-scoped-s3.md) is separate from switching the instance default. Approve origins, use least-privilege credentials and verify the actual provider. A configured backend failure never triggers fallback. Existing platform objects require adoption during a quiesced window; do not remove bindings or deploy pre-feature code to repair a connection.
-
-[Backup operations](pigsty-backup-operations.md) cover inventory verification, PITR planning and recovery drills. The [AI Operations MCP](mcp-ai-operations.md) is plan-only for writes: a restoration plan is not an executed restore. [Observability](observability.en.md) covers VictoriaLogs, the in-process collector, metrics, tracing and Grafana. Tests, plans and green endpoints do not replace workload-specific restore drills.
-
-The [documentation index](README.md) retains detailed APIs, OAuth/OIDC, migrations, tasks, scaling and troubleshooting. Use current topic guides rather than copying the old root README's example release versions or historical feature counts.
+- **Stage-2 application binary derivation cache**: When an application configures `delivery_tier` (`native-aot`, or `auto` promoted for verified `pureAotCompatible` bundles with `bundle/index.aot.ts` on Bun >= `1.5.0`), `supacloud-opsd` derives shared-runtime `.aot` artifacts (`--compile --aot --no-compile-runtime`, launched via `bun --aot-program-file`) inside a scrubbed `env_clear()` temporary sandbox using `/opt/supacloud/bun/<version>/bun` (60s timeout, 256 MiB ceiling) and caches `0400` artifacts under `/var/supacloud/application-derived-cache`, automatically pruning unreferenced generations during `platform gc_apply` (see [tiered-aot-governance.md](architecture/tiered-aot-governance.md)).
+- **Single-track Rust data plane**: Pingap routes REST/GraphQL to per-tenant Postrust (`:310x`), Auth to GoTrue (`:410x`), Realtime WebSockets to `supacloud-realtime-gateway` (`:4000`, see [edge-runtime-guide.md](edge-runtime-guide.md#realtime-gateway-model)), and `/functions/v1*` plus `/storage/v1*` directly to `supacloud-data-gateway` (`127.0.0.1:9112`), backed by `supacloud-worker-supervisor` (`127.0.0.1:9114`).
+- **Private cache & queues**: Consolidated `pgredis` cache/rate-limit endpoints run inside `supacloud-data-gateway` ([pgredis-runtime.md](pgredis-runtime.md)); workers receive request-scoped capabilities rather than database credentials, and PGMQ remains the sole platform queue.
+- **Storage & project S3**: Bound projects route strictly to their dedicated S3 backend with zero fallback on error ([image-service-imgproxy-compatibility.zh-CN.md](image-service-imgproxy-compatibility.zh-CN.md)).
+- **Backups, PITR & SLOs**: Combine `supacloud-opsd` scheduled platform backups with Pigsty `pgBackRest` physical inventory verification and off-host restore drills. Configure VictoriaLogs, Prometheus scrape targets, and SLO alert runbooks via [observability.md](observability.md) and [request-task-tracing.md](request-task-tracing.md).

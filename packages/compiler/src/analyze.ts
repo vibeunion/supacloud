@@ -1,9 +1,47 @@
 import * as ts from "@supacloud/db/typescript";
 import { createHash } from "node:crypto";
-import { relative, resolve as resolvePath, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, relative, resolve as resolvePath, sep } from "node:path";
+import { extractStaticAspectJsonLiteral } from "./aspect-metadata-ast";
 import { acquireIncrementalProgramSession, retainTypeServers } from "./program";
-import type { ApplicationGraph, CachedFileImportsEntry, CachedModuleEntry, CommandNode, ControllerNode, DependencyGraphCache, Diagnostic, EffectCompilerOptions, FeatureDatabaseSourceNode, FeaturePersistenceNode, FeatureSpecNode, FeatureTransitionNode, JobNode, JobScheduleNode, ModuleNode, ProviderNode, QueryNode, ResourceUseNode, Scope } from "./types";
+import type {
+  ApplicationGraph,
+  AspectEligibilityConfig,
+  AspectPolicyTarget,
+  AspectSemanticRole,
+  AspectTargetContractConfig,
+  CachedFileImportsEntry,
+  CachedModuleEntry,
+  CommandNode,
+  ControllerNode,
+  DependencyGraphCache,
+  Diagnostic,
+  EffectCompilerOptions,
+  FabricWeaveConfig,
+  FeatureDatabaseSourceNode,
+  FeaturePersistenceNode,
+  FeatureSpecNode,
+  FeatureTransitionNode,
+  JobNode,
+  JobScheduleNode,
+  ModuleFabricImporterNode,
+  ModuleFabricNode,
+  ModuleFabricScope,
+  ModuleFabricVerifyNode,
+  ModuleFabricWeaveNode,
+  ModuleNode,
+  NamingConventionsConfig,
+  ProviderNode,
+  QueryNode,
+  ResourceUseNode,
+  RouteAuth,
+  RouteNode,
+  Scope,
+  StaticAspectJsonValue,
+  StaticAspectRefSpec,
+} from "./types";
 import { camelName } from "./util";
+import { isDeliveryArtifactPath } from "./delivery-files";
 import { scanCommandBoundaries } from "./command-boundary";
 import { scanRuntimeDi } from "./static-di";
 import {
@@ -25,12 +63,14 @@ import {
   checkedCommandMode,
   checkedRpc,
   classDeps,
+  collectInheritedClassAspects,
   collectModuleRouteSchemaSkips,
   collectModuleRouteSchemas,
   commandModeProp,
   decoratorArguments,
   decoratorObjectArg,
   descendantsOfKind,
+  extractClassHeritageContract,
   findDecorator,
   getProp,
   hasDestroyHook,
@@ -43,12 +83,18 @@ import {
   modulePath,
   nodeText,
   parseAspectRefs,
+  parseCodeMetricsThresholdsAst,
+  parseCommandSchemaOptions,
   parseInfraResourceUseRefs,
   parseInjectableOptions,
+  parseInlineContracts,
   parseJobInteger,
   parseJobOptions,
   parseModuleInfraResources,
+  parseRequirePermissionDecorator,
+  parseSingleAspectElement,
   parseSkipAspects,
+  parseSuppressDiagnostics,
   propertyName,
   rejectUndeclaredResourceUses,
   resolveDeclaration,
@@ -245,7 +291,7 @@ async function analyzeProjectNow(
     [".ts", ".tsx"],
     dirExcludes,
     include ?? DEFAULT_INCLUDE,
-  )).filter((filePath) => !isExcludedOutPath(filePath));
+  )).filter((filePath) => !isExcludedOutPath(filePath) && !isDeliveryArtifactPath(resolvedRootDir, filePath));
   const virtualRootNames: string[] = [];
   if (virtualFiles && virtualFiles.size > 0) {
     for (const rawPath of virtualFiles.keys()) {
@@ -274,6 +320,7 @@ async function analyzeProjectNow(
       !sf.fileName.includes("/node_modules/") &&
       !sf.fileName.includes("/dist/") &&
       !isExcludedOutPath(sf.fileName) &&
+      !isDeliveryArtifactPath(resolvedRootDir, sf.fileName) &&
       isProjectSourceFile(sf, rootDir),
     )
     .sort((a, b) => a.fileName.localeCompare(b.fileName));
@@ -557,6 +604,7 @@ async function analyzeProjectNow(
       const injectable = (await parseInjectableOptions(classInfo.decl, ctx));
       if (injectable?.providedIn === "root") {
         const { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing } = await classDeps(classInfo.decl, ctx);
+        const rootHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
         const file = sourcePath(ctx.rootDir, classInfo.file);
         const line = lineOf(classInfo.decl);
         if (missing) {
@@ -576,8 +624,10 @@ async function analyzeProjectNow(
           ...(hostDeps.length > 0 ? { hostDeps } : {}),
           ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
           providedIn: "root",
+          ...(injectable.experimental ? { experimental: injectable.experimental } : {}),
           ...(hasDestroyHook(classInfo.decl) ? { hasOnDestroy: true } : {}),
           ...(hasInitHook(classInfo.decl) ? { hasOnInit: true } : {}),
+          ...rootHeritage,
           exported: true,
           file,
           line,
@@ -608,6 +658,7 @@ async function analyzeProjectNow(
           const branches = checkedBranches(meta, ctx);
           const branchesFallback = checkedBranchesFallback(meta, ctx);
           const audit = stringLiteralProp(meta, "audit");
+          const experimental = stringLiteralProp(meta, "experimental")?.trim();
           const standaloneName = stringLiteralProp(meta, "name") ?? classInfo.decl.name?.text ?? name;
           const standaloneUses = (await parseInfraResourceUseRefs(
             infraResourceProp(meta, "uses", ctx),
@@ -618,9 +669,35 @@ async function analyzeProjectNow(
           ));
           rejectUndeclaredResourceUses(standaloneUses, standaloneResourceNames, ctx,
             `command ${standaloneName}`, sourcePath(ctx.rootDir, classInfo.file), lineOf(classInfo.decl));
+          const inheritedCmdAspects = await collectInheritedClassAspects(classInfo.decl, ctx);
+          const ownCmdAspects = await parseAspectRefs(
+            getProp(meta, "aspects"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
+          const standaloneContracts = await parseInlineContracts(
+            getProp(meta, "contracts"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
+          const standaloneSuppress = parseSuppressDiagnostics(
+            getProp(meta, "suppressDiagnostics"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
+          const standaloneSchemas = await parseCommandSchemaOptions(
+            meta,
+            `command ${standaloneName}`,
+            ctx,
+          );
+          const standaloneHeritage = await extractClassHeritageContract(classInfo.decl, ctx);
           standaloneCommands.push({
             className: classInfo.decl.name?.text ?? name,
             name: standaloneName,
+            file: sourcePath(ctx.rootDir, classInfo.file),
+            line: lineOf(classInfo.decl),
+            ...standaloneHeritage,
+            ...standaloneSchemas,
             ...(permission === undefined ? {} : { permission }),
             ...(rpc === undefined ? {} : { rpc }),
             ...(branches === undefined ? {} : { branches }),
@@ -630,11 +707,10 @@ async function analyzeProjectNow(
             idempotency: checkedCommandMode(meta, "idempotency", ctx, classInfo.decl.name?.text ?? name) ?? "none",
             standalone: true,
             ...(standaloneUses.length > 0 ? { uses: standaloneUses } : {}),
-            aspects: (await parseAspectRefs(
-              getProp(meta, "aspects"),
-              ctx,
-              `command ${classInfo.decl.name?.text ?? name}`,
-            )),
+            ...(standaloneContracts.length > 0 ? { contracts: standaloneContracts } : {}),
+            ...(standaloneSuppress.length > 0 ? { suppressDiagnostics: standaloneSuppress } : {}),
+            ...(experimental ? { experimental } : {}),
+            aspects: [...inheritedCmdAspects, ...ownCmdAspects],
           });
         }
       }
@@ -775,7 +851,19 @@ async function analyzeProjectNow(
   const referenced = new Set<string>();
   for (const m of modules) {
     for (const p of m.providers) p.deps.forEach((d) => referenced.add(d));
-    for (const c of m.controllers) c.deps.forEach((d) => referenced.add(d));
+    for (const c of m.controllers) {
+      c.deps.forEach((d) => referenced.add(d));
+      for (const r of c.routes) {
+        for (const asp of r.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+      }
+    }
+    for (const asp of m.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    for (const cmd of m.commands) {
+      for (const asp of cmd.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    }
+    for (const job of m.jobs ?? []) {
+      for (const asp of job.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    }
   }
   const externalTokens = [...referenced]
     .filter((token) => !providedTokens.has(token))
@@ -856,6 +944,16 @@ async function collectModuleSourceClosure(
   addRelativeModule(module.file);
   if (module.featureSpec?.file) addRelativeModule(module.featureSpec.file);
   for (const aspect of module.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
+  for (const weave of module.fabric?.weave ?? []) {
+    if (weave.aspect.from.startsWith("./") || weave.aspect.from.startsWith("../")) {
+      addRelativeModule(weave.aspect.from.replace(/^\.\//, ""));
+    }
+    for (const req of weave.requires ?? []) {
+      if (req.from.startsWith("./") || req.from.startsWith("../")) {
+        addRelativeModule(req.from.replace(/^\.\//, ""));
+      }
+    }
+  }
   for (const provider of module.providers) {
     addRelativeModule(provider.importPath);
     addRelativeModule(provider.file);
@@ -863,6 +961,16 @@ async function collectModuleSourceClosure(
   for (const controller of module.controllers) {
     addRelativeModule(controller.importPath);
     addRelativeModule(controller.file);
+    for (const weave of controller.fabric?.weave ?? []) {
+      if (weave.aspect.from.startsWith("./") || weave.aspect.from.startsWith("../")) {
+        addRelativeModule(weave.aspect.from.replace(/^\.\//, ""));
+      }
+      for (const req of weave.requires ?? []) {
+        if (req.from.startsWith("./") || req.from.startsWith("../")) {
+          addRelativeModule(req.from.replace(/^\.\//, ""));
+        }
+      }
+    }
     for (const schemaImport of Object.values(controller.schemaImports ?? {})) {
       addRelativeModule(schemaImport);
     }
@@ -872,9 +980,13 @@ async function collectModuleSourceClosure(
   }
   for (const command of module.commands) {
     addRelativeModule(command.file);
+    for (const schemaImport of Object.values(command.schemaImports ?? {})) {
+      addRelativeModule(schemaImport);
+    }
     for (const aspect of command.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
   }
   for (const job of module.jobs ?? []) {
+    addRelativeModule(job.file);
     for (const schemaImport of Object.values(job.schemaImports ?? {})) {
       addRelativeModule(schemaImport);
     }
@@ -989,11 +1101,45 @@ async function parseModule(
   const tags = arrayProp(options, "tags")
     .map((el) => (ts.isStringLiteral(el) ? el.text : nodeText(el).replace(/['"]/g, "")))
     .filter(Boolean);
+  const experimental = stringLiteralProp(options, "experimental")?.trim();
+  const allowExperimental = (await ts.asyncMap(arrayProp(options, "allowExperimental"), async (el) => {
+    if (ts.isStringLiteral(el)) return el.text.trim();
+    const unwrapped = unwrapForwardRef(el);
+    if (ts.isIdentifier(unwrapped)) {
+      const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+      if (decl) {
+        const known = nameByNode.get(decl);
+        if (known) return known;
+        if (ts.isClassDeclaration(decl)) {
+          const modDec = findDecorator(decl, "Module");
+          const modOpts = modDec && decoratorObjectArg(modDec);
+          const modName = modOpts && stringLiteralProp(modOpts, "name");
+          return modName ?? decl.name?.text ?? unwrapped.text;
+        }
+        if (ts.isVariableDeclaration(decl)) return variableName(decl);
+        if (ts.isFunctionDeclaration(decl) && decl.name) return decl.name.text;
+      }
+      return unwrapped.text;
+    }
+    return "";
+  })).filter(Boolean);
   const aspects = (await parseAspectRefs(
     getProp(options, "aspects"),
     ctx,
     `module ${name}`,
   ));
+  const moduleSuppressDiagnostics = parseSuppressDiagnostics(
+    getProp(options, "suppressDiagnostics"),
+    ctx,
+    `module ${name}`,
+  );
+  const fabric = await parseModuleFabric(
+    getProp(options, "fabric"),
+    name,
+    file,
+    nameByNode,
+    ctx,
+  );
   const moduleResourceNames = (await parseModuleInfraResources(
     infraResourceProp(options, "resources", ctx), ctx, `module ${name}`, sourcePath(ctx.rootDir, file), line,
   ));
@@ -1051,6 +1197,7 @@ async function parseModule(
     if (registeredProvider) continue;
     const deps = (await classDeps(decl, ctx));
     const injectable = (await parseInjectableOptions(decl, ctx));
+    const jobProvHeritage = await extractClassHeritageContract(decl, ctx);
     const scope = injectable?.scope ?? "job";
     providers.push({
       token: className,
@@ -1065,8 +1212,10 @@ async function parseModule(
       ...(deps.skipSelfDeps.length > 0 ? { skipSelfDeps: deps.skipSelfDeps } : {}),
       ...(deps.hostDeps.length > 0 ? { hostDeps: deps.hostDeps } : {}),
       ...(deps.functionalInjects.length > 0 ? { functionalInjects: deps.functionalInjects } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
       ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
+      ...jobProvHeritage,
       exported: exportsSet.has(className),
       file: sourcePath(ctx.rootDir, decl.getSourceFile().fileName),
       line: lineOf(decl),
@@ -1114,35 +1263,55 @@ async function parseModule(
     if (commandDec) {
       const meta = decoratorObjectArg(commandDec);
       if (meta) {
-        const aspects = (await parseAspectRefs(
+        const inheritedCmdAspects = await collectInheritedClassAspects(cls, ctx);
+        const ownCmdAspects = (await parseAspectRefs(
           getProp(meta, "aspects"),
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         ));
+        const aspects = [...inheritedCmdAspects, ...ownCmdAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         );
-        const permission = stringLiteralProp(meta, "permission");
+        const cmdContracts = await parseInlineContracts(
+          getProp(meta, "contracts"),
+          ctx,
+          `command ${cls.name?.text ?? "<anonymous>"}`,
+        );
+        const cmdSuppressDiagnostics = parseSuppressDiagnostics(
+          getProp(meta, "suppressDiagnostics"),
+          ctx,
+          `command ${cls.name?.text ?? "<anonymous>"}`,
+        );
+        const cmdFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
+        const cmdRebac = parseRequirePermissionDecorator(cls, cmdFile);
+        const permission = stringLiteralProp(meta, "permission") ?? cmdRebac?.permission;
         const rpc = checkedRpc(meta, ctx);
         const branches = checkedBranches(meta, ctx);
         const branchesFallback = checkedBranchesFallback(meta, ctx);
         const audit = stringLiteralProp(meta, "audit");
+        const cmdExperimental = stringLiteralProp(meta, "experimental")?.trim();
         const commandName = stringLiteralProp(meta, "name") ?? cls.name?.text ?? "<anonymous>";
+        const cmdSchemas = await parseCommandSchemaOptions(meta, `command ${commandName}`, ctx);
         const uses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
           ctx,
           `command ${commandName}`,
-          sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          cmdFile,
           lineOf(cls),
         ));
-        rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, sourcePath(ctx.rootDir, cls.getSourceFile().fileName), lineOf(cls));
+        rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, cmdFile, lineOf(cls));
         const tenantScope = commandModeProp(meta, "tenantScope");
+        const cmdHeritage = await extractClassHeritageContract(cls, ctx);
         commands.push({
           className: cls.name?.text ?? "<anonymous>",
           name: commandName,
-          file: sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          file: cmdFile,
+          line: lineOf(cls),
+          ...cmdHeritage,
+          ...cmdSchemas,
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
           ...(branches === undefined ? {} : { branches }),
@@ -1154,7 +1323,11 @@ async function parseModule(
           ...(booleanProp(meta, "standalone") ? { standalone: true } : {}),
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(cmdContracts.length > 0 ? { contracts: cmdContracts } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(cmdSuppressDiagnostics.length > 0 ? { suppressDiagnostics: cmdSuppressDiagnostics } : {}),
+          ...(cmdRebac ? { rebac: cmdRebac } : {}),
+          ...(cmdExperimental ? { experimental: cmdExperimental } : {}),
         });
       }
     }
@@ -1180,16 +1353,29 @@ async function parseModule(
             docsUrl: "https://supacloud.dev/errors/SC4007",
           });
         }
-        const aspects = (await parseAspectRefs(
+        const inheritedJobAspects = await collectInheritedClassAspects(cls, ctx);
+        const ownJobAspects = (await parseAspectRefs(
           getProp(meta, "aspects"),
           ctx,
           `job ${className}`,
         ));
+        const aspects = [...inheritedJobAspects, ...ownJobAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
           ctx,
           `job ${className}`,
         );
+        const jobContracts = await parseInlineContracts(
+          getProp(meta, "contracts"),
+          ctx,
+          `job ${className}`,
+        );
+        const jobSuppressDiagnostics = parseSuppressDiagnostics(
+          getProp(meta, "suppressDiagnostics"),
+          ctx,
+          `job ${className}`,
+        );
+        const jobExperimental = stringLiteralProp(meta, "experimental")?.trim();
         const contract = (await parseJobOptions(meta, className, ctx));
         const jobUses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
@@ -1224,6 +1410,9 @@ async function parseModule(
         const inlineSchedProp = getProp(meta, "schedule");
         const inlineSchedObj = inlineSchedProp && ts.isObjectLiteralExpression(inlineSchedProp) ? inlineSchedProp : undefined;
         const schedule = parseScheduleObj(scheduleDec ? decoratorObjectArg(scheduleDec) : undefined) ?? parseScheduleObj(inlineSchedObj);
+        const jobFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
+        const jobRebac = parseRequirePermissionDecorator(cls, jobFile);
+        const jobHeritage = await extractClassHeritageContract(cls, ctx);
         jobs.push({
           className,
           name: stringLiteralProp(meta, "name") ?? className,
@@ -1233,8 +1422,15 @@ async function parseModule(
           ...(tenantScope === undefined ? {} : { tenantScope }),
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(jobContracts.length > 0 ? { contracts: jobContracts } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(jobSuppressDiagnostics.length > 0 ? { suppressDiagnostics: jobSuppressDiagnostics } : {}),
+          ...(jobRebac ? { rebac: jobRebac } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
+          ...(jobExperimental ? { experimental: jobExperimental } : {}),
+          ...jobHeritage,
+          file: jobFile,
+          line: lineOf(cls),
         });
       }
     }
@@ -1268,8 +1464,926 @@ async function parseModule(
     queries,
     ...(moduleResourceNames.size > 0 ? { resources: [...moduleResourceNames].sort() } : {}),
     ...(aspects.length > 0 ? { aspects } : {}),
+    ...(moduleSuppressDiagnostics.length > 0 ? { suppressDiagnostics: moduleSuppressDiagnostics } : {}),
+    ...(fabric ? { fabric } : {}),
+    ...(experimental ? { experimental } : {}),
+    ...(allowExperimental.length > 0 ? { allowExperimental } : {}),
     exports,
     ...(featureSpec ? { featureSpec } : {}),
+  };
+}
+
+const VALID_FABRIC_HTTP_METHODS = new Set<RouteNode["method"]>([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+]);
+
+function normalizeLocalFabricSpecifier(
+  rawFrom: string,
+  declaringFileAbs: string,
+  rootDir: string,
+): string {
+  if (!rawFrom.startsWith("./") && !rawFrom.startsWith("../")) {
+    return rawFrom;
+  }
+  const baseDir = dirname(declaringFileAbs);
+  for (const suffix of ["", ".ts", ".mts", ".js", ".mjs", "/index.ts", "/index.mts", "/index.js"]) {
+    const candidate = resolvePath(baseDir, `${rawFrom}${suffix}`);
+    if (existsSync(candidate) && isProjectSourcePath(candidate, rootDir)) {
+      return `./${sourcePath(rootDir, candidate)}`;
+    }
+  }
+  return rawFrom;
+}
+
+async function parseModuleFabric(
+  input: Expression | undefined,
+  moduleName: string,
+  moduleFileAbs: string,
+  nameByNode: Map<AstNode, string>,
+  ctx: AnalysisContext,
+  seen = new Set<ts.Node>(),
+  transitiveDefaults = false,
+): Promise<ModuleFabricNode | undefined> {
+  if (!input || seen.has(input)) return undefined;
+  seen.add(input);
+
+  if (ts.isAsExpression(input) || ts.isSatisfiesExpression(input) || ts.isParenthesizedExpression(input)) {
+    return await parseModuleFabric(input.expression, moduleName, moduleFileAbs, nameByNode, ctx, seen, transitiveDefaults);
+  }
+  if (ts.isIdentifier(input)) {
+    const resolved = (await resolveDeclaration(input, ctx))[0];
+    const decl = (resolved && ts.isVariableDeclaration(resolved) ? resolved : undefined)
+      ?? ctx.variablesByName.get(input.text);
+    if (
+      decl
+      && ts.isVariableDeclaration(decl)
+      && ts.isVariableDeclarationList(decl.parent)
+      && (decl.parent.flags & ts.NodeFlags.Const) !== 0
+      && decl.initializer
+    ) {
+      return await parseModuleFabric(
+        decl.initializer,
+        moduleName,
+        decl.getSourceFile().fileName,
+        nameByNode,
+        ctx,
+        seen,
+        transitiveDefaults,
+      );
+    }
+  }
+  if (ts.isCallExpression(input)) {
+    const calleeName = nodeText(input.expression).split(".").pop();
+    if (calleeName === "defineModuleFabric" && input.arguments[0]) {
+      return await parseModuleFabric(input.arguments[0], moduleName, moduleFileAbs, nameByNode, ctx, seen, transitiveDefaults);
+    }
+    if (calleeName === "defineTransitiveModuleFabric" && input.arguments[0]) {
+      return await parseModuleFabric(input.arguments[0], moduleName, moduleFileAbs, nameByNode, ctx, seen, true);
+    }
+  }
+
+  const reportInvalid = (node: ts.Node, message: string, suggestion?: string): undefined => {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "dynamic-aspect-reference",
+      errorCode: "SC4010",
+      docsUrl: "https://supacloud.dev/errors/SC4010",
+      file: sourcePath(ctx.rootDir, node.getSourceFile().fileName),
+      line: lineOf(node),
+      message,
+      ...(suggestion ? { suggestion } : {}),
+    });
+    return undefined;
+  };
+
+  if (
+    !ts.isObjectLiteralExpression(input)
+    || input.properties.some(
+      (prop) =>
+        !ts.isPropertyAssignment(prop)
+        || ts.isComputedPropertyName(prop.name)
+        || !["importers", "verify", "weave"].includes(propertyName(prop.name)),
+    )
+  ) {
+    return reportInvalid(
+      input,
+      `module ${moduleName} 的 fabric 必须是仅包含静态属性 importers、verify、weave 的对象字面量（或 defineModuleFabric(...) 常量）`,
+      "使用 defineModuleFabric({ importers: { ... }, verify: { ... }, weave: [...] }) 声明编译期模块内聚 Fabric。",
+    );
+  }
+
+  const readNonEmptyStringArray = (obj: ObjectLiteralExpression, key: string, label: string): string[] | undefined => {
+    const expr = getProp(obj, key);
+    if (!expr) return undefined;
+    if (!ts.isArrayLiteralExpression(expr) || expr.elements.length === 0) {
+      reportInvalid(expr, `${label}.${key} 必须是非空静态字符串数组`);
+      return undefined;
+    }
+    const items: string[] = [];
+    for (const el of expr.elements) {
+      if (!ts.isStringLiteral(el) || !el.text.trim()) {
+        reportInvalid(el, `${label}.${key} 只能包含非空字符串字面量`);
+        return undefined;
+      }
+      items.push(el.text.trim());
+    }
+    return items;
+  };
+
+  const readModuleRefArrayFrom = async (
+    containerObj: ObjectLiteralExpression,
+    key: string,
+    labelPrefix: string,
+  ): Promise<string[] | undefined | null> => {
+    const modsExpr = getProp(containerObj, key);
+    if (!modsExpr) return undefined;
+    if (!ts.isArrayLiteralExpression(modsExpr) || modsExpr.elements.length === 0) {
+      reportInvalid(modsExpr, `${labelPrefix}.${key} 必须是非空静态数组`);
+      return null;
+    }
+    const list: string[] = [];
+    for (const el of modsExpr.elements) {
+      if (ts.isStringLiteral(el) && el.text.trim()) {
+        list.push(el.text.trim());
+        continue;
+      }
+      const unwrapped = unwrapForwardRef(el);
+      if (ts.isIdentifier(unwrapped)) {
+        const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+        const known = decl ? nameByNode.get(decl) : undefined;
+        if (known) {
+          list.push(known);
+          continue;
+        }
+        if (decl && ts.isClassDeclaration(decl)) {
+          const dec = findDecorator(decl, "Module");
+          const decOpts = dec && decoratorObjectArg(dec);
+          const decName = decOpts && stringLiteralProp(decOpts, "name");
+          list.push(decName ?? decl.name?.text ?? unwrapped.text);
+          continue;
+        }
+        if (decl && ts.isVariableDeclaration(decl)) {
+          list.push(variableName(decl));
+          continue;
+        }
+      }
+      reportInvalid(el, `${labelPrefix}.${key} 项必须是模块名字符串字面量或模块标识符`);
+      return null;
+    }
+    return list;
+  };
+
+  let importers: ModuleFabricImporterNode | undefined;
+  const importersExpr = getProp(input, "importers");
+  if (importersExpr) {
+    if (
+      !ts.isObjectLiteralExpression(importersExpr)
+      || importersExpr.properties.some(
+        (prop) =>
+          !ts.isPropertyAssignment(prop)
+          || ts.isComputedPropertyName(prop.name)
+          || ![
+            "onlyModules",
+            "forbidModules",
+            "onlyModulesWithTags",
+            "forbidModulesWithTags",
+            "includeTransitive",
+            "message",
+          ].includes(propertyName(prop.name)),
+      )
+    ) {
+      return reportInvalid(
+        importersExpr,
+        `module ${moduleName} 的 fabric.importers 仅支持静态属性 onlyModules、forbidModules、onlyModulesWithTags、forbidModulesWithTags、includeTransitive、message`,
+      );
+    }
+
+    const onlyModules = await readModuleRefArrayFrom(importersExpr, "onlyModules", `module ${moduleName} 的 fabric.importers`);
+    if (onlyModules === null) return undefined;
+    const forbidModules = await readModuleRefArrayFrom(importersExpr, "forbidModules", `module ${moduleName} 的 fabric.importers`);
+    if (forbidModules === null) return undefined;
+
+    const onlyModulesWithTags = readNonEmptyStringArray(importersExpr, "onlyModulesWithTags", `module ${moduleName} fabric.importers`);
+    const forbidModulesWithTags = readNonEmptyStringArray(importersExpr, "forbidModulesWithTags", `module ${moduleName} fabric.importers`);
+    const transitiveExpr = getProp(importersExpr, "includeTransitive");
+    const includeTransitive = booleanProp(importersExpr, "includeTransitive");
+    if (transitiveExpr !== undefined && includeTransitive === undefined) {
+      return reportInvalid(transitiveExpr, `module ${moduleName} 的 fabric.importers.includeTransitive 必须是布尔字面量`);
+    }
+    const msgExpr = getProp(importersExpr, "message");
+    if (msgExpr && (!ts.isStringLiteral(msgExpr) || !msgExpr.text.trim())) {
+      return reportInvalid(msgExpr, `module ${moduleName} 的 fabric.importers.message 必须是非空字符串字面量`);
+    }
+    const message = stringLiteralProp(importersExpr, "message")?.trim();
+    const resolvedImpTransitive = includeTransitive ?? (transitiveDefaults ? true : undefined);
+    importers = {
+      ...(onlyModules ? { onlyModules } : {}),
+      ...(forbidModules ? { forbidModules } : {}),
+      ...(onlyModulesWithTags ? { onlyModulesWithTags } : {}),
+      ...(forbidModulesWithTags ? { forbidModulesWithTags } : {}),
+      ...(resolvedImpTransitive !== undefined ? { includeTransitive: resolvedImpTransitive } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+
+  let verify: ModuleFabricVerifyNode | undefined;
+  const verifyExpr = getProp(input, "verify");
+  if (verifyExpr) {
+    if (
+      !ts.isObjectLiteralExpression(verifyExpr)
+      || verifyExpr.properties.some(
+        (prop) =>
+          !ts.isPropertyAssignment(prop)
+          || ts.isComputedPropertyName(prop.name)
+          || ![
+            "scope",
+            "includeTransitive",
+            "forbidImports",
+            "onlyDependOnModules",
+            "forbidDependOnModules",
+            "onlyDependOnModulesWithTags",
+            "forbidDependOnModulesWithTags",
+            "requireCommandGovernance",
+            "requireOperationAspects",
+            "requireRebacGovernance",
+            "requireCacheGovernance",
+            "requireQueueGovernance",
+            "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages",
+            "requireMonomorphicAotShapes",
+            "codeMetrics",
+            "requireImplementContracts",
+            "namingConventions",
+            "forbidControllerWriteSql",
+            "forbidUnguardedMutationRoute",
+            "severity",
+          ].includes(propertyName(prop.name)),
+      )
+    ) {
+      return reportInvalid(verifyExpr, `module ${moduleName} 的 fabric.verify 包含不支持或动态的属性`);
+    }
+    const scopeRaw = stringLiteralProp(verifyExpr, "scope");
+    if (
+      getProp(verifyExpr, "scope")
+      && scopeRaw !== "module"
+      && scopeRaw !== "importers"
+      && scopeRaw !== "module-and-importers"
+    ) {
+      return reportInvalid(
+        getProp(verifyExpr, "scope")!,
+        `module ${moduleName} 的 fabric.verify.scope 必须是 "module" | "importers" | "module-and-importers"`,
+      );
+    }
+    const verifyTransitiveExpr = getProp(verifyExpr, "includeTransitive");
+    const verifyIncludeTransitive = booleanProp(verifyExpr, "includeTransitive");
+    if (verifyTransitiveExpr !== undefined && verifyIncludeTransitive === undefined) {
+      return reportInvalid(verifyTransitiveExpr, `module ${moduleName} 的 fabric.verify.includeTransitive 必须是布尔字面量`);
+    }
+    const severityRaw = stringLiteralProp(verifyExpr, "severity");
+    if (getProp(verifyExpr, "severity") && severityRaw !== "error" && severityRaw !== "warn") {
+      return reportInvalid(getProp(verifyExpr, "severity")!, `module ${moduleName} 的 fabric.verify.severity 必须是 "error" 或 "warn"`);
+    }
+    const forbidImports = readNonEmptyStringArray(verifyExpr, "forbidImports", `module ${moduleName} fabric.verify`);
+    const onlyDependOnModules = await readModuleRefArrayFrom(verifyExpr, "onlyDependOnModules", `module ${moduleName} 的 fabric.verify`);
+    if (onlyDependOnModules === null) return undefined;
+    const forbidDependOnModules = await readModuleRefArrayFrom(verifyExpr, "forbidDependOnModules", `module ${moduleName} 的 fabric.verify`);
+    if (forbidDependOnModules === null) return undefined;
+    const onlyDependOnModulesWithTags = readNonEmptyStringArray(verifyExpr, "onlyDependOnModulesWithTags", `module ${moduleName} fabric.verify`);
+    const forbidDependOnModulesWithTags = readNonEmptyStringArray(verifyExpr, "forbidDependOnModulesWithTags", `module ${moduleName} fabric.verify`);
+    const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
+    const forbidUnguardedMutationRoute = booleanProp(verifyExpr, "forbidUnguardedMutationRoute");
+    let requireCommandGovernance: ModuleFabricVerifyNode["requireCommandGovernance"];
+    const rcgExpr = getProp(verifyExpr, "requireCommandGovernance");
+    if (rcgExpr) {
+      if (
+        !ts.isObjectLiteralExpression(rcgExpr)
+        || rcgExpr.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || !["requirePermission", "requireAudit", "requireIdempotency", "requireAspects"].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(rcgExpr, `module ${moduleName} 的 fabric.verify.requireCommandGovernance 必须是静态对象字面量`);
+      }
+      const requirePermission = booleanProp(rcgExpr, "requirePermission");
+      const requireAudit = booleanProp(rcgExpr, "requireAudit");
+      const requireIdempotency = booleanProp(rcgExpr, "requireIdempotency");
+      const requireAspects = readNonEmptyStringArray(rcgExpr, "requireAspects", `module ${moduleName} fabric.verify.requireCommandGovernance`);
+      requireCommandGovernance = {
+        ...(requirePermission !== undefined ? { requirePermission } : {}),
+        ...(requireAudit !== undefined ? { requireAudit } : {}),
+        ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+        ...(requireAspects !== undefined ? { requireAspects } : {}),
+      };
+    }
+    let requireOperationAspects: ModuleFabricVerifyNode["requireOperationAspects"];
+    const roaExpr = getProp(verifyExpr, "requireOperationAspects");
+    if (roaExpr) {
+      if (!ts.isArrayLiteralExpression(roaExpr)) {
+        return reportInvalid(roaExpr, `module ${moduleName} 的 fabric.verify.requireOperationAspects 必须是静态数组`);
+      }
+      const items: NonNullable<ModuleFabricVerifyNode["requireOperationAspects"]>[number][] = [];
+      for (const el of roaExpr.elements) {
+        if (
+          !ts.isObjectLiteralExpression(el)
+          || el.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["targets", "methods", "requireAspects", "requireRoles"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(el, `module ${moduleName} 的 fabric.verify.requireOperationAspects 条目必须是静态对象字面量`);
+        }
+        const targets = readNonEmptyStringArray(el, "targets", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((t): t is AspectPolicyTarget => t === "route" || t === "command" || t === "job");
+        const methods = readNonEmptyStringArray(el, "methods", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        const requireAspects = readNonEmptyStringArray(el, "requireAspects", `module ${moduleName} fabric.verify.requireOperationAspects`);
+        const requireRoles = readNonEmptyStringArray(el, "requireRoles", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((r): r is AspectSemanticRole =>
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "contract", "custom"].includes(r),
+          );
+        items.push({
+          ...(targets && targets.length > 0 ? { targets } : {}),
+          ...(methods && methods.length > 0 ? { methods } : {}),
+          ...(requireAspects ? { requireAspects } : {}),
+          ...(requireRoles && requireRoles.length > 0 ? { requireRoles } : {}),
+        });
+      }
+      if (items.length > 0) requireOperationAspects = items;
+    }
+    let requireRebacGovernance: ModuleFabricVerifyNode["requireRebacGovernance"];
+    const rrgExpr = getProp(verifyExpr, "requireRebacGovernance");
+    if (rrgExpr) {
+      if (rrgExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireRebacGovernance = true;
+      } else if (rrgExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireRebacGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rrgExpr)
+        && rrgExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireCommandPermission", "requireRouteAuthzAspect", "routeMethods"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireCommandPermission = booleanProp(rrgExpr, "requireCommandPermission");
+        const requireRouteAuthzAspect = booleanProp(rrgExpr, "requireRouteAuthzAspect");
+        const routeMethods = readNonEmptyStringArray(rrgExpr, "routeMethods", `module ${moduleName} fabric.verify.requireRebacGovernance`)
+          ?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        requireRebacGovernance = {
+          ...(requireCommandPermission !== undefined ? { requireCommandPermission } : {}),
+          ...(requireRouteAuthzAspect !== undefined ? { requireRouteAuthzAspect } : {}),
+          ...(routeMethods && routeMethods.length > 0 ? { routeMethods } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rrgExpr,
+          `module ${moduleName} 的 fabric.verify.requireRebacGovernance 必须是布尔字面量或包含 requireCommandPermission/requireRouteAuthzAspect/routeMethods 的静态对象`,
+        );
+      }
+    }
+    let requireCacheGovernance: ModuleFabricVerifyNode["requireCacheGovernance"];
+    const rcacheExpr = getProp(verifyExpr, "requireCacheGovernance");
+    if (rcacheExpr) {
+      if (rcacheExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireCacheGovernance = true;
+      } else if (rcacheExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireCacheGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rcacheExpr)
+        && rcacheExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireTenantVary", "requireTagClosure"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireTenantVary = booleanProp(rcacheExpr, "requireTenantVary");
+        const requireTagClosure = booleanProp(rcacheExpr, "requireTagClosure");
+        requireCacheGovernance = {
+          ...(requireTenantVary !== undefined ? { requireTenantVary } : {}),
+          ...(requireTagClosure !== undefined ? { requireTagClosure } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rcacheExpr,
+          `module ${moduleName} 的 fabric.verify.requireCacheGovernance 必须是布尔字面量或包含 requireTenantVary/requireTagClosure 的静态对象`,
+        );
+      }
+    }
+    let requireQueueGovernance: ModuleFabricVerifyNode["requireQueueGovernance"];
+    const rqueueExpr = getProp(verifyExpr, "requireQueueGovernance");
+    if (rqueueExpr) {
+      if (rqueueExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireQueueGovernance = true;
+      } else if (rqueueExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireQueueGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rqueueExpr)
+        && rqueueExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireIdempotency", "requireTimeout", "requireProducerConsumerClosure", "requireRoles"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireIdempotency = booleanProp(rqueueExpr, "requireIdempotency");
+        const requireTimeout = booleanProp(rqueueExpr, "requireTimeout");
+        const requireProducerConsumerClosure = booleanProp(rqueueExpr, "requireProducerConsumerClosure");
+        const requireRoles = readNonEmptyStringArray(rqueueExpr, "requireRoles", `module ${moduleName} fabric.verify.requireQueueGovernance`)
+          ?.filter((r): r is AspectSemanticRole =>
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "contract", "custom"].includes(r),
+          );
+        requireQueueGovernance = {
+          ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+          ...(requireTimeout !== undefined ? { requireTimeout } : {}),
+          ...(requireProducerConsumerClosure !== undefined ? { requireProducerConsumerClosure } : {}),
+          ...(requireRoles && requireRoles.length > 0 ? { requireRoles } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rqueueExpr,
+          `module ${moduleName} 的 fabric.verify.requireQueueGovernance 必须是布尔字面量或包含 requireIdempotency/requireTimeout/requireProducerConsumerClosure/requireRoles 的静态对象`,
+        );
+      }
+    }
+    const forbidSyncHeavyMedia = booleanProp(verifyExpr, "forbidSyncHeavyMedia");
+    const forbidLegacyAotPackages = booleanProp(verifyExpr, "forbidLegacyAotPackages");
+    const requireMonomorphicAotShapes = booleanProp(verifyExpr, "requireMonomorphicAotShapes");
+    let namingConventions: ModuleFabricVerifyNode["namingConventions"];
+    const ncExpr = getProp(verifyExpr, "namingConventions");
+    if (ncExpr) {
+      if (ts.isArrayLiteralExpression(ncExpr)) {
+
+          const ncItems: {
+            readonly target: "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
+            readonly pattern?: string;
+            readonly prefix?: string;
+            readonly suffix?: string;
+          }[] = [];
+        const validTargets = new Set(["module", "controller", "command", "job", "query", "provider", "permission"]);
+        for (const el of ncExpr.elements) {
+          if (
+            !ts.isObjectLiteralExpression(el)
+            || el.properties.some(
+              (prop) =>
+                !ts.isPropertyAssignment(prop)
+                || ts.isComputedPropertyName(prop.name)
+                || !["target", "pattern", "prefix", "suffix"].includes(propertyName(prop.name)),
+            )
+          ) {
+            return reportInvalid(el, `module ${moduleName} 的 fabric.verify.namingConventions 条目必须是静态对象字面量`);
+          }
+          const target = stringLiteralProp(el, "target");
+          if (!target || !validTargets.has(target)) {
+            return reportInvalid(el, `module ${moduleName} 的 fabric.verify.namingConventions.target 非法`);
+          }
+          const pattern = stringLiteralProp(el, "pattern");
+          const prefix = stringLiteralProp(el, "prefix");
+          const suffix = stringLiteralProp(el, "suffix");
+          ncItems.push({
+            target: target as "module" | "controller" | "command" | "job" | "query" | "provider" | "permission",
+            ...(pattern !== undefined ? { pattern } : {}),
+            ...(prefix !== undefined ? { prefix } : {}),
+            ...(suffix !== undefined ? { suffix } : {}),
+          });
+        }
+        if (ncItems.length > 0) namingConventions = ncItems;
+      } else if (ts.isObjectLiteralExpression(ncExpr)) {
+
+      if (
+        !ts.isObjectLiteralExpression(ncExpr)
+        || ncExpr.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || ![
+              "controllerClassPattern",
+              "commandClassPattern",
+              "jobClassPattern",
+              "commandNamePrefixMode",
+              "jobNamePrefixMode",
+              "routePathPrefix",
+            ].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态对象字面量`);
+      }
+      for (const patKey of ["controllerClassPattern", "commandClassPattern", "jobClassPattern"] as const) {
+        const patNode = getProp(ncExpr, patKey);
+        if (!patNode) continue;
+        const patText = stringLiteralProp(ncExpr, patKey)?.trim();
+        if (!patText) {
+          return reportInvalid(patNode, `module ${moduleName} 的 fabric.verify.namingConventions.${patKey} 必须是非空正则表达式字符串字面量`);
+        }
+        try {
+          new RegExp(patText);
+        } catch {
+          return reportInvalid(patNode, `module ${moduleName} 的 fabric.verify.namingConventions.${patKey} 正则表达式无效: ${patText}`);
+        }
+      }
+      for (const modeKey of ["commandNamePrefixMode", "jobNamePrefixMode"] as const) {
+        const modeNode = getProp(ncExpr, modeKey);
+        if (modeNode && stringLiteralProp(ncExpr, modeKey) !== "module") {
+          return reportInvalid(modeNode, `module ${moduleName} 的 fabric.verify.namingConventions.${modeKey} 仅支持 "module"`);
+        }
+      }
+      const routePrefixNode = getProp(ncExpr, "routePathPrefix");
+      const routePathPrefix = stringLiteralProp(ncExpr, "routePathPrefix")?.trim();
+      if (routePrefixNode && (!routePathPrefix || !routePathPrefix.startsWith("/"))) {
+        return reportInvalid(routePrefixNode, `module ${moduleName} 的 fabric.verify.namingConventions.routePathPrefix 必须是以 "/" 开头的路径前缀字符串字面量`);
+      }
+      const controllerClassPattern = stringLiteralProp(ncExpr, "controllerClassPattern")?.trim();
+      const commandClassPattern = stringLiteralProp(ncExpr, "commandClassPattern")?.trim();
+      const jobClassPattern = stringLiteralProp(ncExpr, "jobClassPattern")?.trim();
+      const commandNamePrefixMode = stringLiteralProp(ncExpr, "commandNamePrefixMode");
+      const jobNamePrefixMode = stringLiteralProp(ncExpr, "jobNamePrefixMode");
+      namingConventions = {
+        ...(controllerClassPattern ? { controllerClassPattern } : {}),
+        ...(commandClassPattern ? { commandClassPattern } : {}),
+        ...(jobClassPattern ? { jobClassPattern } : {}),
+        ...(commandNamePrefixMode === "module" ? { commandNamePrefixMode } : {}),
+        ...(jobNamePrefixMode === "module" ? { jobNamePrefixMode } : {}),
+        ...(routePathPrefix ? { routePathPrefix } : {}),
+      };
+      } else {
+        return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态对象字面量或静态数组`);
+      }
+    }
+    const cmExpr = getProp(verifyExpr, "codeMetrics");
+    const codeMetrics = cmExpr
+      ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `module ${moduleName} fabric.verify.codeMetrics`)
+      : undefined;
+    if (cmExpr && codeMetrics === null) return undefined;
+    let requireImplementContracts: ModuleFabricVerifyNode["requireImplementContracts"];
+    const ricExpr = getProp(verifyExpr, "requireImplementContracts");
+    if (ricExpr) {
+      if (!ts.isArrayLiteralExpression(ricExpr) || ricExpr.elements.length === 0) {
+        return reportInvalid(ricExpr, `module ${moduleName} 的 fabric.verify.requireImplementContracts 必须是非空静态数组`);
+      }
+      const ricList: Array<NonNullable<ModuleFabricVerifyNode["requireImplementContracts"]>[number]> = [];
+      for (const [ricIdx, ricEl] of ricExpr.elements.entries()) {
+        const ricLabel = `module ${moduleName} fabric.verify.requireImplementContracts[${ricIdx}]`;
+        if (
+          !ts.isObjectLiteralExpression(ricEl)
+          || ricEl.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["target", "classNamePattern", "requireImplements", "requireExtends", "message"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(ricEl, `${ricLabel} 必须是静态对象字面量`);
+        }
+        const tRaw = stringLiteralProp(ricEl, "target");
+        if (tRaw !== "controller" && tRaw !== "command" && tRaw !== "job" && tRaw !== "provider") {
+          return reportInvalid(ricEl, `${ricLabel}.target 必须是 "controller" | "command" | "job" | "provider"`);
+        }
+        const classNamePattern = stringLiteralProp(ricEl, "classNamePattern")?.trim();
+        const requireImplements = readNonEmptyStringArray(ricEl, "requireImplements", ricLabel);
+        const requireExtends = readNonEmptyStringArray(ricEl, "requireExtends", ricLabel);
+        if (!requireImplements && !requireExtends) {
+          return reportInvalid(ricEl, `${ricLabel} 必须至少声明 requireImplements 或 requireExtends 之一`);
+        }
+        const ricMsg = stringLiteralProp(ricEl, "message")?.trim();
+        ricList.push({
+          target: tRaw,
+          ...(classNamePattern ? { classNamePattern } : {}),
+          ...(requireImplements ? { requireImplements } : {}),
+          ...(requireExtends ? { requireExtends } : {}),
+          ...(ricMsg ? { message: ricMsg } : {}),
+        });
+      }
+      requireImplementContracts = ricList;
+    }
+    const resolvedVerifyScope: ModuleFabricScope | undefined =
+      scopeRaw === "module" || scopeRaw === "importers" || scopeRaw === "module-and-importers"
+        ? scopeRaw
+        : (transitiveDefaults ? "importers" : undefined);
+    const resolvedVerifyTransitive = verifyIncludeTransitive ?? (transitiveDefaults ? true : undefined);
+    verify = {
+      ...(resolvedVerifyScope !== undefined ? { scope: resolvedVerifyScope } : {}),
+      ...(resolvedVerifyTransitive !== undefined ? { includeTransitive: resolvedVerifyTransitive } : {}),
+      ...(forbidImports !== undefined ? { forbidImports } : {}),
+      ...(onlyDependOnModules !== undefined ? { onlyDependOnModules } : {}),
+      ...(forbidDependOnModules !== undefined ? { forbidDependOnModules } : {}),
+      ...(onlyDependOnModulesWithTags !== undefined ? { onlyDependOnModulesWithTags } : {}),
+      ...(forbidDependOnModulesWithTags !== undefined ? { forbidDependOnModulesWithTags } : {}),
+      ...(requireCommandGovernance !== undefined ? { requireCommandGovernance } : {}),
+      ...(requireOperationAspects !== undefined ? { requireOperationAspects } : {}),
+      ...(requireRebacGovernance !== undefined ? { requireRebacGovernance } : {}),
+      ...(requireCacheGovernance !== undefined ? { requireCacheGovernance } : {}),
+      ...(requireQueueGovernance !== undefined ? { requireQueueGovernance } : {}),
+      ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
+      ...(forbidLegacyAotPackages !== undefined ? { forbidLegacyAotPackages } : {}),
+      ...(requireMonomorphicAotShapes !== undefined ? { requireMonomorphicAotShapes } : {}),
+      ...(codeMetrics ? { codeMetrics } : {}),
+      ...(requireImplementContracts ? { requireImplementContracts } : {}),
+      ...(namingConventions !== undefined ? { namingConventions } : {}),
+      ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
+      ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
+      ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),
+    };
+  }
+
+  const parseAspectSpecOrRef = async (
+    aspectExpr: Expression,
+    label: string,
+  ): Promise<StaticAspectRefSpec | undefined> => {
+    if (ts.isObjectLiteralExpression(aspectExpr)) {
+      if (
+        aspectExpr.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || !["name", "from", "args"].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(aspectExpr, `${label} 对象仅支持静态属性 name、from 与可选 args`);
+      }
+      const specName = stringLiteralProp(aspectExpr, "name")?.trim();
+      const specFromRaw = stringLiteralProp(aspectExpr, "from")?.trim();
+      if (!specName || !specFromRaw) {
+        return reportInvalid(aspectExpr, `${label} 需要非空字符串字面量 name 和 from`);
+      }
+      const specFrom = normalizeLocalFabricSpecifier(specFromRaw, moduleFileAbs, ctx.rootDir);
+      let args: StaticAspectJsonValue[] | undefined;
+      const argsExpr = getProp(aspectExpr, "args");
+      if (argsExpr) {
+        if (!ts.isArrayLiteralExpression(argsExpr)) {
+          return reportInvalid(argsExpr, `${label}.args 必须是编译期静态 JSON 数组字面量`);
+        }
+        args = [];
+        for (const el of argsExpr.elements) {
+          if (ts.isSpreadElement(el)) {
+            return reportInvalid(el, `${label}.args 禁止使用展开表达式`);
+          }
+          const parsedArg = await extractStaticAspectJsonLiteral(el);
+          if (!parsedArg.ok) {
+            return reportInvalid(el, `${label}.args 包含非静态 JSON 字面量 (${parsedArg.reason})`);
+          }
+          args.push(parsedArg.value);
+        }
+      }
+      return {
+        name: specName,
+        from: specFrom,
+        ...(args !== undefined ? { args } : {}),
+      };
+    }
+
+    const parsedRef = await parseSingleAspectElement(aspectExpr, ctx, label);
+    if (!parsedRef) return undefined;
+    const from = parsedRef.importModule ?? (parsedRef.file ? `./${parsedRef.file}` : undefined);
+    if (!from) {
+      return reportInvalid(aspectExpr, `${label} 无法解析切面来源路径`);
+    }
+    return {
+      name: parsedRef.name,
+      from,
+      ...(parsedRef.factoryArgs !== undefined ? { args: parsedRef.factoryArgs } : {}),
+    };
+  };
+
+  let weave: ModuleFabricWeaveNode[] | undefined;
+  const weaveExpr = getProp(input, "weave");
+  if (weaveExpr) {
+    if (!ts.isArrayLiteralExpression(weaveExpr) || weaveExpr.elements.length === 0) {
+      return reportInvalid(weaveExpr, `module ${moduleName} 的 fabric.weave 必须是非空静态数组`);
+    }
+    weave = [];
+    for (const [wIdx, rawEntry] of weaveExpr.elements.entries()) {
+      const label = `module ${moduleName} fabric.weave[${wIdx}]`;
+      if (
+        !ts.isObjectLiteralExpression(rawEntry)
+        || rawEntry.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || ![
+              "id",
+              "scope",
+              "includeTransitive",
+              "target",
+              "aspect",
+              "operations",
+              "excludeOperations",
+              "implements",
+              "extendsClasses",
+              "httpMethods",
+              "pathPrefixes",
+              "operationPrefixes",
+              "auth",
+              "transactional",
+              "streaming",
+              "ifEligible",
+              "before",
+              "after",
+              "eligibility",
+              "requires",
+              "conflictsWith",
+              "requireTargetContract",
+            ].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(rawEntry, `${label} 必须是静态对象字面量`);
+      }
+      const idRaw = stringLiteralProp(rawEntry, "id")?.trim();
+      if (getProp(rawEntry, "id") && !idRaw) {
+        return reportInvalid(getProp(rawEntry, "id")!, `${label}.id 必须是非空字符串字面量`);
+      }
+      const weaveScopeRaw = stringLiteralProp(rawEntry, "scope");
+      if (
+        getProp(rawEntry, "scope")
+        && weaveScopeRaw !== "module"
+        && weaveScopeRaw !== "importers"
+        && weaveScopeRaw !== "module-and-importers"
+      ) {
+        return reportInvalid(
+          getProp(rawEntry, "scope")!,
+          `${label}.scope 必须是 "module" | "importers" | "module-and-importers"`,
+        );
+      }
+      const weaveTransitiveExpr = getProp(rawEntry, "includeTransitive");
+      const weaveIncludeTransitive = booleanProp(rawEntry, "includeTransitive");
+      if (weaveTransitiveExpr !== undefined && weaveIncludeTransitive === undefined) {
+        return reportInvalid(weaveTransitiveExpr, `${label}.includeTransitive 必须是布尔字面量`);
+      }
+      const resolvedWeaveScope: ModuleFabricScope | undefined =
+        weaveScopeRaw === "module" || weaveScopeRaw === "importers" || weaveScopeRaw === "module-and-importers"
+          ? weaveScopeRaw
+          : (transitiveDefaults ? "importers" : undefined);
+      const resolvedWeaveTransitive = weaveIncludeTransitive ?? (transitiveDefaults ? true : undefined);
+      const targetRaw = stringLiteralProp(rawEntry, "target");
+      if (targetRaw !== "route" && targetRaw !== "command" && targetRaw !== "job") {
+        return reportInvalid(rawEntry, `${label}.target 必须是 "route" | "command" | "job"`);
+      }
+      const aspectExpr = getProp(rawEntry, "aspect");
+      if (!aspectExpr) {
+        return reportInvalid(rawEntry, `${label} 缺少必填属性 aspect`);
+      }
+      const aspectSpec = await parseAspectSpecOrRef(aspectExpr, `${label}.aspect`);
+      if (!aspectSpec) return undefined;
+
+      const operations = readNonEmptyStringArray(rawEntry, "operations", label);
+      const excludeOperations = readNonEmptyStringArray(rawEntry, "excludeOperations", label);
+      const weaveImplements = readNonEmptyStringArray(rawEntry, "implements", label);
+      const weaveExtendsClasses = readNonEmptyStringArray(rawEntry, "extendsClasses", label);
+      const rawHttpMethods = readNonEmptyStringArray(rawEntry, "httpMethods", label);
+      if (rawHttpMethods && rawHttpMethods.some((m) => !VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
+        return reportInvalid(getProp(rawEntry, "httpMethods")!, `${label}.httpMethods 仅支持合法大写 HTTP 方法`);
+      }
+      const httpMethods = rawHttpMethods as RouteNode["method"][] | undefined;
+      const pathPrefixes = readNonEmptyStringArray(rawEntry, "pathPrefixes", label);
+      if (pathPrefixes && pathPrefixes.some((p) => !p.startsWith("/"))) {
+        return reportInvalid(getProp(rawEntry, "pathPrefixes")!, `${label}.pathPrefixes 必须以 "/" 开头`);
+      }
+      const operationPrefixes = readNonEmptyStringArray(rawEntry, "operationPrefixes", label);
+      const rawAuth = readNonEmptyStringArray(rawEntry, "auth", label);
+      if (rawAuth && rawAuth.some((a) => a !== "public" && a !== "authenticated" && a !== "permission")) {
+        return reportInvalid(getProp(rawEntry, "auth")!, `${label}.auth 仅支持 "public" | "authenticated" | "permission"`);
+      }
+      const auth = rawAuth as RouteAuth[] | undefined;
+      for (const boolKey of ["transactional", "streaming", "ifEligible"] as const) {
+        if (getProp(rawEntry, boolKey) !== undefined && booleanProp(rawEntry, boolKey) === undefined) {
+          return reportInvalid(getProp(rawEntry, boolKey)!, `${label}.${boolKey} 必须是布尔字面量`);
+        }
+      }
+      const transactional = booleanProp(rawEntry, "transactional");
+      const streaming = booleanProp(rawEntry, "streaming");
+      const ifEligible = booleanProp(rawEntry, "ifEligible");
+      const before = readNonEmptyStringArray(rawEntry, "before", label);
+      const after = readNonEmptyStringArray(rawEntry, "after", label);
+      const conflictsWith = readNonEmptyStringArray(rawEntry, "conflictsWith", label);
+
+      let eligibility: AspectEligibilityConfig | undefined;
+      const eligExpr = getProp(rawEntry, "eligibility");
+      if (eligExpr) {
+        if (!ts.isObjectLiteralExpression(eligExpr)) {
+          return reportInvalid(eligExpr, `${label}.eligibility 必须是静态对象字面量`);
+        }
+        const rawTargets = readNonEmptyStringArray(eligExpr, "allowedTargets", `${label}.eligibility`);
+        const allowedTargets = rawTargets?.filter((t): t is AspectPolicyTarget => t === "route" || t === "command" || t === "job");
+        const rawMethods = readNonEmptyStringArray(eligExpr, "httpMethods", `${label}.eligibility`);
+        const eligHttpMethods = rawMethods?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        const readOnlyOnly = booleanProp(eligExpr, "readOnlyOnly");
+        const forbidInsideTransaction = booleanProp(eligExpr, "forbidInsideTransaction");
+        const requireIdempotency = booleanProp(eligExpr, "requireIdempotency");
+        const requireAuth = booleanProp(eligExpr, "requireAuth");
+        const forbidStreaming = booleanProp(eligExpr, "forbidStreaming");
+        const rawAllowedAuth = readNonEmptyStringArray(eligExpr, "allowedAuth", `${label}.eligibility`);
+        const allowedAuth = rawAllowedAuth?.filter((a): a is RouteAuth => a === "public" || a === "authenticated" || a === "permission");
+        const eligRequireTags = readNonEmptyStringArray(eligExpr, "requireModuleTags", `${label}.eligibility`);
+        const eligForbidTags = readNonEmptyStringArray(eligExpr, "forbidModuleTags", `${label}.eligibility`);
+        eligibility = {
+          ...(allowedTargets && allowedTargets.length > 0 ? { allowedTargets } : {}),
+          ...(eligHttpMethods && eligHttpMethods.length > 0 ? { httpMethods: eligHttpMethods } : {}),
+          ...(readOnlyOnly !== undefined ? { readOnlyOnly } : {}),
+          ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
+          ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+          ...(requireAuth !== undefined ? { requireAuth } : {}),
+          ...(forbidStreaming !== undefined ? { forbidStreaming } : {}),
+          ...(allowedAuth && allowedAuth.length > 0 ? { allowedAuth } : {}),
+          ...(eligRequireTags && eligRequireTags.length > 0 ? { requireModuleTags: eligRequireTags } : {}),
+          ...(eligForbidTags && eligForbidTags.length > 0 ? { forbidModuleTags: eligForbidTags } : {}),
+        };
+      }
+
+      let requires: StaticAspectRefSpec[] | undefined;
+      const reqsExpr = getProp(rawEntry, "requires");
+      if (reqsExpr) {
+        if (!ts.isArrayLiteralExpression(reqsExpr) || reqsExpr.elements.length === 0) {
+          return reportInvalid(reqsExpr, `${label}.requires 必须是非空静态数组`);
+        }
+        requires = [];
+        for (const [rIdx, rEl] of reqsExpr.elements.entries()) {
+          if (ts.isSpreadElement(rEl)) {
+            return reportInvalid(rEl, `${label}.requires 禁止使用展开表达式`);
+          }
+          const reqSpec = await parseAspectSpecOrRef(rEl, `${label}.requires[${rIdx}]`);
+          if (!reqSpec) return undefined;
+          requires.push(reqSpec);
+        }
+      }
+
+      let requireTargetContract: AspectTargetContractConfig | undefined;
+      const contractExpr = getProp(rawEntry, "requireTargetContract");
+      if (contractExpr) {
+        if (!ts.isObjectLiteralExpression(contractExpr)) {
+          return reportInvalid(contractExpr, `${label}.requireTargetContract 必须是静态对象字面量`);
+        }
+        const requireErrorMappings = booleanProp(contractExpr, "requireErrorMappings");
+        const requireInputSchema = booleanProp(contractExpr, "requireInputSchema");
+        const requireResponseSchema = booleanProp(contractExpr, "requireResponseSchema");
+        const requireAudit = booleanProp(contractExpr, "requireAudit");
+        const cRequireIdempotency = booleanProp(contractExpr, "requireIdempotency");
+        const requireTransaction = booleanProp(contractExpr, "requireTransaction");
+        const requireModuleTags = readNonEmptyStringArray(contractExpr, "requireModuleTags", `${label}.requireTargetContract`);
+        const forbidPublicAuth = booleanProp(contractExpr, "forbidPublicAuth");
+        const requireCacheTags = booleanProp(contractExpr, "requireCacheTags");
+        const message = stringLiteralProp(contractExpr, "message")?.trim();
+        requireTargetContract = {
+          ...(requireErrorMappings !== undefined ? { requireErrorMappings } : {}),
+          ...(requireInputSchema !== undefined ? { requireInputSchema } : {}),
+          ...(requireResponseSchema !== undefined ? { requireResponseSchema } : {}),
+          ...(requireAudit !== undefined ? { requireAudit } : {}),
+          ...(cRequireIdempotency !== undefined ? { requireIdempotency: cRequireIdempotency } : {}),
+          ...(requireTransaction !== undefined ? { requireTransaction } : {}),
+          ...(requireModuleTags !== undefined ? { requireModuleTags } : {}),
+          ...(forbidPublicAuth !== undefined ? { forbidPublicAuth } : {}),
+          ...(requireCacheTags !== undefined ? { requireCacheTags } : {}),
+          ...(message ? { message } : {}),
+        };
+      }
+
+      weave.push({
+        ...(idRaw ? { id: idRaw } : {}),
+        ...(resolvedWeaveScope !== undefined ? { scope: resolvedWeaveScope } : {}),
+        ...(resolvedWeaveTransitive !== undefined ? { includeTransitive: resolvedWeaveTransitive } : {}),
+        target: targetRaw,
+        aspect: aspectSpec,
+        ...(operations !== undefined ? { operations } : {}),
+        ...(excludeOperations !== undefined ? { excludeOperations } : {}),
+        ...(weaveImplements !== undefined ? { implements: weaveImplements } : {}),
+        ...(weaveExtendsClasses !== undefined ? { extendsClasses: weaveExtendsClasses } : {}),
+        ...(httpMethods !== undefined ? { httpMethods } : {}),
+        ...(pathPrefixes !== undefined ? { pathPrefixes } : {}),
+        ...(operationPrefixes !== undefined ? { operationPrefixes } : {}),
+        ...(auth !== undefined ? { auth } : {}),
+        ...(transactional !== undefined ? { transactional } : {}),
+        ...(streaming !== undefined ? { streaming } : {}),
+        ...(ifEligible !== undefined ? { ifEligible } : {}),
+        ...(before !== undefined ? { before } : {}),
+        ...(after !== undefined ? { after } : {}),
+        ...(eligibility !== undefined ? { eligibility } : {}),
+        ...(requires !== undefined ? { requires } : {}),
+        ...(conflictsWith !== undefined ? { conflictsWith } : {}),
+        ...(requireTargetContract !== undefined ? { requireTargetContract } : {}),
+      });
+    }
+  }
+
+  if (!importers && !verify && !weave) {
+    return reportInvalid(
+      input,
+      `module ${moduleName} 的 fabric 必须至少声明 importers、verify 或 weave 之一`,
+    );
+  }
+
+  return {
+    ...(importers ? { importers } : {}),
+    ...(verify ? { verify } : {}),
+    ...(weave ? { weave } : {}),
   };
 }
 

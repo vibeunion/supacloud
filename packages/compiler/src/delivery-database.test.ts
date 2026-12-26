@@ -23,6 +23,8 @@ test("HTTP delivery wrapper injects and closes a host-owned database client", ()
   expect(source).toContain("createDeliveryDatabase");
   expect(source).toContain("deps: { dbClient }");
   expect(source).toContain("finally { await closeDatabase(); }");
+  expect(source).toContain("deliveryDbCloseTimeout");
+  expect(source).toContain('deliveryProcess.env["SUPACLOUD_DB_CLOSE_TIMEOUT"]');
 });
 
 test("worker delivery wrapper keeps the legacy contract without database wiring", () => {
@@ -30,4 +32,12 @@ test("worker delivery wrapper keeps the legacy contract without database wiring"
   expect(source).not.toContain("@supacloud/db/bun");
   expect(source).not.toContain("createDeliveryDatabase");
   expect(source).toContain("{ signal: lifecycle.signal }");
+});
+
+test("worker delivery wrapper aligns database closeTimeout with shutdownTimeout", () => {
+  const source = renderDeliveryWorkerEntry("/project/generated", host, true);
+  expect(source).toContain('from "@supacloud/db/bun"');
+  expect(source).toContain("deliveryDbCloseTimeout");
+  expect(source).toContain('deliveryProcess.env["SUPACLOUD_DB_CLOSE_TIMEOUT"]');
+  expect(source).toContain("closeTimeout: deliveryDbCloseTimeout");
 });

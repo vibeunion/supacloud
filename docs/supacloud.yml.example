@@ -2,8 +2,9 @@
 # Place this file in your project root directory
 
 app:
-  name: my-app          # Application name (required)
-  tenant: my-tenant-id  # Tenant ID (required)
+  name: my-app                # Application name (required)
+  tenant: my-tenant-id        # Tenant ID / project ref (required)
+  delivery_tier: auto         # Hosted runtime tier: js-bundle (default) | native-aot | auto (promotes verified pureAot bundles on Bun >= 1.5.0)
 
 deploy:
   # Static site configurations

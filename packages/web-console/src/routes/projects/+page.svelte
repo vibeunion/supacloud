@@ -100,7 +100,7 @@
       </button>
       <a
         href="/projects/create"
-        class="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-brand px-4 py-2 text-sm font-medium text-brand-foreground ring-offset-background transition-colors hover:bg-brand/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        class="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       >
         <Plus class="size-4" />
         {$t("Projects.new_project")}
@@ -138,7 +138,7 @@
 
   {#if status === "loading"}
     <div role="status" class="flex items-center justify-center py-12">
-      <Loader2 size={24} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={24} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if status === "error"}
     <div class="rounded-lg border border-destructive/40 bg-destructive/5 p-6 text-sm" role="alert">
@@ -154,15 +154,15 @@
   {:else}
     <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
       {#each filteredProjects as project (project.ref)}
-        <div class="flex flex-col justify-between rounded-xl border bg-card p-5 transition-colors hover:border-brand/40">
+        <div class="flex flex-col justify-between rounded-xl border bg-card p-5 transition-colors hover:border-primary/40">
           <div>
             <div class="flex items-start justify-between gap-2">
               <a
                 data-project-ref={project.ref}
                 href={resolve("/project/[ref]", { ref: project.ref })}
-                class="group inline-flex items-center gap-2 font-semibold text-foreground hover:text-brand"
+                class="group inline-flex items-center gap-2 font-semibold text-foreground hover:text-primary"
               >
-                <span class="h-2 w-2 shrink-0 rounded-full bg-brand"></span>
+                <span class="h-2 w-2 shrink-0 rounded-full bg-primary"></span>
                 <span class="truncate">{project.name}</span>
                 <ArrowUpRight class="size-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
               </a>
@@ -177,19 +177,19 @@
           <div class="mt-4 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-3">
             <a
               href={resolve("/project/[ref]/sql", { ref: project.ref })}
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
             >{$t("Projects.quick_sql")}</a>
             <a
               href={resolve("/project/[ref]/tables", { ref: project.ref })}
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
             >{$t("Projects.quick_tables")}</a>
             <a
               href={resolve("/project/[ref]/auth", { ref: project.ref })}
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
             >{$t("Projects.quick_auth")}</a>
             <a
               href={resolve("/project/[ref]/logs", { ref: project.ref })}
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
             >{$t("Projects.quick_logs")}</a>
           </div>
         </div>

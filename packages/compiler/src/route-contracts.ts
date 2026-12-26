@@ -14,7 +14,7 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
       if (route.handlerParams?.some((param) => param.kind === "headers") && !route.headers) missing.push("headers");
       if (route.handlerParams?.some((param) => param.kind === "cookie") && !route.cookie) missing.push("cookie");
       const hasTypedStream = route.sse !== undefined || route.ndjson !== undefined;
-      const hasOutputSchema: boolean = Boolean(route.response || route.responses || hasTypedStream);
+      const hasOutputSchema: boolean = Boolean((route.responses && Object.keys(route.responses).length > 0) || hasTypedStream);
       if (!hasOutputSchema && !["binary", "stream"].includes(route.contract?.response ?? "")) {
         missing.push("response");
       }
@@ -32,7 +32,7 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
             ? "native-response-unclassified"
             : route.schemaKinds?.response === "opaque"
               ? "opaque"
-              : !route.response && !route.responses
+              : !route.responses || Object.keys(route.responses).length === 0
                 ? "missing"
                 : "framework-declared"
       );

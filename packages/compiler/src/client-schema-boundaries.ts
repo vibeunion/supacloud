@@ -20,7 +20,7 @@ export function validateClientSchemaBoundaries(
       for (const route of controller.routes) {
         const symbols = [
           route.body, route.params, route.query, route.headers, route.cookie,
-          ...(route.responses && Object.keys(route.responses).length ? Object.values(route.responses) : [route.response]),
+          ...(route.responses ? Object.values(route.responses) : []),
         ];
         for (const symbol of symbols) {
           if (!symbol) continue;

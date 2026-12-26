@@ -1,6 +1,6 @@
 import { CommandError, canonicalCommandJson, commandIdentifier, decodeDurableCommandReceipt, type CommandIdentity } from "@supacloud/contracts";
 import { checkAuthorization, commandContext, type PersistentCommandDefinition, type RecoveryPrincipal } from "./context";
-import type { CommandStore, OperationReference } from "./store";
+import type { CommandStore, OperationReference } from "@supacloud/contracts";
 
 export interface ExternalDispatch { idempotencyKey: string; signal?: AbortSignal }
 type TransactionOf<Store extends CommandStore<unknown>> = Store extends CommandStore<infer Transaction> ? Transaction : never;

@@ -1,9 +1,387 @@
-import {
-  createElysiaDataProvider,
-  type ElysiaListContext,
-  type ElysiaResourceAdapter,
-} from '@svadmin/elysia';
-import type { BaseRecord, ChatMessage, ChatProvider, GetListResult } from '@svadmin/core';
+import type {
+  BaseRecord,
+  ChatMessage,
+  ChatProvider,
+  DataProvider,
+  FieldFilter,
+  Filter,
+  GetListResult,
+  Pagination,
+  Sort,
+} from '@svadmin/core';
+import { definedOptions } from '@svadmin/core/options';
+import { withValidatedResponses, type DataTransport } from '@svadmin/core/schema';
+
+export interface RestResourceContext {
+  apiUrl: string;
+  resource: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface RestListContext extends RestResourceContext {
+  pagination: {
+    current: number;
+    pageSize: number;
+    mode?: Pagination['mode'];
+  };
+  sorters: Sort[];
+  filters: Filter[];
+}
+
+export type RestResourceMatcher = string | RegExp | ((resource: string) => boolean);
+
+export interface RestResourceAdapter {
+  match: RestResourceMatcher;
+  resourcePath?: string | ((context: RestResourceContext) => string);
+  buildListSearchParams?: (context: RestListContext) => URLSearchParams;
+  parseListResponse?: (json: unknown, context: RestListContext) => unknown;
+}
+
+export interface RestDataProviderOptions {
+  apiUrl: string;
+  headers?: Record<string, string> | (() => Record<string, string>);
+  updateMethod?: 'PATCH' | 'PUT';
+  withCredentials?: boolean;
+  resourceUrlMap?: Record<string, string>;
+  parseListResponse?: (json: unknown, resource: string) => unknown;
+  resourceAdapters?: readonly RestResourceAdapter[];
+}
+
+const DEFAULT_JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' };
+
+type RequestOptions = Omit<RequestInit, 'headers'> & {
+  headers?: Record<string, string>;
+};
+
+function mergeHeaders(...sources: Array<Record<string, string> | undefined>): Record<string, string> {
+  const merged = new Map<string, readonly [name: string, value: string]>();
+  for (const source of sources) {
+    if (!source) continue;
+    for (const [name, value] of Object.entries(source)) {
+      merged.set(name.toLowerCase(), [name, value]);
+    }
+  }
+  return Object.fromEntries(merged.values());
+}
+
+function resolveHeaders(opts: RestDataProviderOptions): Record<string, string> {
+  const extra = typeof opts.headers === 'function' ? opts.headers() : (opts.headers ?? {});
+  return mergeHeaders(DEFAULT_JSON_HEADERS, extra);
+}
+
+function matchesResource(matcher: RestResourceMatcher, resource: string): boolean {
+  if (typeof matcher === 'string') return matcher === resource;
+  if (typeof matcher === 'function') return matcher(resource);
+  matcher.lastIndex = 0;
+  return matcher.test(resource);
+}
+
+function resolveResourceAdapter(
+  opts: RestDataProviderOptions,
+  resource: string,
+): RestResourceAdapter | undefined {
+  return opts.resourceAdapters?.find((adapter) => matchesResource(adapter.match, resource));
+}
+
+function resolveResourceUrlWithAdapter(
+  opts: RestDataProviderOptions,
+  context: RestResourceContext,
+  adapter: RestResourceAdapter | undefined,
+): string {
+  const configuredPath = typeof adapter?.resourcePath === 'function'
+    ? adapter.resourcePath(context)
+    : adapter?.resourcePath;
+  const path = configuredPath ?? opts.resourceUrlMap?.[context.resource] ?? context.resource;
+  return `${opts.apiUrl.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+}
+
+function resolveResourceUrl(
+  opts: RestDataProviderOptions,
+  resource: string,
+  meta?: Record<string, unknown>,
+): string {
+  const context: RestResourceContext = definedOptions({ apiUrl: opts.apiUrl, resource, meta });
+  return resolveResourceUrlWithAdapter(opts, context, resolveResourceAdapter(opts, resource));
+}
+
+function encodeIdPathSegment(id: string | number): string {
+  return encodeURIComponent(String(id));
+}
+
+function isSameOrigin(apiUrl: string, targetUrl: string): boolean {
+  try {
+    const api = new URL(apiUrl);
+    const target = new URL(targetUrl, apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`);
+    return api.origin === target.origin;
+  } catch {
+    return false;
+  }
+}
+
+function serializeQueryValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  const serialized = JSON.stringify(value);
+  return serialized === undefined ? String(value) : serialized;
+}
+
+function appendQuery(params: URLSearchParams, query?: Record<string, unknown>): void {
+  if (!query) return;
+  for (const [name, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(name, serializeQueryValue(item));
+      continue;
+    }
+    params.set(name, serializeQueryValue(value));
+  }
+}
+
+function appendSorters(params: URLSearchParams, sorters?: Sort[]): void {
+  if (!sorters?.length) return;
+  params.set('_sort', sorters.map((sorter) => sorter.field).join(','));
+  params.set('_order', sorters.map((sorter) => sorter.order).join(','));
+}
+
+function filterParamName(filter: FieldFilter): string {
+  if (filter.operator === 'eq') return filter.field;
+  if (filter.operator === 'contains') return `${filter.field}_like`;
+  return `${filter.field}_${filter.operator}`;
+}
+
+function filterParamValue(filter: FieldFilter): string {
+  if (filter.operator === 'null' || filter.operator === 'nnull') return 'true';
+  if (Array.isArray(filter.value)) {
+    return filter.value.map(serializeQueryValue).join(',');
+  }
+  return serializeQueryValue(filter.value);
+}
+
+function appendFilters(params: URLSearchParams, filters?: Filter[]): void {
+  if (!filters?.length) return;
+  let hasLogicalFilter = false;
+  for (const filter of filters) {
+    if ('field' in filter) {
+      params.append(filterParamName(filter), filterParamValue(filter));
+    } else {
+      hasLogicalFilter = true;
+    }
+  }
+  if (hasLogicalFilter) params.set('_filters', JSON.stringify(filters));
+}
+
+function buildDefaultListSearchParams(context: RestListContext): URLSearchParams {
+  const params = new URLSearchParams();
+  params.set('_page', String(context.pagination.current));
+  params.set('_limit', String(context.pagination.pageSize));
+  appendSorters(params, context.sorters);
+  appendFilters(params, context.filters);
+  return params;
+}
+
+function buildCustomUrl(
+  url: string,
+  apiUrl: string,
+  query?: Record<string, unknown>,
+  sorters?: Sort[],
+  filters?: Filter[],
+): string {
+  const parsed = new URL(url, apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`);
+  appendQuery(parsed.searchParams, query);
+  appendSorters(parsed.searchParams, sorters);
+  appendFilters(parsed.searchParams, filters);
+  return parsed.toString();
+}
+
+async function parseResponse(response: Response): Promise<unknown> {
+  if (response.status === 204 || response.status === 205) return undefined;
+  const contentLength = response.headers?.get('content-length');
+  if (contentLength?.trim() === '0') return undefined;
+  const body = await response.text();
+  if (!body || body.trim() === '') return undefined;
+  return JSON.parse(body);
+}
+
+async function request(
+  url: string,
+  headers: Record<string, string>,
+  init?: RequestOptions,
+  withCredentials?: boolean,
+): Promise<unknown> {
+  const fetchInit: RequestInit = { ...init, headers: mergeHeaders(headers, init?.headers) };
+  if (withCredentials) {
+    fetchInit.credentials = 'include';
+  }
+  const response = await fetch(url, fetchInit);
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new Error(`HTTP ${response.status}: ${response.statusText}${body ? ` — ${body}` : ''}`);
+  }
+  return parseResponse(response);
+}
+
+function normalizeObjectListResponse(
+  response: Record<string, unknown>,
+  recordsKey: 'items' | 'data',
+): unknown {
+  const { [recordsKey]: rawRecords, ...metadata } = response;
+  return {
+    ...metadata,
+    data: rawRecords,
+    total: response['total'] !== undefined
+      ? response['total']
+      : Array.isArray(rawRecords)
+        ? rawRecords.length
+        : undefined,
+  };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function defaultParseListResponse(json: unknown): unknown {
+  if (Array.isArray(json)) {
+    return { data: json, total: json.length };
+  }
+  if (isObject(json) && Array.isArray(json['items'])) {
+    return normalizeObjectListResponse(json, 'items');
+  }
+  if (isObject(json) && Array.isArray(json['data'])) {
+    return normalizeObjectListResponse(json, 'data');
+  }
+  return json;
+}
+
+export function createRestDataProvider(opts: RestDataProviderOptions): DataProvider {
+  const { apiUrl, updateMethod = 'PATCH', withCredentials = false } = opts;
+
+  const transport: DataTransport = {
+    getApiUrl: () => apiUrl,
+
+    async getList({ resource, pagination, sorters, filters, meta }) {
+      const { current = 1, pageSize = 10 } = pagination ?? {};
+      const context: RestListContext = definedOptions({
+        apiUrl,
+        resource,
+        meta,
+        pagination: { current, pageSize, mode: pagination?.mode },
+        sorters: sorters ?? [],
+        filters: filters ?? [],
+      });
+      const adapter = resolveResourceAdapter(opts, resource);
+      const params = adapter?.buildListSearchParams?.(context) ?? buildDefaultListSearchParams(context);
+      const baseUrl = resolveResourceUrlWithAdapter(opts, context, adapter);
+      const query = params.toString();
+      const url = query ? `${baseUrl}?${query}` : baseUrl;
+      const json = await request(url, resolveHeaders(opts), undefined, withCredentials);
+
+      if (adapter?.parseListResponse) {
+        return adapter.parseListResponse(json, context);
+      }
+      if (opts.parseListResponse) {
+        return opts.parseListResponse(json, resource);
+      }
+      return defaultParseListResponse(json);
+    },
+
+    async getOne({ resource, id, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const data = await request(`${baseUrl}/${encodeIdPathSegment(id)}`, resolveHeaders(opts), undefined, withCredentials);
+      return { data };
+    },
+
+    async create({ resource, variables, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const data = await request(baseUrl, resolveHeaders(opts), {
+        method: 'POST',
+        body: JSON.stringify(variables),
+      }, withCredentials);
+      return { data };
+    },
+
+    async update({ resource, id, variables, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const data = await request(`${baseUrl}/${encodeIdPathSegment(id)}`, resolveHeaders(opts), {
+        method: updateMethod,
+        body: JSON.stringify(variables),
+      }, withCredentials);
+      return { data };
+    },
+
+    async deleteOne({ resource, id, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const data = await request(`${baseUrl}/${encodeIdPathSegment(id)}`, resolveHeaders(opts), {
+        method: 'DELETE',
+      }, withCredentials);
+      return { data: data === undefined ? { id } : data };
+    },
+
+    async getMany({ resource, ids, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const params = ids.map((id) => `id=${encodeURIComponent(String(id))}`).join('&');
+      const data = await request(`${baseUrl}?${params}`, resolveHeaders(opts), undefined, withCredentials);
+      return { data };
+    },
+
+    async createMany({ resource, variables, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const results = await Promise.all(
+        variables.map((vars) =>
+          request(baseUrl, resolveHeaders(opts), {
+            method: 'POST',
+            body: JSON.stringify(vars),
+          }, withCredentials),
+        ),
+      );
+      return { data: results };
+    },
+
+    async updateMany({ resource, ids, variables, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const results = await Promise.all(
+        ids.map((id) =>
+          request(`${baseUrl}/${encodeIdPathSegment(id)}`, resolveHeaders(opts), {
+            method: updateMethod,
+            body: JSON.stringify(variables),
+          }, withCredentials),
+        ),
+      );
+      return { data: results };
+    },
+
+    async deleteMany({ resource, ids, meta }) {
+      const baseUrl = resolveResourceUrl(opts, resource, meta);
+      const results = await Promise.all(
+        ids.map((id) =>
+          request(`${baseUrl}/${encodeIdPathSegment(id)}`, resolveHeaders(opts), {
+            method: 'DELETE',
+          }, withCredentials).then((data) => (data === undefined ? { id } : data)),
+        ),
+      );
+      return { data: results };
+    },
+
+    async custom({ url, method, payload, query, headers, sorters, filters }) {
+      const requestUrl = buildCustomUrl(url, apiUrl, query, sorters, filters);
+      const sameOrigin = isSameOrigin(apiUrl, requestUrl);
+      const providerHeaders = resolveHeaders(opts);
+      const requestHeaders = mergeHeaders(
+        sameOrigin ? providerHeaders : DEFAULT_JSON_HEADERS,
+        headers,
+      );
+      const data = await request(requestUrl, requestHeaders, definedOptions({
+        method: method.toUpperCase(),
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+      }), withCredentials && sameOrigin);
+      return { data };
+    },
+  };
+  return withValidatedResponses(transport);
+}
 
 function toRecord(value: object): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -20,8 +398,6 @@ function isUnknownArray(value: unknown): value is unknown[] {
 }
 
 function providerRecords<TData extends BaseRecord>(records: BaseRecord[]): TData[] {
-  // @svadmin/elysia exposes a generic response parser without a decoder
-  // parameter. The records have been structurally validated at this boundary.
   return records as unknown as TData[];
 }
 
@@ -31,11 +407,6 @@ interface ContractProjectionMeta {
   stringifyComplex?: unknown;
 }
 
-/**
- * Contract-bound resources project provider records down to their declared
- * closed schema before SVAdmin's strict record decoder validates them. Nested
- * JSON values are emitted as stable JSON text so dynamic tables stay renderable.
- */
 function projectContractRecords<TData extends BaseRecord>(
   records: TData[],
   meta: Record<string, unknown> | undefined,
@@ -69,13 +440,13 @@ function projectContractRecords<TData extends BaseRecord>(
 }
 
 const getApiUrl = () => {
-    if (typeof window === 'undefined') return 'http://localhost:9090'; // SSR
-    return window.location.origin;
+  if (typeof window === 'undefined') return 'http://localhost:9090';
+  return window.location.origin;
 };
 
 function parseNamedListEnvelope<TData extends BaseRecord>(
   payload: unknown,
-  context: ElysiaListContext,
+  context: RestListContext,
   recordKey: string,
 ): GetListResult<TData> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -103,15 +474,15 @@ function parseNamedListEnvelope<TData extends BaseRecord>(
   );
   return {
     ...metadata,
-      data: projectContractRecords(providerRecords<TData>(records), context.meta),
+    data: projectContractRecords(providerRecords<TData>(records), context.meta),
     total: typeof response.total === 'number' ? response.total : records.length,
   };
 }
 
 function namedEnvelopeAdapter(
-  match: ElysiaResourceAdapter['match'],
+  match: RestResourceAdapter['match'],
   recordKey: string,
-): ElysiaResourceAdapter {
+): RestResourceAdapter {
   return {
     match,
     parseListResponse: (payload, context) =>
@@ -119,9 +490,9 @@ function namedEnvelopeAdapter(
   };
 }
 
-const tableRowsAdapter: ElysiaResourceAdapter = {
+const tableRowsAdapter: RestResourceAdapter = {
   match: /^v1\/projects\/[^/]+\/database\/tables\/[^/]+\/[^/]+\/rows$/,
-  parseListResponse: <TData extends BaseRecord>(payload: unknown, context: ElysiaListContext) => {
+  parseListResponse: <TData extends BaseRecord>(payload: unknown, context: RestListContext) => {
     const normalized = parseNamedListEnvelope<TData>(payload, context, 'data');
     const identityKey = context.meta?.tableRowIdentityKey;
     if (identityKey === undefined) return normalized;
@@ -143,7 +514,7 @@ const tableRowsAdapter: ElysiaResourceAdapter = {
   },
 };
 
-const resourceAdapters: readonly ElysiaResourceAdapter[] = [
+const resourceAdapters: readonly RestResourceAdapter[] = [
   tableRowsAdapter,
   namedEnvelopeAdapter(
     (resource) => /^v1\/projects\/[^/]+\/database\/tables$/.test(resource),
@@ -163,30 +534,27 @@ const resourceAdapters: readonly ElysiaResourceAdapter[] = [
   ),
 ];
 
-export const dataProvider = createElysiaDataProvider({
+export const dataProvider = createRestDataProvider({
   apiUrl: getApiUrl(),
   withCredentials: true,
   resourceAdapters,
 });
 
-// Implementation of ChatProvider using Fetch API + SSE for streaming
 export const chatProvider: ChatProvider = {
   async *sendMessage(messages: ChatMessage[], options?: { signal?: AbortSignal }): AsyncGenerator<string, void, unknown> {
     try {
-      // Direct integration with an OpenAI-compatible /v1/chat/completions endpoint
-      // You can point this to your actual locally run proxy/LLM backend
       const res = await fetch(`${getApiUrl()}/v1/chat/completions`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'gpt-4o-mini', // Update dynamically if needed
-          messages: messages.map(m => ({ role: m.role, content: m.parts?.map(p => ("text" in p ? p.text : "")).join("") ?? "" })),
-          stream: true
+          model: 'gpt-4o-mini',
+          messages: messages.map((m) => ({ role: m.role, content: m.parts?.map((p) => ("text" in p ? p.text : "")).join("") ?? "" })),
+          stream: true,
         }),
         signal: options?.signal,
-        credentials: 'include'
+        credentials: 'include',
       });
 
       if (!res.ok) throw new Error('Chat API returned an error: ' + res.statusText);
@@ -258,26 +626,26 @@ export const chatProvider: ChatProvider = {
       if (tail.startsWith('data:') && tail !== 'data: [DONE]') {
         const payload = tail.slice(5).trim();
         if (payload && payload !== '[DONE]') {
-            try {
-              const data: unknown = JSON.parse(payload);
-              const dataRecord = data !== null && typeof data === "object" && !Array.isArray(data)
-                ? toRecord(data)
-                : {};
-              const dataChoices = isUnknownArray(dataRecord.choices) ? dataRecord.choices : [];
-              const delta = dataChoices[0];
-              const deltaRecord = delta !== null && typeof delta === "object" && !Array.isArray(delta)
-                ? toRecord(delta)
-                : {};
-              const contentRecord = deltaRecord.delta;
-              const content = contentRecord !== null && typeof contentRecord === "object" && !Array.isArray(contentRecord)
-                ? toRecord(contentRecord).content
-                : undefined;
-              if (typeof content === "string") {
-                yield content;
-              }
-            } catch {
-              // Ignore malformed tail payload.
+          try {
+            const data: unknown = JSON.parse(payload);
+            const dataRecord = data !== null && typeof data === "object" && !Array.isArray(data)
+              ? toRecord(data)
+              : {};
+            const dataChoices = isUnknownArray(dataRecord.choices) ? dataRecord.choices : [];
+            const delta = dataChoices[0];
+            const deltaRecord = delta !== null && typeof delta === "object" && !Array.isArray(delta)
+              ? toRecord(delta)
+              : {};
+            const contentRecord = deltaRecord.delta;
+            const content = contentRecord !== null && typeof contentRecord === "object" && !Array.isArray(contentRecord)
+              ? toRecord(contentRecord).content
+              : undefined;
+            if (typeof content === "string") {
+              yield content;
             }
+          } catch {
+            // Ignore malformed tail payload.
+          }
         }
       }
     } catch (error: unknown) {
@@ -285,5 +653,5 @@ export const chatProvider: ChatProvider = {
       const message = error instanceof Error ? error.message : String(error);
       yield `\n\n*(Error: ${message})*`;
     }
-  }
+  },
 };

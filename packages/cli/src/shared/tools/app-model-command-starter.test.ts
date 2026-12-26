@@ -12,10 +12,17 @@ import {
   createDeliveryPlan, parseDeliveryOptions, renderApplication, type ApplicationGraph,
 } from "@supacloud/compiler";
 import { COMMAND_RECEIPT_SQL as DATABASE_COMMAND_RECEIPT_SQL } from "@supacloud/db";
-import { compileModel } from "@supacloud/db/model";
 import { databaseSources } from "@supacloud/db/source-contracts";
 
 const repo = resolve(import.meta.dir, "../../../../..");
+// The focused starter gate builds db-zenstack first; other workspaces only
+// typecheck or skip this test, so keep built products out of the static graph.
+async function compileModel(schemaFile: string, output: string): Promise<string[]> {
+  const module = await import(pathToFileURL(join(repo, "packages/db-zenstack/dist/model.js")).href) as {
+    compileModel: (schema: string, directory: string) => Promise<string[]>;
+  };
+  return module.compileModel(schemaFile, output);
+}
 type AspectContext = { readonly kind: "command" | "route"; readonly name: string; readonly input: unknown };
 type MaybePromise<T> = T | Promise<T>;
 type Aspect = (context: AspectContext, next: () => MaybePromise<unknown>) => MaybePromise<unknown>;

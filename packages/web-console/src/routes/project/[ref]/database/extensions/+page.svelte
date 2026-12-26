@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -130,36 +131,36 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden flex flex-col">
       <div class="overflow-auto flex-1">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0 z-10">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.version")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.schema")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.description")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("Extensions.status_action")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0 z-10">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.version")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.schema")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Extensions.description")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("Extensions.status_action")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredExtensions as ext}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
                     <Package size={13} class={(ext.is_enabled ?? ext.is_installed) ? "text-green-500" : "text-muted-foreground/40"} />
                     <span class="font-mono font-medium">{ext.name}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground tabular-nums">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground tabular-nums">
                   {ext.installed_version || ext.default_version || "—"}
-                </td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">
                   {ext.schema || "—"}
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground max-w-sm break-words">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground max-w-sm break-words">
                   {extensionDescription(ext)}
                   {#if ext.blocked_reason}<p class="mt-1 text-xs text-amber-700">{ext.blocked_reason}</p>{/if}
-                </td>
-                <td class="px-4 py-2.5 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-right">
                   <div class="flex items-center justify-end gap-2">
                     {#if ext.is_enabled ?? ext.is_installed}
                       <span class={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${ext.runtime_status === "worker_not_ready" ? "bg-amber-500/10 text-amber-700" : "bg-green-500/10 text-green-600"}`}>
@@ -174,16 +175,16 @@
                         <X size={10} /> {$t(ext.runtime_status ? `Extensions.pgflow_${ext.runtime_status}` : ext.available ? "Extensions.disabled" : "Extensions.setup_required")}
                       </span>
                       <button onclick={() => toggleExtension(ext)} disabled={togglingExt !== null || !ext.can_enable} title={ext.blocked_reason || ""}
-                        class="ml-2 px-2 py-1 text-[10px] rounded border border-brand/20 text-brand hover:bg-brand/10 transition-colors flex items-center gap-1 disabled:opacity-50">
+                        class="ml-2 px-2 py-1 text-[10px] rounded border border-primary/20 text-primary hover:bg-primary/10 transition-colors flex items-center gap-1 disabled:opacity-50">
                         {#if togglingExt === ext.name}<Loader2 size={10} class="animate-spin" />{:else}<Check size={10} />{/if} {$t("Extensions.enable")}
                       </button>
                     {/if}
                   </div>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

@@ -40,7 +40,7 @@
       {#each SETTINGS_TABS as tab}
         <a
           href={`/project/${projectRef}/settings${tab.id ? '/' + tab.id : ''}`}
-          class={`pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${isActive(tab.id) ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+          class={`pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${isActive(tab.id) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
         >
           {$t(tab.labelKey)}
         </a>

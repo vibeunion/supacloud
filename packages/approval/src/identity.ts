@@ -94,7 +94,7 @@ export function createApprovalIdentity(input: ApprovalIdentityInput): ApprovalId
 }
 
 /**
- * Creates the workflow binding from @supacloud/elysia's verified SupAuth
+ * Creates the workflow binding from @supacloud/host's verified SupAuth
  * request context while keeping this package free of an Elysia/SupAuth import.
  */
 export function createApprovalIdentityFromSupAuth(

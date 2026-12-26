@@ -9,30 +9,19 @@
   import { createMutation } from "@tanstack/svelte-query";
   import { useList } from "$lib/admin/unsafe";
   import type { BaseRecord } from "@svadmin/core";
-  import {
-    buildCurlExample,
-    buildFunctionTaskConsolePath,
-    buildFunctionTasksPath,
-    buildInvokeAsyncExample,
-    buildJsInvokeExample,
-    buildTsInvokeExample,
-    getStatusBadgeClass,
-    type FunctionTaskRecord,
-  } from "$lib/function-snippets";
-  import { getTaskLatestLogPreview, hasTaskLogPreview } from "$lib/function-task-details";
+  import { buildFunctionTasksPath, type FunctionTaskRecord } from "$lib/function-snippets";
   import { requestImmutableFunctionVersion } from "$lib/function-version-details";
-  import {
-    filterFunctionRuntimeLogs,
-    getFunctionRuntimeErrorLogs,
-    getFunctionRuntimeLogClass,
-    getFunctionRuntimeSeveritySummary,
-    getRecentFunctionRuntimeLogs,
-    hasFunctionRuntimeWarnings,
-    type FunctionRuntimeSeverityFilter,
-    type FunctionRuntimeLogRecord,
-  } from "$lib/function-runtime-logs";
-  import { summarizeFunctionTasks } from "$lib/function-task-summary";
-  import { FUNCTION_TEMPLATES } from "$lib/function-templates";
+  import type { FunctionRuntimeSeverityFilter, FunctionRuntimeLogRecord } from "$lib/function-runtime-logs";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import Drawer from "@svadmin/ui/components/Drawer.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import FunctionBackgroundGuide from "./FunctionBackgroundGuide.svelte";
+  import FunctionCreatePanel from "./FunctionCreatePanel.svelte";
+  import FunctionDrawerObservability from "./FunctionDrawerObservability.svelte";
+  import FunctionVersionInspector from "./FunctionVersionInspector.svelte";
   import {
     isObservedFunctionActivationId,
     parseAbsentFunctionIdentity,
@@ -158,172 +147,12 @@
     functions = fetchedFunctions;
   });
 
-  const invokeAsyncHelperCode = `import type { SupabaseClient } from "@supabase/supabase-js";
-
-type InvokeAsyncOptions = {
-  body?: unknown;
-  headers?: Record<string, string>;
-  retries?: number;
-  timeoutSec?: number;
-  idempotencyKey?: string;
-  method?: string;
-};
-
-export async function invokeAsync(
-  supabase: SupabaseClient,
-  functionName: string,
-  options: InvokeAsyncOptions = {},
-) {
-  const {
-    body,
-    headers = {},
-    retries,
-    timeoutSec,
-    idempotencyKey,
-    method,
-  } = options;
-
-  const { data, error } = await supabase.functions.invoke(functionName, {
-    body,
-    method,
-    headers,
-  });
-
-  if (error) throw error;
-
-  return data as {
-    task_id: string;
-    status: "enqueued";
-  };
-}`;
-
-  const invokeAsyncExampleCode = `const task = await invokeAsync(supabase, "mockup-generator", {
-  body: {
-    product_id: "prod_123",
-    image_url: "https://example.com/source.png",
-  },
-  retries: 3,
-  timeoutSec: 300,
-  idempotencyKey: "mockup-prod_123-v1",
-});
-
-console.log(task);
-// { task_id: "tsk_...", status: "enqueued" }`;
-
   const currentDrawerSlug = $derived(selectedFunction?.slug || "");
   const selectedVersionSnapshot = $derived(selectedVersion);
-  const functionTaskSummary = $derived(summarizeFunctionTasks(functionTasks));
-  const filteredRuntimeLogs = $derived(
-    filterFunctionRuntimeLogs(functionRuntimeLogs, {
-      severity: runtimeSeverityFilter,
-      search: runtimeLogSearch,
-    }),
-  );
-  const functionRuntimeErrorLogs = $derived(
-    getFunctionRuntimeErrorLogs(filteredRuntimeLogs),
-  );
-  const functionRuntimeRecentLogs = $derived(
-    getRecentFunctionRuntimeLogs(filteredRuntimeLogs, runtimeLogLimit),
-  );
-  const functionHasRuntimeWarnings = $derived(
-    hasFunctionRuntimeWarnings(functionRuntimeLogs),
-  );
-  const runtimeSeveritySummary = $derived(
-    getFunctionRuntimeSeveritySummary(functionRuntimeLogs),
-  );
 
   function functionStatusLabel(status: string) {
     return status === "ACTIVE" ? $t("Functions.status_active") : status;
   }
-
-  const taskPollingHelperCode = `async function getTask(
-  managementApiUrl: string,
-  projectRef: string,
-  taskId: string,
-  accessToken: string,
-) {
-  const response = await fetch(
-    \`\${managementApiUrl}/v1/projects/\${projectRef}/tasks/\${taskId}\`,
-    {
-      headers: {
-        authorization: \`Bearer \${accessToken}\`,
-      },
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(\`Failed to fetch task: \${response.status}\`);
-  }
-
-  return response.json();
-}
-
-const terminalStatuses = new Set([
-  "succeeded",
-  "failed",
-  "dead_lettered",
-  "cancelled",
-]);
-
-export async function waitForTask(
-  managementApiUrl: string,
-  projectRef: string,
-  taskId: string,
-  accessToken: string,
-  intervalMs = 2000,
-) {
-  while (true) {
-    const task = await getTask(
-      managementApiUrl,
-      projectRef,
-      taskId,
-      accessToken,
-    );
-
-    if (terminalStatuses.has(task.status)) {
-      return task;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-}`;
-
-  const cancellationAwareFunctionCode = `export default async function handler(req: Request) {
-  const payload = await req.json();
-  req.signal.throwIfAborted?.();
-
-  const taskId = process.env.SUPACLOUD_BACKGROUND_TASK_ID;
-  const attempt = process.env.SUPACLOUD_BACKGROUND_ATTEMPT || "1";
-
-  const abortController = new AbortController();
-  const onAbort = () => abortController.abort("supacloud task cancelled");
-  req.signal.addEventListener("abort", onAbort, { once: true });
-
-  try {
-    for (let step = 0; step < 5; step += 1) {
-      req.signal.throwIfAborted?.();
-      console.log(\`[task=\${taskId}] attempt=\${attempt} step=\${step}\`);
-
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, 1000);
-        abortController.signal.addEventListener("abort", () => {
-          clearTimeout(timer);
-          reject(new DOMException("Task cancelled", "AbortError"));
-        }, { once: true });
-      });
-    }
-
-    return Response.json({ ok: true, payload });
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      return Response.json({ ok: false, cancelled: true }, { status: 499 });
-    }
-
-    throw error;
-  } finally {
-    req.signal.removeEventListener("abort", onAbort);
-  }
-}`;
 
   async function copySnippet(content: string, label: string) {
     try {
@@ -699,355 +528,157 @@ export async function waitForTask(
   }
 </script>
 
-<div class="h-full flex flex-col space-y-4">
-  <div class="flex items-center justify-between">
-    <h1 class="text-2xl font-bold">{$t("Navigation.edge_functions")}</h1>
-    <div class="flex items-center gap-2">
-      <a href={`/project/${projectRef}/tasks`}
-        class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium border hover:bg-muted/50 transition-colors">
-        <Activity size={14} /> {$t("Functions.background_tasks")}
-      </a>
-      <a href={`/project/${projectRef}/functions/secrets`}
-        class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium border hover:bg-muted/50 transition-colors">
-        <KeyRound size={14} /> {$t("Functions.secrets")}
-      </a>
-      <button onclick={() => showCreate = !showCreate}
-        class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-brand text-white hover:bg-brand/90 transition-colors">
+<div class="flex h-full flex-col space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-semibold tracking-tight">{$t("Navigation.edge_functions")}</h1>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button variant="outline" size="sm" href={`/project/${projectRef}/tasks`}>
+        <Activity size={14} />
+        {$t("Functions.background_tasks")}
+      </Button>
+      <Button variant="outline" size="sm" href={`/project/${projectRef}/functions/secrets`}>
+        <KeyRound size={14} />
+        {$t("Functions.secrets")}
+      </Button>
+      <Button size="sm" type="button" onclick={() => (showCreate = !showCreate)}>
         {#if showCreate}<X size={14} /> {$t("Functions.cancel")}{:else}<Plus size={14} /> {$t("Functions.create_new")}{/if}
-      </button>
+      </Button>
     </div>
   </div>
 
-  <details class="rounded-2xl border border-brand/20 bg-gradient-to-br from-brand/5 via-background to-blue-500/5">
-    <summary class="flex cursor-pointer list-none items-start justify-between gap-4 rounded-2xl p-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
-      <div class="space-y-2">
-        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-brand/10 text-brand text-[11px] font-bold uppercase tracking-[0.18em]">
-          <Activity size={12} />
-          {$t("Functions.background_title")}
-        </div>
-        <div>
-          <h2 class="text-lg font-semibold text-foreground">{$t("Functions.background_heading")} <code>supabase.functions.invoke()</code></h2>
-          <p class="text-sm text-muted-foreground mt-1 max-w-3xl">
-            {$t("Functions.background_description_before")} <code>supabase-js</code>，{$t("Functions.background_description_between")} <code>background_routes</code> {$t("Functions.background_description_after")} <code>invokeAsync()</code> {$t("Functions.background_description_end")}
-          </p>
-        </div>
-      </div>
-      <span class="shrink-0 rounded-lg border px-3 py-2 text-xs font-semibold text-muted-foreground">{$t("Functions.view_examples")}</span>
-    </summary>
-
-    <div class="grid gap-4 border-t border-brand/15 p-5 pt-4 xl:grid-cols-[1.15fr_0.85fr]">
-      <div class="space-y-4">
-        <div class="rounded-xl border border-border/60 bg-background/80 backdrop-blur-sm p-4 space-y-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-semibold">{$t("Functions.copy_helper")} <code>invokeAsync()</code></div>
-              <p class="text-xs text-muted-foreground mt-1">{$t("Functions.copy_helper_desc_before")} <code>supabase.functions.invoke()</code>，{$t("Functions.copy_helper_desc_after")} <code>background_routes</code>。</p>
-            </div>
-            <button
-              onclick={() => copySnippet(invokeAsyncHelperCode, "invokeAsync helper")}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-            >
-              <Copy size={14} />
-              {$t("Functions.copy")}
-            </button>
-          </div>
-          <pre class="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80"><code>{invokeAsyncHelperCode}</code></pre>
-        </div>
-
-        <div class="flex items-center justify-between gap-3">
-          <div class="rounded-xl border border-border/60 bg-background/80 p-4 space-y-3 w-full">
-            <div class="flex items-center justify-between gap-3">
-              <div>
-                <div class="text-sm font-semibold">{$t("Functions.copy_task_helper")}</div>
-                <p class="text-xs text-muted-foreground mt-1">{$t("Functions.copy_task_helper_desc")}</p>
-              </div>
-              <button
-                onclick={() => copySnippet(taskPollingHelperCode, "任务轮询 helper")}
-                class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-              >
-                <Copy size={14} />
-                {$t("Functions.copy")}
-              </button>
-            </div>
-            <pre class="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80"><code>{taskPollingHelperCode}</code></pre>
-          </div>
-        </div>
-      </div>
-
-      <div class="space-y-4">
-        <div class="rounded-xl border border-border/60 bg-background/80 p-4 space-y-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-semibold">{$t("Functions.copy_example")}</div>
-              <p class="text-xs text-muted-foreground mt-1">{$t("Functions.copy_example_desc")}</p>
-            </div>
-            <button
-              onclick={() => copySnippet(invokeAsyncExampleCode, "异步调用示例")}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-            >
-              <Copy size={14} />
-              {$t("Functions.copy")}
-            </button>
-          </div>
-          <pre class="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80"><code>{invokeAsyncExampleCode}</code></pre>
-        </div>
-
-        <div class="rounded-xl border border-border/60 bg-background/80 p-4 space-y-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-semibold">{$t("Functions.copy_cancellable_example")}</div>
-              <p class="text-xs text-muted-foreground mt-1">{$t("Functions.copy_cancellable_example_desc")}</p>
-            </div>
-            <button
-              onclick={() => copySnippet(cancellationAwareFunctionCode, "可取消函数示例")}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-            >
-              <Copy size={14} />
-              {$t("Functions.copy")}
-            </button>
-          </div>
-          <pre class="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80"><code>{cancellationAwareFunctionCode}</code></pre>
-        </div>
-
-        <div class="rounded-xl border border-border/60 bg-background/80 p-4 space-y-3">
-          <div class="flex items-center gap-2 text-sm font-semibold">
-            <BookOpen size={15} class="text-brand" />
-            {$t("Functions.integration_guidance")}
-          </div>
-          <div class="space-y-2 text-xs text-muted-foreground leading-5">
-            <p>1. {$t("Functions.guidance_sdk_before")} <code>supabase-js</code>，{$t("Functions.guidance_sdk_after")}</p>
-            <p>2. {$t("Functions.guidance_routes_before")} <code>background_routes</code>，{$t("Functions.guidance_routes_after")}</p>
-            <p>3. {$t("Functions.guidance_signal")}</p>
-          </div>
-          <div class="grid gap-2 pt-1 sm:grid-cols-2">
-            <a
-              href={`/project/${projectRef}/tasks`}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-brand text-white text-xs font-semibold hover:bg-brand/90 transition-colors"
-            >
-              {$t("Functions.view_task_status")}
-              <ArrowRight size={14} />
-            </a>
-            <a
-              href={`/project/${projectRef}/functions/secrets`}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-            >
-              <ShieldCheck size={14} />
-              {$t("Functions.manage_secrets")}
-            </a>
-          </div>
-          <div class="rounded-lg bg-muted/40 border border-border/50 px-3 py-2 text-[11px] text-muted-foreground leading-5">
-            {$t("Functions.guidance_footer")}
-          </div>
-        </div>
-      </div>
-    </div>
-  </details>
+  <FunctionBackgroundGuide {projectRef} onCopy={(content, label) => void copySnippet(content, label)} />
 
   {#if deployMsg}
-    <div class="rounded-lg border px-4 py-2 text-xs font-medium {deployMsg.startsWith('✅') ? 'bg-green-500/5 border-green-500/20 text-green-700' : deployMsg.startsWith('❌') ? 'bg-red-500/5 border-red-500/20 text-red-700' : 'bg-blue-500/5 border-blue-500/20 text-blue-700'}">
-      {deployMsg}
-    </div>
+    <FeedbackNotice
+      tone={deployMsg.startsWith("❌") ? "danger" : "info"}
+      message={deployMsg}
+    />
   {/if}
 
-  <!-- Create/Deploy Panel -->
   {#if showCreate}
-    <div class="rounded-xl border border-brand/20 bg-brand/5 p-4 space-y-4">
-      <div class="flex items-center gap-2">
-        <Code2 size={16} class="text-brand" />
-        <span class="font-semibold text-sm">{$t("Functions.create_title")}</span>
-      </div>
-      <div class="space-y-2">
-        <div>
-          <div class="text-xs font-semibold text-foreground">{$t("Functions.templates_title")}</div>
-          <p class="text-xs text-muted-foreground">{$t("Functions.templates_desc")}</p>
-        </div>
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {#each FUNCTION_TEMPLATES as tpl (tpl.id)}
-            <button
-              type="button"
-              onclick={() => {
-                newSlug = tpl.slug;
-                newCode = tpl.code;
-              }}
-              class="rounded-lg border bg-background p-2.5 text-left transition-colors hover:border-brand/50 hover:bg-muted/30"
-            >
-              <div class="text-xs font-semibold text-foreground">{$t(tpl.titleKey)}</div>
-              <p class="mt-0.5 text-[11px] text-muted-foreground">{$t(tpl.descKey)}</p>
-            </button>
-          {/each}
-        </div>
-      </div>
-      <div>
-        <span class="text-xs font-semibold text-muted-foreground">{$t("Functions.slug_label")}</span>
-        <input type="text" bind:value={newSlug} placeholder="hello-world"
-          class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
-      </div>
-      <div>
-        <span class="text-xs font-semibold text-muted-foreground">{$t("Functions.code_label")}</span>
-        <textarea bind:value={newCode} rows={12}
-          class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand resize-y leading-5"
-          spellcheck="false"></textarea>
-      </div>
-      <div class="flex items-center justify-between">
-        <p class="text-xs text-muted-foreground">{$t("Functions.deploy_target")} <code class="text-xs bg-muted px-1 rounded">/functions/v1/{newSlug || "slug"}</code></p>
-        <button onclick={deployFunction} disabled={deployMutation.isPending}
-          class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
-          {#if deployMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Upload size={14} />{/if}
-          {$t("Functions.deploy_action")}
-        </button>
-      </div>
-    </div>
+    <FunctionCreatePanel bind:newSlug bind:newCode deploying={deployMutation.isPending} onDeploy={deployFunction} />
   {/if}
 
-  <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
+  <DataPanel padding="none" class="flex-1 overflow-hidden">
     {#if query.isLoading}
-      <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
-        <p class="text-xs font-mono uppercase tracking-widest">{$t("Functions.loading_list")}</p>
+      <div class="flex flex-col items-center justify-center gap-3 py-20 text-muted-foreground">
+        <Loader2 size={28} class="animate-spin text-primary" />
+        <p class="font-mono text-xs uppercase tracking-wider">{$t("Functions.loading_list")}</p>
       </div>
     {:else if functions.length === 0}
-      <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <div class="w-16 h-16 rounded-full bg-brand/10 flex items-center justify-center">
-          <Zap size={28} class="text-brand opacity-50" />
+      <div class="flex flex-col items-center justify-center gap-3 py-20 text-center text-muted-foreground">
+        <div class="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+          <Zap size={24} />
         </div>
-        <p class="text-foreground font-medium">{$t("Functions.no_functions")}</p>
-        <p class="text-xs max-w-md text-center">{$t("Functions.description")}</p>
-        <button onclick={() => showCreate = true}
-          class="mt-3 flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
-          <Plus size={14} /> {$t("Functions.create_first")}
-        </button>
+        <p class="font-medium text-foreground">{$t("Functions.no_functions")}</p>
+        <p class="max-w-md text-xs">{$t("Functions.description")}</p>
+        <Button size="sm" type="button" onclick={() => (showCreate = true)} class="mt-2">
+          <Plus size={14} />
+          {$t("Functions.create_first")}
+        </Button>
       </div>
     {:else}
-      <div class="overflow-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-muted/30 border-b">
-            <tr>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.function_name")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.status")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.jwt_verification")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.endpoint")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.created_at")}</th>
-              <th class="px-5 py-3"></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/30">
-            {#each functions as fn}
-              <tr class="hover:bg-muted/5 transition-colors group">
-                <td class="px-5 py-3">
-                  <button
-                    onclick={() => openFunctionDrawer(fn)}
-                    class="flex items-center gap-2 text-left hover:text-brand transition-colors"
-                  >
-                    <Zap size={14} class="text-brand" />
-                    <span class="font-mono font-semibold text-xs">{fn.slug}</span>
-                  </button>
-                </td>
-                <td class="px-5 py-3">
-                  <span title={fn.status} class="px-2 py-0.5 rounded-full text-[9px] font-bold {fn.status === 'ACTIVE' ? 'text-green-600 bg-green-500/10' : 'text-amber-600 bg-amber-500/10'}">{functionStatusLabel(fn.status)}</span>
-                </td>
-                <td class="px-5 py-3">
-                  <button
-                    type="button"
-                    onclick={() => toggleVerifyJwt(fn)}
-                    disabled={verifyJwtMutation.isPending}
-                    aria-busy={jwtUpdatingSlug === fn.slug}
-                    aria-pressed={fn.verify_jwt}
-                    aria-label={$t(fn.verify_jwt ? "Functions.jwt_disable_action" : "Functions.jwt_enable_action")}
-                    class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-70 {fn.verify_jwt ? 'bg-brand' : 'bg-muted-foreground/30'}"
-                    title={$t(fn.verify_jwt ? "Functions.jwt_disable_action" : "Functions.jwt_enable_action")}
-                  >
-                    {#if jwtUpdatingSlug === fn.slug}
-                      <Loader2 size={12} class="absolute left-3 animate-spin text-white" />
-                    {:else}
-                      <span class="inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform shadow-sm {fn.verify_jwt ? 'translate-x-[18px]' : 'translate-x-[3px]'}"></span>
-                    {/if}
-                  </button>
-                </td>
-                <td class="px-5 py-3">
-                  <code class="text-[10px] text-muted-foreground">/functions/v1/{fn.slug}</code>
-                </td>
-                <td class="px-5 py-3 text-muted-foreground text-xs font-mono tabular-nums">
-                  <div class="flex items-center gap-1"><Clock size={12} />{new Date(fn.created_at).toLocaleDateString()}</div>
-                </td>
-                <td class="px-5 py-3 text-right">
-                  <button onclick={() => deleteFunction(fn.slug)} disabled={deleteMutation.isPending}
-                    class="p-1.5 hover:bg-destructive/10 hover:text-destructive rounded text-muted-foreground transition-colors opacity-0 group-hover:opacity-100 disabled:opacity-50"
-                    title="删除">
-                    <Trash2 size={14} />
-                  </button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <Table.Root>
+        <Table.Header>
+          <Table.Row>
+            <Table.Head>{$t("Functions.function_name")}</Table.Head>
+            <Table.Head>{$t("Functions.status")}</Table.Head>
+            <Table.Head>{$t("Functions.jwt_verification")}</Table.Head>
+            <Table.Head>{$t("Functions.endpoint")}</Table.Head>
+            <Table.Head>{$t("Functions.created_at")}</Table.Head>
+            <Table.Head class="text-right"></Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {#each functions as fn (fn.slug)}
+            <Table.Row>
+              <Table.Cell>
+                <Button variant="ghost" size="sm" type="button" onclick={() => openFunctionDrawer(fn)} class="px-1.5 font-mono text-xs font-semibold">
+                  <Zap size={13} class="text-primary" />
+                  {fn.slug}
+                </Button>
+              </Table.Cell>
+              <Table.Cell>
+                <span title={fn.status}>
+                  <StatusBadge status={fn.status === "ACTIVE" ? "success" : "warning"} label={functionStatusLabel(fn.status)} />
+                </span>
+              </Table.Cell>
+              <Table.Cell>
+                <button
+                  type="button"
+                  onclick={() => toggleVerifyJwt(fn)}
+                  disabled={verifyJwtMutation.isPending}
+                  aria-busy={jwtUpdatingSlug === fn.slug}
+                  aria-pressed={fn.verify_jwt}
+                  aria-label={$t(fn.verify_jwt ? "Functions.jwt_disable_action" : "Functions.jwt_enable_action")}
+                  class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-70 {fn.verify_jwt ? 'bg-primary' : 'bg-muted-foreground/30'}"
+                  title={$t(fn.verify_jwt ? "Functions.jwt_disable_action" : "Functions.jwt_enable_action")}
+                >
+                  {#if jwtUpdatingSlug === fn.slug}
+                    <Loader2 size={12} class="absolute left-3 animate-spin text-primary-foreground" />
+                  {:else}
+                    <span class="inline-block h-3.5 w-3.5 rounded-full bg-background shadow-xs transition-transform {fn.verify_jwt ? 'translate-x-[18px]' : 'translate-x-[3px]'}"></span>
+                  {/if}
+                </button>
+              </Table.Cell>
+              <Table.Cell><code class="text-xs text-muted-foreground">/functions/v1/{fn.slug}</code></Table.Cell>
+              <Table.Cell class="font-mono text-xs tabular-nums text-muted-foreground">
+                <span class="inline-flex items-center gap-1"><Clock size={12} />{new Date(fn.created_at).toLocaleDateString()}</span>
+              </Table.Cell>
+              <Table.Cell class="text-right">
+                <Button variant="ghost" size="icon-sm" type="button" onclick={() => deleteFunction(fn.slug)} disabled={deleteMutation.isPending} title={$t("Common.delete") || "Delete"}>
+                  <Trash2 size={14} class="text-destructive" />
+                </Button>
+              </Table.Cell>
+            </Table.Row>
+          {/each}
+        </Table.Body>
+      </Table.Root>
     {/if}
-  </div>
+  </DataPanel>
 </div>
 
-{#if drawerOpen && selectedFunction}
-  <button
-    type="button"
-    class="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[1px]"
-    onclick={closeFunctionDrawer}
-    aria-label="关闭函数详情遮罩"
-  ></button>
-  <aside class="fixed right-0 top-0 z-50 h-full w-full max-w-3xl border-l border-border/60 bg-background shadow-2xl flex flex-col">
-    <div class="px-6 py-5 border-b border-border/60 flex items-start justify-between gap-4">
-      <div class="space-y-2">
-        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-brand/10 text-brand text-[11px] font-bold uppercase tracking-[0.18em]">
-          <Zap size={12} />
-          Function Detail
-        </div>
-        <div>
-          <h2 class="text-xl font-semibold font-mono">{selectedFunction.slug}</h2>
-          <p class="text-sm text-muted-foreground mt-1">
-            在当前函数上下文里直接查看可复制调用方式、最近后台任务和失败记录，不用再跳去任务页找上下文。
-          </p>
-        </div>
+{#if selectedFunction}
+  <Drawer bind:open={drawerOpen} placement="right" width="48rem" footer={false} onCancel={closeFunctionDrawer}>
+    {#snippet title()}
+      <div>
+        <div class="font-mono text-base font-semibold">{selectedFunction?.slug}</div>
+        <p class="mt-0.5 text-xs font-normal text-muted-foreground">版本切换、调用示例、关联后台任务与原始运行日志</p>
       </div>
-      <button
-        onclick={closeFunctionDrawer}
-        class="inline-flex items-center justify-center w-9 h-9 rounded-lg border hover:bg-muted/40 transition-colors"
-        aria-label="关闭函数详情"
-      >
-        <X size={16} />
-      </button>
-    </div>
+    {/snippet}
 
-    <div class="flex-1 overflow-auto px-6 py-5 space-y-5">
-      <div class="grid gap-4 md:grid-cols-3">
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.status")}</div>
-          <div title={selectedFunction.status} class="mt-2 text-sm font-semibold">{functionStatusLabel(selectedFunction.status)}</div>
+    <div class="space-y-5">
+      <div class="grid gap-3 md:grid-cols-3">
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.status")}</div>
+          <div title={selectedFunction.status} class="mt-1 text-sm font-semibold">{functionStatusLabel(selectedFunction.status)}</div>
         </div>
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.version")}</div>
-          <div class="mt-2 text-sm font-semibold">v{selectedFunction.version}</div>
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.version")}</div>
+          <div class="mt-1 text-sm font-semibold">v{selectedFunction.version}</div>
         </div>
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.jwt_verification")}</div>
-          <div class="mt-2 text-sm font-semibold">{selectedFunction.verify_jwt ? $t("Functions.enabled") : $t("Functions.disabled")}</div>
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.jwt_verification")}</div>
+          <div class="mt-1 text-sm font-semibold">{selectedFunction.verify_jwt ? $t("Functions.enabled") : $t("Functions.disabled")}</div>
         </div>
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.endpoint")}</div>
-          <div class="mt-2 text-xs font-mono text-foreground break-all">/functions/v1/{selectedFunction.slug}</div>
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.endpoint")}</div>
+          <div class="mt-1 break-all font-mono text-xs">/functions/v1/{selectedFunction?.slug}</div>
         </div>
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.last_deploy")}</div>
-          <div class="mt-2 text-sm font-semibold">{dayjs(selectedFunction.updated_at).format("YYYY-MM-DD HH:mm:ss")}</div>
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.last_deploy")}</div>
+          <div class="mt-1 text-sm font-semibold">{dayjs(selectedFunction.updated_at).format("YYYY-MM-DD HH:mm:ss")}</div>
         </div>
-        <div class="rounded-xl border border-border/60 bg-muted/20 p-4">
-          <div class="text-[11px] font-bold uppercase tracking-[0.16em] text-muted-foreground">{$t("Functions.created_at")}</div>
-          <div class="mt-2 text-sm font-semibold">{dayjs(selectedFunction.created_at).format("YYYY-MM-DD HH:mm:ss")}</div>
+        <div class="rounded-lg border bg-muted/20 p-3">
+          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.created_at")}</div>
+          <div class="mt-1 text-sm font-semibold">{dayjs(selectedFunction.created_at).format("YYYY-MM-DD HH:mm:ss")}</div>
         </div>
       </div>
 
-      <div class="rounded-xl border border-border/60 bg-background p-4 space-y-4">
         <div class="flex items-center justify-between gap-3">
           <div>
             <div class="text-sm font-semibold flex items-center gap-2">
-              <GitBranch size={15} class="text-brand" />
+              <GitBranch size={15} class="text-primary" />
               函数版本管理
             </div>
             <p class="text-xs text-muted-foreground mt-1">查看历史版本、检查源码/编译产物，并将当前激活版本切换到任意历史版本。</p>
@@ -1077,7 +708,7 @@ export async function waitForTask(
                 {#each functionVersions as versionRecord}
                   <div class={`rounded-xl border p-4 space-y-3 transition-colors ${
                     versionRecord.is_active
-                      ? "border-brand/30 bg-brand/5"
+                      ? "border-primary/30 bg-primary/5"
                       : "border-border/50 bg-muted/20"
                   }`}>
                     <div class="flex items-start justify-between gap-3">
@@ -1085,7 +716,7 @@ export async function waitForTask(
                         <div class="flex items-center gap-2 flex-wrap">
                           <span class="font-mono font-semibold text-sm">v{versionRecord.version}</span>
                           {#if versionRecord.is_active}
-                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand/10 text-brand">{$t("Functions.status_active")}</span>
+                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary">{$t("Functions.status_active")}</span>
                           {/if}
                         </div>
                         <div class="text-[11px] text-muted-foreground">
@@ -1128,503 +759,36 @@ export async function waitForTask(
               {/if}
             </div>
 
-            <div class="space-y-4">
-              <div class="rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <div class="text-sm font-semibold">版本源码 / 编译产物</div>
-                    <p class="text-xs text-muted-foreground mt-1">用于快速判断某个版本到底部署了什么、以及 bundle 结果是否符合预期。</p>
-                  </div>
-                  {#if selectedVersion}
-                    <div class="text-[11px] text-muted-foreground">当前查看 v{selectedVersion.version}</div>
-                  {/if}
-                </div>
-
-                {#if versionDetailLoading}
-                  <div class="rounded-xl border border-border/50 bg-background/80 py-10 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-                    <Loader2 size={24} class="animate-spin" />
-                    <p class="text-xs font-mono uppercase tracking-[0.16em]">正在加载版本详情...</p>
-                  </div>
-                {:else if versionDetailError}
-                  <div class="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-700">
-                    {versionDetailError}
-                  </div>
-                {:else if selectedVersionSnapshot}
-                  <div class="space-y-4">
-                    <div class="grid gap-3 sm:grid-cols-3">
-                      <div class="rounded-lg border border-border/50 bg-background/70 p-3">
-                        <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Version</div>
-                        <div class="mt-2 text-lg font-semibold">v{selectedVersionSnapshot.version}</div>
-                      </div>
-                      <div class="rounded-lg border border-border/50 bg-background/70 p-3">
-                        <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Bundle</div>
-                        <div class="mt-2 text-lg font-semibold">{selectedVersionSnapshot.has_bundle ? "Ready" : "Missing"}</div>
-                      </div>
-                      <div class="rounded-lg border border-border/50 bg-background/70 p-3">
-                        <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Source</div>
-                        <div class="mt-2 text-lg font-semibold">{selectedVersionSnapshot.has_source ? "Ready" : "Missing"}</div>
-                      </div>
-                    </div>
-
-                    <div class="space-y-3">
-                      <div>
-                        <div class="flex items-center justify-between gap-3">
-                          <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Source Code</div>
-                          {#if selectedVersionSnapshot.source_code}
-                            <button
-                              onclick={() => copySnippet(selectedVersionSnapshot.source_code || "", `v${selectedVersionSnapshot.version} source code`)}
-                              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-                            >
-                              <Copy size={13} />
-                              复制源码
-                            </button>
-                          {/if}
-                        </div>
-                        {#if selectedVersionSnapshot.source_code}
-                          <pre class="mt-2 rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80 max-h-72"><code>{selectedVersionSnapshot.source_code}</code></pre>
-                        {:else}
-                          <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">这个版本没有保留源码快照。</div>
-                        {/if}
-                      </div>
-
-                      <div>
-                        <div class="flex items-center justify-between gap-3">
-                          <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Bundled Output</div>
-                          {#if selectedVersionSnapshot.bundle_code}
-                            <button
-                              onclick={() => copySnippet(selectedVersionSnapshot.bundle_code || "", `v${selectedVersionSnapshot.version} bundle output`)}
-                              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-                            >
-                              <Copy size={13} />
-                              复制 bundle
-                            </button>
-                          {/if}
-                        </div>
-                        {#if selectedVersionSnapshot.bundle_code}
-                          <pre class="mt-2 rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80 max-h-72"><code>{selectedVersionSnapshot.bundle_code}</code></pre>
-                        {:else}
-                          <div class="mt-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">这个版本没有可用的编译产物。</div>
-                        {/if}
-                      </div>
-                    </div>
-                  </div>
-                {:else}
-                  <div class="rounded-xl border border-border/50 bg-background/80 py-10 text-center text-sm text-muted-foreground">
-                    先从左侧选择一个版本查看详情。
-                  </div>
-                {/if}
-              </div>
-            </div>
+            <FunctionVersionInspector
+              selectedVersion={selectedVersionSnapshot}
+              {versionDetailLoading}
+              {versionDetailError}
+              onCopy={(content, label) => void copySnippet(content, label)}
+            />
           </div>
         {/if}
-      </div>
 
-      <div class="grid gap-4 xl:grid-cols-2">
-        <div class="rounded-xl border border-border/60 bg-background p-4 space-y-3">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-semibold">针对当前函数生成好的 `invokeAsync()` 示例</div>
-              <p class="text-xs text-muted-foreground mt-1">直接把 slug 预填成 `"{currentDrawerSlug}"`。</p>
-            </div>
-            <button
-              onclick={() => copySnippet(buildInvokeAsyncExample(currentDrawerSlug), `${currentDrawerSlug} invokeAsync 示例`)}
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-            >
-              <Copy size={14} />
-              复制
-            </button>
-          </div>
-          <pre class="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] leading-5 overflow-auto border border-slate-900/80"><code>{buildInvokeAsyncExample(currentDrawerSlug)}</code></pre>
-        </div>
-
-        <div class="rounded-xl border border-border/60 bg-background p-4 space-y-3">
-          <div class="flex items-center gap-2 text-sm font-semibold">
-            <BookOpen size={15} class="text-brand" />
-            复制 cURL / JS / TS 三种调用方式
-          </div>
-
-          <div class="space-y-3">
-            <div class="rounded-lg border border-border/50 p-3 space-y-2">
-              <div class="flex items-center justify-between gap-3">
-                <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">cURL</div>
-                <button
-                  onclick={() => copySnippet(buildCurlExample(currentDrawerSlug), `${currentDrawerSlug} cURL 示例`)}
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold hover:bg-muted/40 transition-colors"
-                >
-                  <Copy size={12} />
-                  复制
-                </button>
-              </div>
-              <pre class="rounded-lg bg-slate-950 text-slate-100 p-3 text-[10px] leading-5 overflow-auto border border-slate-900/80"><code>{buildCurlExample(currentDrawerSlug)}</code></pre>
-            </div>
-
-            <div class="rounded-lg border border-border/50 p-3 space-y-2">
-              <div class="flex items-center justify-between gap-3">
-                <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">JavaScript</div>
-                <button
-                  onclick={() => copySnippet(buildJsInvokeExample(currentDrawerSlug), `${currentDrawerSlug} JS 示例`)}
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold hover:bg-muted/40 transition-colors"
-                >
-                  <Copy size={12} />
-                  复制
-                </button>
-              </div>
-              <pre class="rounded-lg bg-slate-950 text-slate-100 p-3 text-[10px] leading-5 overflow-auto border border-slate-900/80"><code>{buildJsInvokeExample(currentDrawerSlug)}</code></pre>
-            </div>
-
-            <div class="rounded-lg border border-border/50 p-3 space-y-2">
-              <div class="flex items-center justify-between gap-3">
-                <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">TypeScript</div>
-                <button
-                  onclick={() => copySnippet(buildTsInvokeExample(currentDrawerSlug), `${currentDrawerSlug} TS 示例`)}
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold hover:bg-muted/40 transition-colors"
-                >
-                  <Copy size={12} />
-                  复制
-                </button>
-              </div>
-              <pre class="rounded-lg bg-slate-950 text-slate-100 p-3 text-[10px] leading-5 overflow-auto border border-slate-900/80"><code>{buildTsInvokeExample(currentDrawerSlug)}</code></pre>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="rounded-xl border border-border/60 bg-background p-4 space-y-4">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-semibold">版本关联任务和失败记录</div>
-            <p class="text-xs text-muted-foreground mt-1">
-              {#if selectedVersionKey}
-                只看当前函数 `{currentDrawerSlug}` 的 v{selectedVersionKey} 任务记录，方便把失败、重试和日志片段绑定到具体版本。
-              {:else}
-                只看当前函数 `{currentDrawerSlug}` 的最新任务，帮助租户在函数上下文内快速排障。
-              {/if}
-            </p>
-          </div>
-          <a
-            href={buildFunctionTaskConsolePath(String(projectRef), currentDrawerSlug)}
-            class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-          >
-            打开完整任务面板
-            <ArrowRight size={14} />
-          </a>
-        </div>
-
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Running</div>
-            <div class="mt-2 text-lg font-semibold text-blue-700">{functionTaskSummary.running}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Retry</div>
-            <div class="mt-2 text-lg font-semibold text-amber-700">{functionTaskSummary.retryScheduled}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">DLQ</div>
-            <div class="mt-2 text-lg font-semibold text-red-700">{functionTaskSummary.deadLettered}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Failed</div>
-            <div class="mt-2 text-lg font-semibold text-rose-700">{functionTaskSummary.failed}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Cancelled</div>
-            <div class="mt-2 text-lg font-semibold text-slate-700">{functionTaskSummary.cancelled}</div>
-          </div>
-        </div>
-
-        {#if tasksLoading}
-          <div class="rounded-xl border border-border/50 bg-muted/20 py-10 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-            <Loader2 size={24} class="animate-spin" />
-            <p class="text-xs font-mono uppercase tracking-[0.16em]">
-              {selectedVersionKey ? `正在加载 v${selectedVersionKey} 相关任务...` : "正在加载函数相关任务..."}
-            </p>
-          </div>
-        {:else if tasksError}
-          <div class="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-700">
-            {tasksError}
-          </div>
-        {:else if functionTasks.length === 0}
-          <div class="rounded-xl border border-border/50 bg-muted/20 py-10 text-center text-sm text-muted-foreground">
-            {selectedVersionKey ? `当前函数的 v${selectedVersionKey} 还没有后台任务记录。` : "当前函数还没有后台任务记录。"}
-          </div>
-        {:else}
-          {#if functionTaskSummary.recentFailures.length > 0}
-            <div class="rounded-xl border border-red-500/20 bg-red-500/5 p-4 space-y-3">
-              <div class="text-sm font-semibold text-red-700">最近失败摘要</div>
-              <div class="space-y-2">
-                {#each functionTaskSummary.recentFailures.slice(0, 3) as failure}
-                  <div class="rounded-lg border border-red-500/15 bg-background/80 px-3 py-2">
-                    <div class="flex items-center justify-between gap-3">
-                      <div class="font-mono text-[11px] text-muted-foreground break-all">{failure.id}</div>
-                      <span class={`inline-flex items-center px-2 py-1 rounded-md border text-[10px] font-bold uppercase tracking-[0.12em] ${getStatusBadgeClass(failure.status)}`}>
-                        {failure.status}
-                      </span>
-                    </div>
-                    {#if failure.error}
-                      <div class="mt-2 text-xs text-red-700 leading-5">{failure.error}</div>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          <div class="space-y-3">
-            {#each functionTasks as task}
-              <div class="rounded-xl border border-border/50 bg-muted/20 p-4 space-y-3">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="space-y-1">
-                    <div class="font-mono text-xs text-muted-foreground break-all">{task.id}</div>
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-bold uppercase tracking-[0.12em] ${getStatusBadgeClass(task.status)}`}>
-                        {task.status}
-                      </span>
-                      {#if task.function_version}
-                        <span class="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background px-2 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                          <GitBranch size={11} />
-                          v{task.function_version}
-                        </span>
-                      {/if}
-                      <span class="text-[11px] text-muted-foreground">
-                        attempt {task.attempt || 0} / {task.max_attempts || "-"}
-                      </span>
-                    </div>
-                  </div>
-                  <div class="text-[11px] text-muted-foreground text-right">
-                    <div>{new Date(task.updated_at).toLocaleString()}</div>
-                    <div class="mt-1">created {new Date(task.created_at).toLocaleDateString()}</div>
-                  </div>
-                </div>
-
-                {#if task.error}
-                  <div class="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs text-red-700 leading-5">
-                    {task.error}
-                  </div>
-                {/if}
-
-                <div class="flex items-center gap-2">
-                  <button
-                    onclick={() => toggleExpandedTask(task.id)}
-                    class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-                  >
-                    {expandedTaskId === task.id ? "收起日志" : "展开日志"}
-                  </button>
-                  <a
-                    href={buildFunctionTaskConsolePath(String(projectRef), currentDrawerSlug, task.id)}
-                    class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-                  >
-                    在任务页查看详情
-                    <ArrowRight size={13} />
-                  </a>
-                </div>
-
-                {#if expandedTaskId === task.id}
-                  <div class="rounded-lg border border-border/50 bg-background/80 p-3 space-y-3">
-                    <div class="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Recent Logs</div>
-                    {#if taskDetailLoadingId === task.id}
-                      <div class="rounded-lg border border-border/50 bg-muted/20 py-6 flex flex-col items-center justify-center gap-2 text-muted-foreground">
-                        <Loader2 size={18} class="animate-spin" />
-                        <div class="text-xs font-mono uppercase tracking-[0.14em]">正在加载 task detail...</div>
-                      </div>
-                    {:else if taskDetailError}
-                      <div class="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs text-red-700 leading-5">
-                        {taskDetailError}
-                      </div>
-                    {:else if taskDetails[task.id]?.attempts && taskDetails[task.id]!.attempts!.length > 0}
-                      <div class="space-y-3">
-                        {#each taskDetails[task.id]!.attempts!.slice(0, 2) as attempt}
-                          <div class="rounded-lg border border-border/50 bg-muted/20 p-3 space-y-2">
-                            <div class="flex items-center justify-between gap-3">
-                              <div class="flex items-center gap-2">
-                                <span class="text-xs font-semibold text-foreground">Attempt #{attempt.attempt_no}</span>
-                                <span class={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${getStatusBadgeClass(attempt.status)}`}>
-                                  {attempt.status}
-                                </span>
-                              </div>
-                              <div class="text-[11px] font-mono text-muted-foreground">
-                                {#if attempt.duration_ms != null}{attempt.duration_ms} ms{:else}-{/if}
-                              </div>
-                            </div>
-
-                            {#if attempt.error}
-                              <div class="rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs text-red-700 leading-5 break-words">
-                                {attempt.error}
-                              </div>
-                            {/if}
-
-                            {#if attempt.logs && attempt.logs.length > 0}
-                              <div class="space-y-2">
-                                {#each attempt.logs.slice(0, 4) as log}
-                                  <div class={`rounded-md border px-3 py-2 text-xs leading-5 ${
-                                    log.stream === "stderr"
-                                      ? "border-red-500/20 bg-red-500/5 text-red-700"
-                                      : "border-blue-500/20 bg-blue-500/5 text-blue-700"
-                                  }`}>
-                                    <div class="flex items-center justify-between gap-3 text-[11px] font-mono text-muted-foreground">
-                                      <span>{log.stream}</span>
-                                      <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
-                                    </div>
-                                    <div class="mt-1 break-words">{log.message}</div>
-                                  </div>
-                                {/each}
-                              </div>
-                            {:else}
-                              <div class="text-xs text-muted-foreground">这个 attempt 暂时没有采集到日志。</div>
-                            {/if}
-                          </div>
-                        {/each}
-                      </div>
-                    {:else if hasTaskLogPreview(task)}
-                      <div class="space-y-2">
-                        {#each getTaskLatestLogPreview(task, 5) as log}
-                          <div class={`rounded-md border px-3 py-2 text-xs leading-5 ${
-                            log.stream === "stderr"
-                              ? "border-red-500/20 bg-red-500/5 text-red-700"
-                              : "border-blue-500/20 bg-blue-500/5 text-blue-700"
-                          }`}>
-                            <div class="flex items-center justify-between gap-3 text-[11px] font-mono text-muted-foreground">
-                              <span>{log.stream}</span>
-                              <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
-                            </div>
-                            <div class="mt-1 break-words">{log.message}</div>
-                          </div>
-                        {/each}
-                      </div>
-                    {:else}
-                      <div class="text-xs text-muted-foreground">当前任务还没有最近日志摘要。</div>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <div class="rounded-xl border border-border/60 bg-background p-4 space-y-4">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-semibold flex items-center gap-2">
-              <BarChart3 size={15} class="text-brand" />
-              调试 / 日志 / 指标
-            </div>
-            <p class="text-xs text-muted-foreground mt-1">把函数本身运行日志和后台任务执行状态放到一个区块里，更容易判断是某个版本部署问题、还是任务执行问题。</p>
-          </div>
-          <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
-            <RadioTower size={13} />
-            最近 20 条
-          </div>
-        </div>
-
-        <div class="grid gap-3 sm:grid-cols-3">
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Logs</div>
-            <div class="mt-2 text-lg font-semibold text-blue-700">{functionRuntimeLogs.length}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Errors</div>
-            <div class="mt-2 text-lg font-semibold text-red-700">{runtimeSeveritySummary.errors}</div>
-          </div>
-          <div class="rounded-lg border border-border/50 bg-muted/20 p-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Warnings</div>
-            <div class="mt-2 text-lg font-semibold text-amber-700">{runtimeSeveritySummary.warnings || (functionHasRuntimeWarnings ? "Yes" : "0")}</div>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2 rounded-xl border bg-background px-3 py-2">
-          <select bind:value={runtimeSeverityFilter} class="px-2 py-1.5 text-xs rounded border bg-background">
-            <option value="all">全部级别</option>
-            <option value="error">仅 error</option>
-            <option value="warning">仅 warning</option>
-            <option value="info">仅 info</option>
-          </select>
-          <input
-            bind:value={runtimeLogSearch}
-            placeholder="搜索函数原始日志"
-            class="flex-1 min-w-[180px] px-3 py-1.5 text-xs rounded border bg-background"
-          />
-          <button
-            onclick={() => copySnippet(JSON.stringify(functionRuntimeLogs, null, 2), `${currentDrawerSlug} 原始函数日志`)}
-            class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-          >
-            <Copy size={13} />
-            复制日志
-          </button>
-          <button
-            onclick={() =>
-              selectedFunction &&
-              loadFunctionRuntimeLogs(
-                selectedFunction.slug,
-                runtimeLogLimit + 20,
-                selectedVersionKey,
-              )}
-            class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors"
-          >
-            加载更多
-          </button>
-        </div>
-
-        {#if functionLogsLoading}
-          <div class="rounded-xl border border-border/50 bg-muted/20 py-10 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-            <Loader2 size={24} class="animate-spin" />
-            <p class="text-xs font-mono uppercase tracking-[0.16em]">正在加载函数原始日志...</p>
-          </div>
-        {:else if functionLogsError}
-          <div class="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-700">
-            {functionLogsError}
-          </div>
-        {:else if filteredRuntimeLogs.length === 0}
-          <div class="rounded-xl border border-border/50 bg-muted/20 py-10 text-center text-sm text-muted-foreground">
-            {selectedVersionKey ? `v${selectedVersionKey} 当前过滤条件下没有函数运行日志。` : "当前过滤条件下没有函数运行日志。"}
-          </div>
-        {:else}
-          {#if functionRuntimeErrorLogs.length > 0}
-            <div class="rounded-xl border border-red-500/20 bg-red-500/5 p-4 space-y-3">
-              <div class="text-sm font-semibold text-red-700">最近原始错误</div>
-              <div class="space-y-2">
-                {#each functionRuntimeErrorLogs as log}
-                  <div class="rounded-lg border border-red-500/15 bg-background/80 px-3 py-2">
-                    <div class="flex items-center justify-between gap-3 text-[11px] font-mono text-muted-foreground">
-                      <span class="flex items-center gap-2 flex-wrap">
-                        <span>{log.severity}</span>
-                        {#if typeof log.metadata?.function_version === "string" && log.metadata.function_version}
-                          <span class="inline-flex items-center gap-1 rounded-md border border-red-500/20 bg-background px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-red-700">
-                            <GitBranch size={10} />
-                            v{log.metadata.function_version}
-                          </span>
-                        {/if}
-                      </span>
-                      <span>{new Date(log.timestamp).toLocaleString()}</span>
-                    </div>
-                    <div class="mt-2 text-xs text-red-700 leading-5 break-words">{log.message}</div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          <div class="space-y-2">
-            {#each functionRuntimeRecentLogs as log}
-              <div class={`rounded-lg border px-3 py-2 text-xs leading-5 ${getFunctionRuntimeLogClass(log)}`}>
-                <div class="flex items-center justify-between gap-3 text-[11px] font-mono text-muted-foreground">
-                  <span class="flex items-center gap-2 flex-wrap">
-                    <span>{log.severity} · {log.event_type}</span>
-                    {#if typeof log.metadata?.function_version === "string" && log.metadata.function_version}
-                      <span class="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                        <GitBranch size={10} />
-                        v{log.metadata.function_version}
-                      </span>
-                    {/if}
-                  </span>
-                  <span>{new Date(log.timestamp).toLocaleString()}</span>
-                </div>
-                <div class="mt-1 break-words">{log.message}</div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
+      <FunctionDrawerObservability
+        {projectRef}
+        slug={currentDrawerSlug}
+        {selectedVersionKey}
+        {functionTasks}
+        {tasksLoading}
+        {tasksError}
+        {expandedTaskId}
+        {taskDetailLoadingId}
+        {taskDetailError}
+        {taskDetails}
+        onToggleTask={(taskId) => void toggleExpandedTask(taskId)}
+        {functionRuntimeLogs}
+        {functionLogsLoading}
+        {functionLogsError}
+        bind:runtimeSeverityFilter
+        bind:runtimeLogSearch
+        {runtimeLogLimit}
+        onLoadMoreLogs={() => selectedFunction && void loadFunctionRuntimeLogs(selectedFunction.slug, runtimeLogLimit + 20, selectedVersionKey)}
+        onCopy={(content, label) => void copySnippet(content, label)}
+      />
     </div>
-  </aside>
+  </Drawer>
 {/if}

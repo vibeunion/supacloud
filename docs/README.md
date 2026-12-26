@@ -1,116 +1,63 @@
-# SupaCloud Documentation
+# SupaCloud Documentation Hub
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-## Quick Links
+Authoritative documentation for the SupaCloud self-hosted multi-project platform (`crates/*`), optional static application engineering stack (`packages/*`), and single-file Standalone runtime (`crates/standalone`).
 
-- [Project Introduction](./project-introduction.md) - Comprehensive Chinese introduction to the platform, architecture, workflows, boundaries, and operations
-- [CLI Guide](./cli-guide.md) - User CLI vs admin CLI entrypoints and command boundaries
-- [Project Endpoint Projection](./project-endpoint-projection.md) - Authoritative API/Auth/Studio origins and project/Admin read boundaries
-- [Deploy Guide](./deploy-guide.md) - Complete deployment guide
-- [Deploy API](./deploy-api.md) - Deployment API reference
-- [Configuration Example](./supacloud.yml.example) - Configuration file example
-- [Project Bootstrap Example](./project-bootstrap.yml.example) - Minimal project provisioning input
-- [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) - Primary product boundary, supported profile, acceptance gates, and evidence states
-- [Deployment Profiles](./deployment-profiles.md) - Solo, Podman single-node, Pigsty and cluster boundaries
-- [Offline Air-Gap Delivery](./offline-airgap-delivery.md) - Signed complete Linux amd64/arm64 bundles, external PostgreSQL mode, release downloads, upgrades and rollback ([中文](./offline-airgap-delivery.zh-CN.md))
-- [Podman Single-Node to Cluster Migration](./podman-cluster-migration.md) - Quadlet boundary and cluster handoff
-- [SupaCloud vs Supabase](./supacloud-vs-supabase.md) - Product positioning and feature comparison
-- [Database Environment Promotion](./database-environment-promotion.md) - Local, preview, staging, and production migration workflow
+## 1. Product Overview & Positioning
 
-## Vibecoding
+- [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 29 Rust crates and 22 TypeScript packages, core workflows, deployment shapes, and explicit non-goals
+- [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) — Primary supported profile (Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19), four acceptance gates, evidence states, and security isolation checklist ([简体中文](./self-hosted-stable-baseline.zh-CN.md))
+- [SupaCloud vs Supabase](./supacloud-vs-supabase.md) — Capability and operational boundary comparison across SupaCloud Full Platform, SupaCloud Standalone, Supabase Cloud, and official self-hosted Supabase
 
-- [Vibecoding Golden Paths](./vibecoding-golden-paths.md) - Single entry point, conventional structure, generators, AI context and executable diagnostics ([中文](./vibecoding-golden-paths.zh-CN.md))
-- [Vibecoding Lite agent contract](./vibecoding-lite-agent-contract.md) - One database per worktree, JSON handoff, migration ledger, plan-only production MCP, and required RLS completion
-- [Vibecoding Default Policy](./vibecoding-default-policy.md) - Best-path defaults, explicit alternatives and AI decision boundaries ([中文](./vibecoding-default-policy.zh-CN.md))
-- [Engineering Goals](./engineering-goals.md) - Ownership contract and implementation priorities ([中文](./engineering-goals.zh-CN.md))
-- [Type Safety](./type-safety.md) - Compiler-enforced type and governance boundaries
+## 2. Platform Architecture & Compile-Time Specifications
 
-## Architecture
+- [Rust Workspace Reference (`crates/*`)](../crates/README.md) — Inventory of all 29 pure-Rust crates, `supacloud-platformd` multicall personalities, static musl build invariants, and focused Cargo test commands
+- [Multi-Tenant Control & Data Plane Architecture](./architecture-multi-tenant.md) — `platformd` / `control-bff`, `opsd` (`:9110`), `data-gateway` (`:9112`), `worker-supervisor` (`:9114`), Rust AI & JIT Gateways, Pingap Edge Gateway Admin API, per-project Postrust (`:310x`) & GoTrue (`:410x`), and `pg_hba.conf` `samerole` isolation
+- [Rust Autonomous Operations & Release Saga (`supacloud.release-control.v2`)](./rust-ops-cutover.md) — Unified Release Saga state machine, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, static musl CI delivery, and planned-downtime cutover runbook
+- [Static DI, Two-Layer AOT Codegen & Boundary AOP](./architecture/static-aop.md) — Frozen runtime execution contract, Angular-style static constructor DI semantics, monomorphic AOT codegen rules, and single durable Command boundary
+- [Two-Mode AOT Governance & Stage-2 Binary Derivation](./architecture/tiered-aot-governance.md) — Compatible JSC bytecode plus type-preserving Native AOT (`bundle/index.aot.ts` required), `derive-binary --tier`, and `opsd` Stage-2 node-local derivation sandbox
+- [Compile-Time Metalama Fabrics & Ceiling Governance](./architecture/metalama-alignment.md) — Project/Module/Transitive Fabrics, 7-tier specificity cascade, DI-backed built-in aspects, schema-grounded contracts, LSP preview/`divorce`, and the 5 hard architectural ceiling proofs
+- [PostgreSQL Database Contract & Two-Ledger Boundary](./architecture/database-contract.md) — Backend-neutral Database Contract, four data-access lanes (`model-command`, `postrust-read`, `governed-sql`, `legacy-rpc`), and separation of platform vs. application command ledgers
+- [ZenStack v3 ZModel & Bun SQL Adapter](./architecture/zenstack-upgrade.md) — `@supacloud/db-zenstack` architecture, identity-bound read/transaction facades, `pg_proc`-verified SQL function bridges, and ZModel policy-to-RLS projection
+- [Read-Only GraphQL Data Catalog Boundary](./architecture/graphql-mutation-boundary.md) — Read-only Postrust GraphQL surface policy (`GRAPHQL_SURFACE_POLICY`) and durable write routing
 
-- [Multi-Tenant Architecture](./architecture-multi-tenant.md) - Multi-tenant architecture design
-- [Multi-Tenant Management](./multi-tenant-management.md) - Management API specification, auth boundaries, and operational hardening
-- [Enterprise Architecture Readiness](./enterprise-architecture-readiness.md) - Infrastructure boundaries, SLO model, recovery acceptance, and release governance ([中文](./enterprise-architecture-readiness.zh-CN.md))
-- [Encore Alignment Roadmap](./encore-alignment-roadmap.md) - Proposed next-stage application model, local run entry, execution timeline, dev console/MCP and full-app preview (PROPOSAL)
-- [Application Lifecycle and Tiered Diagnostics Roadmap](./application-lifecycle-and-diagnostics.md) - Architectural evaluation, application-level lifecycle, tiered diagnostic views, and adoption boundaries (PROPOSAL)
+## 3. Installation, Deployment Profiles & Day-2 Operations
 
-## Deployment
+- [Deployment Profiles](./deployment-profiles.md) — Choosing among `pigsty` (multi-project production target), `podman` (single-node default), `solo`, `standalone` (`SCR1` single binary), and external cluster handoff ([简体中文](./deployment-profiles.zh-CN.md))
+- [Podman Single-Node Boundary & Cluster Handoff](./podman-cluster-migration.md) — Quadlet/systemd operational scope and migration path to external PostgreSQL/S3 clusters
+- [Offline Air-Gap Delivery](./offline-airgap-delivery.md) — Ed25519-signed Linux `amd64`/`arm64` `.run` and `.tar.xz` bundles, offline signature verification, air-gapped installation, upgrades, and rollback ([简体中文](./offline-airgap-delivery.zh-CN.md))
+- [Platform Installation & Operations](./platform-operations.md) — Verified bootstrap, four-plane SSH-free Day-2 governance, transient-systemd upgrade transactions, backup/PITR operations, and recovery boundaries ([简体中文](./platform-operations.zh-CN.md))
+- [PostgreSQL 19 & Pigsty v4.7 Upgrade Runbook](./postgres-major-upgrade.md) — Pigsty `v4.7.0` / PostgreSQL 19 baseline pin, preflight checks, major-version `18 -> 19` upgrade drill, and rollback rules
+- [Postrust v3.5.0 Runtime Pin & Lifecycle](./postrust-v3.5.0-adoption.md) — Patched Postrust `v3.5.0` layer (`docs/patches/`), component pause/resume/reload lifecycle, and OpenAPI schema convergence
+- [Observability, VictoriaLogs & Prometheus Metrics](./observability.md) — VictoriaLogs persistence, Prometheus scrape endpoints, SSE log tailing, and external log drains
+- [SLO Alert Runbooks & Request/Task Tracing](./request-task-tracing.md) — Incident triage runbooks for `supacloud-slo.rules.yml` alerts and W3C correlation tracing across HTTP, queues, and tasks
+- [Configuration Examples](./supacloud.yml.example) — Reference platform configuration ([Project Bootstrap Example](./project-bootstrap.yml.example))
 
-- [Deploy Guide](./deploy-guide.md) - Full deployment guide
-- [Deploy API](./deploy-api.md) - Deployment API documentation
-- [CI/CD Integration](./ci-cd-integration.md) - CI/CD integration with GitHub webhooks
-- [Frontend Hosting](./frontend-hosting.md) - SupaCloud Pages static site hosting
-- [Release Control Automation & Canary Spec](./release-control-automation-spec.md) - Proposed contracts for headless PKCE canary, batch function releases, and CAS rollback primitives
+## 4. CLI, Delivery, Runtime & Durable Workflows
 
-## Authentication
+- [Unified CLI & MCP Reference](./cli-guide.md) — `@supacloud/cli` (`supacloud`), `@supacloud/admin` (`supacloud-admin`), `supacloudctl`, `supacloud-standalone`, atomic `edge_functions deploy_manifest --atomic`, and local/remote MCP servers
+- [Frontend Static Hosting (SupaCloud Pages)](./frontend-hosting.md) — Immutable archive digests, CAS activation, custom domains, Pingap `file_server` precompressed/sidecar delivery optimization, and GitHub Webhook CI/CD
+- [Edge Runtime, Background Functions, Schedules & Realtime](./edge-runtime-guide.md) — Bun Worker Thread Pool, `/proc/self/fd` attested activations, `worker-supervisor` async tasks/DLQ, cron/one-shot schedules, PGMQ queues, outbound webhooks, and Rust Realtime gateway
+- [Durable Commands, State Machines & Approval Workflows](./approval-durable.md) — `@supacloud/commands`, `@supacloud/approval`, ZModel `supacloud:transitions` / `supacloud:approval`, Maker-Checker workflows, and single execution-owner rules ([Outbox SQL Example](./examples/outbox/README.md))
 
-- [OAuth Providers](./oauth-providers.md) - OAuth provider configuration
-- [OAuth 2.1 / OIDC Provider](./oauth-oidc-provider.md) - Project-scoped OAuth server migration, discovery, JWKS, and OAuth client management
-- [Enterprise governance](./enterprise-governance.md) - Organization teams, collaborator capability allowlists, audit export, key rotation, and the SSO, SCIM, and BYOK gaps
-- [GoTrue v2.200.0 adoption review](./gotrue-v2.200-adoption.md) - Current stable pin, checksums, and the hook/metrics/OAuth client fixes
-- [GoTrue v2.199.0 adoption review](./gotrue-v2.199-adoption.md) - Previous pin; checksums and the custom OAuth client-auth migration
-- [GoTrue v2.198.0 adoption review](./gotrue-v2.198-adoption.md) - Older pin; why the v2.199.0 release candidate was not adopted
-- [GoTrue v2.191.0 to v2.193.0 Historical Upgrade Baseline](./gotrue-v2.193-upgrade.md) - Historical checksums, additive migration read-back, opt-in provider linking, MFA acceptance, and rollback boundary
-- [China OAuth Integration](./china-oauth-integration.md) - China OAuth (WeChat, Alipay, DingTalk)
-- [WeChat Auth Integration](./wechat-auth-integration.md) - WeChat Mini Program login
+## 5. Application Engineering, Vibecoding & Database Governance
 
-## Operations
+- [Application Framework & Native Host Guide](./application-framework.md) — `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host` (`Bun.serve`), Effect error contracts, `app init` templates (`minimal`, `client`, `command`, `model-command`), governance tiers, tiered AOT profiles, and `@supacloud/testing`
+- [Vibecoding Golden Paths & Agent Workflow](./vibecoding-golden-paths.md) — `< 4 KB` `.supacloud/ai-digest.md`, `app context` / `verify --changed` / `doctor` / `fix` / `explain`, ZModel full-stack codegen, and per-worktree Standalone agent loops ([简体中文](./vibecoding-golden-paths.zh-CN.md))
+- [Database Governance, ZModel RLS & Environment Promotion](./database-governance.md) — `@supacloud/db` runtime/governance split, declarative `db/modules.ts`, `.supacloud/db-governance.lock.json`, `FORCE ROW LEVEL SECURITY` catalog reconciliation, and local-to-production migration promotion
+- [Compatibility, Deprecation & Auto-Retirement Policy](./compatibility-and-deprecation-policy.md) — Layer-specific retirement rules, physically retired `SC9001`–`SC9009` shims and permanent `supacloud-compiler migrate --write` codemods, Edge Runtime 2-epoch window, and zero-usage gateway switches
+- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 236 compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
 
-- [CLI Guide](./cli-guide.md) - `@supacloud/cli` and `@supacloud/admin`
-- [Optional AI Operations MCP](./mcp-ai-operations.md) - Streamable HTTP MCP server, tools, capabilities, and plan-only policy ([中文](./mcp-ai-operations.zh-CN.md))
-- [AI Operations MCP Test Requirements](./mcp-ai-operations-test-requirements.en.md) - Protocol, authorization, safety, and testing requirements ([中文](./mcp-ai-operations-test-requirements.md))
-- [Pigsty Backup Operations](./pigsty-backup-operations.md) - pgBackRest inventory verification, PITR planning, and recovery drills ([中文](./pigsty-backup-operations.zh-CN.md))
-- [Observability](./observability.en.md) - VictoriaLogs + in-process collector baseline, Prometheus metrics, and SLO definitions ([中文](./observability.md))
-- [Project Endpoint Projection](./project-endpoint-projection.md) - Fixed endpoint schema, commands, and readiness limitations
-- [Postrust Runtime Lifecycle](./postrust-runtime-lifecycle.md) - Component-level Postrust desired state, pause/resume/status, and reconciliation
-- [pgredis Runtime](./pgredis-runtime.md) - Private cache data plane, control-plane APIs, Web Console operations, and safety boundaries
-- [Control-plane brief outage](./control-plane-outage.md) - Single-node SLO for authenticated REST, Auth, Storage, and Functions while the Management API listener is down
-- [Platform Component Upgrade Notes](./platform-component-upgrade-notes.md) - Breaking changes, migrations, optional features, and rollback notes for current runtime components
-- [Native Realtime Release](./realtime-native-release.md) - CI-only OTP releases, signed tar.zst bundles, and Solo/Full Platform asset boundaries
-- [Realtime Compatibility Scope](./realtime-compatibility.md) - Pinned v2.150.0 contract, private-channel RLS, database broadcasts, and explicit non-goals
-- [Image Service imgproxy Compatibility](./image-service-imgproxy-compatibility.zh-CN.md) - URL protocol, PDF rendering, supported transforms, and explicit Pro/non-goal boundaries
-- [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md) - Current Pigsty v4.7.0 / PostgreSQL 19 pin and upgrade validation
-- [Historical Pigsty 4.6 upgrade](./upgrade-to-pigsty-4.6.md) - Previous pin, kept for hosts moving from the 4.6 baseline
-- [Historical Pigsty 4.5 upgrade](./upgrade-to-pigsty-4.5.md) - Historical pin for hosts moving from the 4.5 baseline
-- [Historical Pigsty 4.4 compatibility migration](./upgrade-to-pigsty-4.4.md) - Analytics and Supabase compatibility migration background
-- [PostgreSQL 4.4 Upgrade](./upgrade-postgres-docker-4.4.md) - Historical containerized PostgreSQL compatibility and major-version safety guide
-- [PostgreSQL Major Upgrade](./postgres-major-upgrade.md) - Evidence contract, Docker self-host provider, local 18-to-19 drill, and production acceptance boundary
-- [Troubleshooting Podman DNS](./troubleshooting-podman-dns.md) - Podman DNS troubleshooting
-- [AWS PrivateLink](./aws-privatelink.md) - Local single-region attachment plan. The shipped provider does not call AWS.
+## 6. Security, Private Cache, Media & Client SDKs
 
-## Development
+- [Authentication, OAuth 2.1 / OIDC, China Auth & ReBAC v1.2](./authorization-boundary.md) — GoTrue `v2.200.0`, Local vs. SupAuth asymmetric JWKS shared auth, project OAuth 2.1/OIDC server, WeChat/Alipay/DingTalk & Tencent SMS, collaborator RBAC, and compile-time ReBAC v1.2 (`SC4040`–`SC4043`)
+- [Private Cache & Rate-Limit Data Plane (`pgredis`)](./pgredis-runtime.md) — Consolidated `supacloud-data-gateway` zero-copy L1 cache, PostgreSQL `LISTEN/NOTIFY` coherency, 4 rate-limit algorithms, and capability-scoped worker/console access
+- [Storage, Project-Scoped S3 & Pure-Rust Candle Media Service](./image-service-imgproxy-compatibility.zh-CN.md) — Project-scoped S3 bindings, TUS resumable uploads, vector buckets, imgproxy URL protocol, pure-Rust `candle` safetensors vision models, and optional `pdfium` / Office document conversion
+- [Client & Frontend SDKs (`@supacloud/js`, `@supacloud/query`, `@supacloud/app-svelte`)](./supacloud-js.md) — Platform SDK over `@supabase/supabase-js`, generated typed procedure clients, TanStack Query tag & Realtime invalidation, Svelte 5 integration, and SVAdmin wiring
 
-- [Workspace Tooling](./workspace-tooling.md) - Bun task order for local package builds, starter sync, and source-boundary checks
-- [Monorepo Workspace Plan](./workspace-monorepo.md) - Plan and explicit delivery for a repository that builds more than one application
-- [Edge Runtime Guide](./edge-runtime-guide.md) - Bun + Elysia Edge Functions runtime architecture
-- [Observability](./observability.md) - VictoriaLogs + 内置采集器基线、Grafana 可选运行方式，以及禁止 Logflare 的规范
-- [Background Functions](./background-functions.md) - Async Edge Function tasks, retries, logs, and cancellation
-- [Background Functions With supabase-js](./background-functions-supabase-js-tutorial.md) - Tenant SDK tutorial for invoke, polling, cancel, DLQ, lifecycle webhooks, and queues
-- [Background Functions API Reference](./background-functions-api-reference.md) - Headers, task states, control-plane endpoints, and runtime semantics
-- [@supacloud/js](./supacloud-js.md) - Official platform SDK layered on top of `supabase-js`, including tasks, lifecycle webhooks, queues, and OAuth helpers
-- [Frontend SDK Integration](./frontend-sdk-integration.md) - One session shared by the platform SDK and generated business clients, without a frontend DI framework
-- [Execution Engine Policy](./execution-engine-policy.md) - One execution owner per operation; default Workflows and explicit pgflow/approval integrations
-- [Vibecoding Evaluation](./vibecoding-evaluation.md) - Reproducible agent tasks and recorded context, repair, time and scope metrics
-- [Queues PGMQ Migration Guide](./queues-pgmq-migration.md) - Migration notes for Supabase Queues compatibility and SupaCloud queue extensions
-- [Supabase Ecosystem Capability Matrix](./supabase-ecosystem-capability-matrix.zh-CN.md) - Capability status, governance boundaries, and remaining work
-- [pgvector Hybrid Search Starter](./pgvector-hybrid-search.md) - Vector, full-text, RRF, and PGMQ embedding job template
-- [Durable Workflows](./durable-workflows.md) - Service-role-only PostgreSQL/PGMQ workflow execution and DBOS design rationale
-- [Application Business State Machines](./business-state-machines.md) - Maker-Checker transition RPC, audit, versioning, and XState projection pattern
-- [PowerSync Local-First Integration](./powersync-local-first.md) - Self-hosted sync boundary, replication readiness, RLS upload path, ELN conflicts, and cleanup
-- [Application Architecture Guide](./application-architecture.md) - Scalable monorepo, migration, Function, worker, and contract boundaries for SupaCloud applications
-- [Application Framework](./application-framework.md) - Angular-style modules, compile-time DI, and Elysia runtime (`@supacloud/app` / `compiler` / `elysia`)
-- [Framework Performance Benchmark](./framework-performance-benchmark.zh-CN.md) - Release-triggered SupaCloud versus native framework comparison and CI methodology
-- [Application Development Context](./application-development-context.md) - A stable, redacted projection of the application graph for the Web Console application view and a future Developer MCP
-- [Application Resource Model](./application-resource-model.md) - Logical infrastructure resources, resource uses, and SC8101-SC8105 diagnostics
-- [Environment Bindings](./environment-bindings.md) - Static per-environment binding of logical resources, and SC8106-SC8108 diagnostics
-- [Release Evidence](./release-evidence.md) - A single read-only summary of one immutable delivery target and its separate rollback paths
-- [Route Contract Migration](./route-contract-migration.md) - Schema-first routes, generated client decoding, OpenAPI, and Management API registry migration
-- [Database Governance](./database-governance.md) - RLS/RPC as first-class resources with catalog reconcile and SQL lint (`@supacloud/db`)
-- [Application Platform Primitives](./application-platform-primitives.md) - Custom Postrust schemas, transactional command receipts, and immutable artifact lineage
-- [Rust Platform Adoption and PostgREST Boundary](./adr/2026-11-23-rust-platform-adoption.md) - Rust service baseline, control-plane coordination, and data-plane replacement gates
-- [Unified Data API and PostgREST Retirement](./adr/2026-11-24-postrust-dataplane-unification.md) - One REST implementation, layered enforcement, switch gates, and rollback boundary
+## 7. Benchmarks & Documentation Maintenance
 
-## Product Positioning
-
-- [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) - The primary self-hosted multi-project product and its release acceptance contract ([中文](./self-hosted-stable-baseline.zh-CN.md))
-- [SupaCloud vs Supabase](./supacloud-vs-supabase.md) - When to choose SupaCloud, Supabase Cloud, or official self-hosted Supabase
+- [Framework Performance Benchmark Methodology](./framework-performance-benchmark.zh-CN.md) — Cloud CI 4-vCPU runner design, Hono 5 / Elysia 2 / Gin / Fastify / NestJS contract parity, and dual load-driver reproduction
+- [README Visuals & Diagram Maintenance](./readme-visuals.md) — Maintaining `docs/assets/readme/labels.json`, deterministic SVG generation, and `check-readme-docs.mjs`
+- [Translation Policy](./translation-policy.md) — Synchronization rules across English, Simplified Chinese, and Spanish entrypoints

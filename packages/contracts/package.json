@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/contracts",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "SupaCloud command protocol with optional client and browser entrypoints",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -53,13 +53,14 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
-    "build:aot": "bun build src/index.ts src/client.ts src/browser.ts --dts --outdir dist --target bun && rm -f dist/index.js dist/client.js dist/browser.js dist/*.d.ts",
+    "build:aot": "bun ../../scripts/build-aot-barrels.mjs --outdir dist --tsconfig tsconfig.json --group _aot-contracts:index=src/index.ts,client=src/client.ts,browser=src/browser.ts",
     "build:js": "bun run build:js:esm && bun run build:js:cjs",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly && node ../../scripts/copy-dual-declarations.mjs dist",
     "typecheck": "bun check --no-script -i -p tsconfig.json",
     "typecheck:test": "bun check --no-script -i -p tsconfig.test.json",
     "test": "bun test",
-    "prepublishOnly": "bun run build",
+    "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
+    "prepublishOnly": "bun run build && bun run check:package",
     "build:js:esm": "bun build src/index.ts src/client.ts src/browser.ts --outdir dist --format esm --entry-naming \"[name].mjs\" --chunk-naming \"[name]-[hash].mjs\" --target browser --splitting",
     "build:js:cjs": "bun build src/index.ts src/client.ts src/browser.ts --outdir dist --format cjs --entry-naming \"[name].cjs\" --chunk-naming \"[name]-[hash].cjs\" --target browser",
     "clean": "rm -rf dist"

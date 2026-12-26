@@ -251,10 +251,6 @@ export type SupaCloudTaskSubmitOptions = {
     | ReadableStream<Uint8Array>
     | Record<string, unknown>;
   headers?: Record<string, string>;
-  /** @deprecated Configure retry policy on the platform; this compatibility field is ignored. */
-  retries?: number;
-  /** @deprecated Configure execution timeout on the platform; this compatibility field is ignored. */
-  timeoutSec?: number;
   idempotencyKey?: string;
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Opaque correlation ID — the platform stores it but does not interpret it */
@@ -270,24 +266,6 @@ export type SupaCloudQueueSendOptions = {
   sleepSeconds?: number;
   /** Official Supabase Queues visibility delay, in seconds. */
   sleep_seconds?: number;
-  /**
-   * Convenience alias converted to sleep_seconds for compatibility with older SupaCloud callers.
-   *
-   * @deprecated Use `sleepSeconds` (or `sleep_seconds`) in seconds to align with Supabase Queues / PGMQ.
-   */
-  delayMs?: number;
-  /** @deprecated PGMQ does not store per-message retry budgets. Keep retry policy at the consumer layer. */
-  maxAttempts?: number;
-  /** @deprecated PGMQ does not provide enqueue idempotency keys. Deduplicate in your payload or application table. */
-  idempotencyKey?: string;
-  /** @deprecated PGMQ messages are plain JSON payloads. Put trace data inside message if needed. */
-  traceId?: string;
-  /** @deprecated PGMQ messages are plain JSON payloads. Put correlation data inside message if needed. */
-  correlationId?: string;
-  /** @deprecated PGMQ messages are plain JSON payloads. Put business IDs inside message if needed. */
-  businessTaskId?: string;
-  /** @deprecated PGMQ messages are plain JSON payloads. Put metadata inside message if needed. */
-  metadata?: Record<string, unknown>;
 };
 
 export type SupaCloudQueueReceiveOptions = {
@@ -297,33 +275,14 @@ export type SupaCloudQueueReceiveOptions = {
   sleep_seconds?: number;
   /** Number of messages to read when using read(). receive() always reads one. */
   n?: number;
-  /**
-   * Alias for n.
-   *
-   * @deprecated Use `n` to align with Supabase Queues / PGMQ.
-   */
-  count?: number;
-  /**
-   * Convenience alias converted to sleep_seconds for older SupaCloud callers.
-   *
-   * @deprecated Use `sleepSeconds` (or `sleep_seconds`) to align with Supabase Queues / PGMQ.
-   */
-  visibilityTimeoutSec?: number;
 };
 
 export type SupaCloudQueueReleaseOptions = {
   sleepSeconds?: number;
   sleep_seconds?: number;
-  /** @deprecated Use `sleepSeconds` (or `sleep_seconds`) in seconds. */
-  delayMs?: number;
   error?: string;
 };
 
-/** @deprecated PGMQ has no failed state; `fail()` is a legacy alias for `archive()`. Call `archive(messageId)` directly. */
-export type SupaCloudQueueFailOptions = {
-  error?: string;
-  deadLetter?: boolean;
-};
 
 export type SupaCloudQueueListFilters = {
   status?: string | string[];
@@ -414,15 +373,6 @@ export type SupaCloudClientOptions<TClient extends SupabaseClient = SupabaseClie
   getAccessToken?: () => Promise<string | null> | string | null;
   pollingIntervalMs?: number;
   realtimeTransport?: RealtimeTransport | null;
-};
-
-/**
- * Compatibility-lane access remains owned by the caller's Supabase client.
- * This facade never creates a second session store or protocol client.
- */
-/** @deprecated Access `client.supabase` directly instead of `client.compat.supabase`. */
-export type SupaCloudCompatibilitySurface<TClient extends SupabaseClient = SupabaseClient> = {
-  readonly supabase: TClient;
 };
 
 /**
@@ -594,7 +544,7 @@ function createQueueQueryString(filters: SupaCloudQueueListFilters = {}): string
 }
 
 function normalizeSecondsFromOptions(
-  options: { sleepSeconds?: number; sleep_seconds?: number; delayMs?: number; visibilityTimeoutSec?: number } = {},
+  options: { sleepSeconds?: number; sleep_seconds?: number } = {},
 ): number {
   return queueSeconds(options);
 }
@@ -2044,44 +1994,6 @@ class SupaCloudQueueClient<TClient extends SupabaseClient = SupabaseClient> exte
     );
   }
 
-  /**
-   * SupaCloud extension alias: PGMQ has archive/delete but no failed state.
-   * This archives the message, matching the management API's compatibility behavior.
-   *
-   * @deprecated PGMQ has no failed state; `fail()` is a legacy alias for `archive()`. Call `archive(messageId)` directly.
-   */
-  async fail(
-    messageId: string | number,
-    _options: SupaCloudQueueFailOptions = {},
-  ): Promise<SupaCloudQueueMutationResult> {
-    return this.archive(messageId);
-  }
-
-  /**
-   * @deprecated Direct random lookup is not part of Supabase Queues' official API.
-   */
-  async get(messageId: string): Promise<SupaCloudQueueMessage> {
-    const msgId = queueMessageId(messageId);
-    return this.request<SupaCloudQueueMessage>(
-      `/v1/projects/${this.options.projectRef}/tasks/queues/${this.encodedName}/messages/${msgId}`,
-      "GET",
-      undefined,
-      value => queueMessage(value, { queueName: this.name, messageId: msgId }),
-    );
-  }
-
-  /**
-   * @deprecated PGMQ archived messages are replayed with SQL/application workflows, not an official Queue API call.
-   */
-  async retry(messageId: string): Promise<SupaCloudQueueMessage> {
-    const msgId = queueMessageId(messageId);
-    return this.request<SupaCloudQueueMessage>(
-      `/v1/projects/${this.options.projectRef}/tasks/queues/${this.encodedName}/messages/${msgId}/retry`,
-      "POST",
-      undefined,
-      value => queueMessage(value, { queueName: this.name, messageId: msgId }),
-    );
-  }
 }
 
 class SupaCloudQueuesClient<TClient extends SupabaseClient = SupabaseClient> extends SupaCloudManagementClient<TClient> {
@@ -2116,8 +2028,6 @@ class SupaCloudQueuesClient<TClient extends SupabaseClient = SupabaseClient> ext
 
 type SupaCloudClientBase<TClient extends SupabaseClient> = {
   readonly supabase: TClient;
-  /** @deprecated Access `client.supabase` directly instead of `client.compat.supabase`. */
-  readonly compat: SupaCloudCompatibilitySurface<TClient>;
   readonly projectRef: string;
   readonly managementApiUrl: string;
   readonly auth: {
@@ -2177,10 +2087,6 @@ type SupaCloudClientWithApplication<
     readonly procedures: ProceduresOf<TApiClient>;
     readonly app: SupaCloudApplicationSurface<TApiClient>;
     queryAdapter(options: QueryAdapterOptions): QueryAdapter<TApiClient>;
-    /** @deprecated Use `withApp(apiClient)` instead of `withClient(apiClient)`. */
-    withClient<T extends ProcedureSource>(
-      apiClient: T,
-    ): SupaCloudClientWithApplication<TClient, T>;
     withApp<T extends ProcedureSource>(
       apiClient: T,
     ): SupaCloudClientWithApplication<TClient, T>;
@@ -2191,10 +2097,6 @@ type SupaCloudClientUnbound<TClient extends SupabaseClient> =
     readonly procedures: undefined;
     readonly app: undefined;
     queryAdapter(options: QueryAdapterOptions): ReturnType<typeof createQueryAdapter>;
-    /** @deprecated Use `withApp(apiClient)` instead of `withClient(apiClient)`. */
-    withClient<T extends ProcedureSource>(
-      apiClient: T,
-    ): SupaCloudClientWithApplication<TClient, T>;
     withApp<T extends ProcedureSource>(
       apiClient: T,
     ): SupaCloudClientWithApplication<TClient, T>;
@@ -2324,7 +2226,6 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
 
   const instance = {
     supabase: options.supabase,
-    compat: { supabase: options.supabase } as SupaCloudCompatibilitySurface<TClient>,
     projectRef: normalized.projectRef,
     managementApiUrl: normalized.managementApiUrl,
     auth: {
@@ -2379,7 +2280,7 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     },
   };
 
-  const withClient = <T extends ProcedureSource>(
+  const withApp = <T extends ProcedureSource>(
     apiClient: T,
   ): SupaCloudClientWithApplication<TClient, T> => {
     const app = createApplicationSurface(apiClient);
@@ -2388,8 +2289,7 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
       app,
       procedures: app.procedures,
       queryAdapter: app.queryAdapter,
-      withClient,
-      withApp: withClient,
+      withApp,
     };
   };
 
@@ -2405,7 +2305,6 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
       if (app === undefined) throw new Error("No procedure client attached");
       return app.queryAdapter(adapterOptions);
     },
-    withClient,
-    withApp: withClient,
+    withApp,
   } as SupaCloudClientUnbound<TClient> | SupaCloudClientWithApplication<TClient, ProcedureSource>;
 }

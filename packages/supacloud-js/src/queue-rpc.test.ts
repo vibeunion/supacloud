@@ -71,7 +71,6 @@ test("official SDK RPCs preserve exact IDs, JSON values and explicit false recei
   expect((await queue.archive("9223372036854775807")).success).toBe(false);
   expect((await queue.delete(123)).msg_id).toBe("123");
   expect((await queue.ack(123)).status).toBe("archived");
-  expect((await queue.fail(123)).success).toBe(false);
   expect(bodies[5]).toEqual({ queue_name: "jobs", message_id: "9223372036854775807" });
   expect(tokenReads()).toBe(0);
 });
@@ -122,20 +121,19 @@ test("local ID, queue name and numeric input failures never dispatch", async () 
     expect(() => client.queue(name)).toThrow(SupaCloudQueueError);
   }
   for (const id of ["", "0", "1.2", " 12", "12/../other", Number.MAX_SAFE_INTEGER + 1]) {
-    for (const operation of [() => queue.archive(id), () => queue.delete(id), () => queue.release(id),
-      () => queue.get(id as string), () => queue.retry(id as string)]) {
+    for (const operation of [() => queue.archive(id), () => queue.delete(id), () => queue.release(id)]) {
       expect((await rejected(operation())).mutationMayHaveApplied).toBe(false);
     }
   }
   for (const input of [
-    { n: 0 }, { n: 1.2 }, { count: NaN }, { n: null }, { n: 2, count: 3 },
+    { n: 0 }, { n: 1.2 }, { n: NaN }, { n: null },
     { sleepSeconds: Infinity }, { sleepSeconds: -1 }, { sleepSeconds: 1, sleep_seconds: 2 },
-    { delayMs: -1 }, { sleepSeconds: null },
+    { sleepSeconds: null },
   ]) {
     const untyped: unknown = input;
     expect((await rejected(queue.read(untyped as SupaCloudQueueReceiveOptions))).mutationMayHaveApplied).toBe(false);
   }
-  expect((await rejected(queue.receive({ count: 2 }))).mutationMayHaveApplied).toBe(false);
+  expect((await rejected(queue.receive({ n: 2 }))).mutationMayHaveApplied).toBe(false);
   expect(calls).toHaveLength(0);
   expect(tokenReads()).toBe(0);
 });
@@ -166,7 +164,7 @@ test("send receipts stay bound to messages captured before asynchronous transpor
     return new Promise(resolve => { finish = resolve; });
   });
   const messages = [{ nested: { name: "original" } }, { nested: { name: "second" } }];
-  const work = queue.sendBatch(messages, { delayMs: 1500 });
+  const work = queue.sendBatch(messages, { sleepSeconds: 1 });
   messages[0]!.nested.name = "changed";
   messages.pop();
   while (!finish) await new Promise(resolve => setTimeout(resolve, 0));

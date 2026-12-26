@@ -109,7 +109,7 @@ jobs:
           dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run --extract-only /tmp/supacloud-offline-smoke-extracted
           test -x /tmp/supacloud-offline-smoke-extracted/install.sh
           test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
-          test -f /tmp/supacloud-offline-smoke-extracted/core/bin/supacloud-image-onnx
+          test -f /tmp/supacloud-offline-smoke-extracted/core/bin/supacloud-image-candle
           test -f /tmp/supacloud-offline-smoke-extracted/core/runtime-lib/glibc-runtime.tar
           test -f dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run.json
 
@@ -199,6 +199,9 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --output "${{ github.workspace }}/dist/offline-unxz/unxz-${{ matrix.arch }}"
 
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
       - name: Compile native Linux binaries & stage artifacts (zero-glibc static musl + glibc 2.28 external deps)
         env:
           ARCH: ${{ matrix.arch }}
@@ -233,10 +236,10 @@ jobs:
 
           # 4. Rust Pingap edge gateway (zero-glibc static musl)
           EDGE_GW_OUT="$(mktemp -d)"
-          OUT_DIR="$EDGE_GW_OUT" EDGE_GATEWAY_BUILD_TARGETS="linux-${ARCH}" bash scripts/build_supacloud_edge_gateway.sh
+          OUT_DIR="$EDGE_GW_OUT" EDGE_GATEWAY_BUILD_TARGETS="linux-${ARCH}-musl" bash scripts/build_supacloud_edge_gateway.sh
           install -m 0755 "$EDGE_GW_OUT/supacloud-edge-gateway-linux-${ARCH}" "$STAGE_DIR/core/bin/supacloud-edge-gateway"
 
-          # 5. Native Rust gateways (zero-glibc static musl, including pure-Rust candle)
+          # 5. Native Rust gateways (zero-glibc static musl, including pure-Rust Candle vision variant)
           REALTIME_OUT="$(mktemp -d)"
           OUT_DIR="$REALTIME_OUT" SUPACLOUD_REALTIME_GATEWAY_TARGET="$RUST_MUSL_TARGET" \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway \
@@ -247,7 +250,7 @@ jobs:
           OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_MUSL_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
             bash scripts/build_supacloud_image.sh --all
           install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
-          install -m 0755 "$IMAGE_OUT/supacloud-image-onnx" "$STAGE_DIR/core/bin/supacloud-image-onnx"
+          install -m 0755 "$IMAGE_OUT/supacloud-image-candle" "$STAGE_DIR/core/bin/supacloud-image-candle"
 
           RUST_OPS_OUT="$(mktemp -d)"
           OUT_DIR="$RUST_OPS_OUT" \
@@ -298,13 +301,13 @@ jobs:
             --arch "$ARCH" \
             --output "$STAGE_DIR/core/runtime-lib/glibc-runtime.tar"
 
-          # 10. Enforce zero-glibc static ELF on all SupaCloud Rust binaries (including ONNX)
+          # 10. Enforce zero-glibc static ELF on all SupaCloud Rust binaries (including Candle image variant)
           bash scripts/check_glibc_baseline.sh --require-static \
             "$STAGE_DIR/core/bin/supacloud-platformd" \
             "$STAGE_DIR/core/bin/supacloud-edge-gateway" \
             "$STAGE_DIR/core/bin/supacloud-realtime-gateway" \
             "$STAGE_DIR/core/bin/supacloud-image" \
-            "$STAGE_DIR/core/bin/supacloud-image-onnx"
+            "$STAGE_DIR/core/bin/supacloud-image-candle"
 
           # 11. Enforce GLIBC <= 2.28 baseline on external/upstream binaries
           bash scripts/check_glibc_baseline.sh --max-glibc 2.28 \
@@ -315,7 +318,7 @@ jobs:
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
             core/bin/supacloud-edge-gateway core/bin/supacloud-edge-runtime \
-            core/bin/supacloud-image core/bin/supacloud-image-onnx core/bin/supacloud-jit-gateway \
+            core/bin/supacloud-image core/bin/supacloud-image-candle core/bin/supacloud-jit-gateway \
             core/bin/supacloud-opsd core/bin/supacloud-data-gateway core/bin/supacloud-worker-supervisor \
             core/bin/victoria-logs-prod core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar \
             core/runtime-lib/glibc-runtime.tar; do
@@ -349,7 +352,6 @@ jobs:
             --output-dir "${{ github.workspace }}/release-offline-${{ matrix.arch }}" \
             "${EXTRA_ARGS[@]}"
           cp OFFLINE-UNXZ-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/OFFLINE-UNXZ-NOTICE.txt"
-          cp ONNX-RUNTIME-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/ONNX-RUNTIME-NOTICE.txt"
           cp RUNTIME-LIB-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/RUNTIME-LIB-NOTICE.txt"
 
       - name: Generate SLSA build provenance attestation

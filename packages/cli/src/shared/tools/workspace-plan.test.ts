@@ -139,6 +139,19 @@ test("a shared package change expands through transitive dependents only", async
     expect(plan.applications.map(entry => entry.id)).toEqual(["admin", "storefront", "worker"]);
 });
 
+test("a literal shared path resolves an exact package directory", async () => {
+    const root = await fixture();
+    await writeFile(join(root, "supacloud.workspace.json"), `${JSON.stringify({
+        ...workspaceConfig(),
+        shared_paths: ["packages/ui", "packages/tokens", "packages/jobs"],
+    })}\n`);
+    const plan = await createWorkspacePlan({ root, environment: "staging", changedFiles: ["packages/ui/src/index.ts"] });
+    expect(plan.status).toBe("ready");
+    expect(application(plan, "storefront").impact).toBe("affected");
+    expect(application(plan, "admin").impact).toBe("affected");
+    expect(application(plan, "worker")).toMatchObject({ impact: "unaffected", tasks: [] });
+});
+
 test("a devDependency edge is part of the same closure", async () => {
     const root = await fixture();
     await writeFile(join(root, "apps/admin/package.json"), packageJson("@acme/admin", { "@acme/ui": "workspace:*" }, { "@acme/jobs": "workspace:*" }));

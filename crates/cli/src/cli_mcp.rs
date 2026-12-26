@@ -1,65 +1,98 @@
 //! Native project-scoped `supacloud-cli` command router & MCP (`2024-11-05`) JSON-RPC 2.0 tool server.
 
+use crate::compiler_bridge::{resolve_supacloud_compiler, run_app_subcommand};
+use crate::control_plane::run_project_resource_command;
 use crate::jsonc_context::{
-    audit_public_build_env, discover_project_context, load_cli_token, save_cli_token,
+    audit_public_build_env, default_cli_home_dir, discover_project_context_with_flags,
+    extract_global_cli_flags, load_cli_token, save_cli_token,
 };
 use crate::model_pull::run_model_subcommand;
+use crate::release_ops::{
+    render_cli_completion, run_ai_command, run_deploy_init, run_edge_functions_command,
+    run_lite_forwarding, run_release_command, run_remote_dev_command, run_workspace_command,
+};
 use crate::toolchain::{
     build_frontend_release_manifest, build_graduation_plan, run_hosted_compat_preflight,
     scaffold_pgmq_job_slice, scaffold_vertical_slice,
 };
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Command;
 
-pub const SUPACLOUD_CLI_VERSION: &str = "0.155.0-rust";
+pub const SUPACLOUD_CLI_VERSION: &str = "0.160.1";
 
-fn default_cli_home() -> PathBuf {
-    std::env::var("SUPACLOUD_CLI_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .map(|h| PathBuf::from(h).join(".supacloud"))
-                .unwrap_or_else(|_| PathBuf::from(".supacloud"))
-        })
+fn print_outcome(res: Result<Value, (i32, String)>) -> i32 {
+    match res {
+        Ok(val) => {
+            if let Some(msg) = val.get("message").and_then(Value::as_str) {
+                println!("{msg}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            }
+            0
+        }
+        Err((code, msg)) => {
+            eprintln!("{msg}");
+            code
+        }
+    }
 }
 
 pub async fn run_project_cli(args: &[String]) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let home = default_cli_home();
+    let home = default_cli_home_dir();
     run_project_cli_in(args, &cwd, &home).await
 }
 
-pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) -> i32 {
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("supacloud-cli {SUPACLOUD_CLI_VERSION}");
+pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path) -> i32 {
+    if raw_args.len() == 1 && matches!(raw_args[0].as_str(), "--version" | "-V" | "-v") {
+        println!("{SUPACLOUD_CLI_VERSION}");
         return 0;
     }
-    if args.iter().any(|a| a == "--mcp" || a == "mcp") {
+    if raw_args.iter().any(|a| a == "--mcp" || a == "mcp") {
         return run_project_mcp_stdio(cwd);
     }
 
+    let (flags, args) = extract_global_cli_flags(raw_args);
     let sub = args.first().map(String::as_str).unwrap_or("help");
+    let sub_args = if args.len() > 1 { &args[1..] } else { &[] };
+    let ctx = discover_project_context_with_flags(cwd, home_dir, &flags);
+
     match sub {
         "help" | "--help" | "-h" => {
             println!(
-                "supacloud-cli (pure Rust)\n\nCommands:\n  \
+                "supacloud (pure Rust + @supacloud/compiler bridge)\n\nCommands:\n  \
                  status [--json]\n  \
                  login --token <token> [--api-url <url>]\n  \
                  link --project-ref <ref>\n  \
-                 projects <list|get|health> [ref]\n  \
+                 project|projects <list|get|endpoints|health|logs|api_keys|settings|pause|restore|tasks|...>\n  \
+                 logs|tail [--log_type <type>] [--follow]\n  \
+                 secrets|secret <list|upsert|delete>\n  \
+                 gateway <routes|create_route|upsert_route|delete_route|config|certificate|rebuild>\n  \
+                 storage <status|config_get|config_probe|adoption_plan|adopt|buckets|bucket_*|limits_*|files>\n  \
+                 edge_functions <list|get_config|config|deploy|deploy_manifest|activate|delete>\n  \
+                 scheduled_functions|schedules <list|get|create|update|delete>\n  \
+                 frontend <distDir | deployments|get|create|update|delete|releases|rollback|logs|add_domain|remove_domain|set_env|frameworks|records>\n  \
+                 release|mutations|ship|deploy|init\n  \
+                 remote-dev <start|heartbeat|stop>\n  \
+                 database <query|backups|create_backup>\n  \
+                 db <impact|emit-rls|emit-rebac|emit-ts-contracts|reconcile|check> [args...]\n  \
+                 supabase <migration_new|status>\n  \
+                 auth|oauth_clients|queue|branch|task_events\n  \
+                 workspace plan [--env <env>]\n  \
+                 lite <start|stop|status|keys|migrate|...>\n  \
+                 app <compile|check|doctor|explain|context|init|generate|verify|deploy|...>\n  \
                  slice <slice-name>\n  \
                  job-slice <job-name>\n  \
                  preflight\n  \
                  graduate [--target-ref <ref>]\n  \
-                 frontend <distDir> [--release-id <id>]\n  \
-                 db <impact|emit-rls|emit-rebac|emit-ts-contracts|reconcile|check> [args...]\n  \
                  model pull --candidate <file.zmodel> [--schema <csv>]\n  \
                  env-audit [--env-file <.env>]\n  \
+                 ai <show_skill|install_skill>\n  \
+                 completion <bash|zsh|fish>\n  \
                  mcp (start Model Context Protocol stdio tool server)"
             );
             0
@@ -102,7 +135,7 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
             }
         }
         "link" => {
-            let mut project_ref: Option<String> = None;
+            let mut project_ref: Option<String> = flags.project_ref.clone();
             let mut i = 1;
             while i < args.len() {
                 if args[i] == "--project-ref" || args[i] == "--ref" {
@@ -133,14 +166,15 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
             0
         }
         "status" => {
-            let ctx = discover_project_context(cwd);
-            let has_token = load_cli_token(home_dir).is_some();
+            let has_token = ctx.api_token.is_some() || load_cli_token(home_dir).is_some();
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "projectRoot": ctx.project_root,
                     "projectRef": ctx.project_ref,
                     "apiUrl": ctx.api_url,
+                    "environment": ctx.environment,
+                    "readOnly": ctx.read_only,
                     "authenticated": has_token,
                 }))
                 .unwrap_or_default()
@@ -200,12 +234,11 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
             }
         }
         "graduate" => {
-            let ctx = discover_project_context(cwd);
             let target_ref = args
                 .get(2)
                 .filter(|_| args.get(1).map(String::as_str) == Some("--target-ref"))
                 .cloned()
-                .or(ctx.project_ref)
+                .or(ctx.project_ref.clone())
                 .unwrap_or_else(|| "production".to_owned());
             match build_graduation_plan(cwd, &target_ref) {
                 Ok(plan) => {
@@ -226,23 +259,48 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
             }
         }
         "frontend" => {
-            let dist = args
-                .get(1)
-                .map(|p| cwd.join(p))
-                .unwrap_or_else(|| cwd.join("dist"));
-            let rel_id = args
-                .get(3)
-                .filter(|_| args.get(2).map(String::as_str) == Some("--release-id"))
-                .cloned()
-                .unwrap_or_else(|| "rel-local".to_owned());
-            match build_frontend_release_manifest(&dist, &rel_id) {
-                Ok(m) => {
-                    println!("{}", serde_json::to_string_pretty(&m).unwrap_or_default());
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
+            let first = sub_args
+                .first()
+                .map(String::as_str)
+                .unwrap_or("deployments");
+            let is_remote = matches!(
+                first,
+                "deployments"
+                    | "get"
+                    | "create"
+                    | "update"
+                    | "delete"
+                    | "releases"
+                    | "rollback"
+                    | "logs"
+                    | "add_domain"
+                    | "remove_domain"
+                    | "set_env"
+                    | "frameworks"
+                    | "records"
+            );
+            if is_remote {
+                print_outcome(
+                    run_project_resource_command("frontend", sub_args, &ctx, &flags, cwd).await,
+                )
+            } else {
+                let raw_dist = if first == "manifest" {
+                    sub_args.get(1).map(String::as_str).unwrap_or("dist")
+                } else {
+                    first
+                };
+                let dist = cwd.join(raw_dist);
+                let rel_id = crate::jsonc_context::find_flag_value(sub_args, &["--release-id"])
+                    .unwrap_or_else(|| "rel-local".to_owned());
+                match build_frontend_release_manifest(&dist, &rel_id) {
+                    Ok(m) => {
+                        println!("{}", serde_json::to_string_pretty(&m).unwrap_or_default());
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
                 }
             }
         }
@@ -254,10 +312,7 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                 supacloud_db_governance::run_supacloud_db_cli(&args[1..])
             }
         }
-        "app" => {
-            eprintln!("Unknown command 'app'; the TypeScript compiler CLI remains authoritative");
-            2
-        }
+        "app" => run_app_subcommand(sub_args, &ctx, &flags, cwd).await,
         "env-audit" => {
             let env_file = args
                 .get(2)
@@ -294,70 +349,55 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                 1
             }
         }
-        "projects" => {
-            let Some((api_url, token)) = load_cli_token(home_dir) else {
-                eprintln!("Not authenticated. Run `supacloud-cli login --token <token>`.");
-                return 1;
-            };
-            let action = args.get(1).map(String::as_str).unwrap_or("list");
-            let ctx = discover_project_context(cwd);
-            let target_ref = args.get(2).cloned().or(ctx.project_ref);
-            let path = match action {
-                "list" => "/v1/projects".to_owned(),
-                "get" => {
-                    let Some(r) = target_ref else {
-                        eprintln!("Missing project ref");
-                        return 2;
-                    };
-                    format!("/v1/projects/{r}")
+        "project"
+        | "projects"
+        | "logs"
+        | "tail"
+        | "secrets"
+        | "secret"
+        | "gateway"
+        | "storage"
+        | "scheduled_functions"
+        | "schedules"
+        | "auth"
+        | "oauth_clients"
+        | "queue"
+        | "branch"
+        | "task_events"
+        | "database"
+        | "supabase" => {
+            print_outcome(run_project_resource_command(sub, sub_args, &ctx, &flags, cwd).await)
+        }
+        "release" | "mutations" | "ship" | "deploy" => {
+            print_outcome(run_release_command(sub, sub_args, &ctx, &flags, cwd).await)
+        }
+        "init" => print_outcome(run_deploy_init(sub_args, cwd)),
+        "edge_functions" => {
+            print_outcome(run_edge_functions_command(sub_args, &ctx, &flags, cwd).await)
+        }
+        "remote-dev" | "remote_dev" => {
+            print_outcome(run_remote_dev_command(sub_args, &ctx, &flags).await)
+        }
+        "workspace" => print_outcome(run_workspace_command(sub_args, &flags, cwd)),
+        "lite" => run_lite_forwarding(sub_args),
+        "completion" => {
+            let shell = sub_args.first().map(String::as_str).unwrap_or("bash");
+            match render_cli_completion(shell) {
+                Ok(script) => {
+                    println!("{script}");
+                    0
                 }
-                "health" => {
-                    let Some(r) = target_ref else {
-                        eprintln!("Missing project ref");
-                        return 2;
-                    };
-                    format!("/v1/projects/{r}/health")
-                }
-                other => {
-                    eprintln!("Unknown projects action '{other}'");
-                    return 2;
-                }
-            };
-            let Ok(client) = Client::builder().timeout(Duration::from_secs(15)).build() else {
-                return 1;
-            };
-            match client
-                .get(format!("{api_url}{path}"))
-                .bearer_auth(token)
-                .send()
-                .await
-            {
-                Ok(resp) => {
-                    let code = resp.status().as_u16();
-                    let body: Value = resp
-                        .json()
-                        .await
-                        .unwrap_or_else(|_| json!({ "status": code }));
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&body).unwrap_or_default()
-                    );
-                    if code >= 400 {
-                        1
-                    } else {
-                        0
-                    }
-                }
-                Err(e) => {
-                    eprintln!("HTTP request failed: {e}");
-                    1
+                Err((code, msg)) => {
+                    eprintln!("{msg}");
+                    code
                 }
             }
         }
+        "ai" => print_outcome(run_ai_command(sub_args, cwd)),
         "model" => run_model_subcommand(&args[1..], cwd).await,
         other => {
-            eprintln!("Unknown command '{other}'");
-            2
+            eprintln!("Unknown command: {other}");
+            1
         }
     }
 }
@@ -371,13 +411,54 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
     let result = match method {
         "initialize" => json!({
             "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "resources": {} },
             "serverInfo": {
                 "name": "supacloud-cli",
                 "version": SUPACLOUD_CLI_VERSION
             }
         }),
         "ping" => json!({}),
+        "resources/list" => json!({
+            "resources": [
+                {
+                    "uri": "supacloud://project/ai-digest",
+                    "name": "AI Project Digest",
+                    "description": "Compact project context digest from .supacloud/ai-digest.md",
+                    "mimeType": "text/markdown"
+                }
+            ]
+        }),
+        "resources/read" => {
+            let uri = req
+                .pointer("/params/uri")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if uri == "supacloud://project/ai-digest" {
+                let path = cwd.join(".supacloud").join("ai-digest.md");
+                match fs::read_to_string(&path) {
+                    Ok(text) => json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": text
+                        }]
+                    }),
+                    Err(e) => {
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id_val,
+                            "error": { "code": -32002, "message": format!("Resource unavailable: {e}") }
+                        }));
+                    }
+                }
+            } else {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id_val,
+                    "error": { "code": -32002, "message": format!("Unknown resource URI: {uri}") }
+                }));
+            }
+        }
         "tools/list" => json!({
             "tools": [
                 {
@@ -415,6 +496,11 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         "type": "object",
                         "properties": { "targetProjectRef": { "type": "string" } }
                     }
+                },
+                {
+                    "name": "app_compiler_check",
+                    "description": "Run project-local @supacloud/compiler check --json against the workspace",
+                    "inputSchema": { "type": "object", "properties": {} }
                 }
             ]
         }),
@@ -425,7 +511,7 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                 .unwrap_or("");
             match name {
                 "project_status" => {
-                    let ctx = discover_project_context(cwd);
+                    let ctx = crate::jsonc_context::discover_project_context(cwd);
                     json!({
                         "content": [{ "type": "text", "text": serde_json::to_string(&ctx).unwrap_or_default() }]
                     })
@@ -481,6 +567,36 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         }),
                     }
                 }
+                "app_compiler_check" => match resolve_supacloud_compiler(cwd) {
+                    Ok(compiler) => match Command::new(&compiler.program)
+                        .args(&compiler.prefix_args)
+                        .args(["check", ".", "--json"])
+                        .current_dir(cwd)
+                        .env("SUPACLOUD_FORCE_LEGACY", "true")
+                        .env("SUPACLOUD_PREFER_NATIVE_CLI", "false")
+                        .output()
+                    {
+                        Ok(out) => {
+                            let text = if out.stdout.is_empty() {
+                                String::from_utf8_lossy(&out.stderr).into_owned()
+                            } else {
+                                String::from_utf8_lossy(&out.stdout).into_owned()
+                            };
+                            json!({
+                                "isError": !out.status.success(),
+                                "content": [{ "type": "text", "text": text }]
+                            })
+                        }
+                        Err(e) => json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": e.to_string() }]
+                        }),
+                    },
+                    Err(e) => json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": e }]
+                    }),
+                },
                 other => json!({
                     "isError": true,
                     "content": [{ "type": "text", "text": format!("unknown tool '{other}'") }]
@@ -527,6 +643,10 @@ mod tests {
     use super::*;
     use crate::jsonc_context::parse_jsonc_value;
 
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
     #[tokio::test]
     async fn parses_jsonc_scaffolds_slices_and_serves_expanded_in_process_mcp_tools() {
         let val = parse_jsonc_value(
@@ -550,23 +670,346 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(
             run_project_cli_in(
-                &[
-                    "link".to_owned(),
-                    "--project-ref".to_owned(),
-                    "demo-proj-1".to_owned(),
-                ],
+                &args(&["link", "--project-ref", "demo-proj-1"]),
                 tmp.path(),
-                tmp.path(),
+                tmp.path()
             )
             .await,
             0
         );
+        assert_eq!(
+            run_project_cli_in(&args(&["--version"]), tmp.path(), tmp.path()).await,
+            0
+        );
+
+        fs::create_dir_all(tmp.path().join(".supacloud")).unwrap();
+        fs::write(
+            tmp.path().join(".supacloud/ai-digest.md"),
+            "# Digest\nDemo project context",
+        )
+        .unwrap();
 
         let tools_list = handle_project_mcp_request(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
             tmp.path(),
         )
         .unwrap();
-        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 6);
+
+        let digest_resp = handle_project_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": { "uri": "supacloud://project/ai-digest" }
+            }),
+            tmp.path(),
+        )
+        .unwrap();
+        assert!(digest_resp["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Demo project context"));
+    }
+
+    #[tokio::test]
+    async fn exercises_control_plane_release_saga_outcome_unknown_and_remote_dev_guard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mutation_id = "11111111-1111-4111-8111-111111111111";
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+                seen.push(first_line.clone());
+
+                // Simulate dropped connection for POST /releases to trigger OUTCOME_UNKNOWN readback
+                if first_line.starts_with("POST /v1/projects/vxmnblbzsxzutzrjntyu/releases ") {
+                    drop(stream);
+                    continue;
+                }
+                let body = if first_line
+                    .starts_with(&format!("GET /v1/projects/vxmnblbzsxzutzrjntyu/releases/{mutation_id}"))
+                {
+                    json!({ "ok": true, "mutation": { "mutation_id": mutation_id, "status": "succeeded" } })
+                } else {
+                    json!({ "ok": true, "echo": first_line })
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+            seen
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let api_url = format!("http://{addr}");
+        save_cli_token(dir, &api_url, "tok_test_123").unwrap();
+        assert_eq!(
+            run_project_cli_in(
+                &args(&["link", "--project-ref", "vxmnblbzsxzutzrjntyu"]),
+                dir,
+                dir
+            )
+            .await,
+            0
+        );
+
+        assert_eq!(
+            run_project_cli_in(&args(&["project", "endpoints"]), dir, dir).await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(
+                &args(&["secrets", "upsert", "--set", "DEMO_SECRET=hello"]),
+                dir,
+                dir
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "gateway",
+                    "upsert_route",
+                    "--route_id",
+                    "api",
+                    "--hosts",
+                    "api.example.com",
+                    "--paths",
+                    "/*",
+                    "--upstream",
+                    "127.0.0.1:9112"
+                ]),
+                dir,
+                dir
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(&args(&["storage", "buckets"]), dir, dir).await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(&args(&["scheduled_functions", "list"]), dir, dir).await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "scheduled_functions",
+                    "create",
+                    "--payload",
+                    r#"{"name":"nightly"}"#
+                ]),
+                dir,
+                dir
+            )
+            .await,
+            0
+        );
+
+        let apply_file = dir.join("supacloud.release-apply.json");
+        fs::write(
+            &apply_file,
+            serde_json::to_vec(&json!({
+                "schema": "supacloud.project-release-apply.v1",
+                "mutationId": mutation_id,
+                "scope": {
+                    "schema": "supacloud.release-control.v2",
+                    "releaseId": "rel-2026-12-26",
+                    "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+                    "targetProjectRef": "vxmnblbzsxzutzrjntyu",
+                    "targetEnvironmentId": "staging",
+                    "components": [
+                        { "kind": "function", "slug": "orders", "artifactSha256": "a".repeat(64) }
+                    ]
+                },
+                "expectedFunctionReleaseId": null,
+                "stagedFunctions": [
+                    {
+                        "slug": "orders",
+                        "version": "1",
+                        "artifactSha256": "a".repeat(64),
+                        "expectedActivationId": "absent"
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Transport drop triggers OUTCOME_UNKNOWN with readback GET -> exits 1
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "--env",
+                    "staging",
+                    "release",
+                    "contract_apply",
+                    "--payload_file",
+                    apply_file.to_str().unwrap()
+                ]),
+                dir,
+                dir
+            )
+            .await,
+            1
+        );
+
+        // Production guard must block remote-dev immediately
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "--env",
+                    "production",
+                    "remote-dev",
+                    "start",
+                    "--upstream_origin",
+                    "http://127.0.0.1:8787"
+                ]),
+                dir,
+                dir
+            )
+            .await,
+            1
+        );
+
+        // Workspace plan validates schema v1
+        fs::write(
+            dir.join("supacloud.workspace.json"),
+            serde_json::to_vec(&json!({
+                "schema": "supacloud.workspace.v1",
+                "applications": [
+                    { "id": "orders-api", "path": "apps/orders-api", "environments": { "staging": { "project_ref": "ord_stg" } } }
+                ],
+                "shared_paths": ["packages/*"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            run_project_cli_in(&args(&["--env", "staging", "workspace", "plan"]), dir, dir).await,
+            0
+        );
+
+        let seen = server.await.unwrap();
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("GET /v1/projects/vxmnblbzsxzutzrjntyu/endpoints ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("POST /v1/projects/vxmnblbzsxzutzrjntyu/secrets ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("PUT /v1/projects/vxmnblbzsxzutzrjntyu/gateway/routes/api ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("GET /v1/projects/vxmnblbzsxzutzrjntyu/storage/buckets ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("GET /v1/projects/vxmnblbzsxzutzrjntyu/scheduled-functions ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("POST /v1/projects/vxmnblbzsxzutzrjntyu/scheduled-functions ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("POST /v1/projects/vxmnblbzsxzutzrjntyu/releases ")));
+        assert!(seen.iter().any(|l| l.starts_with(&format!(
+            "GET /v1/projects/vxmnblbzsxzutzrjntyu/releases/{mutation_id} "
+        ))));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delegates_app_commands_and_edge_bundling_to_local_compiler_with_native_init_fallback()
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("demo-app");
+        let bin_dir = proj.join("node_modules/.bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let log_file = tmp.path().join("compiler-calls.log");
+        let mock_compiler = bin_dir.join("supacloud-compiler");
+        let script = format!(
+            "#!/usr/bin/env sh\necho \"$*\" >> \"{}\"\nif [ \"$1\" = \"bundle-edge\" ]; then\n  out=\"\"\n  while [ $# -gt 0 ]; do\n    if [ \"$1\" = \"--out\" ]; then out=\"$2\"; shift 2; else shift; fi\n  done\n  echo 'export default {{ fetch: () => new Response(\"ok\") }};' > \"$out\"\n  echo '{{\"ok\":true,\"zeroEval\":true}}'\n  exit 0\nfi\necho '{{\"ok\":true}}'\n",
+            log_file.display()
+        );
+        fs::write(&mock_compiler, script).unwrap();
+        let mut perms = fs::metadata(&mock_compiler).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&mock_compiler, perms).unwrap();
+
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "app",
+                    "check",
+                    "--root",
+                    proj.to_str().unwrap(),
+                    "--format",
+                    "json"
+                ]),
+                &proj,
+                tmp.path()
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            run_project_cli_in(
+                &args(&["app", "explain", "--target", "OrderModule"]),
+                &proj,
+                tmp.path()
+            )
+            .await,
+            0
+        );
+
+        let calls = fs::read_to_string(&log_file).unwrap();
+        assert!(calls.contains("check --root"));
+        assert!(calls.contains("--json"));
+        assert!(calls.contains("explain OrderModule"));
+
+        // Verify bundle-edge helper invokes mock compiler with --verify-zero-eval
+        let fn_entry = proj.join("supabase/functions/orders/index.ts");
+        fs::create_dir_all(fn_entry.parent().unwrap()).unwrap();
+        fs::write(&fn_entry, "export default () => new Response('hi');").unwrap();
+        let bundle_out = tmp.path().join("bundled.js");
+        let bundle_res = crate::compiler_bridge::bundle_edge_function_via_compiler(
+            &proj,
+            &fn_entry,
+            &bundle_out,
+        )
+        .unwrap();
+        assert_eq!(bundle_res["ok"], true);
+        assert!(bundle_out.is_file());
+        let calls_after = fs::read_to_string(&log_file).unwrap();
+        assert!(calls_after.contains("bundle-edge"));
+        assert!(calls_after.contains("--verify-zero-eval"));
+
+        // Zero-Node native minimal app init fallback
+        let fresh_dir = tmp.path().join("fresh-app");
+        let init_res =
+            crate::compiler_bridge::scaffold_minimal_app_native(&fresh_dir, "fresh-app").unwrap();
+        assert_eq!(init_res["ok"], true);
+        assert!(fresh_dir.join("package.json").is_file());
+        assert!(fresh_dir.join("src/application.ts").is_file());
+        assert!(fresh_dir.join(".supacloud/ai-digest.md").is_file());
     }
 }

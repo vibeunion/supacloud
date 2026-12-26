@@ -25,22 +25,16 @@ import {
   type TUnsafe,
 } from "typebox";
 import { HasCodec, Value } from "typebox/value";
-import type {
-  ResponseMapSelector as AppResponseMapSelector,
-  RouteContractSchemas as AppRouteContractSchemas,
-} from "@supacloud/app";
+import type { ResponseMapSelector, RouteContractSchemas } from "@supacloud/app";
 import { ApplicationError } from "./runtime-core.js";
 
 export { Type };
-export type { Static, StaticDecode as UnwrapSchema, TProperties, TSchema, TSchemaOptions };
+export type { ResponseMapSelector, RouteContractSchemas, Static, StaticDecode as UnwrapSchema, TProperties, TSchema, TSchemaOptions };
 
 /** Metadata key recognized by `@supacloud/compiler` (`http-decoder-aot.ts` & `route-schema-aot.ts`). */
 export const HTTP_COERCE_META_KEY = "x-supacloud-http-coerce" as const;
 
 export type HttpCoerceKind = "numeric" | "integer" | "boolean" | "array" | "json-object";
-
-export type ResponseMapSelector = AppResponseMapSelector;
-export type RouteContractSchemas = AppRouteContractSchemas;
 
 export interface HostNumberSchemaOptions extends TSchemaOptions {
   readonly minimum?: number;
@@ -100,7 +94,7 @@ function buildArrayString(
   });
 }
 
-export const t = Object.freeze({
+export const t = /* @__PURE__ */ Object.freeze({
   ...Type,
   Numeric(options: HostNumberSchemaOptions = {}): TNumber {
     return Type.Number({
@@ -186,11 +180,11 @@ export const t = Object.freeze({
     return Type.With(schema, options);
   },
   File(options: TSchemaOptions = {}): TUnsafe<File> {
-    return Type.Unsafe<File>({
+    return Type.Unsafe({
       ...options,
       type: "object",
       format: "binary",
-    });
+    }) as TUnsafe<File>;
   },
 });
 
@@ -380,7 +374,7 @@ export function status<const Code extends number, const Value>(
 const RESPONSE_STATUS_MIN = 100;
 const RESPONSE_STATUS_MAX = 599;
 
-const HTTP_STATUS_NAME_MAP: Readonly<Record<string, number>> = Object.freeze({
+const HTTP_STATUS_NAME_MAP: Readonly<Record<string, number>> = /* @__PURE__ */ Object.freeze({
   OK: 200,
   Created: 201,
   Accepted: 202,

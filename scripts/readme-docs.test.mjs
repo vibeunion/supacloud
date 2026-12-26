@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { assetDir, benchmarkSnapshotRelPath, escapeXml, generate, locales, names, renderDiagram, root, validateLabels } from './readme-diagrams.mjs';
+import { assetDir, benchmarkSnapshotRelPath, escapeXml, estimateTextWidth, generate, locales, names, renderDiagram, root, validateLabels } from './readme-diagrams.mjs';
 import { anchors, checkParity, codeBlocks, links, sectionIds, validateLinks } from './check-readme-docs.mjs';
 import { END_MARKER, START_MARKER, normalizeBenchmarkReport, renderBenchmarkMarkdownBlock, syncReadmeBenchmarks } from './update-readme-benchmark.mjs';
 
@@ -12,6 +12,52 @@ const labels = JSON.parse(read(`${assetDir}/labels.json`));
 const clone = () => structuredClone(labels);
 
 test('all twelve checked-in SVGs match deterministic generation', () => generate(true));
+test('all twelve SVGs keep every text line strictly within card and canvas bounds', () => {
+  const unescape = s => s.replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+  for (const name of names) {
+    for (const locale of locales) {
+      const svg = renderDiagram(name, locale, labels);
+      const styleMap = {};
+      const styleBlock = svg.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
+      for (const m of styleBlock.matchAll(/\.([a-z0-9_-]+)\{([^}]+)\}/gi)) {
+        const rules = m[2];
+        const size = Number(rules.match(/font-size:([\d.]+)px/)?.[1] ?? 14.5);
+        const bold = /font-weight:(?:700|600|bold)/.test(rules);
+        const ls = Number(rules.match(/letter-spacing:([\d.]+)px/)?.[1] ?? 0);
+        const anchor = rules.match(/text-anchor:(start|middle|end)/)?.[1] ?? 'start';
+        styleMap[m[1]] = { size, bold, ls, anchor };
+      }
+      const cards = [...svg.matchAll(/<rect data-card="1" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"/g)]
+        .map(m => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) }));
+      assert.ok(cards.length > 0, `${name}.${locale}: expected data-card containers`);
+      for (const tm of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" class="([^"]+)">([\s\S]*?)<\/text>/g)) {
+        const tx = Number(tm[1]);
+        const ty = Number(tm[2]);
+        const st = styleMap[tm[3]] ?? { size: 14.5, bold: false, ls: 0, anchor: 'start' };
+        const inner = tm[4];
+        const lines = inner.includes('<tspan')
+          ? [...inner.matchAll(/<tspan x="([\d.]+)" dy="([\d.]+)">([\s\S]*?)<\/tspan>/g)].map((sm, idx) => ({
+              x: Number(sm[1]),
+              y: ty + (idx === 0 ? 0 : Number(sm[2]) * idx),
+              str: unescape(sm[3]),
+            }))
+          : [{ x: tx, y: ty, str: unescape(inner) }];
+        for (const line of lines) {
+          const w = estimateTextWidth(line.str, st.size, st.bold, st.ls);
+          const x0 = st.anchor === 'end' ? line.x - w : st.anchor === 'middle' ? line.x - w / 2 : line.x;
+          const x1 = x0 + w;
+          assert.ok(x0 >= 20 && x1 <= 1176, `${name}.${locale} canvas overflow (${Math.round(x0)}..${Math.round(x1)}): ${line.str}`);
+          for (const c of cards) {
+            if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) {
+              assert.ok(x1 <= c.x + c.w - 14, `${name}.${locale} card horizontal overflow (${Math.round(x1)} > ${c.x + c.w - 14}): ${line.str}`);
+              assert.ok(line.y <= c.y + c.h - 12, `${name}.${locale} card vertical overflow (${Math.round(line.y)} > ${c.y + c.h - 12}): ${line.str}`);
+            }
+          }
+        }
+      }
+    }
+  }
+});
 test('translated figures keep identical geometry and accessible text', () => {
   const geometry = svg => svg.replace(/(<(?:title|desc|text)\b[^>]*>)[\s\S]*?(<\/(?:title|desc|text)>)/g,'$1$2').replace(/xml:lang="[^"]+"/g,'xml:lang="locale"');
   for (const name of names) {
@@ -129,4 +175,36 @@ test('Spanish synchronization is complete and explicitly identified', () => {
   const text = read('docs/translation-policy.md');
   assert.match(text,/English, Simplified Chinese and Spanish homepages are synchronized/);
   assert.doesNotMatch(text,/issue #1504/);
+});
+test('framework benchmark SVG expands dynamically for 10 adapters including aspnet-aot', () => {
+  const repo = mkdtempSync(resolve(tmpdir(),'supacloud-bench-10-'));
+  try {
+    mkdirSync(resolve(repo,'docs/benchmarks'),{recursive:true});
+    const baseSnapshot = JSON.parse(read(benchmarkSnapshotRelPath));
+    baseSnapshot.adapters.push({
+      id: 'aspnet-aot',
+      shortLabel: 'ASP.NET Core Native AOT',
+      runtimeLabel: '.NET 10.0 NativeAOT (Kestrel)',
+      validation: 'System.Text.Json SourceGen + RDG',
+      isSupaCloud: false,
+    });
+    baseSnapshot.scenarios['json-body']['aspnet-aot'] = { rps: 50000, p50Ms: 0.9, p95Ms: 1.8, p99Ms: 2.5, errors: 0 };
+    writeFileSync(resolve(repo,benchmarkSnapshotRelPath),JSON.stringify(baseSnapshot,null,2));
+    const svg = renderDiagram('framework-benchmark','en',labels,repo);
+    assert.match(svg,/height="950"/);
+    const cards = [...svg.matchAll(/<rect data-card="1" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) }));
+    assert.equal(cards[0].h, 478);
+    assert.equal(cards[1].y, 678);
+    assert.equal(cards[2].y, 678);
+    for (const tm of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" class="[^"]+">([\s\S]*?)<\/text>/g)) {
+      const tx = Number(tm[1]);
+      const ty = Number(tm[2]);
+      for (const c of cards) {
+        if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) {
+          assert.ok(ty <= c.y + c.h - 12, `vertical overflow (${ty} > ${c.y + c.h - 12})`);
+        }
+      }
+    }
+  } finally { rmSync(repo,{recursive:true,force:true}); }
 });

@@ -1,5 +1,188 @@
 # Changelog
 
+## [0.106.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.106.0...compiler-v0.106.1) (2026-12-26)
+
+
+### Miscellaneous Chores
+
+* release main ([#3565](https://github.com/vibeunion/supacloud/issues/3565)) ([d55b7e4](https://github.com/vibeunion/supacloud/commit/d55b7e410eb032723e62b49d0ead03e134f093f7))
+
+## [0.106.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.105.0...compiler-v0.106.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
+
+### Performance Improvements
+
+* **host,compiler:** optimize authenticated SupAuth routes & positional context dispatch ([#3556](https://github.com/vibeunion/supacloud/issues/3556)) ([ed48eea](https://github.com/vibeunion/supacloud/commit/ed48eea30117c8b4357660a44dacb21956700115))
+
+## [0.105.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.104.0...compiler-v0.105.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler,host:** complete Metalama Wave 10 cross-package ceiling closure ([#3543](https://github.com/vibeunion/supacloud/issues/3543)) ([b09e566](https://github.com/vibeunion/supacloud/commit/b09e5667e2b27ad7147f5bdc3979b04e648ba6a5))
+
+## [0.104.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.103.0...compiler-v0.104.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave 9 compile-time ceiling closure (auto-woven contracts, SC4053, SC4054, SC4250) ([#3538](https://github.com/vibeunion/supacloud/issues/3538)) ([d1b8283](https://github.com/vibeunion/supacloud/commit/d1b82837fb6c8fbf9c17769357571834c0c23cbb))
+* **compiler,host:** preserve .aot.ts types, devirtualize controller invokers & add Stage-2 PGO derive-binary ([#3537](https://github.com/vibeunion/supacloud/issues/3537)) ([8c78e03](https://github.com/vibeunion/supacloud/commit/8c78e039730abfeb74e7f661fed8fa68f521a000))
+
+
+### Bug Fixes
+
+* **compiler,host:** preserve bytecode FTL JIT identifiers, isolate params mutability & seal Stage-1/2 .aot.ts bundling ([#3539](https://github.com/vibeunion/supacloud/issues/3539)) ([95b51ae](https://github.com/vibeunion/supacloud/commit/95b51aea3d35e004f15363dad041055790ae6470))
+
+
+### Performance Improvements
+
+* **compiler,host:** eliminate per-request decoder allocations and flatten bun-native hot paths ([#3532](https://github.com/vibeunion/supacloud/issues/3532)) ([6ac8088](https://github.com/vibeunion/supacloud/commit/6ac8088281642962b9d3de6b16b047634d09e485))
+
+## [0.103.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.102.1...compiler-v0.103.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,cli,standalone:** add client env governance, Vite preset, runtime config, and built OIDC smoke ([#3509](https://github.com/vibeunion/supacloud/issues/3509)) ([2b49925](https://github.com/vibeunion/supacloud/commit/2b499253738f019ddeb4e1c4de6268cec155c56b))
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+## [0.102.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.102.0...compiler-v0.102.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
+## [0.102.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.101.0...compiler-v0.102.0) (2026-12-25)
+
+
+### Features
+
+* **db,compiler:** split @supacloud/db runtime/governance exports and enforce portability across all bundlers ([#3502](https://github.com/vibeunion/supacloud/issues/3502)) ([96f43bb](https://github.com/vibeunion/supacloud/commit/96f43bb0bf36b4f6f30129255c3fbea2a610be03))
+
+## [0.101.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.1...compiler-v0.101.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave-7 convergence and ceiling governance ([#3493](https://github.com/vibeunion/supacloud/issues/3493)) ([e295c1b](https://github.com/vibeunion/supacloud/commit/e295c1bd4ca2b9ee6cdd19c661a631043389ea59))
+
+
+### Bug Fixes
+
+* **db:** lazy-load libpg-query so backend bundles stay portable ([#3500](https://github.com/vibeunion/supacloud/issues/3500)) ([1a14722](https://github.com/vibeunion/supacloud/commit/1a14722c13d5e8c530add70fc44ebd5408ea3972))
+
+## [0.100.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.0...compiler-v0.100.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **compiler:** keep SC9001-SC9009 active during 0.100 release ([#3494](https://github.com/vibeunion/supacloud/issues/3494)) ([843ec02](https://github.com/vibeunion/supacloud/commit/843ec02aadc0bafa2e780ace3bc9ee03ae59dad8))
+
+## [0.100.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.99.0...compiler-v0.100.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,app:** compile-time cache, storage, outbox queue, and media static governance ([#3488](https://github.com/vibeunion/supacloud/issues/3488)) ([0f72a5b](https://github.com/vibeunion/supacloud/commit/0f72a5b9409f72975014e9b44fc173d568ba4cd1))
+
+## [0.99.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.98.0...compiler-v0.99.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app:** align compile-time ReBAC v1.2 static governance with Metalama ([#3486](https://github.com/vibeunion/supacloud/issues/3486)) ([e88275a](https://github.com/vibeunion/supacloud/commit/e88275ae04e3209ec5dbbfc6fa2e1c7959b58628))
+
+
+### Bug Fixes
+
+* **db,compiler,opsd:** automate Bun SQL host pool lifecycle and URL boundary validation ([#3485](https://github.com/vibeunion/supacloud/issues/3485)) ([bba926b](https://github.com/vibeunion/supacloud/commit/bba926b455ca4b597d27a3b468004830c04f5efb))
+
+## [0.98.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.97.0...compiler-v0.98.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+
+## [0.97.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.96.0...compiler-v0.97.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,delivery:** complete Phase-6 Metalama convergence (controller/inherited divorce, SC4039 quickfix, LSP hover, contracts ratchet) ([#3469](https://github.com/vibeunion/supacloud/issues/3469)) ([cabe374](https://github.com/vibeunion/supacloud/commit/cabe3747573c8ff2fcf73d178e6442238f34de14))
+
+## [0.96.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.95.0...compiler-v0.96.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler,delivery:** add Metalama contracts, cache invalidation, diff preview, and aspect divorce ([#3461](https://github.com/vibeunion/supacloud/issues/3461)) ([36b3cab](https://github.com/vibeunion/supacloud/commit/36b3cab1e1a33c9ecc03aca2adce750f0b47103e))
+* **app,compiler:** add Metalama hierarchical options, inherited cascade, ifEligible selectors, and SC4039/SC4216/SC4217 governance ([#3465](https://github.com/vibeunion/supacloud/issues/3465)) ([423d6ff](https://github.com/vibeunion/supacloud/commit/423d6ffbd8ff0184fd55734197147d472780636c))
+
+## [0.95.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.94.1...compiler-v0.95.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app,delivery:** complete Metalama Phase 4 compile-time AOP & fabric convergence ([#3457](https://github.com/vibeunion/supacloud/issues/3457)) ([c98b9f8](https://github.com/vibeunion/supacloud/commit/c98b9f80feda050e872f5c761479bc04099cdcd0))
+
+## [0.94.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.94.0...compiler-v0.94.1) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* release main ([#3450](https://github.com/vibeunion/supacloud/issues/3450)) ([798da43](https://github.com/vibeunion/supacloud/commit/798da43a968410c0c252561ab543284fbbf10e04))
+
+## [0.94.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.93.0...compiler-v0.94.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Phase 2-3 compile-time AOP & fabric alignment ([#3438](https://github.com/vibeunion/supacloud/issues/3438)) ([3da012c](https://github.com/vibeunion/supacloud/commit/3da012c22b72c170ae9b348cb43d14939c141e7d))
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
+
+### Bug Fixes
+
+* **compiler:** extend SC9001-SC9005 auto-retirement window ([#3444](https://github.com/vibeunion/supacloud/issues/3444)) ([61c7cb3](https://github.com/vibeunion/supacloud/commit/61c7cb349a73793f60764c9d8073993682ec37bd))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
+## [0.93.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.2...compiler-v0.93.0) (2026-12-24)
+
+
+### Features
+
+* **compiler:** add aspect policies, provenance, and conflict quickfix ([#3425](https://github.com/vibeunion/supacloud/issues/3425)) ([c81f5cf](https://github.com/vibeunion/supacloud/commit/c81f5cfa18323c5a7f490cf7602de71b3ed98bbb))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **compiler:** import ApplicationGraph in RLS lint test ([#3386](https://github.com/vibeunion/supacloud/issues/3386)) ([4a6dea6](https://github.com/vibeunion/supacloud/commit/4a6dea6be13df1a2364fab4bb3938d49d64f7501))
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
+
+### Performance Improvements
+
+* **host,compiler:** decouple pendingWork direct fast-path and optimize AOT response serializers ([#3390](https://github.com/vibeunion/supacloud/issues/3390)) ([48f93b4](https://github.com/vibeunion/supacloud/commit/48f93b4da1cfb492a70fc88443e8a859f027e8a6))
+
+
+### Miscellaneous Chores
+
+* **compiler:** migrate migration-policy, consumer verification, and model-tooling to @supacloud/host ([#3382](https://github.com/vibeunion/supacloud/issues/3382)) ([5db2008](https://github.com/vibeunion/supacloud/commit/5db200871766fc6b355e426759487c95b0a226c2))
+
 ## [0.92.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.1...compiler-v0.92.2) (2026-12-22)
 
 
@@ -1157,7 +1340,7 @@
 
 Omitting `commandCapabilities` now selects strict persistent Command governance in both `compileProject` and `checkProject`. Incomplete metadata is rejected; normal compilation preserves the previous executable factory and manifest. An explicit capability object remains a complete override, not a partial merge. Inspect error diagnostics as well as `checkProject.upToDate`.
 
-Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/command-governance-defaults.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
+Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/approval-durable.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
 
 ### Features
 

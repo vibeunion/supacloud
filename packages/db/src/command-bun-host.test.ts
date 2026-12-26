@@ -22,12 +22,150 @@ test("Bun SQL host validates and owns the runtime connection settings", async ()
   await host.close();
 });
 
+test("Bun SQL host bounds idle connection retention and validates lifecycle settings", async () => {
+  const host = createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    idleTimeout: 15,
+    maxLifetime: 300,
+  });
+  expect(host.pool).toBeDefined();
+  await host.close();
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    idleTimeout: -1,
+  })).toThrow("Invalid idleTimeout");
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    maxLifetime: 1.5,
+  })).toThrow("Invalid maxLifetime");
+});
+
 test("Bun SQL host rejects conflicting or invalid connection settings", () => {
   expect(() => createBunSqlHost({
     env: { DATABASE_URL: "postgres://user:secret@127.0.0.1/app", DATABASE_SOCKET_PATH: "/tmp/app.sock" },
   })).toThrow("Conflicting database connection settings");
   expect(() => createBunSqlHost({ env: { DATABASE_URL: "https://example.test/db" } }))
     .toThrow("Invalid database URL");
+  expect(() => createBunSqlHost({ env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/" } }))
+    .toThrow("missing or invalid database name");
+  expect(() => createBunSqlHost({ env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app#frag" } }))
+    .toThrow("fragment is not allowed");
+  expect(() => createBunSqlHost({ env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:99999/app" } }))
+    .toThrow("Invalid database URL");
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app?options=-c%20search_path=evil" },
+  })).toThrow('disallowed query parameter "options"');
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app?database=other" },
+  })).toThrow('disallowed query parameter "database"');
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app?host=/tmp" },
+  })).toThrow('disallowed query parameter "host"');
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app?sslmode=bogus" },
+  })).toThrow("invalid sslmode");
+});
+
+test("Bun SQL host allows safe query params and enforces expectedDatabase boundaries", async () => {
+  const safeHost = createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/supa_proj1?sslmode=require&application_name=billing&connect_timeout=5",
+      SUPACLOUD_DB_EXPECTED_DATABASE: "supa_proj1",
+    },
+  });
+  expect(safeHost.settings.database).toBe("supa_proj1");
+  await safeHost.close();
+
+  const customParamHost = createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/supa_proj1?target_session_attrs=read-write" },
+    allowedQueryParams: ["target_session_attrs"],
+  });
+  await customParamHost.close();
+
+  expect(() => createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/other_db",
+      SUPACLOUD_DB_EXPECTED_DATABASE: "supa_proj1",
+    },
+  })).toThrow('Database name mismatch: expected "supa_proj1"');
+
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/other_db" },
+    expectedDatabase: "supa_proj1",
+  })).toThrow('Database name mismatch: expected "supa_proj1"');
+
+  expect(() => createBunSqlHost({
+    env: {
+      DATABASE_SOCKET_PATH: "/tmp/app.sock",
+      DATABASE_NAME: "wrong_db",
+      DATABASE_USER: "app_user",
+    },
+    expectedDatabase: "supa_proj1",
+  })).toThrow('Database name mismatch: expected "supa_proj1"');
+});
+
+test("Bun SQL host resolves env-governed pool settings and clamps closeTimeout to SHUTDOWN_TIMEOUT_MS", async () => {
+  const envHost = createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app",
+      SUPACLOUD_DB_POOL_MAX: "6",
+      SUPACLOUD_DB_IDLE_TIMEOUT: "30",
+      SUPACLOUD_DB_MAX_LIFETIME: "900",
+      SUPACLOUD_DB_CONNECTION_TIMEOUT: "8",
+      SUPACLOUD_DB_CLOSE_TIMEOUT: "4",
+    },
+  });
+  expect(envHost.settings).toEqual({
+    database: "app",
+    max: 6,
+    idleTimeout: 30,
+    maxLifetime: 900,
+    connectionTimeout: 8,
+    closeTimeout: 4,
+    prepare: true,
+  });
+  await envHost.close();
+
+  const overrideHost = createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app",
+      SUPACLOUD_DB_POOL_MAX: "6",
+      SHUTDOWN_TIMEOUT_MS: "10000",
+    },
+    max: 4,
+    closeTimeout: 30,
+  });
+  expect(overrideHost.settings.max).toBe(4);
+  expect(overrideHost.settings.closeTimeout).toBe(9);
+  await overrideHost.close();
+
+  const derivedShutdownHost = createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app",
+      SHUTDOWN_TIMEOUT_MS: "10000",
+    },
+  });
+  expect(derivedShutdownHost.settings.closeTimeout).toBe(5);
+  await derivedShutdownHost.close();
+
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    max: 0,
+  })).toThrow("Invalid max");
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    connectionTimeout: 0,
+  })).toThrow("Invalid connectionTimeout");
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    closeTimeout: 301,
+  })).toThrow("Invalid closeTimeout");
+  expect(() => createBunSqlHost({
+    env: {
+      DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app",
+      SHUTDOWN_TIMEOUT_MS: "0",
+    },
+  })).toThrow("Invalid SHUTDOWN_TIMEOUT_MS");
 });
 
 test("bindTransactionJwtClaims validates and sets transaction-local request.jwt.claims", async () => {

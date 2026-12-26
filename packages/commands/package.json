@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/commands",
-  "version": "0.20.0",
+  "version": "0.20.2",
   "description": "Storage-independent durable command execution and recovery",
   "type": "module",
   "main": "./dist/index.js",
@@ -31,14 +31,15 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
-    "build:aot": "bun build src/index.ts src/typebox.ts --dts --outdir dist --target bun --external @supacloud/contracts --external typebox",
+    "build:aot": "bun ../../scripts/build-aot-barrels.mjs --outdir dist --tsconfig tsconfig.json --external @supacloud/contracts --external '@supacloud/contracts/*' --external typebox --external 'typebox/*' --group _aot-commands:index=src/index.ts,typebox=src/typebox.ts",
     "build:js": "bun build src/index.ts src/typebox.ts --outdir dist --target node --external @supacloud/contracts --external typebox",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "typecheck": "bun check --no-script -i -p tsconfig.json",
     "typecheck:test": "bun check --no-script -i -p tsconfig.test.json",
     "test": "bun test",
-    "prepublishOnly": "bun run build"
+    "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
+    "prepublishOnly": "bun run build && bun run check:package"
   },
   "dependencies": {
     "@supacloud/contracts": "file:../contracts"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -135,7 +136,7 @@
       {#each roles as role}
         <button
           onclick={() => selectedRole = role}
-          class="px-2.5 py-1 text-xs rounded-md transition-colors {selectedRole === role ? 'bg-brand text-white font-bold' : 'bg-muted/50 text-muted-foreground hover:bg-muted'}"
+          class="px-2.5 py-1 text-xs rounded-md transition-colors {selectedRole === role ? 'bg-primary text-primary-foreground font-bold' : 'bg-muted/50 text-muted-foreground hover:bg-muted'}"
         >{roleLabel(role)}</button>
       {/each}
     </div>
@@ -144,7 +145,7 @@
   <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
     {#if isLoading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+        <Loader2 size={32} class="animate-spin text-primary opacity-50" />
         <p class="text-xs font-mono uppercase tracking-widest">{$t("ColumnPrivileges.loading")}</p>
       </div>
     {:else if error}
@@ -160,48 +161,48 @@
           <div class="border-b border-border/30">
             <div class="px-4 py-2 bg-muted/20 border-b border-border/20">
               <span class="text-xs text-muted-foreground">{$t("ColumnPrivileges.technical_table")}:</span>
-              <span class="ml-1 font-mono font-bold text-xs text-brand">{tbl.table_name}</span>
+              <span class="ml-1 font-mono font-bold text-xs text-primary">{tbl.table_name}</span>
             </div>
-            <table class="w-full text-left text-xs">
-              <thead>
-                <tr class="bg-muted/10">
-                  <th class="px-4 py-1.5 font-semibold text-muted-foreground w-48">{$t("ColumnPrivileges.column")}</th>
-                  <th class="px-3 py-1.5 font-semibold text-muted-foreground w-32">{$t("ColumnPrivileges.type")}</th>
-                  <th class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.select")}</th>
-                  <th class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.insert")}</th>
-                  <th class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.update")}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/10">
+            <Table.Root class="w-full text-left text-xs">
+              <Table.Header>
+                <Table.Row class="bg-muted/10">
+                  <Table.Head class="px-4 py-1.5 font-semibold text-muted-foreground w-48">{$t("ColumnPrivileges.column")}</Table.Head>
+                  <Table.Head class="px-3 py-1.5 font-semibold text-muted-foreground w-32">{$t("ColumnPrivileges.type")}</Table.Head>
+                  <Table.Head class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.select")}</Table.Head>
+                  <Table.Head class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.insert")}</Table.Head>
+                  <Table.Head class="px-3 py-1.5 font-semibold text-muted-foreground text-center w-20">{$t("ColumnPrivileges.update")}</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-border/10">
                 {#each tbl.columns as col}
-                  <tr class="hover:bg-muted/5 transition-colors">
-                    <td class="px-4 py-1.5 font-mono text-[11px]" title={col.column_name}>{col.column_name}</td>
-                    <td class="px-3 py-1.5 text-muted-foreground text-[10px]" title={col.data_type}>{dataTypeLabel(col.data_type)}</td>
-                    <td class="px-3 py-1.5 text-center">
+                  <Table.Row class="hover:bg-muted/5 transition-colors">
+                    <Table.Cell class="px-4 py-1.5 font-mono text-[11px]" title={col.column_name}>{col.column_name}</Table.Cell>
+                    <Table.Cell class="px-3 py-1.5 text-muted-foreground text-[10px]" title={col.data_type}>{dataTypeLabel(col.data_type)}</Table.Cell>
+                    <Table.Cell class="px-3 py-1.5 text-center">
                       {#if hasPriv(col, selectedRole, "SELECT")}
                         <Check size={12} class="inline text-green-500" />
                       {:else}
                         <X size={12} class="inline text-muted-foreground/20" />
                       {/if}
-                    </td>
-                    <td class="px-3 py-1.5 text-center">
+                    </Table.Cell>
+                    <Table.Cell class="px-3 py-1.5 text-center">
                       {#if hasPriv(col, selectedRole, "INSERT")}
                         <Check size={12} class="inline text-green-500" />
                       {:else}
                         <X size={12} class="inline text-muted-foreground/20" />
                       {/if}
-                    </td>
-                    <td class="px-3 py-1.5 text-center">
+                    </Table.Cell>
+                    <Table.Cell class="px-3 py-1.5 text-center">
                       {#if hasPriv(col, selectedRole, "UPDATE")}
                         <Check size={12} class="inline text-green-500" />
                       {:else}
                         <X size={12} class="inline text-muted-foreground/20" />
                       {/if}
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         {/each}
       </div>

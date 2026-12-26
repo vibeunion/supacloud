@@ -3,7 +3,7 @@
 //! The default build deliberately contains only the raster pipeline and pixel
 //! operators. Heavy media runtimes are feature-gated so the Bun service
 //! remains a single-file deployment by default:
-//! `pdf`, `onnx`, `c2pa`, `icc`, and `napi`.
+//! `pdf`, `candle`, `c2pa`, `icc`, and `napi`.
 
 use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -14,12 +14,12 @@ use std::io::Cursor;
 
 #[cfg(feature = "c2pa")]
 pub mod c2pa;
+#[cfg(feature = "candle")]
+pub mod candle;
+#[cfg(feature = "candle")]
+mod candle_models;
 #[cfg(feature = "icc")]
 pub mod icc;
-#[cfg(feature = "onnx")]
-mod candle_models;
-#[cfg(feature = "onnx")]
-pub mod onnx;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 pub mod pixels;
@@ -48,7 +48,7 @@ pub struct ImageCoreCapabilities {
     pub raster: bool,
     pub napi: bool,
     pub pdf: bool,
-    pub onnx: bool,
+    pub candle: bool,
     pub c2pa: bool,
     pub icc: bool,
 }
@@ -65,7 +65,7 @@ pub fn capabilities() -> ImageCoreCapabilities {
         raster: true,
         napi: cfg!(feature = "napi"),
         pdf: cfg!(feature = "pdf"),
-        onnx: cfg!(feature = "onnx"),
+        candle: cfg!(feature = "candle"),
         c2pa: cfg!(feature = "c2pa"),
         icc: cfg!(feature = "icc"),
     }
@@ -162,8 +162,8 @@ pub fn optional_feature_status() -> Vec<serde_json::Value> {
             },
         },
         OptionalFeatureStatus {
-            name: "onnx",
-            enabled: cfg!(feature = "onnx"),
+            name: "candle",
+            enabled: cfg!(feature = "candle"),
             owner: "candle pure-Rust safetensors adapter",
         },
         OptionalFeatureStatus {
@@ -773,8 +773,8 @@ mod napi_exports {
             .map_err(map_err)
     }
 
-    #[cfg(feature = "onnx")]
-    pub struct OnnxDetectTask {
+    #[cfg(feature = "candle")]
+    pub struct CandleDetectTask {
         input: Vec<u8>,
         model_path: String,
         input_width: u32,
@@ -783,13 +783,13 @@ mod napi_exports {
         confidence_threshold: f32,
     }
 
-    #[cfg(feature = "onnx")]
-    impl Task for OnnxDetectTask {
+    #[cfg(feature = "candle")]
+    impl Task for CandleDetectTask {
         type Output = String;
         type JsValue = String;
 
         fn compute(&mut self) -> Result<Self::Output> {
-            let detections = crate::onnx::detect(
+            let detections = crate::candle::detect(
                 &self.input,
                 &self.model_path,
                 self.input_width,
@@ -806,8 +806,8 @@ mod napi_exports {
         }
     }
 
-    #[cfg(feature = "onnx")]
-    pub struct OnnxClassifyTask {
+    #[cfg(feature = "candle")]
+    pub struct CandleClassifyTask {
         input: Vec<u8>,
         model_path: String,
         input_width: u32,
@@ -815,13 +815,13 @@ mod napi_exports {
         threads: usize,
     }
 
-    #[cfg(feature = "onnx")]
-    impl Task for OnnxClassifyTask {
+    #[cfg(feature = "candle")]
+    impl Task for CandleClassifyTask {
         type Output = String;
         type JsValue = String;
 
         fn compute(&mut self) -> Result<Self::Output> {
-            let classes = crate::onnx::classify(
+            let classes = crate::candle::classify(
                 &self.input,
                 &self.model_path,
                 self.input_width,
@@ -837,9 +837,9 @@ mod napi_exports {
         }
     }
 
-    #[cfg(feature = "onnx")]
+    #[cfg(feature = "candle")]
     #[napi]
-    pub fn onnx_detect_buffer(
+    pub fn candle_detect_buffer(
         input: Buffer,
         model_path: String,
         input_width: Option<u32>,
@@ -847,7 +847,7 @@ mod napi_exports {
         threads: Option<u32>,
         confidence_threshold: Option<f64>,
     ) -> Result<String> {
-        let detections = crate::onnx::detect(
+        let detections = crate::candle::detect(
             input.as_ref(),
             &model_path,
             input_width.unwrap_or(640),
@@ -859,17 +859,17 @@ mod napi_exports {
         serde_json::to_string(&detections).map_err(map_err)
     }
 
-    #[cfg(feature = "onnx")]
+    #[cfg(feature = "candle")]
     #[napi]
-    pub fn onnx_detect_buffer_async(
+    pub fn candle_detect_buffer_async(
         input: Buffer,
         model_path: String,
         input_width: Option<u32>,
         input_height: Option<u32>,
         threads: Option<u32>,
         confidence_threshold: Option<f64>,
-    ) -> AsyncTask<OnnxDetectTask> {
-        AsyncTask::new(OnnxDetectTask {
+    ) -> AsyncTask<CandleDetectTask> {
+        AsyncTask::new(CandleDetectTask {
             input: input.to_vec(),
             model_path,
             input_width: input_width.unwrap_or(640),
@@ -879,16 +879,16 @@ mod napi_exports {
         })
     }
 
-    #[cfg(feature = "onnx")]
+    #[cfg(feature = "candle")]
     #[napi]
-    pub fn onnx_classify_buffer(
+    pub fn candle_classify_buffer(
         input: Buffer,
         model_path: String,
         input_width: Option<u32>,
         input_height: Option<u32>,
         threads: Option<u32>,
     ) -> Result<String> {
-        let classes = crate::onnx::classify(
+        let classes = crate::candle::classify(
             input.as_ref(),
             &model_path,
             input_width.unwrap_or(224),
@@ -899,16 +899,16 @@ mod napi_exports {
         serde_json::to_string(&classes).map_err(map_err)
     }
 
-    #[cfg(feature = "onnx")]
+    #[cfg(feature = "candle")]
     #[napi]
-    pub fn onnx_classify_buffer_async(
+    pub fn candle_classify_buffer_async(
         input: Buffer,
         model_path: String,
         input_width: Option<u32>,
         input_height: Option<u32>,
         threads: Option<u32>,
-    ) -> AsyncTask<OnnxClassifyTask> {
-        AsyncTask::new(OnnxClassifyTask {
+    ) -> AsyncTask<CandleClassifyTask> {
+        AsyncTask::new(CandleClassifyTask {
             input: input.to_vec(),
             model_path,
             input_width: input_width.unwrap_or(224),
@@ -929,7 +929,7 @@ mod tests {
         assert!(report.raster);
         assert_eq!(report.napi, cfg!(feature = "napi"));
         assert_eq!(report.pdf, cfg!(feature = "pdf"));
-        assert_eq!(report.onnx, cfg!(feature = "onnx"));
+        assert_eq!(report.candle, cfg!(feature = "candle"));
         assert_eq!(report.c2pa, cfg!(feature = "c2pa"));
         assert_eq!(report.icc, cfg!(feature = "icc"));
     }

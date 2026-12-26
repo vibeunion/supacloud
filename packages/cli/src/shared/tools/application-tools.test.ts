@@ -1114,3 +1114,102 @@ test("deployment evidence reads are scope-bound and preserve incomplete status",
     args,
   )).content[0]!.text)).toMatchObject({ ok: false, error: { code: "INVALID_RESPONSE" } });
 });
+
+test("release reads validate target aot capability and configuration round-trips delivery_tier", async () => {
+  const validAot = {
+    pureAotCompatible: true,
+    hasAotTsEntrypoint: true,
+    pureAot: true,
+    aotFallbackCount: 0,
+    recommendedDeliveryTier: "native-aot" as const,
+  };
+  const baseRelease = record();
+  const aotRelease: ApplicationReleaseRecord = {
+    ...baseRelease,
+    targets: [{ ...baseRelease.targets[0]!, aot: validAot }],
+  };
+  const getRelease = await tool({ project_ref: "project", application_id: "reviews", release: aotRelease })({
+    action: "get_release", ref: "project", id: "reviews", release_id: aotRelease.release_id,
+  });
+  expect(JSON.parse(getRelease.content[0]!.text)).toMatchObject({ ok: true, release: aotRelease });
+
+  const listReleases = await tool({
+    project_ref: "project", application_id: "reviews", releases: [aotRelease], next_cursor: null,
+  })({
+    action: "list_releases", ref: "project", id: "reviews", limit: 10,
+  });
+  expect(JSON.parse(listReleases.content[0]!.text)).toMatchObject({ ok: true, releases: [aotRelease] });
+
+  const spoofedRelease = {
+    ...baseRelease,
+    targets: [{ ...baseRelease.targets[0]!, aot: { ...validAot, pureAotCompatible: false } }],
+  };
+  const spoofedResult = await tool({ project_ref: "project", application_id: "reviews", release: spoofedRelease })({
+    action: "get_release", ref: "project", id: "reviews", release_id: baseRelease.release_id,
+  });
+  expect(JSON.parse(spoofedResult.content[0]!.text)).toMatchObject({
+    ok: false, error: { code: "INVALID_RESPONSE" },
+  });
+
+  const dir = await mkdtemp(join(tmpdir(), "supacloud-cli-aot-cfg-"));
+  try {
+    const configurationId = "21234567-89ab-4def-8123-456789abcdef";
+    const configWrite = {
+      configuration_id: configurationId,
+      expected_configuration_id: null,
+      configuration: {
+        bun_version: "1.5.0",
+        delivery_tier: "auto" as const,
+        targets: [
+          {
+            name: "api",
+            kind: "http" as const,
+            hosts: ["reviews.example.test"],
+            delivery_tier: "native-aot" as const,
+            environment: {},
+          },
+        ],
+      },
+    };
+    const configView = {
+      schema: "supacloud.application-configuration.v1" as const,
+      project_ref: "project",
+      application_id: "reviews",
+      environment_id: "test",
+      configuration_id: configurationId,
+      created_at: "2026-12-26T00:00:00.000Z",
+      bun_version: "1.5.0",
+      delivery_tier: "auto" as const,
+      targets: [
+        {
+          name: "api",
+          kind: "http" as const,
+          hosts: ["reviews.example.test"],
+          delivery_tier: "native-aot" as const,
+          environment_names: [],
+        },
+      ],
+    };
+    const cfgPath = join(dir, "config.json");
+    await writeFile(cfgPath, JSON.stringify(configWrite));
+    const envelope = {
+      project_ref: "project", application_id: "reviews", environment_id: "test", configuration: configView,
+    };
+    const handler = tool(envelope, {
+      put: (async (_path: string, body: unknown) => {
+        expect(body).toEqual(configWrite);
+        return { ok: true, status: 200, data: envelope };
+      }) as HttpTransport["put"],
+    });
+    const putResult = await handler({
+      action: "put_configuration", ref: "project", id: "reviews", environment_id: "test", configuration_path: cfgPath,
+    });
+    expect(JSON.parse(putResult.content[0]!.text)).toMatchObject({ ok: true, configuration: configView });
+    const getResult = await handler({
+      action: "get_configuration", ref: "project", id: "reviews", environment_id: "test", configuration_id: configurationId,
+    });
+    expect(JSON.parse(getResult.content[0]!.text)).toMatchObject({ ok: true, configuration: configView });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

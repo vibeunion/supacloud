@@ -1,0 +1,167 @@
+# Metalama Alignment Under SupaCloud's Static Architecture
+
+Status: **Metalama-first, implemented production compile-time layer** on top of the frozen static
+AOP and Angular-style DI contracts described in [static-aop.md](static-aop.md).
+
+Metalama is the primary design reference for compile-time policy weaving,
+architecture governance, and materialization. Micronaut, NestJS, and Angular
+remain auxiliary references for direct code generation, module organization,
+and constructor-DI semantics. SupaCloud aligns with **Metalama** at **compile time** (AST analysis, static
+weaving, wildcard selectors, `role:*` / `*` topological ordering, eligibility,
+contracts, metrics, tag-based caching, architecture-as-code, governance ratchet,
+live LSP transparency, production-faithful diff preview, and source
+materialization / `divorce`) while preserving every hard SupaCloud runtime
+invariant:
+
+- Frozen `Aspect` runtime signature `(context, next) => ...` and `invokeAspect`
+  semantics (`Object.is` result-identity preservation on Commands, single-use
+  continuations, structured lifetime draining).
+- **Zero** runtime pointcut discovery, `Proxy`, reflection containers, `eval`,
+  `new Function`, dynamic `import()`, or arbitrary business method-body rewriting.
+- Full compatibility with default Bun standalone `bytecode` (`--compile --bytecode --trim --format=esm`)
+  and opt-in native `aot` (`--compile --aot --trim`) profiles.
+- One durable Command transaction, receipt, and audit ledger.
+
+## Capability Mapping Matrix
+
+| Metalama Concept | SupaCloud Equivalent | Compiler / Diagnostic Enforcement |
+| --- | --- | --- |
+| Aspect attributes & metadata | `defineStaticAspect`, `defineBoundaryAdvice`, `defineInjectableAspect`, `defineStaticAspectFactory`, `defineInjectableAspectFactory` (`@supacloud/app`, `/aspects`) | Non-enumerable `STATIC_ASPECT_META` / `INJECTABLE_ASPECT_META`; AST-extracted in `aspect-metadata-ast.ts` |
+| `IAspect.AddAspect` prerequisites | `requires` on `defineStaticAspect`, `aspectRules`, `aspectPolicies`, and `fabrics` | Transitively woven and topologically ordered with `requiredBy` provenance |
+| Aspect Ordering (`AspectOrderAttribute`) | `order: { before, after }` supporting exact names, `role:<role>`, and `*` pivot | Deterministic Kahn topo-sort; **`SC4034`** (`aspect-order-cycle`); semantic hashes preserve execution order |
+| Aspect Eligibility (`BuildEligibility`) | `eligibility: { allowedTargets, httpMethods, readOnlyOnly, forbidInsideTransaction, requireIdempotency, requireAuth, forbidStreaming, allowedAuth, requireModuleTags, forbidModuleTags }` (read-cache aspects intrinsically enforce `forbidStreaming: true`) | **`SC4035`** (`aspect-ineligible-target`) with `remove_explicit_aspect` quickfix for explicit bindings; `ifEligible: true` skips `@Sse` / `@Ndjson` streaming routes |
+| Aspect Mutual Exclusion (`conflictsWith`) | `conflictsWith?: readonly string[]` (exact aspect names or `"role:<role>"`) on `StaticAspectMeta`, `aspectRules`, `aspectPolicies`, `fabrics.weave`, `ModuleFabric`, and `ControllerFabric` | **`SC4053`** (`aspect-mutual-exclusion-violation`, non-suppressible blocking error) with `remove_explicit_aspect` / `remove_fabric_weave_rule` / `remove_aspect_policy` QuickFix |
+| Unused Local Static Aspect Hygiene | `scanUnusedProjectStaticAspects` scanning exported `defineStaticAspect` / `defineBoundaryAdvice` / `defineInjectableAspect` / `*Factory` declarations in `src/` | **`SC4054`** (`unused-static-aspect`, `warn` by default, `error` under `governance: "enterprise"`, suppressible via `suppressDiagnostics`) |
+| Target Structural Contracts (`meta.ReportDiagnostic`) | `requireTargetContract: { requireErrorMappings, requireInputSchema, requireResponseSchema, requireAudit, requireIdempotency, requireTransaction, requireModuleTags, forbidPublicAuth, requireCacheTags }` | **`SC4036`** (`aspect-target-contract-violation`) |
+| Layered Architecture Matrix (`Architecture` N-Tier DAG) | `ArchitectureRule` (`kind: "layer-architecture"`, `layers: [{ name, modules?, matchTags?, mayDependOnLayers? }]`, `allowSameLayer?`) | **`SC4250`** (`arch-layer-violation`) across direct imports, re-exports, and `providedIn: "root"` tokens with `remove_module_import` QuickFix + **`SC4230`** ratchet |
+| Project / Module Fabrics & Structural Selectors | `defineModuleFabric` (`importers`, `verify`, `weave`) and `supacloud.config.ts` `fabrics` with `match` (`modules`, `excludeModules`, `tags`, `excludeTags`, `operations`, `excludeOperations`, `httpMethods`, `pathPrefixes`, `operationPrefixes`, `auth`, `transactional`, `streaming`), opt-in `matchMode: "glob"` (default `"exact"`), and `ifEligible: true` (`AddAspectIfEligible`) | **`SC4037`** (`fabric-importer-violation`), **`SC4033`** (`aspect-policy-conflict`), **`SC4216`** (`arch-require-naming-convention`), **`SC4217`** (`arch-module-dependency`) |
+| `[ImmutableType]` / Stateless Aspect Verification (`LAMA0870`–`LAMA0888`) | `scanAspectImmutability` + `StaticAspectMeta.stateful?: { readonly reason: string }` | **`SC4051`** (`aspect-mutable-closure-state`) flags mutations of outer closures, module singletons, or captured collections inside per-invocation handlers unless delegated to a DI port (`defineInjectableAspect`) or audited via non-empty `stateful.reason` |
+| `Metalama.Extensions.Metrics` (Compile-Time AST Code Metrics) | `computeApplicationCodeMetrics`, `lintCodeMetricsThresholds`, `ArchitectureRule` (`kind: "code-metrics"`), `fabric.verify.codeMetrics` (`maxModuleLinesOfCode`, `maxControllerLinesOfCode`, `maxHandlerLinesOfCode`, `maxCommandLinesOfCode`, `maxJobLinesOfCode`, `maxHandlerStatements`, `maxCommandStatements`, `maxJobStatements`, `maxCyclomaticComplexity`, `maxHandlerParameters`, `maxConstructorDeps`) | **`SC4249`** (`arch-code-metrics-threshold`) + **`SC4230`** ratchet protection against removing or relaxing thresholds |
+| `TypeFabric` (Class-Scoped Colocated Fabric) | `@Controller({ fabric: defineControllerFabric({ verify, weave }) })` + `lowerControllerFabricsFromGraph` | Lowers class-scoped `verify` rules (incl. `codeMetrics`) and Tier-5 `controllerFabric` weave policies (`SC4033` same-tier conflict + `remove_fabric_weave_rule` QuickFix, `SC4230` ratchet, `divorce` materialization) |
+| `IHierarchicalOptions<T>` 8-Tier Cascade & Option Merging | 8-tier specificity (`defaultAspects < project fabric/policy < transitiveModuleFabric < moduleFabric < inherited < controllerFabric < @Controller({ aspects }) < operation`) + `optionsStrategy: "replace" \| "merge"` | Recursively merges plain-object `factoryArgs[0]` across all 8 tiers into one hoisted `__configuredAspect_<Module>_<name>_<hash8>` constant |
+| `SuppressionDefinition` (`meta.ReportSuppression`) | Scoped `suppressDiagnostics?: readonly [{ code, reason }]` on `@Module`, `@Controller`, route decorators, `@Command`, and `@Job` | **`SC4052`** (`invalid-or-stale-diagnostic-suppression`): strict allowlist fails closed on DI/route/Effect/ledger/tenant-cache (`SC4044`)/immutability (`SC4051`)/ratchet (`SC4230`–`SC4236`), requires non-empty `reason`, flags stale suppressions with `remove_diagnostic_suppression` QuickFix, and triggers **`SC4233`** on baseline ratchet additions |
+| `[Controller]` Cascade & `[Inherited]` Propagation | `@Controller({ aspects, skipAspects })` & `StaticAspectMeta.inheritable: true` | Cascades controller aspects onto routes (`declaredBy: "controller"`) and walks `extends` chains across `@Controller`/`@Command`/`@Job` (`declaredBy: "inherited"`); reflected in diff preview & `divorce` materialization |
+| `[Experimental]` Opt-In Gate | `experimental?: string` on `@Module`, `@Injectable`, `@Command`, `@Job`, `StaticAspectMeta` + `allowExperimental?: readonly string[]` on `@Module` | **`SC4039`** (`experimental-dependency-usage`) with `allow_experimental_dependency` QuickFix |
+| `Metalama.Patterns.Caching` (`[Cache]`, `[InvalidateCache]`) | `createDeterministicCacheKey`, `createReadCacheAspect` (`tags`), `createCacheInvalidationAspect` (`keys`, `prefixes`, `tags`, `context.target.invalidateTags`) + `ReadCacheStore.registerTags` / `invalidateTag` | `SC4105` / `SC4035` rejects read caching on writes/Commands; invalidation runs strictly after `next()` and preserves `Object.is` identity |
+| `Metalama.Patterns.Contracts` (Preconditions / Postconditions) | Runtime `createContractAspect` + compile-time zero-reflection `compileContractValidator` / `renderContractsModule` emitting `generated/contracts.ts` (bounds, `integer`, `email`, `uuid`, `url`, `phone`, `uniqueItems`, hoisted `pattern`, cross-field comparisons, `STATIC_ASPECT_META`) | **`SC6014`** (`contract-unknown-field`), **`SC6015`** (`contract-invalid-rule`), per-validator/per-field **`SC4230`** ratchet protection; generated contract aspects unroll monomorphically on routes/jobs |
+| `Metalama.Extensions.Metrics` | `createMetricsAspect` + `createInMemoryMetricsCollector` (counts, ok/error, in-flight gauge, min/max/total duration) | Recognized with intrinsic `{ effectKind: "observer", role: "telemetry" }` |
+| Architecture as Code (`Metalama.Extensions.Architecture`) | `architectureRules` & unified `fabric.verify` (`forbid-*`, `require-command-governance`, `onlyDependOnModules`, `forbidDependOnModules`, `can-only-be-used-from`, `require-operation-aspects`, `experimental-api`, `naming-convention`) | **`SC4201`**–**`SC4209`**, **`SC4216`**, **`SC4217`**, **`SC4240`** (`arch-can-only-be-used-from`), **`SC4241`** (`arch-require-operation-aspects`), **`SC4242`** (`arch-experimental-api`), **`SC4243`** (`arch-naming-convention`) |
+| Quickfixes | Semantic AST repairs (`remove_aspect_policy`, `remove_fabric_weave_rule`, `remove_module_import`, `reorder_explicit_aspects`, `remove_explicit_aspect`, `allow_experimental_dependency`) | Preview-first via `applyDiagnosticFix`, delivery wire projection, and LSP code actions |
+| IDE Transparency, Testing & Diff Preview | `SupaCloudLanguageServer` live config/fabric weaving, `@Job` go-to-definition (`JobNode.file`), hover cards (`@Command`, `@Job`, `@Controller`, route handlers), route-level `@Get`/`@Post` inlay hints, `"Diff Woven AOP"` CodeLens, `renderAspectDiffPreview` (DI resolution + monomorphic unrolling), `runAspectTestScenario` (`contractsCode`, `aspectDiff`) | Read-only before/after TypeScript & unified diffs annotated with provenance badges and `executionMode` |
+| `metalama divorce` (Code Materialization) | `materializeProjectAspects` (supports 0/1/2-arg routes, separate `*.job.ts` via `JobNode.file`, `@Controller({ aspects, skipAspects })` cascade stripping, `inheritable` + merged `factoryArgs` materialization, config + colocated `defineModuleFabric({ weave })` stripping) + `verifyAspectDivorceEquivalence` (stages + `factoryArgs` parity) | Deterministic AST rewrite emitting explicit `aspects: [...]` arrays and imports (dry-run by default) |
+| Anti-Regression Ratchet | Synchronous AST `checkGovernanceRatchet` (`SC4230`) | Per-ID/per-constraint diffing across `architectureRules`, `defaultAspects`, `fabrics`, `aspectPolicies`, `aspectRules`, colocated `@Module({ fabric })`, and per-validator/per-field `contracts` |
+| Compile-Time ReBAC v1.2 Static Governance | `rebacGuardAspect`, `createRebacGuardAspect` (root `@supacloud/app`, `optionsStrategy: "merge"`, `role: "authz"`, `inheritable: true`, `deps: [RESOURCE_AUTHZ_EXPLAIN_PORT]`), `@RequirePermission`, `fabric.verify.requireRebacGovernance` | `SC4035` blocks weaving on `transaction: "required"` Commands / `auth: "public"` routes; **`SC4040`** (`rebac-missing-contract`), **`SC4041`** (`rebac-unknown-resource-param`), **`SC4042`** (`rebac-catalog-mismatch`), **`SC4043`** (`rebac-spec-invariant`) cross-check ZModel `supacloud:rebac*` metadata; `SC4202`/`SC4241`/`SC4230` enforce and ratchet `requireRebacGovernance`; surfaced in `inspectApplicationAspects`, `renderAspectDiffPreview`, and LSP hover/diagnostics |
+| Cache & RateLimit (`data-gateway::pgredis`) | `READ_CACHE_STORE_PORT`, `RATE_LIMIT_STORE_PORT`, `extractCacheScopeIdentity`, `readCacheAspect`, `cacheInvalidationAspect`, `rateLimitAspect` (`optionsStrategy: "merge"`, `inheritable: true`), `cacheGovernance`, `fabric.verify.requireCacheGovernance` | **`SC4044`** (`cache-missing-tenant-vary`), **`SC4045`** (`cache-tag-mismatch` syntax & tag-closure cross-check), fail-closed `ASPECT_CACHE_IDENTITY_REQUIRED`, `SC4230` ratchet |
+| Object Storage (`storage_plane` + `cap-std`) | `storageBuckets` config contracts, `renderStorageBucketsModule` (`generated/storage-buckets.ts` with `buildBucketObjectPath`, `assertBucketUploadAllowed`, `STORAGE_BUCKET_RLS_SQL`) | **`SC4046`** (`transactional-command-external-storage-write`), **`SC4047`** (`unprotected-storage-bucket` RLS & `@InfraResource(kind: "bucket")` closure), `SC4230` ratchet on `public`, `fileSizeLimit`, `allowedMimeTypes`, `rls` |
+| Outbox / PGMQ Queues (`worker-supervisor`) | `@Job({ queue })`, `queueGovernance`, `fabric.verify.requireQueueGovernance`, LSP `@Job` hover queue metadata | **`SC4048`** (`queue-topology-mismatch`), **`SC4049`** (`outbox-job-schema-mismatch` incl. `@pii` `"[REDACTED]"` checks), **`SC4245`** (`arch-require-queue-governance`), `SC4230` ratchet |
+| Image & Media (`image-gateway` + `media-pipeline`) | `imagePresets` config contracts, `renderImagePresetsModule` (`generated/image-presets.ts` with `buildPresetImageQuery`, `buildPresetImageRenderUrl`), `fabric.verify.forbidSyncHeavyMedia` | **`SC4050`** (`invalid-image-preset`), **`SC4244`** (`arch-forbid-sync-heavy-media` blocking `sharp`/`ffmpeg`/unbounded base64 JSON), `SC4230` ratchet on preset removal, `access`, `maxWidth`/`maxHeight`, and `watermark.required` |
+
+## CLI & MCP Workflows (`metalama-mcp` Parity)
+
+```sh
+# Unified CLI / MCP verb (`supacloud app aspects` or top-level `supacloud aspects`)
+supacloud app aspects [--target <module-or-op>] [--format json]
+supacloud app aspects --diff [--target <name>] [--format json]
+supacloud app aspects --metrics [--target <name>] [--format json]
+supacloud app aspects --materialize [--strip-config] [--write] [--format json]
+
+# Low-level compiler CLI
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--materialize] [--strip-config] [--write] [--json]
+
+# Generate zero-any, SC4051-immutable static aspect scaffold
+supacloud app generate --kind aspect --module <module> --name <aspect-name>
+```
+
+## Wave 7 – Wave 11 Final Convergence — Full-Monorepo Compile-Time, Dual-Host & Agent-Contract Ceiling Closure
+
+### Wave 11 Capabilities (Dual-Host Protocol Parity, OpenAPI/WebMCP/Agent-Surface Contract Projection, Tooling Closure & Type-Hierarchy Contract Governance)
+
+1. **Native Host (`@supacloud/host`) HTTP/SSE Aspect Protocol & Queue Worker Dead-Letter Governance**:
+   - Unified zero-`any`, zero-assertion `resolveAspectHttpError` (`422` `ASPECT_PRECONDITION_FAILED` with structured `violations` details, `401`, `403`, `429`, `503`, `504`, and sanitized `500` `INTERNAL_ERROR` for `ASPECT_POSTCONDITION_FAILED` / continuation / identity violations) in `bun-native` (`defaultErrorResponse` and SSE stream error framing).
+   - Enforces `isNonRetryableAspectProtocolError` in `createQueueWorkerTransport.fail` (`@supacloud/host` / `@supacloud/worker`): deterministic contract/identity/permission rejections (`ASPECT_PRECONDITION_FAILED`, `ASPECT_CACHE_IDENTITY_REQUIRED`, `ROUTE_PERMISSION_DENIED`, `ROUTE_PERMISSION_MISSING`) route immediately to `queue.deadLetter(...)` without burning `maxAttempts`, while transient resilience rejections (`ASPECT_RATE_LIMITED`, `ASPECT_BULKHEAD_REJECTED`, `ASPECT_CIRCUIT_OPEN`, `ASPECT_TIMEOUT`) remain retryable via `queue.release(...)`.
+2. **OpenAPI 3.1, W3C WebMCP, & `.well-known/model-context.json` Projection of Woven Static Aspects & Precondition Contracts**:
+   - `resolveRouteContractProjection`, `applyContractRuleToJsonSchema`, `applyContractRuleAtRelativePath`, and `deepMergeJsonSchemaConstraints` project woven precondition contracts (`required`, `notEmpty`, `integer`, `min`/`max`, `exclusiveMin`/`exclusiveMax`, `multipleOf`, `positive`, `nonNegative`, `minLength`/`maxLength`, `pattern`, `email`/`uuid`/`url` -> `format`, `uniqueItems`, `oneOf` -> `enum`, `notOneOf` -> `not.enum`, nested dot/array paths) onto OpenAPI 3.1 `parameters` & `requestBody` (`allOf` overlay preserving `$ref`), `generated/webmcp.ts` (`WEBMCP_TOOL_CATALOG`), and `/.well-known/model-context.json`.
+   - OpenAPI 3.1 & WebMCP automatically derive implied authentication (`bearerAuth` / `"authenticated"`) and error status responses (`401`, `403`, `429`, `503`, `504`) from woven `authz`, tenant `read-cache`, `backpressure`, and `timeout` aspects, and emit `x-supacloud.aspects` (`executionMode`, `chain`) and `x-supacloud.contracts` (`validators`, `preconditionCount`, `postconditionCount`, `preconditionPaths`).
+3. **Type-Hierarchy & Interface Contract Governance (`SC4252` `arch-implement-contract`) & `implements` / `extendsClasses` Selectors**:
+   - `extractClassHeritageContract` statically extracts transitive `extends` base classes (`extendsClass`, `extendsClasses`) and `implements` TypeScript interfaces (including super-interfaces via `interface A extends B`) onto `ControllerNode`, `CommandNode`, `JobNode`, and `ProviderNode` with zero runtime reflection.
+   - `AspectPolicyConfig.match`, `FabricConfig.match`, `FabricWeaveConfig`, and `ModuleFabricWeaveRule` support `implements` and `extendsClasses` selectors (`IAspect<INamedType>` interface-targeted weaving).
+   - `ArchitectureRule` `kind: "implement-contract"` (plus `fabrics[].verify.requireImplementContracts`, `moduleFabric.verify.requireImplementContracts`, and `controllerFabric.verify.requireImplements` / `requireExtends`) enforces `SC4252` (`arch-implement-contract`, suppressible via `SC4052`, ratcheted via `SC4230`).
+4. **`@supacloud/cli` & `packages/vscode-extension` Full-Monorepo Tooling Closure**:
+   - `supacloud app aspects --materialize` forwards `outDir`, `contracts`, and `strictExplicitAspectOrder` to `materializeProjectAspects`; `supacloud app explain` forwards `aspectPolicies` and surfaces `typeFabric` / `fabric`, woven `aspects`, and colocated `contracts`.
+   - `packages/vscode-extension` registers `supacloud.previewAspectDiff`, opening the compiler LSP's unified static aspect diff preview directly in a `"diff"` editor tab.
+
+### Wave 10 Capabilities (Cross-Package Runtime/Host Envelope Parity, Architecture Symmetry, Lossless Contract Divorce & Incremental Soundness)
+
+1. **HTTP / Command / Job Envelope Normalization & Native `@supacloud/host` Aspect Error HTTP Protocol**:
+   - Compiled `validate<Pascal>Contract` (`generated/contracts.ts`) and runtime `createContractAspect` (`@supacloud/app/aspects`) automatically unwrap `{ body, params, query }` HTTP envelopes on route pipelines (zero allocation on flat `@Command`/`@Job` inputs) while supporting both unprefixed (`limit`, `amount`) and prefixed (`query.limit`, `params.id`, `body.amount`) contract field paths.
+   - `createDeterministicCacheKey` (`createReadCacheAspect` / `injectableReadCacheAspect`) strips volatile per-request transport metadata (`request`, `context`, `requestContext`, `scope`, `headers`, `cookie`) by default while projecting `[CacheKey]` / `[NotCacheKey]` across `params`, `query`, and `body`, guaranteeing deterministic read-cache hits across distinct live HTTP requests.
+   - `createRoutePermissionAspect` carries intrinsic `{ effectKind: "guard", role: "authz" }` static metadata so it unrolls monomorphically on non-command route pipelines and satisfies `SC4241` `requireRoles: ["authz"]`.
+   - `@supacloud/host` (`resolveAspectHttpError`, `defaultBunNativeErrorResponse`, `formatSanitizedSseErrorFrame`, `defaultErrorResponse`) maps `AspectExecutionError`, `CompiledContractError`, and `RoutePermissionError` to structured HTTP responses (`422` `ASPECT_PRECONDITION_FAILED` with violation `details`, `401` `ASPECT_CACHE_IDENTITY_REQUIRED`, `403` `ROUTE_PERMISSION_DENIED`, `429` `ASPECT_RATE_LIMITED`, `503` `ASPECT_BULKHEAD_REJECTED` / `ASPECT_CIRCUIT_OPEN`, `504` `ASPECT_TIMEOUT`, and sanitized `500` `ASPECT_POSTCONDITION_FAILED` / `ROUTE_PERMISSION_MISSING`).
+2. **`Metalama.Extensions.Architecture` Symmetry (`SC4251` & `SC4250`) & Role/Wildcard `[ExcludeAspect]` (`skipAspects`)**:
+   - Added `ArchitectureRule` `kind: "cannot-be-used-from"` (`targetModules`, `targetTokens`, `targetImportPattern` vs. `forbiddenModules`, `forbiddenTags` -> `SC4251` + `remove_module_import` QuickFix) as the negative dual of `can-only-be-used-from` (`SC4240`), plus `layer-architecture.requireAllModulesLayered` & `excludeModules` (`SC4250`) and `SC4230` anti-weakening ratchets.
+   - Extended `skipAspects` with `"role:<role>"` and `"*"` (`SC4032` validated), distinguishing controller-originated skips (Tier 0–5) from operation-originated skips (Tier 0–6) while preserving explicit operation-level replacement aspects.
+3. **Lossless `metalama divorce` for Auto-Woven & Colocated `contracts`**:
+   - `materializeProjectAspects` emits `src/aspects/contracts.materialized.ts` (`role: "contract"`, `effectKind: "guard"`), rewrites contract imports without `src -> generated` coupling, strips colocated `contracts` and `supacloud.config.ts` auto-woven `contracts` when `--strip-config` is enabled, and passes `verifyAspectDivorceEquivalence` + fresh `compileProject` / `checkProject` cleanly.
+4. **Incremental Compiler Cache Soundness & `AspectTesting` / Live LSP Full Parity**:
+   - Bumped `COMPILER_CODEGEN_TEMPLATE_EPOCH` (`supacloud-compiler-aot-v3-2026-12`), completed `optionsKeyOf` (`contracts`, `storageBuckets`, `imagePresets`, `cacheGovernance`, `queueGovernance`, `strictDeprecations`, `strictExplicitAspectOrder`) and `ModuleDependencyGraph` (`cmd.schemaImports`, `job.file`), aligned `checkProject` artifact checks (`storage-buckets.ts`, `image-presets.ts`, and generated type-safety scans), and upgraded `runAspectTestScenario`, `SupaCloudLanguageServer`, and `formatGovernancePrSummaryMarkdown` for full Wave 8–10 parity.
+
+### Wave 9 Capabilities (End-to-End Compile-Time Closure)
+
+1. **Zero-Boilerplate Compile-Time Contract Auto-Weaving & Colocated `contracts` (`Metalama.Patterns.Contracts` End-to-End Closure)**:
+   - Added `"contract"` to `StaticAspectSemanticRole` / `AspectSemanticRole`; tagged `createContractAspect` and generated `create<Pascal>ContractAspect()` with `{ effectKind: "guard", role: "contract" }`.
+   - Added `autoWeave?: boolean` (default `true` whenever `target` is bound) on `ContractValidatorSpec` and colocated `contracts?: readonly InlineContractFieldRule[]` directly on `@Get`/`@Post`/... routes, `@Command`, and `@Job`.
+   - Unified `collectEffectiveContractSpecs` + `resolveAutoWovenContractRefsForGraph` lower both config and colocated contracts into `generated/contracts.ts` (`SC6014`/`SC6015` schema-checked) and auto-weave `create<Pascal>ContractAspect()` directly inside `generated/application.ts` (`importModule: "./contracts"`, `declaredBy: "contracts"`), eliminating `src -> generated` circular imports while preserving route/job monomorphic unrolling and `@Command` `Object.is` result identity.
+2. **Compile-Time Aspect Mutual Exclusion (`SC4053`) & Rich Eligibility / Target Contracts (`SC4035` / `SC4036`)**:
+   - `conflictsWith` enforces mutual exclusion across module and operation pipelines (`SC4053` blocking error + semantic QuickFix).
+   - Built-in read-cache aspects intrinsically declare `forbidStreaming: true`, closing the `@Sse` / `@Ndjson` streaming `GET` route caching hole (`SC4035` on explicit weaving, automatic skip on `ifEligible: true`), alongside `allowedAuth`, `requireModuleTags`, `forbidModuleTags`, and `requireTargetContract` `requireInputSchema` / `requireIdempotency` / `requireTransaction`.
+3. **Multi-Tier Layered Architecture Matrix (`SC4250`) & Unwoven Project Aspect Hygiene (`SC4054`)**:
+   - `ArchitectureRule` `kind: "layer-architecture"` enforces N-tier architectural dependency DAGs across direct `@Module` imports, re-exported modules/providers, and `providedIn: "root"` tokens (`SC4250` + `remove_module_import` QuickFix).
+   - `scanUnusedProjectStaticAspects` detects dead exported local static aspects in `src/` never woven onto any boundary or referenced in policies/fabrics (`SC4054`).
+4. **`SemanticSnapshot` & `GovernanceRatchet` (`SC4230` / `SC4234`) Full Closure**:
+   - Projected `@Command({ input, output })` schema digests, `controller.fabric`, `suppressDiagnostics`, and colocated `contracts` into `SemanticSnapshot` & `computeContractStageSignature`, and enforced `SC4234` on `@Command` boundary schemas plus `SC4230` on colocated `contracts`, per-rule `@Controller({ fabric })` weave/verify rules, `conflictsWith`, and `layer-architecture`.
+
+### Wave 8 Capabilities (Metalama 2027.0 Compile-Time Parity)
+
+1. **Static Aspect Immutability & Statelessness (`SC4051`)**:
+   - Statically scans `defineStaticAspect`, `defineStaticAspectFactory`, `defineBoundaryAdvice`, `defineInjectableAspect`, and `defineInjectableAspectFactory` invocation callbacks for unattributed mutations of outer lexical bindings, module singletons, or captured `Map`/`Set`/Array collections unless delegated to an injected DI port or explicitly justified via `stateful: { reason: "..." }`.
+2. **Compile-Time AST Code Metrics (`SC4249`)**:
+   - Deterministic AST metrics (`linesOfCode`, `statements`, `cyclomaticComplexity`, `parameters`, `constructorDeps`) enforceable via `ArchitectureRule` (`kind: "code-metrics"`), project `fabrics[].verify.codeMetrics`, `@Module({ fabric })`, and `@Controller({ fabric })`.
+3. **Colocated `TypeFabric` (`defineControllerFabric`) & 8-Tier Specificity Cascade**:
+   - Class-scoped `verify` + `weave` on `@Controller({ fabric })` occupying **Tier 5** between `inherited` (Tier 4) and `@Controller({ aspects })` (Tier 6), with full `optionsStrategy: "merge"`, `SC4033` QuickFix, `SC4230` ratchet, and `divorce` materialization support.
+4. **Audit-Justified Scoped Diagnostic Suppressions (`suppressDiagnostics`, `SC4052`)**:
+   - Allowlist-bounded, reason-mandatory `suppressDiagnostics: [{ code, reason }]` across `@Module`, `@Controller`, route decorators, `@Command`, and `@Job`; core safety invariants fail closed as errors, stale suppressions emit `SC4052` + `remove_diagnostic_suppression` QuickFix, and new suppressions against baseline trigger `SC4233`.
+5. **`@Command` Schema-Grounded Contracts & Canonical DI Token Unification**:
+   - `ContractValidatorSpec.target.command` verifies `SC6014` / `SC6015` against `@Command({ input, output })` (or bound HTTP route schemas); `READ_CACHE_STORE === READ_CACHE_STORE_PORT`, `RATE_LIMIT_STORE === RATE_LIMIT_STORE_PORT`, and `METRICS_COLLECTOR === METRICS_COLLECTOR_PORT` unify runtime and compile-time DI resolution; `readCacheAspect` adds `[CacheKey]` / `[NotCacheKey]` projection (`includeKeyFields`, `excludeKeyFields`, `ignoreUndefinedKeyFields`) and defaults `varyBy` to `"tenant"`.
+6. **`supacloud app aspects` & Stateless Aspect Scaffolding**:
+   - First-class `supacloud app aspects` (`--diff`, `--metrics`, `--materialize`, `--strip-config`, `--write`, `--format json`) and modernized `supacloud app generate --kind aspect` emitting zero-`any` `defineStaticAspect`.
+
+### Wave 7 Capabilities
+
+1. **`TransitiveProjectFabric` Equivalent (`defineTransitiveModuleFabric` & 7-Tier Cascade)**:
+   - `ModuleFabricScope = "module" | "importers" | "module-and-importers"` and `includeTransitive?: boolean` propagate both `verify` rules and `weave` aspect policies across direct and multi-hop `@Module({ imports })` graphs (skipping empty consumer sets so zero-importer SDK modules never leak rules globally).
+   - Deterministic **7-Tier Specificity Cascade**: Tier 0 (`defaultAspects`) -> Tier 1 (project `fabrics` / `aspectPolicies`) -> Tier 2 (`transitiveModuleFabric`, `SC4033` across competing SDK fabrics) -> Tier 3 (own colocated `moduleFabric`) -> Tier 4 (`inherited`) -> Tier 5 (`controller`) -> Tier 6 (operation-direct), with `SC4038` (`explicit-aspect-order-violation`) + `reorder_explicit_aspects` QuickFix.
+2. **DI-Backed Built-in Aspect Factories & `[CacheKey]` / `[NotCacheKey]` Projection**:
+   - Canonical static DI tokens `READ_CACHE_STORE`, `RATE_LIMIT_STORE`, `METRICS_COLLECTOR` and `optionsStrategy: "merge"` factories `injectableReadCacheAspect`, `injectableCacheInvalidationAspect`, `injectableRateLimitAspect`, `injectableMetricsAspect`, plus `DeterministicCacheKeyOptions` (`includeFields`, `excludeFields`, `ignoreUndefined`).
+3. **Schema-Grounded Compile-Time Contracts (`SC6014` / `SC6015`) & Per-Constraint `SC4230` Ratchet**:
+   - `ContractValidatorSpec.target` (`{ module?, route?, job? }`) statically verifies field paths (`SC6014`) and primitive/cross-field rule type compatibility (`SC6015`) against extracted TypeBox route/job schemas during compilation, `checkProject`, and live LSP analysis, while `checkGovernanceRatchet` enforces per-constraint monotonicity (`SC4230`).
+
+## Hard Architectural Ceiling (Why Further Metalama Features Are Intentionally Excluded)
+
+SupaCloud has reached the **theoretical and architectural ceiling** of compile-time Metalama alignment under its frozen AOT / zero-reflection execution contract. The remaining Metalama capabilities are **structurally incompatible** with SupaCloud invariants and must not be introduced:
+
+1. **Arbitrary Intra-Method / Sub-Boundary AST Weaving (`OverrideMethod` on private helpers, `OverrideFieldOrProperty`, `OverrideEvent`)**:
+   - Violates SupaCloud explicit boundary-only AOP (`Module` / `Route` / `Command` / `Job`) and zero business method-body AST rewriting; sub-boundary interception hides side effects inside opaque helper calls and breaks `inspect` / `executionPlan` determinism.
+2. **Class Member / Interface Introduction & Mixins (`[Introduce]`, `Adviser.ImplementInterface`, `INotifyPropertyChanged` / `[Observable]`)**:
+   - Violates standard `tsc` / IDE type-checking without custom TypeScript language-service plugins or synthetic class mutation; SupaCloud achieves cross-cutting capability composition via explicit static DI (`defineInjectableAspect`) and ZModel/AOT codegen artifacts (`generated/*.ts`).
+3. **Arbitrary Imperative T# Compile-Time Template Execution & Runtime `meta.Proceed()` Loops**:
+   - Executing Turing-complete user metaprograms during compilation or allowing multi-call `next()` retries inside aspects violates deterministic hermetic builds, single-use continuation structured concurrency (`EXECUTION_CONTINUATION_REUSED`), and the single `@Command` transaction/receipt/audit ledger.
+4. **Return-Value Replacement or Short-Circuiting on `@Command` Boundaries**:
+   - Violates frozen `Object.is(result, value)` command data integrity (`ASPECT_RESULT_REPLACED` / `ASPECT_CONTINUATION_REQUIRED`), ensuring durable idempotency receipts and audit trails always record the exact committed domain payload.
+5. **Dynamic Runtime Pointcuts, `Proxy`, `reflect-metadata`, or `eval` / `new Function`**:
+   - Violates the frozen zero-eval Edge/Bun-native AOT bundle gate (`verifySelfContainedZeroEvalBundle`) and monomorphic direct call dispatch.
+
+## Backend AOT Ecosystem & Monomorphic Fabric Extensions
+
+- `fabric.verify.forbidLegacyAotPackages` / `ArchitectureRule` `kind: "forbid-legacy-aot-packages"` (**`SC4253`**, complementing `SC4108`, suppressible via `SC4052`, ratcheted via `SC4230`): blocks CommonJS syntax and legacy backend dependencies (`bcrypt`, `jsonwebtoken`, `uuid`, `node-fetch`, `dotenv`, `ajv`, `ioredis`, `depd`, etc.) with `allowModules` DI-Port isolation and `replace_legacy_aot_import` AST quickfixes.
+- `fabric.verify.requireMonomorphicAotShapes` / `ArchitectureRule` `kind: "require-monomorphic-aot-shapes"` (**`SC4254`**, suppressible via `SC4052`, ratcheted via `SC4230`): guards JSC Hidden Class / Structure ID stability against `delete` mutations and divergent `return { ... }` key ordering with pure-value `canonicalize_object_shape` quickfixes and `compileCanonicalObjectMaterializer` at I/O boundaries (never silent method-body rewrites).
+- Stage-1 and standalone bundling apply `AotCompatRegistry` (`packages/compiler/src/aot-compat-registry.ts`) for ESM-first conditions (`["aot", "bun", "import", "module"]`) and transitive ES3/ES5 polyfill virtual-module shims, while strictly delegating any file-level zero-eval source patching to the closed platform allowlist (`KNOWN_ZERO_EVAL_PACKAGE_SHIMS` in `packages/compiler/src/zero-eval-package-shims.ts`); see [tiered-aot-governance.md](tiered-aot-governance.md).

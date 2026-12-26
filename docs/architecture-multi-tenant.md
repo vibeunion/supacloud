@@ -1,143 +1,105 @@
-# SupaCloud Multi-Tenant Architecture
+# SupaCloud Multi-Tenant Control & Data Plane Architecture
 
-> **Status**: Implemented (Option C+ with Pingap Edge Gateway Admin API-Driven Gateway)
-> **Last Updated**: 2026-11-10
+> Status: Implemented mainline architecture (`crates/*` + `packages/*`)
+>
+> Updated: 2026-12-25
 
-## Current Architecture
+SupaCloud isolates tenants across database, process, cryptographic secret, gateway routing, storage, and worker execution boundaries while separating the **Control & Autonomous Operations Plane** from the **High-Throughput Data Plane**.
 
+## 1. System Topology & Reserved Port Map
+
+```text
+                    ┌──────────────────────────────────────┐
+                    │   Pingap Edge Gateway (:80 / :443)   │
+                    │        (`crates/pingap-edge`)        │
+                    │  ACME TLS · Rate Limit · CORS · Gzip │
+                    │  Pages file_server (br/zstd/sidecar) │
+                    └──┬──────────┬──────────┬──────────┬──┘
+       /rest/v1,       │ /auth/v1 │ /realtime│ /functions/v1*, /storage/v1*,
+       /graphql/v1     │          │ /v1/ws   │ /ai/v1*, /v1/projects/:ref/*
+                       ▼          ▼          ▼          ▼
+             ┌──────────────┐ ┌────────┐ ┌────────┐ ┌─────────────────────────┐
+             │  Postrust    │ │ GoTrue │ │  Rust  │ │ supacloud-data-gateway  │
+             │  (:310x)     │ │ (:410x)│ │Realtime│ │ (:9112, independent     │
+             │  per-tenant  │ │ local/ │ │Gateway │ │  systemd cgroup)        │
+             └──────┬───────┘ │SupAuth │ │(:4000) │ │ ├─ Signed snapshot auth │
+                    │         └───┬────┘ └───┬────┘ │ ├─ pgredis L1 + NOTIFY  │
+                    │             │          │      │ ├─ Locks & idempotency  │
+                    │             │          │      │ ├─ Storage / TUS / Vec  │
+                    │             │          │      │ └─ Rust AI Gateway      │
+                    │             │          │      └────┬───────────────┬────┘
+                    │             │          │           │               │
+                    │             │          │           │               ▼
+                    │             │          │           │   ┌────────────────────────┐
+                    │             │          │           │   │supacloud-worker-superv.│
+                    │             │          │           │   │(:9114) + Edge Runtime  │
+                    │             │          │           │   │(:9005) + Image/JIT GWs │
+                    │             │          │           │   └───────────┬────────────┘
+                    ▼             ▼          ▼           ▼               ▼
+             ┌────────────────────────────────────────────────────────────────┐
+             │          Pigsty v4.7.0 / PostgreSQL 19 Data Substrate          │
+             │  Per-project DB `supa_<ref>` · `role_<ref>` · `authenticator_` │
+             │  HBA `db: samerole` pairing · Tenant RLS · RPC · PGMQ queues   │
+             └────────────────────────────────────────────────────────────────┘
+                                             ▲
+                                             │ Control, provisioning & Release Saga
+             ┌───────────────────────────────┴────────────────────────────────┐
+             │  supacloud-platformd (:8080/:9090, control-bff + studio-host)  │
+             │  supacloud-opsd (:9110, Release Saga v2 + Auto-CAS Rollback)   │
+             └────────────────────────────────────────────────────────────────┘
 ```
-┌──────────────┐     ┌──────────────────┐     ┌───────────────┐
-│  Pingap       │ ──► │ Postrust(:310x) ──► │ supa_tenant_1 │
-│  Gateway     │     │ GoTrue(:410x)    │     └───────────────┘
-│  :80/:443    │     │ (per-tenant)     │     ┌───────────────┐
-│              │     └──────────────────┘ ──► │ supa_tenant_N │
-│  Plugins:    │                              └───────────────┘
-│  - ACME SSL  │     ┌──────────────────┐
-│  - Gzip      │     │ Management API   │
-│  - Sec Hdrs  │ ──► │ (:9090 Elysia)   │
-│  - Rate Limit│     │ ├─ SSE Logs      │
-│  - CORS      │     │ ├─ WebSocket     │
-└──────────────┘     │ └─ Static Assets │
-                     └──────────────────┘
-                     ┌──────────────────┐
-                 ──► │ Edge Runtime     │
-                     │ (default :9005)  │
-                     │ ├─ Worker Pool   │
-                     │ └─ Preheat Cache │
-                     └──────────────────┘
-                              │ request-scoped internal capability
-                              ▼
-                     ┌──────────────────┐
-                     │ pgredis-runtime  │
-                     │ (private port)   │
-                     │ ├─ Tenant Pools  │
-                     │ └─ L1 + NOTIFY   │
-                     └──────────────────┘
-```
 
-> **Note**: SupaCloud natively relies on **Pingap** running as a systemd service.
-> All tenant routing, rate limiting, CORS, and TLS are managed via the Pingap Edge Gateway Admin API — no manual config file edits needed.
+| Service / Unit | Default Listener | systemd cgroup & Ownership |
+| --- | --- | --- |
+| `supacloud-edge-gateway.service` (`crates/pingap-edge`) | `:80`, `:443`, Admin `:2019` (loopback) | Public TLS/HTTP ingress, rate limiting, CORS, `zstd`/`gzip`, and Pages `file_server` |
+| `supacloud.service` (`crates/platformd`) | `:8080` / `:9090` | Control-plane BFF (`control-bff`), Web Console (`studio-host`), `meta-db`, Pingap route reconciler |
+| `supacloud-opsd.service` (`crates/opsd`) | `127.0.0.1:9110` | Independent cgroup; Release Saga v2, 3-tier Postrust reload gate, Auto-CAS rollback, scheduled backups |
+| `supacloud-data-gateway.service` (`crates/data-gateway`) | `127.0.0.1:9112` | Independent cgroup; signed tenant snapshot auth, Functions/Storage/AI ingress, `pgredis`, locks & idempotency |
+| `supacloud-worker-supervisor.service` (`crates/worker-supervisor`) | `127.0.0.1:9114` | Independent cgroup; worker pool supervision, async tasks/DLQ, cron schedules, outbound webhooks |
+| `supacloud-edge-runtime.service` (`packages/edge-runtime`) | `127.0.0.1:9005` | Bun Worker Thread Pool executing `/proc/self/fd` inode-attested JavaScript/TypeScript bundles |
+| `supacloud-realtime-gateway.service` (`crates/realtime-gateway`) | `127.0.0.1:4000` | Pure-Rust logical replication CDC (`wal2json`), private-channel RLS, Broadcast, and Presence |
+| `supacloud-image-gateway.service` (`crates/image-gateway`) | Loopback media port | Pure-Rust imgproxy raster/ICC/C2PA/HDR/PDF (`hayro`/`pdfium`) and optional `candle` `.safetensors` vision |
+| `supacloud-jit-gateway.service` (`crates/jit-gateway`) | Ephemeral CIDR-guarded bindings | Just-In-Time temporary PostgreSQL access proxy with TTL auto-revocation and wake-on-connect |
+| `supacloud-postrust@<ref>.service` | `127.0.0.1:3100+` | Per-project Postrust `v3.5.0` REST and read-only Hasura-dialect GraphQL |
+| `supacloud-gotrue@<ref>.service` | `127.0.0.1:4100+` | Per-project GoTrue `v2.200.0` (omitted on dependents when SupAuth shared mode is active) |
 
-### 1. Postrust REST & Authentication Runtime ⭐ Implemented
-Postrust provides the PostgREST-compatible REST API as a per-tenant process. Authentication supports two explicit product modes:
+## 2. Control Plane & Autonomous Operations (`platformd` & `opsd`)
 
-- **Local mode (default):** the project owns its own `gotrue` process and `auth` schema.
-- **SupAuth shared mode:** `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` designates one project as the authentication authority. Other projects do not start local GoTrue; their public `/auth/v1` traffic is routed to the owner's GoTrue runtime.
+- **`supacloud-platformd` (`crates/platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker`)**: Unified `#![forbid(unsafe_code)]` control-plane BFF and Web Console host. Owns project CRUD, collaborator RBAC (`operations.read`, `operations.manage`, capability allowlists), AES-256-GCM secret storage (`enc:v1:` / `enc:v2:`), dynamic `platform_settings`, Pingap route reconciliation, and HMAC-SHA256-signed `data-plane-snapshot.json` publication.
+- **`supacloud-opsd` (`crates/opsd`, `127.0.0.1:9110`)**: Executes `supacloud.release-control.v2` Unified Release Sagas across SQL migrations, 3-tier Postrust schema reload verification, Edge Function preheating, Pages activation, Cron convergence, Canary SLO probes, reverse-topological Auto-CAS rollback, scheduled platform backups, and bounded function-version GC. See [rust-ops-cutover.md](rust-ops-cutover.md).
+- **Web Console (`packages/web-console`)**: SvelteKit + Svelte 5 + Tailwind CSS v4 + `@svadmin/*` hybrid management console. Communicates exclusively through authenticated `platformd` APIs; browsers never receive raw tenant DB credentials or private localhost daemon tokens.
 
-In local mode, we spin up unique `postrust` and `gotrue` processes dynamically using `systemd` templates (`supacloud-postrust@.service` and `supacloud-gotrue@.service`):
-- They bind to unique deterministically generated ports (e.g., Postrust starts from 3100, GoTrue starts from 4100).
-- They connect securely to the tenant's isolated Postgres database (`supa_<ref>`) using unique credentials.
-- They possess isolated `JWT_SECRET`s to ensure cryptographic boundary security (users from Tenant A cannot authenticate into Tenant B).
-- Postrust now has a component-level lifecycle controller in Management API: `pausePostrust`, `resumePostrust`, `statusPostrust`, and `restartPostrust`.
-- Desired state is stored per project in dedicated `projects.postrust_*` metadata columns and is reconciled to actual systemd state in the runtime worker.
-- Postrust-only lifecycle actions do not restart GoTrue, so REST-only repairs do not disturb authentication traffic.
+## 3. Pingap API-Driven Edge Gateway (`crates/pingap-edge`)
 
-In SupAuth shared mode:
+Pingap runs as a managed systemd service configured atomically via the Pingap Edge Gateway Admin API (never by hand-editing production `pingap.toml`):
 
-- only the owner project can manage users, providers, OAuth clients, MFA, SSO, email templates, hooks, rate limits, and other GoTrue configuration
-- dependent Studio projects expose local RLS policy management, but hide and server-side block GoTrue user/configuration pages
-- service status points to `supacloud-gotrue@<owner-ref>` and is read-only from dependent projects; project-wide start/stop/restart does not control the shared owner runtime
-- local project databases remain the authority for business data, project membership, profiles, and RLS; application tables should reference the verified JWT `sub` as an external identity rather than treating local `auth.users` as the user authority
-- disabling shared mode restores per-project GoTrue only after the operator has planned user/config migration; SupaCloud does not silently copy global users into tenant databases
-- the owner must use ES256 or RS256 signing so dependents can verify public JWKS without receiving the owner's private key; enabling shared mode with HS256-only owner signing is rejected
-- shared dependents use only the SupAuth owner plus their legacy API-key verification material; a dependent `third_party_auth` issuer is not admitted while shared mode is enabled because Postrust cannot bind payload claims to key provenance
-- official Realtime tenant auth currently accepts a single HS256 secret rather than JWKS, so authenticated Realtime subscriptions are explicitly unsupported for shared dependents until the upstream runtime supports asymmetric JWKS
+- Publishes per-project hostnames, ACME/Lego on-demand TLS certificates, CORS headers, security response headers, and programmable per-project rate-limit tiers (`PUT /v1/projects/:ref/gateway/rate-limit`).
+- Enables negotiated `zstd`/`gzip` compression on REST/GraphQL payloads (`>= 1 KiB`) while preserving streaming semantics on Auth, Storage uploads, Functions SSE/NDJSON, AI SSE token streams, and Realtime WebSockets.
+- Serves static frontend releases directly from `file_server` backed by precompressed `br`/`zstd`/`gzip` assets, optional `.avif`/`.webp` sidecars (`Vary: Accept`), and kernel page cache, controlled per project via `disabled` | `public_versioned` | `public` `Cache-Control` policies.
+- Applies dedicated `media_heavy` rate-limit caps (`20/s`, `300/m`, `5000/h`) on `/storage/v1/render/pdf/*` and `/storage/v1/render/video/*` when project rate limiting is active.
 
-This prevents duplicate authentication authorities and avoids exposing the shared global user directory through every tenant's Studio panel.
+## 4. Per-Tenant Postrust, GoTrue & SupAuth Shared Mode
 
-### 2. Pingap API-Driven Gateway ⭐ Implemented
-Pingap runs as a native systemd service, fully managed via the Pingap Edge Gateway Admin API:
-- `GatewayService.ensureServiceAndRoute()` creates/updates Pingap routes per tenant.
-- Per-route CORS, rate-limiting, auth forwarding, and websocket behavior are rendered dynamically into JSON config.
-- Global Automatic HTTPS, security response headers, and TLS issuance policy are configured at the gateway level.
-- **Programmable Rate Limiting**: Per-tenant rate limits can be set via `PUT /v1/projects/:ref/gateway/rate-limit` (supports tier presets or custom second/minute/hour values).
-- Safe delivery optimization is enabled by default at the gateway boundary: REST/GraphQL responses and opaque API-key variants use Pingap `zstd`/`gzip` encoding for responses of at least 1 KiB. Auth, Storage uploads/downloads, Functions, Realtime, and streaming routes keep their existing transport behavior.
-- Static frontend routes and custom static routes serve precompressed sidecars (`br`/`zstd`/`gzip`) directly from `file_server` backed by the kernel page cache and fall back to negotiated response encoding, without a secondary Pingap HTTP cache plugin. Hashed `/_app/*` and `/assets/*` files emit `Cache-Control: public, max-age=<ttl>, immutable` by default; a project can opt into `public` or `disabled` browser cache policies from Web Console **Settings → Delivery optimization** (`GET/PATCH /v1/projects/:ref/config/delivery-optimization`). Missing static assets (`404`), HTML documents (`no-cache`), and the release pointer (`no-store`) remain revalidated or uncached. Negotiated `.avif`/`.webp` sidecars emit matching asset `Cache-Control` and `Vary: Accept`.
-- Storage media render routes (`/storage/v1/render/*`) delegate transform caching and object-deletion/quarantine invalidation directly to the Storage/Image data plane (`image-gateway` and `TransformCacheService`) rather than a gateway-tier disk cache. When project rate limiting is enabled, heavy PDF and video render endpoints (`/storage/v1/render/pdf/*` and `/storage/v1/render/video/*`) remain protected by a dedicated `media_heavy` Pingap `rate_limit` subroute (`20/s`, `300/m`, `5000/h` caps).
-- The gateway does not rewrite arbitrary HTML, JavaScript, or authenticated responses. Build-time asset optimization and explicit CDN or image transformation policies remain opt-in.
-- No manual config editing or daemon reload workflow — all changes take effect via Admin API publishing.
+- **Postrust (`supacloud-postrust@<ref>.service`)**: Connects to `supa_<ref>` as `authenticator_<ref>` and switches into `anon`, `authenticated`, or `service_role` via `SET LOCAL ROLE`. Component desired state (`pause`, `resume`, `restart`, `status`) reconciles independently without disturbing GoTrue sessions.
+- **Local Auth Mode (default)**: Each project runs an isolated GoTrue `v2.200.0` instance against `supa_<ref>.auth` with its own encrypted `JWT_SECRET`.
+- **SupAuth Shared Mode (`SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>`)**: One designated owner project manages users/providers/OAuth 2.1 clients and signs JWTs with asymmetric **ES256 or RS256** (HS256-only owners are rejected). Dependent projects route `/auth/v1` to the owner, block GoTrue mutations in Studio, verify tokens via public JWKS, and keep local `supa_<ref>` databases authoritative for business tables, memberships, and RLS.
 
-### 3. Storage API
-SupaCloud serves Supabase-compatible Storage through the storage compatibility routes. The public gateway tries the Management API first and, if that listener refuses the connection, uses the storage data-plane process on `STORAGE_DATA_PLANE_INTERNAL`. Binary data is written to the configured physical backend, while metadata is written to the tenant database with Row Level Security context applied. This process split is not a standby database.
+## 5. Data Gateway, AI Gateway, JIT Access & Worker Supervisor
 
-Current safeguards:
+- **`supacloud-data-gateway` (`127.0.0.1:9112`)**:
+  - Evaluates lock-free signed tenant snapshots (`arc-swap`), verifies JWTs and constant-time `sb_*` opaque API keys, and routes synchronous Edge Functions (`30 MiB` body cap) plus direct `202 Accepted` PGMQ background admissions.
+  - Hosts the private `pgredis` L1 + `LISTEN/NOTIFY` cache and rate-limit plane ([pgredis-runtime.md](pgredis-runtime.md)).
+  - Enforces distributed leases (`/v1/projects/:ref/locks/{acquire,renew,release}`) and 4-state idempotency barriers (`/v1/projects/:ref/idempotency/{begin,complete,fail}`) with monotonic `fencing_token`, SSE tailing (`/v1/projects/:ref/tail`), deployment-addressed Pages previews (`/frontend/v1/projects/:ref/deployments/:id/*`), and SSH-free remote dev sessions (`/v1/projects/:ref/dev-sessions`).
+  - Serves Storage, atomic signed uploads, TUS resumable uploads, vector buckets, and zero-fallback project S3 bindings ([image-service-imgproxy-compatibility.zh-CN.md](image-service-imgproxy-compatibility.zh-CN.md)).
+- **Built-In Rust AI Gateway (`crates/ai-gateway` mounted in `data-gateway`)**:
+  - Exposes project-scoped (`/ai/v1/projects/:ref/{chat/completions,responses,messages,embeddings,models}`) and SHA-256 Virtual-Key (`/v1/{chat/completions,responses,messages,embeddings,models}`) endpoints.
+  - Translates across OpenAI Chat/Responses, Anthropic Messages (tools, multimodal, thinking, prompt cache), and Gemini wire protocols with weighted key pools, failure-class circuit breakers, bidirectional TPM rate reconciliation, zero-buffering SSE usage taps, async shadow mirroring, and bounded `pre_request` / `post_response` governance hooks.
+- **Just-In-Time Database Gateway (`crates/jit-gateway`)**:
+  - Grants audited, time-bounded, CIDR-allowlisted (`AllowedNetworksInput`) temporary PostgreSQL proxy bindings with wake-on-connect (`wake_proxy`) and automatic TTL revocation so engineers never share static database passwords.
+- **`supacloud-worker-supervisor` (`127.0.0.1:9114`)**:
+  - Supervises Edge Worker pools (`Loading -> Initializing -> Ready -> Draining -> Destroying -> Closed | Quarantined`), `429` fair-share backpressure, compatibility epochs, Async Background Functions + DLQ, Scheduled Cron/One-Shot jobs, and `v1=` HMAC-SHA256 Webhook Outbox delivery ([edge-runtime-guide.md](edge-runtime-guide.md)).
 
-- tenant resolution is derived from trusted project headers, API keys, or host routing and rejects mismatches
-- signed upload URLs are one-time tokens consumed atomically before accepting the upload body
-- object size metadata is cast defensively so malformed metadata cannot break dashboard or list queries
-- upload and move paths can register compensation cleanup for newly written physical objects when metadata persistence fails
+## 6. PostgreSQL Isolation & Cluster Role Boundaries
 
-### 4. Real-Time Features ⭐ Implemented
-
-| Feature | Protocol | Description |
-|---------|----------|-------------|
-| **SSE Log Stream** | `text/event-stream` | `GET /v1/projects/:ref/logs/stream` — real-time `journalctl --follow` streaming, per-tenant max 5 connections |
-| **WebSocket Tasks** | `ws://` | `ws://host/ws/tasks` — real-time task progress broadcast from TaskWorker |
-| **DB Graceful Degradation** | HTTP | `503 + Retry-After` on transient DB failures, exponential backoff retry (100ms → 400ms → 1600ms) |
-
-### 5. Dashboard And Storage Hot Paths
-
-The Web Console project dashboard uses `GET /v1/projects/:ref/dashboard/summary` for the initial aggregate view. The endpoint caches short-lived dashboard metrics and keeps partial failures isolated, which avoids issuing many tenant SQL queries from the browser hot path.
-
-Storage object listing is paginated and sorted in SQL rather than loading full object sets into application memory.
-
-### 6. Realtime API & Admin Console
-- **Realtime (Rust gateway)**: The hosted default. It consumes each tenant's logical replication slot. `SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir rollback and is not started otherwise. Recommended to remain a shared premium feature or require dedicated high-tier clusters.
-- **Web Console (SVAdmin Hybrid Mount)**: The central dashboard (`web-console`) is fully multi-tenant aware via URL routing parameter `[ref]`. It acts as the Host/SuperAdmin dashboard, but internally relies on the `@svadmin/core` `DataProvider`. When standard CRUD is requested (e.g. Auth Users or DB Tables), the root `+layout.svelte` dynamically bridges SvelteKit routing into SVAdmin's resources array.
-  - This allows the UI to render `svadmin` `<AutoTable>` and `useList` hooks seamlessly while hitting RESTful routes securely proxied to the tenant specific GoTrue / Postrust instances via the Pingap gateway.
-
-### 7. Edge Function Preheating ⭐ Implemented
-When a function is deployed via the Management API:
-1. `Bun.build()` bundles the source into a self-contained `.js`
-2. `invalidateCache()` evicts the old version from Worker thread caches
-3. `POST /preheat/:ref/:slug` → Worker imports the module ahead of time
-4. A later request can reuse that LRU entry and skip the import. This is not an unconditional 0ms cold start. A cache miss, worker retirement, or process restart still pays import and scheduling latency. Cold-start time is not a measured production SLO.
-
-### 8. Private Cache Data Plane ⭐ Implemented
-
-- `pgredis-runtime` owns per-tenant PostgreSQL pools and bounded L1 caches; cross-tenant Worker singletons own neither.
-- Edge Workers call a stable `globalThis.SupaCloud.pgredis` facade. The parent runtime injects only a short-lived, project-scoped capability for the active request.
-- Tenant database credentials are loaded from the dedicated, runtime-owned `/etc/supabase/pgredis-tenants/<ref>_pgredis.env` files and must use the matching `role_<ref>` role; Edge Runtime never mounts this directory.
-- Mutations and invalidation notifications commit in the same PostgreSQL transaction. Reconnect clears the tenant L1 before reads resume.
-- Web Console operations go through the authenticated Management API proxy. The browser never receives the internal service token or connects to the private runtime port (Docker `9010`, systemd default `9011`); the proxy exposes bounded platform/project status, exact-key operations, and a project-ref-confirmed namespace flush.
-- Namespace flush deletes cached rows and emits the `clearNamespace` invalidation in one PostgreSQL transaction, then clears that runtime instance's L1 only after commit.
-- The service has no Pingap route or host port and does not implement queues or platform rate limiting. PGMQ and Pingap remain the sole owners of those capabilities.
-
-## Additional Issues Found
-
-### authenticator Role CONNECT Privilege
-
-`DatabaseService` creates the project `authenticator_<ref>` role and grants `CONNECT` on that project's database. Postrust needs this. The same provision revokes `CONNECT` from `PUBLIC` and from `supabase_realtime_admin`.
-
-### What is actually isolated
-
-- Each project has its own database (`supa_<ref>`), login role (`role_<ref>`), and Postrust authenticator (`authenticator_<ref>`).
-- `anon`, `authenticated`, and `service_role` are cluster-global `NOLOGIN` roles. Postrust switches into them with `SET ROLE` after connecting as that project's authenticator. Renaming them per project would be a breaking migration for the PostgREST-compatible runtime, GoTrue, and RLS policies, and this release does not do it.
-- Pigsty HBA admits loopback `authenticator_<ref>` and `role_<ref>` only when that login is a member of the NOLOGIN role named exactly as the database (`samerole`), then rejects other loopback logins of those name patterns. PostgreSQL still matches the user and database fields separately, so an older `/^supa_/` regex does not pair them. Pigsty owns `pg_hba.conf` and can regenerate an unpaired pattern; re-apply with `ensure_pigsty_tenant_hba_rule` after the membership grant. The `CONNECT` grant remains a second, weaker control. See the [operator checklist](self-hosted-stable-baseline.md).
-- `supabase_auth_admin` and `supabase_admin` are still cluster-global `LOGIN` roles that use the cluster database password and are granted `CONNECT` on every tenant database. GoTrue connects as `supabase_auth_admin`. Realtime CDC connects as `supabase_admin`. A leaked cluster password can therefore open every tenant database as those roles. Per-project passwords for those role names are impossible: a PostgreSQL role has one password for the whole cluster. `GET /v1/system/cluster-login-audit` and `log_connections` record which of these roles connected where. That audit is not isolation.
-- The share of production websocket traffic on the Realtime listener (port 4000, Rust gateway by default) is uncounted. Record it in the [stable baseline measurement table](self-hosted-stable-baseline.md). Do not state a percentage until that row is filled. Merging the installer default is not a production cutover.
-- The shared Edge Runtime is one process and one trust domain. A function heap budget is a soft completion-time limit, not a sandbox and not per-project process or cgroup isolation.
-
-### Disk Space Pre-Check
-
-`DatabaseService` checks available disk space before creating databases, preventing WAL write failures that can crash the entire Patroni cluster.
+- **Per-Tenant `CONNECT` & Pigsty HBA `samerole` Pairing**: Provisioning revokes `CONNECT` on `supa_<ref>` from `PUBLIC` and `supabase_realtime_admin`, grants non-inheriting membership in a `NOLOGIN` role named `supa_<ref>` to `authenticator_<ref>` and `role_<ref>`, and enforces `db: samerole` plus reject rules in `pg_hba.conf` (`ensure_pigsty_tenant_hba_rule`).
+- **Cluster-Global `LOGIN` Audit**: Upstream GoTrue (`supabase_auth_admin`) and Realtime CDC (`supabase_admin`) require cluster-wide login names sharing one cluster password. `GET /v1/system/cluster-login-audit` audits active sessions while shell helpers strip `PGPASSWORD` / `POSTGRES_PASSWORD` and redact connection URIs.

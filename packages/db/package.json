@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/db",
-  "version": "0.42.2",
+  "version": "0.45.2",
   "description": "Database governance layer for SupaCloud: RLS policies, RPC functions and grants as first-class resources, with manifest/catalog reconciliation",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,6 +24,14 @@
       "types": "./dist/command-bun.d.ts",
       "import": "./dist/command-bun.js"
     },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
+    },
+    "./governance": {
+      "types": "./dist/governance.d.ts",
+      "import": "./dist/governance.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
@@ -33,18 +41,6 @@
       "supacloud-source": "./src/typescript.ts",
       "types": "./dist/typescript.d.ts",
       "import": "./dist/typescript.js"
-    },
-    "./zenstack": {
-      "types": "./dist/zenstack.d.ts",
-      "import": "./dist/zenstack.js"
-    },
-    "./bun-dialect": {
-      "types": "./dist/bun-dialect.d.ts",
-      "import": "./dist/bun-dialect.js"
-    },
-    "./model": {
-      "types": "./dist/model.d.ts",
-      "import": "./dist/model.js"
     },
     "./model-contract": {
       "types": "./dist/model-contract.d.ts",
@@ -66,7 +62,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/typescript.ts src/command-bun.ts src/model.ts src/model-cli.ts src/model-contract.ts src/rpc-boundary.ts src/zenstack.ts src/bun-dialect.ts src/sql-analysis.ts src/sql-impact-cli.ts src/source-contracts.ts src/source-contracts-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/contracts --external @supacloud/db-zenstack --external @supacloud/db-zenstack/model --external @supacloud/db-zenstack/cli --external libpg-query --external typescript --external 'typescript/*'",
+    "build:js": "bun build src/index.ts src/runtime.ts src/governance.ts src/typescript.ts src/command-bun.ts src/model-contract.ts src/rpc-boundary.ts src/sql-analysis.ts src/sql-impact-cli.ts src/source-contracts.ts src/source-contracts-cli.ts --root src --outdir dist --target node --external bun --external @supacloud/contracts --external @supacloud/db-zenstack/model --external libpg-query --external typescript --external 'typescript/*'",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",
@@ -101,7 +97,7 @@
     "typescript": "7.1.2"
   },
   "peerDependencies": {
-    "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0"
+    "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0"
   },
   "overrides": {
     "@supacloud/contracts": "file:../contracts",

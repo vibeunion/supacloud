@@ -3,13 +3,17 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseGovernanceOptions, Diagnostic } from "./types";
 
+/**
+ * Configuration validation lives in the compiler entry without importing `@supacloud/db`.
+ * Keep `@supacloud/db` behind the database-governance execution boundary.
+ */
 export function assertDatabaseGovernance(value: unknown): asserts value is DatabaseGovernanceOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid databaseGovernance configuration.");
   const entry = value as Record<string, unknown>;
   const rpcBoundary = entry["rpcBoundary"];
   const validRpcBoundary = rpcBoundary === undefined || (
     rpcBoundary !== null && typeof rpcBoundary === "object" && !Array.isArray(rpcBoundary)
-    && Object.keys(rpcBoundary).every(key => ["registry", "catalog", "legacy"].includes(key))
+    && Object.keys(rpcBoundary).every(key => ["registry", "catalog"].includes(key))
     && Object.values(rpcBoundary as Record<string, unknown>).length > 0
     && Object.values(rpcBoundary as Record<string, unknown>).every(path =>
       typeof path === "string" && path.trim() !== "" && !path.includes("\\") && !path.startsWith("/"))
@@ -18,10 +22,9 @@ export function assertDatabaseGovernance(value: unknown): asserts value is Datab
     || (entry["ownership"] !== undefined && entry["ownership"] !== "off"
       && entry["ownership"] !== "assist" && entry["ownership"] !== "enforce")
     || (entry["catalogWarnings"] !== undefined && entry["catalogWarnings"] !== "warn" && entry["catalogWarnings"] !== "error")
-    || Object.keys(entry).some(key => !["mode", "ownership", "catalogWarnings", "projectRoot", "moduleFile", "databaseUrl", "databaseUrlEnv", "schemas", "rpcBoundary"].includes(key))
-    || ["projectRoot", "moduleFile", "databaseUrl", "databaseUrlEnv"].some(key =>
-      entry[key] !== undefined && (typeof entry[key] !== "string" || !entry[key].trim()))
-    || (entry["databaseUrlEnv"] !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(entry["databaseUrlEnv"])))
+    || Object.keys(entry).some(key => !["mode", "ownership", "catalogWarnings", "projectRoot", "moduleFile", "databaseUrl", "schemas", "rpcBoundary"].includes(key))
+    || ["projectRoot", "moduleFile", "databaseUrl"].some(key =>
+      entry[key] !== undefined && (typeof entry[key] !== "string" || !(entry[key] as string).trim()))
     || (entry["schemas"] !== undefined && (!Array.isArray(entry["schemas"]) || !entry["schemas"].length
       || !entry["schemas"].every(schema => typeof schema === "string" && schema.trim())))
     || !validRpcBoundary) {

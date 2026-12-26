@@ -1,1949 +1,104 @@
-/**
- * Zero-Elysia native `Bun.serve({ routes })` host adapter for `@supacloud/compiler` modules.
- *
- * Designed specifically for Bun 1.5+ AOT (`bun build --compile --aot --trim`) and lightweight
- * single-binary deployments:
- * - Zero runtime imports from `"elysia"` or `"exact-mirror"`, eliminating all
- *   `new Function()` route-compilation closures so `bun build --compile --aot --trim`
- *   emits 100% native machine code without falling back to JSC's bytecode interpreter.
- * - Dispatches exact and `:param` routes directly through Bun's C++/Rust
- *   `Bun.serve({ routes })` table when started as an HTTP server, and provides
- *   a deterministic in-memory segment/wildcard matcher on `.fetch(request)` for
- *   unit tests, `supacloud-standalone`, and embedded Function execution.
- * - Prioritizes build-time static HTTP `params`/`query` decoders (`route.decoders`),
- *   build-time TypeBox `Code()` validators (`route.validators` & `job.validators`),
- *   and single-pass JSON response serializers (`route.serializers`), falling back
- *   to the zero-eval TypeBox `Value.Check` interpreter (or Standard Schema v1) when
- *   only runtime schema objects are attached.
- * - Natively executes declarative `httpPolicies` (`createHttpPolicySuite`, rate limits,
- *   private response cache, body size limits), read-only OpenAPI/GraphQL `documentation`
- *   endpoints, Terminus-style `/health/live` & `/health/ready` `healthProbes`, and
- *   W3C `traceparent` / OTLP `telemetry` without Elysia plugins.
- */
-import type { TSchema } from "typebox";
-import { HasCodec, Value } from "typebox/value";
-import type {
-  CommandRuntimeGovernance,
-  CommandRuntimeInvocation,
-  CommandRuntimeMiddleware,
-} from "@supacloud/app";
-import { requireFeatureRequestContext } from "@supacloud/app/core";
+import { executionTrace, freezeAspectData, invokeAspect, observeExecution } from "@supacloud/app/execution";
+import { PendingWorkCapacityError, PendingWorkRegistry, PendingWorkTimeoutError } from "@supacloud/app/pending-work";
+import { buildBunNativeDocumentationRoutes, buildBunNativeHealthProbeRoutes } from "./mounts.js";
+import { runCompiledEffect, runCompiledEffectSyncOrAsync } from "./effect.js";
+import { compileHttpPoliciesFor } from "./http-policy.js";
+import { beginHttpRequestTelemetry, createSupaCloudRequestContext, type HttpTelemetryEvent } from "./runtime-core.js";
 import {
-  composeAspects as composeApplicationAspects,
-  executionTrace,
-  freezeAspectData,
-  invokeAspect,
-  observeExecution,
-  type ExecutionObserver,
-} from "@supacloud/app/execution";
-import {
-  PendingWorkCapacityError,
-  PendingWorkRegistry,
-  PendingWorkTimeoutError,
-} from "@supacloud/app/pending-work";
-import { commandFailureMetadata, type ErrorMetadata } from "@supacloud/contracts";
-import {
-  buildBunNativeDocumentationRoutes,
-  buildBunNativeHealthProbeRoutes,
-} from "./mounts.js";
-import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
-import type {
-  ApplicationDocumentationOptions,
-  DocumentationSource,
-  GraphqlDocumentationOptions,
-  OpenApiDocumentationOptions,
-  HealthCheckGraphLike,
-  HealthIndicatorCheckResult,
-  HealthIndicatorCheckStatus,
-  HealthIndicatorLike,
-  HealthProbeFn,
-  HealthProbePluginOptions,
-} from "./mounts.js";
-import {
-  runCompiledEffect,
-  runCompiledEffectSyncOrAsync,
-  type CompiledEffectDescriptor,
-  type SupaCloudEffectRuntime,
-} from "./effect.js";
-import {
-  compileHttpPoliciesFor,
-  HttpPolicyConfigurationError,
-  type HttpPolicyContextFor,
-  type HttpPolicyDeclaration,
-  type HttpPolicyFor,
-  type HttpPolicyMinimalHttpContext,
-  type HttpPolicyRegistryFor,
-  type HttpPolicyResponseContextFor,
-} from "./http-policy.js";
-import {
-  createPostgresHttpPolicyStores,
-  HTTP_POLICY_STORE_SQL,
-  type HttpPolicyDatabase,
-} from "./http-policy-postgres.js";
-import {
-  createMemoryHttpCacheStore,
-  createMemoryHttpRateLimitStore,
-  type HttpCacheEntry,
-  type HttpCacheStore,
-  type HttpRateLimitResult,
-  type HttpRateLimitStore,
-} from "./http-policy-stores.js";
-import {
-  createBodyLimitPolicy,
-  createHttpPolicySuite,
-  type BodyLimitPolicyOptions,
-  type BuiltinHttpPolicyDeclaration,
-  type HttpPolicySuiteOptions,
-} from "./http-policy-suite.js";
-import {
-  createSupAuthRequestContext,
-  type SupAuthAccess,
-  type SupAuthContextOptions,
-  type SupAuthIdentity,
-  type SupAuthRequestContext,
-} from "./identity.js";
-import {
-  ApplicationError,
-  beginHttpRequestTelemetry,
-  createOtlpHttpTelemetryObserver,
-  createSupaCloudRequestContext,
-  EXECUTION_ID_HEADER,
-  httpRequestId,
-  httpTraceContext,
-  IDEMPOTENCY_KEY_HEADER,
-  isPublicApplicationError,
-  requireTrustedIdentity,
-  VERIFIED_JWT_SUBJECT_HEADER,
-  type ApplicationErrorOptions,
-  type HttpTelemetryEvent,
-  type HttpTelemetryObserver,
-  type HttpTraceContext,
-  type PublicApplicationError,
-  type SupaCloudRequestContext,
-  type TrustedRequestIdentity,
-} from "./runtime-core.js";
-
-export {
-  ApplicationError,
-  createBodyLimitPolicy,
-  createHttpPolicySuite,
-  createMemoryHttpCacheStore,
-  createMemoryHttpRateLimitStore,
-  createOtlpHttpTelemetryObserver,
-  createPostgresHttpPolicyStores,
-  createSupaCloudRequestContext,
-  createSupAuthRequestContext,
-  EXECUTION_ID_HEADER,
-  HTTP_POLICY_STORE_SQL,
-  HttpPolicyConfigurationError,
-  httpRequestId,
-  httpTraceContext,
-  IDEMPOTENCY_KEY_HEADER,
-  requireTrustedIdentity,
-  VERIFIED_JWT_SUBJECT_HEADER,
-  type ApplicationDocumentationOptions,
-  type ApplicationErrorOptions,
-  type BodyLimitPolicyOptions,
-  type BuiltinHttpPolicyDeclaration,
-  type DocumentationSource,
-  type GraphqlDocumentationOptions,
-  type HealthCheckGraphLike,
-  type HealthIndicatorCheckResult,
-  type HealthIndicatorCheckStatus,
-  type HealthIndicatorLike,
-  type HealthProbeFn,
-  type HealthProbePluginOptions,
-  type HttpCacheEntry,
-  type HttpCacheStore,
-  type HttpPolicyContextFor as BunNativeHttpPolicyContext,
-  type HttpPolicyDatabase,
-  type HttpPolicyDeclaration,
-  type HttpPolicyFor as BunNativeHttpPolicy,
-  type HttpPolicyMinimalHttpContext,
-  type HttpPolicyRegistryFor as BunNativeHttpPolicyRegistry,
-  type HttpPolicyResponseContextFor as BunNativeHttpPolicyResponseContext,
-  type HttpPolicySuiteOptions,
-  type HttpRateLimitResult,
-  type HttpRateLimitStore,
-  type HttpTelemetryEvent,
-  type HttpTelemetryObserver,
-  type HttpTraceContext,
-  type OpenApiDocumentationOptions,
-  type PublicApplicationError,
-  type SupaCloudRequestContext,
-  type SupAuthAccess,
-  type SupAuthContextOptions,
-  type SupAuthIdentity,
-  type SupAuthRequestContext,
-  type TrustedRequestIdentity,
-};
-
-export {
-  BUN_NATIVE_HTTP_METHODS,
-  createBunNativeRouter,
-  type BunNativeCompiledPatternSegment,
-  type BunNativeHttpMethod,
-  type BunNativeRouteHandler,
-  type BunNativeRouter,
-  type BunNativeRouterContext,
-  type BunNativeRouterOptions,
-  type BunNativeRouterRouteOptions,
-  type ExtractBunNativeRouteParams,
-  type TypedValueValidator,
-} from "./router.js";
-
-export type CompiledValueValidator = (value: unknown) => boolean;
-export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
-export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
-export type CompiledHeadersDecoder = (
-  headersInput: Headers | Readonly<Record<string, unknown>>,
-) => Record<string, unknown> | undefined;
-export type CompiledCookieDecoder = (
-  cookieInput: string | null | undefined | Readonly<Record<string, unknown>>,
-) => Record<string, unknown> | undefined;
-export type CompiledResponseSerializer = (value: unknown, normalize?: boolean) => string | undefined;
-
-export interface CompiledRouteValidators {
-  readonly body?: CompiledValueValidator;
-  readonly params?: CompiledValueValidator;
-  readonly query?: CompiledValueValidator;
-  readonly headers?: CompiledValueValidator;
-  readonly cookie?: CompiledValueValidator;
-  readonly response?: CompiledValueValidator;
-  readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
-  readonly sse?: CompiledValueValidator | Readonly<Record<string, CompiledValueValidator>>;
-  readonly ndjson?: CompiledValueValidator;
-}
-
-export interface CompiledRouteDecoders {
-  readonly params?: CompiledParamsDecoder;
-  readonly query?: CompiledQueryDecoder;
-  readonly headers?: CompiledHeadersDecoder;
-  readonly cookie?: CompiledCookieDecoder;
-}
-
-export interface CompiledRouteSerializers {
-  readonly response?: CompiledResponseSerializer;
-  readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
-  readonly sse?: CompiledResponseSerializer | Readonly<Record<string, CompiledResponseSerializer>>;
-  readonly ndjson?: CompiledResponseSerializer;
-}
-
-export interface CompiledJobValidators {
-  readonly input?: CompiledValueValidator;
-  readonly output?: CompiledValueValidator;
-}
-
-export type BunNativeControllerInvokerTarget = Record<string, (...args: unknown[]) => unknown> & object;
-
-export interface BunNativeAspectContext {
-  kind: "route" | "command" | "job";
-  name: string;
-  input: unknown;
-  request?: Request;
-  requestContext?: unknown;
-  scope?: Record<string, unknown>;
-  services?: Record<string, unknown>;
-  metadata?: unknown;
-}
-
-export type BunNativeAspect = (
-  context: BunNativeAspectContext,
-  next: () => unknown | Promise<unknown>,
-) => unknown | Promise<unknown>;
-
-export type BunNativeAspectPipeline = (
-  context: BunNativeAspectContext,
-  next: () => unknown | Promise<unknown>,
-  observe?: (stage: string, run: () => unknown | Promise<unknown>) => unknown | Promise<unknown>,
-) => unknown | Promise<unknown>;
-
-export interface BunNativeCompiledRoute {
-  parse?: "none";
-  allowDeleteBody?: true;
-  title?: string;
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
-  path: string;
-  handler: string;
-  data?: Record<string, unknown>;
-  body?: unknown;
-  params?: unknown;
-  query?: unknown;
-  headers?: unknown;
-  cookie?: unknown;
-  validators?: CompiledRouteValidators;
-  decoders?: CompiledRouteDecoders;
-  serializers?: CompiledRouteSerializers;
-  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
-  response?: unknown;
-  responses?: Record<string | number, unknown>;
-  sse?: unknown;
-  ndjson?: unknown;
-  effect?: CompiledEffectDescriptor;
-  effectMode?: "simple";
-  contract?: {
-    body?: "framework" | "domain";
-    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
-    evidence?: string;
-  };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
-  nativeResponse?: boolean;
-  paramTransforms?: Record<string, "number" | "boolean" | "string">;
-  paramDefaults?: Record<string, unknown>;
-  queryTransforms?: Record<string, "number" | "boolean" | "string">;
-  queryDefaults?: Record<string, unknown>;
-  invoker?: <Controller extends BunNativeControllerInvokerTarget>(
-    controller: Controller,
-    request: {
-      params?: Record<string, unknown>;
-      query?: Record<string, unknown>;
-      body?: unknown;
-      headers?: Record<string, unknown>;
-      cookie?: Record<string, unknown>;
-      context?: unknown;
-    },
-  ) => Promise<unknown> | unknown;
-  directInvoker?: <Controller extends BunNativeControllerInvokerTarget>(
-    controller: Controller,
-    context: unknown,
-  ) => Promise<unknown> | unknown;
-  directInvokerFast?: (
-    controller: Record<string, unknown>,
-    handler: (...args: unknown[]) => unknown,
-    context: unknown,
-  ) => unknown | Promise<unknown>;
-  directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;
-  directInvokerPositional?: (
-    controller: Record<string, unknown>,
-    handler: (...args: unknown[]) => unknown,
-    params: Record<string, unknown>,
-    query: Record<string, unknown>,
-    headers: Record<string, unknown>,
-    cookie: Record<string, unknown>,
-    body: unknown,
-  ) => unknown | Promise<unknown>;
-  executionMode?: "direct" | "pipeline";
-  command?: string;
-  permission?: string;
-  auth?: "public" | "authenticated" | "permission";
-  idempotency?: "required" | "none";
-  aspects?: BunNativeAspect[];
-  aspectPipeline?: BunNativeAspectPipeline;
-}
-
-export interface BunNativeCompiledCommandBranch {
-  when: string;
-  rpc: string;
-  transaction?: "required" | "none" | string;
-  audit?: string;
-  idempotency?: "required" | "none" | string;
-  boundary?: "database" | "external";
-}
-
-export interface BunNativeCompiledCommand {
-  rpc?: string;
-  branches?: readonly BunNativeCompiledCommandBranch[];
-  branchesFallback?: "reject" | "command";
-  className: string;
-  name: string;
-  permission?: string;
-  transaction?: "required" | "none" | string;
-  audit?: string;
-  idempotency?: "required" | "none" | string;
-  tenantScope?: "required" | "none" | string;
-  aspects?: BunNativeAspect[];
-  aspectPipeline?: BunNativeAspectPipeline;
-}
-
-export interface BunNativeCompiledJob {
-  className: string;
-  name: string;
-  serviceKey: string;
-  scope: "application" | "request" | "job";
-  input?: unknown;
-  output?: unknown;
-  schemaKinds?: Partial<Record<"input" | "output", "opaque" | "declared">>;
-  validators?: CompiledJobValidators;
-  mode?: "task" | "workflow";
-  timeoutSec?: number;
-  maxAttempts?: number;
-  idempotency?: "required" | "none";
-  tenantScope?: "required" | "none" | string;
-  aspects?: BunNativeAspect[];
-  aspectPipeline?: BunNativeAspectPipeline;
-}
-
-export interface BunNativeJobInvocation {
-  readonly job: BunNativeCompiledJob;
-  readonly input: unknown;
-  readonly requestContext: unknown;
-  readonly scope?: Record<string, unknown>;
-  readonly services: Record<string, unknown>;
-}
-
-export type BunNativeJobExecutor = (
-  invocation: BunNativeJobInvocation,
-  next: () => unknown | Promise<unknown>,
-) => unknown | Promise<unknown>;
-
-export interface BunNativeCompiledController {
-  path: string;
-  serviceKey: string;
-  scope: "application" | "request" | "job";
-  routes: BunNativeCompiledRoute[];
-}
-
-export type BunNativeRouteRegistrar = (
-  controller: BunNativeCompiledController,
-  route: BunNativeCompiledRoute,
-  path: string,
-) => void;
-
-export interface BunNativeCompiledModule {
-  name: string;
-  createServices(
-    deps: Record<string, unknown>,
-    imported: Record<string, Record<string, unknown>>,
-  ): Record<string, unknown>;
-  initializeServices?(services: Record<string, unknown>): Promise<void>;
-  destroyServices?(services: Record<string, unknown>): Promise<void>;
-  createRequestScope?(
-    services: Record<string, unknown>,
-    ctx: unknown,
-    imported?: Record<string, Record<string, unknown>>,
-  ): Record<string, unknown> | Promise<Record<string, unknown>>;
-  destroyRequestScope?(scope: Record<string, unknown>): Promise<void>;
-  createJobScope?(
-    services: Record<string, unknown>,
-    ctx: unknown,
-    imported?: Record<string, Record<string, unknown>>,
-  ): Record<string, unknown> | Promise<Record<string, unknown>>;
-  destroyJobScope?(scope: Record<string, unknown>): Promise<void>;
-  controllers: BunNativeCompiledController[];
-  registerRoutes?(register: BunNativeRouteRegistrar): void;
-  commands?: BunNativeCompiledCommand[];
-  jobs?: BunNativeCompiledJob[];
-  aspects?: BunNativeAspect[];
-  aspectPipeline?: BunNativeAspectPipeline;
-}
-
-export interface BunNativeHttpContext {
-  readonly request: Request;
-  readonly params: Record<string, unknown>;
-  readonly query: Record<string, unknown>;
-  readonly body: unknown;
-  readonly headers: Record<string, string>;
-  readonly cookie: Record<string, string>;
-  readonly context?: unknown;
-  readonly set: {
-    status?: number;
-    headers: Record<string, string | number | string[]>;
-    cookie?: Record<string, unknown>;
-  };
-}
-
-export type BunNativeRequestContextFactory<Value = unknown> = (
-  request: Request,
-  context: BunNativeHttpContext,
-  signal?: AbortSignal,
-) => Value | Promise<Value>;
-
-export interface BunNativeRouteAuthContext {
-  readonly method: BunNativeCompiledRoute["method"];
-  readonly path: string;
-  readonly auth: "authenticated" | "permission";
-  readonly permission?: string;
-  readonly request: Request;
-  readonly requestContext: unknown;
-}
-
-export type BunNativeRouteAuthorizer = (
-  context: BunNativeRouteAuthContext,
-) => void | Promise<void>;
-
-export interface BunNativeErrorContext {
-  readonly request: Request;
-  readonly requestContext: unknown;
-  readonly frameworkCode: string | number | undefined;
-}
-
-export type BunNativeErrorMapper = (
-  error: unknown,
-  context: BunNativeErrorContext,
-) => Response | undefined | Promise<Response | undefined>;
-
-export type BunNativeCommandInvocation = CommandRuntimeInvocation<BunNativeCompiledCommand>;
-export type BunNativeCommandGovernance = CommandRuntimeGovernance<BunNativeCommandInvocation>;
-export type BunNativeCommandExecutor = CommandRuntimeMiddleware<BunNativeCommandInvocation>;
-
-export interface BunNativeApplicationOptions<RequestContext = unknown> {
-  readonly name?: string;
-  readonly modules?: readonly BunNativeCompiledModule[];
-  readonly deps?: Record<string, unknown>;
-  /** Startup-compiled HTTP policies selected by `route.data.httpPolicies` (e.g. `createHttpPolicySuite`). */
-  readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;
-  readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;
-  readonly authorizeRoute?: BunNativeRouteAuthorizer;
-  readonly commandGovernance?: BunNativeCommandGovernance;
-  readonly commandExecutor?: BunNativeCommandExecutor;
-  readonly jobExecutor?: BunNativeJobExecutor;
-  readonly errorMapper?: BunNativeErrorMapper;
-  readonly effectRuntime?: SupaCloudEffectRuntime;
-  readonly onExecution?: ExecutionObserver;
-  /** Zero-Elysia read-only OpenAPI (`/openapi.json`, `/docs`) and GraphQL documentation endpoints. */
-  readonly documentation?: ApplicationDocumentationOptions;
-  /** Zero-Elysia Terminus-style `/health/live` and `/health/ready` health probe endpoints. */
-  readonly healthProbes?: HealthProbePluginOptions;
-  /** Zero-Elysia W3C `traceparent` + `x-request-id` HTTP telemetry observer. */
-  readonly telemetry?: HttpTelemetryObserver;
-  readonly pendingWork?: { capacity?: number; shutdownTimeoutMs?: number };
-  /** Strip undeclared response object properties against TypeBox response schemas (default: true). */
-  readonly normalize?: boolean;
-  /**
-   * Fail closed at startup if any declared non-opaque route or job contract schema
-   * lacks a compile-time static validator/decoder/serializer, preventing runtime fallback.
-   */
-  readonly requireStaticValidators?: boolean;
-  /**
-   * Deep-freeze aspect-wrapped HTTP handler return values before response serialization.
-   * Defaults to `false` to avoid recursive `Object.freeze` traversal on ephemeral JSON payloads.
-   */
-  readonly freezeAspectResults?: boolean;
-  /**
-   * Pre-built immutable static `Response` entries keyed by exact pathname (e.g. `"/robots.txt"`).
-   * Bound directly onto `Bun.serve({ routes })` when telemetry is inactive for zero-JS dispatch.
-   */
-  readonly staticRoutes?: Readonly<Record<string, Response>>;
-  /** Periodic SSE comment keepalive interval in milliseconds (default: 15_000; 0 disables). */
-  readonly sseHeartbeatMs?: number;
-}
-
-export interface BunServerTimeoutLike {
-  timeout?(request: Request, seconds: number): void;
-}
-
-export interface BunNativeServeOptions {
-  readonly hostname?: string;
-  readonly port: number;
-  /** Enable kernel `SO_REUSEPORT` multi-worker socket sharing (supported on Linux). */
-  readonly reusePort?: boolean;
-}
-
-export interface BunNativeServer {
-  readonly url: string;
-  readonly port: number;
-  stop(closeActiveConnections?: boolean): Promise<void>;
-}
-
-export type BunNativeAdhocRouteHandler = (context: {
-  readonly request: Request;
-  readonly params: Record<string, string>;
-}) => unknown;
-
-export interface BunNativeApplication {
-  readonly __supacloud: { readonly routeAware: true };
-  readonly initialized: boolean;
-  readonly destroyed: boolean;
-  readonly pendingWork: PendingWorkRegistry;
-  /** Route map compatible with `Bun.serve({ routes })` for static and `:param` paths. */
-  readonly routes: Readonly<Record<string, Readonly<Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>>>>;
-  readonly fetch: (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>;
-  handle(request: Request, server?: BunServerTimeoutLike): Promise<Response>;
-  get(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
-  post(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
-  put(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
-  patch(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
-  delete(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
-  listen(portOrOptions: number | BunNativeServeOptions): BunNativeServer;
-  readonly executeJob: (name: string, input: unknown, requestContext?: unknown) => Promise<unknown>;
-  readonly start: (options: BunNativeServeOptions) => BunNativeServer;
-  readonly initialize: () => Promise<void>;
-  readonly destroy: () => Promise<void>;
-  readonly waitForIdle: (options?: { timeoutMs?: number; includeBackground?: boolean }) => Promise<void>;
-}
-
-export class BunNativeApplicationError extends ApplicationError {
-  constructor(
-    message: string,
-    options: { status?: number; code?: string; details?: unknown; metadata?: ErrorMetadata } = {},
-  ) {
-    super(message, options);
-  }
-}
-
-// Replaced at compile time by `--define __SUPACLOUD_PURE_AOT__=true` (or `pureAot: true`).
-// When true, Bun's bundler dead-code-eliminates `typebox/value` `HasCodec`, `Value.Check`,
-// and `Value.Clean` fallbacks entirely from standalone binaries.
-declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;
-const IS_PURE_AOT: boolean = typeof __SUPACLOUD_PURE_AOT__ !== "undefined" && __SUPACLOUD_PURE_AOT__ === true;
-
-const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,512}$/u;
-const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
-const RESPONSE_STATUS_PATTERN = /^[1-5]\d{2}$/u;
-const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
-const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
-const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
-const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
-const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
-const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
-const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
-const STATIC_500_JSON_INIT: ResponseInit = Object.freeze({ status: 500, headers: JSON_CONTENT_TYPE_HEADERS });
-const STATIC_400_PARSE_BODY = '{"ok":false,"code":"PARSE_ERROR","message":"Request body could not be parsed"}';
-const STATIC_400_IDEMPOTENCY_BODY = '{"ok":false,"code":"IDEMPOTENCY_KEY_REQUIRED","message":"A valid Idempotency-Key header is required"}';
-const STATIC_404_NOT_FOUND_BODY = '{"ok":false,"code":"NOT_FOUND","message":"Route not found"}';
-const STATIC_405_METHOD_NOT_ALLOWED_BODY = '{"ok":false,"code":"METHOD_NOT_ALLOWED","message":"Method not allowed"}';
-const STATIC_422_VALIDATION_BODY = '{"ok":false,"code":"VALIDATION_ERROR","message":"Request validation failed"}';
-const SHARED_STREAM_ENCODER = new TextEncoder();
-const SSE_CONNECTED_BYTES = SHARED_STREAM_ENCODER.encode(": connected\n\n");
-const SSE_KEEPALIVE_BYTES = SHARED_STREAM_ENCODER.encode(": keepalive\n\n");
-const STATIC_500_RESPONSE_VALIDATION_BODY = '{"ok":false,"code":"RESPONSE_VALIDATION_ERROR","message":"Response validation failed"}';
-const STATIC_500_INTERNAL_BODY = '{"ok":false,"code":"INTERNAL_ERROR","message":"Internal Server Error"}';
-const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
-const EMPTY_UNKNOWN_RECORD: Record<string, unknown> = Object.freeze({});
-const READONLY_EMPTY_SET_STATE: { status?: number; headers: Record<string, string | number | string[]> } =
-  Object.freeze({ headers: EMPTY_STRING_RECORD });
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
-  return value instanceof Promise;
-}
-
-function hasAnyOwnKey(record: Record<string, string | number | string[]>): boolean {
-  for (const key in record) {
-    if (Object.prototype.hasOwnProperty.call(record, key)) return true;
-  }
-  return false;
-}
-
-function safeHeaderValue(value: string | null, maxLength: number): string | undefined {
-  if (!value || value.length > maxLength || /[\u0000-\u001f\u007f]/u.test(value)) {
-    return undefined;
-  }
-  return value;
-}
-
-interface StandardSchemaV1Like {
-  readonly "~standard": {
-    readonly validate: (value: unknown) => { readonly issues?: readonly unknown[] } | Promise<{ readonly issues?: readonly unknown[] }>;
-  };
-}
-
-function isStandardSchema(candidate: unknown): candidate is StandardSchemaV1Like {
-  return isRecord(candidate)
-    && isRecord(candidate["~standard"])
-    && typeof candidate["~standard"]["validate"] === "function";
-}
-
-function checkStandardSchema(
-  schema: StandardSchemaV1Like,
-  value: unknown,
-): boolean | Promise<boolean> {
-  const result = schema["~standard"].validate(value);
-  if (isPromiseLike(result)) {
-    return result.then((resolved) => !resolved.issues || resolved.issues.length === 0);
-  }
-  return !result.issues || result.issues.length === 0;
-}
-
-function isTypeBoxSchema(candidate: unknown): candidate is TSchema {
-  if (!isRecord(candidate)) return false;
-  if (TYPEBOX_KIND in candidate || "~kind" in candidate) return true;
-  return [
-    "type", "properties", "patternProperties", "required", "items", "prefixItems",
-    "anyOf", "oneOf", "allOf", "not", "enum", "const", "$ref",
-  ].some((key) => key in candidate);
-}
-
-function isOpaqueRuntimeSchema(candidate: unknown): boolean {
-  if (!isRecord(candidate)) return false;
-  const kind = candidate["~kind"] ?? (candidate as Record<symbol, unknown>)[TYPEBOX_KIND];
-  if (kind === "Unknown" || kind === "Any") return true;
-  if ("~standard" in candidate) return false;
-  return Object.keys(candidate).length === 0;
-}
-
-function hasTypeBoxCodec(candidate: unknown, seen = new WeakSet<object>()): boolean {
-  if (!isRecord(candidate) || seen.has(candidate)) return false;
-  seen.add(candidate);
-  if (
-    "~codec" in candidate
-    || Object.getOwnPropertySymbols(candidate).some((symbol) => {
-      const description = String(symbol);
-      return description.includes("Transform") || description.includes("Codec");
-    })
-  ) {
-    return true;
-  }
-  for (const mapKey of ["properties", "patternProperties", "$defs", "definitions"] as const) {
-    const nestedMap = candidate[mapKey];
-    if (isRecord(nestedMap)) {
-      for (const value of Object.values(nestedMap)) {
-        if (hasTypeBoxCodec(value, seen)) return true;
-      }
-    }
-  }
-  for (const listKey of ["anyOf", "oneOf", "allOf", "prefixItems"] as const) {
-    const nestedList = candidate[listKey];
-    if (Array.isArray(nestedList)) {
-      for (const item of nestedList) {
-        if (hasTypeBoxCodec(item, seen)) return true;
-      }
-    }
-  }
-  for (const singleKey of ["items", "additionalProperties", "contains", "not", "if", "then", "else"] as const) {
-    const nested = candidate[singleKey];
-    if (Array.isArray(nested)) {
-      for (const item of nested) {
-        if (hasTypeBoxCodec(item, seen)) return true;
-      }
-    } else if (hasTypeBoxCodec(nested, seen)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-type RuntimeOrAsyncValidator = (value: unknown) => boolean | Promise<boolean>;
-
-function compileValidator(
-  explicit: CompiledValueValidator | undefined,
-  schema: unknown,
-  schemaKind: "opaque" | "declared" | undefined,
-  allowCodecWhenExplicit = false,
-): CompiledValueValidator | undefined {
-  if (schemaKind === "opaque") return undefined;
-  if (schema === undefined) return explicit;
-  if (isOpaqueRuntimeSchema(schema)) return undefined;
-  if (!isTypeBoxSchema(schema)) return explicit;
-  if (allowCodecWhenExplicit && typeof explicit === "function") {
-    return explicit;
-  }
-  if ((!IS_PURE_AOT && HasCodec(schema)) || hasTypeBoxCodec(schema)) {
-    throw new BunNativeApplicationError(
-      "TypeBox codec/transform schemas are not supported by the Bun native host",
-      { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-    );
-  }
-  if (explicit !== undefined) return explicit;
-  if (IS_PURE_AOT) {
-    throw new BunNativeApplicationError(
-      "Pure AOT build (__SUPACLOUD_PURE_AOT__) requires compile-time static validators",
-      { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-    );
-  }
-  return (value: unknown) => Value.Check(schema, value);
-}
-
-function compileResponseValidator(
-  explicit: CompiledValueValidator | undefined,
-  schema: unknown,
-  schemaKind: "opaque" | "declared" | undefined,
-): RuntimeOrAsyncValidator | undefined {
-  if (schemaKind === "opaque") return undefined;
-  if (isStandardSchema(schema)) {
-    return (value: unknown) => checkStandardSchema(schema, value);
-  }
-  return compileValidator(explicit, schema, schemaKind);
-}
-
-interface ResponseSchemaEntry {
-  readonly exact: ReadonlyMap<number, RuntimeOrAsyncValidator | null>;
-  readonly exactSchemas: ReadonlyMap<number, TSchema>;
-  readonly families: ReadonlyMap<number, RuntimeOrAsyncValidator | null>;
-  readonly familySchemas: ReadonlyMap<number, TSchema>;
-  readonly hasDefault: boolean;
-  readonly defaultValidator: RuntimeOrAsyncValidator | null | undefined;
-  readonly defaultSchema: TSchema | undefined;
-}
-
-function fastCleanAgainstSchema(schema: Record<string, unknown>, value: unknown): unknown {
-  if (
-    "anyOf" in schema
-    || "oneOf" in schema
-    || "allOf" in schema
-    || "not" in schema
-    || "$ref" in schema
-    || "patternProperties" in schema
-    || "if" in schema
-    || "then" in schema
-    || "else" in schema
-    || "prefixItems" in schema
-    || "contains" in schema
-  ) {
-    return undefined;
-  }
-
-  const schemaType = schema["type"];
-  if (schemaType === "array") {
-    if (!Array.isArray(value)) return value;
-    const itemSchema = schema["items"];
-    if (!isRecord(itemSchema)) return undefined;
-    let cloned: unknown[] | undefined;
-    for (let i = 0; i < value.length; i += 1) {
-      const item = value[i];
-      if (!isRecord(item) && !Array.isArray(item)) continue;
-      const cleaned = fastCleanAgainstSchema(itemSchema, item);
-      if (cleaned === undefined) return undefined;
-      if (cleaned !== item) {
-        if (cloned === undefined) cloned = value.slice();
-        cloned[i] = cleaned;
-      }
-    }
-    return cloned ?? value;
-  }
-
-  if (schemaType === "object") {
-    if (!isRecord(value)) return value;
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return undefined;
-    const addl = schema["additionalProperties"];
-    if (addl !== undefined && addl !== false) return undefined;
-    const props = schema["properties"];
-    if (!isRecord(props)) return undefined;
-
-    let cloned: Record<string, unknown> | undefined;
-    for (const key in value) {
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      if (!Object.prototype.hasOwnProperty.call(props, key)) {
-        if (cloned === undefined) {
-          cloned = {};
-          for (const prevKey in value) {
-            if (prevKey === key) break;
-            if (Object.prototype.hasOwnProperty.call(value, prevKey)) {
-              cloned[prevKey] = value[prevKey];
-            }
-          }
-        }
-        continue;
-      }
-      const propSchema = props[key];
-      const propVal = value[key];
-      if (isRecord(propSchema) && (isRecord(propVal) || Array.isArray(propVal))) {
-        const cleaned = fastCleanAgainstSchema(propSchema, propVal);
-        if (cleaned === undefined) return undefined;
-        if (cleaned !== propVal) {
-          if (cloned === undefined) {
-            cloned = {};
-            for (const prevKey in value) {
-              if (prevKey === key) break;
-              if (Object.prototype.hasOwnProperty.call(value, prevKey)) {
-                cloned[prevKey] = value[prevKey];
-              }
-            }
-          }
-          cloned[key] = cleaned;
-          continue;
-        }
-      }
-      if (cloned !== undefined) {
-        cloned[key] = propVal;
-      }
-    }
-    return cloned ?? value;
-  }
-
-  return value;
-}
-
-function cleanResponseValue(schema: TSchema | undefined, value: unknown): unknown {
-  if (IS_PURE_AOT || schema === undefined) return value;
-  if (!isRecord(value) && !Array.isArray(value)) return value;
-  if (isRecord(schema)) {
-    const fast = fastCleanAgainstSchema(schema, value);
-    if (fast !== undefined) return fast;
-  }
-  try {
-    return Value.Clean(schema, structuredClone(value));
-  } catch {
-    return value;
-  }
-}
-
-interface ResponseSerializerMapEntry {
-  readonly exact: ReadonlyMap<number, CompiledResponseSerializer>;
-  readonly families: ReadonlyMap<number, CompiledResponseSerializer>;
-  readonly defaultSerializer: CompiledResponseSerializer | undefined;
-}
-
-function compileResponseMap(
-  responses: Record<string | number, unknown> | undefined,
-  explicitValidators: Readonly<Record<string | number, CompiledValueValidator>> | undefined,
-): ResponseSchemaEntry | undefined {
-  if (!responses) return undefined;
-  const exact = new Map<number, RuntimeOrAsyncValidator | null>();
-  const exactSchemas = new Map<number, TSchema>();
-  const families = new Map<number, RuntimeOrAsyncValidator | null>();
-  const familySchemas = new Map<number, TSchema>();
-  let hasDefault = false;
-  let defaultValidator: RuntimeOrAsyncValidator | null | undefined;
-  let defaultSchema: TSchema | undefined;
-
-  for (const [selector, schema] of Object.entries(responses)) {
-    const explicit = explicitValidators?.[selector]
-      ?? explicitValidators?.[selector.toUpperCase()]
-      ?? explicitValidators?.[selector.toLowerCase()];
-    const validator = compileResponseValidator(explicit, schema, undefined) ?? null;
-    const tbSchema = !isOpaqueRuntimeSchema(schema) && isTypeBoxSchema(schema) ? schema : undefined;
-    if (RESPONSE_STATUS_PATTERN.test(selector)) {
-      const code = Number(selector);
-      exact.set(code, validator);
-      if (tbSchema) exactSchemas.set(code, tbSchema);
-      continue;
-    }
-    if (selector === "default") {
-      hasDefault = true;
-      defaultValidator = validator;
-      defaultSchema = tbSchema;
-      continue;
-    }
-    const family = RESPONSE_FAMILY_PATTERN.exec(selector);
-    if (family?.[1]) {
-      const fam = Number(family[1]);
-      families.set(fam, validator);
-      if (tbSchema) familySchemas.set(fam, tbSchema);
-      continue;
-    }
-    throw new TypeError(`Unsupported response selector "${selector}"`);
-  }
-
-  return { exact, exactSchemas, families, familySchemas, hasDefault, defaultValidator, defaultSchema };
-}
-
-function compileResponseSerializerMap(
-  explicitSerializers: Readonly<Record<string | number, CompiledResponseSerializer>> | undefined,
-): ResponseSerializerMapEntry | undefined {
-  if (!explicitSerializers) return undefined;
-  const exact = new Map<number, CompiledResponseSerializer>();
-  const families = new Map<number, CompiledResponseSerializer>();
-  let defaultSerializer: CompiledResponseSerializer | undefined;
-
-  for (const [selector, serializer] of Object.entries(explicitSerializers)) {
-    if (typeof serializer !== "function") continue;
-    if (RESPONSE_STATUS_PATTERN.test(selector)) {
-      exact.set(Number(selector), serializer);
-      continue;
-    }
-    if (selector === "default") {
-      defaultSerializer = serializer;
-      continue;
-    }
-    const family = RESPONSE_FAMILY_PATTERN.exec(selector);
-    if (family?.[1]) {
-      families.set(Number(family[1]), serializer);
-    }
-  }
-  if (exact.size === 0 && families.size === 0 && defaultSerializer === undefined) {
-    return undefined;
-  }
-  return { exact, families, defaultSerializer };
-}
-
-function resolveResponseValidator(
-  entry: ResponseSchemaEntry,
-  status: number,
-): { declared: boolean; validator: RuntimeOrAsyncValidator | null; schema: TSchema | undefined } {
-  if (entry.exact.has(status)) {
-    return { declared: true, validator: entry.exact.get(status) ?? null, schema: entry.exactSchemas.get(status) };
-  }
-  const family = Math.floor(status / 100);
-  if (entry.families.has(family)) {
-    return { declared: true, validator: entry.families.get(family) ?? null, schema: entry.familySchemas.get(family) };
-  }
-  if (entry.hasDefault) {
-    return { declared: true, validator: entry.defaultValidator ?? null, schema: entry.defaultSchema };
-  }
-  return { declared: false, validator: null, schema: undefined };
-}
-
-function resolveResponseSerializer(
-  entry: ResponseSerializerMapEntry | undefined,
-  status: number,
-): CompiledResponseSerializer | undefined {
-  if (!entry) return undefined;
-  const exact = entry.exact.get(status);
-  if (exact) return exact;
-  const family = Math.floor(status / 100);
-  const fam = entry.families.get(family);
-  if (fam) return fam;
-  return entry.defaultSerializer;
-}
-
-function joinPaths(prefix: string, path: string): string {
-  const joined = `${prefix}/${path}`.replace(/\/{2,}/gu, "/");
-  return joined.length > 1 ? joined.replace(/\/+$/u, "") : joined;
-}
-
-type HttpStringTransformKind = "number" | "integer" | "boolean" | "array" | "json-object" | "string";
-
-function inferHttpSchemaCoercePlan(schema: unknown): {
-  readonly transforms: Record<string, HttpStringTransformKind> | undefined;
-  readonly defaults: Record<string, unknown> | undefined;
-} {
-  if (!isRecord(schema) || !isRecord(schema["properties"])) {
-    return { transforms: undefined, defaults: undefined };
-  }
-  const props = schema["properties"];
-  const transforms: Record<string, HttpStringTransformKind> = {};
-  const defaults: Record<string, unknown> = {};
-  let hasTransforms = false;
-  let hasDefaults = false;
-  for (const [key, prop] of Object.entries(props)) {
-    if (!isRecord(prop)) continue;
-    if ("default" in prop && prop["default"] !== undefined) {
-      defaults[key] = prop["default"];
-      hasDefaults = true;
-    }
-    const hint = prop["x-supacloud-http-coerce"];
-    if (hint === "numeric") {
-      transforms[key] = "number";
-      hasTransforms = true;
-    } else if (hint === "integer") {
-      transforms[key] = "integer";
-      hasTransforms = true;
-    } else if (hint === "boolean") {
-      transforms[key] = "boolean";
-      hasTransforms = true;
-    } else if (hint === "array") {
-      transforms[key] = "array";
-      hasTransforms = true;
-    } else if (hint === "json-object") {
-      transforms[key] = "json-object";
-      hasTransforms = true;
-    }
-  }
-  return {
-    transforms: hasTransforms ? transforms : undefined,
-    defaults: hasDefaults ? defaults : undefined,
-  };
-}
-
-function applyHttpStringTransform(rawValue: string, transform: HttpStringTransformKind | undefined): unknown {
-  if (transform === "number") {
-    return rawValue.trim() === "" ? Number.NaN : Number(rawValue);
-  }
-  if (transform === "integer") {
-    const trimmed = rawValue.trim();
-    return /^[+-]?\d+$/u.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
-  }
-  if (transform === "boolean") {
-    if (rawValue === "true" || rawValue === "1") return true;
-    if (rawValue === "false" || rawValue === "0") return false;
-    return rawValue;
-  }
-  if (transform === "array") {
-    const trimmed = rawValue.trim();
-    if (trimmed.startsWith("[")) {
-      try { return JSON.parse(trimmed); } catch { return rawValue; }
-    }
-    return trimmed.length === 0 ? [] : rawValue.split(",");
-  }
-  if (transform === "json-object") {
-    const trimmed = rawValue.trim();
-    if (trimmed.startsWith("{")) {
-      try { return JSON.parse(trimmed); } catch { return rawValue; }
-    }
-    return rawValue;
-  }
-  return rawValue;
-}
-
-function parseQueryParams(
-  url: string,
-  transforms: Record<string, HttpStringTransformKind> | undefined,
-  defaults: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const qIndex = url.indexOf("?");
-  const result: Record<string, unknown> = defaults ? { ...defaults } : {};
-  if (qIndex === -1) return result;
-  const hashIndex = url.indexOf("#", qIndex);
-  const rawSearch = hashIndex === -1 ? url.slice(qIndex + 1) : url.slice(qIndex + 1, hashIndex);
-  if (rawSearch.length === 0) return result;
-  const params = new URLSearchParams(rawSearch);
-  for (const [key, rawValue] of params.entries()) {
-    result[key] = applyHttpStringTransform(rawValue, transforms?.[key]);
-  }
-  return result;
-}
-
-function applyParamTransforms(
-  rawParams: Readonly<Record<string, string>>,
-  transforms: Record<string, HttpStringTransformKind> | undefined,
-  defaults: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  if (!transforms && !defaults) return { ...rawParams };
-  const result: Record<string, unknown> = defaults ? { ...defaults } : {};
-  for (const [key, rawValue] of Object.entries(rawParams)) {
-    result[key] = applyHttpStringTransform(rawValue, transforms?.[key]);
-  }
-  return result;
-}
-
-function parseCookies(header: string | null): Record<string, string> {
-  if (!header) return {};
-  const cookies: Record<string, string> = {};
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const key = part.slice(0, eq).trim();
-    const rawVal = part.slice(eq + 1).trim();
-    if (!key) continue;
-    try {
-      cookies[key] = decodeURIComponent(rawVal);
-    } catch {
-      cookies[key] = rawVal;
-    }
-  }
-  return cookies;
-}
-
-function parseHeadersObject(headers: Headers): Record<string, string> {
-  const out: Record<string, string> = {};
-  headers.forEach((value, key) => {
-    out[key.toLowerCase()] = value;
-  });
-  return out;
-}
-
-function extractPathname(url: string): string {
-  const qIndex = url.indexOf("?");
-  const end = qIndex === -1 ? url.length : qIndex;
-  const schemeIdx = url.indexOf("://");
-  if (schemeIdx === -1) {
-    return url.slice(0, end) || "/";
-  }
-  const slashIdx = url.indexOf("/", schemeIdx + 3);
-  if (slashIdx === -1 || slashIdx >= end) return "/";
-  const path = url.slice(slashIdx, end);
-  return path.length > 1 && path.endsWith("/") ? path.replace(/\/+$/u, "") : (path || "/");
-}
-
-function once(next: () => unknown | Promise<unknown>): () => unknown | Promise<unknown> {
-  let called = false;
-  return () => {
-    if (called) {
-      return Promise.reject(new BunNativeApplicationError("Command continuation called multiple times", {
-        code: "COMMAND_CONTINUATION_REUSED",
-      }));
-    }
-    called = true;
-    try {
-      return next();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  };
-}
-
-function composeAspects(...aspects: (BunNativeAspect | undefined | null)[]): BunNativeAspect {
-  const active = aspects.filter((aspect): aspect is BunNativeAspect => typeof aspect === "function");
-  return composeApplicationAspects(...active);
-}
-
-function observedAspects(
-  aspects: BunNativeAspect[],
-  boundary: string,
-  observer?: ExecutionObserver,
-): BunNativeAspect {
-  return composeAspects(...aspects.map((aspect, index): BunNativeAspect =>
-    (context, next) => observeExecution(observer, {
-      kind: context.kind,
-      operation: context.name,
-      stage: `${boundary}.aspect[${index}]:${aspect.name || "anonymous"}`,
-      ...executionTrace(context.requestContext),
-    }, () => aspect(context, next))));
-}
-
-function descriptorPipeline(
-  descriptor: { aspects?: BunNativeAspect[]; aspectPipeline?: BunNativeAspectPipeline },
-  boundary: string,
-  observer?: ExecutionObserver,
-): BunNativeAspect {
-  const pipeline = descriptor.aspectPipeline;
-  if (!pipeline) return observedAspects(descriptor.aspects ?? [], boundary, observer);
-  return (context, next) => pipeline(context, next, observer
-    ? (stage, run) => observeExecution(observer, {
-      kind: context.kind,
-      operation: context.name,
-      stage: `${boundary}.${stage}`,
-      ...executionTrace(context.requestContext),
-    }, run)
-    : undefined);
-}
-
-function composeCommandExecutors(
-  ...executors: (BunNativeCommandExecutor | undefined | null)[]
-): BunNativeCommandExecutor {
-  const active = executors.filter((item): item is BunNativeCommandExecutor => typeof item === "function");
-  if (active.length === 0) return (_inv, next) => next();
-  return (invocation, next) => {
-    let index = -1;
-    const dispatch = (i: number): Promise<unknown> => {
-      if (i <= index) return Promise.reject(new Error("next() called multiple times"));
-      index = i;
-      if (i === active.length) return Promise.resolve(next());
-      const fn = active[i];
-      if (!fn) return Promise.resolve(next());
-      return Promise.resolve(fn(invocation, () => dispatch(i + 1)));
-    };
-    return dispatch(0);
-  };
-}
-
-function missingGovernanceAdapter(
-  command: BunNativeCompiledCommand,
-  adapter: "idempotency" | "transaction" | "audit",
-): BunNativeApplicationError {
-  const codes = {
-    idempotency: "COMMAND_IDEMPOTENCY_UNAVAILABLE",
-    transaction: "COMMAND_TRANSACTION_UNAVAILABLE",
-    audit: "COMMAND_AUDIT_UNAVAILABLE",
-  } as const;
-  return new BunNativeApplicationError(
-    `Command "${command.name}" requires a ${adapter} adapter`,
-    { status: 501, code: codes[adapter] },
-  );
-}
-
-function selectCommandBranch(
-  command: BunNativeCompiledCommand,
-  input: BunNativeCommandInvocation["input"],
-): BunNativeCompiledCommand {
-  if (!command.branches || command.branches.length === 0) return command;
-  if (command.rpc !== undefined) {
-    throw new BunNativeApplicationError(`Command "${command.name}" declares both rpc and branches`, {
-      code: "COMMAND_BRANCHES_CONFLICT",
-    });
-  }
-  for (const branch of command.branches) {
-    const match = /^(?:([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))\s*===\s*(["'])(.*)\2$/u.exec(branch.when);
-    if (!match) {
-      throw new BunNativeApplicationError(`Command "${command.name}" has an invalid branch selector`, {
-        code: "COMMAND_BRANCH_SELECTOR_INVALID",
-      });
-    }
-    const path = match[1] ?? "";
-    const parts = path.split(".");
-    const root = parts[0];
-    let value: unknown = root === "body" || root === "params" || root === "query"
-      ? input[root]
-      : input.body;
-    for (const part of root === "body" || root === "params" || root === "query" ? parts.slice(1) : parts) {
-      if (!isRecord(value)) {
-        value = undefined;
-        break;
-      }
-      value = value[part];
-    }
-    if (value === match[3]) {
-      return {
-        ...command,
-        rpc: branch.rpc,
-        transaction: branch.transaction ?? "none",
-        ...(branch.audit === undefined ? {} : { audit: branch.audit }),
-        idempotency: branch.idempotency ?? "none",
-      };
-    }
-  }
-  if (command.branchesFallback === "command") return command;
-  throw new BunNativeApplicationError(`Command "${command.name}" has no matching RPC branch`, {
-    status: 422,
-    code: "COMMAND_BRANCH_UNMATCHED",
-  });
-}
-
-function createNativeCommandExecutor(
-  governance: BunNativeCommandGovernance,
-  observer?: ExecutionObserver,
-): BunNativeCommandExecutor {
-  return async (invocation, next) => {
-    const command = selectCommandBranch(invocation.command, invocation.input);
-    const selectedInvocation = command === invocation.command ? invocation : { ...invocation, command };
-    for (const mode of [command.transaction, command.idempotency, command.tenantScope]) {
-      if (mode !== undefined && mode !== "required" && mode !== "none") {
-        throw new BunNativeApplicationError("Invalid command governance mode", { code: "COMMAND_MODE_INVALID" });
-      }
-    }
-    if (command.tenantScope === "required") {
-      try {
-        requireFeatureRequestContext(invocation.requestContext);
-      } catch {
-        throw new BunNativeApplicationError("Feature request context is required for this command", {
-          status: 401,
-          code: "COMMAND_TENANT_CONTEXT_REQUIRED",
-        });
-      }
-    }
-    if (command.rpc !== undefined) {
-      const adapter = Object.hasOwn(governance.rpc ?? {}, command.rpc) ? governance.rpc?.[command.rpc] : undefined;
-      if (!adapter) {
-        throw new BunNativeApplicationError("RPC governance adapter unavailable", {
-          code: "COMMAND_RPC_UNAVAILABLE",
-          status: 501,
-        });
-      }
-      for (const capability of ["audit", "transaction", "idempotency"] as const) {
-        const required = capability === "audit" ? Boolean(command.audit) : command[capability] === "required";
-        if (required && adapter.capabilities[capability] !== true) throw missingGovernanceAdapter(command, capability);
-      }
-      const event = { kind: "command" as const, operation: command.name, ...executionTrace(invocation.requestContext) };
-      await observeExecution(observer, { ...event, stage: "authorize" }, () => governance.authorize(selectedInvocation));
-      return observeExecution(
-        observer,
-        { ...event, stage: `rpc:${command.rpc}` },
-        () => adapter.execute(selectedInvocation, once(next)),
-      );
-    }
-
-    const audit = command.audit ? governance.audit : undefined;
-    const transaction = command.transaction === "required" ? governance.transaction : undefined;
-    const idempotency = command.idempotency === "required" ? governance.idempotency : undefined;
-
-    if (command.audit && !audit) throw missingGovernanceAdapter(command, "audit");
-    if (command.transaction === "required" && !transaction) throw missingGovernanceAdapter(command, "transaction");
-    if (command.idempotency === "required" && !idempotency) throw missingGovernanceAdapter(command, "idempotency");
-
-    try {
-      const observe = <T>(stage: string, fn: () => T | Promise<T>) =>
-        observeExecution(observer, {
-          kind: "command",
-          operation: command.name,
-          stage,
-          ...executionTrace(invocation.requestContext),
-        }, fn);
-      await observe("authorize", () => governance.authorize(selectedInvocation));
-      const invokeOnce = once(next);
-      let execute = async () => {
-        const result = await observe("handler", invokeOnce);
-        if (audit) await observe("audit", () => audit.succeeded.call(audit, selectedInvocation, result));
-        return result;
-      };
-      if (command.transaction === "required") {
-        if (!transaction) throw missingGovernanceAdapter(command, "transaction");
-        const inner = execute;
-        execute = () => observe("transaction", () => transaction.call(governance, selectedInvocation, once(inner)));
-      }
-      if (command.idempotency === "required") {
-        if (!idempotency) throw missingGovernanceAdapter(command, "idempotency");
-        const inner = execute;
-        execute = () => observe("idempotency", () => idempotency.call(governance, selectedInvocation, once(inner)));
-      }
-      return await execute();
-    } catch (error) {
-      if (audit) await audit.failed.call(audit, selectedInvocation, error);
-      throw error;
-    }
-  };
-}
-
-function resolveCompiledCommand(
-  module: Pick<BunNativeCompiledModule, "commands">,
-  reference: string,
-): BunNativeCompiledCommand | undefined {
-  const matches = (module.commands ?? []).filter((command) =>
-    command.className === reference || command.name === reference);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-export function defaultBunNativeErrorResponse(
-  error: unknown,
-  frameworkCode?: string | number,
-): Response {
-  const protocolCode = commandErrorCode(error);
-  if (protocolCode) {
-    return Response.json({
-      ok: false,
-      code: protocolCode,
-      message: protocolCode,
-      metadata: commandFailureMetadata(protocolCode),
-    }, { status: commandErrorStatus(protocolCode) });
-  }
-  if (isPublicApplicationError(error)) {
-    if (error.details === undefined && error.metadata === undefined) {
-      if (
-        error.status === 400
-        && error.code === "IDEMPOTENCY_KEY_REQUIRED"
-        && error.message === "A valid Idempotency-Key header is required"
-      ) {
-        return new Response(STATIC_400_IDEMPOTENCY_BODY, STATIC_400_JSON_INIT);
-      }
-      if (
-        error.status === 500
-        && error.code === "RESPONSE_VALIDATION_ERROR"
-        && error.message === "Response validation failed"
-      ) {
-        return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
-      }
-    }
-    return Response.json({
-      ok: false,
-      code: error.code,
-      message: error.message,
-      ...(error.details === undefined ? {} : { details: error.details }),
-      ...(error.metadata === undefined ? {} : { metadata: error.metadata }),
-    }, { status: error.status });
-  }
-  if (frameworkCode === "PARSE") {
-    return new Response(STATIC_400_PARSE_BODY, STATIC_400_JSON_INIT);
-  }
-  if (frameworkCode === "VALIDATION") {
-    return new Response(STATIC_422_VALIDATION_BODY, STATIC_422_JSON_INIT);
-  }
-  if (frameworkCode === "RESPONSE_VALIDATION") {
-    return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
-  }
-  return new Response(STATIC_500_INTERNAL_BODY, STATIC_500_JSON_INIT);
-}
-
-function stringifySetHeaders(setHeaders: Record<string, string | number | string[]>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key in setHeaders) {
-    if (Object.prototype.hasOwnProperty.call(setHeaders, key)) {
-      const val = setHeaders[key];
-      if (val !== undefined) out[key] = Array.isArray(val) ? val.join(", ") : String(val);
-    }
-  }
-  return out;
-}
-
-function withDefaultContentType(
-  setHeaders: Record<string, string | number | string[]>,
-  defaultContentType: string,
-): Record<string, string> {
-  const normalized = stringifySetHeaders(setHeaders);
-  for (const key in normalized) {
-    if (Object.prototype.hasOwnProperty.call(normalized, key) && key.toLowerCase() === "content-type") {
-      return normalized;
-    }
-  }
-  return { "content-type": defaultContentType, ...normalized };
-}
-
-function mergeSetHeadersOntoResponse(
-  response: Response,
-  setHeaders: Record<string, string | number | string[]>,
-): Response {
-  if (!hasAnyOwnKey(setHeaders)) return response;
-  const missing: Array<[string, string]> = [];
-  for (const [key, val] of Object.entries(setHeaders)) {
-    if (val !== undefined && !response.headers.has(key)) {
-      missing.push([key, Array.isArray(val) ? val.join(", ") : String(val)]);
-    }
-  }
-  if (missing.length === 0) return response;
-  try {
-    for (const [key, val] of missing) {
-      response.headers.set(key, val);
-    }
-    return response;
-  } catch {
-    const headers = new Headers(response.headers);
-    for (const [key, val] of missing) {
-      headers.set(key, val);
-    }
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-}
-
-function attachCorrelationHeaders(
-  response: Response,
-  requestId: string,
-  traceparent: string,
-): Response {
-  try {
-    response.headers.set("x-request-id", requestId);
-    response.headers.set("traceparent", traceparent);
-    return response;
-  } catch {
-    const headers = new Headers(response.headers);
-    headers.set("x-request-id", requestId);
-    headers.set("traceparent", traceparent);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-}
-
-function serializeResultToResponse(
-  value: unknown,
-  set: { status?: number; headers: Record<string, string | number | string[]> },
-  method: string,
-): Response {
-  if (value instanceof Response) {
-    return mergeSetHeadersOntoResponse(value, set.headers);
-  }
-  const status = set.status ?? 200;
-  const hasCustomHeaders = hasAnyOwnKey(set.headers);
-  if (status === 204 || status === 205 || status === 304 || value === undefined) {
-    return new Response(null, {
-      status,
-      ...(hasCustomHeaders ? { headers: stringifySetHeaders(set.headers) } : {}),
-    });
-  }
-  if (typeof value === "string") {
-    const headers = hasCustomHeaders
-      ? withDefaultContentType(set.headers, "text/plain;charset=utf-8")
-      : TEXT_CONTENT_TYPE_HEADERS;
-    return new Response(method === "HEAD" ? null : value, { status, headers });
-  }
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value) || value instanceof ReadableStream || value instanceof Blob) {
-    return new Response(method === "HEAD" ? null : (value as BodyInit), {
-      status,
-      ...(hasCustomHeaders ? { headers: stringifySetHeaders(set.headers) } : {}),
-    });
-  }
-  if (!hasCustomHeaders && method !== "HEAD") {
-    return status === 200 ? Response.json(value) : Response.json(value, { status });
-  }
-  const body = JSON.stringify(value);
-  const headers = hasCustomHeaders
-    ? withDefaultContentType(set.headers, "application/json")
-    : JSON_CONTENT_TYPE_HEADERS;
-  return new Response(method === "HEAD" ? null : body, { status, headers });
-}
-
-const ALL_BUN_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
-
-interface CompiledPatternSegment {
-  readonly kind: "static" | "param" | "wildcard";
-  readonly value: string;
-}
-
-interface RegisteredNativeRoute {
-  readonly method: string;
-  readonly path: string;
-  readonly order: number;
-  readonly isBunServeNativePath: boolean;
-  readonly segments: readonly CompiledPatternSegment[];
-  readonly execute: (
-    request: Request,
-    preExtractedParams?: Readonly<Record<string, string>>,
-    server?: BunServerTimeoutLike,
-  ) => Response | Promise<Response>;
-}
-
-function segmentSpecificityRank(segment: CompiledPatternSegment): number {
-  if (segment.kind === "static") return 3;
-  if (segment.kind === "param") return 2;
-  return 1;
-}
-
-function comparePatternRouteSpecificity(
-  left: { readonly segments: readonly CompiledPatternSegment[]; readonly order: number },
-  right: { readonly segments: readonly CompiledPatternSegment[]; readonly order: number },
-): number {
-  const minLen = Math.min(left.segments.length, right.segments.length);
-  for (let index = 0; index < minLen; index += 1) {
-    const leftRank = segmentSpecificityRank(left.segments[index]!);
-    const rightRank = segmentSpecificityRank(right.segments[index]!);
-    if (leftRank !== rightRank) return rightRank - leftRank;
-  }
-  const leftWildcard = left.segments.at(-1)?.kind === "wildcard";
-  const rightWildcard = right.segments.at(-1)?.kind === "wildcard";
-  if (leftWildcard !== rightWildcard) return leftWildcard ? 1 : -1;
-  if (left.segments.length !== right.segments.length) {
-    return right.segments.length - left.segments.length;
-  }
-  return left.order - right.order;
-}
-
-function parseRouteSegments(path: string): {
-  readonly segments: readonly CompiledPatternSegment[];
-  readonly isBunServeNativePath: boolean;
-} {
-  if (path === "/") return { segments: [], isBunServeNativePath: true };
-  const rawParts = path.split("/").filter((part) => part.length > 0);
-  let isBunServeNativePath = true;
-  const segments: CompiledPatternSegment[] = rawParts.map((part, index) => {
-    if (part === "*") {
-      isBunServeNativePath = false;
-      if (index !== rawParts.length - 1) {
-        throw new BunNativeApplicationError(`Wildcard segment must appear at the end of route "${path}"`, {
-          code: "ROUTE_DESCRIPTOR_UNSUPPORTED",
-        });
-      }
-      return { kind: "wildcard", value: "*" };
-    }
-    if (part.startsWith(":")) {
-      return { kind: "param", value: part.slice(1) };
-    }
-    return { kind: "static", value: part };
-  });
-  return { segments, isBunServeNativePath };
-}
-
-function matchRouteSegments(
-  segments: readonly CompiledPatternSegment[],
-  pathParts: readonly string[],
-): Record<string, string> | undefined {
-  const params: Record<string, string> = {};
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index];
-    if (!segment) return undefined;
-    if (segment.kind === "wildcard") {
-      const rest = pathParts.slice(index).map((item) => {
-        try {
-          return decodeURIComponent(item);
-        } catch {
-          return item;
-        }
-      });
-      params["*"] = rest.join("/");
-      return params;
-    }
-    const candidate = pathParts[index];
-    if (candidate === undefined) return undefined;
-    if (segment.kind === "static") {
-      if (candidate !== segment.value) return undefined;
-      continue;
-    }
-    try {
-      params[segment.value] = decodeURIComponent(candidate);
-    } catch {
-      params[segment.value] = candidate;
-    }
-  }
-  return pathParts.length === segments.length ? params : undefined;
-}
-
-type BunServeFn = (options: {
-  hostname?: string;
-  port: number;
-  reusePort?: boolean;
-  routes?: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>>;
-  fetch: (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>;
-}) => {
-  readonly url: URL | string;
-  readonly port?: number;
-  stop(closeActiveConnections?: boolean): void | Promise<void>;
-};
-
-function resolveBunServe(): BunServeFn {
-  const runtime = (globalThis as unknown as { Bun?: { serve?: BunServeFn } }).Bun;
-  if (!runtime?.serve) {
-    throw new Error("SupaCloud Bun native host requires Bun.serve");
-  }
-  return runtime.serve.bind(runtime);
-}
-
-function readBunNativeParams(request: Request): Readonly<Record<string, string>> | undefined {
-  const candidate = (request as unknown as { params?: unknown }).params;
-  if (!isRecord(candidate)) return undefined;
-  for (const key in candidate) {
-    if (!Object.prototype.hasOwnProperty.call(candidate, key)) continue;
-    const value = candidate[key];
-    if (typeof value !== "string" || value.indexOf("%") !== -1) {
-      const out: Record<string, string> = {};
-      for (const copyKey in candidate) {
-        if (!Object.prototype.hasOwnProperty.call(candidate, copyKey)) continue;
-        const rawVal = candidate[copyKey];
-        if (typeof rawVal === "string") {
-          try {
-            out[copyKey] = rawVal.indexOf("%") !== -1 ? decodeURIComponent(rawVal) : rawVal;
-          } catch {
-            out[copyKey] = rawVal;
-          }
-        }
-      }
-      return out;
-    }
-  }
-  return candidate as Readonly<Record<string, string>>;
-}
-
-function isPureZeroCoerceStringParamsSchema(schema: unknown): boolean {
-  if (!isRecord(schema) || schema["type"] !== "object" || hasTypeBoxCodec(schema)) return false;
-  if (
-    "allOf" in schema
-    || "anyOf" in schema
-    || "oneOf" in schema
-    || "not" in schema
-    || "$ref" in schema
-    || "patternProperties" in schema
-  ) {
-    return false;
-  }
-  const addl = schema["additionalProperties"];
-  if (addl !== undefined && typeof addl !== "boolean") return false;
-  const props = schema["properties"];
-  if (!isRecord(props)) return false;
-  let count = 0;
-  for (const key in props) {
-    if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
-    const prop = props[key];
-    if (!isRecord(prop) || prop["type"] !== "string") return false;
-    if ("default" in prop || "x-supacloud-http-coerce" in prop || "~codec" in prop) return false;
-    count += 1;
-  }
-  return count > 0;
-}
-
-function canUseDirectRoute(
-  compiled: BunNativeCompiledModule,
-  controller: BunNativeCompiledController,
-  route: BunNativeCompiledRoute,
-): boolean {
-  return (route.directInvoker !== undefined || route.directInvokerFast !== undefined)
-    && controller.scope === "application"
-    && compiled.createRequestScope === undefined
-    && compiled.aspectPipeline === undefined
-    && (compiled.aspects?.length ?? 0) === 0
-    && route.aspectPipeline === undefined
-    && (route.aspects?.length ?? 0) === 0
-    && route.command === undefined
-    && route.sse === undefined
-    && route.ndjson === undefined;
-}
-
-function isSingleStreamSchema(candidate: unknown): boolean {
-  if (candidate === true) return true;
-  if (isStandardSchema(candidate)) return true;
-  if (!isRecord(candidate)) return false;
-  if (TYPEBOX_KIND in candidate || "~kind" in candidate) return true;
-  if (Object.keys(candidate).length === 0) return true;
-  return typeof candidate["type"] === "string"
-    || Array.isArray(candidate["type"])
-    || Array.isArray(candidate["anyOf"])
-    || Array.isArray(candidate["oneOf"])
-    || Array.isArray(candidate["allOf"])
-    || typeof candidate["$ref"] === "string"
-    || "const" in candidate
-    || Array.isArray(candidate["enum"]);
-}
-
-function isStreamIterableOutput(value: unknown): value is AsyncIterable<unknown> | Iterable<unknown> {
-  if (value === null || typeof value !== "object") return false;
-  if (
-    value instanceof Response
-    || value instanceof ReadableStream
-    || value instanceof Blob
-    || value instanceof ArrayBuffer
-    || ArrayBuffer.isView(value)
-  ) {
-    return false;
-  }
-  return typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
-    || typeof (value as Iterable<unknown>)[Symbol.iterator] === "function";
-}
-
-function openStreamIterator(
-  value: AsyncIterable<unknown> | Iterable<unknown>,
-): AsyncIterator<unknown> | Iterator<unknown> {
-  const asyncIterFn = (value as AsyncIterable<unknown>)[Symbol.asyncIterator];
-  if (typeof asyncIterFn === "function") {
-    return asyncIterFn.call(value);
-  }
-  return (value as Iterable<unknown>)[Symbol.iterator]();
-}
-
-function sanitizeSseHeaderLineValue(raw: string): string {
-  return raw.replace(/[\r\n\0]+/gu, "");
-}
-
-function formatSanitizedSseErrorFrame(error: unknown): string {
-  const protocolCode = commandErrorCode(error);
-  if (protocolCode) {
-    return `event: __error\ndata: ${JSON.stringify({
-      ok: false,
-      code: protocolCode,
-      message: protocolCode,
-      status: commandErrorStatus(protocolCode),
-      metadata: commandFailureMetadata(protocolCode),
-    })}\n\n`;
-  }
-  if (isPublicApplicationError(error)) {
-    return `event: __error\ndata: ${JSON.stringify({
-      ok: false,
-      code: error.code,
-      message: error.message,
-      status: error.status,
-      ...(error.details === undefined ? {} : { details: error.details }),
-      ...(error.metadata === undefined ? {} : { metadata: error.metadata }),
-    })}\n\n`;
-  }
-  return `event: __error\ndata: ${JSON.stringify({
-    ok: false,
-    code: "INTERNAL_ERROR",
-    message: "Internal Server Error",
-    status: 500,
-  })}\n\n`;
-}
-
-function hasDeclaredBodyContract(route: BunNativeCompiledRoute): boolean {
-  return route.body !== undefined
-    || route.schemaKinds?.body !== undefined
-    || route.validators?.body !== undefined;
-}
-
-function shouldParseRequestBody(route: BunNativeCompiledRoute): boolean {
-  if (route.parse === "none") return false;
-  if (route.method === "GET" || route.method === "HEAD" || route.method === "OPTIONS") return false;
-  if (route.method === "DELETE" && route.allowDeleteBody !== true && !hasDeclaredBodyContract(route)) {
-    return false;
-  }
-  return true;
-}
-
-function validateNativeIdempotencyHeader(request: Request): BunNativeApplicationError | undefined {
-  const key = safeHeaderValue(request.headers.get(IDEMPOTENCY_KEY_HEADER), 512);
-  if (!key || !IDEMPOTENCY_KEY_PATTERN.test(key)) {
-    return new BunNativeApplicationError("A valid Idempotency-Key header is required", {
-      status: 400,
-      code: "IDEMPOTENCY_KEY_REQUIRED",
-    });
-  }
-  return undefined;
-}
-
-function validateJobBoundaryValue(
-  schema: unknown,
-  explicitValidator: CompiledValueValidator | undefined,
-  schemaKind: "opaque" | "declared" | undefined,
-  value: unknown,
-  boundary: "input" | "output",
-): unknown {
-  const validator = compileValidator(explicitValidator, schema, schemaKind);
-  if (validator) {
-    if (!validator(value)) {
-      const isInput = boundary === "input";
-      throw new BunNativeApplicationError(
-        isInput ? "Job input contract validation failed" : "Job output contract validation failed",
-        {
-          status: isInput ? 422 : 500,
-          code: isInput ? "JOB_INPUT_VALIDATION_ERROR" : "JOB_OUTPUT_VALIDATION_ERROR",
-        },
-      );
-    }
-    return value;
-  }
-  if (schema === undefined && schemaKind === "declared") {
-    const isInput = boundary === "input";
-    throw new BunNativeApplicationError(
-      isInput ? "Job input contract validation failed" : "Job output contract validation failed",
-      {
-        status: isInput ? 422 : 500,
-        code: isInput ? "JOB_INPUT_VALIDATION_ERROR" : "JOB_OUTPUT_VALIDATION_ERROR",
-      },
-    );
-  }
-  return value;
-}
-
-/**
- * Execute one compiler-emitted `@Job` descriptor on the zero-Elysia Bun native runtime
- * using static AOT TypeBox `Code()` validators (or zero-eval `Value.Check` fallback).
- */
-export async function executeBunNativeJob(
-  compiled: BunNativeCompiledModule,
-  services: Record<string, unknown>,
-  job: BunNativeCompiledJob,
-  input: unknown,
-  requestContext: unknown,
-  imported: Record<string, Record<string, unknown>> = {},
-  executor?: BunNativeJobExecutor,
-  observer?: ExecutionObserver,
-): Promise<unknown> {
-  if (job.tenantScope === "required") {
-    try {
-      requireFeatureRequestContext(requestContext);
-    } catch {
-      throw new BunNativeApplicationError("Feature request context is required for this job", {
-        status: 401,
-        code: "JOB_TENANT_CONTEXT_REQUIRED",
-      });
-    }
-  }
-  const validatedInput = validateJobBoundaryValue(
-    job.input,
-    job.validators?.input,
-    job.schemaKinds?.input,
-    input,
-    "input",
-  );
-  const jobScope = job.scope === "job" && compiled.createJobScope
-    ? await compiled.createJobScope(services, requestContext, imported)
-    : undefined;
-
-  try {
-    const source = job.scope === "job" ? jobScope : services;
-    const rawInstance = source?.[job.serviceKey];
-    const instance = isRecord(rawInstance) ? rawInstance : undefined;
-    const method = instance?.["run"] ?? instance?.["execute"];
-    if (typeof method !== "function") {
-      throw new BunNativeApplicationError(
-        `Job "${job.name}" has no run(input) or execute(input) handler`,
-        { code: "JOB_HANDLER_UNAVAILABLE" },
-      );
-    }
-
-    const invocation: BunNativeJobInvocation = {
-      job,
-      input: validatedInput,
-      requestContext,
-      ...(jobScope ? { scope: jobScope } : {}),
-      services,
-    };
-    const context: BunNativeAspectContext = {
-      kind: "job",
-      name: job.name,
-      input: validatedInput,
-      requestContext,
-      ...(jobScope ? { scope: jobScope } : {}),
-      services,
-      metadata: job,
-    };
-    const invoke = once(() =>
-      observeExecution(
-        observer,
-        {
-          kind: "job",
-          operation: job.name,
-          stage: "handler",
-          ...executionTrace(requestContext),
-        },
-        () => Reflect.apply(method, instance, [validatedInput]),
-      ),
-    );
-    const modulePipeline = descriptorPipeline(compiled, `module:${compiled.name}`, observer);
-    const jobPipeline = descriptorPipeline(job, "job", observer);
-
-    const result = await modulePipeline(
-      context,
-      () =>
-        jobPipeline(context, () =>
-          observeExecution(
-            observer,
-            {
-              kind: "job",
-              operation: job.name,
-              stage: "jobExecutor",
-              ...executionTrace(requestContext),
-            },
-            executor ? () => executor(invocation, invoke) : invoke,
-          ),
-        ),
-    );
-    return validateJobBoundaryValue(
-      job.output,
-      job.validators?.output,
-      job.schemaKinds?.output,
-      result,
-      "output",
-    );
-  } finally {
-    if (jobScope && compiled.destroyJobScope) {
-      await compiled.destroyJobScope(jobScope);
-    }
-  }
-}
+  ALL_BUN_HTTP_METHODS,
+  applyParamTransforms,
+  assertNativeRouteSchemaContracts,
+  attachCorrelationHeaders,
+  BunNativeApplicationError,
+  canUseDirectRoute,
+  cleanResponseValue,
+  comparePatternRouteSpecificity,
+  compileNativeRouteStreamFramePlan,
+  compileResponseMap,
+  compileResponseSerializerMap,
+  compileResponseValidator,
+  compileValidator,
+  composeCommandExecutors,
+  createNativeCommandExecutor,
+  createRouteAuthContextFactory,
+  defaultBunNativeErrorResponse,
+  descriptorPipeline,
+  EMPTY_STRING_RECORD,
+  EMPTY_UNKNOWN_RECORD,
+  executeBunNativeJob,
+  extractPathname,
+  formatSanitizedSseErrorFrame,
+  hasAnyOwnKey,
+  hasDeclaredBodyContract,
+  hasOnlyNamedParamDynamicSegments,
+  hasTypeBoxCodec,
+  inferHttpSchemaCoercePlan,
+  INVALID_BODY_ERROR,
+  INVALID_COOKIE_ERROR,
+  INVALID_HEADERS_ERROR,
+  INVALID_PARAMS_ERROR,
+  INVALID_QUERY_ERROR,
+  isEmptyBodyJsonSyntaxError,
+  isJsonContentTypeHeader,
+  isOpaqueRuntimeSchema,
+  isPromiseLike,
+  isPureZeroCoerceStringParamsSchema,
+  isRecord,
+  isStreamIterableOutput,
+  isTypeBoxSchema,
+  joinPaths,
+  JSON_CONTENT_TYPE_HEADERS,
+  LazyBunNativeHttpContext,
+  matchRouteSegments,
+  mergeSetHeadersOntoResponse,
+  NativeRouteAuthContext,
+  once,
+  openStreamIterator,
+  parseCookies,
+  parseHeadersObject,
+  parseQueryParams,
+  parseRouteSegments,
+  readBunNativeParams,
+  READONLY_EMPTY_SET_STATE,
+  resolveBunServe,
+  resolveCompiledCommand,
+  resolveResponseSerializer,
+  resolveResponseValidator,
+  serializeResultToResponse,
+  SHARED_STREAM_ENCODER,
+  shouldParseRequestBody,
+  SSE_CONNECTED_BYTES,
+  SSE_KEEPALIVE_BYTES,
+  STATIC_200_JSON_INIT,
+  STATIC_404_JSON_INIT,
+  STATIC_404_NOT_FOUND_BODY,
+  STATIC_405_METHOD_NOT_ALLOWED_BODY,
+  stringifySetHeaders,
+  validateNativeIdempotencyHeader,
+  withDefaultContentType,
+  type BunNativeAdhocRouteHandler,
+  type BunNativeApplication,
+  type BunNativeApplicationOptions,
+  type BunNativeAspect,
+  type BunNativeAspectContext,
+  type BunNativeAspectPipeline,
+  type BunNativeCommandInvocation,
+  type BunNativeCompiledController,
+  type BunNativeCompiledJob,
+  type BunNativeCompiledModule,
+  type BunNativeCompiledRoute,
+  type BunNativeControllerInvokerTarget,
+  type BunNativeHttpContext,
+  type BunNativeRouteRegistrar,
+  type BunNativeServeOptions,
+  type BunNativeServer,
+  type BunServerTimeoutLike,
+  type CompiledValueValidator,
+  type HttpStringTransformKind,
+  type RegisteredNativeRoute,
+} from "./bun-native-core.js";
+
+export * from "./bun-native-core.js";
 
 /**
  * Create a zero-Elysia native `Bun.serve({ routes })` application host from
@@ -1966,25 +121,17 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const exactRoutesByMethod = new Map<string, Map<string, RegisteredNativeRoute>>();
   const patternRoutesByMethod = new Map<string, RegisteredNativeRoute[]>();
   const bunServeRoutes: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
+  const bunServeNonHeadRoutes: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
   let nextRouteOrder = 0;
 
-  const requestContextCache = new WeakMap<Request, unknown | Promise<unknown>>();
   const resolveRequestContext = (
     request: Request,
     httpCtx: BunNativeHttpContext,
     signal: AbortSignal,
-  ): unknown | Promise<unknown> => {
-    if (!options.requestContext) {
-      return createSupaCloudRequestContext(request);
-    }
-    if (requestContextCache.has(request)) {
-      return requestContextCache.get(request);
-    }
-    const computed = options.requestContext(request, httpCtx, signal);
-    const cached = isPromiseLike(computed) ? Promise.resolve(computed) : computed;
-    requestContextCache.set(request, cached);
-    return cached;
-  };
+  ): unknown | Promise<unknown> =>
+    options.requestContext
+      ? options.requestContext(request, httpCtx, signal)
+      : createSupaCloudRequestContext(request);
 
   const finalizeWithTelemetry = (
     request: Request,
@@ -2081,7 +228,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     "validators", "decoders", "serializers",
     "response", "responses", "sse", "ndjson", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode", "effect", "directInvoker", "directInvokerFast",
-    "directInvokerZeroArg", "directInvokerPositional", "executionMode",
+    "directInvokerZeroArg", "directInvokerPositional", "positionalParamsScalarOnly", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency", "input", "result", "request", "parse", "allowDeleteBody",
@@ -2260,163 +407,12 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const staticHeadersDecoder = typeof route.decoders?.headers === "function" ? route.decoders.headers : undefined;
       const staticCookieDecoder = typeof route.decoders?.cookie === "function" ? route.decoders.cookie : undefined;
 
-      for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
-        if (field === "body" && route.parse === "none") continue;
-        const schema = route[field];
-        const kind = route.schemaKinds?.[field];
-        const hasStaticDecoder =
-          (field === "params" && staticParamsDecoder !== undefined)
-          || (field === "query" && staticQueryDecoder !== undefined)
-          || (field === "headers" && staticHeadersDecoder !== undefined)
-          || (field === "cookie" && staticCookieDecoder !== undefined);
-        if (schema !== undefined && hasTypeBoxCodec(schema) && !hasStaticDecoder) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} declares a runtime codec/transform schema on "${field}" unsupported by Bun native host`,
-            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-          );
-        }
-        const requiresStatic =
-          options.requireStaticValidators === true
-          && kind !== "opaque"
-          && (kind === "declared" || (schema !== undefined && !isOpaqueRuntimeSchema(schema)));
-        if (requiresStatic && typeof route.validators?.[field] !== "function" && !hasStaticDecoder) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} requires a compile-time static validator for "${field}"`,
-            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-          );
-        }
-      }
-      if (route.responses !== undefined) {
-        for (const [selector, schema] of Object.entries(route.responses)) {
-          if (schema !== undefined && hasTypeBoxCodec(schema)) {
-            throw new BunNativeApplicationError(
-              `Route ${route.method} ${path} declares a runtime codec/transform response schema on "${selector}" unsupported by Bun native host`,
-              { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-            );
-          }
-          const explicitResponseValidator = route.validators?.responses?.[selector]
-            ?? route.validators?.responses?.[selector.toUpperCase()]
-            ?? route.validators?.responses?.[selector.toLowerCase()];
-          const explicitResponseSerializer = route.serializers?.responses?.[selector]
-            ?? route.serializers?.responses?.[selector.toUpperCase()]
-            ?? route.serializers?.responses?.[selector.toLowerCase()];
-          if (
-            options.requireStaticValidators === true
-            && route.schemaKinds?.response !== "opaque"
-            && schema !== undefined
-            && !isOpaqueRuntimeSchema(schema)
-            && !isStandardSchema(schema)
-            && typeof explicitResponseValidator !== "function"
-            && typeof explicitResponseSerializer !== "function"
-          ) {
-            throw new BunNativeApplicationError(
-              `Route ${route.method} ${path} requires a compile-time static validator for response "${selector}"`,
-              { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-            );
-          }
-        }
-      } else if (route.response !== undefined || route.schemaKinds?.response === "declared") {
-        if (route.response !== undefined && hasTypeBoxCodec(route.response)) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} declares a runtime codec/transform response schema unsupported by Bun native host`,
-            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-          );
-        }
-        const requiresStaticResp =
-          options.requireStaticValidators === true
-          && route.schemaKinds?.response !== "opaque"
-          && !isStandardSchema(route.response)
-          && (route.schemaKinds?.response === "declared" || (route.response !== undefined && !isOpaqueRuntimeSchema(route.response)));
-        if (
-          requiresStaticResp
-          && typeof route.validators?.response !== "function"
-          && typeof route.serializers?.response !== "function"
-        ) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} requires a compile-time static validator for "response"`,
-            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-          );
-        }
-      }
-      if (route.ndjson !== undefined || route.schemaKinds?.ndjson === "declared") {
-        if (route.ndjson !== undefined && hasTypeBoxCodec(route.ndjson)) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} declares a runtime codec/transform ndjson schema unsupported by Bun native host`,
-            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-          );
-        }
-        const requiresStaticNdjson =
-          options.requireStaticValidators === true
-          && route.schemaKinds?.ndjson !== "opaque"
-          && !isStandardSchema(route.ndjson)
-          && (route.schemaKinds?.ndjson === "declared" || (route.ndjson !== undefined && !isOpaqueRuntimeSchema(route.ndjson)));
-        if (
-          requiresStaticNdjson
-          && typeof route.validators?.ndjson !== "function"
-          && typeof route.serializers?.ndjson !== "function"
-        ) {
-          throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} requires a compile-time static validator for "ndjson"`,
-            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-          );
-        }
-      }
-      if (route.sse !== undefined || route.schemaKinds?.sse === "declared") {
-        const singleSse =
-          typeof route.serializers?.sse === "function"
-          || typeof route.validators?.sse === "function"
-          || route.sse === undefined
-          || isSingleStreamSchema(route.sse);
-        if (singleSse) {
-          if (route.sse !== undefined && hasTypeBoxCodec(route.sse)) {
-            throw new BunNativeApplicationError(
-              `Route ${route.method} ${path} declares a runtime codec/transform sse schema unsupported by Bun native host`,
-              { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-            );
-          }
-          const requiresStaticSse =
-            options.requireStaticValidators === true
-            && route.schemaKinds?.sse !== "opaque"
-            && !isStandardSchema(route.sse)
-            && (route.schemaKinds?.sse === "declared" || (route.sse !== undefined && !isOpaqueRuntimeSchema(route.sse)));
-          if (
-            requiresStaticSse
-            && typeof route.validators?.sse !== "function"
-            && typeof route.serializers?.sse !== "function"
-          ) {
-            throw new BunNativeApplicationError(
-              `Route ${route.method} ${path} requires a compile-time static validator for "sse"`,
-              { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-            );
-          }
-        } else if (isRecord(route.sse)) {
-          const sseValidatorsMap = isRecord(route.validators?.sse) ? route.validators.sse : undefined;
-          const sseSerializersMap = isRecord(route.serializers?.sse) ? route.serializers.sse : undefined;
-          for (const [evName, evSchema] of Object.entries(route.sse)) {
-            if (evSchema !== undefined && hasTypeBoxCodec(evSchema)) {
-              throw new BunNativeApplicationError(
-                `Route ${route.method} ${path} declares a runtime codec/transform sse schema on event "${evName}" unsupported by Bun native host`,
-                { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
-              );
-            }
-            if (
-              options.requireStaticValidators === true
-              && route.schemaKinds?.sse !== "opaque"
-              && evSchema !== undefined
-              && !isOpaqueRuntimeSchema(evSchema)
-              && !isStandardSchema(evSchema)
-              && typeof sseValidatorsMap?.[evName] !== "function"
-              && typeof sseSerializersMap?.[evName] !== "function"
-            ) {
-              throw new BunNativeApplicationError(
-                `Route ${route.method} ${path} requires a compile-time static validator for sse event "${evName}"`,
-                { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
-              );
-            }
-          }
-        }
-      }
-
+      assertNativeRouteSchemaContracts(route, path, options.requireStaticValidators, {
+        staticParamsDecoder,
+        staticQueryDecoder,
+        staticHeadersDecoder,
+        staticCookieDecoder,
+      });
       const validateBody = compileValidator(route.validators?.body, route.body, route.schemaKinds?.body);
       const validateParams = staticParamsDecoder !== undefined
         ? undefined
@@ -2434,202 +430,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const isTrustedJsonResponse = route.contract?.response === "trusted-json";
       const shouldCleanResponseFallback = shouldNormalizeResponse && !isTrustedJsonResponse;
 
-      const buildChunkJsonEncoder = (
-        explicitSerializer: CompiledResponseSerializer | undefined,
-        explicitValidator: CompiledValueValidator | undefined,
-        rawSchema: unknown,
-        schemaKind: "opaque" | "declared" | undefined,
-      ): ((item: unknown) => string | Promise<string>) => {
-        const tbSchema =
-          schemaKind !== "opaque"
-          && !isOpaqueRuntimeSchema(rawSchema)
-          && isTypeBoxSchema(rawSchema)
-            ? rawSchema
-            : undefined;
-        const runtimeVal = compileResponseValidator(explicitValidator, rawSchema, schemaKind);
-        return (item: unknown): string | Promise<string> => {
-          if (explicitSerializer !== undefined) {
-            let json = explicitSerializer(item, shouldNormalizeResponse);
-            if (json === undefined && shouldCleanResponseFallback && tbSchema !== undefined) {
-              json = explicitSerializer(cleanResponseValue(tbSchema, item), shouldNormalizeResponse);
-            }
-            if (json === undefined) {
-              throw new BunNativeApplicationError("Response validation failed", {
-                status: 500,
-                code: "RESPONSE_VALIDATION_ERROR",
-              });
-            }
-            return json;
-          }
-          if (runtimeVal !== undefined) {
-            const candidate = shouldCleanResponseFallback && tbSchema !== undefined
-              ? cleanResponseValue(tbSchema, item)
-              : item;
-            const ok = runtimeVal(candidate);
-            if (isPromiseLike(ok)) {
-              return ok.then((passed) => {
-                if (!passed) {
-                  throw new BunNativeApplicationError("Response validation failed", {
-                    status: 500,
-                    code: "RESPONSE_VALIDATION_ERROR",
-                  });
-                }
-                const encoded = JSON.stringify(candidate);
-                if (encoded === undefined) {
-                  throw new BunNativeApplicationError("Response validation failed", {
-                    status: 500,
-                    code: "RESPONSE_VALIDATION_ERROR",
-                  });
-                }
-                return encoded;
-              });
-            }
-            if (!ok) {
-              throw new BunNativeApplicationError("Response validation failed", {
-                status: 500,
-                code: "RESPONSE_VALIDATION_ERROR",
-              });
-            }
-            const encoded = JSON.stringify(candidate);
-            if (encoded === undefined) {
-              throw new BunNativeApplicationError("Response validation failed", {
-                status: 500,
-                code: "RESPONSE_VALIDATION_ERROR",
-              });
-            }
-            return encoded;
-          }
-          const encoded = JSON.stringify(item);
-          if (encoded === undefined) {
-            throw new BunNativeApplicationError("Response validation failed", {
-              status: 500,
-              code: "RESPONSE_VALIDATION_ERROR",
-            });
-          }
-          return encoded;
-        };
-      };
-
-      const streamFramePlan: {
-        readonly kind: "sse" | "ndjson";
-        readonly encodeFrame: (item: unknown) => string | Promise<string>;
-      } | undefined = (() => {
-        if (route.ndjson !== undefined || route.schemaKinds?.ndjson !== undefined) {
-          const encodeJson = buildChunkJsonEncoder(
-            typeof route.serializers?.ndjson === "function" ? route.serializers.ndjson : undefined,
-            typeof route.validators?.ndjson === "function" ? route.validators.ndjson : undefined,
-            route.ndjson,
-            route.schemaKinds?.ndjson,
-          );
-          return {
-            kind: "ndjson",
-            encodeFrame: (item: unknown) => {
-              const json = encodeJson(item);
-              return isPromiseLike(json) ? json.then((s) => `${s}\n`) : `${json}\n`;
-            },
-          };
-        }
-        if (route.sse !== undefined || route.schemaKinds?.sse !== undefined) {
-          const singleSse =
-            typeof route.serializers?.sse === "function"
-            || typeof route.validators?.sse === "function"
-            || route.sse === undefined
-            || isSingleStreamSchema(route.sse);
-          const formatSseText = (
-            json: string,
-            eventName: string | undefined,
-            id: string | undefined,
-            retry: number | undefined,
-          ): string => {
-            let out = "";
-            if (id !== undefined) out += `id: ${sanitizeSseHeaderLineValue(id)}\n`;
-            if (retry !== undefined && Number.isFinite(retry) && retry >= 0) out += `retry: ${Math.trunc(retry)}\n`;
-            if (eventName !== undefined && eventName.length > 0) {
-              out += `event: ${sanitizeSseHeaderLineValue(eventName)}\n`;
-            }
-            out += `data: ${json}\n\n`;
-            return out;
-          };
-          if (singleSse) {
-            const encodeJson = buildChunkJsonEncoder(
-              typeof route.serializers?.sse === "function" ? route.serializers.sse : undefined,
-              typeof route.validators?.sse === "function" ? route.validators.sse : undefined,
-              route.sse,
-              route.schemaKinds?.sse,
-            );
-            return {
-              kind: "sse",
-              encodeFrame: (item: unknown) => {
-                let payload: unknown = item;
-                let evName: string | undefined;
-                let evId: string | undefined;
-                let evRetry: number | undefined;
-                if (isRecord(item) && item["__supacloudSse"] === true && typeof item["event"] === "string" && "data" in item) {
-                  evName = item["event"] === "message" ? undefined : item["event"];
-                  payload = item["data"];
-                  if (typeof item["id"] === "string") evId = item["id"];
-                  if (typeof item["retry"] === "number") evRetry = item["retry"];
-                }
-                const json = encodeJson(payload);
-                return isPromiseLike(json)
-                  ? json.then((s) => formatSseText(s, evName, evId, evRetry))
-                  : formatSseText(json, evName, evId, evRetry);
-              },
-            };
-          }
-          const eventEncoders = new Map<string, (item: unknown) => string | Promise<string>>();
-          const sseSchemaMap = isRecord(route.sse) ? route.sse : {};
-          const sseSerializerMap = isRecord(route.serializers?.sse)
-            ? (route.serializers.sse as Readonly<Record<string, CompiledResponseSerializer>>)
-            : undefined;
-          const sseValidatorMap = isRecord(route.validators?.sse)
-            ? (route.validators.sse as Readonly<Record<string, CompiledValueValidator>>)
-            : undefined;
-          for (const [evName, evSchema] of Object.entries(sseSchemaMap)) {
-            eventEncoders.set(
-              evName,
-              buildChunkJsonEncoder(
-                typeof sseSerializerMap?.[evName] === "function" ? sseSerializerMap[evName] : undefined,
-                typeof sseValidatorMap?.[evName] === "function" ? sseValidatorMap[evName] : undefined,
-                evSchema,
-                route.schemaKinds?.sse,
-              ),
-            );
-          }
-          return {
-            kind: "sse",
-            encodeFrame: (item: unknown) => {
-              if (!isRecord(item) || typeof item["event"] !== "string" || !("data" in item)) {
-                throw new BunNativeApplicationError("Response validation failed", {
-                  status: 500,
-                  code: "RESPONSE_VALIDATION_ERROR",
-                });
-              }
-              const evName = item["event"];
-              if (evName === "__error") {
-                throw new BunNativeApplicationError("Response validation failed", {
-                  status: 500,
-                  code: "RESPONSE_VALIDATION_ERROR",
-                });
-              }
-              const encodeJson = eventEncoders.get(evName);
-              if (!encodeJson) {
-                throw new BunNativeApplicationError("Response validation failed", {
-                  status: 500,
-                  code: "RESPONSE_VALIDATION_ERROR",
-                });
-              }
-              const evId = typeof item["id"] === "string" ? item["id"] : undefined;
-              const evRetry = typeof item["retry"] === "number" ? item["retry"] : undefined;
-              const json = encodeJson(item["data"]);
-              return isPromiseLike(json)
-                ? json.then((s) => formatSseText(s, evName, evId, evRetry))
-                : formatSseText(json, evName, evId, evRetry);
-            },
-          };
-        }
-        return undefined;
-      })();
+      const streamFramePlan = compileNativeRouteStreamFramePlan(
+        route,
+        shouldNormalizeResponse,
+        shouldCleanResponseFallback,
+      );
       const singleResponseTypeBoxSchema = route.responses === undefined
         && route.schemaKinds?.response !== "opaque"
         && !isOpaqueRuntimeSchema(route.response)
@@ -2679,6 +484,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const routeRequiresAuthHook =
         options.authorizeRoute !== undefined
         && (route.auth === "authenticated" || route.auth === "permission");
+      const buildRouteAuthContext =
+        routeRequiresAuthHook && (route.auth === "authenticated" || route.auth === "permission")
+          ? createRouteAuthContextFactory(route.method, path, route.auth, route.permission)
+          : undefined;
       const needsFastContext =
         routeRequiresAuthHook
         || route.inputFields === undefined
@@ -2695,18 +504,12 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || route.inputFields === undefined
         || route.inputFields.includes("query");
       const handlerReadsHeaders = route.inputFields === undefined || route.inputFields.includes("headers");
-      const needsRawHeadersObject =
+      const needsEagerHeadersObject =
         validateHeaders !== undefined
-        || policies.length > 0
-        || needsFastContext
-        || !directEligible
         || (handlerReadsHeaders && staticHeadersDecoder === undefined);
       const handlerReadsCookie = route.inputFields === undefined || route.inputFields.includes("cookie");
-      const needsRawCookieObject =
+      const needsEagerCookieObject =
         validateCookie !== undefined
-        || policies.length > 0
-        || needsFastContext
-        || !directEligible
         || (handlerReadsCookie && staticCookieDecoder === undefined);
 
       const rawDirectController: unknown = services[controller.serviceKey];
@@ -2878,9 +681,52 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
-      const serializeContextFreeSingleOutput = (
+      const hasUncheckedResponse =
+        responseMapEntry === undefined
+        && fast200ResponseSerializer === undefined
+        && validateSingleResponse === undefined;
+
+      const serializeUncheckedContextFreeOutput = (
         output: unknown,
         request: Request,
+      ): Response => {
+        if (
+          output !== null
+          && typeof output === "object"
+          && (output.constructor === Object || Array.isArray(output))
+        ) {
+          return request.method === "HEAD"
+            ? new Response(null, STATIC_200_JSON_INIT)
+            : Response.json(output);
+        }
+        if (output instanceof Response) {
+          return request.method === "HEAD" && output.body !== null
+            ? new Response(null, { status: output.status, headers: output.headers })
+            : output;
+        }
+        return serializeResultToResponse(output, READONLY_EMPTY_SET_STATE, request.method);
+      };
+
+      const serializeUncheckedContextFreeOutputNonHead = (
+        output: unknown,
+      ): Response => {
+        if (
+          output !== null
+          && typeof output === "object"
+          && (output.constructor === Object || Array.isArray(output))
+        ) {
+          return Response.json(output);
+        }
+        if (output instanceof Response) {
+          return output;
+        }
+        return serializeResultToResponse(output, READONLY_EMPTY_SET_STATE, "GET");
+      };
+
+      const serializeCheckedContextFreeOutput = (
+        output: unknown,
+        request: Request,
+        requestContext?: unknown,
       ): Response | Promise<Response> => {
         if (output instanceof Response) {
           if (responseMapEntry !== undefined) {
@@ -2891,7 +737,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
               return mapFailure(new BunNativeApplicationError("Response validation failed", {
                 status: 500,
                 code: "RESPONSE_CONTRACT_UNDECLARED",
-              }), undefined, request, undefined);
+              }), undefined, request, requestContext);
             }
           }
           return request.method === "HEAD" && output.body !== null
@@ -2907,49 +753,77 @@ export function createBunNativeApplication<RequestContext = unknown>(
             return mapFailure(new BunNativeApplicationError("Response validation failed", {
               status: 500,
               code: "RESPONSE_VALIDATION_ERROR",
-            }), undefined, request, undefined);
+            }), undefined, request, requestContext);
           }
           return new Response(request.method === "HEAD" ? null : jsonBody, STATIC_200_JSON_INIT);
         }
-        return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, undefined);
+        return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, requestContext);
       };
 
-      const hasNoResponseContractOrEffect =
-        routeEffect === undefined
-        && responseMapEntry === undefined
-        && fast200ResponseSerializer === undefined
-        && validateSingleResponse === undefined;
-
-      const finishContextFreeDirectOutput = (
-        rawOutput: unknown,
+      const serializeCheckedContextFreeOutputNonHead = (
+        output: unknown,
         request: Request,
+        requestContext?: unknown,
       ): Response | Promise<Response> => {
-        if (hasNoResponseContractOrEffect) {
-          if (request.method !== "HEAD" && rawOutput !== null && typeof rawOutput === "object") {
-            const proto = Object.getPrototypeOf(rawOutput);
-            if (proto === Object.prototype || proto === null || Array.isArray(rawOutput)) {
-              return Response.json(rawOutput);
+        if (output instanceof Response) {
+          if (responseMapEntry !== undefined) {
+            const resolved = resolveResponseValidator(responseMapEntry, output.status);
+            const transport = route.contract?.response;
+            const exemptTransport = (transport === "binary" || transport === "stream") && output.status >= 200 && output.status < 300;
+            if (!resolved.declared && !exemptTransport) {
+              return mapFailure(new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_CONTRACT_UNDECLARED",
+              }), undefined, request, requestContext);
             }
-            if (rawOutput instanceof Response) return rawOutput;
           }
-          return serializeResultToResponse(rawOutput, READONLY_EMPTY_SET_STATE, request.method);
+          return output;
         }
-        if (routeEffect === undefined) {
-          return serializeContextFreeSingleOutput(rawOutput, request);
-        }
-        try {
-          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
-          if (isPromiseLike(evaluated)) {
-            return evaluated.then(
-              (resolved) => serializeContextFreeSingleOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
+        if (fast200ResponseSerializer !== undefined && output !== undefined) {
+          let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
+          if (jsonBody === undefined && shouldCleanResponseFallback && fast200ResponseSchema !== undefined) {
+            jsonBody = fast200ResponseSerializer(cleanResponseValue(fast200ResponseSchema, output), shouldNormalizeResponse);
           }
-          return serializeContextFreeSingleOutput(evaluated, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
+          if (jsonBody === undefined) {
+            return mapFailure(new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            }), undefined, request, requestContext);
+          }
+          return new Response(jsonBody, STATIC_200_JSON_INIT);
         }
+        return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, requestContext);
       };
+
+      const buildFinishContextFreeDirectOutput = (
+        guaranteedNonHead: boolean,
+      ): ((rawOutput: unknown, request: Request, requestContext?: unknown) => Response | Promise<Response>) => {
+        const serializeSingle: (
+          output: unknown,
+          request: Request,
+          requestContext?: unknown,
+        ) => Response | Promise<Response> = hasUncheckedResponse
+          ? (guaranteedNonHead ? serializeUncheckedContextFreeOutputNonHead : serializeUncheckedContextFreeOutput)
+          : (guaranteedNonHead ? serializeCheckedContextFreeOutputNonHead : serializeCheckedContextFreeOutput);
+        if (routeEffect === undefined) return serializeSingle;
+        return (rawOutput: unknown, request: Request, requestContext?: unknown): Response | Promise<Response> => {
+          try {
+            const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+            if (isPromiseLike(evaluated)) {
+              return evaluated.then(
+                (resolved) => serializeSingle(resolved, request, requestContext),
+                (error: unknown) => mapFailure(error, undefined, request, requestContext),
+              );
+            }
+            return serializeSingle(evaluated, request, requestContext);
+          } catch (error) {
+            return mapFailure(error, undefined, request, requestContext);
+          }
+        };
+      };
+
+      const finishContextFreeDirectOutput = buildFinishContextFreeDirectOutput(false);
+      const finishContextFreeDirectOutputNonHead = buildFinishContextFreeDirectOutput(true);
 
       const finishStatefulDirectOutput = (
         rawOutput: unknown,
@@ -3038,8 +912,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
         params: Record<string, unknown>,
         query: Record<string, unknown>,
         body: unknown,
-        headers: Record<string, string>,
-        cookie: Record<string, string>,
+        preparsedHeaders: Record<string, string> | undefined,
+        preparsedCookie: Record<string, string> | undefined,
         handlerHeaders: Record<string, unknown>,
         handlerCookie: Record<string, unknown>,
       ): Response | Promise<Response> => {
@@ -3049,10 +923,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (validateQuery && !validateQuery(query)) {
           return mapFailure(new Error("Invalid query parameters"), "VALIDATION", request, undefined);
         }
-        if (validateHeaders && !validateHeaders(headers)) {
+        if (validateHeaders && !validateHeaders(preparsedHeaders ?? EMPTY_STRING_RECORD)) {
           return mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
         }
-        if (validateCookie && !validateCookie(cookie)) {
+        if (validateCookie && !validateCookie(preparsedCookie ?? EMPTY_STRING_RECORD)) {
           return mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
         }
         if (validateBody && !validateBody(body)) {
@@ -3069,32 +943,46 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
         if (!needsFastContext) {
-          const invokerCtx = { request, params, query, body, headers: handlerHeaders, cookie: handlerCookie, set };
+          const invokerCtx = staticHeadersDecoder === undefined && staticCookieDecoder === undefined
+            ? new LazyBunNativeHttpContext(request, params, query, body, set, preparsedHeaders, preparsedCookie)
+            : { request, params, query, body, headers: handlerHeaders, cookie: handlerCookie, set };
           return dispatchFastHandler(request, invokerCtx, set, undefined);
         }
 
-        const baseCtx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
+        const baseCtx: BunNativeHttpContext = new LazyBunNativeHttpContext(
+          request,
+          params,
+          query,
+          body,
+          set,
+          preparsedHeaders,
+          preparsedCookie,
+        );
         const afterContextResolved = (resolvedReqCtx: unknown): Response | Promise<Response> => {
-          const invokerCtx = {
-            request,
-            params,
-            query,
-            body,
-            headers: handlerHeaders,
-            cookie: handlerCookie,
-            context: resolvedReqCtx,
-            set,
-          };
-          if (routeRequiresAuthHook && options.authorizeRoute && (route.auth === "authenticated" || route.auth === "permission")) {
-            try {
-              const authOutcome = options.authorizeRoute({
-                method: route.method,
-                path,
-                auth: route.auth,
-                ...(route.permission === undefined ? {} : { permission: route.permission }),
+          const invokerCtx = staticHeadersDecoder === undefined && staticCookieDecoder === undefined
+            ? new LazyBunNativeHttpContext(
                 request,
-                requestContext: resolvedReqCtx,
-              });
+                params,
+                query,
+                body,
+                set,
+                preparsedHeaders,
+                preparsedCookie,
+                resolvedReqCtx,
+              )
+            : {
+                request,
+                params,
+                query,
+                body,
+                headers: staticHeadersDecoder !== undefined ? handlerHeaders : baseCtx.headers,
+                cookie: staticCookieDecoder !== undefined ? handlerCookie : baseCtx.cookie,
+                context: resolvedReqCtx,
+                set,
+              };
+          if (buildRouteAuthContext !== undefined && options.authorizeRoute) {
+            try {
+              const authOutcome = options.authorizeRoute(buildRouteAuthContext(request, resolvedReqCtx));
               if (isPromiseLike(authOutcome)) {
                 return authOutcome.then(
                   () => dispatchFastHandler(request, invokerCtx, set, resolvedReqCtx),
@@ -3130,13 +1018,13 @@ export function createBunNativeApplication<RequestContext = unknown>(
         params: Record<string, unknown>,
         query: Record<string, unknown>,
         body: unknown,
-        headers: Record<string, string>,
-        cookie: Record<string, string>,
+        preparsedHeaders: Record<string, string> | undefined,
+        preparsedCookie: Record<string, string> | undefined,
         handlerHeaders: Record<string, unknown>,
         handlerCookie: Record<string, unknown>,
       ): Response | Promise<Response> => {
         if (!hasPendingWorkTracking) {
-          return executeFastSyncOrAsync(request, params, query, body, headers, cookie, handlerHeaders, handlerCookie);
+          return executeFastSyncOrAsync(request, params, query, body, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie);
         }
         if (pendingWork.closed) {
           return mapFailure(
@@ -3167,7 +1055,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
           throw error;
         }
         try {
-          const outcome = executeFastSyncOrAsync(request, params, query, body, headers, cookie, handlerHeaders, handlerCookie);
+          const outcome = executeFastSyncOrAsync(request, params, query, body, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie);
           if (isPromiseLike(outcome)) {
             return outcome.finally(completeWork);
           }
@@ -3198,8 +1086,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
         params: Record<string, unknown>,
         query: Record<string, unknown>,
         body: unknown,
-        headers: Record<string, string>,
-        cookie: Record<string, string>,
+        preparsedHeaders: Record<string, string> | undefined,
+        preparsedCookie: Record<string, string> | undefined,
         handlerHeaders: Record<string, unknown>,
         handlerCookie: Record<string, unknown>,
         server?: BunServerTimeoutLike,
@@ -3239,7 +1127,15 @@ export function createBunNativeApplication<RequestContext = unknown>(
         let requestScope: Record<string, unknown> | undefined;
         let streamOwnsLifecycle = false;
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
-        const httpCtx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
+        const httpCtx: BunNativeHttpContext = new LazyBunNativeHttpContext(
+          request,
+          params,
+          query,
+          body,
+          set,
+          preparsedHeaders,
+          preparsedCookie,
+        );
 
         try {
           if (validateParams && !validateParams(params)) {
@@ -3248,10 +1144,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
           if (validateQuery && !validateQuery(query)) {
             return await mapFailure(new Error("Invalid query parameters"), "VALIDATION", request, undefined);
           }
-          if (validateHeaders && !validateHeaders(headers)) {
+          if (validateHeaders && !validateHeaders(preparsedHeaders ?? EMPTY_STRING_RECORD)) {
             return await mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
           }
-          if (validateCookie && !validateCookie(cookie)) {
+          if (validateCookie && !validateCookie(preparsedCookie ?? EMPTY_STRING_RECORD)) {
             return await mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
           }
           if (validateBody && !validateBody(body)) {
@@ -3279,15 +1175,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
             }
           }
 
-          if (routeRequiresAuthHook && options.authorizeRoute && (route.auth === "authenticated" || route.auth === "permission")) {
-            await options.authorizeRoute({
-              method: route.method,
-              path,
-              auth: route.auth,
-              ...(route.permission === undefined ? {} : { permission: route.permission }),
-              request,
-              requestContext,
-            });
+          if (buildRouteAuthContext !== undefined && options.authorizeRoute) {
+            await options.authorizeRoute(buildRouteAuthContext(request, requestContext));
           }
 
           if (route.idempotency === "required") {
@@ -3598,148 +1487,348 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
-      const inPlaceRawParamsValidator: CompiledValueValidator | undefined =
-        typeof route.validators?.params === "function"
-        && effectiveParamTransforms === undefined
-        && effectiveParamDefaults === undefined
-        && isPureZeroCoerceStringParamsSchema(route.params)
-          ? route.validators.params
-          : undefined;
-
-      const isContextFreeStatelessFastBase =
+      const canUseContextFreePositionalBase =
         directEligible
         && !hasPendingWorkTracking
         && canUsePositionalFastDispatch
         && staticQueryDecoder === undefined
         && !needsQuery
         && staticHeadersDecoder === undefined
-        && !needsRawHeadersObject
+        && !needsEagerHeadersObject
         && staticCookieDecoder === undefined
-        && !needsRawCookieObject
+        && !needsEagerCookieObject
         && route.idempotency !== "required";
 
-      const canUseUltraZeroArgRoute =
-        isContextFreeStatelessFastBase
-        && zeroArgInvoker !== undefined
-        && !parseBodyEnabled
-        && !hasDynamicSegments
+      const routeUsesContextParam = route.inputFields?.includes("context") === true;
+      const requestContextNeedsHttpCtx =
+        options.requestContext !== undefined && options.requestContext.length > 1;
+      const routeAuthMode: "authenticated" | "permission" | undefined =
+        routeRequiresAuthHook && (route.auth === "authenticated" || route.auth === "permission")
+          ? route.auth
+          : undefined;
+      const authorizeRouteFn = routeAuthMode !== undefined ? options.authorizeRoute : undefined;
+      const directRequestContextFn = options.requestContext;
+
+      const canUseUltraAuthPositionalBase =
+        directEligible
+        && !hasPendingWorkTracking
+        && needsFastContext
+        && route.inputFields !== undefined
+        && !requestContextNeedsHttpCtx
+        && directController !== undefined
+        && typeof directMethod === "function"
+        && (zeroArgInvoker !== undefined || positionalInvoker !== undefined)
+        && staticQueryDecoder === undefined
+        && !needsQuery
+        && staticHeadersDecoder === undefined
+        && !needsEagerHeadersObject
+        && staticCookieDecoder === undefined
+        && !needsEagerCookieObject
+        && route.idempotency !== "required";
+
+      const hasNoPathParams =
+        !hasDynamicSegments
         && staticParamsDecoder === undefined
         && validateParams === undefined
         && effectiveParamTransforms === undefined
         && effectiveParamDefaults === undefined;
 
+      const canUseUltraZeroArgRoute =
+        canUseContextFreePositionalBase
+        && zeroArgInvoker !== undefined
+        && !parseBodyEnabled
+        && hasNoPathParams;
+
+      const inPlaceRawParamsValidator: CompiledValueValidator | undefined =
+        route.positionalParamsScalarOnly === true
+        && typeof route.validators?.params === "function"
+        && effectiveParamTransforms === undefined
+        && effectiveParamDefaults === undefined
+        && (
+          route.params !== undefined
+            ? isPureZeroCoerceStringParamsSchema(route.params, parsedPath.segments)
+            : hasOnlyNamedParamDynamicSegments(parsedPath.segments)
+        )
+          ? route.validators.params
+          : undefined;
+
       const canUseUltraParamsOnlyRoute =
-        isContextFreeStatelessFastBase
-        && zeroArgInvoker === undefined
+        canUseContextFreePositionalBase
         && positionalInvoker !== undefined
         && !parseBodyEnabled
-        && hasDynamicSegments;
+        && (inPlaceRawParamsValidator !== undefined || staticParamsDecoder !== undefined);
 
       const canUseUltraJsonBodyOnlyRoute =
-        isContextFreeStatelessFastBase
-        && zeroArgInvoker === undefined
+        canUseContextFreePositionalBase
         && positionalInvoker !== undefined
         && parseBodyEnabled
         && validateBody !== undefined
-        && !hasDynamicSegments
-        && staticParamsDecoder === undefined
-        && validateParams === undefined
-        && effectiveParamTransforms === undefined
-        && effectiveParamDefaults === undefined;
+        && hasNoPathParams;
 
-      const ultraZeroArgExecuteRoute = (request: Request): Response | Promise<Response> => {
-        try {
-          const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
-          if (isPromiseLike(rawResult)) {
-            return rawResult.then(
-              (resolved) => finishContextFreeDirectOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
-          }
-          return finishContextFreeDirectOutput(rawResult, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
-        }
-      };
+      const canUseUltraAuthNoBodyRoute =
+        canUseUltraAuthPositionalBase
+        && !parseBodyEnabled
+        && hasNoPathParams;
 
-      const ultraParamsExecuteRoute = (
+      const canUseUltraAuthParamsOnlyRoute =
+        canUseUltraAuthPositionalBase
+        && positionalInvoker !== undefined
+        && !parseBodyEnabled
+        && (inPlaceRawParamsValidator !== undefined || staticParamsDecoder !== undefined);
+
+      const canUseUltraAuthJsonBodyRoute =
+        canUseUltraAuthPositionalBase
+        && positionalInvoker !== undefined
+        && parseBodyEnabled
+        && validateBody !== undefined
+        && hasNoPathParams;
+
+      const buildUltraFastExecuteRoute = (
+        finishOutput: (rawOutput: unknown, request: Request, requestContext?: unknown) => Response | Promise<Response>,
+      ): ((
         request: Request,
-        preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
-      ): Response | Promise<Response> => {
-        let params: Record<string, unknown>;
-        if (inPlaceRawParamsValidator !== undefined) {
-          if (!inPlaceRawParamsValidator(preExtractedParams)) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
-          }
-          params = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
-        } else if (staticParamsDecoder !== undefined) {
-          const decoded = staticParamsDecoder(preExtractedParams);
-          if (decoded === undefined) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
-          }
-          params = decoded;
-        } else {
-          params = applyParamTransforms(
-            preExtractedParams,
-            effectiveParamTransforms,
-            effectiveParamDefaults,
-          );
-          if (validateParams && !validateParams(params)) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
-          }
-        }
-        return dispatchPositionalFastHandler(
-          request,
-          params,
-          EMPTY_UNKNOWN_RECORD,
-          EMPTY_UNKNOWN_RECORD,
-          EMPTY_UNKNOWN_RECORD,
-          undefined,
-        );
-      };
-
-      const handleValidatedBodyParseReject = (
-        request: Request,
-        parseError: unknown,
-        onEmptyNonJsonBody: () => Response | Promise<Response>,
-      ): Response | Promise<Response> => {
-        if (parseError instanceof Error && parseError.message === "Unexpected end of JSON input") {
-          const contentType = request.headers.get("content-type") ?? "";
-          const isJson = contentType.includes("application/json") || contentType.includes("+json");
-          if (!isJson) return onEmptyNonJsonBody();
-        }
-        return mapFailure(parseError, "PARSE", request, undefined);
-      };
-
-      const ultraJsonBodyExecuteRoute = (request: Request): Promise<Response> =>
-        request.json().then(
-          (parsedBody: unknown) => {
-            if (!validateBody!(parsedBody)) {
-              return mapFailure(new Error("Invalid request body"), "VALIDATION", request, undefined);
+        preExtractedParams?: Readonly<Record<string, string>>,
+        server?: BunServerTimeoutLike,
+      ) => Response | Promise<Response>) | undefined => {
+        if (canUseUltraZeroArgRoute) {
+          return (request: Request): Response | Promise<Response> => {
+            try {
+              const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
             }
-            return dispatchPositionalFastHandler(
-              request,
-              EMPTY_UNKNOWN_RECORD,
-              EMPTY_UNKNOWN_RECORD,
-              EMPTY_UNKNOWN_RECORD,
-              EMPTY_UNKNOWN_RECORD,
-              parsedBody,
+          };
+        }
+
+        if (canUseUltraParamsOnlyRoute) {
+          return (
+            request: Request,
+            preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+          ): Response | Promise<Response> => {
+            let decoded: Record<string, unknown> | undefined;
+            if (inPlaceRawParamsValidator !== undefined) {
+              if (!inPlaceRawParamsValidator(preExtractedParams)) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+              decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+            } else {
+              decoded = staticParamsDecoder!(preExtractedParams);
+              if (decoded === undefined) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+            }
+            try {
+              const rawResult = positionalInvoker!(
+                directController!,
+                directMethod as (...args: unknown[]) => unknown,
+                decoded,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                undefined,
+              );
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
+            }
+          };
+        }
+
+        if (canUseUltraJsonBodyOnlyRoute) {
+          const dispatchUltraJsonBody = (
+            request: Request,
+            parsedBody: unknown,
+          ): Response | Promise<Response> => {
+            if (!validateBody!(parsedBody)) {
+              return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
+            }
+            try {
+              const rawResult = positionalInvoker!(
+                directController!,
+                directMethod as (...args: unknown[]) => unknown,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                parsedBody,
+              );
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
+            }
+          };
+
+          return (request: Request): Response | Promise<Response> =>
+            request.json().then(
+              (parsedBody: unknown) => dispatchUltraJsonBody(request, parsedBody),
+              (parseError: unknown) => {
+                if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                  return dispatchUltraJsonBody(request, undefined);
+                }
+                return mapFailure(parseError, "PARSE", request, undefined);
+              },
             );
-          },
-          (parseError: unknown) =>
-            handleValidatedBodyParseReject(request, parseError, () =>
-              validateBody!(undefined)
-                ? dispatchPositionalFastHandler(
-                    request,
-                    EMPTY_UNKNOWN_RECORD,
-                    EMPTY_UNKNOWN_RECORD,
-                    EMPTY_UNKNOWN_RECORD,
-                    EMPTY_UNKNOWN_RECORD,
-                    undefined,
-                  )
-                : mapFailure(new Error("Invalid request body"), "VALIDATION", request, undefined),
-            ),
-        );
+        }
+
+        if (!canUseUltraAuthNoBodyRoute && !canUseUltraAuthParamsOnlyRoute && !canUseUltraAuthJsonBodyRoute) {
+          return undefined;
+        }
+
+        const invokeUltraAuthController = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+          resolvedReqCtx: unknown,
+        ): Response | Promise<Response> => {
+          if (routeUsesContextParam && (resolvedReqCtx === undefined || resolvedReqCtx === null)) {
+            const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
+            const fallbackParams = decodedParams === EMPTY_UNKNOWN_RECORD ? {} : { ...decodedParams };
+            const fallbackCtx = new LazyBunNativeHttpContext(
+              request,
+              fallbackParams,
+              {},
+              parsedBody,
+              set,
+              undefined,
+              undefined,
+              resolvedReqCtx,
+            );
+            return dispatchFastHandler(request, fallbackCtx, set, resolvedReqCtx);
+          }
+          try {
+            const rawResult = zeroArgInvoker !== undefined
+              ? zeroArgInvoker(directController!, directMethod as () => unknown)
+              : positionalInvoker!(
+                  directController!,
+                  directMethod as (...args: unknown[]) => unknown,
+                  decodedParams,
+                  EMPTY_UNKNOWN_RECORD,
+                  EMPTY_UNKNOWN_RECORD,
+                  EMPTY_UNKNOWN_RECORD,
+                  parsedBody,
+                  resolvedReqCtx,
+                );
+            if (isPromiseLike(rawResult)) {
+              return rawResult.then(
+                (resolved) => finishOutput(resolved, request, resolvedReqCtx),
+                (error: unknown) => mapFailure(error, undefined, request, resolvedReqCtx),
+              );
+            }
+            return finishOutput(rawResult, request, resolvedReqCtx);
+          } catch (error) {
+            return mapFailure(error, undefined, request, resolvedReqCtx);
+          }
+        };
+
+        const authorizeAndInvokeUltraAuth = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+          resolvedReqCtx: unknown,
+        ): Response | Promise<Response> => {
+          if (authorizeRouteFn !== undefined && buildRouteAuthContext !== undefined) {
+            try {
+              const authOutcome = authorizeRouteFn(buildRouteAuthContext(request, resolvedReqCtx));
+              if (isPromiseLike(authOutcome)) {
+                return authOutcome.then(
+                  () => invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx),
+                  (authErr: unknown) => mapFailure(authErr, undefined, request, resolvedReqCtx),
+                );
+              }
+            } catch (authErr) {
+              return mapFailure(authErr, undefined, request, resolvedReqCtx);
+            }
+          }
+          return invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx);
+        };
+
+        const resolveAndDispatchUltraAuth = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+        ): Response | Promise<Response> => {
+          try {
+            const maybeReqCtx = directRequestContextFn !== undefined
+              ? (directRequestContextFn as (req: Request) => unknown | Promise<unknown>)(request)
+              : createSupaCloudRequestContext(request);
+            if (isPromiseLike(maybeReqCtx)) {
+              return maybeReqCtx.then(
+                (resolved) => authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, resolved),
+                (ctxErr: unknown) => mapFailure(ctxErr, undefined, request, undefined),
+              );
+            }
+            return authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, maybeReqCtx);
+          } catch (ctxErr) {
+            return mapFailure(ctxErr, undefined, request, undefined);
+          }
+        };
+
+        if (canUseUltraAuthNoBodyRoute) {
+          return (request: Request): Response | Promise<Response> =>
+            resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, undefined);
+        }
+
+        if (canUseUltraAuthParamsOnlyRoute) {
+          return (
+            request: Request,
+            preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+          ): Response | Promise<Response> => {
+            let decoded: Record<string, unknown> | undefined;
+            if (inPlaceRawParamsValidator !== undefined) {
+              if (!inPlaceRawParamsValidator(preExtractedParams)) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+              decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+            } else {
+              decoded = staticParamsDecoder!(preExtractedParams);
+              if (decoded === undefined) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+            }
+            return resolveAndDispatchUltraAuth(request, decoded, undefined);
+          };
+        }
+
+        const dispatchUltraAuthJsonBody = (
+          request: Request,
+          parsedBody: unknown,
+        ): Response | Promise<Response> => {
+          if (!validateBody!(parsedBody)) {
+            return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
+          }
+          return resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, parsedBody);
+        };
+
+        return (request: Request): Response | Promise<Response> =>
+          request.json().then(
+            (parsedBody: unknown) => dispatchUltraAuthJsonBody(request, parsedBody),
+            (parseError: unknown) => {
+              if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                return dispatchUltraAuthJsonBody(request, undefined);
+              }
+              return mapFailure(parseError, "PARSE", request, undefined);
+            },
+          );
+      };
 
       const generalExecuteRoute = (
         request: Request,
@@ -3755,11 +1844,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
         } else if (staticParamsDecoder !== undefined) {
           const decoded = staticParamsDecoder(preExtractedParams);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
           }
           params = decoded;
         } else if (!hasDynamicSegments && effectiveParamTransforms === undefined && effectiveParamDefaults === undefined) {
-          params = EMPTY_UNKNOWN_RECORD;
+          params = {};
         } else {
           params = applyParamTransforms(
             preExtractedParams,
@@ -3772,7 +1861,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (staticQueryDecoder !== undefined) {
           const decoded = staticQueryDecoder(request.url);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid query parameters"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_QUERY_ERROR, "VALIDATION", request, undefined);
           }
           query = decoded;
         } else {
@@ -3781,58 +1870,61 @@ export function createBunNativeApplication<RequestContext = unknown>(
             : EMPTY_UNKNOWN_RECORD;
         }
 
-        const headers: Record<string, string> = needsRawHeadersObject ? parseHeadersObject(request.headers) : EMPTY_STRING_RECORD;
-        let handlerHeaders: Record<string, unknown> = headers;
+        const preparsedHeaders: Record<string, string> | undefined = needsEagerHeadersObject
+          ? parseHeadersObject(request.headers)
+          : undefined;
+        let handlerHeaders: Record<string, unknown> = preparsedHeaders ?? EMPTY_STRING_RECORD;
         if (staticHeadersDecoder !== undefined) {
-          const decoded = staticHeadersDecoder(needsRawHeadersObject ? headers : request.headers);
+          const decoded = staticHeadersDecoder(preparsedHeaders ?? request.headers);
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_HEADERS_ERROR, "VALIDATION", request, undefined);
           }
           handlerHeaders = decoded;
         }
 
-        const cookie: Record<string, string> = needsRawCookieObject ? parseCookies(request.headers.get("cookie")) : EMPTY_STRING_RECORD;
-        let handlerCookie: Record<string, unknown> = cookie;
+        const preparsedCookie: Record<string, string> | undefined = needsEagerCookieObject
+          ? parseCookies(request.headers.get("cookie"))
+          : undefined;
+        let handlerCookie: Record<string, unknown> = preparsedCookie ?? EMPTY_STRING_RECORD;
         if (staticCookieDecoder !== undefined) {
-          const decoded = staticCookieDecoder(needsRawCookieObject ? cookie : request.headers.get("cookie"));
+          const decoded = staticCookieDecoder(preparsedCookie ?? request.headers.get("cookie"));
           if (decoded === undefined) {
-            return mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
+            return mapFailure(INVALID_COOKIE_ERROR, "VALIDATION", request, undefined);
           }
           handlerCookie = decoded;
         }
 
         if (!parseBodyEnabled) {
           return directEligible
-            ? executeFastRoute(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
-            : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie, server);
+            ? executeFastRoute(request, params, query, undefined, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie)
+            : executeGovernedPipeline(request, params, query, undefined, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie, server);
         }
+
+        const dispatchWithBody = (parsedBody: unknown): Response | Promise<Response> =>
+          directEligible
+            ? executeFastRoute(request, params, query, parsedBody, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie)
+            : executeGovernedPipeline(request, params, query, parsedBody, preparsedHeaders, preparsedCookie, handlerHeaders, handlerCookie, server);
 
         if (validateBody !== undefined) {
           return request.json().then(
-            (parsedBody: unknown) => directEligible
-              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server),
-            (parseError: unknown) =>
-              handleValidatedBodyParseReject(request, parseError, () =>
-                directEligible
-                  ? executeFastRoute(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
-                  : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie, server),
-              ),
+            dispatchWithBody,
+            (parseError: unknown) => {
+              if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                return dispatchWithBody(undefined);
+              }
+              return mapFailure(parseError, "PARSE", request, undefined);
+            },
           );
         }
 
-        const contentType = request.headers.get("content-type") ?? "";
-        const isJson = contentType.includes("application/json") || contentType.includes("+json");
+        const isJson = isJsonContentTypeHeader(request.headers.get("content-type"));
         const expectsJsonBody = hasDeclaredBodyContract(route);
         return request.text().then(
           (rawText) => {
             let parsedBody: unknown;
             if (rawText.length === 0) {
-              if (isJson && validateBody !== undefined) {
-                return mapFailure(new Error("Empty JSON request body"), "PARSE", request, undefined);
-              }
               parsedBody = undefined;
-            } else if (isJson || expectsJsonBody || validateBody !== undefined) {
+            } else if (isJson || expectsJsonBody) {
               try {
                 parsedBody = JSON.parse(rawText);
               } catch (parseError) {
@@ -3841,25 +1933,19 @@ export function createBunNativeApplication<RequestContext = unknown>(
             } else {
               parsedBody = rawText;
             }
-            return directEligible
-              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server);
+            return dispatchWithBody(parsedBody);
           },
           (readError: unknown) => mapFailure(readError, "PARSE", request, undefined),
         );
       };
 
-      const rawExecuteRoute: (
-        request: Request,
-        preExtractedParams?: Readonly<Record<string, string>>,
-        server?: BunServerTimeoutLike,
-      ) => Response | Promise<Response> = canUseUltraZeroArgRoute
-        ? ultraZeroArgExecuteRoute
-        : canUseUltraParamsOnlyRoute
-          ? ultraParamsExecuteRoute
-          : canUseUltraJsonBodyOnlyRoute
-            ? ultraJsonBodyExecuteRoute
-            : generalExecuteRoute;
+      const ignoresPreExtractedParams =
+        canUseUltraZeroArgRoute
+        || canUseUltraJsonBodyOnlyRoute
+        || canUseUltraAuthNoBodyRoute
+        || canUseUltraAuthJsonBodyRoute;
+      const ultraExecuteRoute = buildUltraFastExecuteRoute(finishContextFreeDirectOutput);
+      const rawExecuteRoute = ultraExecuteRoute ?? generalExecuteRoute;
       const executeRoute = wrapRouteWithTelemetry(path, rawExecuteRoute);
 
       const entry: RegisteredNativeRoute = {
@@ -3883,19 +1969,23 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       if (parsedPath.isBunServeNativePath) {
         const pathHandlers = bunServeRoutes[path] ?? {};
-        if (!telemetryObserver && canUseUltraZeroArgRoute) {
-          pathHandlers[route.method] = ultraZeroArgExecuteRoute;
-        } else if (!telemetryObserver && canUseUltraJsonBodyOnlyRoute) {
-          pathHandlers[route.method] = ultraJsonBodyExecuteRoute;
-        } else if (!telemetryObserver && canUseUltraParamsOnlyRoute) {
-          pathHandlers[route.method] = (request: Request) =>
-            ultraParamsExecuteRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD);
-        } else {
-          pathHandlers[route.method] = !hasDynamicSegments
+        pathHandlers[route.method] = ignoresPreExtractedParams && !telemetryObserver
+          ? (rawExecuteRoute as (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>)
+          : !hasDynamicSegments
             ? (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, EMPTY_STRING_RECORD, server)
             : (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
-        }
         bunServeRoutes[path] = pathHandlers;
+
+        if (route.method !== "HEAD" && ultraExecuteRoute !== undefined && !telemetryObserver) {
+          const ultraNonHead = buildUltraFastExecuteRoute(finishContextFreeDirectOutputNonHead)!;
+          const nonHeadPathHandlers = bunServeNonHeadRoutes[path] ?? {};
+          nonHeadPathHandlers[route.method] = ignoresPreExtractedParams
+            ? (ultraNonHead as (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>)
+            : !hasDynamicSegments
+              ? (request: Request, server?: BunServerTimeoutLike) => ultraNonHead(request, EMPTY_STRING_RECORD, server)
+              : (request: Request, server?: BunServerTimeoutLike) => ultraNonHead(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
+          bunServeNonHeadRoutes[path] = nonHeadPathHandlers;
+        }
       }
     };
 
@@ -3920,19 +2010,23 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const initialize = (): Promise<void> => {
     if (destroyed) return Promise.reject(new Error("Application has already been destroyed"));
     if (initializationPromise) return initializationPromise;
-    const startup = pendingWork.run({ name: "application.startup", kind: "startup" }, async () => {
-      for (const { module, services } of moduleServices) {
-        await module.initializeServices?.(services);
-      }
-      initialized = !destroyed;
-    }).catch(async (error: unknown) => {
+    const startup: Promise<void> = (async (): Promise<void> => {
       try {
-        await destroy();
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "Application initialization failed and cleanup failed");
+        await pendingWork.run({ name: "application.startup", kind: "startup" }, async (): Promise<void> => {
+          for (const { module, services } of moduleServices) {
+            await module.initializeServices?.(services);
+          }
+          initialized = !destroyed;
+        });
+      } catch (error) {
+        try {
+          await destroy();
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Application initialization failed and cleanup failed");
+        }
+        throw error;
       }
-      throw error;
-    });
+    })();
     initializationPromise = startup;
     return startup;
   };
@@ -3941,7 +2035,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     if (destructionPromise) return destructionPromise;
     destroyed = true;
     pendingWork.close();
-    destructionPromise = Promise.resolve().then(async () => {
+    destructionPromise = Promise.resolve().then(async (): Promise<void> => {
       pendingWork.dispose();
       const errors: unknown[] = [];
       try {
@@ -4081,7 +2175,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
       ? { ...handlers, HEAD: handlers["GET"] }
       : { ...handlers };
     frozenRoutes[routePath] = Object.freeze(publicHandlers);
-    const withFallback: Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>> = { ...publicHandlers };
+    const nonHeadOverrides = bunServeNonHeadRoutes[routePath];
+    const withFallback: Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>> = nonHeadOverrides
+      ? { ...publicHandlers, ...nonHeadOverrides }
+      : { ...publicHandlers };
     for (const method of ALL_BUN_HTTP_METHODS) {
       withFallback[method] ??= fetchHandler;
     }
@@ -4194,7 +2291,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
       startServer(typeof portOrOptions === "number" ? { port: portOrOptions } : portOrOptions),
     initialize,
     destroy,
-    waitForIdle: (idleOptions) => pendingWork.waitForIdle(idleOptions),
+    waitForIdle: async (idleOptions?: { timeoutMs?: number; includeBackground?: boolean }): Promise<void> => {
+      await pendingWork.waitForIdle(idleOptions);
+    },
   };
   return appInstance;
 }

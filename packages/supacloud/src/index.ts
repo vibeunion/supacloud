@@ -10,7 +10,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, parse } from "node:path";
+import { delimiter, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -344,25 +344,55 @@ async function runUpdateCheckCommand(args: string[]): Promise<never> {
     process.exit(failed ? 1 : 0);
 }
 
-function resolveNativeUmbrellaBinary(
+export function resolveNativeUmbrellaBinary(
     target: Subcommand,
     env: Record<string, string | undefined> = process.env,
 ): { readonly command: string; readonly prefixArgs: readonly string[] } | null {
     if (env.SUPACLOUD_FORCE_LEGACY === "true") return null;
-    if (env.SUPACLOUD_PREFER_NATIVE_UMBRELLA !== "true") return null;
+    const pref = env.SUPACLOUD_PREFER_NATIVE_UMBRELLA;
+    if (pref === "false" || pref === "0") return null;
+    if (pref !== "true" && pref !== "1" && env.NODE_ENV === "test") return null;
+
     const dedicatedName = target.bin === "supacloud-admin" ? "supacloud-admin" : "supacloud-cli";
     const subRole = target.bin === "supacloud-admin" ? "admin-cli" : "project-cli";
-    for (const binPath of [
-        `/usr/local/bin/${dedicatedName}`,
-        `/opt/supacloud/current/core/bin/${dedicatedName}`,
-    ]) {
-        if (existsSync(binPath)) return { command: binPath, prefixArgs: [] };
+    const explicit = target.bin === "supacloud-admin"
+        ? env.SUPACLOUD_ADMIN_NATIVE_BIN
+        : env.SUPACLOUD_CLI_NATIVE_BIN;
+    if (explicit?.trim() && existsSync(explicit.trim())) {
+        return { command: explicit.trim(), prefixArgs: [] };
     }
-    for (const multiPath of [
-        "/usr/local/bin/supacloud-platformd",
-        "/opt/supacloud/current/core/bin/supacloud-platformd",
+    const umbrellaBin = env.SUPACLOUD_UMBRELLA_NATIVE_BIN?.trim();
+    if (umbrellaBin && existsSync(umbrellaBin)) {
+        return { command: umbrellaBin, prefixArgs: [subRole] };
+    }
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const localBin = resolve(here, `../bin/${dedicatedName}`);
+    if (existsSync(localBin)) return { command: localBin, prefixArgs: [] };
+
+    const repoRoot = resolve(here, "../../..");
+    for (const candidate of [
+        resolve(repoRoot, `crates/target/release/${dedicatedName}`),
+        resolve(repoRoot, `crates/target/debug/${dedicatedName}`),
     ]) {
-        if (existsSync(multiPath)) return { command: multiPath, prefixArgs: [subRole] };
+        if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
+    }
+    for (const multi of [
+        resolve(repoRoot, "crates/target/release/supacloud-platformd"),
+        resolve(repoRoot, "crates/target/debug/supacloud-platformd"),
+    ]) {
+        if (existsSync(multi)) return { command: multi, prefixArgs: [subRole] };
+    }
+
+    const pathVar = env.PATH;
+    if (pathVar) {
+        for (const dir of pathVar.split(delimiter)) {
+            if (!dir) continue;
+            const dedicatedPath = join(dir, dedicatedName);
+            if (existsSync(dedicatedPath)) return { command: dedicatedPath, prefixArgs: [] };
+            const multiPath = join(dir, "supacloud-platformd");
+            if (existsSync(multiPath)) return { command: multiPath, prefixArgs: [subRole] };
+        }
     }
     return null;
 }

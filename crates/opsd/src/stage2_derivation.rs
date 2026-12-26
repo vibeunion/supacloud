@@ -1,9 +1,12 @@
-//! Hardened Stage-2 node-local sandboxed Bun binary derivation (`l1-balanced`, `l2-strict`,
-//! `l3-native-aot`), zero-eval & zero-Elysia bundle verification, `pureAot` fallback
-//! compatibility gating, toolchain/ABI attestation, and content-addressed binary caching.
+//! Hardened Stage-2 node-local sandboxed Bun shared-runtime Native AOT derivation (`native-aot`
+//! via `--compile --aot --no-compile-runtime`), zero-eval & zero-Elysia bundle verification,
+//! `pureAot` fallback compatibility gating, toolchain/ABI attestation, and content-addressed caching.
 
 use crate::application_release::VerifiedExecutableObject;
 use crate::frontend_release::{canonical_json, sha256_hex};
+use crate::stage2_derivation_scanner::{
+    strip_js_comments_and_string_payloads, strip_js_comments_preserving_strings,
+};
 use crate::tar_zst::is_lower_hex_sha256;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -24,36 +27,30 @@ pub const STAGE2_COMPILE_TIMEOUT_MS: u64 = 60_000;
 pub const STAGE2_TOOLCHAIN_PROBE_TIMEOUT_MS: u64 = 5_000;
 pub const STAGE2_MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 const CACHE_METADATA_MAX_BYTES: u64 = 16_384;
+const STAGE2_MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+const STAGE2_CACHE_SCHEMA_V2: &str = "supacloud.stage2-derived-binary.v2";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ApplicationDeliveryTier {
     #[default]
     #[serde(rename = "js-bundle")]
     JsBundle,
-    #[serde(rename = "l1-balanced")]
-    L1Balanced,
-    #[serde(rename = "l2-strict")]
-    L2Strict,
-    #[serde(rename = "l3-native-aot")]
-    L3NativeAot,
+    #[serde(rename = "native-aot")]
+    NativeAot,
 }
 
 impl ApplicationDeliveryTier {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::JsBundle => "js-bundle",
-            Self::L1Balanced => "l1-balanced",
-            Self::L2Strict => "l2-strict",
-            Self::L3NativeAot => "l3-native-aot",
+            Self::NativeAot => "native-aot",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "js-bundle" => Some(Self::JsBundle),
-            "l1-balanced" => Some(Self::L1Balanced),
-            "l2-strict" => Some(Self::L2Strict),
-            "l3-native-aot" => Some(Self::L3NativeAot),
+            "native-aot" => Some(Self::NativeAot),
             _ => None,
         }
     }
@@ -63,19 +60,18 @@ impl ApplicationDeliveryTier {
     }
 
     pub fn is_derived_binary(self) -> bool {
-        !self.is_default()
+        matches!(self, Self::NativeAot)
     }
 
     pub fn compile_mode_flag(self) -> Option<&'static str> {
         match self {
             Self::JsBundle => None,
-            Self::L1Balanced | Self::L2Strict => Some("--bytecode"),
-            Self::L3NativeAot => Some("--aot"),
+            Self::NativeAot => Some("--aot"),
         }
     }
 
     pub fn pure_aot(self) -> bool {
-        matches!(self, Self::L2Strict | Self::L3NativeAot)
+        matches!(self, Self::NativeAot)
     }
 }
 
@@ -89,6 +85,7 @@ pub struct Stage2DeriveOptions {
     pub bun_executable_override: Option<PathBuf>,
     pub timeout_ms: u64,
     pub max_output_bytes: u64,
+    pub pgo_order_override: Option<Vec<u8>>,
 }
 
 impl Default for Stage2DeriveOptions {
@@ -98,6 +95,7 @@ impl Default for Stage2DeriveOptions {
             bun_executable_override: None,
             timeout_ms: STAGE2_COMPILE_TIMEOUT_MS,
             max_output_bytes: STAGE2_MAX_BINARY_BYTES,
+            pgo_order_override: None,
         }
     }
 }
@@ -122,6 +120,9 @@ struct CachedDerivedBinaryMeta {
     bundle_sha256: String,
     tier: ApplicationDeliveryTier,
     pure_aot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pgo_order_sha256: Option<String>,
+    compile_runtime: bool,
     binary_sha256: String,
     bytes: u64,
     toolchain: BunToolchainAbi,
@@ -155,6 +156,14 @@ static DIRECT_EVAL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])eval\s*\(").expect("eval regex"));
 static DYNAMIC_IMPORT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])import\s*\(").expect("dynamic import regex"));
+static DYNAMIC_REQUIRE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]"#)
+        .expect("dynamic require regex")
+});
+static IMPORT_META_REQUIRE_DYNAMIC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bimport\.meta\.require\s*\(\s*[^"'\s)]"#)
+        .expect("import meta require dynamic regex")
+});
 static DLOPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bdlopen\s*\(").expect("dlopen regex"));
 static STATIC_SPECIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -169,347 +178,76 @@ static FALLBACK_BOUNDARY_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("fallback prop regex")
 });
-static FALLBACK_MAP_CONTAINER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[,{\s])(?:responses|sse)\s*:\s*\{([^{}]*)\}")
-        .expect("fallback map container regex")
+static MAP_PROP_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[,{\s])(?:responses|sse)\s*:\s*\{").expect("map prop start regex")
 });
-static FALLBACK_MAP_ENTRY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:"[^"]*"|'[^']*'|[A-Za-z0-9_$]+)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)"#)
-        .expect("fallback map entry regex")
+static MAP_TOP_LEVEL_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_$]+)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)"#)
+        .expect("map top level key regex")
 });
 
-const REGEX_PRECEDING_KEYWORDS: &[&str] = &[
-    "return",
-    "throw",
-    "case",
-    "delete",
-    "void",
-    "typeof",
-    "instanceof",
-    "in",
-    "of",
-    "new",
-    "yield",
-    "await",
-    "else",
-    "do",
-];
-
-fn try_mask_regex_literal(bytes: &[u8], slash_idx: usize) -> Option<(usize, String)> {
-    let len = bytes.len();
-    let mut j = slash_idx + 1;
-    let mut in_char_class = false;
-    while j < len {
-        let b = bytes[j];
-        if b == b'\n' || b == b'\r' {
-            return None;
-        }
-        if b == b'\\' {
-            if j + 1 >= len || bytes[j + 1] == b'\n' || bytes[j + 1] == b'\r' {
-                return None;
-            }
-            j += 2;
-            continue;
-        }
-        if b == b'[' {
-            in_char_class = true;
-            j += 1;
-            continue;
-        }
-        if b == b']' {
-            in_char_class = false;
-            j += 1;
-            continue;
-        }
-        if b == b'/' && !in_char_class {
-            let mut end = j + 1;
-            while end < len && bytes[end].is_ascii_alphabetic() {
-                end += 1;
-            }
-            let body_len = (j - slash_idx - 1).max(1);
-            let flags = std::str::from_utf8(&bytes[j + 1..end]).unwrap_or("");
-            return Some((end, format!("/{}/{flags}", " ".repeat(body_len))));
-        }
-        j += 1;
+fn is_allowed_runtime_builtin(specifier: &str) -> bool {
+    if specifier == "bun" || specifier.starts_with("bun:") {
+        return true;
     }
-    None
-}
-
-/// Strips JS comments without masking string literals so static import/require specifiers can be inspected.
-fn strip_js_comments_preserving_strings(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut out = Vec::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        let b = bytes[i];
-        let next = bytes.get(i + 1).copied();
-        if b == b'/' && next == Some(b'/') {
-            out.extend_from_slice(b"  ");
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                out.push(b' ');
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && next == Some(b'*') {
-            out.extend_from_slice(b"  ");
-            i += 2;
-            while i < len && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                i += 1;
-            }
-            if i < len {
-                out.extend_from_slice(b"  ");
-                i += 2;
-            }
-            continue;
-        }
-        if b == b'"' || b == b'\'' || b == b'`' {
-            let quote = b;
-            out.push(quote);
-            i += 1;
-            while i < len {
-                let c = bytes[i];
-                out.push(c);
-                if c == b'\\' && i + 1 < len {
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                if c == quote {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(b);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Masks comments, regex literal bodies, and non-interpolated string characters with spaces
-/// while keeping `${...}` template expression payloads unmasked.
-pub fn strip_js_comments_and_string_payloads(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut template_brace_depths: Vec<usize> = Vec::new();
-    let mut brace_depth: usize = 0;
-    let mut prev_token = String::new();
-    let mut prev_word = String::new();
-    let mut i = 0;
-
-    let can_start_regex = |prev_tok: &str, prev_w: &str| -> bool {
-        if prev_tok.is_empty() {
-            return true;
-        }
-        if !prev_w.is_empty() {
-            return REGEX_PRECEDING_KEYWORDS.contains(&prev_w);
-        }
-        if prev_tok == "++" || prev_tok == "--" {
-            return false;
-        }
-        prev_tok.len() == 1 && "([{:;,=?!&|^~<>+-*%".contains(prev_tok)
-    };
-
-    let consume_template_body = |idx: &mut usize,
-                                 out_buf: &mut String,
-                                 prev_tok: &mut String,
-                                 prev_w: &mut String,
-                                 depths: &mut Vec<usize>,
-                                 b_depth: &mut usize| {
-        while *idx < len {
-            let c = bytes[*idx];
-            if c == b'\\' {
-                out_buf.push_str("  ");
-                *idx = (*idx + 2).min(len);
-                continue;
-            }
-            if c == b'`' {
-                out_buf.push('`');
-                *prev_tok = "`".to_owned();
-                prev_w.clear();
-                *idx += 1;
-                return;
-            }
-            if c == b'$' && bytes.get(*idx + 1) == Some(&b'{') {
-                out_buf.push_str("${");
-                *prev_tok = "{".to_owned();
-                prev_w.clear();
-                *idx += 2;
-                depths.push(*b_depth);
-                *b_depth += 1;
-                return;
-            }
-            if c == b'\n' {
-                out_buf.push('\n');
-                *idx += 1;
-            } else {
-                // Advance full UTF-8 scalar cleanly
-                let ch = source[*idx..].chars().next().unwrap_or(' ');
-                out_buf.push(' ');
-                *idx += ch.len_utf8();
-            }
-        }
-    };
-
-    while i < len {
-        let ch_b = bytes[i];
-        let next_b = bytes.get(i + 1).copied();
-
-        if ch_b == b'/' && next_b == Some(b'/') {
-            out.push_str("  ");
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                let c = source[i..].chars().next().unwrap_or(' ');
-                out.push(' ');
-                i += c.len_utf8();
-            }
-            continue;
-        }
-        if ch_b == b'/' && next_b == Some(b'*') {
-            out.push_str("  ");
-            i += 2;
-            while i < len && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                    i += 1;
-                } else {
-                    let c = source[i..].chars().next().unwrap_or(' ');
-                    out.push(' ');
-                    i += c.len_utf8();
-                }
-            }
-            if i < len {
-                out.push_str("  ");
-                i += 2;
-            }
-            continue;
-        }
-        if ch_b == b'/'
-            && next_b != Some(b'/')
-            && next_b != Some(b'*')
-            && can_start_regex(&prev_token, &prev_word)
-        {
-            if let Some((next_idx, masked)) = try_mask_regex_literal(bytes, i) {
-                out.push_str(&masked);
-                prev_token = "/".to_owned();
-                prev_word.clear();
-                i = next_idx;
-                continue;
-            }
-        }
-        if ch_b == b'"' || ch_b == b'\'' {
-            let quote = ch_b as char;
-            out.push(quote);
-            i += 1;
-            while i < len {
-                let cur = bytes[i];
-                if cur == b'\\' {
-                    out.push_str("  ");
-                    i = (i + 2).min(len);
-                    continue;
-                }
-                if cur == ch_b {
-                    out.push(quote);
-                    i += 1;
-                    break;
-                }
-                if cur == b'\n' {
-                    out.push('\n');
-                    i += 1;
-                } else {
-                    let c = source[i..].chars().next().unwrap_or(' ');
-                    out.push(' ');
-                    i += c.len_utf8();
-                }
-            }
-            prev_token = quote.to_string();
-            prev_word.clear();
-            continue;
-        }
-        if ch_b == b'`' {
-            out.push('`');
-            i += 1;
-            consume_template_body(
-                &mut i,
-                &mut out,
-                &mut prev_token,
-                &mut prev_word,
-                &mut template_brace_depths,
-                &mut brace_depth,
-            );
-            continue;
-        }
-        if ch_b == b'{' {
-            brace_depth += 1;
-            out.push('{');
-            prev_token = "{".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b == b'}' {
-            brace_depth = brace_depth.saturating_sub(1);
-            if template_brace_depths.last().copied() == Some(brace_depth) {
-                template_brace_depths.pop();
-                out.push('}');
-                i += 1;
-                consume_template_body(
-                    &mut i,
-                    &mut out,
-                    &mut prev_token,
-                    &mut prev_word,
-                    &mut template_brace_depths,
-                    &mut brace_depth,
-                );
-                continue;
-            }
-            out.push('}');
-            prev_token = "}".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_whitespace() {
-            out.push(ch_b as char);
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_alphabetic() || ch_b == b'_' || ch_b == b'$' {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
-                i += 1;
-            }
-            let word = &source[start..i];
-            out.push_str(word);
-            prev_token = "id".to_owned();
-            prev_word = word.to_owned();
-            continue;
-        }
-        if (ch_b == b'+' && next_b == Some(b'+')) || (ch_b == b'-' && next_b == Some(b'-')) {
-            let op = &source[i..i + 2];
-            out.push_str(op);
-            prev_token = op.to_owned();
-            prev_word.clear();
-            i += 2;
-            continue;
-        }
-        let ch = source[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        prev_token = ch.to_string();
-        prev_word.clear();
-        i += ch.len_utf8();
-    }
-    out
+    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
+    matches!(
+        bare,
+        "assert"
+            | "assert/strict"
+            | "async_hooks"
+            | "buffer"
+            | "child_process"
+            | "cluster"
+            | "console"
+            | "constants"
+            | "crypto"
+            | "dgram"
+            | "diagnostics_channel"
+            | "dns"
+            | "dns/promises"
+            | "domain"
+            | "events"
+            | "fs"
+            | "fs/promises"
+            | "http"
+            | "http2"
+            | "https"
+            | "inspector"
+            | "inspector/promises"
+            | "module"
+            | "net"
+            | "os"
+            | "path"
+            | "path/posix"
+            | "path/win32"
+            | "perf_hooks"
+            | "process"
+            | "punycode"
+            | "querystring"
+            | "readline"
+            | "readline/promises"
+            | "repl"
+            | "stream"
+            | "stream/consumers"
+            | "stream/promises"
+            | "stream/web"
+            | "string_decoder"
+            | "sys"
+            | "test"
+            | "timers"
+            | "timers/promises"
+            | "tls"
+            | "trace_events"
+            | "tty"
+            | "url"
+            | "util"
+            | "util/types"
+            | "v8"
+            | "wasi"
+            | "worker_threads"
+            | "zlib"
+    )
 }
 
 pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
@@ -520,6 +258,8 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
     if DYNAMIC_FN_RE.is_match(&executable)
         || DIRECT_EVAL_RE.is_match(&executable)
         || DYNAMIC_IMPORT_RE.is_match(&executable)
+        || DYNAMIC_REQUIRE_RE.is_match(&executable)
+        || IMPORT_META_REQUIRE_DYNAMIC_RE.is_match(&executable)
         || DLOPEN_RE.is_match(&executable)
     {
         return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
@@ -540,6 +280,7 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
         ) || lower.ends_with(".node")
             || lower.contains(".node?")
             || lower.contains(".node#")
+            || !is_allowed_runtime_builtin(spec)
         {
             return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
         }
@@ -550,6 +291,57 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
 fn is_allowed_non_fallback_ident(ident: &str) -> bool {
     matches!(ident, "true" | "false" | "Record" | "unknown" | "undefined")
         || ident.starts_with("__aot")
+}
+
+fn has_fallback_in_map_blocks(masked: &str) -> bool {
+    for mat in MAP_PROP_START_RE.find_iter(masked) {
+        let open_brace_idx = mat.end() - 1;
+        let bytes = masked.as_bytes();
+        let mut depth: usize = 0;
+        let mut close_brace_idx: Option<usize> = None;
+        for (offset, &b) in bytes[open_brace_idx..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_brace_idx = Some(open_brace_idx + offset);
+                    break;
+                }
+            }
+        }
+        let Some(end_idx) = close_brace_idx else {
+            return true;
+        };
+        let body = &masked[open_brace_idx + 1..end_idx];
+        let mut entry_depth: usize = 0;
+        let mut entry_start: usize = 0;
+        for (idx, b) in body.bytes().enumerate() {
+            match b {
+                b'{' | b'[' | b'(' => entry_depth += 1,
+                b'}' | b']' | b')' => entry_depth = entry_depth.saturating_sub(1),
+                b',' if entry_depth == 0 => {
+                    let segment = &body[entry_start..idx];
+                    if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(segment) {
+                        let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                        if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
+                            return true;
+                        }
+                    }
+                    entry_start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = &body[entry_start..];
+        if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(tail) {
+            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
@@ -572,22 +364,13 @@ fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
             return true;
         }
     }
-    for container in FALLBACK_MAP_CONTAINER_RE.captures_iter(&masked) {
-        let inner = container.get(1).map(|m| m.as_str()).unwrap_or("");
-        for entry in FALLBACK_MAP_ENTRY_RE.captures_iter(inner) {
-            let ident = entry.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
-                return true;
-            }
-        }
-    }
-    false
+    has_fallback_in_map_blocks(&masked)
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
-/// and (for `l2-strict` / `l3-native-aot`) 100% static `pureAot` invariants before Stage-2 derivation,
-/// and selects the optimal verified Stage-1 compilation source (`bundle/index.aot.ts` when
-/// `tier == L3NativeAot` and present, falling back to `obj.entrypoint` = `bundle/index.js`).
+/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
+/// Native AOT is intentionally fail-closed: it can only select the type-preserving
+/// `bundle/index.aot.ts` entrypoint and never falls back to `bundle/index.js`.
 pub fn select_stage2_bundle_source_for_tier(
     obj: &VerifiedExecutableObject,
     tier: ApplicationDeliveryTier,
@@ -628,7 +411,9 @@ pub fn select_stage2_bundle_source_for_tier(
     verify_zero_eval_and_zero_elysia_js(bundle_source)?;
 
     if tier.pure_aot() {
+        let mut saw_pure_aot_evidence = false;
         if let Some(trust_bytes) = obj.files.get("bundle/trust-axioms.manifest.json") {
+            saw_pure_aot_evidence = true;
             let trust_val: Value = serde_json::from_slice(trust_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             let fb_count = trust_val
@@ -644,6 +429,7 @@ pub fn select_stage2_bundle_source_for_tier(
             }
         }
         if let Some(aot_meta_bytes) = obj.files.get("bundle/aot.json") {
+            saw_pure_aot_evidence = true;
             let aot_val: Value = serde_json::from_slice(aot_meta_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             if aot_val.get("pureAotCompatible").and_then(Value::as_bool) == Some(false)
@@ -656,24 +442,29 @@ pub fn select_stage2_bundle_source_for_tier(
             }
         }
         if let Some(app_ts_bytes) = obj.files.get("generated/application.ts") {
+            saw_pure_aot_evidence = true;
             let app_ts = std::str::from_utf8(app_ts_bytes)
                 .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
             if generated_application_has_aot_fallbacks(app_ts) {
                 return Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned());
             }
         }
+        if !saw_pure_aot_evidence {
+            return Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned());
+        }
     }
 
-    if matches!(tier, ApplicationDeliveryTier::L3NativeAot) {
-        if let Some(aot_ts_bytes) = obj.files.get(OPTIONAL_AOT_TS_ENTRYPOINT) {
-            let aot_ts_source = std::str::from_utf8(aot_ts_bytes)
-                .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
-            verify_zero_eval_and_zero_elysia_js(aot_ts_source)?;
-            return Ok(Stage2SelectedSource {
-                source_entrypoint: OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
-                source_sha256: sha256_hex(aot_ts_bytes),
-            });
-        }
+    if matches!(tier, ApplicationDeliveryTier::NativeAot) {
+        let Some(aot_ts_bytes) = obj.files.get(OPTIONAL_AOT_TS_ENTRYPOINT) else {
+            return Err("APPLICATION_DELIVERY_TIER_AOT_TS_REQUIRED".to_owned());
+        };
+        let aot_ts_source = std::str::from_utf8(aot_ts_bytes)
+            .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
+        verify_zero_eval_and_zero_elysia_js(aot_ts_source)?;
+        return Ok(Stage2SelectedSource {
+            source_entrypoint: OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            source_sha256: sha256_hex(aot_ts_bytes),
+        });
     }
 
     Ok(Stage2SelectedSource {
@@ -683,7 +474,7 @@ pub fn select_stage2_bundle_source_for_tier(
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
-/// and (for `l2-strict` / `l3-native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
+/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
 /// Returns the verified selected Stage-1 source SHA-256 hex digest.
 pub fn verify_stage2_bundle_for_tier(
     obj: &VerifiedExecutableObject,
@@ -762,23 +553,53 @@ fn resolve_controlled_stage2_paths(
     Ok((chosen_bun, options.derived_cache_root.clone()))
 }
 
+fn drain_pipe_bounded<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if captured.len() < limit {
+                    let take = (limit - captured.len()).min(n);
+                    captured.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    captured
+}
+
 fn wait_child_bounded(
     mut child: std::process::Child,
     timeout_ms: u64,
 ) -> Result<std::process::Output, String> {
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || drain_pipe_bounded(s, STAGE2_MAX_LOG_BYTES)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || drain_pipe_bounded(s, STAGE2_MAX_LOG_BYTES)));
+
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(100));
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("failed to collect subprocess output: {e}"));
-            }
+            Ok(Some(st)) => break st,
             Ok(None) => {
                 let now = Instant::now();
                 if now >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err("TIMEOUT".to_owned());
                 }
                 let sleep_for = (deadline - now).min(Duration::from_millis(20));
@@ -787,10 +608,27 @@ fn wait_child_bounded(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(e.to_string());
             }
         }
-    }
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 pub fn probe_bun_toolchain_abi(
@@ -863,10 +701,128 @@ pub fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
     let (Some(maj_s), Some(min_s), Some(pat_s)) = (it.next(), it.next(), it.next()) else {
         return false;
     };
-    let (Ok(maj), Ok(minor), Ok(pat)) = (maj_s.parse::<u64>(), min_s.parse::<u64>(), pat_s.parse::<u64>()) else {
+    let (Ok(maj), Ok(minor), Ok(pat)) = (
+        maj_s.parse::<u64>(),
+        min_s.parse::<u64>(),
+        pat_s.parse::<u64>(),
+    ) else {
         return false;
     };
     (maj, minor, pat) >= min
+}
+
+fn stage2_minify_mode(tier: ApplicationDeliveryTier) -> &'static str {
+    match tier {
+        ApplicationDeliveryTier::NativeAot => "aot-full",
+        ApplicationDeliveryTier::JsBundle => "js-bundle",
+    }
+}
+
+pub const OPTIONAL_PGO_AOT_ORDER_PATH: &str = "bundle/pgo.aot.order";
+pub const OPTIONAL_PGO_BYTECODE_ORDER_PATH: &str = "bundle/pgo.bytecode.order";
+const MAX_PGO_ORDER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Normalizes a Bun 1.5 `aot-order` or `bytecode-order` profile so absolute sandbox
+/// entry paths become portable relative references valid across Stage-2 hosts.
+pub fn normalize_pgo_order_for_sandbox_entry(
+    raw: &[u8],
+    sandbox_entry_name: &str,
+) -> Result<Vec<u8>, String> {
+    if raw.is_empty() || raw.len() > MAX_PGO_ORDER_BYTES || raw.contains(&0) {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let clean_entry = sandbox_entry_name.trim();
+    if clean_entry.is_empty()
+        || clean_entry.contains('/')
+        || clean_entry.contains('\\')
+        || clean_entry.contains("..")
+    {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let text =
+        std::str::from_utf8(raw).map_err(|_| "APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned())?;
+    let mut saw_content = false;
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out_lines.push(String::new());
+            continue;
+        }
+        saw_content = true;
+        if let Some(rest) = trimmed.strip_prefix("E ") {
+            if !rest.trim().is_empty() && !rest.trim().contains(char::is_whitespace) {
+                out_lines.push(format!("E {clean_entry}"));
+                continue;
+            }
+        }
+        if let Some(after_m) = trimmed.strip_prefix("M ") {
+            let mut parts = after_m.splitn(2, char::is_whitespace);
+            if let (Some(idx_str), Some(path_and_rest)) = (parts.next(), parts.next()) {
+                if !idx_str.is_empty() && idx_str.chars().all(|c| c.is_ascii_digit()) {
+                    let trimmed_rest = path_and_rest.trim_start();
+                    let path_end = trimmed_rest
+                        .find(char::is_whitespace)
+                        .unwrap_or(trimmed_rest.len());
+                    let raw_path = &trimmed_rest[..path_end];
+                    let suffix = &trimmed_rest[path_end..];
+                    let norm_path = raw_path.replace('\\', "/");
+                    let base = norm_path.rsplit('/').next().unwrap_or(norm_path.as_str());
+                    if idx_str == "0"
+                        || base == clean_entry
+                        || base == "index.aot.ts"
+                        || base == "index.ts"
+                        || base == "index.js"
+                    {
+                        out_lines.push(format!("M {idx_str} {clean_entry}{suffix}"));
+                        continue;
+                    }
+                }
+            }
+        }
+        out_lines.push(line.to_owned());
+    }
+    if !saw_content {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let mut joined = out_lines.join("\n");
+    if !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok(joined.into_bytes())
+}
+
+pub fn stage2_derived_cache_key_with_pgo(
+    object_id: &str,
+    entrypoint: &str,
+    bundle_sha256: &str,
+    tier: ApplicationDeliveryTier,
+    toolchain: &BunToolchainAbi,
+    pgo_order_sha256: Option<&str>,
+) -> String {
+    let mut payload = serde_json::Map::new();
+    payload.insert("arch".to_owned(), json!(toolchain.arch));
+    payload.insert("bunRevision".to_owned(), json!(toolchain.bun_revision));
+    payload.insert("bunVersion".to_owned(), json!(toolchain.bun_version));
+    payload.insert("bundleSha256".to_owned(), json!(bundle_sha256));
+    payload.insert("compileRuntime".to_owned(), json!(false));
+    payload.insert("entrypoint".to_owned(), json!(entrypoint));
+    payload.insert("libc".to_owned(), json!(toolchain.libc));
+    payload.insert("minifyMode".to_owned(), json!(stage2_minify_mode(tier)));
+    payload.insert(
+        "mode".to_owned(),
+        json!(tier.compile_mode_flag().unwrap_or("")),
+    );
+    payload.insert("objectId".to_owned(), json!(object_id));
+    payload.insert("os".to_owned(), json!(toolchain.os));
+    if let Some(pgo_sha) = pgo_order_sha256 {
+        payload.insert("pgoOrderSha256".to_owned(), json!(pgo_sha));
+    }
+    payload.insert("pureAot".to_owned(), json!(tier.pure_aot()));
+    payload.insert("schema".to_owned(), json!(STAGE2_CACHE_SCHEMA_V2));
+    payload.insert("tier".to_owned(), json!(tier.as_str()));
+    payload.insert("trim".to_owned(), json!(false));
+    sha256_hex(canonical_json(&serde_json::Value::Object(payload)).as_bytes())
 }
 
 pub fn stage2_derived_cache_key(
@@ -876,23 +832,7 @@ pub fn stage2_derived_cache_key(
     tier: ApplicationDeliveryTier,
     toolchain: &BunToolchainAbi,
 ) -> String {
-    let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
-    let payload = json!({
-        "arch": toolchain.arch,
-        "bunRevision": toolchain.bun_revision,
-        "bunVersion": toolchain.bun_version,
-        "bundleSha256": bundle_sha256,
-        "entrypoint": entrypoint,
-        "libc": toolchain.libc,
-        "mode": tier.compile_mode_flag().unwrap_or(""),
-        "objectId": object_id,
-        "os": toolchain.os,
-        "pureAot": tier.pure_aot(),
-        "schema": "supacloud.stage2-derived-binary.v1",
-        "tier": tier.as_str(),
-        "trim": supports_bun_1_5,
-    });
-    sha256_hex(canonical_json(&payload).as_bytes())
+    stage2_derived_cache_key_with_pgo(object_id, entrypoint, bundle_sha256, tier, toolchain, None)
 }
 
 fn sync_dir(path: &Path) {
@@ -919,7 +859,12 @@ fn read_nofollow_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>
     Ok(buf)
 }
 
-fn write_atomic_cache_file(dir: &Path, final_name: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+fn write_atomic_cache_file(
+    dir: &Path,
+    final_name: &str,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), String> {
     let tmp_path = dir.join(format!(".tmp-{final_name}-{}", Uuid::new_v4()));
     let mut f = OpenOptions::new()
         .write(true)
@@ -943,6 +888,7 @@ fn write_atomic_cache_file(dir: &Path, final_name: &str, bytes: &[u8], mode: u32
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_load_cached_binary(
     cache_dir: &Path,
     cache_key: &str,
@@ -950,6 +896,7 @@ fn try_load_cached_binary(
     expected_entrypoint: &str,
     bundle_sha256: &str,
     tier: ApplicationDeliveryTier,
+    expected_pgo_order_sha256: Option<&str>,
     max_output_bytes: u64,
 ) -> Option<(Vec<u8>, String)> {
     let dir_meta = fs::symlink_metadata(cache_dir).ok()?;
@@ -960,13 +907,15 @@ fn try_load_cached_binary(
     let bin_path = cache_dir.join(format!("{cache_key}.bin"));
     let meta_bytes = read_nofollow_bounded(&meta_path, CACHE_METADATA_MAX_BYTES).ok()?;
     let meta: CachedDerivedBinaryMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    if meta.schema != "supacloud.stage2-derived-binary.v1"
+    if meta.schema != STAGE2_CACHE_SCHEMA_V2
         || meta.cache_key != cache_key
         || meta.object_id != object_id
         || meta.entrypoint != expected_entrypoint
         || meta.bundle_sha256 != bundle_sha256
         || meta.tier != tier
         || meta.pure_aot != tier.pure_aot()
+        || meta.pgo_order_sha256.as_deref() != expected_pgo_order_sha256
+        || meta.compile_runtime
         || meta.bytes == 0
         || meta.bytes > max_output_bytes
         || !is_lower_hex_sha256(&meta.binary_sha256)
@@ -980,8 +929,8 @@ fn try_load_cached_binary(
     Some((bin_bytes, meta.binary_sha256))
 }
 
-/// Derives a hardened Stage-2 standalone Bun executable for `obj` under `tier` (or loads a
-/// cryptographically verified hit from the node-local content-addressed cache).
+/// Derives a hardened Stage-2 shared-runtime Native AOT program artifact for `obj` under `tier`
+/// (or loads a cryptographically verified hit from the node-local content-addressed cache).
 pub fn derive_or_load_cached_stage2_binary(
     obj: &VerifiedExecutableObject,
     target_name: &str,
@@ -994,15 +943,45 @@ pub fn derive_or_load_cached_stage2_binary(
         resolve_controlled_stage2_paths(expected_bun_version, options)?;
     let toolchain = probe_bun_toolchain_abi(&bun_executable, expected_bun_version)?;
     let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
-    if matches!(tier, ApplicationDeliveryTier::L3NativeAot) && !supports_bun_1_5 {
+    if matches!(tier, ApplicationDeliveryTier::NativeAot) && !supports_bun_1_5 {
         return Err("APPLICATION_DELIVERY_TIER_TOOLCHAIN_UNSUPPORTED".to_owned());
     }
-    let cache_key = stage2_derived_cache_key(
+    let sandbox_entry_name = if selected.source_entrypoint.ends_with(".aot.ts") {
+        "index.aot.ts"
+    } else if selected.source_entrypoint.ends_with(".ts") {
+        "index.ts"
+    } else {
+        "index.js"
+    };
+    let normalized_pgo_order = if supports_bun_1_5 {
+        let raw_pgo = options
+            .pgo_order_override
+            .as_deref()
+            .or_else(|| match tier {
+                ApplicationDeliveryTier::NativeAot => obj
+                    .files
+                    .get(OPTIONAL_PGO_AOT_ORDER_PATH)
+                    .map(|v| v.as_slice()),
+                ApplicationDeliveryTier::JsBundle => None,
+            });
+        match raw_pgo {
+            Some(bytes) => Some(normalize_pgo_order_for_sandbox_entry(
+                bytes,
+                sandbox_entry_name,
+            )?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let pgo_order_sha256 = normalized_pgo_order.as_deref().map(sha256_hex);
+    let cache_key = stage2_derived_cache_key_with_pgo(
         &obj.object_id,
         &selected.source_entrypoint,
         &selected.source_sha256,
         tier,
         &toolchain,
+        pgo_order_sha256.as_deref(),
     );
 
     if let Some((cached_bytes, cached_sha)) = try_load_cached_binary(
@@ -1012,6 +991,7 @@ pub fn derive_or_load_cached_stage2_binary(
         &selected.source_entrypoint,
         &selected.source_sha256,
         tier,
+        pgo_order_sha256.as_deref(),
         options.max_output_bytes,
     ) {
         let len = cached_bytes.len() as u64;
@@ -1029,8 +1009,8 @@ pub fn derive_or_load_cached_stage2_binary(
     }
 
     fs::create_dir_all(&cache_root).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
-    let cache_meta =
-        fs::symlink_metadata(&cache_root).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
+    let cache_meta = fs::symlink_metadata(&cache_root)
+        .map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
     if cache_meta.file_type().is_symlink() || !cache_meta.is_dir() {
         return Err("APPLICATION_STAGE2_CACHE_INVALID".to_owned());
     }
@@ -1060,22 +1040,19 @@ pub fn derive_or_load_cached_stage2_binary(
         let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
     }
 
-    let sandbox_entry_name = if selected.source_entrypoint.ends_with(".aot.ts") {
-        "index.aot.ts"
-    } else if selected.source_entrypoint.ends_with(".ts") {
-        "index.ts"
-    } else {
-        "index.js"
-    };
     let sandbox_entry = work_dir.join(sandbox_entry_name);
     fs::write(&sandbox_entry, source_bytes)
         .map_err(|_| "APPLICATION_STAGE2_SANDBOX_UNAVAILABLE".to_owned())?;
-    let sandbox_out_bin = out_dir.join("derived-bin");
+    if let Some(ref pgo_bytes) = normalized_pgo_order {
+        fs::write(work_dir.join("pgo.order"), pgo_bytes)
+            .map_err(|_| "APPLICATION_STAGE2_SANDBOX_UNAVAILABLE".to_owned())?;
+    }
+    let sandbox_out_bin = out_dir.join("derived.aot");
 
     let mut args = vec![
         "--no-env-file".to_owned(),
         "build".to_owned(),
-        sandbox_entry.to_string_lossy().into_owned(),
+        sandbox_entry_name.to_owned(),
         "--compile".to_owned(),
         "--no-compile-autoload-dotenv".to_owned(),
         "--no-compile-autoload-bunfig".to_owned(),
@@ -1086,24 +1063,17 @@ pub fn derive_or_load_cached_stage2_binary(
         ApplicationDeliveryTier::JsBundle => {
             return Err("APPLICATION_DELIVERY_TIER_INVALID".to_owned());
         }
-        ApplicationDeliveryTier::L1Balanced => {
-            args.push("--bytecode".to_owned());
-            args.push("--format=esm".to_owned());
-        }
-        ApplicationDeliveryTier::L2Strict => {
-            args.push("--bytecode".to_owned());
-            args.push("--format=esm".to_owned());
-            args.push("--define".to_owned());
-            args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
-        }
-        ApplicationDeliveryTier::L3NativeAot => {
+        ApplicationDeliveryTier::NativeAot => {
             args.push("--aot".to_owned());
+            args.push("--no-compile-runtime".to_owned());
+            if normalized_pgo_order.is_some() {
+                args.push("--aot-order=pgo.order".to_owned());
+            }
+            args.push("--disallow-code-generation-from-strings=strict".to_owned());
+            args.push("--no-compile-function-source".to_owned());
             args.push("--define".to_owned());
             args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
         }
-    }
-    if supports_bun_1_5 {
-        args.push("--trim".to_owned());
     }
     args.push("--minify".to_owned());
     args.push("--outfile".to_owned());
@@ -1157,24 +1127,24 @@ pub fn derive_or_load_cached_stage2_binary(
     let binary_sha256 = sha256_hex(&binary_bytes);
 
     let cache_record = CachedDerivedBinaryMeta {
-        schema: "supacloud.stage2-derived-binary.v1".to_owned(),
+        schema: STAGE2_CACHE_SCHEMA_V2.to_owned(),
         cache_key: cache_key.clone(),
         object_id: obj.object_id.clone(),
         entrypoint: selected.source_entrypoint.clone(),
         bundle_sha256: selected.source_sha256,
         tier,
         pure_aot: tier.pure_aot(),
+        pgo_order_sha256,
+        compile_runtime: false,
         binary_sha256: binary_sha256.clone(),
         bytes: bytes_len,
         toolchain,
     };
-    let cache_record_val =
-        serde_json::to_value(&cache_record).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
+    let cache_record_val = serde_json::to_value(&cache_record)
+        .map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
     let cache_record_canon = canonical_json(&cache_record_val);
 
-    // Commit `.bin` BEFORE `.json` so readers never observe metadata without its verified binary
-    let _ = fs::remove_file(real_cache_root.join(format!("{cache_key}.json")));
-    let _ = fs::remove_file(real_cache_root.join(format!("{cache_key}.bin")));
+    // Commit `.bin` BEFORE `.json` atomically via rename so readers never observe missing metadata/binary windows
     write_atomic_cache_file(
         &real_cache_root,
         &format!("{cache_key}.bin"),
@@ -1303,7 +1273,8 @@ mod tests {
     }
 
     #[test]
-    fn zero_eval_and_zero_elysia_scanner_ignores_comments_and_strings_but_blocks_executable_violations() {
+    fn zero_eval_and_zero_elysia_scanner_ignores_comments_and_strings_but_blocks_executable_violations(
+    ) {
         let clean = r#"
             // new Function("ignored") and eval("ignored") and ElysiaAdapter
             const msg = "Never use eval(x) or new Function(x) or ElysiaAdapter";
@@ -1335,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn pure_aot_tier_gate_allows_fully_static_bundles_and_rejects_l1_fallback_or_elysia_bundles() {
+    fn pure_aot_tier_gate_allows_fully_static_bundles_and_rejects_fallback_or_elysia_bundles() {
         let static_app_ts = r#"
 export function createCompiledModules(): CompiledApplicationModule[] {
   return [{
@@ -1369,42 +1340,57 @@ export function createCompiledModules(): CompiledApplicationModule[] {
 }
 export async function initializeApplication() {}
 "#;
-        let clean_obj = sample_object(
+        let mut clean_obj = sample_object(
             "console.log('pure bun-native');\n",
             Some(static_app_ts),
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
         );
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L1Balanced).is_ok());
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L2Strict).is_ok());
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L3NativeAot).is_ok());
+        clean_obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            static_app_ts.as_bytes().to_vec(),
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::JsBundle).is_ok()
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::NativeAot).is_ok()
+        );
 
-        // Fallback route schema retained in generated/application.ts -> allowed in L1Balanced, rejected in L2Strict / L3NativeAot!
+        // Legacy tier names fail closed in parser
+        for legacy in ["l1-balanced", "l2-strict", "l3-native-aot", "elysia"] {
+            assert_eq!(ApplicationDeliveryTier::parse(legacy), None);
+        }
+        assert_eq!(
+            ApplicationDeliveryTier::parse("js-bundle"),
+            Some(ApplicationDeliveryTier::JsBundle)
+        );
+        assert_eq!(
+            ApplicationDeliveryTier::parse("native-aot"),
+            Some(ApplicationDeliveryTier::NativeAot)
+        );
+
+        // Fallback route schema retained in generated/application.ts -> allowed on JsBundle, rejected on NativeAot
         let fallback_app_ts = static_app_ts.replace(
             "handler: \"create\",",
             "handler: \"create\", query: DynamicFilterSchema,",
         );
         let fallback_obj = sample_object(
-            "console.log('l1 balanced with fallback');\n",
+            "console.log('compatible with fallback');\n",
             Some(&fallback_app_ts),
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             None,
         );
         assert!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L1Balanced)
-                .is_ok(),
-            "L1 balanced must permit zero-eval typebox/value fallback routes"
+            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::JsBundle).is_ok(),
+            "JsBundle must permit zero-eval typebox/value fallback routes"
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L2Strict),
-            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
-        );
-        assert_eq!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L3NativeAot),
+            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
         );
 
-        // Elysia host adapter in app.manifest.json -> unconditionally forbidden across ALL Stage-2 tiers
+        // Elysia host adapter in app.manifest.json -> unconditionally forbidden under NativeAot
         let elysia_obj = sample_object(
             "console.log('legacy');\n",
             None,
@@ -1412,13 +1398,13 @@ export async function initializeApplication() {}
             None,
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&elysia_obj, ApplicationDeliveryTier::L1Balanced),
+            verify_stage2_bundle_for_tier(&elysia_obj, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN".to_owned())
         );
     }
 
     #[test]
-    fn l3_native_aot_prefers_verified_index_aot_ts_stages_typed_sandbox_entry_and_falls_back_to_index_js() {
+    fn native_aot_requires_verified_index_aot_ts_and_uses_shared_runtime_without_trim() {
         let typed_aot_ts = r#"
 interface OrderDto {
   readonly id: string;
@@ -1440,26 +1426,16 @@ console.log(JSON.stringify(computeOrder("ord_1", 3)));
             typed_aot_ts.as_bytes().to_vec(),
         );
 
-        // L1 and L2 continue selecting canonical `bundle/index.js`, while L3 selects `bundle/index.aot.ts`
-        let sel_l1 =
-            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::L1Balanced)
-                .expect("l1 source");
-        assert_eq!(sel_l1.source_entrypoint, "bundle/index.js");
+        let sel_native =
+            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::NativeAot)
+                .expect("native-aot source");
+        assert_eq!(sel_native.source_entrypoint, "bundle/index.aot.ts");
+        assert_eq!(
+            sel_native.source_sha256,
+            sha256_hex(typed_aot_ts.as_bytes())
+        );
 
-        let sel_l2 =
-            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::L2Strict)
-                .expect("l2 source");
-        assert_eq!(sel_l2.source_entrypoint, "bundle/index.js");
-
-        let sel_l3 = select_stage2_bundle_source_for_tier(
-            &with_aot_ts,
-            ApplicationDeliveryTier::L3NativeAot,
-        )
-        .expect("l3 source");
-        assert_eq!(sel_l3.source_entrypoint, "bundle/index.aot.ts");
-        assert_eq!(sel_l3.source_sha256, sha256_hex(typed_aot_ts.as_bytes()));
-
-        // Unsafe `bundle/index.aot.ts` (eval / ElysiaAdapter) fails closed under L3 even if `bundle/index.js` is clean
+        // Unsafe `bundle/index.aot.ts` (eval / ElysiaAdapter) fails closed even if `bundle/index.js` is clean
         let mut unsafe_aot_ts = with_aot_ts.clone();
         unsafe_aot_ts.files.insert(
             OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
@@ -1468,7 +1444,7 @@ console.log(JSON.stringify(computeOrder("ord_1", 3)));
         assert_eq!(
             select_stage2_bundle_source_for_tier(
                 &unsafe_aot_ts,
-                ApplicationDeliveryTier::L3NativeAot
+                ApplicationDeliveryTier::NativeAot
             ),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
         );
@@ -1486,6 +1462,9 @@ fi
 entry=""
 outfile=""
 saw_aot="false"
+saw_no_runtime="false"
+saw_disallow_codegen="false"
+saw_no_fn_source="false"
 saw_trim="false"
 prev=""
 for arg in "$@"; do
@@ -1497,6 +1476,15 @@ for arg in "$@"; do
   fi
   if [ "$arg" = "--aot" ]; then
     saw_aot="true"
+  fi
+  if [ "$arg" = "--no-compile-runtime" ]; then
+    saw_no_runtime="true"
+  fi
+  if [ "$arg" = "--disallow-code-generation-from-strings=strict" ]; then
+    saw_disallow_codegen="true"
+  fi
+  if [ "$arg" = "--no-compile-function-source" ]; then
+    saw_no_fn_source="true"
   fi
   if [ "$arg" = "--trim" ]; then
     saw_trim="true"
@@ -1510,7 +1498,7 @@ if grep -q "interface OrderDto" "$entry"; then
 fi
 cat > "$outfile" <<EOF
 #!/bin/sh
-echo "{\"entry\":\"$entry_base\",\"aot\":$saw_aot,\"trim\":$saw_trim,\"typed\":$has_ts_interface}"
+echo "{\"entry\":\"$entry_base\",\"aot\":$saw_aot,\"noRuntime\":$saw_no_runtime,\"disallowCodegen\":$saw_disallow_codegen,\"noFnSource\":$saw_no_fn_source,\"trim\":$saw_trim,\"typed\":$has_ts_interface}"
 EOF
 chmod 755 "$outfile"
 "#;
@@ -1522,54 +1510,361 @@ chmod 755 "$outfile"
             bun_executable_override: Some(fake_bun),
             timeout_ms: 10_000,
             max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
         };
 
-        // 1. Derive L3 from object with `bundle/index.aot.ts` -> stages `work/index.aot.ts` preserving `interface OrderDto`
+        // 1. Derive NativeAot from object with `bundle/index.aot.ts` -> stages `work/index.aot.ts` preserving `interface OrderDto`
         let derived_typed = derive_or_load_cached_stage2_binary(
             &with_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("derive l3 with index.aot.ts");
+        .expect("derive native-aot with index.aot.ts");
         assert!(!derived_typed.cache_hit);
         assert_eq!(derived_typed.source_entrypoint, "bundle/index.aot.ts");
         let bin_text = String::from_utf8(derived_typed.binary_bytes.clone()).expect("utf8 script");
         assert!(bin_text.contains("\\\"entry\\\":\\\"index.aot.ts\\\""));
         assert!(bin_text.contains("\\\"aot\\\":true"));
-        assert!(bin_text.contains("\\\"trim\\\":true"));
+        assert!(bin_text.contains("\\\"noRuntime\\\":true"));
+        assert!(bin_text.contains("\\\"disallowCodegen\\\":true"));
+        assert!(bin_text.contains("\\\"noFnSource\\\":true"));
+        assert!(bin_text.contains("\\\"trim\\\":false"));
         assert!(bin_text.contains("\\\"typed\\\":true"));
 
-        // 2. Second L3 derivation hits cache (`cache_hit == true`) and preserves `source_entrypoint`
+        // 2. Second NativeAot derivation hits cache (`cache_hit == true`) and preserves `source_entrypoint`
         let cached_typed = derive_or_load_cached_stage2_binary(
             &with_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("cached l3 with index.aot.ts");
+        .expect("cached native-aot with index.aot.ts");
         assert!(cached_typed.cache_hit);
         assert_eq!(cached_typed.source_entrypoint, "bundle/index.aot.ts");
         assert_eq!(cached_typed.cache_key, derived_typed.cache_key);
 
-        // 3. Object without `bundle/index.aot.ts` gracefully falls back to `bundle/index.js` (`work/index.js`) with a distinct cache key
+        // 3. Native AOT never falls back to the JavaScript bundle when the typed entrypoint is absent.
         let mut without_aot_ts = with_aot_ts;
         without_aot_ts.files.remove(OPTIONAL_AOT_TS_ENTRYPOINT);
-        let derived_fallback_js = derive_or_load_cached_stage2_binary(
+        let missing_typed = derive_or_load_cached_stage2_binary(
             &without_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("derive l3 fallback to index.js");
-        assert!(!derived_fallback_js.cache_hit);
-        assert_eq!(derived_fallback_js.source_entrypoint, "bundle/index.js");
-        assert_ne!(derived_fallback_js.cache_key, derived_typed.cache_key);
-        let fb_text = String::from_utf8(derived_fallback_js.binary_bytes).expect("utf8 script");
-        assert!(fb_text.contains("\\\"entry\\\":\\\"index.js\\\""));
-        assert!(fb_text.contains("\\\"typed\\\":false"));
+        .expect_err("native-aot must require index.aot.ts");
+        assert_eq!(missing_typed, "APPLICATION_DELIVERY_TIER_AOT_TS_REQUIRED");
+    }
+
+    #[test]
+    fn lexical_scanner_handles_multibyte_utf8_escapes_and_template_interpolations() {
+        let src = "const s = \"\\中\"; const t = `prefix ${/* comment */ eval(x)} suffix`;";
+        let masked = strip_js_comments_and_string_payloads(src);
+        assert!(masked.contains("eval(x)"));
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js(src),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        let safe_utf8 =
+            "const s = \"\\中\"; const r = /\\中/u; const t = `\\中${/* eval(x) */ 1 + 1}`;";
+        assert!(verify_zero_eval_and_zero_elysia_js(safe_utf8).is_ok());
+    }
+
+    #[test]
+    fn zero_eval_enforces_self_contained_builtins_and_blocks_dynamic_require() {
+        assert!(
+            verify_zero_eval_and_zero_elysia_js("import { createHash } from 'node:crypto';")
+                .is_ok()
+        );
+        assert!(
+            verify_zero_eval_and_zero_elysia_js("import { Database } from 'bun:sqlite';").is_ok()
+        );
+        assert!(verify_zero_eval_and_zero_elysia_js("import { join } from 'path';").is_ok());
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("import '/etc/passwd';"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("export { x } from 'left-pad';"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const mod = require(dynamicName);"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const mod = import.meta.require(dynamicName);"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+    }
+
+    #[test]
+    fn fallback_scanner_detects_nested_opaque_siblings_and_pure_aot_fails_closed_without_evidence()
+    {
+        let nested_fallback = r#"
+export function createCompiledModules() {
+  return [{
+    controllers: [{
+      routes: [{
+        method: "POST",
+        path: "/x",
+        responses: { "204": {}, "200": DynamicSchema }
+      }]
+    }]
+  }];
+}
+export async function initializeApplication() {}
+"#;
+        let mut obj = sample_object(
+            "export const ok = 1;\n",
+            Some(nested_fallback),
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            None,
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export const typed = 1;\n".to_vec(),
+        );
+        assert_eq!(
+            verify_stage2_bundle_for_tier(&obj, ApplicationDeliveryTier::NativeAot),
+            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
+        );
+
+        let no_evidence = sample_object(
+            "export const ok = 1;\n",
+            None,
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            None,
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::JsBundle).is_ok()
+        );
+        assert_eq!(
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::NativeAot),
+            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
+        );
+    }
+
+    #[test]
+    fn wait_child_bounded_drains_large_stdout_and_stderr_without_deadlock() {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("head -c 131072 /dev/zero | tr '\\0' 'a'; head -c 131072 /dev/zero | tr '\\0' 'b' >&2")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn loud child");
+        let out = wait_child_bounded(child, 5_000).expect("wait child without deadlock");
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 131_072);
+        assert_eq!(out.stderr.len(), 131_072);
+    }
+
+    #[test]
+    fn native_aot_uses_full_minify_shared_runtime_and_feature_switches() {
+        let abi = BunToolchainAbi {
+            bun_version: "1.5.0".to_owned(),
+            bun_revision: "9749a871a".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            libc: "glibc".to_owned(),
+        };
+        assert_eq!(
+            stage2_minify_mode(ApplicationDeliveryTier::JsBundle),
+            "js-bundle"
+        );
+        assert_eq!(
+            stage2_minify_mode(ApplicationDeliveryTier::NativeAot),
+            "aot-full"
+        );
+
+        let obj_id = "d".repeat(64);
+        let bundle_sha = "e".repeat(64);
+        let k_js = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.js",
+            &bundle_sha,
+            ApplicationDeliveryTier::JsBundle,
+            &abi,
+        );
+        let k_native = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.js",
+            &bundle_sha,
+            ApplicationDeliveryTier::NativeAot,
+            &abi,
+        );
+        assert_ne!(k_js, k_native);
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_bun = tmp.path().join("fake-bun-args");
+        fs::write(
+            &fake_bun,
+            r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+outfile=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outfile" ]; then outfile="$arg"; fi
+  prev="$arg"
+done
+printf "%s\n" "$@" > "$outfile"
+"#,
+        )
+        .expect("write fake bun");
+        fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod fake bun");
+        let mut obj = sample_object(
+            "export const ok = 1;\n",
+            None,
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export const typed: number = 1;\n".to_vec(),
+        );
+        let opts = Stage2DeriveOptions {
+            derived_cache_root: tmp.path().join("cache"),
+            bun_executable_override: Some(fake_bun),
+            timeout_ms: 10_000,
+            max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
+        };
+        let native = derive_or_load_cached_stage2_binary(
+            &obj,
+            "api",
+            ApplicationDeliveryTier::NativeAot,
+            "1.5.0",
+            &opts,
+        )
+        .expect("native-aot derive");
+        let native_args = String::from_utf8(native.binary_bytes).expect("utf8 args");
+        assert!(native_args.lines().any(|l| l == "--aot"));
+        assert!(native_args.lines().any(|l| l == "--no-compile-runtime"));
+        assert!(native_args
+            .lines()
+            .any(|l| l == "--disallow-code-generation-from-strings=strict"));
+        assert!(native_args
+            .lines()
+            .any(|l| l == "--no-compile-function-source"));
+        assert!(native_args.lines().any(|l| l == "--minify"));
+        assert!(!native_args.lines().any(|l| l == "--trim"));
+        assert!(!native_args.lines().any(|l| l == "--minify-whitespace"));
+        assert!(native_args.lines().any(|l| l == "index.aot.ts"));
+    }
+
+    #[test]
+    fn stage2_pgo_order_normalization_cache_key_and_staging() {
+        let raw = b"aot-order v1\nE /tmp/supacloud-stage2-sandbox-xyz/work/index.aot.ts\nM 0 /tmp/supacloud-stage2-sandbox-xyz/work/index.aot.ts\nF 0 0 b0 26396947 1:1\n";
+        let normalized = normalize_pgo_order_for_sandbox_entry(raw, "index.aot.ts")
+            .expect("normalize pgo order");
+        let normalized_str = String::from_utf8(normalized.clone()).expect("utf8");
+        assert_eq!(
+            normalized_str,
+            "aot-order v1\nE index.aot.ts\nM 0 index.aot.ts\nF 0 0 b0 26396947 1:1\n"
+        );
+        assert!(normalize_pgo_order_for_sandbox_entry(b"", "index.aot.ts").is_err());
+        assert!(
+            normalize_pgo_order_for_sandbox_entry(b"aot-order v1\0bad", "index.aot.ts").is_err()
+        );
+
+        let abi = BunToolchainAbi {
+            bun_version: "1.5.0".to_owned(),
+            bun_revision: "9749a871a".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            libc: "glibc".to_owned(),
+        };
+        let obj_id = "f".repeat(64);
+        let bundle_sha = "1".repeat(64);
+        let pgo_sha = sha256_hex(&normalized);
+        let k_plain = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.aot.ts",
+            &bundle_sha,
+            ApplicationDeliveryTier::NativeAot,
+            &abi,
+        );
+        let k_pgo = stage2_derived_cache_key_with_pgo(
+            &obj_id,
+            "bundle/index.aot.ts",
+            &bundle_sha,
+            ApplicationDeliveryTier::NativeAot,
+            &abi,
+            Some(&pgo_sha),
+        );
+        assert_ne!(k_plain, k_pgo);
+
+        let mut obj = sample_object(
+            "export const ok = 1;\n",
+            Some(
+                "export interface OrderDto { readonly id: string }\nexport const ok: number = 1;\n",
+            ),
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export interface OrderDto { readonly id: string }\nexport const ok: number = 1;\n"
+                .to_vec(),
+        );
+        obj.files
+            .insert(OPTIONAL_PGO_AOT_ORDER_PATH.to_owned(), raw.to_vec());
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_bun = tmp.path().join("fake-bun-pgo");
+        fs::write(
+            &fake_bun,
+            r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+outfile=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outfile" ]; then outfile="$arg"; fi
+  prev="$arg"
+done
+{
+  printf "%s\n" "$@"
+  echo "---ORDER---"
+  cat pgo.order
+} > "$outfile"
+"#,
+        )
+        .expect("write fake bun pgo");
+        fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod fake bun");
+        let opts = Stage2DeriveOptions {
+            derived_cache_root: tmp.path().join("cache"),
+            bun_executable_override: Some(fake_bun),
+            timeout_ms: 10_000,
+            max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
+        };
+        let derived = derive_or_load_cached_stage2_binary(
+            &obj,
+            "api",
+            ApplicationDeliveryTier::NativeAot,
+            "1.5.0",
+            &opts,
+        )
+        .expect("derive with bundle/pgo.aot.order");
+        let out_text = String::from_utf8(derived.binary_bytes).expect("utf8 out");
+        assert!(out_text.lines().any(|l| l == "index.aot.ts"));
+        assert!(out_text.lines().any(|l| l == "--aot-order=pgo.order"));
+        assert!(out_text.lines().any(|l| l == "--no-compile-runtime"));
+        assert!(!out_text.lines().any(|l| l == "--trim"));
+        assert!(out_text.contains("E index.aot.ts\nM 0 index.aot.ts\n"));
     }
 }

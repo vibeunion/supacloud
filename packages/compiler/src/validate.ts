@@ -14,8 +14,10 @@ import type {
 import { dirname, relative, sep } from "node:path";
 import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
-import { dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn } from "./di-resolution";
+import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, expandCanonicalTokenAliases, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
+import { validateInfraOperationContracts } from "./infra-governance";
+import { validateRebacOperationContracts } from "./rebac-governance";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
 export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: string }> = {
@@ -195,46 +197,163 @@ COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"] = {
   code: "SC4102",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4102`,
 };
+COMPILER_DIAGNOSTIC_CODES["aot-incompatible-dependency"] = {
+  code: "SC4108",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4108`,
+};
 COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"] = {
   code: "SC4033",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4033`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
-  code: "SC9001",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
+COMPILER_DIAGNOSTIC_CODES["aspect-order-cycle"] = {
+  code: "SC4034",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4034`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-type-safety-noop-option"] = {
-  code: "SC9002",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9002`,
+COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"] = {
+  code: "SC4035",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4035`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-database-url-env"] = {
-  code: "SC9003",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9003`,
+COMPILER_DIAGNOSTIC_CODES["aspect-target-contract-violation"] = {
+  code: "SC4036",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4036`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-elysia-host-target"] = {
-  code: "SC9004",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9004`,
+COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
+  code: "SC4037",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4037`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-allow-eval"] = {
-  code: "SC9005",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9005`,
+COMPILER_DIAGNOSTIC_CODES["explicit-aspect-order-violation"] = {
+  code: "SC4038",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4038`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-delivery-legacy-allow-runtime-eval"] = {
-  code: "SC9006",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9006`,
+COMPILER_DIAGNOSTIC_CODES["experimental-dependency-usage"] = {
+  code: "SC4039",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4039`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-openapi-eager-snapshots"] = {
-  code: "SC9007",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9007`,
+COMPILER_DIAGNOSTIC_CODES["rebac-missing-contract"] = {
+  code: "SC4040",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4040`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-rpc-boundary"] = {
-  code: "SC9008",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9008`,
+COMPILER_DIAGNOSTIC_CODES["rebac-unknown-resource-param"] = {
+  code: "SC4041",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4041`,
 };
-COMPILER_DIAGNOSTIC_CODES["deprecated-dot-permission-syntax"] = {
-  code: "SC9009",
-  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9009`,
+COMPILER_DIAGNOSTIC_CODES["rebac-catalog-mismatch"] = {
+  code: "SC4042",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4042`,
 };
+COMPILER_DIAGNOSTIC_CODES["rebac-spec-invariant"] = {
+  code: "SC4043",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4043`,
+};
+COMPILER_DIAGNOSTIC_CODES["cache-missing-tenant-vary"] = {
+  code: "SC4044",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4044`,
+};
+COMPILER_DIAGNOSTIC_CODES["cache-tag-mismatch"] = {
+  code: "SC4045",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4045`,
+};
+COMPILER_DIAGNOSTIC_CODES["transactional-command-external-storage-write"] = {
+  code: "SC4046",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4046`,
+};
+COMPILER_DIAGNOSTIC_CODES["unprotected-storage-bucket"] = {
+  code: "SC4047",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4047`,
+};
+COMPILER_DIAGNOSTIC_CODES["queue-topology-mismatch"] = {
+  code: "SC4048",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4048`,
+};
+COMPILER_DIAGNOSTIC_CODES["outbox-job-schema-mismatch"] = {
+  code: "SC4049",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4049`,
+};
+COMPILER_DIAGNOSTIC_CODES["invalid-image-preset"] = {
+  code: "SC4050",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4050`,
+};
+COMPILER_DIAGNOSTIC_CODES["aspect-mutable-closure-state"] = {
+  code: "SC4051",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4051`,
+};
+COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = {
+  code: "SC4052",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052`,
+};
+COMPILER_DIAGNOSTIC_CODES["aspect-mutual-exclusion-violation"] = {
+  code: "SC4053",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4053`,
+};
+COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"] = {
+  code: "SC4054",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4054`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
+  code: "SC4216",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-module-dependency"] = {
+  code: "SC4217",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4217`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-can-only-be-used-from"] = {
+  code: "SC4240",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4240`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-operation-aspects"] = {
+  code: "SC4241",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4241`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-experimental-api"] = {
+  code: "SC4242",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4242`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-naming-convention"] = {
+  code: "SC4243",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4243`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-forbid-sync-heavy-media"] = {
+  code: "SC4244",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4244`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-queue-governance"] = {
+  code: "SC4245",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4245`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-code-metrics-threshold"] = {
+  code: "SC4249",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4249`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"] = {
+  code: "SC4250",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4250`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"] = {
+  code: "SC4251",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4251`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-implement-contract"] = {
+  code: "SC4252",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4252`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-forbid-legacy-aot-package"] = {
+  code: "SC4253",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4253`,
+};
+COMPILER_DIAGNOSTIC_CODES["aot-polymorphic-object-shape"] = {
+  code: "SC4254",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4254`,
+};
+COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
+  code: "SC6014",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014`,
+};
+COMPILER_DIAGNOSTIC_CODES["contract-invalid-rule"] = {
+  code: "SC6015",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6015`,
+};
+
 
 interface ProviderRef {
   module: ModuleNode;
@@ -269,9 +388,7 @@ export function validateGraph(
       code: "invalid-permission-syntax",
       message: `${subject} permission ${JSON.stringify(permission)} does not match configured ${permissionSyntax} syntax.`,
       file,
-      suggestion: permissionSyntax === "colon"
-        ? 'Use resource:action (for example "case:create") or change permissions.syntax to "dot" for a legacy dot-separated control plane.'
-        : 'Use resource.action (for example "case.create") or change permissions.syntax to "colon" for the data-plane default.',
+      suggestion: 'Use resource:action (for example "case:create").',
       ...(meta ? { errorCode: meta.code, docsUrl: meta.docsUrl } : {}),
     });
   };
@@ -415,21 +532,142 @@ export function validateGraph(
   const routesByKey = new Map<string, { module: ModuleNode; controller: ControllerNode }>();
   const declaredRoutes: Array<{ method: string; path: string; fullPath: string; rawFullPath: string; controller: ControllerNode; module: ModuleNode; handler: string; redirectTo?: string }> = [];
 
-  function validateAspects(aspects: AspectRefNode[] | undefined, file: string, kind?: "route" | "command" | "job", name?: string): void {
+  function validateAspectDependencies(module: ModuleNode, aspect: AspectRefNode): void {
+    if (!aspect.deps || aspect.deps.length === 0) return;
+    const ownerScope: Scope = aspect.diScope ?? "application";
+    const ownerName = `Aspect ${aspect.name}`;
+    const fail = (code: string, message: string, suggestion?: string, fix?: DiagnosticFix) =>
+      error(code, message, module.file, module.line, suggestion, fix);
+    for (const [index, token] of aspect.deps.entries()) {
+      const flags = dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, token, index);
+      if (flags.self && flags.skipSelf) {
+        fail("conflicting-injection-flags", `${ownerName}: ${token} cannot use both @Self() and @SkipSelf().`);
+        continue;
+      }
+      const resolution = resolveDependency(graph, module, token, ownerScope, flags);
+      if (resolution.kind === "ambiguous") {
+        fail("ambiguous-dependency", `${ownerName}: ${token} has multiple visible providers in ${resolution.candidates.map(item => item.module.name).join(", ")}. Declare an explicit local binding.`);
+      } else if (resolution.kind === "context") {
+        if (ownerScope !== resolution.scope) {
+          fail("scope-violation", `${ownerName} (${ownerScope}) cannot inject ${resolution.scope} context ${token}.`);
+        }
+      } else if (resolution.kind === "provider") {
+        const target = resolution.target;
+        if (!scopeCanDependOn(ownerScope, target.provider.scope)) {
+          fail(
+            "scope-violation",
+            `${ownerName} (${ownerScope}) cannot depend on ${token} (${target.provider.scope}).`,
+            "Match defineInjectableAspect({ scope }) to the injected dependency scope, or inject an application-scoped port.",
+          );
+        } else if (target.module !== module && target.provider.scope !== "application") {
+          fail(
+            "cross-module-scoped-dependency",
+            `${ownerName}: ${token} belongs to the ${target.provider.scope} scope of module ${target.module.name}. Keep scoped providers in their owning feature and share an application port.`,
+          );
+        }
+      } else if (resolution.kind === "missing" && !flags.optional) {
+        const privateOwner = globalProviders.get(token);
+        if (flags.self || flags.skipSelf) {
+          fail(
+            flags.self ? "self-dependency-violation" : "skip-self-dependency-violation",
+            `${ownerName}: ${token} is not visible in ${module.name} with ${flags.self ? "@Self()" : "@SkipSelf()"}.`,
+            "Provide a binding at the selected scope or correct the dependency modifier.",
+          );
+        } else if (privateOwner) {
+          const path = relative(dirname(module.file), privateOwner.module.file).replace(/\.(tsx?|mts|cts)$/, "").split(sep).join("/");
+          fail(
+            "module-boundary",
+            `${ownerName}: ${token} from ${privateOwner.module.name} is not visible in ${module.name}.`,
+            `Import and explicitly export ${token} from ${privateOwner.module.name}.`,
+            {
+              type: "add_module_import",
+              targetFile: module.file,
+              module: privateOwner.module.name,
+              provider: token,
+              symbol: privateOwner.module.className,
+              targetModule: module.name,
+              importPath: path.startsWith(".") ? path : `./${path}`,
+            },
+          );
+        } else if (token.includes("TOKEN") || token.endsWith("Token") || (token.length > 2 && token === token.toUpperCase())) {
+          fail(
+            "missing-token-factory",
+            `InjectionToken '${token}' referenced by '${ownerName}' has no visible provider or default factory.`,
+            `Provide '${token}' in @Module({ providers: [...] }) or declare it with new InjectionToken('${token}', { factory: () => ... }).`,
+          );
+        } else {
+          fail(
+            "unresolved-token",
+            `${ownerName}: ${token} is not visible in ${module.name}.`,
+            `Provide ${token} or declare it optional in defineInjectableAspect({ deps: [{ token: ${token}, optional: true }] }).`,
+            { type: "add_provider", targetFile: module.file, token, module: module.name },
+          );
+        }
+      }
+    }
+  }
+
+  function validateAspects(
+    module: ModuleNode,
+    aspects: AspectRefNode[] | undefined,
+    file: string,
+    kind?: "route" | "command" | "job",
+    name?: string,
+  ): void {
     for (const aspect of aspects ?? []) {
       if (aspect.operation && (aspect.operation.kind !== kind || aspect.operation.name !== name)) {
         error("aspect-operation-mismatch", `Aspect ${aspect.name} targets ${aspect.operation.kind} ${aspect.operation.name}, but is bound to ${kind ?? "module"} ${name ?? "boundary"}.`, file,
           undefined, "Bind typed aspects to their exact operation; use generic functions for module-wide aspects.");
       }
+      if (aspect.diScope === "request") {
+        if (kind === "job") {
+          error(
+            "scope-violation",
+            `Aspect ${aspect.name} (request) cannot be woven onto job ${name ?? "boundary"} because background jobs execute in a job scope without an HTTP request scope.`,
+            file,
+            undefined,
+            "Use scope: 'application' or scope: 'job' in defineInjectableAspect for job-bound aspects.",
+          );
+        } else if (kind === undefined && (module.jobs?.length ?? 0) > 0) {
+          error(
+            "scope-violation",
+            `Module-wide aspect ${aspect.name} (request) cannot be applied to module ${module.name} because it declares background jobs without an HTTP request scope.`,
+            file,
+            module.line,
+            "Use scope: 'application' for module-wide aspects on modules with jobs, or bind the request-scoped aspect to routes/commands only.",
+          );
+        }
+      } else if (aspect.diScope === "job") {
+        if (kind === "route" || kind === "command") {
+          error(
+            "scope-violation",
+            `Aspect ${aspect.name} (job) cannot be woven onto ${kind} ${name ?? "boundary"} because HTTP routes and commands do not create a job scope.`,
+            file,
+            undefined,
+            "Use scope: 'application' or scope: 'request' in defineInjectableAspect for route or command aspects.",
+          );
+        } else if (kind === undefined && (module.controllers.some((c) => c.routes.length > 0) || module.commands.length > 0)) {
+          error(
+            "scope-violation",
+            `Module-wide aspect ${aspect.name} (job) cannot be applied to module ${module.name} because its routes/commands do not create a job scope.`,
+            file,
+            module.line,
+            "Use scope: 'application' for module-wide aspects, or bind the job-scoped aspect to @Job boundaries only.",
+          );
+        }
+      }
     }
   }
 
   for (const module of graph.modules) {
-    validateAspects(module.aspects, module.file);
-    for (const command of module.commands) validateAspects(command.aspects, module.file, "command", command.name);
-    for (const job of module.jobs ?? []) validateAspects(job.aspects, module.file, "job", job.name);
+    validateAspects(module, module.aspects, module.file);
+    for (const command of module.commands) validateAspects(module, command.aspects, module.file, "command", command.name);
+    for (const job of module.jobs ?? []) validateAspects(module, job.aspects, module.file, "job", job.name);
     for (const controller of module.controllers) for (const route of controller.routes) {
-      validateAspects(route.aspects, controller.file, "route", `${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+      validateAspects(module, route.aspects, controller.file, "route", `${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+    }
+    for (const aspect of collectModuleWovenAspects(module)) {
+      validateAspectDependencies(module, aspect);
     }
     if (module.featureSpec) {
       for (const diagnostic of validateFeatureSpec(module.featureSpec, module)) {
@@ -1168,24 +1406,249 @@ export function validateGraph(
     }
   }
 
+  // Colocated Module Fabric importer contracts (`SC4037` — Metalama CanOnlyBeUsedFrom / CannotBeUsedFrom equivalent,
+  // covering direct imports, module/token re-exports, providedIn: "root" cross-module resolution, and includeTransitive)
+  const describeFabricAccessVerb = (edge: ModuleFabricAccessEdge): string => {
+    switch (edge.kind) {
+      case "direct-import":
+        return `cannot import module "${edge.target.name}"`;
+      case "re-exported-module":
+        return `cannot consume module "${edge.target.name}" via re-export chain (${edge.chain.join(" -> ")})`;
+      case "re-exported-provider":
+        return `cannot consume module "${edge.target.name}" via re-exported provider "${edge.token}"`;
+      case "root-provider":
+        return `cannot consume module "${edge.target.name}" via providedIn: "root" provider "${edge.token}"`;
+      case "transitive-import":
+        return `cannot transitively depend on module "${edge.target.name}" via import chain (${edge.chain.join(" -> ")})`;
+    }
+  };
+
+  for (const targetModule of graph.modules) {
+    const importerRule = targetModule.fabric?.importers;
+    if (!importerRule) continue;
+    const rationale = importerRule.message ? ` (${importerRule.message})` : "";
+    const accessEdges = collectModuleConsumers(graph, targetModule, {
+      includeTransitive: importerRule.includeTransitive === true,
+    });
+
+    for (const edge of accessEdges) {
+      const consumer = edge.consumer;
+      const sourceTags = consumer.tags ?? [];
+      const accessVerb = describeFabricAccessVerb(edge);
+      const directRemoveFix: DiagnosticFix | undefined = edge.kind === "direct-import"
+        ? {
+            type: "remove_module_import",
+            targetFile: consumer.file,
+            targetModule: consumer.name,
+            importedModule: targetModule.name,
+            ...(targetModule.className ? { importedSymbol: targetModule.className } : {}),
+          }
+        : undefined;
+
+      if (importerRule.onlyModules && importerRule.onlyModules.length > 0 && !importerRule.onlyModules.includes(consumer.name)) {
+        error(
+          "fabric-importer-violation",
+          `Module "${consumer.name}" ${accessVerb}: colocated fabric.importers.onlyModules restricts access to [${importerRule.onlyModules.join(", ")}]${rationale}.`,
+          consumer.file,
+          consumer.line,
+          `Remove the dependency on "${targetModule.name}" from @Module("${consumer.name}"), encapsulate it behind an authorized facade module, or add "${consumer.name}" to "${targetModule.name}" fabric.importers.onlyModules.`,
+          directRemoveFix,
+        );
+      }
+
+      if (importerRule.forbidModules && importerRule.forbidModules.length > 0 && importerRule.forbidModules.includes(consumer.name)) {
+        error(
+          "fabric-importer-violation",
+          `Module "${consumer.name}" ${accessVerb}: colocated fabric.importers.forbidModules explicitly forbids "${consumer.name}"${rationale}.`,
+          consumer.file,
+          consumer.line,
+          `Decouple @Module("${consumer.name}") from "${targetModule.name}" or remove "${consumer.name}" from "${targetModule.name}" fabric.importers.forbidModules.`,
+          directRemoveFix,
+        );
+      }
+
+      if (importerRule.onlyModulesWithTags && importerRule.onlyModulesWithTags.length > 0) {
+        const hasAllowedTag = sourceTags.some((tag) => importerRule.onlyModulesWithTags!.includes(tag));
+        if (!hasAllowedTag) {
+          error(
+            "fabric-importer-violation",
+            `Module "${consumer.name}" (tags: [${sourceTags.join(", ") || "none"}]) ${accessVerb}: colocated fabric.importers.onlyModulesWithTags requires one of [${importerRule.onlyModulesWithTags.join(", ")}]${rationale}.`,
+            consumer.file,
+            consumer.line,
+            `Add an authorized tag from [${importerRule.onlyModulesWithTags.join(", ")}] to @Module("${consumer.name}"), or remove the dependency on "${targetModule.name}".`,
+            directRemoveFix,
+          );
+        }
+      }
+
+      if (importerRule.forbidModulesWithTags && importerRule.forbidModulesWithTags.length > 0) {
+        for (const forbiddenTag of importerRule.forbidModulesWithTags) {
+          if (sourceTags.includes(forbiddenTag)) {
+            error(
+              "fabric-importer-violation",
+              `Module "${consumer.name}" (tags: [${sourceTags.join(", ")}]) ${accessVerb}: colocated fabric.importers.forbidModulesWithTags forbids tag "${forbiddenTag}"${rationale}.`,
+              consumer.file,
+              consumer.line,
+              `Decouple @Module("${consumer.name}") from "${targetModule.name}" via a public domain port or remove forbidden tag "${forbiddenTag}".`,
+              directRemoveFix,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Metalama [Experimental] compile-time opt-in gate (`SC4039`):
+  // Blocks cross-module imports, cross-module DI injection, and external/cross-module aspect weaving
+  // of experimental modules/providers/commands/jobs/aspects unless listed in consumer `allowExperimental`.
+  const isSameFeatureDirectory = (modFileRaw: string, candidateFileRaw: string | undefined): boolean => {
+    if (!candidateFileRaw) return false;
+    const normMod = modFileRaw.replaceAll("\\", "/").replace(/^\.\//, "");
+    const normCand = candidateFileRaw.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (normMod === normCand) return true;
+    const slashIdx = normMod.lastIndexOf("/");
+    if (slashIdx <= 0) return false;
+    const modDir = normMod.slice(0, slashIdx + 1);
+    return normCand.startsWith(modDir);
+  };
+  const consumerAllowsExperimental = (
+    consumer: ModuleNode,
+    identifiers: readonly (string | undefined)[],
+  ): boolean => {
+    const allow = consumer.allowExperimental;
+    if (!allow || allow.length === 0) return false;
+    if (allow.includes("*")) return true;
+    return identifiers.some((id) => Boolean(id && allow.includes(id)));
+  };
+
+  const reportedExperimentalPairs = new Set<string>();
+  for (const targetModule of graph.modules) {
+    if (!targetModule.experimental) continue;
+    for (const edge of collectModuleConsumers(graph, targetModule)) {
+      const consumer = edge.consumer;
+      if (consumer.className === "SupaCloudRootProviders") continue;
+      if (consumerAllowsExperimental(consumer, [targetModule.name, targetModule.className])) continue;
+      const pairKey = `mod:${consumer.name}->${targetModule.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" depends on experimental module "${targetModule.name}" (${targetModule.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(targetModule.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetModule.name,
+        },
+      );
+    }
+  }
+
+  for (const consumer of graph.modules) {
+    if (consumer.className === "SupaCloudRootProviders") continue;
+    const checkExperimentalDep = (
+      token: string,
+      scope: Scope,
+      flags: { self?: boolean; skipSelf?: boolean },
+      ownerFile: string,
+      ownerLine?: number,
+    ): void => {
+      const res = resolveDependency(graph, consumer, token, scope, flags);
+      if (res.kind !== "provider") return;
+      const targetProv = res.target.provider;
+      const targetMod = res.target.module;
+      if (!targetProv.experimental) return;
+      if (targetMod.name === consumer.name) return;
+      if (targetMod.className === "SupaCloudRootProviders" && isSameFeatureDirectory(consumer.file, targetProv.file)) {
+        return;
+      }
+      if (consumerAllowsExperimental(consumer, [targetProv.token, targetProv.useClass, targetMod.name, targetMod.className])) {
+        return;
+      }
+      const pairKey = `prov:${consumer.name}->${targetProv.token}`;
+      if (reportedExperimentalPairs.has(pairKey)) return;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" injects experimental provider "${targetProv.token}" (${targetProv.experimental}) from "${targetMod.name}" without opting in via allowExperimental.`,
+        ownerFile,
+        ownerLine,
+        `Add allowExperimental: [${JSON.stringify(targetProv.token)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetProv.token,
+        },
+      );
+    };
+
+    for (const owner of [...consumer.providers, ...consumer.controllers]) {
+      const ownerLine = "line" in owner ? owner.line : undefined;
+      for (const [idx, dep] of owner.deps.entries()) {
+        checkExperimentalDep(dep, owner.scope, dependencyFlags(owner, dep, idx), owner.file, ownerLine);
+      }
+      if ("useExisting" in owner && owner.useExisting) {
+        checkExperimentalDep(owner.useExisting, owner.scope, {}, owner.file, ownerLine);
+      }
+    }
+
+    for (const aspect of collectModuleWovenAspects(consumer)) {
+      const aspectScope = aspect.diScope ?? "application";
+      for (const [idx, dep] of (aspect.deps ?? []).entries()) {
+        checkExperimentalDep(dep, aspectScope, dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, idx), consumer.file, consumer.line);
+      }
+      if (!aspect.experimental) continue;
+      const aspectLocalFile = aspect.file ?? (aspect.importPath ? `${aspect.importPath}.ts` : undefined);
+      const isSameModuleAspect = aspect.importModule === undefined && isSameFeatureDirectory(consumer.file, aspectLocalFile);
+      if (isSameModuleAspect) continue;
+      if (consumerAllowsExperimental(consumer, [aspect.name, aspect.importModule])) continue;
+      const pairKey = `asp:${consumer.name}->${aspect.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" weaves experimental aspect "${aspect.name}" (${aspect.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(aspect.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: aspect.name,
+        },
+      );
+    }
+  }
+
   // Angular Ivy-style Tree-Shaking: Detect unreferenced root providers
   const referencedTokens = new Set<string>();
+  const markReferenced = (token: string) => {
+    for (const alias of expandCanonicalTokenAliases(token)) referencedTokens.add(alias);
+  };
   for (const mod of graph.modules) {
-    for (const exp of mod.exports) referencedTokens.add(exp);
+    for (const exp of mod.exports) markReferenced(exp);
     for (const ctrl of mod.controllers) {
-      for (const d of ctrl.deps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.optionalDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.selfDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.skipSelfDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.hostDeps ?? []) referencedTokens.add(d);
+      for (const d of ctrl.deps ?? []) markReferenced(d);
+      for (const d of ctrl.optionalDeps ?? []) markReferenced(d);
+      for (const d of ctrl.selfDeps ?? []) markReferenced(d);
+      for (const d of ctrl.skipSelfDeps ?? []) markReferenced(d);
+      for (const d of ctrl.hostDeps ?? []) markReferenced(d);
     }
     for (const p of mod.providers) {
-      for (const d of p.deps ?? []) referencedTokens.add(d);
-      for (const d of p.optionalDeps ?? []) referencedTokens.add(d);
-      for (const d of p.selfDeps ?? []) referencedTokens.add(d);
-      for (const d of p.skipSelfDeps ?? []) referencedTokens.add(d);
-      for (const d of p.hostDeps ?? []) referencedTokens.add(d);
-      if (p.useExisting) referencedTokens.add(p.useExisting);
+      for (const d of p.deps ?? []) markReferenced(d);
+      for (const d of p.optionalDeps ?? []) markReferenced(d);
+      for (const d of p.selfDeps ?? []) markReferenced(d);
+      for (const d of p.skipSelfDeps ?? []) markReferenced(d);
+      for (const d of p.hostDeps ?? []) markReferenced(d);
+      if (p.useExisting) markReferenced(p.useExisting);
+    }
+    for (const aspect of collectModuleWovenAspects(mod)) {
+      for (const d of aspect.deps ?? []) markReferenced(d);
     }
   }
 
@@ -1260,9 +1723,12 @@ export function validateGraph(
   if (typeof options === "object" && options.detectOrphanModules) {
     diagnostics.push(...detectOrphanModules(graph));
   }
+  diagnostics.push(...validateRebacOperationContracts(graph));
+  diagnostics.push(...validateInfraOperationContracts(graph, typeof options === "object" ? options : undefined));
   diagnostics.push(...validateWebMcpInputCollisions(graph, typeof options === "object" ? {
     ...(options.generateWebMcp !== undefined ? { generateWebMcp: options.generateWebMcp } : {}),
     ...(options.webMcp !== undefined ? { webMcp: options.webMcp } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
   } : {}));
   return diagnostics;
 }

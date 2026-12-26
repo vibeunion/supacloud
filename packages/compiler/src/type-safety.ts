@@ -9,6 +9,7 @@ import type {
   Diagnostic,
   TypeSafetyOptions,
 } from "./types";
+import { isDeliveryArtifactPath } from "./delivery-files";
 import { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";
 import { scanSourceSemantics, SOURCE_SEMANTIC_DIAGNOSTIC_CODES } from "./source-semantics";
 
@@ -551,6 +552,7 @@ function isProductionSource(
 ): boolean {
   const relativePath = normalizeRelative(rootDir, sourceFile.fileName);
   if (sourceFile.isDeclarationFile || relativePath.startsWith("../") || relativePath.includes("node_modules/")) return false;
+  if (isDeliveryArtifactPath(rootDir, sourceFile.fileName)) return false;
   if (outDir && (relativePath === outDir || relativePath.startsWith(`${outDir}/`))) return false;
   return !excludes.some((pattern) => globMatches(relativePath, pattern));
 }
@@ -562,6 +564,7 @@ function isProductionSourcePath(
   outDir?: string,
 ): boolean {
   const relativePath = normalizeRelative(rootDir, filePath);
+  if (isDeliveryArtifactPath(rootDir, filePath)) return false;
   if (outDir && (relativePath === outDir || relativePath.startsWith(`${outDir}/`))) return false;
   return !relativePath.startsWith("../")
     && !relativePath.includes("node_modules/")

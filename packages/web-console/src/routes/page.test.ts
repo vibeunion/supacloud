@@ -67,7 +67,7 @@ describe("SupaCloud root dashboard", () => {
   });
 
   test("locks the released svadmin adapters and Vite compatibility rule", () => {
-    for (const name of ["@svadmin/ai-elements", "@svadmin/ui", "@svadmin/sveltekit", "@svadmin/elysia"]) {
+    for (const name of ["@svadmin/ai-elements", "@svadmin/ui", "@svadmin/sveltekit"]) {
       const version = packageJson.dependencies[name];
       expect(version).toMatch(/^\d+\.\d+\.\d+$/);
       expect(lock.packages[name]?.[0]).toBe(`${name}@${version}`);

@@ -616,7 +616,7 @@ describe("supacloud-admin process contract", () => {
         }
     });
 
-    test("rejects unclassified process and legacy dotenv writes before HTTP", async () => {
+    test("rejects unclassified process writes and ignores retired bare .env files before HTTP", async () => {
         const workspace = mkdtempSync(join(tmpdir(), "supacloud-admin-unclassified-write-"));
         let requestCount = 0;
         const server = Bun.serve({
@@ -640,13 +640,15 @@ describe("supacloud-admin process contract", () => {
                 SUPACLOUD_API_URL: `http://127.0.0.1:${server.port}`,
                 SUPACLOUD_API_TOKEN: "process-secret-token",
             }, workspace);
-            const legacyContext = await runAdminCli([
+            const retiredDotenvContext = await runAdminCli([
                 "project", "delete", "--ref", "legacy-ref",
             ], {}, workspace);
 
-            for (const execution of [processContext, legacyContext]) {
-                expect(execution.exitCode).toBe(1);
-                expect(execution.output).toContain("requires an explicit SUPACLOUD_ENV");
+            expect(processContext.exitCode).toBe(1);
+            expect(processContext.output).toContain("requires an explicit SUPACLOUD_ENV");
+            expect(retiredDotenvContext.exitCode).toBe(1);
+            expect(retiredDotenvContext.output).toContain("requires an explicit SUPACLOUD_ENV");
+            for (const execution of [processContext, retiredDotenvContext]) {
                 expect(execution.output).not.toContain("process-secret-token");
                 expect(execution.output).not.toContain("legacy-secret-token");
             }

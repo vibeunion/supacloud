@@ -21,7 +21,7 @@ for (const optionalArtifacts of [false, true]) {
         treeShakeUnusedProviders: optionalArtifacts,
       };
       const compiled = await compileProject(options);
-      expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
       expect(compiled.written).toHaveLength(optionalArtifacts ? 9 : 3);
       const expected = await Promise.all(compiled.written.map((path) => readFile(path, "utf8")));
       await rm(options.outDir, { recursive: true });

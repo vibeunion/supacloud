@@ -1,7 +1,18 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormDigit from "@svadmin/ui/components/pro-form/ProFormDigit.svelte";
+  import ProFormSwitch from "@svadmin/ui/components/pro-form/ProFormSwitch.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
+  import type { BaseRecord, FieldDefinition } from "@svadmin/core";
   import { t } from "svelte-i18n";
   import { Clock, KeyRound, Loader2, Plus, ShieldOff } from "lucide-svelte";
   import { toast } from "svelte-sonner";
@@ -10,14 +21,20 @@
     allowed_cidrs?: Array<{ cidr: string }>;
     allowed_cidrs_v6?: Array<{ cidr: string }>;
   };
-  type Rule = {
+
+  interface RawRule {
     user_id: string;
     role: string;
     expires_at: number | string;
     allowed_networks?: AllowedNetworks;
     branches_only?: boolean;
     inherited_from?: string;
-  };
+  }
+
+  interface Rule extends RawRule, BaseRecord {
+    id: string;
+  }
+
   type Credential = {
     id: string;
     login_role: string;
@@ -40,10 +57,17 @@
   let branchesOnly = $state(false);
   let credential = $state<Credential | null>(null);
 
+  const fieldDefs = $derived<FieldDefinition[]>([
+    { key: "user_id", label: $t("TemporaryAccess.member_id"), type: "code", sortable: true },
+    { key: "role", label: $t("TemporaryAccess.postgres_role"), type: "code", sortable: true },
+    { key: "expires_at", label: $t("TemporaryAccess.ttl_days"), type: "text", sortable: true },
+    { key: "allowed_networks", label: $t("TemporaryAccess.ipv4_cidrs"), type: "code" },
+  ]);
+
   async function request(path: string, init?: RequestInit) {
     const response = await apiClient(`/v1/projects/${projectRef}/database${path}`, init);
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.message || $t("TemporaryAccess.request_failed"));
+    const body = (await response.json()) as Record<string, unknown>;
+    if (!response.ok) throw new Error(typeof body.message === "string" ? body.message : $t("TemporaryAccess.request_failed"));
     return body;
   }
 
@@ -51,8 +75,12 @@
     loading = true;
     try {
       const [stateBody, rulesBody] = await Promise.all([request("/jit-access"), request("/jit")]);
-      accessState = stateBody.state;
-      rules = rulesBody.user_roles || [];
+      accessState = stateBody.state === "enabled" ? "enabled" : "disabled";
+      const rawRules = Array.isArray(rulesBody.user_roles) ? (rulesBody.user_roles as RawRule[]) : [];
+      rules = rawRules.map((item) => ({
+        ...item,
+        id: `${item.user_id}:${item.role}`,
+      }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : $t("TemporaryAccess.load_failed"));
     } finally {
@@ -118,11 +146,11 @@
   async function issue(rule: Rule) {
     saving = true;
     try {
-      credential = await request("/jit/credentials", {
+      credential = (await request("/jit/credentials", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ user_id: rule.user_id, role: rule.role }),
-      }) as Credential;
+      })) as unknown as Credential;
       toast.success($t("TemporaryAccess.credential_issued"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : $t("TemporaryAccess.credential_issue_failed"));
@@ -131,81 +159,176 @@
     }
   }
 
-  onMount(load);
+  function formatRuleNetworks(networks: AllowedNetworks | undefined): string {
+    if (!networks) return $t("TemporaryAccess.any_source");
+    const cidrs = [...(networks.allowed_cidrs || []), ...(networks.allowed_cidrs_v6 || [])].map((entry) => entry.cidr);
+    return cidrs.length > 0 ? cidrs.join(", ") : $t("TemporaryAccess.any_source");
+  }
+
+  onMount(() => {
+    void load();
+  });
 </script>
 
 <svelte:head><title>{$t("TemporaryAccess.page_title")}</title></svelte:head>
 
-<div class="space-y-5 pb-10">
-  <div class="flex flex-wrap items-start justify-between gap-3">
-    <div>
-      <div class="flex items-center gap-2"><KeyRound size={22} class="text-brand" /><h1 class="text-2xl font-bold">{$t("TemporaryAccess.title")}</h1></div>
-      <p class="mt-1 text-sm text-muted-foreground">{$t("TemporaryAccess.subtitle")}</p>
-    </div>
-    <button onclick={toggleAccess} disabled={loading || saving} class={`inline-flex h-9 items-center gap-2 rounded-md px-4 text-sm font-medium ${accessState === "enabled" ? "border bg-background" : "bg-brand text-white"}`}>
-      {#if saving}<Loader2 size={15} class="animate-spin" />{:else if accessState === "enabled"}<ShieldOff size={15} />{:else}<KeyRound size={15} />{/if}
-      {accessState === "enabled" ? $t("TemporaryAccess.disable_and_revoke") : $t("TemporaryAccess.enable")}
-    </button>
+{#snippet roleCell({ record }: { value: unknown; record: Record<string, unknown> })}
+  <div class="flex flex-wrap items-center gap-1.5">
+    <StatusBadge status="info" label={String(record.role ?? "")} />
+    {#if record.branches_only}
+      <StatusBadge status="neutral" label={$t("TemporaryAccess.branches_only_badge")} />
+    {/if}
+    {#if record.inherited_from}
+      <StatusBadge status="neutral" label={$t("TemporaryAccess.inherited_from", { values: { source: String(record.inherited_from) } })} />
+    {/if}
   </div>
+{/snippet}
 
-  <div class={`rounded-lg border p-3 text-xs ${accessState === "enabled" ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-700" : "bg-muted/30 text-muted-foreground"}`}>
-    {$t("TemporaryAccess.status")}: {accessState === "enabled" ? $t("TemporaryAccess.enabled") : $t("TemporaryAccess.disabled")}. {$t("TemporaryAccess.login_role_note")}
-  </div>
+{#snippet expiresCell({ record }: { value: unknown; record: Record<string, unknown> })}
+  <span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
+    <Clock size={12} />
+    {new Date(Number(record.expires_at)).toLocaleString()}
+  </span>
+{/snippet}
+
+{#snippet networkCell({ record }: { value: unknown; record: Record<string, unknown> })}
+  <span class="font-mono text-xs text-muted-foreground">
+    {formatRuleNetworks(record.allowed_networks as AllowedNetworks | undefined)}
+  </span>
+{/snippet}
+
+{#snippet ruleActions({ record }: { record: Record<string, unknown>; id: string | number })}
+  <Button
+    variant="outline"
+    size="sm"
+    type="button"
+    onclick={() => void issue(record as unknown as Rule)}
+    disabled={saving || accessState !== "enabled"}
+  >
+    {$t("TemporaryAccess.issue_credential")}
+  </Button>
+{/snippet}
+
+{#snippet rulesEmpty()}
+  <div class="py-12 text-center text-sm text-muted-foreground">{$t("TemporaryAccess.no_rules")}</div>
+{/snippet}
+
+<PagePattern
+  kind="list"
+  title={$t("TemporaryAccess.title")}
+  description={$t("TemporaryAccess.subtitle")}
+  state={loading ? "loading" : "ready"}
+  stateTitle={$t("Common.loading")}
+>
+  {#snippet actions()}
+    <Button
+      variant={accessState === "enabled" ? "outline" : "default"}
+      size="sm"
+      type="button"
+      onclick={() => void toggleAccess()}
+      disabled={loading || saving}
+    >
+      {#if saving}<Loader2 size={14} class="animate-spin" />{:else if accessState === "enabled"}<ShieldOff size={14} />{:else}<KeyRound size={14} />{/if}
+      {accessState === "enabled" ? $t("TemporaryAccess.disable_and_revoke") : $t("TemporaryAccess.enable")}
+    </Button>
+  {/snippet}
+
+  <FeedbackNotice
+    tone="info"
+    message={`${$t("TemporaryAccess.status")}: ${accessState === "enabled" ? $t("TemporaryAccess.enabled") : $t("TemporaryAccess.disabled")}. ${$t("TemporaryAccess.login_role_note")}`}
+  />
 
   {#if accessState === "enabled"}
-    <section class="space-y-4 rounded-xl border bg-card p-5">
-      <h2 class="font-semibold">{$t("TemporaryAccess.rule_form_title")}</h2>
-      <div class="grid gap-3 md:grid-cols-[1fr_1fr_140px_auto]">
-        <label class="space-y-1 text-xs"><span>{$t("TemporaryAccess.member_id")}</span><input bind:value={userId} class="h-9 w-full rounded-md border bg-background px-3 font-mono" placeholder="GoTrue user UUID" /></label>
-        <label class="space-y-1 text-xs"><span>{$t("TemporaryAccess.postgres_role")}</span><input bind:value={role} class="h-9 w-full rounded-md border bg-background px-3 font-mono" placeholder="postgres / app_reader" /></label>
-        <label class="space-y-1 text-xs"><span>{$t("TemporaryAccess.ttl_days")}</span><input bind:value={ttlDays} type="number" min="1" max="90" class="h-9 w-full rounded-md border bg-background px-3" /></label>
-        <button onclick={addRule} disabled={saving || !userId || !role} class="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-medium text-white disabled:opacity-50"><Plus size={15} />{$t("Common.save")}</button>
-      </div>
-      <div class="grid gap-3 md:grid-cols-2">
-        <label class="space-y-1 text-xs"><span>{$t("TemporaryAccess.ipv4_cidrs")}</span><input bind:value={ipv4Cidrs} class="h-9 w-full rounded-md border bg-background px-3 font-mono" placeholder="203.0.113.7/32" /></label>
-        <label class="space-y-1 text-xs"><span>{$t("TemporaryAccess.ipv6_cidrs")}</span><input bind:value={ipv6Cidrs} class="h-9 w-full rounded-md border bg-background px-3 font-mono" placeholder="2001:db8::/32" /></label>
-      </div>
-      <label class="flex items-center gap-2 text-xs"><input bind:checked={branchesOnly} type="checkbox" class="size-4 rounded border" /><span>{$t("TemporaryAccess.branches_only")}</span></label>
-      <p class="text-xs text-muted-foreground">{$t("TemporaryAccess.cidr_note")}</p>
-    </section>
+    <DataPanel title={$t("TemporaryAccess.rule_form_title")} description={$t("TemporaryAccess.cidr_note")}>
+      <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void addRule()}>
+        <ProFormText
+          name="user_id"
+          label={$t("TemporaryAccess.member_id")}
+          bind:value={userId}
+          placeholder="GoTrue user UUID"
+          required={true}
+          colProps={{ span: 9 }}
+        />
+        <ProFormText
+          name="role"
+          label={$t("TemporaryAccess.postgres_role")}
+          bind:value={role}
+          placeholder="postgres / app_reader"
+          required={true}
+          colProps={{ span: 9 }}
+        />
+        <ProFormDigit
+          name="ttl_days"
+          label={$t("TemporaryAccess.ttl_days")}
+          value={ttlDays}
+          onchange={(next) => { if (next !== null) ttlDays = next; }}
+          min={1}
+          max={90}
+          colProps={{ span: 6 }}
+        />
+        <ProFormText
+          name="ipv4_cidrs"
+          label={$t("TemporaryAccess.ipv4_cidrs")}
+          bind:value={ipv4Cidrs}
+          placeholder="203.0.113.7/32"
+          colProps={{ span: 12 }}
+        />
+        <ProFormText
+          name="ipv6_cidrs"
+          label={$t("TemporaryAccess.ipv6_cidrs")}
+          bind:value={ipv6Cidrs}
+          placeholder="2001:db8::/32"
+          colProps={{ span: 12 }}
+        />
+        <div class="col-span-full flex flex-wrap items-center justify-between gap-3 pt-1">
+          <ProFormSwitch
+            name="branches_only"
+            label={$t("TemporaryAccess.branches_only")}
+            bind:checked={branchesOnly}
+          />
+          <Button type="submit" size="sm" disabled={saving || !userId || !role}>
+            <Plus size={14} />
+            {$t("Common.save")}
+          </Button>
+        </div>
+      </ProForm>
+    </DataPanel>
   {/if}
 
-  <section class="overflow-hidden rounded-xl border bg-card">
-    <div class="border-b px-5 py-4"><h2 class="font-semibold">{$t("TemporaryAccess.rules")}</h2></div>
-    {#if loading}
-      <div class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 size={16} class="animate-spin" />{$t("Common.loading")}</div>
-    {:else if rules.length === 0}
-      <div class="py-12 text-center text-sm text-muted-foreground">{$t("TemporaryAccess.no_rules")}</div>
-    {:else}
-      <div class="divide-y">
-        {#each rules as item (`${item.user_id}:${item.role}`)}
-          <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-            <div>
-              <code class="text-xs font-semibold">{item.user_id}</code>
-              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span class="rounded bg-brand/10 px-2 py-0.5 font-mono text-brand">{item.role}</span>
-                <Clock size={12} />{new Date(Number(item.expires_at)).toLocaleString()}
-                {#if item.branches_only}<span class="rounded bg-muted px-2 py-0.5">{$t("TemporaryAccess.branches_only_badge")}</span>{/if}
-                {#if item.inherited_from}<span class="rounded bg-muted px-2 py-0.5">{$t("TemporaryAccess.inherited_from", { values: { source: item.inherited_from } })}</span>{/if}
-              </div>
-              {#if item.allowed_networks}
-                <div class="mt-2 font-mono text-[11px] text-muted-foreground">
-                  {[...(item.allowed_networks.allowed_cidrs || []), ...(item.allowed_networks.allowed_cidrs_v6 || [])].map((entry) => entry.cidr).join(", ") || $t("TemporaryAccess.any_source")}
-                </div>
-              {/if}
-            </div>
-            <button onclick={() => issue(item)} disabled={saving || accessState !== "enabled"} class="rounded-md border px-3 py-1.5 text-xs font-medium disabled:opacity-50">{$t("TemporaryAccess.issue_credential")}</button>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
+  <DataPanel title={$t("TemporaryAccess.rules")}>
+    <AutoTable
+      resourceName="temporary-access-rules"
+      primaryKey="id"
+      {fieldDefs}
+      dataSource={rules}
+      selectable={false}
+      syncWithLocation={false}
+      showHeader={false}
+      pagination={false}
+      columns={{ role: roleCell, expires_at: expiresCell, allowed_networks: networkCell }}
+      rowActions={ruleActions}
+      emptyState={rulesEmpty}
+    />
+  </DataPanel>
 
   {#if credential}
-    <section class="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-5">
-      <div><h2 class="font-semibold text-amber-800">{$t("TemporaryAccess.one_time_credential")}</h2><p class="mt-1 text-xs text-amber-700">{$t("TemporaryAccess.one_time_credential_note")}</p></div>
-      <div class="grid gap-3 text-xs md:grid-cols-2"><div><span class="text-muted-foreground">{$t("TemporaryAccess.login_role")}</span><pre class="mt-1 overflow-auto rounded bg-background p-3">{credential.login_role}</pre></div><div><span class="text-muted-foreground">{$t("TemporaryAccess.target_role")}</span><pre class="mt-1 overflow-auto rounded bg-background p-3">{credential.role}</pre></div></div>
-      <div><span class="text-xs text-muted-foreground">{$t("TemporaryAccess.connection_string")}</span><pre class="mt-1 overflow-auto rounded bg-background p-3 text-xs">{credential.connection_string}</pre></div>
-    </section>
+    <DataPanel title={$t("TemporaryAccess.one_time_credential")} description={$t("TemporaryAccess.one_time_credential_note")}>
+      <div class="space-y-3 text-xs">
+        <div class="grid gap-3 md:grid-cols-2">
+          <div>
+            <span class="text-muted-foreground">{$t("TemporaryAccess.login_role")}</span>
+            <pre class="mt-1 overflow-auto rounded border bg-muted/30 p-3">{credential.login_role}</pre>
+          </div>
+          <div>
+            <span class="text-muted-foreground">{$t("TemporaryAccess.target_role")}</span>
+            <pre class="mt-1 overflow-auto rounded border bg-muted/30 p-3">{credential.role}</pre>
+          </div>
+        </div>
+        <div>
+          <span class="text-muted-foreground">{$t("TemporaryAccess.connection_string")}</span>
+          <pre class="mt-1 overflow-auto rounded border bg-muted/30 p-3">{credential.connection_string}</pre>
+        </div>
+      </div>
+    </DataPanel>
   {/if}
-</div>
+</PagePattern>

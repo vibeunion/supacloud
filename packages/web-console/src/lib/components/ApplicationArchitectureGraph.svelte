@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
   import { Check, Clipboard, ZoomIn, ZoomOut, RotateCcw, Play } from "lucide-svelte";
@@ -47,7 +48,7 @@
   });
 
   function nodeTone(kind: ArchGraphNode["kind"], active: boolean): string {
-    if (active) return "border-brand bg-brand/10 ring-2 ring-brand/40";
+    if (active) return "border-primary bg-primary/10 ring-2 ring-ring/40";
     switch (kind) {
       case "route":
         return "border-sky-500/40 bg-sky-500/5";
@@ -110,10 +111,10 @@
         <button type="button" onclick={() => { zoom = 1; selectedNode = null; }} class="rounded border bg-background p-1 hover:bg-muted" title="Reset" aria-label="Reset">
           <RotateCcw class="h-3.5 w-3.5" />
         </button>
-        <button type="button" onclick={copyMermaid} class="inline-flex items-center gap-1 rounded border bg-background px-2 py-1 text-[11px] font-medium hover:bg-muted">
+        <Button variant="outline" size="sm" type="button" onclick={copyMermaid}>
           {#if copiedMermaid}<Check class="h-3 w-3 text-emerald-600" />{:else}<Clipboard class="h-3 w-3" />{/if}
           {$t("Applications.copy_mermaid")}
-        </button>
+        </Button>
       </div>
     </div>
 
@@ -133,24 +134,24 @@
               <path d="M 0 1 L 10 5 L 0 9 z" class="fill-muted-foreground/50" />
             </marker>
             <marker id="arch-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" class="fill-brand" />
+              <path d="M 0 1 L 10 5 L 0 9 z" class="fill-primary" />
             </marker>
           </defs>
           {#each graph.edges as edge (edge.id)}
-            {@const source = graph.nodes.find((n) => n.id === edge.from)}
-            {@const target = graph.nodes.find((n) => n.id === edge.to)}
+            {let source = $derived(graph.nodes.find((n) => n.id === edge.from))}
+            {let target = $derived(graph.nodes.find((n) => n.id === edge.to))}
             {#if source && target}
-              {@const x1 = source.x + source.width}
-              {@const y1 = source.y + source.height / 2}
-              {@const x2 = target.x}
-              {@const y2 = target.y + target.height / 2}
-              {@const cx = (x1 + x2) / 2}
-              {@const isHighlighted = selectedGraphNode ? (edge.from === selectedGraphNode.id || edge.to === selectedGraphNode.id) : false}
+              {let x1 = $derived(source.x + source.width)}
+              {let y1 = $derived(source.y + source.height / 2)}
+              {let x2 = $derived(target.x)}
+              {let y2 = $derived(target.y + target.height / 2)}
+              {let cx = $derived((x1 + x2) / 2)}
+              {let isHighlighted = $derived(selectedGraphNode ? (edge.from === selectedGraphNode.id || edge.to === selectedGraphNode.id) : false)}
               <path
                 d="M {x1} {y1} C {cx} {y1}, {cx} {y2}, {x2} {y2}"
                 fill="none"
                 stroke-width={isHighlighted ? 2.2 : 1.3}
-                class={isHighlighted ? "stroke-brand" : "stroke-muted-foreground/30"}
+                class={isHighlighted ? "stroke-primary" : "stroke-muted-foreground/30"}
                 marker-end={isHighlighted ? "url(#arch-arrow-active)" : "url(#arch-arrow)"}
               />
             {/if}
@@ -158,9 +159,9 @@
         </svg>
 
         {#each graph.nodes as node (node.id)}
-          {@const isSelected = selectedGraphNode?.id === node.id}
-          {@const isRelated = selectedGraphNode ? connectedIds.has(node.id) : false}
-          {@const metrics = nodeMetrics(node)}
+          {let isSelected = $derived(selectedGraphNode?.id === node.id)}
+          {let isRelated = $derived(selectedGraphNode ? connectedIds.has(node.id) : false)}
+          {let metrics = $derived(nodeMetrics(node))}
           <button
             type="button"
             onclick={() => { selectedNode = { kind: node.kind, key: node.key }; }}
@@ -198,7 +199,7 @@
             <button
               type="button"
               onclick={() => onTestNode(selectedGraphNode)}
-              class="mt-2 inline-flex items-center gap-1 rounded border border-brand/30 bg-brand/10 px-2.5 py-1 text-[11px] font-medium text-brand hover:bg-brand/20"
+              class="mt-2 inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/20"
             >
               <Play class="h-3 w-3" />
               {$t("Applications.sandbox_open")}
@@ -233,7 +234,7 @@
           {/if}
         </div>
         {#if selectedGraphNode.kind === "command"}
-          {@const selectedMetrics = nodeMetrics(selectedGraphNode)}
+          {let selectedMetrics = $derived(nodeMetrics(selectedGraphNode))}
           {#if selectedMetrics}
             <div class="border-t pt-2">
               <div class="mb-1 text-[11px] font-semibold uppercase text-muted-foreground">

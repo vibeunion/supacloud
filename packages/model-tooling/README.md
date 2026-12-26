@@ -1,27 +1,14 @@
 # @supacloud/model-tooling
 
-This package owns the development-only model adoption and migration toolchain.
-It provides the `supacloud-model` binary and keeps database access in the
-Management API. Application hosts continue to use the Bun SQL adapter from
-`@supacloud/db-zenstack`; this package does not ship `pg`, Prisma or the
-ZenStack CLI introspection driver.
+Development-only ZModel adoption, schema introspection candidate generator, and database source-contract CLI (`supacloud-model`) for SupaCloud model-backed applications.
 
-For managed projects, set `SUPACLOUD_API_URL`, `SUPACLOUD_API_TOKEN` and
-`SUPACLOUD_PROJECT_REF` and run `supacloud-model pull --candidate
-output/database-audit/model.zmodel`. The command uses the Management API's
-project database binding, so the CLI never receives a PostgreSQL URL or needs
-an inbound database port. A candidate is review-only and is never promoted
-automatically.
+See [Database Governance](../../docs/database-governance.md) and [ZenStack v3 ZModel & Bun SQL Adapter](../../docs/architecture/zenstack-upgrade.md).
 
-Compile and check remain offline operations: `supacloud-model generate` and
-`supacloud-model check` read the maintained ZModel file only. For forward SQL,
-use the remote, digest-bound workflow from the SupaCloud CLI:
+## Design & Security Boundaries
 
-```sh
-supacloud db plan --dir supabase/migrations
-supacloud db apply --dir supabase/migrations --approved_digest <reviewed-digest>
-```
-
-Both commands send migration bytes to the Management API, which owns the
-project database binding and ledger. They do not require `DATABASE_URL`, an
-inbound PostgreSQL port, or a local database driver.
+- **Development & CI Only**: Provides the `supacloud-model` binary invoked by `bun run db:generate`, `bun run db:check`, and `bun run db:pull` in `--template command` and `--template model-command` projects. It is never bundled into production application hosts or Edge Functions.
+- **No Direct Production DB Driver**: Remote migration planning (`db plan`) and reviewed execution (`db apply --approved_digest`) stay mediated by `supacloud-platformd` / `supacloud-opsd` without exposing public PostgreSQL ports or reading `DATABASE_URL` in project CLIs. Production application hosts use `@supacloud/db-zenstack` over `Bun.sql`.
+- **Append-Only Ledger Discipline**:
+  - `db:generate` emits deterministic TypeScript contracts (`zenstack/generated/`) and database source contracts (`db/contracts/`) from `zenstack/schema.zmodel` and `db/modules.ts`.
+  - `db:check` runs read-only drift verification across committed `.zmodel`, `zenstack/generated/`, and `db/contracts/`, failing closed in CI on stale artifacts.
+  - `db:pull` emits an uncommitted `.zmodel` candidate for brownfield schema comparison only; it never overwrites maintained policies or infers business authorization rules.

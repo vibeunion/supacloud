@@ -20,7 +20,7 @@ on:
       - "packages/app/**"
       - "packages/compiler/**"
       - "packages/delivery/**"
-      - "packages/elysia/**"
+      - "packages/host/**"
       - "packages/db/**"
       - "packages/testing/**"
       - "packages/worker/**"
@@ -132,13 +132,13 @@ jobs:
           echo "run_all=false" >> "$GITHUB_OUTPUT"
           match '^(crates/|rust-toolchain\.toml$|scripts/build_supacloud_)' && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
           match '^(packages/|scripts/|package\.json$|tsconfig\.base\.json$|bun\.lock$)' && echo "packages=true" >> "$GITHUB_OUTPUT" || echo "packages=false" >> "$GITHUB_OUTPUT"
-          match '^(packages/(contracts|commands|delivery|compiler|elysia)/|scripts/build-command-dependencies\.ts$)' && echo "commands=true" >> "$GITHUB_OUTPUT" || echo "commands=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/(contracts|commands|delivery|compiler|host)/|scripts/build-command-dependencies\.ts$)' && echo "commands=true" >> "$GITHUB_OUTPUT" || echo "commands=false" >> "$GITHUB_OUTPUT"
           match '^(docker/|podman/|scripts/|install\.sh$|setup\.sh$|switch\.sh$|infrastructure/|\.github/|crates/(platformd|opsd)/|crates/Cargo\.(toml|lock)$)' && echo "docker_scripts=true" >> "$GITHUB_OUTPUT" || echo "docker_scripts=false" >> "$GITHUB_OUTPUT"
           match '^(crates/(platformd|meta-db)/|crates/Cargo\.(toml|lock)$|docker/self-host/)' && echo "postgres18=true" >> "$GITHUB_OUTPUT" || echo "postgres18=false" >> "$GITHUB_OUTPUT"
           match '(\.sh$|^install\.sh$|^setup\.sh$|^switch\.sh$)' && echo "shell_lint=true" >> "$GITHUB_OUTPUT" || echo "shell_lint=false" >> "$GITHUB_OUTPUT"
           match '^(crates/pingap-edge/|crates/Cargo\.(toml|lock)$|packages/edge-runtime/|scripts/build_supacloud_edge_gateway\.sh$|scripts/test_supacloud_edge_gateway_proxy\.sh$)' && echo "edge_gateway=true" >> "$GITHUB_OUTPUT" || echo "edge_gateway=false" >> "$GITHUB_OUTPUT"
           match '^(crates/(realtime-gateway|realtime-core|runtime-core)/|crates/Cargo\.(toml|lock)$|scripts/build_supacloud_realtime_gateway\.sh$|infrastructure/realtime/)' && echo "realtime_gateway=true" >> "$GITHUB_OUTPUT" || echo "realtime_gateway=false" >> "$GITHUB_OUTPUT"
-          match '^(packages/(cli|compiler|app|delivery|elysia|db|db-zenstack|supacloud-js)/|scripts/|\.github/workflows/app-generation\.yml$)' && echo "app_generation=true" >> "$GITHUB_OUTPUT" || echo "app_generation=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/(cli|compiler|app|delivery|host|db|db-zenstack|supacloud-js)/|scripts/|\.github/workflows/app-generation\.yml$)' && echo "app_generation=true" >> "$GITHUB_OUTPUT" || echo "app_generation=false" >> "$GITHUB_OUTPUT"
           match '^(packages/|scripts/|package\.json$|\.github/workflows/workspace-tooling\.yml$)' && echo "workspace_tooling=true" >> "$GITHUB_OUTPUT" || echo "workspace_tooling=false" >> "$GITHUB_OUTPUT"
           match '^(packages/|crates/|scripts/check_invariants|package\.json$)' && echo "sbom=true" >> "$GITHUB_OUTPUT" || echo "sbom=false" >> "$GITHUB_OUTPUT"
 
@@ -261,9 +261,11 @@ jobs:
           bun test scripts/check_strict_governance.test.ts
           bun test scripts/check_platform_source.test.ts
           bun test scripts/check_jsonb_bindings.test.ts
+          bun test scripts/check_rust_route_parity.test.ts
           bun run check:strict-governance
           bun run check:platform-source
           bun run check:jsonb-bindings
+          bun run check:rust-route-parity
           bun run check:boundaries
           bun run check:source-regressions
           bun run typecheck:tools
@@ -389,8 +391,8 @@ jobs:
             working-directory: packages/compiler
             test_timings: compiler-test-timings.json
             prepare_script: |
-              bun run ../../scripts/build-command-dependencies.ts elysia
-              (cd ../elysia && bun install --frozen-lockfile && bun run build)
+              bun run ../../scripts/build-command-dependencies.ts host
+              (cd ../host && bun install --frozen-lockfile && bun run build)
               (cd ../db && bun install --frozen-lockfile && bun run build)
               # Compiler tests typecheck and import the ZenStack adapter.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
@@ -410,17 +412,17 @@ jobs:
               bun test ../../scripts/frontend-sdk.test.ts
               bun ../../.github/scripts/delivery-package.acceptance.mjs
               bun run ../../scripts/audit_dependencies.ts
-          - name: Elysia Adapter
-            working-directory: packages/elysia
+          - name: Native Host
+            working-directory: packages/host
             script: |
-              bun run ../../scripts/build-command-dependencies.ts elysia
+              bun run ../../scripts/build-command-dependencies.ts host
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
-              bun run generate:example
+              (cd ../testing && bun install --frozen-lockfile)
+              bun run build
               bun run typecheck
               bun run typecheck:test
               bun test
-              bun run build
               bun run ../../scripts/audit_dependencies.ts
           - name: Database Governance
             working-directory: packages/db
@@ -646,8 +648,8 @@ jobs:
           bun install --frozen-lockfile --cwd packages/delivery
           bun install --frozen-lockfile --cwd packages/commands
           bun install --frozen-lockfile --cwd packages/compiler
-          bun run scripts/build-command-dependencies.ts elysia
-          (cd packages/elysia && bun install --frozen-lockfile && bun run build)
+          bun run scripts/build-command-dependencies.ts host
+          (cd packages/host && bun install --frozen-lockfile && bun run build)
       - name: Verify native command and Workflow boundaries
         env:
           SUPACLOUD_COMMAND_TEST_URL: postgres://postgres:local-command-test-only@127.0.0.1:5432/supacloud_commands_test
@@ -703,6 +705,7 @@ jobs:
           bash scripts/lib/application_bun_runtime.test.sh
           bash scripts/lib/edge_runtime_source.test.sh
           bash scripts/lib/postgres_major_upgrade_provider.test.sh
+          bash scripts/lib/release_assets.test.sh
 
       - name: Validate Realtime slot-isolation, Docker & Podman self-host Rust tooling
         run: |

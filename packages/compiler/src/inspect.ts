@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type {
   ApplicationGraph,
+  AspectDeclaredBy,
   AspectPolicyConfig,
   AspectRefNode,
   DefaultAspectsConfig,
@@ -12,11 +13,14 @@ import type {
   ModuleNode,
   ProviderNode,
   SliceHygieneOptions,
+  StaticAspectJsonValue,
 } from "./types";
 import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
-import { compileOptionsFromConfig, type SupaCloudConfig } from "./config";
+import { compileOptionsFromConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph, type SupaCloudConfig } from "./config";
 import type { DataCatalogDocument } from "./data-catalog";
+import { canonical, digest } from "./delivery-files";
+import { verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
 import { inspectRouteContracts } from "./route-contracts";
 import {
   inspectAotCoverage,
@@ -26,6 +30,7 @@ import {
   type ResponseSerializerTrustMode,
 } from "./route-schema-aot";
 import { featureTransitionForRoute } from "./feature";
+import { resolveOperationRebacInspection, type OperationRebacInspection } from "./rebac-governance";
 import { createSemanticSnapshot, type SemanticSnapshot } from "./semantic";
 import { buildTrustAxiomsManifest, type TrustAxiomsManifest } from "./trust-axioms";
 import { joinRoutePaths } from "./util";
@@ -35,11 +40,17 @@ export type AspectBindingBoundary = "module" | "route" | "command" | "job";
 export interface AspectBindingProvenance {
   readonly name: string;
   readonly binding: "default" | "policy" | "explicit";
-  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
+  readonly declaredBy: AspectDeclaredBy;
   /** Boundary whose static list originally declared this binding. */
   readonly boundary: AspectBindingBoundary;
-  /** Declarative policy identifier when woven via aspectPolicies. */
+  /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   readonly policyId?: string;
+  /** Unified Metalama-style Fabric identifier when woven via fabrics or colocated module fabric. */
+  readonly fabricId?: string;
+  /** Parent composite aspect name when transitively woven via `requires`. */
+  readonly requiredBy?: string;
+  /** Compile-time static JSON arguments passed to a parameterized static aspect factory. */
+  readonly factoryArgs?: readonly StaticAspectJsonValue[];
 }
 
 export interface ExecutionPlan {
@@ -151,6 +162,14 @@ export interface DoctorResult {
   checks: DoctorCheck[];
   diagnostics: ApplicationGraph["diagnostics"];
   errors: number;
+}
+
+export interface DoctorProjectOptions {
+  readonly catalog?: DataCatalogDocument;
+  readonly production?: boolean;
+  readonly strict?: boolean;
+  readonly governance?: "starter" | "standard" | "enterprise";
+  readonly aotProfile?: "compatible" | "balanced" | "aot-compatible" | "strict";
 }
 
 /** Shared text line for `supacloud-compiler doctor` and `supacloud app doctor`. */
@@ -384,6 +403,7 @@ function sanitizeContextModule(module: ModuleNode): ModuleNode {
     ...(module.aspects === undefined ? {} : { aspects: module.aspects.map(sanitizeAspect) }),
     controllers: module.controllers.map((controller) => ({
       ...controller,
+      ...(controller.aspects === undefined ? {} : { aspects: controller.aspects.map(sanitizeAspect) }),
       ...(controller.functionalInjects === undefined ? {} : {
         functionalInjects: controller.functionalInjects.map((inject) => ({ ...inject, expression: "[omitted]" })),
       }),
@@ -542,13 +562,117 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
   ]);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function checkDeliveryZeroEvalArtifact(outDir: string): DoctorCheck | null {
+  const manifestPath = join(outDir, "delivery", "delivery.manifest.json");
+  if (!existsSync(manifestPath)) return null;
+  const deliveryRoot = join(outDir, "delivery");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (!isPlainObject(parsed) || !Array.isArray(parsed["objects"])) {
+      return {
+        name: "delivery-zero-eval",
+        ok: false,
+        detail: "delivery.manifest.json is malformed or missing objects array",
+        layer: "artifact",
+      };
+    }
+    let verifiedObjects = 0;
+    let verifiedBundles = 0;
+    for (const rawObject of parsed["objects"]) {
+      if (
+        !isPlainObject(rawObject)
+        || typeof rawObject["objectId"] !== "string"
+        || !/^[a-f0-9]{64}$/u.test(rawObject["objectId"])
+        || typeof rawObject["name"] !== "string"
+        || !Array.isArray(rawObject["files"])
+      ) {
+        return {
+          name: "delivery-zero-eval",
+          ok: false,
+          detail: "delivery.manifest.json contains an invalid delivery object entry",
+          layer: "artifact",
+        };
+      }
+      const objectDir = join(deliveryRoot, "objects", rawObject["objectId"]);
+      for (const rawFile of rawObject["files"]) {
+        if (
+          !isPlainObject(rawFile)
+          || typeof rawFile["path"] !== "string"
+          || typeof rawFile["sha256"] !== "string"
+          || !/^[a-f0-9]{64}$/u.test(rawFile["sha256"])
+        ) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" contains an invalid file entry`,
+            layer: "artifact",
+          };
+        }
+        const relPath = rawFile["path"];
+        if (relPath.startsWith("/") || relPath.includes("..")) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" contains an unsafe file path "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        const filePath = join(objectDir, relPath);
+        if (!existsSync(filePath)) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" is missing "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        const bytes = readFileSync(filePath);
+        const actualSha256 = digest(bytes);
+        if (actualSha256 !== rawFile["sha256"]) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" digest mismatch for "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        if (relPath === "bundle/index.js" || relPath === "bundle/index.aot.ts") {
+          verifySelfContainedZeroEvalBundle(decoder.decode(bytes), {
+            label: `doctor:${rawObject["name"]}:${relPath}`,
+          });
+          verifiedBundles += 1;
+        }
+      }
+      verifiedObjects += 1;
+    }
+    return {
+      name: "delivery-zero-eval",
+      ok: true,
+      detail: `verified ${verifiedObjects} delivery object(s) and ${verifiedBundles} zero-eval bundle(s)`,
+      layer: "artifact",
+    };
+  } catch (error) {
+    return {
+      name: "delivery-zero-eval",
+      ok: false,
+      detail: error instanceof Error ? error.message : "delivery bundle verification failed",
+      layer: "artifact",
+    };
+  }
+}
+
 export function doctorProject(
   rootDir: string,
   outDir: string,
   graph: ApplicationGraph,
   upToDate: boolean,
   diagnostics: Diagnostic[] = [],
-  options?: { readonly catalog?: DataCatalogDocument },
+  options?: DoctorProjectOptions,
 ): DoctorResult {
   const checks: DoctorCheck[] = [
     {
@@ -598,6 +722,83 @@ export function doctorProject(
     });
   }
   const allDiagnostics = [...(graph.diagnostics ?? []), ...diagnostics];
+  if (options?.production === true) {
+    const errorCount = allDiagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
+    const warningCount = allDiagnostics.filter((diagnostic) => diagnostic.severity !== "error").length;
+    const strictOk = options.strict !== false && allDiagnostics.length === 0;
+    checks.push({
+      name: "strict-diagnostics",
+      ok: strictOk,
+      detail: strictOk
+        ? `strict mode active with 0 errors and 0 warnings${options.aotProfile ? ` (aotProfile=${options.aotProfile})` : ""}`
+        : `strict=${String(options.strict !== false)}, errors=${errorCount}, warnings=${warningCount}`,
+      layer: "source",
+    });
+
+    const tier = options.governance ?? "standard";
+    const tierOk = tier !== "starter";
+    checks.push({
+      name: "governance-tier",
+      ok: tierOk,
+      detail: tierOk
+        ? `governance tier "${tier}" meets production baseline`
+        : 'governance tier "starter" is not allowed for production readiness',
+      layer: "source",
+    });
+
+    const colonPermission = /^[a-z][a-z0-9_-]*:[a-z][a-z0-9_:*-]*$/u;
+    const nonCompliantCommands: string[] = [];
+    let totalCommands = 0;
+    for (const mod of graph.modules) {
+      for (const cmd of mod.commands) {
+        totalCommands += 1;
+        const missing: string[] = [];
+        if (!colonPermission.test(cmd.permission ?? "")) missing.push("permission");
+        if (!(cmd.transaction === "required" || cmd.transaction === "none" || Boolean(cmd.rpc))) missing.push("transaction");
+        if (!(cmd.idempotency === "required" || cmd.idempotency === "none")) missing.push("idempotency");
+        const hasBranchAudits = Array.isArray(cmd.branches) && cmd.branches.length > 0 && cmd.branches.every((branch) => Boolean(branch.audit));
+        if (!(Boolean(cmd.audit) || Boolean(cmd.rpc) || hasBranchAudits)) missing.push("audit");
+        if (missing.length > 0) nonCompliantCommands.push(`${mod.name}:${cmd.name} (${missing.join(",")})`);
+      }
+    }
+    checks.push({
+      name: "command-governance-contracts",
+      ok: nonCompliantCommands.length === 0,
+      detail: nonCompliantCommands.length === 0
+        ? `${totalCommands} command(s) satisfy colon permission, transaction, idempotency, and audit contracts`
+        : `non-compliant command(s): ${nonCompliantCommands.join("; ")}`,
+      layer: "source",
+    });
+
+    const untypedRoutes: string[] = [];
+    let totalRoutes = 0;
+    for (const mod of graph.modules) {
+      for (const controller of mod.controllers) {
+        for (const route of controller.routes) {
+          totalRoutes += 1;
+          const hasResponseContract =
+            Boolean(route.responses && Object.keys(route.responses).length > 0)
+            || Boolean(route.sse)
+            || Boolean(route.ndjson)
+            || route.nativeResponse === true;
+          if (!hasResponseContract) {
+            untypedRoutes.push(`${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+          }
+        }
+      }
+    }
+    checks.push({
+      name: "route-response-contracts",
+      ok: untypedRoutes.length === 0,
+      detail: untypedRoutes.length === 0
+        ? `${totalRoutes} route(s) declare explicit response contracts`
+        : `untyped route(s): ${untypedRoutes.join("; ")}`,
+      layer: "source",
+    });
+
+    const deliveryCheck = checkDeliveryZeroEvalArtifact(outDir);
+    if (deliveryCheck) checks.push(deliveryCheck);
+  }
   return {
     checks,
     diagnostics: allDiagnostics,
@@ -691,6 +892,8 @@ export interface AspectOperationInspection {
   readonly skippedAspects: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
   /** Static aspect bindings in effective execution order. */
   readonly aspectProvenance?: readonly AspectBindingProvenance[];
+  /** Effective ReBAC contract metadata resolved from aspects, decorators, or bound commands. */
+  readonly rebac?: OperationRebacInspection;
 }
 
 export interface AspectInspectionReport {
@@ -731,6 +934,9 @@ function collectAspectProvenance(
       declaredBy,
       boundary,
       ...(ref.policyId !== undefined ? { policyId: ref.policyId } : {}),
+      ...(ref.fabricId !== undefined ? { fabricId: ref.fabricId } : {}),
+      ...(ref.requiredBy !== undefined ? { requiredBy: ref.requiredBy } : {}),
+      ...(ref.factoryArgs !== undefined ? { factoryArgs: ref.factoryArgs } : {}),
     };
   });
 }
@@ -784,6 +990,12 @@ export function inspectApplicationAspects(
           ...collectAspectProvenance("route", route.aspects, defaultRouteSet),
           ...collectAspectProvenance("command", boundCommand?.aspects, defaultCommandSet),
         ];
+        const rebac = resolveOperationRebacInspection({
+          kind: "route",
+          module: mod,
+          controller: ctrl,
+          route,
+        });
         operations.push({
           module: mod.name,
           kind: "route",
@@ -794,6 +1006,7 @@ export function inspectApplicationAspects(
           effectiveStages: plan?.stages ?? ["handler"],
           skippedAspects: (route.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
           ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+          ...(rebac !== undefined ? { rebac } : {}),
         });
       }
     }
@@ -804,6 +1017,11 @@ export function inspectApplicationAspects(
         ...collectAspectProvenance("module", mod.aspects),
         ...collectAspectProvenance("command", cmd.aspects, defaultCommandSet),
       ];
+      const rebac = resolveOperationRebacInspection({
+        kind: "command",
+        module: mod,
+        command: cmd,
+      });
       operations.push({
         module: mod.name,
         kind: "command",
@@ -814,6 +1032,7 @@ export function inspectApplicationAspects(
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (cmd.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+        ...(rebac !== undefined ? { rebac } : {}),
       });
     }
     for (const job of mod.jobs ?? []) {
@@ -823,6 +1042,11 @@ export function inspectApplicationAspects(
         ...collectAspectProvenance("module", mod.aspects),
         ...collectAspectProvenance("job", job.aspects, defaultJobSet),
       ];
+      const rebac = resolveOperationRebacInspection({
+        kind: "job",
+        module: mod,
+        job,
+      });
       operations.push({
         module: mod.name,
         kind: "job",
@@ -833,15 +1057,33 @@ export function inspectApplicationAspects(
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (job.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+        ...(rebac !== undefined ? { rebac } : {}),
       });
     }
   }
 
-  const policySummaries = governanceOptions?.aspectPolicies?.map((p) => ({
-    id: p.id,
-    target: p.target,
-    aspect: { name: p.aspect.name, from: p.aspect.from },
-  }));
+  const hasModuleFabricWeave = graph.modules.some((m) => (m.fabric?.weave?.length ?? 0) > 0);
+  const hasControllerFabricWeave = graph.modules.some((m) => m.controllers.some((c) => (c.fabric?.weave?.length ?? 0) > 0));
+  const policySummaries = governanceOptions?.aspectPolicies !== undefined || hasModuleFabricWeave || hasControllerFabricWeave
+    ? (() => {
+        const base = governanceOptions?.aspectPolicies ?? [];
+        const seen = new Set(base.map((p) => p.id));
+        const loweredMod = hasModuleFabricWeave ? lowerModuleFabricsFromGraph(graph).aspectPolicies : [];
+        const loweredCtrl = hasControllerFabricWeave ? lowerControllerFabricsFromGraph(graph).aspectPolicies : [];
+        const merged = [...base];
+        for (const p of [...loweredMod, ...loweredCtrl]) {
+          if (!seen.has(p.id)) {
+            seen.add(p.id);
+            merged.push(p);
+          }
+        }
+        return merged.map((p) => ({
+          id: p.id,
+          target: p.target,
+          aspect: { name: p.aspect.name, from: p.aspect.from },
+        }));
+      })()
+    : undefined;
 
   return {
     ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),
@@ -857,10 +1099,16 @@ export function inspectApplicationAspects(
 }
 
 function formatAspectProvenanceItem(item: AspectBindingProvenance): string {
-  const origin = item.policyId
-    ? `${item.binding}/${item.declaredBy}:${item.policyId}`
-    : `${item.binding}/${item.declaredBy}`;
-  return `${item.name} [${origin}]`;
+  const argsPart = item.factoryArgs !== undefined
+    ? `(${item.factoryArgs.map((a) => canonical(a)).join(", ")})`
+    : "";
+  const baseOrigin = item.fabricId
+    ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
+    : item.policyId
+      ? `${item.binding}/${item.declaredBy}:${item.policyId}`
+      : `${item.binding}/${item.declaredBy}`;
+  const origin = item.requiredBy ? `${baseOrigin} <- ${item.requiredBy}` : baseOrigin;
+  return `${item.name}${argsPart} [${origin}]`;
 }
 
 /** Formats `AspectInspectionReport` as human-readable onion layers and skip audit text. */
@@ -880,6 +1128,9 @@ export function formatAspectInspectionText(report: AspectInspectionReport): stri
     lines.push(`      onion: ${op.effectiveStages.join(" -> ")}`);
     if (op.aspectProvenance && op.aspectProvenance.length > 0) {
       lines.push(`      bindings: ${op.aspectProvenance.map(formatAspectProvenanceItem).join(" -> ")}`);
+    }
+    if (op.rebac) {
+      lines.push(`      rebac: domain=${op.rebac.domainType ?? "(unset)"} permission=${op.rebac.permission} param=${op.rebac.resourceParam} via=${op.rebac.enforcement}`);
     }
     if (op.skippedAspects.length > 0) {
       lines.push(`      skipped: ${op.skippedAspects.map((s) => `${s.name} (reason: ${s.reason})`).join("; ")}`);
@@ -965,10 +1216,17 @@ export function formatGovernancePrSummaryMarkdown(input: {
   }
 
   const boundaryCount = input.diagnostics.filter((d) =>
-    ["SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209", "SC4214", "SC4215"].includes(d.errorCode ?? ""),
+    [
+      "SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209",
+      "SC4214", "SC4215", "SC4216", "SC4217", "SC4039",
+      "SC4053", "SC4054",
+      "SC4240", "SC4241", "SC4242", "SC4243", "SC4244", "SC4245",
+      "SC4246", "SC4247", "SC4248", "SC4249", "SC4250", "SC4251", "SC4252", "SC4253", "SC4254",
+      "SC6014", "SC6015",
+    ].includes(d.errorCode ?? ""),
   ).length;
   const hygieneCount = input.diagnostics.filter((d) =>
-    ["SC4220", "SC4221", "SC4222"].includes(d.errorCode ?? ""),
+    ["SC4220", "SC4221", "SC4222", "SC4051", "SC4052"].includes(d.errorCode ?? ""),
   ).length;
   const ratchetCount = input.diagnostics.filter((d) =>
     ["SC4230", "SC4231", "SC4232", "SC4233", "SC4234", "SC4235", "SC4236"].includes(d.errorCode ?? ""),
@@ -1196,13 +1454,6 @@ export function inspectAotTrustReport(
             trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
           });
         }
-      } else if (routeNode.response && routeNode.sse === undefined && routeNode.ndjson === undefined) {
-        const proof = proofsByRouteSelector.get(`${routeKey}::200`);
-        declaredSelectors.push({
-          selector: "200",
-          symbol: routeNode.response,
-          trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
-        });
       }
       if (routeNode.ndjson) {
         const proof = proofsByRouteSelector.get(`${routeKey}::ndjson`);

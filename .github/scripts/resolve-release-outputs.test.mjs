@@ -201,16 +201,28 @@ test('workflow routes original outputs through the fail-closed resolver', () => 
   assert.match(workflow, /id: release\n\s+env:/);
   assert.match(workflow, /RELEASE_ACTION_OUTCOME: \$\{\{ steps\.release-action\.outcome \}\}/);
   assert.match(workflow, /resolve-release-outputs\.mjs --plan/);
-  assert.match(workflow, /skip-github-release: \$\{\{ steps\.release_plan\.outputs\.create != 'true' \}\}/);
+  assert.match(workflow, /skip-github-release: \$\{\{ needs\.plan\.outputs\.create != 'true' \}\}/);
   assert.match(workflow, /git fetch origin --tags/);
   assert.match(workflow, /node .github\/scripts\/resolve-release-outputs.mjs/);
+});
+
+test('release merges and manual recoveries cannot be cancelled by queued ordinary pushes', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(workflow, /^concurrency:/m);
+  assert.match(workflow, /  plan:\n[\s\S]*?protected: \$\{\{ steps\.release_plan\.outputs\.create == 'true' \|\| github\.event_name == 'workflow_dispatch' \}\}/);
+  assert.match(workflow, /  release-please:\n    needs: plan\n[\s\S]*?concurrency:\n      group: release-please-\$\{\{ needs\.plan\.outputs\.protected == 'true' && 'protected' \|\| 'updates' \}\}-\$\{\{ github\.ref \}\}\n      cancel-in-progress: \$\{\{ needs\.plan\.outputs\.protected != 'true' \}\}/);
+});
+
+test('explicit npm recovery skips release-please-action', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /if: \$\{\{ inputs\.recover_npm != true && inputs\.recover_management_tag == ''/);
 });
 
 test('npm publication cannot bypass a failed identity guard, including explicit retries', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const npm = workflow.slice(workflow.indexOf('  publish-npm:'), workflow.indexOf('  sync-supacloud-dependencies:'));
   assert.match(npm, /if: \$\{\{ always\(\) && needs\.release-please\.result == 'success'/);
-  for (const recovery of ['recover_npm', 'recover_elysia', 'recover_query']) {
+  for (const recovery of ['recover_npm', 'recover_query']) {
     assert.ok(npm.includes(`inputs.${recovery} == true`));
   }
 });
@@ -223,4 +235,39 @@ test('delayed releases cannot hide omitted components behind an unchanged event 
   assert.throws(() => resolveReleaseOutputs({ ...input, outcome: 'success', outputs }, f.run),
     /Release output source mismatch/);
   assert.equal(f.writes.length, 0);
+});
+
+test('recovers a crates/platformd management-api release with its component tag', () => {
+  const current = { 'crates/platformd': '0.2.3' };
+  const previous = { 'crates/platformd': '0.2.2' };
+  const config = { packages: { 'crates/platformd': { component: 'management-api' } } };
+  const release = {
+    tag_name: 'management-api-v0.2.3', target_commitish: sha, draft: false, prerelease: false,
+    published_at: '2026-12-24T03:00:00Z', assets: [],
+  };
+  const writes = [];
+  const run = (command, args) => {
+    if (command === 'gh' && args[0] === 'issue') {
+      writes.push(args);
+      return '';
+    }
+    if (command === 'gh' && args[1].endsWith('/pulls')) {
+      return JSON.stringify([{
+        number: 3500, merged_at: '2026-12-24T03:00:00Z', merge_commit_sha: sha,
+        base: { ref: 'main', repo: { full_name: repository } },
+        head: { ref: 'release-please--branches--main', repo: { full_name: repository } },
+      }]);
+    }
+    if (command === 'gh') return JSON.stringify(release);
+    if (args[0] === 'rev-parse') return sha;
+    if (args[1] === `${sha}:.release-please-manifest.json`) return JSON.stringify(current);
+    if (args[1] === `${sha}^:.release-please-manifest.json`) return JSON.stringify(previous);
+    if (args[1] === `${sha}:release-please-config.json`) return JSON.stringify(config);
+    if (args[1] === `${sha}:crates/platformd/package.json`) return JSON.stringify({ version: '0.2.3' });
+    throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+  };
+  const outputs = resolveReleaseOutputs(input, run);
+  assert.equal(outputs['crates/platformd--release_created'], 'true');
+  assert.equal(outputs['crates/platformd--tag_name'], 'management-api-v0.2.3');
+  assert.equal(writes.length, 1);
 });

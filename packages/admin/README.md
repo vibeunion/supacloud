@@ -30,9 +30,9 @@ Selected files are atomic context sources: Admin does not fill missing API,
 project, SSH, credential, or safety values from the process environment or a
 different dotenv file. Without a selector, a complete process context declaring
 `SUPACLOUD_ENV` is used as one source. If that process context is incomplete,
-`SUPACLOUD_ENV` selects `.env.supacloud.<value>` instead. The legacy `.env`
-fallback remains available only when no Admin context variables are present in
-the process.
+`SUPACLOUD_ENV` selects `.env.supacloud.<value>` instead. Without process
+context variables or an explicit selector, Admin resolves stored credentials
+from `auth_store` without implicitly loading a bare `.env` file.
 
 Production writes require `--confirm-production` before any HTTP or SSH action:
 
@@ -48,7 +48,7 @@ A generic value such as `production` is never accepted. Project-scoped actions
 that omit a required ref do not fall back to a platform or host confirmation.
 `SUPACLOUD_READ_ONLY=true` blocks every remote write in every environment,
 including when it is set only in the process environment. Remote writes also
-require an explicit `SUPACLOUD_ENV`; unclassified process and legacy dotenv
+require an explicit `SUPACLOUD_ENV`; unclassified process or `auth_store`
 contexts remain usable for read-only actions but cannot mutate remote state.
 
 Management API URLs must be origin-and-path URLs without credentials, query

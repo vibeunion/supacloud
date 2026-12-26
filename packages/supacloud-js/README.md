@@ -6,10 +6,10 @@ It serves frontend applications as well as trusted servers. Reuse one existing
 Supabase client and its user session; do not create a second authentication
 store. Frontend frameworks own UI state, routing and forms, while generated
 application clients own business-specific contracts. See
-[Frontend SDK Integration](../../docs/frontend-sdk-integration.md) for the
+[Frontend SDK Integration](../../docs/supacloud-js.md) for the
 shared-session recipe and the browser/server capability boundary. For a
 request-scoped SvelteKit example covering SSR snapshots, server actions and an
-SPA task center, see [SvelteKit Integration](../../docs/sveltekit-integration.md).
+SPA task center, see [SvelteKit Integration](../../docs/supacloud-js.md).
 
 It does **not** replace [`@supabase/supabase-js`](https://www.npmjs.com/package/@supabase/supabase-js). Instead, it wraps a normal Supabase client and adds SupaCloud-specific capabilities such as:
 
@@ -55,7 +55,7 @@ database RPCs and must not be wired into a browser admin action. Keep credential
 authorization, transactions, receipts and idempotency on the trusted server.
 The SDK root and existing task adapters are unchanged.
 
-See [svadmin integration](../../docs/svadmin-sdk-integration.md) for ownership,
+See [svadmin integration](../../docs/supacloud-js.md) for ownership,
 Svelte lifecycle integration, SDK compatibility gates and the next contract
 generation steps. This entrypoint is additive; it does not make an older svadmin
 peer range compatible with a newer SDK.
@@ -341,7 +341,7 @@ For submitted work, supply verified `tenantId` and `actorId` on submission, then
 bind the claimed execute step with `createPostgresCommandStore(database, { submission })`.
 The executor preserves the submitted ID and atomically completes or advances the
 same Workflow; it does not create a second command. See
-[migration and worker wiring](../../docs/command-workflow-convergence.md).
+[migration and worker wiring](../../docs/approval-durable.md).
 
 This is a breaking SDK return-shape change: old top-level `idempotent`, target and
 full-workflow fields are no longer the public command status contract. Identical
@@ -556,13 +556,13 @@ const message = await queue.send(
   },
 );
 
-const leased = await queue.receive({ visibilityTimeoutSec: 60 });
+const [leased] = await queue.read({ n: 1, sleepSeconds: 60 });
 if (leased) {
   try {
     await sendEmail(leased.payload);
-    await queue.ack(leased.msg_id);
+    await queue.archive(leased.msg_id);
   } catch (error) {
-    await queue.release(leased.msg_id, { delayMs: 30_000, error: String(error) });
+    await queue.release(leased.msg_id, { sleepSeconds: 30, error: String(error) });
   }
 }
 
@@ -575,11 +575,11 @@ Queue API surface:
 - `queue.send(payload, { sleepSeconds })`: enqueue one message through `pgmq_public.send`
 - `queue.sendBatch(messages, { sleepSeconds })`: enqueue messages through `pgmq_public.send_batch`
 - `queue.read({ sleepSeconds, n })`: read up to `n` messages through `pgmq_public.read`
-- `queue.receive({ visibilityTimeoutSec })`: compatibility shortcut for `read({ n: 1 })`
+- `queue.receive({ sleepSeconds, n })`: read messages (`visibilityTimeoutSec` and `count` are deprecated aliases)
 - `queue.pop()`: read and delete the next message through `pgmq_public.pop`
 - `queue.archive(messageId)` / `queue.ack(messageId)`: archive a message through `pgmq_public.archive`
 - `queue.delete(messageId)`: delete a message through `pgmq_public.delete`
-- `queue.release(messageId, { sleepSeconds | delayMs })`: SupaCloud extension for `pgmq.set_vt`
+- `queue.release(messageId, { sleepSeconds })`: SupaCloud extension for `pgmq.set_vt` (`delayMs` is deprecated)
 - `queue.list(filters)`: SupaCloud diagnostic extension for queue/archive table inspection
 - `queue.listArchived(limit)`: SupaCloud diagnostic shortcut for archived messages
 - `queue.stats()`: SupaCloud extension for `pgmq.metrics`
@@ -682,7 +682,7 @@ if (claim?.status === "claimed") {
 }
 ```
 
-Available operations are `start`, `claim`, `advance`, `complete`, `retry`, `fail`, `cancel`, `get`, and `events`. No workflow RPC is automatically retried. Identity-bound mutations support explicit replay of the same request after a lost response; changed replay payloads can fail with a conflict. `claim` is not idempotent: repeating it after a lost response can acquire another message or attempt. An unconfirmed mutation, including a response rejected by the guard, may already have committed. Install the current workflow SQL before using the retry SDK, which requires the persisted `retryReceipt` response field. Trusted process hosts can use `createSupaCloudWorkflowRegistry` and `createSupaCloudWorkflowDispatcher` for exact version/step routing and explicit settlement; existing Job runtimes can use `createSupaCloudWorkflowTransport` instead. Unknown claims remain unsettled. See the repository's `docs/durable-workflows.md` for execution, security, and DBOS design boundaries.
+Available operations are `start`, `claim`, `advance`, `complete`, `retry`, `fail`, `cancel`, `get`, and `events`. No workflow RPC is automatically retried. Identity-bound mutations support explicit replay of the same request after a lost response; changed replay payloads can fail with a conflict. `claim` is not idempotent: repeating it after a lost response can acquire another message or attempt. An unconfirmed mutation, including a response rejected by the guard, may already have committed. Install the current workflow SQL before using the retry SDK, which requires the persisted `retryReceipt` response field. Trusted process hosts can use `createSupaCloudWorkflowRegistry` and `createSupaCloudWorkflowDispatcher` for exact version/step routing and explicit settlement; existing Job runtimes can use `createSupaCloudWorkflowTransport` instead. Unknown claims remain unsettled. See the repository's `docs/approval-durable.md` for execution, security, and DBOS design boundaries.
 
 Message IDs, queue message IDs, event cursors, and run row versions are decimal strings, preserving the full PostgreSQL `bigint` range. Retry a `claim` that returns SQLSTATE `40001`; the contended queue lease is rolled back before that error is returned.
 

@@ -1,179 +1,51 @@
-# PostgreSQL major upgrade
+# PostgreSQL 19 & Pigsty v4.7 Upgrade Runbook
 
-## Support boundary
+SupaCloud's primary self-hosted multi-project baseline pins **Pigsty `v4.7.0`** with **PostgreSQL 19 (`PG_VERSION=19`)**. Upgrading Pigsty infrastructure packages and upgrading a PostgreSQL major version (`18 -> 19`) are distinct operational transactions with separate rollback boundaries.
 
-`SUPPORTED_POSTGRES_MAJORS` is a version allowlist, not a measurement claim. A
-target major is operationally supported only after a dated drill on a real host
-proves restore, cutover and rollback.
+## 1. Current Infrastructure Pins
 
-| Profile | Fresh install | Major upgrade |
+| Component | Baseline Pin | Scope |
 | --- | --- | --- |
-| Docker/Podman/Dev/Approval/Restore-drill | PostgreSQL 19 images | Docker provider implemented; production acceptance pending |
-| SupaCloud Lite | PostgreSQL 19 | Not applicable |
-| Pigsty native | PostgreSQL 19 (`Pigsty v4.7.0`, EL9/10, Debian 12/13, Ubuntu 22/24/26; EL8 capped at PostgreSQL 18) | Existing PG18 hosts stay on PG18 across `scripts/upgrade_pigsty.sh`; live 18→19 cutover provider and real-host Gate 3/4 acceptance remain pending |
+| Pigsty substrate | `v4.7.0` | Host database repository, Patroni/pgBackRest orchestration, and `pg_hba_rules` generation |
+| PostgreSQL major version | `19` (`PG_VERSION=19`) | Fresh installations default to PostgreSQL 19 with `pgvector`, `pgmq`, `wal2json`, and logical replication |
+| Existing PostgreSQL 18 hosts | Explicit major-upgrade path | Upgrade Pigsty to `v4.7.0` in place with `PG_VERSION=18` first, then run the major-version `18 -> 19` upgrade workflow |
 
-The in-repo provider, `scripts/lib/postgres_major_upgrade_provider.sh`, plans
-and runs isolated drills. It always reports `execute_supported=false` because it
-never cuts over a live cluster. The Docker self-host provider in
-`scripts/lib/postgres_major_upgrade_docker_provider.sh` implements live
-cutover and rollback for one Compose PostgreSQL service.
+## 2. Two-Phase Rule for Hosts Still on PostgreSQL 18
 
-## Evidence contract
+`scripts/upgrade_pigsty.sh` enforces a strict fail-closed guard: never change `PG_VERSION` during an in-place Pigsty repository upgrade.
 
-`SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE` points at one JSON receipt.
-The provider accepts it only when all of the following hold:
+1. **Phase A — In-place Pigsty `v4.7.0` alignment**: Keep `PG_VERSION=<live_major>` matching the running cluster, verify `pgBackRest` backup freshness, update Pigsty packages, and re-apply tenant HBA `samerole` pairing:
 
-- the path is absolute, regular, not a symlink, and owned by the provider
-  account (root when the provider runs as root);
-- the mode is not group/world writable and the file is at most 256 KiB;
-- `schema` is `supacloud.postgres-major-upgrade-evidence.v1`;
-- `provider`, `current_major`, `target_major` and `profile` match the request;
-- `measured_at` is timezone-aware, not in the future, and at most
-  `SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_MAX_AGE_DAYS` old (default 365);
-- every capability that is `true` carries a UUID `drill_id` and a 64-hex
-  `receipt_sha256`;
-- `execute_supported` matches the provider's actual live-cutover capability.
+   ```bash
+   sudo PG_VERSION=18 bash scripts/upgrade_pigsty.sh --apply
+   PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensure_pigsty_tenant_hba_rule'
+   ```
 
-```json
-{
-  "schema": "supacloud.postgres-major-upgrade-evidence.v1",
-  "provider": "supacloud-postgres-major-upgrade-docker-provider",
-  "current_major": 18,
-  "target_major": 19,
-  "profile": "docker-self-host",
-  "measured_at": "2026-12-07T00:00:00Z",
-  "restore_verified": true,
-  "cutover_capability": true,
-  "rollback_capability": true,
-  "execute_supported": true,
-  "restore": {"drill_id": "…", "receipt_sha256": "…"},
-  "cutover": {"drill_id": "…", "receipt_sha256": "…"},
-  "rollback": {"drill_id": "…", "receipt_sha256": "…"}
-}
-```
+2. **Phase B — PostgreSQL `18 -> 19` major upgrade**: Schedule a dedicated maintenance window after Phase A is healthy and backed up.
 
-The Management API preflight requires `restore_verified`,
-`cutover_capability`, `rollback_capability` and `execute_supported` before it
-will take a backup and offer approval. This prevents a provider that can only
-restore from passing preflight and then failing after the backup.
+## 3. PostgreSQL Major Upgrade Preflight & Execution (`18 -> 19`)
 
-### Producing the evidence file
+The major-version orchestrator (`supacloud-platformd pg-major-upgrade` and `scripts/postgres-major-upgrade-drill.sh`) fails closed on preflight before mutating data directories:
 
-Run the drill on a representative host with the same source and target images.
-Map the receipt's `upgrade_id`, `restore_verified`, `cutover_verified`,
-`rollback_verified` and `execute_supported` into the evidence object, and use
-the SHA-256 of the receipt file as each `receipt_sha256`. A local synthetic
-drill is not production acceptance evidence; repeat it on a real host and keep
-the dated operator sign-off with the receipt.
+### Preflight Checks
 
-```json
-{
-  "schema": "supacloud.postgres-major-upgrade-evidence.v1",
-  "provider": "supacloud-postgres-major-upgrade-docker-provider",
-  "current_major": 18,
-  "target_major": 19,
-  "profile": "docker-self-host",
-  "measured_at": "2026-12-07T11:15:24Z",
-  "restore_verified": true,
-  "cutover_capability": true,
-  "rollback_capability": true,
-  "execute_supported": true,
-  "restore": {"drill_id": "<upgrade_id>", "receipt_sha256": "<sha256>"},
-  "cutover": {"drill_id": "<upgrade_id>", "receipt_sha256": "<sha256>"},
-  "rollback": {"drill_id": "<upgrade_id>", "receipt_sha256": "<sha256>"}
-}
-```
+- Confirms target PostgreSQL 19 binaries and all active extensions (`pgvector`, `pgmq`, `pg_stat_statements`, `wal2json`, `uuid-ossp`, `pgcrypto`) are installed for `19`.
+- Scans `pg_replication_slots`, prepared transactions (`pg_prepared_xacts`), incompatible `reg*` / data-type columns across control-plane and `supa_<ref>` databases, and free disk watermark headroom.
+- Verifies a fresh `pgBackRest` full backup (or Docker self-host snapshot under `docker/self-host/docker-compose.major-upgrade.yml`) exists prior to quiescing traffic.
 
-## Docker self-host provider
+### Execution & Post-Upgrade Verification
 
-The provider upgrades one Compose PostgreSQL service with a logical
-dump/restore into a new volume. The source volume is never mounted into the
-target image, and no volume is deleted.
-
-Actions:
-
-- `plan`: print the JSON plan; no changes.
-- `preflight`: verify the running source, target image, source/target volumes,
-  free space and measured evidence; exit 0 only when live cutover is possible.
-- `execute`: dump globals and every non-template database, create the target
-  volume, start the target image, restore, validate the target major and the
-  upgrade sentinel, switch `docker-compose.override.yml` to the target
-  image/volume, start the service and validate the live major.
-- `rollback`: switch the override back to the source image/volume, start it and
-  validate the live major and sentinel.
-
-Required environment:
-
-```sh
-SUPACLOUD_DOCKER_COMPOSE_FILE=/path/to/docker-compose.yml
-SUPACLOUD_DOCKER_PROJECT_DIR=/path/to/compose/project
-SUPACLOUD_DOCKER_POSTGRES_SERVICE=postgres
-SUPACLOUD_DOCKER_POSTGRES_VOLUME=postgres-data
-SUPACLOUD_DOCKER_POSTGRES_TARGET_VOLUME=postgres-data-pg19
-SUPACLOUD_DOCKER_POSTGRES_TARGET_IMAGE=postgres:19-bookworm
-SUPACLOUD_DOCKER_BACKUP_DIR=/var/lib/supacloud/pg-upgrade-backups
-SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE=/etc/supacloud/postgres-major-upgrade-evidence.json
-```
-
-The provider needs bash, python3, the Docker socket, Docker Compose v2 and write
-access to the Compose project directory. The default Management API container
-does not have these. `docker/self-host/docker-compose.major-upgrade.yml` is the
-opt-in wiring: it builds the Management image with `INSTALL_DOCKER_PROVIDER=true`,
-mounts the socket, the Compose project directory, the backup directory and a
-read-only evidence receipt, and points
-`SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR` at the Docker provider.
-
-```sh
-docker compose -f docker-compose.yml -f docker-compose.major-upgrade.yml up -d --build
-```
-
-The evidence receipt must be root-owned with mode `0600` and is mounted read-only.
-The default stack does not include this override and keeps the Docker socket out
-of the Management container. Mounting the Docker socket is root-equivalent: keep
-it on a single-host self-host profile and never expose the Management API
-publicly.
-
-## Local drill
-
-```sh
+```bash
+# Run local / containerized 18 -> 19 drill and emit structured evidence JSON
 bash scripts/postgres-major-upgrade-drill.sh
 ```
 
-The drill creates a disposable Compose project, seeds PostgreSQL 18 with two
-databases, runs preflight, execute and rollback, verifies row counts, and writes
-a synthetic receipt under
-`output/customer-acceptance/<timestamp>/postgres-major-upgrade-drill/receipt.json`.
+On production hosts during a planned maintenance window:
 
-Local result on 2026-12-07: PostgreSQL 18.7 to 19.0 and back to 18.7, with two
-databases and sentinel validation. The same drill passes on the host and inside
-the built Management image with the opt-in provider tooling. This is locally
-verified, not production acceptance evidence.
+1. Quiesce control-plane mutations (`SUPACLOUD_CUTOVER_QUIESCED=1`) and stop tenant writers (`Postrust`, `GoTrue`, `data-gateway`, `worker-supervisor`).
+2. Execute `pg_upgrade --check`, then run the major upgrade (`--link` or copy mode per recovery plan) and run `vacuumdb --all --analyze-in-stages`.
+3. Recreate logical replication slots required by `supacloud-realtime-gateway`, re-apply `ensure_pigsty_tenant_hba_rule`, restart data-plane services, and record the dated upgrade evidence receipt.
 
-## Production acceptance
+## 4. Rollback Boundary
 
-Gate 3 and Gate 4 require a real host and an approved snapshot. Record:
-
-1. source and target release manifests, image digests and component versions;
-2. the approved-snapshot restore receipt with measured RPO/RTO;
-3. provider preflight output showing restore, cutover, rollback and
-   `execute_supported`;
-4. execute output with the live target major and sentinel validation;
-5. rollback output with the restored source major and sentinel validation;
-6. the dated operator sign-off and the support-matrix update.
-
-Do not claim production support from a local drill, a generated plan or a merged
-pull request.
-
-## Rollback and retention
-
-- The provider never deletes a volume.
-- Rollback switches `docker-compose.override.yml` back to the source
-  image/volume.
-- The target volume and backup directory are retained for diagnosis.
-- Cleanup is an explicit operator action after the rollback window closes.
-
-## Related
-
-- [Project restore drills](project-restore-drill.md)
-- [Self-hosted stable baseline](self-hosted-stable-baseline.md)
-- [Docker PostgreSQL 4.4 compatibility](upgrade-postgres-docker-4.4.md)
+Once PostgreSQL 19 opens the upgraded cluster and accepts writes, downgrading back to PostgreSQL 18 requires restoring from the pre-upgrade `pgBackRest` physical backup or logical snapshot; binary-only rollback cannot reverse on-disk PG 19 catalog pages.

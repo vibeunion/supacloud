@@ -14,7 +14,11 @@ import { APPLICATION_RUNTIME_PROBE_PATH } from "./delivery-readiness";
 import { bundleEdgeFunctionArtifact, verifyZeroEvalEdgeBundle } from "./edge-bundle";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 import { createDependencyGraphCache } from "./incremental";
-import { HTTP_COERCE_META_KEY } from "./http-decoder-aot";
+import {
+  compileStaticHttpParamsDecoder,
+  compileStaticHttpQueryDecoder,
+  HTTP_COERCE_META_KEY,
+} from "./http-decoder-aot";
 import {
   collectCompiledRouteValidators,
   extractStaticSchemaFromDeclaration,
@@ -22,6 +26,14 @@ import {
 } from "./route-schema-aot";
 import { compileStandaloneBunBinary } from "./standalone-binary";
 import { scanGeneratedArtifacts } from "./type-safety";
+
+async function writeElysiaTypeboxStub(nmDir: string) {
+  const pkgDir = join(nmDir, "elysia");
+  await mkdir(pkgDir, { recursive: true });
+  await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "elysia", type: "module", exports: "./index.js", types: "./index.d.ts" }));
+  await writeFile(join(pkgDir, "index.js"), 'import { Type } from "typebox";\nexport const t = { ...Type, UnionEnum: (values) => Type.Union(values.map((v) => Type.Literal(v))) };\n');
+  await writeFile(join(pkgDir, "index.d.ts"), 'import { Type, type TLiteral, type TUnion } from "typebox";\nexport const t: typeof Type & { UnionEnum<const T extends readonly (string | number)[]>(values: T): TUnion<{ [K in keyof T]: TLiteral<T[K] & (string | number)> }>; };\n');
+}
 
 async function extractNamedSchemasFromSource(
   files: Readonly<Record<string, string>>,
@@ -31,14 +43,13 @@ async function extractNamedSchemasFromSource(
   const dir = await mkdtemp(join(tmpdir(), "route-schema-ast-"));
   try {
     await mkdir(join(dir, "node_modules"), { recursive: true });
-    for (const pkg of ["typebox", "elysia", "@types", "bun-types"]) {
-      const candidate = pkg === "elysia"
-        ? resolve(import.meta.dir, "../../elysia/node_modules/elysia")
-        : resolve(import.meta.dir, "../node_modules", pkg);
+    for (const pkg of ["typebox", "@types", "bun-types"]) {
+      const candidate = resolve(import.meta.dir, "../node_modules", pkg);
       if (existsSync(candidate)) {
         await symlink(candidate, join(dir, "node_modules", pkg));
       }
     }
+    await writeElysiaTypeboxStub(join(dir, "node_modules"));
     for (const [rel, content] of Object.entries(files)) {
       const full = join(dir, rel);
       await mkdir(resolve(full, ".."), { recursive: true });
@@ -236,7 +247,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           file: "src/ref.controller.ts",
           importPath: "src/ref.controller",
           schemaImports: { RefSchema: "src/ref" },
-          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema", response: "RefSchema" }],
+          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema", responses: { "200": "RefSchema" } }],
         }],
       }],
     );
@@ -289,7 +300,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     try {
       await mkdir(join(project, "node_modules"), { recursive: true });
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
-      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await writeElysiaTypeboxStub(join(project, "node_modules"));
       await mkdir(join(project, "src"), { recursive: true });
 
       await writeFile(join(project, "tsconfig.json"), FIXTURE_TSCONFIG, "utf8");
@@ -436,7 +447,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "export const PingResponse = Type.Object({ pong: Type.Boolean() }, { additionalProperties: false });",
           '@Controller("/ping")',
           "export class PingController {",
-          '  @Get("/", { effect: false, response: PingResponse })',
+          '  @Get("/", { effect: false, responses: { 200: PingResponse } })',
           "  ping() { return { pong: true }; }",
           "}",
           '@Module({ name: "ping", controllers: [PingController] })',
@@ -671,7 +682,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "",
           '@Controller("/invoices")',
           "export class InvoicesController {",
-          '  @Post("/", { body: CreateInvoiceInput, response: InvoiceReceipt })',
+          '  @Post("/", { body: CreateInvoiceInput, responses: { 200: InvoiceReceipt } })',
           "  create(@Body() body: { invoiceNo: string; cents: number }) {",
           "    return { accepted: true as const, invoiceNo: body.invoiceNo, cents: body.cents };",
           "  }",
@@ -804,7 +815,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
       await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
-      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await writeElysiaTypeboxStub(join(project, "node_modules"));
       await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
       await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
       await mkdir(join(project, "src"), { recursive: true });
@@ -904,7 +915,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const compiled = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         generateClient: true,
         generateOpenApi: true,
         requireStaticAot: true,
@@ -1041,14 +1051,13 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           .replace('import { Controller, Get, Injectable, Job, Module, Param, Query } from "./runtime";', 'import { Body, Controller, Get, Injectable, Job, Module, Param, Post, Query } from "./runtime";')
           .replace(
             '  @Get("/:orgId/items",',
-            '  @Post("/transform", { body: DynamicTransformBody, response: SearchResponse })\n  transform(@Body() _raw: string) { return { orgId: 1, page: 1, active: true, tag: { label: "x" } }; }\n  @Get("/:orgId/items",',
+            '  @Post("/transform", { body: DynamicTransformBody, responses: { 200: SearchResponse } })\n  transform(@Body() _raw: string) { return { orgId: 1, page: 1, active: true, tag: { label: "x" } }; }\n  @Get("/:orgId/items",',
           ),
         "utf8",
       );
       const failedAot = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         requireStaticAot: true,
         requireRouteContracts: false,
         strict: false,
@@ -1135,7 +1144,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         outDir: join(project, "generated"),
         requireStaticAot: true,
         requireRouteContracts: false,
-        typeSafety: { scanProductionSource: false, noAnyInGenerated: false },
         strict: false,
       });
       expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -1189,6 +1197,166 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         pair: ["ok", 7],
         scores: { a: 1.5 },
       });
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  });
+
+  test("emits zero per-request Set/Object.keys allocations in HTTP decoders, preserves monomorphic property order, strips prototype keys, and scans .ts bundles in verifyZeroEvalEdgeBundle", async () => {
+    const smallParams = compileStaticHttpParamsDecoder({
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        orderId: { type: "string" },
+      },
+      required: ["tenantId", "orderId"],
+    } as never, { exportName: "decodeOrderParams" });
+    expect(smallParams.code).not.toContain("new Set");
+    expect(smallParams.code).not.toContain("Object.keys");
+
+    const wideQuery = compileStaticHttpQueryDecoder({
+      type: "object",
+      properties: {
+        page: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 1 },
+        pageSize: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 20 },
+        status: { type: "string" },
+        region: { type: "string" },
+        keyword: { type: "string" },
+      },
+      required: ["status"],
+    } as never, { exportName: "decodeWideQuery" });
+    // >4 declared keys hoists ReadonlySet once at module top level and never allocates Set/Object.keys inside function body
+    expect(wideQuery.code).toContain("const __scDecSet0: ReadonlySet<string> = new Set<string>");
+    const fnBody = wideQuery.code.slice(wideQuery.code.indexOf("export function decodeWideQuery"));
+    expect(fnBody).not.toContain("new Set");
+    expect(fnBody).not.toContain("Object.keys");
+
+    const tmp = await mkdtemp(join(tmpdir(), "sc-http-dec-order-"));
+    try {
+      const decFile = join(tmp, "decoders.ts");
+      await writeFile(decFile, `${smallParams.code}\n${wideQuery.code}`, "utf8");
+      // verifyZeroEvalEdgeBundle must cleanly parse TypeScript syntax when given a .ts label under Bun
+      expect(() => verifyZeroEvalEdgeBundle(`${smallParams.code}\n${wideQuery.code}`, "generated/decoders.ts")).not.toThrow();
+      expect(() =>
+        verifyZeroEvalEdgeBundle(
+          `export type Check = (v: unknown) => boolean;\nexport const bad = () => import("./dyn.ts");`,
+          "generated/bad.ts",
+        ),
+      ).toThrow(/import/);
+
+      const mod = (await import(pathToFileURL(decFile).href)) as {
+        decodeOrderParams: (raw: Record<string, string>) => Record<string, unknown> | undefined;
+        decodeWideQuery: (url: string) => Record<string, unknown> | undefined;
+      };
+
+      // Declared keys always occupy the leading property slots in schema order even when random marketing params precede them
+      const q1 = mod.decodeWideQuery("/orders?utm_source=ad&fbclid=xyz&status=paid&region=jp&keyword=ocr");
+      const q2 = mod.decodeWideQuery("/orders?_t=170000&status=pending&page=3&region=us&keyword=ai");
+      expect(q1).toBeDefined();
+      expect(q2).toBeDefined();
+      expect(Object.keys(q1!).slice(0, 5)).toEqual(["page", "pageSize", "status", "region", "keyword"]);
+      expect(Object.keys(q2!).slice(0, 5)).toEqual(["page", "pageSize", "status", "region", "keyword"]);
+      expect(q1!["utm_source"]).toBe("ad");
+
+      // Prototype pollution keys are stripped from open params and query objects
+      const pollutedInput = JSON.parse('{"tenantId":"t_1","orderId":"o_9","__proto__":{"admin":true},"constructor":"bad","prototype":"bad","extra":"kept"}') as Record<string, string>;
+      const cleanParams = mod.decodeOrderParams(pollutedInput);
+      expect(cleanParams).toEqual({ tenantId: "t_1", orderId: "o_9", extra: "kept" });
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "constructor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cleanParams, "prototype")).toBe(false);
+
+      const pollutedQuery = mod.decodeWideQuery("/orders?status=paid&__proto__=polluted&constructor=bad&prototype=bad&custom=ok");
+      expect(pollutedQuery?.["custom"]).toBe("ok");
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "constructor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(pollutedQuery, "prototype")).toBe(false);
+
+      // Missing required field returns undefined cleanly
+      expect(mod.decodeWideQuery("/orders?utm_source=ad")).toBeUndefined();
+      // Query-less URL works when all fields have defaults/optional
+      const allDefault = compileStaticHttpQueryDecoder({
+        type: "object",
+        properties: { page: { type: "number", [HTTP_COERCE_META_KEY]: "numeric", default: 1 } },
+      } as never, { exportName: "decodeOptionalQuery" });
+      const optFile = join(tmp, "opt.ts");
+      await writeFile(optFile, allDefault.code, "utf8");
+      const optMod = (await import(pathToFileURL(optFile).href)) as {
+        decodeOptionalQuery: (url: string) => Record<string, unknown> | undefined;
+      };
+      expect(optMod.decodeOptionalQuery("/orders")).toEqual({ page: 1 });
+      expect(optMod.decodeOptionalQuery("/orders?")).toEqual({ page: 1 });
+      expect(optMod.decodeOptionalQuery("/orders?#top")).toEqual({ page: 1 });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves <Schema>.properties.<field> and <Schema>.properties['<field>'] statically without SC4102 fallback", async () => {
+    const project = await mkdtemp(join(tmpdir(), "supacloud-props-aot-"));
+    try {
+      await mkdir(join(project, "node_modules"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        [
+          "export function Module(_meta: unknown): ClassDecorator { return () => {}; }",
+          "export function Injectable(_meta?: unknown): ClassDecorator { return () => {}; }",
+          "export function Controller(_path?: string): ClassDecorator { return () => {}; }",
+          "export function Post(_path?: string, _meta?: unknown): MethodDecorator { return () => {}; }",
+          "export function Body(): ParameterDecorator { return () => {}; }",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          'import { Type } from "typebox";',
+          "export const OrderModelSchema = Type.Object({",
+          "  title: Type.String({ minLength: 1 }),",
+          "  orderId: Type.String({ minLength: 1 }),",
+          "});",
+          "export const CheckoutInput = Type.Object({",
+          "  title: OrderModelSchema.properties.title,",
+          '  altTitle: OrderModelSchema.properties["title"],',
+          "  orderId: Type.Optional(OrderModelSchema.properties.orderId),",
+          "}, { additionalProperties: false });",
+          "export const CheckoutOutput = Type.Object({ ok: Type.Boolean() });",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/checkout.module.ts"),
+        [
+          'import { Body, Controller, Injectable, Module, Post } from "./runtime";',
+          'import { CheckoutInput, CheckoutOutput } from "./contracts";',
+          "@Injectable()",
+          '@Controller("/checkout")',
+          "export class CheckoutController {",
+          '  @Post("/", { body: CheckoutInput, responses: { 200: CheckoutOutput } })',
+          "  execute(@Body() _body: { title: string; altTitle: string; orderId?: string }) { return { ok: true }; }",
+          "}",
+          '@Module({ name: "checkout", controllers: [CheckoutController] })',
+          "export class CheckoutModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const compiled = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        aotProfile: "strict",
+        requireStaticAot: true,
+        warnOnAotFallback: true,
+        strict: false,
+      });
+      const fallbackDiags = compiled.diagnostics.filter((d) => d.errorCode === "SC4102" || d.errorCode === "SC4101");
+      expect(fallbackDiags).toEqual([]);
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      const coverage = inspectAotCoverage(compiled.graph);
+      expect(coverage.summary.fallbackRoutes).toBe(0);
+      expect(coverage.summary.fullyStaticRoutes).toBe(1);
     } finally {
       await rm(project, { recursive: true, force: true });
     }

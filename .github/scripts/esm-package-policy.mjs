@@ -139,6 +139,13 @@ export async function checkRepository(directory = root) {
   if (errors.length) throw new Error(errors.join('\n'));
 }
 
+/** @param {unknown} parsed @returns {Record<string, unknown>[]} */
+export function normalizeNpmPackReports(parsed) {
+  if (Array.isArray(parsed)) return parsed.filter(isRecord);
+  if (isRecord(parsed)) return Object.values(parsed).filter(isRecord);
+  return [];
+}
+
 /** @param {string} directory */
 export async function checkPackedDirectory(directory) {
   const manifest = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
@@ -147,8 +154,10 @@ export async function checkPackedDirectory(directory) {
     // Only fixed npm arguments enter the Windows command interpreter.
     shell: process.platform === 'win32',
   });
-  const reports = JSON.parse(output);
-  if (!Array.isArray(reports) || reports.length !== 1 || !Array.isArray(reports[0]?.files)) {
+  const rawReports = JSON.parse(output);
+  const entryCount = Array.isArray(rawReports) ? rawReports.length : (isRecord(rawReports) ? Object.keys(rawReports).length : 0);
+  const reports = normalizeNpmPackReports(rawReports);
+  if (entryCount !== 1 || reports.length !== 1 || !Array.isArray(reports[0]?.files)) {
     throw new Error('npm pack did not return one package file inventory');
   }
   const errors = checkEsmPack(manifest, reports[0].files.map(file => file.path));

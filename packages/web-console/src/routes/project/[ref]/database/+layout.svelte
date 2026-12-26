@@ -130,19 +130,19 @@
     </div>
 
     <div bind:this={menuBar} class="flex flex-wrap items-center gap-2">
-      <a href={`/project/${projectRef}/database`} class="rounded-lg px-3 py-2 text-xs font-semibold transition-colors {currentTab === '' ? 'bg-brand text-white shadow-sm' : 'border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}">
+      <a href={`/project/${projectRef}/database`} class="rounded-lg px-3 py-2 text-xs font-semibold transition-colors {currentTab === '' ? 'bg-primary text-primary-foreground shadow-sm' : 'border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}">
         {$t("Navigation.database_objects")}
       </a>
       {#each TAB_GROUPS as group (group.labelKey)}
         <details name="database-navigation" class="group/details relative">
-          <summary onkeydown={handleMenuKeydown} class="flex cursor-pointer list-none items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors [&::-webkit-details-marker]:hidden {groupIsActive(group.items) ? 'border-brand/30 bg-brand/10 text-brand' : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}">
+          <summary onkeydown={handleMenuKeydown} class="flex cursor-pointer list-none items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors [&::-webkit-details-marker]:hidden {groupIsActive(group.items) ? 'border-primary/30 bg-primary/10 text-primary' : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}">
             {$t(group.labelKey)}
             <ChevronDown class="h-3.5 w-3.5 transition-transform group-open/details:rotate-180" />
           </summary>
           <div class="absolute left-0 z-30 mt-2 w-64 overflow-hidden rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-xl">
             {#each group.items as tab (tab.id)}
-              {@const Icon = tab.icon}
-              <a href={`/project/${projectRef}/database/${tab.id}`} onclick={closeMenuFromLink} class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors {currentTab === tab.id ? 'bg-brand/10 text-brand' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}">
+              {let Icon = $derived(tab.icon)}
+              <a href={`/project/${projectRef}/database/${tab.id}`} onclick={closeMenuFromLink} class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors {currentTab === tab.id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}">
                 <Icon class="h-4 w-4" />
                 {$t(tab.labelKey)}
               </a>

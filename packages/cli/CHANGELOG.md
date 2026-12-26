@@ -14,6 +14,154 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.160.1](https://github.com/vibeunion/supacloud/compare/cli-v0.160.0...cli-v0.160.1) (2026-12-26)
+
+
+### Miscellaneous Chores
+
+* release main ([#3565](https://github.com/vibeunion/supacloud/issues/3565)) ([d55b7e4](https://github.com/vibeunion/supacloud/commit/d55b7e410eb032723e62b49d0ead03e134f093f7))
+
+## [0.160.0](https://github.com/vibeunion/supacloud/compare/cli-v0.159.2...cli-v0.160.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
+## [0.159.2](https://github.com/vibeunion/supacloud/compare/cli-v0.159.1...cli-v0.159.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3541](https://github.com/vibeunion/supacloud/issues/3541)) ([f62d6af](https://github.com/vibeunion/supacloud/commit/f62d6af6feb0327d66f4bbcf84cc974b92cd4b7f))
+
+## [0.159.1](https://github.com/vibeunion/supacloud/compare/cli-v0.159.0...cli-v0.159.1) (2026-12-25)
+
+
+### Miscellaneous Chores
+
+* release main ([#3536](https://github.com/vibeunion/supacloud/issues/3536)) ([368ea23](https://github.com/vibeunion/supacloud/commit/368ea23de898fec74745e0cab65a14177b5eb872))
+
+## [0.159.0](https://github.com/vibeunion/supacloud/compare/cli-v0.158.3...cli-v0.159.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,cli,standalone:** add client env governance, Vite preset, runtime config, and built OIDC smoke ([#3509](https://github.com/vibeunion/supacloud/issues/3509)) ([2b49925](https://github.com/vibeunion/supacloud/commit/2b499253738f019ddeb4e1c4de6268cec155c56b))
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+
+### Miscellaneous Chores
+
+* **governance:** encode AGENTS.md structural guardrails and empirical vibecoding checks ([#3511](https://github.com/vibeunion/supacloud/issues/3511)) ([5ac1234](https://github.com/vibeunion/supacloud/commit/5ac12349c0313d2dc0144890e620462641d68aad))
+
+## [0.158.3](https://github.com/vibeunion/supacloud/compare/cli-v0.158.2...cli-v0.158.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
+
+### Miscellaneous Chores
+
+* release main ([#3503](https://github.com/vibeunion/supacloud/issues/3503)) ([4f5c024](https://github.com/vibeunion/supacloud/commit/4f5c024027c2c1bda1bed5b4e6af62ed65b946f4))
+
+## [0.158.2](https://github.com/vibeunion/supacloud/compare/cli-v0.158.1...cli-v0.158.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3490](https://github.com/vibeunion/supacloud/issues/3490)) ([8228fc8](https://github.com/vibeunion/supacloud/commit/8228fc8a3b8da40c1ba7ed35509dc1737794a0b3))
+
+
+### Miscellaneous Chores
+
+* release main ([#3495](https://github.com/vibeunion/supacloud/issues/3495)) ([c184a29](https://github.com/vibeunion/supacloud/commit/c184a297ab846693a79bc5059a1f1bab4eb7eb6f))
+
+## [0.158.1](https://github.com/vibeunion/supacloud/compare/cli-v0.158.0...cli-v0.158.1) (2026-12-25)
+
+
+### Miscellaneous Chores
+
+* release main ([#3487](https://github.com/vibeunion/supacloud/issues/3487)) ([cd31ea3](https://github.com/vibeunion/supacloud/commit/cd31ea3b47b30e1ba1719558d77e7e990f88e600))
+
+## [0.158.0](https://github.com/vibeunion/supacloud/compare/cli-v0.157.3...cli-v0.158.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+
+
+### Miscellaneous Chores
+
+* release main ([#3475](https://github.com/vibeunion/supacloud/issues/3475)) ([6820b3f](https://github.com/vibeunion/supacloud/commit/6820b3f3cef265e52aed4890f546c74e14ac8b1b))
+
+## [0.157.3](https://github.com/vibeunion/supacloud/compare/cli-v0.157.2...cli-v0.157.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **cli:** require published compiler 0.96.0 ([#3472](https://github.com/vibeunion/supacloud/issues/3472)) ([b94449f](https://github.com/vibeunion/supacloud/commit/b94449fb27ae1001c99b8e4cd230b907d27214da))
+
+
+### Miscellaneous Chores
+
+* release main ([#3466](https://github.com/vibeunion/supacloud/issues/3466)) ([7e70b06](https://github.com/vibeunion/supacloud/commit/7e70b06a65db118925c70edfa5e7446c51aae6a8))
+
+## [0.157.2](https://github.com/vibeunion/supacloud/compare/cli-v0.157.1...cli-v0.157.2) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* release main ([#3459](https://github.com/vibeunion/supacloud/issues/3459)) ([c8db564](https://github.com/vibeunion/supacloud/commit/c8db5643582785ea3e71c33e031c378d867abfca))
+
+## [0.157.1](https://github.com/vibeunion/supacloud/compare/cli-v0.157.0...cli-v0.157.1) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* release main ([#3450](https://github.com/vibeunion/supacloud/issues/3450)) ([798da43](https://github.com/vibeunion/supacloud/commit/798da43a968410c0c252561ab543284fbbf10e04))
+
+## [0.157.0](https://github.com/vibeunion/supacloud/compare/cli-v0.156.0...cli-v0.157.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+
+
+### Bug Fixes
+
+* **ci:** protect release merge runs from pending cancellation ([#3430](https://github.com/vibeunion/supacloud/issues/3430)) ([e438ab7](https://github.com/vibeunion/supacloud/commit/e438ab78a58546bc9503917e49e104a0040eaf43))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
+## [0.156.0](https://github.com/vibeunion/supacloud/compare/cli-v0.155.4...cli-v0.156.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** add declarative provider, MCP guard, async batch usage sink, CLI schema, and PG ledger contracts ([#3397](https://github.com/vibeunion/supacloud/issues/3397)) ([673f309](https://github.com/vibeunion/supacloud/commit/673f309ae8b8ca2a84f0baaabf8de3f60eab4c36))
+* **control-bff,opsd,pingap-edge:** support native application runtime deployment and cutover ([#3414](https://github.com/vibeunion/supacloud/issues/3414)) ([0c01df7](https://github.com/vibeunion/supacloud/commit/0c01df742c55125e29641739e2cce4a1e8614b76))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3384](https://github.com/vibeunion/supacloud/issues/3384)) ([eccdd15](https://github.com/vibeunion/supacloud/commit/eccdd155db4f4e6e16c9f1cd7a2eb98246552efd))
+* **cli:** verify post-activation runtime readiness and self-heal APPLICATION_DEPLOY_PLAN_UNVERIFIED ([#3413](https://github.com/vibeunion/supacloud/issues/3413)) ([e50caff](https://github.com/vibeunion/supacloud/commit/e50caff965397beb4c9195ce0967d4b030929bc6))
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
+
+### Miscellaneous Chores
+
+* **standalone:** remove legacy @supacloud/lite CLI wrappers, aliases, and stale docs ([#3412](https://github.com/vibeunion/supacloud/issues/3412)) ([3a2f8a1](https://github.com/vibeunion/supacloud/commit/3a2f8a1a363db5281f4896948083b22bc8564849))
+
 ## [0.155.4](https://github.com/vibeunion/supacloud/compare/cli-v0.155.3...cli-v0.155.4) (2026-12-22)
 
 
@@ -1992,7 +2140,7 @@
 
 Generated application starters now expect incomplete Command governance to fail at startup, rather than returning an error on the first request. Update existing composition roots and their startup assertions when upgrading the compiler and host adapter.
 
-Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/command-governance-defaults.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
+Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/approval-durable.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
 
 ### Features
 

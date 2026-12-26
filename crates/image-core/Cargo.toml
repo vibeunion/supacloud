@@ -3,7 +3,7 @@ name = "supacloud-image-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Unified pure-Rust media, C2PA CBOR/COSE, ICC, ONNX, and Hayro PDF rasterizer core for SupaCloud"
+description = "Unified pure-Rust media, C2PA CBOR/COSE, ICC, Candle vision, and Hayro PDF rasterizer core for SupaCloud"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -13,10 +13,9 @@ default = []
 napi = ["dep:napi", "dep:napi-derive"]
 pdf = ["dep:hayro"]
 pdfium = ["pdf", "dep:pdfium-render"]
-onnx = ["dep:candle-core", "dep:candle-nn", "dep:rayon"]
-candle = ["onnx"]
-cuda = ["onnx", "candle-core/cuda", "candle-nn/cuda"]
-metal = ["onnx", "candle-core/metal", "candle-nn/metal"]
+candle = ["dep:candle-core", "dep:candle-nn", "dep:rayon"]
+cuda = ["candle", "candle-core/cuda", "candle-nn/cuda"]
+metal = ["candle", "candle-core/metal", "candle-nn/metal"]
 c2pa = ["dep:crc32fast", "dep:img-parts", "dep:ciborium", "dep:coset"]
 icc = ["dep:moxcms", "dep:flate2", "dep:img-parts"]
 

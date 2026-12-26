@@ -26,7 +26,7 @@ describe("Edge Function framework profiles", () => {
   });
 
   test("accepts first-class Fetch framework profiles", () => {
-    for (const framework of ["fetch", "elysia", "hono", "sveltekit-function"]) {
+    for (const framework of ["fetch", "hono", "sveltekit-function"]) {
       expect(parseEdgeFunctionActivationManifest(JSON.stringify({ framework })).config.framework)
         .toBe(framework);
     }

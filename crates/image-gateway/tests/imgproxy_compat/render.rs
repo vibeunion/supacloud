@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use crate::common::*;
-use axum::body::to_bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -13,8 +11,6 @@ use image::{ColorType, ImageEncoder, Rgba, RgbaImage};
 use supacloud_image_gateway::engine::{decode_image, process_image};
 use supacloud_image_gateway::imgproxy::handler::GatewayState;
 use supacloud_image_gateway::imgproxy::signature::sign_path;
-use supacloud_image_gateway::legacy_query::legacy_query_handler;
-use supacloud_image_gateway::server::build_router;
 use supacloud_image_gateway::types::{TargetFormat, TransformOptions};
 use tokio::net::TcpListener;
 
@@ -112,92 +108,6 @@ async fn imgproxy_ssrf_blocks_loopback_by_default_and_allows_when_enabled() {
 }
 
 #[tokio::test]
-async fn legacy_query_compat_route_translates_query_params_and_streams_raw() {
-    let png = make_png(40, 30);
-    let expected_png = png.clone();
-    let seen_paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let seen_paths_handler = seen_paths.clone();
-    let app = Router::new().fallback(get(move |uri: Uri| {
-        let png = png.clone();
-        let seen_paths = seen_paths_handler.clone();
-        async move {
-            seen_paths
-                .lock()
-                .expect("seen paths")
-                .push(uri.path().to_string());
-            ([("content-type", "image/png")], png)
-        }
-    }));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
-    let addr = listener.local_addr().expect("mock addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let mut config = base_config();
-    config.allow_loopback = true;
-    config.legacy_compat_prefix = "/legacy".to_string();
-    config.legacy_compat_source = format!("http://{addr}/assets");
-    assert!(build_router(config.clone()).is_ok());
-    let state = Arc::new(GatewayState::from_config(config).expect("gateway state"));
-
-    let uri: Uri =
-        "/legacy/dir/img.png?image/auto-orient,1/interlace,1/resize,m_fill,w_20,h_10/quality,q_70"
-            .parse()
-            .expect("legacy uri");
-    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
-    let status = resp.status();
-    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
-        .await
-        .expect("read body")
-        .to_vec();
-    assert_eq!(status, StatusCode::OK);
-    let decoded = decode_image(&body, None, 0).expect("decode legacy output");
-    assert_eq!((decoded.width, decoded.height), (20, 10));
-
-    let uri: Uri = "/legacy/dir/img.png?x-oss-process=image/resize,w_12/quality,q_70"
-        .parse()
-        .expect("oss query uri");
-    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
-        .await
-        .expect("read body")
-        .to_vec();
-    let decoded = decode_image(&body, None, 0).expect("decode oss output");
-    assert_eq!(decoded.width, 12);
-
-    let uri: Uri = "/legacy/dir/img.png?v=123".parse().expect("raw uri");
-    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(
-        resp.headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok()),
-        Some("image/png")
-    );
-    assert_eq!(
-        resp.headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<usize>().ok()),
-        Some(expected_png.len())
-    );
-    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
-        .await
-        .expect("read raw body")
-        .to_vec();
-    assert_eq!(body, expected_png);
-
-    let uri: Uri = "/legacy/%2e%2e/secret".parse().expect("traversal uri");
-    let resp = legacy_query_handler(State(state), Method::GET, uri, HeaderMap::new()).await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-
-    let seen = seen_paths.lock().expect("seen paths");
-    assert!(seen.iter().all(|path| path == "/assets/dir/img.png"));
-}
-
-#[tokio::test]
 async fn imgproxy_local_filesystem_boundary_svg_hashsum_and_disposition() {
     let dir = tempfile::tempdir().expect("tempdir");
     let svg_path = dir.path().join("badge.svg");
@@ -252,7 +162,7 @@ async fn imgproxy_local_filesystem_boundary_svg_hashsum_and_disposition() {
 }
 
 #[tokio::test]
-async fn imgproxy_info_icc_c2pa_and_onnx_feature_gate() {
+async fn imgproxy_info_icc_c2pa_and_candle_feature_gate() {
     let config = base_config();
     let png = make_png(48, 36);
     let c2pa_png =
@@ -296,8 +206,8 @@ async fn imgproxy_info_icc_c2pa_and_onnx_feature_gate() {
     assert_ne!(p3_decoded.rgba, orig_decoded.rgba);
     assert!(supacloud_image_core::c2pa::extract_c2pa_payload(&processed.bytes).is_some());
 
-    // ONNX object-detection /info option returns 422 when feature is disabled
-    #[cfg(not(feature = "onnx"))]
+    // Candle object-detection /info option returns 422 when feature is disabled
+    #[cfg(not(feature = "candle"))]
     {
         let do_sig = sign_path(
             &format!("/do:1/{src}"),
@@ -812,7 +722,7 @@ async fn imgproxy_pango_rich_text_watermark_and_detections_gate() {
         .any(|p| p[0] > 180 && p[1] < 80 && p[2] < 80);
     assert!(has_red, "Pango rich-text watermark must render red pixels");
 
-    // draw_detections returns 422 without ONNX model configured
+    // draw_detections returns 422 without Candle model configured
     let dd_req = sign(&config, &format!("/dd:1/f:png/{src}"));
     let (st, _, _) = exec(&config, Method::GET, &dd_req, HeaderMap::new()).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1001,12 +911,12 @@ async fn imgproxy_info_extended_fields_pages_and_crop() {
 }
 
 #[tokio::test]
-async fn imgproxy_onnx_dependent_options_require_explicit_onnx_enable() {
+async fn imgproxy_candle_dependent_options_require_explicit_candle_enable() {
     let mut config = base_config();
-    // Even when a model path is configured, ONNX is disabled unless explicitly enabled.
-    config.object_detection_model_path = "/tmp/nonexistent-model.onnx".to_string();
-    config.classification_model_path = "/tmp/nonexistent-classifier.onnx".to_string();
-    config.enable_onnx = false;
+    // Even when a model path is configured, Candle inference is disabled unless explicitly enabled.
+    config.object_detection_model_path = "/tmp/nonexistent-model.safetensors".to_string();
+    config.classification_model_path = "/tmp/nonexistent-classifier.safetensors".to_string();
+    config.enable_candle = false;
     let png = make_png(24, 24);
     let src = data_source(&png, "image/png", "png");
 
@@ -1035,7 +945,7 @@ async fn imgproxy_onnx_dependent_options_require_explicit_onnx_enable() {
             "expected 422 for {options}"
         );
     }
-    // Disabling an ONNX option explicitly remains accepted.
+    // Disabling a Candle option explicitly remains accepted.
     let req = sign(&config, &format!("/dd:0/f:png/{src}"));
     let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
     assert_eq!(st, StatusCode::OK);

@@ -39,7 +39,12 @@ function requireRemoteContext(): { baseUrl: string; token: string; ref: string }
 }
 
 function resolveNativePullBinary(): string | null {
-  if (process.env["SUPACLOUD_FORCE_LEGACY"] === "true" || process.env["SUPACLOUD_USE_NATIVE_MODEL_PULL"] !== "true") {
+  if (
+    process.env["SUPACLOUD_FORCE_LEGACY"] === "true"
+    || process.env["SUPACLOUD_USE_NATIVE_MODEL_PULL"] === "false"
+    || process.env["SUPACLOUD_USE_NATIVE_MODEL_PULL"] === "0"
+    || (process.env["NODE_ENV"] === "test" && process.env["SUPACLOUD_USE_NATIVE_MODEL_PULL"] !== "true")
+  ) {
     return null;
   }
   const explicit = process.env["SUPACLOUD_NATIVE_CLI_BIN"];

@@ -2,94 +2,62 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-## 快速链接
+本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。过时的阶段性提案与旧版本迁移碎片已全部清理合并。
 
-- [项目详细介绍](./project-introduction.md) - 平台定位、总体架构、核心子系统、关键工作流、部署形态与能力边界
-- [CLI 使用指南](./cli-guide.md) - 用户 CLI 与管理员 CLI 入口职责边界
-- [项目端点投射](./project-endpoint-projection.md) - 权威 API/Auth/Studio 源站与项目/Admin 读取边界
-- [部署指南](./deploy-guide.md) - 完整部署使用指南
-- [部署 API](./deploy-api.md) - 自动化部署 API 参考
-- [配置文件示例](./supacloud.yml.example) - 部署与运行配置文件示例
-- [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) - 主产品边界、首要支持组合、验收门与证据状态
-- [部署档次](./deployment-profiles.zh-CN.md) - Solo、Podman 单机、Pigsty 与集群边界
-- [内网离线安装与升级](./offline-airgap-delivery.zh-CN.md) - Linux amd64/arm64 签名完整离线包、外部 PostgreSQL 模式、发布下载、升级与回滚 ([English](./offline-airgap-delivery.md))
-- [Podman 单机到集群迁移](./podman-cluster-migration.zh-CN.md) - Quadlet 单机边界与集群交接
-- [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.md) - 产品定位与核心特性差异对比
-- [数据库环境晋级](./database-environment-promotion.md) - 本地、预览、Staging 与生产环境迁移流
+## 1. 产品总览与边界定位
 
-## 架构设计
+- [项目全景介绍](./project-introduction.md) — 基于 29 个 Rust Crates 与 22 个 TypeScript Packages 的总体架构、核心子系统、关键工作流、部署形态与能力边界
+- [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) — 首要支持组合（Ubuntu 24.04 LTS `amd64`、Pigsty `v4.7.0` / PostgreSQL 19）、四道验收门、证据状态与租户隔离核查表 ([English](./self-hosted-stable-baseline.md))
+- [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.md) — SupaCloud 完整平台、单文件版、Supabase Cloud 与官方自托管栈在多租户控制面、交付与运维责任上的差异
 
-- [多租户架构设计](./architecture-multi-tenant.md) - 共享底座多租户隔离架构
-- [多租户管理契约](./multi-tenant-management.md) - Management API 规范、鉴权边界与运维加固
-- [企业级架构就绪度](./enterprise-architecture-readiness.zh-CN.md) - 基础设施边界、SLO 模型、灾备验收与发布治理 ([English](./enterprise-architecture-readiness.md))
-- [Encore 对齐路线](./encore-alignment-roadmap.md) - 下一阶段应用模型、本地运行入口、执行时间线与开发控制台路线 (PROPOSAL)
-- [应用生命周期与三层诊断演进路线](./application-lifecycle-and-diagnostics.md) - 应用级生命周期、三层诊断视图、业务使用路径与架构底座决策 (PROPOSAL)
+## 2. 平台架构与编译期规范
 
-## 部署与托管
+- [Rust 工作区与 29 个 Crates 参考手册](../crates/README.md) — 全部 29 个纯 Rust Crate 职责、端口、`supacloud-platformd` 多角色特性门控、静态 musl 构建约束与聚焦 Cargo 测试命令
+- [多租户控制与数据面架构](./architecture-multi-tenant.md) — `platformd` / `control-bff`、`opsd`（`:9110`）、`data-gateway`（`:9112`）、`worker-supervisor`（`:9114`）、Rust AI 网关与 JIT 数据库代理、Pingap 网关 Admin API、每租户 Postrust（`:310x`）/ GoTrue（`:410x`）与 `pg_hba.conf` `samerole` 隔离机制
+- [Rust 自治运维与 Release Saga（`supacloud.release-control.v2`）](./rust-ops-cutover.md) — 统一发布状态机、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、静态 musl 构建产物与停机切流操作单
+- [静态 DI、双层 AOT 代码生成与边界 AOP 规范](./architecture/static-aop.md) — 冻结运行期契约、Angular 风格构造器静态依赖注入语义、单态零反射代码生成与单一持久化 Command 边界
+- [双模式 AOT 治理与 Stage-2 二进制派生规范](./architecture/tiered-aot-governance.md) — 兼容模式 JSC 字节码与类型保留 Native AOT（必须提供 `bundle/index.aot.ts`）、`derive-binary --tier` 及 `opsd` Stage-2 节点沙箱派生
+- [Metalama 编译期 Fabric 对齐与架构上限](./architecture/metalama-alignment.md) — 项目/模块/传递式 Fabric、7 层特化度级联、DI 内置切面、Schema 契约代码生成、LSP Diff 预览 / `divorce` 物化，以及五项不再突破的硬架构上限
+- [PostgreSQL Database Contract 与双账本边界](./architecture/database-contract.md) — 模型无关的数据库契约、四类数据访问入口（`model-command`、`postrust-read`、`governed-sql`、`legacy-rpc`）及平台与业务命令账本隔离
+- [ZenStack v3 ZModel 与 Bun SQL 适配器架构](./architecture/zenstack-upgrade.md) — `@supacloud/db-zenstack` 分层、身份绑定只读与事务门面、`pg_proc` 强校验 SQL 函数桥接及 ZModel 策略向 PostgreSQL RLS 的确定性投射
+- [只读 GraphQL 数据目录与写入边界](./architecture/graphql-mutation-boundary.md) — Postrust GraphQL 只读暴露策略（`GRAPHQL_SURFACE_POLICY`）与受治理写入分流
 
-- [部署指南](./deploy-guide.md) - 完整自动化部署指南
-- [部署 API](./deploy-api.md) - 部署管理 API 规范文档
-- [CI/CD 集成](./ci-cd-integration.md) - 基于 GitHub Webhook 的持续集成与自动部署
-- [前端静态托管](./frontend-hosting.md) - SupaCloud Pages 静态站点托管与原子发布
-- [发布控制自动化与灰度规范](./release-control-automation-spec.md) - Headless PKCE Canary、批量云函数发布与 CAS 回滚契约
+## 3. 安装部署、运行档次与日常运维
 
-## 认证体系
+- [部署档次选型指南](./deployment-profiles.zh-CN.md) — `pigsty`（多项目生产基线）、`podman`（单机默认档次）、`solo`、`standalone`（`SCR1` 单文件版）与外部集群交接边界 ([English](./deployment-profiles.md))
+- [Podman 单机边界与集群交接](./podman-cluster-migration.md) — Quadlet/systemd 单机运维范围及向外部高可用 PostgreSQL / S3 演进的交接步骤
+- [内网离线安装与升级手册](./offline-airgap-delivery.zh-CN.md) — Ed25519 签名的 Linux `amd64`/`arm64` `.run` 自解压包与 `.tar.xz` 归档、离线验签、安装升级与回滚流程 ([English](./offline-airgap-delivery.md))
+- [平台安装与运维手册](./platform-operations.zh-CN.md) — 官方引导安装、四层免 SSH 日常运维平面、独立临时 systemd 升级事务、pgBackRest 备份与灾备恢复边界 ([English](./platform-operations.md))
+- [PostgreSQL 19 与 Pigsty v4.7 升级操作单](./postgres-major-upgrade.md) — Pigsty `v4.7.0` / PostgreSQL 19 版本锁定、前置预检、`18 -> 19` 跨大版本升级演练与回滚边界
+- [Postrust v3.5.0 运行时锁定与生命周期](./postrust-v3.5.0-adoption.md) — `docs/patches/` 补丁集说明、组件级暂停/恢复/重载对账与 OpenAPI Schema 收敛检查
+- [可观测性、VictoriaLogs 与 Prometheus 指标](./observability.md) — VictoriaLogs 日志持久化、Prometheus 采集端点、SSE 实时日志流与外部日志 Drain 配置
+- [SLO 告警处置单与请求/任务追踪](./request-task-tracing.md) — 对应 `supacloud-slo.rules.yml` 的七项线上告警排查手册，以及跨 HTTP、队列与异步任务的链路追踪上下文
+- [平台配置示例](./supacloud.yml.example) — 平台运行配置参考（附[项目引导最小输入示例](./project-bootstrap.yml.example)）
 
-- [OAuth 提供商配置](./oauth-providers.md) - 常用 OAuth Provider 配置
-- [OAuth 2.1 / OIDC 服务端](./oauth-oidc-provider.md) - 项目级 OAuth 服务端迁移、Discovery、JWKS 与客户端管理
-- [企业治理](./enterprise-governance.md) - 组织团队、协作者能力允许列表、审计导出、密钥轮换，以及 SSO、SCIM 与 BYOK 的缺口
-- [GoTrue v2.200.0 adoption review](./gotrue-v2.200-adoption.md) - English record: current stable pin, checksums, and the hook/metrics/OAuth client fixes
-- [GoTrue v2.199.0 adoption review](./gotrue-v2.199-adoption.md) - English record: previous pin, checksums, and the custom OAuth client-auth migration
-- [GoTrue v2.198.0 adoption review](./gotrue-v2.198-adoption.md) - English record: older pin, and why the v2.199.0 release candidate was not adopted
-- [GoTrue v2.193 升级基线](./gotrue-v2.193-upgrade.md) - 历史 Checksum、增量迁移回读、MFA 验收与回滚边界
-- [国内 OAuth 集成](./china-oauth-integration.md) - 微信、支付宝、钉钉第三方登录集成
-- [微信登录集成](./wechat-auth-integration.md) - 微信开放平台、公众号与小程序登录方案
+## 4. CLI、持续交付、边缘运行时与持久化编排
 
-## 运维治理
+- [统一 CLI 与 MCP 参考手册](./cli-guide.md) — `@supacloud/cli`（`supacloud`）、`@supacloud/admin`（`supacloud-admin`）、`supacloudctl`、`supacloud-standalone`、原子函数清单发布 `edge_functions deploy_manifest --atomic` 及本地/远端 MCP 服务
+- [前端静态托管（SupaCloud Pages）](./frontend-hosting.md) — 不可变归档哈希、CAS 原子激活、自定义域名与证书、Pingap `file_server` 预压缩及 `.avif`/`.webp` sidecar 交付优化、GitHub Webhook 自动发布
+- [Edge Runtime、后台异步函数、定时任务与 Realtime](./edge-runtime-guide.md) — Bun Worker 线程池、`/proc/self/fd` 文件描述符绑定激活、`worker-supervisor` 异步任务与 DLQ、Cron 定时调度、PGMQ 队列、Webhook Outbox 与 Rust Realtime 网关
+- [持久化命令、业务状态机与审批工作流](./approval-durable.md) — `@supacloud/commands`、`@supacloud/approval`、ZModel `supacloud:transitions` / `supacloud:approval` 声明式状态机、Maker-Checker 双人复核与单一执行所有者准则（附 [Outbox 示例](./examples/outbox/README.md)）
 
-- [CLI 使用指南](./cli-guide.md) - `@supacloud/cli` 与 `@supacloud/admin`
-- [可选 AI 运维 MCP 服务](./mcp-ai-operations.zh-CN.md) - Streamable HTTP MCP 协议、工具集、资源与计划策略 ([English](./mcp-ai-operations.md))
-- [AI 运维 MCP 测试需求](./mcp-ai-operations-test-requirements.md) - 协议、鉴权、隔离与测试验收规范 ([English](./mcp-ai-operations-test-requirements.en.md))
-- [Pigsty 备份与恢复运维](./pigsty-backup-operations.zh-CN.md) - pgBackRest 清单校验、PITR 计划与恢复演练 ([English](./pigsty-backup-operations.md))
-- [可观测性与日志基线](./observability.md) - VictoriaLogs + 内置采集器基线、Prometheus 指标与 SLO 定义 ([English](./observability.en.md))
-- [项目端点投射](./project-endpoint-projection.md) - 固定端点 Schema、命令与就绪限制
-- [Postrust 运行时生命周期](./postrust-runtime-lifecycle.md) - 组件级期望状态配置、暂停/恢复/状态对齐
-- [pgredis 运行时](./pgredis-runtime.md) - 私有缓存数据面、控制面 API、Web Console 运维与安全边界
-- [平台组件升级说明](./platform-component-upgrade-notes.md) - 破坏性变更、迁移步骤、可选特性与回滚说明
-- [原生 Realtime 发布](./realtime-native-release.md) - CI-only OTP release、签名 tar.zst 与 Solo/Full Platform 资产边界
-- [升级至 Pigsty 4.7](./upgrade-to-pigsty-4.7.md) - 当前 Pigsty v4.7.0 / PostgreSQL 19 版本锁定与升级验证
-- [Pigsty 4.6 升级历史](./upgrade-to-pigsty-4.6.md) - 上一版锁定，保留给仍从 4.6 基线迁移的主机
-- [Pigsty 4.5 升级历史](./upgrade-to-pigsty-4.5.md) - 保留给仍从 4.5 基线迁移的主机
-- [Pigsty 4.4 兼容性迁移历史](./upgrade-to-pigsty-4.4.md) - 分析组件与 Supabase 兼容迁移背景
-- [PostgreSQL 4.4 升级](./upgrade-postgres-docker-4.4.md) - 历史容器化 PostgreSQL 兼容性、备份与大版本安全指南
-- [PostgreSQL 大版本升级](./postgres-major-upgrade.md) - 证据契约、Docker 自托管 provider、本地 18→19 演练与生产验收边界
-- [Podman DNS 故障排查](./troubleshooting-podman-dns.md) - Podman 容器内 DNS 解析问题定位与修复
-- [AWS PrivateLink](./aws-privatelink.md) - 单区域接入计划。当前 provider 不调用 AWS。
+## 5. 应用工程、Vibecoding 与数据库治理
 
-## 开发框架与运行时
+- [应用开发框架与原生宿主手册](./application-framework.md) — `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、Effect 错误契约、`app init` 四类模板与治理配置、兼容/AOT 双模式及 `@supacloud/testing`
+- [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、`app context / verify --changed / doctor / fix / explain`、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
+- [数据库治理、ZModel RLS 与环境晋级](./database-governance.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`.supacloud/db-governance.lock.json`、`FORCE ROW LEVEL SECURITY` 在线对账及本地至生产迁移晋级流
+- [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime 双纪元窗口及网关零流量开关
+- [编译器诊断码参考（`SC1xxx`–`SC8xxx`）](./errors/README.md) — 自动生成的全部 236 项编译期、架构/数据库治理与类型安全诊断码说明、违规反例与修复指引
 
-- [工作区工具](./workspace-tooling.md) - 用 Bun 按本地依赖顺序构建包、同步 starter，并检查源码边界
-- [Edge Runtime 指南](./edge-runtime-guide.md) - Bun + Elysia Worker 线程池云函数运行时架构
-- [后台异步云函数](./background-functions.md) - 异步函数任务执行、状态轮询、重试与死信队列（DLQ）
-- [基于 supabase-js 的后台函数教程](./background-functions-supabase-js-tutorial.md) - 租户 SDK 调用、轮询、取消、DLQ、生命周期 Webhook 与队列
-- [后台函数 API 参考](./background-functions-api-reference.md) - 请求头规范、任务状态机、控制面板端点与语义
-- [@supacloud/js](./supacloud-js.md) - 基于 `supabase-js` 的官方平台 SDK，增强后台任务、Webhook 与队列
-- [Queues PGMQ 迁移指南](./queues-pgmq-migration.md) - Supabase Queues 兼容性与 SupaCloud 队列扩展迁移
-- [Supabase 生态能力矩阵](./supabase-ecosystem-capability-matrix.zh-CN.md) - 已具备、部分具备和待补齐能力的边界
-- [pgvector 混合检索 Starter](./pgvector-hybrid-search.md) - 向量、全文检索、RRF 和 PGMQ Embedding 任务模板
-- [持久化工作流](./durable-workflows.md) - Service-role 专用的 PostgreSQL/PGMQ 工作流与 DBOS 架构决策
-- [业务状态机](./business-state-machines.md) - Maker-Checker 状态流转 RPC、审计留痕与 XState 投射
-- [PowerSync 离线优先同步](./powersync-local-first.md) - 私有化同步边界、复制就绪度、RLS 写入流与冲突处理
-- [应用架构指南](./application-architecture.md) - 可扩展 Monorepo 规范、迁移治理与契约边界
-- [应用开发框架](./application-framework.md) - Angular 风格模块与依赖注入、编译期无反射代码生成与 Elysia 运行时
-- [框架性能对比测试](./framework-performance-benchmark.zh-CN.md) - 发布后触发的 SupaCloud 与原生主流框架性能对比及 CI 方法
-- [路由契约升级迁移](./route-contract-migration.md) - schema-first 路由、客户端 decoder、OpenAPI 与 Management API 注册表迁移
-- [数据库治理](./database-governance.md) - RLS/RPC 作为一等资源管理、Catalog 对齐与 SQL Lint (`@supacloud/db`)
-- [应用平台原语](./application-platform-primitives.md) - 自定义 Postrust Schema、事务性 Command 回执与不可变物料追溯
-- [Rust 平台能力引入与 PostgREST 边界](./adr/2026-11-23-rust-platform-adoption.md) - Rust 服务基线、控制面协调与数据面替换门槛
-- [统一 Data API 与 PostgREST 退役](./adr/2026-11-24-postrust-dataplane-unification.md) - 单一 REST 实现、双层权限执行、切换门槛与回滚边界
+## 6. 身份鉴权、私有缓存、存储媒体与客户端 SDK
 
-## 产品定位
+- [身份认证、OAuth 2.1 / OIDC、国内登录与 ReBAC v1.2 授权边界](./authorization-boundary.md) — GoTrue `v2.200.0`、本地模式与 SupAuth 非对称 JWKS 共享认证、项目级 OAuth 2.1/OIDC 服务端、微信/支付宝/钉钉与腾讯云短信、协作者 RBAC 及编译期 ReBAC v1.2（`SC4040`–`SC4043`）
+- [私有缓存与限流数据面（`pgredis`）](./pgredis-runtime.md) — 内聚于 `supacloud-data-gateway` 的零拷贝 L1 缓存、PostgreSQL `LISTEN/NOTIFY` 事务一致性失效、四类限流器及短期作用域访问能力
+- [对象存储、项目级 S3 与纯 Rust Candle 媒体服务](./image-service-imgproxy-compatibility.zh-CN.md) — 项目级外部 S3 绑定、TUS 断点续传、向量桶、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型及可选 `pdfium` / Office 文档转换
+- [客户端与前端 SDK 集成手册](./supacloud-js.md) — 基于 `@supabase/supabase-js` 的 `@supacloud/js`、强类型生成客户端、`@supacloud/query` 标签与 Realtime 自动失效、`@supacloud/app-svelte` 及 SVAdmin 零 `any` 数据源对接
 
-- [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) - 自托管多项目主产品及其发布验收契约 ([English](./self-hosted-stable-baseline.md))
-- [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.md) - 何时选择 SupaCloud、Supabase Cloud 或官方自建 Supabase
+## 7. 性能基准与文档维护
+
+- [框架层性能对比测试方案](./framework-performance-benchmark.zh-CN.md) — 云端 CI 4 核固定环境、Hono 5 / Elysia 2 / Gin / Fastify / NestJS 同契约校验口径与双负载驱动复现方法
+- [README 架构配图维护说明](./readme-visuals.md) — `docs/assets/readme/labels.json` 三语标签维护、确定性 SVG 渲染与 `check-readme-docs.mjs` 校验命令
+- [多语言翻译与同步策略](./translation-policy.md) — 英文权威源与简体中文、西班牙语首页及配图的同步规则

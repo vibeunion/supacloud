@@ -489,11 +489,11 @@ export class LifecycleController {
     expect(applicationCode).toContain('serviceKey: "caseController"');
     expect(applicationCode).toContain('path: "/cases"');
     expect(applicationCode).toContain(
-      'handler: "accept", effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", permission: "case.accept", auth: "permission", command: "AcceptCaseCommand"',
+      'handler: "accept", responses: { "200": true }, effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", permission: "case.accept", auth: "permission", command: "AcceptCaseCommand"',
     );
     expect(applicationCode).toContain('validators: { body: __aotValidate_CreateCaseBody');
     expect(applicationCode).toContain('decoders: { params: __aotDecodeParams_AcceptParams }');
-    expect(applicationCode).toContain('serializers: { response: __aotSerialize_AcceptResult }');
+    expect(applicationCode).toContain('serializers: { responses: { "200": __aotSerialize_AcceptResult } }');
   });
 
   test("生成静态 aspect import 与固定调用列表", () => {
@@ -678,10 +678,10 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
       routes: Array<{
         body?: unknown;
         params?: unknown;
-        response?: unknown;
-        validators?: { body?: unknown; params?: unknown; query?: unknown; response?: unknown };
+        responses?: Record<string, unknown>;
+        validators?: { body?: unknown; params?: unknown; query?: unknown; responses?: Record<string, unknown> };
         decoders?: { params?: unknown; query?: unknown };
-        serializers?: { response?: unknown };
+        serializers?: { responses?: Record<string, unknown> };
       }>;
     }>;
     createServices: (deps: Record<string, unknown>, imported: Record<string, Partial<RuntimeServices>>) => RuntimeServices;
@@ -762,10 +762,7 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     expect(scope2.caseController).not.toBe(scope1.caseController);
   });
 
-  test("默认 bun-native 生成静态 AOT 路由守卫，且显式 hostTarget: elysia 保留运行时 schema 引用", async () => {
-    const contracts = await import(
-      pathToFileURL(join(rootDir, "src/features/case/contracts.ts")).href
-    );
+  test("默认 bun-native 生成静态 AOT 路由守卫与按状态码绑定的响应序列化器", async () => {
     const modules = compiled.createCompiledModules();
     const controller = requireValue(requireValue(modules[1]).controllers[0]);
     expect(controller.path).toBe("/cases");
@@ -777,25 +774,7 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     expect(route.params).toBeUndefined();
     expect(typeof route.validators?.body).toBe("function");
     expect(typeof route.decoders?.params).toBe("function");
-    expect(typeof route.serializers?.response).toBe("function");
-
-    const elysiaOut = join(rootDir, "generated-elysia-compat");
-    const elysiaRes = await compileProject({
-      rootDir: join(rootDir, "src"),
-      outDir: elysiaOut,
-      hostTarget: "elysia",
-    });
-    expect(elysiaRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    const elysiaManifest = JSON.parse(await readFile(join(elysiaOut, "app.manifest.json"), "utf8")) as {
-      executionPlan: { host: { adapter: string } };
-    };
-    expect(elysiaManifest.executionPlan.host.adapter).toBe("elysia");
-    const elysiaCompiled = await import(pathToFileURL(join(elysiaOut, "application.ts")).href) as typeof compiled;
-    const elysiaRoute = requireValue(requireValue(requireValue(elysiaCompiled.createCompiledModules()[1]).controllers[0]).routes[0]);
-    expect(elysiaRoute.body).toBe(contracts.CreateCaseBody);
-    expect(elysiaRoute.params).toBe(contracts.AcceptParams);
-    expect(elysiaRoute.response).toBe(contracts.AcceptResult);
-    await rm(elysiaOut, { recursive: true, force: true });
+    expect(typeof route.serializers?.responses?.["200"]).toBe("function");
   });
 
   test("checkProject reports matching artifacts and detects drift", async () => {
@@ -1217,7 +1196,7 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
           schemaImports: { Body: "src/schemas", Query: "src/schemas", Result: "src/schemas" },
           routes: [{
             method: "POST", path: "/items", handler: "create",
-            body: "Body", query: "Query", response: "Result",
+            body: "Body", query: "Query", responses: { "200": "Result" },
           }],
         }],
       }],
@@ -1232,7 +1211,7 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
       'import { STATIC_VALIDATORS } from "../src/validators.aot";',
     );
     expect(rendered.applicationCode).toContain(
-      'validators: { ...(STATIC_VALIDATORS["Body"] ? { body: STATIC_VALIDATORS["Body"] } : {}), ...(STATIC_VALIDATORS["Query"] ? { query: STATIC_VALIDATORS["Query"] } : {}), ...(STATIC_VALIDATORS["Result"] ? { response: STATIC_VALIDATORS["Result"] } : {}) }',
+      'validators: { ...(STATIC_VALIDATORS["Body"] ? { body: STATIC_VALIDATORS["Body"] } : {}), ...(STATIC_VALIDATORS["Query"] ? { query: STATIC_VALIDATORS["Query"] } : {}), responses: { ...(STATIC_VALIDATORS["Result"] ? { "200": STATIC_VALIDATORS["Result"] } : {}) } }',
     );
 
     const withoutRegistry = renderApplication({

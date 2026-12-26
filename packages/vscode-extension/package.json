@@ -32,6 +32,10 @@
         "title": "SupaCloud: Preview Expanded Static AOP"
       },
       {
+        "command": "supacloud.previewAspectDiff",
+        "title": "SupaCloud: Preview Static Aspect Diff"
+      },
+      {
         "command": "supacloud.applyDiagnosticFix",
         "title": "SupaCloud: Apply Verified Compiler Fix"
       },

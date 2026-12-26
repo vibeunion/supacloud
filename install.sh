@@ -93,13 +93,13 @@ SUPACLOUD_INSTALL_KEYS=(
     DASHBOARD_USERNAME DASHBOARD_PASSWORD POSTGRES_PASSWORD GRAFANA_PASSWORD
     JWT_SECRET ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY
     SWAP_SIZE_GB PG_VERSION PIGSTY_VERSION
-    TIMEZONE PIGSTY_CONFIG_TEMPLATE SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK
-    SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
+    TIMEZONE PIGSTY_CONFIG_TEMPLATE
+    STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
     S3_STORAGE_TYPE JUICEFS_BACKEND
     S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX S3_ACCESS_KEY S3_SECRET_KEY
     S3_FORCE_PATH_STYLE
     EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX
-    EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
+    EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
     STORAGE_MAX_SIZE_MB STORAGE_UPLOAD_MAX_BYTES TUS_MAX_SIZE TUS_MAX_CHUNK_SIZE MANAGEMENT_API_MAX_REQUEST_BODY_SIZE
     SUPACLOUD_LOGS_ENABLED VICTORIALOGS_VERSION VICTORIALOGS_DATA_DIR VICTORIALOGS_RETENTION
     SUPACLOUD_PIPELINES_ENABLED SUPACLOUD_ETL_COMMIT SUPACLOUD_ETL_IMAGE
@@ -110,6 +110,10 @@ SUPACLOUD_INSTALL_KEYS=(
     PGREDIS_RUNTIME_INTERNAL_URL
     SUPACLOUD_PGBACKREST_CONFIG SUPACLOUD_PGBACKREST_STANZA
     SUPACLOUD_PGBACKREST_USER SUPACLOUD_PGBACKREST_BIN SUPACLOUD_PITR_ENABLED
+    SUPACLOUD_AUTOBACKUP_ENABLED SUPACLOUD_AUTOBACKUP_DIR SUPACLOUD_AUTOBACKUP_INTERVAL_SECS
+    SUPACLOUD_AUTOBACKUP_KEEP_RECENT SUPACLOUD_AUTOBACKUP_HOURLY_HOURS
+    SUPACLOUD_AUTOBACKUP_DAILY_DAYS SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS
+    SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION
 )
 SUPACLOUD_EXPLICIT_INSTALL_KEYS=()
 SUPACLOUD_EXPLICIT_INSTALL_VALUES=()
@@ -133,10 +137,6 @@ while [[ $# -gt 0 ]]; do
             DASHBOARD_PASSWORD="$2"; 
             GRAFANA_PASSWORD="$2"; 
             shift 2 ;;
-        --migrate-legacy-supabase-compose)
-            SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE="true"
-            shift
-            ;;
         -h|--help)
             echo "Usage: sudo bash install.sh [options]"
             echo "Options:"
@@ -269,7 +269,19 @@ ensure_bun_version() {
         install_url="https://bunjs.cn/install"
     fi
 
-    curl -fsSL "$install_url" | bash -s "bun-v${required_version}"
+    local installer_file
+    installer_file=$(mktemp)
+    if ! curl -fsSL --connect-timeout 15 --max-time 120 "$install_url" -o "$installer_file"; then
+        rm -f "$installer_file"
+        log_error "Timed out downloading Bun installer from $install_url"
+        return 1
+    fi
+    if ! bash "$installer_file" "bun-v${required_version}"; then
+        rm -f "$installer_file"
+        log_error "Bun installer failed"
+        return 1
+    fi
+    rm -f "$installer_file"
     export PATH="$HOME/.bun/bin:$PATH"
     ln -sf ~/.bun/bin/bun /usr/local/bin/bun 2>/dev/null || true
     ln -sf ~/.bun/bin/bunx /usr/local/bin/bunx 2>/dev/null || true
@@ -537,6 +549,7 @@ recover_legacy_install_config() {
     fi
     apply_recovered_env_value EDGE_RUNTIME_PORT "$MANAGEMENT_ENV_FILE" EDGE_RUNTIME_PORT
     apply_recovered_env_value EDGE_MAX_BODY_SIZE_MB "$MANAGEMENT_ENV_FILE" EDGE_MAX_BODY_SIZE_MB
+    apply_recovered_env_value SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$MANAGEMENT_ENV_FILE" SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS
     apply_recovered_env_value SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS "$MANAGEMENT_ENV_FILE" SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS
     apply_recovered_env_value SUPACLOUD_REALTIME_ENGINE "$MANAGEMENT_ENV_FILE" SUPACLOUD_REALTIME_ENGINE
     local recovered_base_domain
@@ -556,7 +569,7 @@ recover_legacy_install_config() {
             S3_STORAGE_TYPE JUICEFS_BACKEND S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX \
             S3_ACCESS_KEY S3_SECRET_KEY S3_FORCE_PATH_STYLE \
             EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX \
-            EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY; do
+            EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS; do
             apply_recovered_env_value "$key" "$CREDENTIALS_FILE"
         done
     fi
@@ -635,10 +648,6 @@ check_config() {
     fi
     validate_install_network_inputs
     validate_victorialogs_data_dir
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_error "SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK=true is not supported: the legacy stack installs Supabase Analytics (Logflare)."
-        return 1
-    fi
     
     # 1. Validate/Get INTERNAL_IP
     if [[ -z "$INTERNAL_IP" || "$INTERNAL_IP" == "10.6.0.9" ]]; then
@@ -1400,8 +1409,9 @@ write_supacloud_pgbackrest_config() {
     cat > "$config_path" << PGCONF
 [global]
 repo1-path=$PGBACKREST_REPO_DIR
-repo1-retention-full=2
-repo1-retention-diff=7
+# 智能保留：保留最近 4 份全量（约 4 周）与 14 份差异备份（约 2 周）。
+repo1-retention-full=4
+repo1-retention-diff=14
 
 [$stanza]
 pg1-path=$PGBACKREST_PGDATA_DIR
@@ -1677,7 +1687,9 @@ install_edge_runtime() {
         log_error "Edge Runtime source not found at $EDGE_RT_SRC"
         return 1
     fi
-    ensure_bun_version || return 1
+    if [[ "$USE_COMPILED_BINARY" == "false" ]]; then
+        ensure_bun_version || return 1
+    fi
     log_info "Edge Runtime source validated; transactional activation will occur with the Management API"
 
     # 4. Determine ExecStart command
@@ -1941,7 +1953,7 @@ install_edge_gateway() {
         ln -f /usr/local/bin/supacloud-platformd "$target"
         log_info "Linked supacloud-edge-gateway from multicall supacloud-platformd"
     elif [[ -x "$target" ]]; then
-        log_info "supacloud-edge-gateway already installed: $($target --version 2>/dev/null | head -1 || echo installed)"
+        log_info "supacloud-edge-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null | head -1 || echo installed)"
     elif [[ -n "${SUPACLOUD_EDGE_GATEWAY_URL:-}" ]]; then
         curl -fsSL "$SUPACLOUD_EDGE_GATEWAY_URL" -o "$target"
         chmod 0755 "$target"
@@ -2074,14 +2086,6 @@ cleanup_legacy_supabase_compose_stack() {
     fi
 }
 
-run_legacy_supabase_compose_migration_if_requested() {
-    if [[ "${SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE:-false}" != "true" ]]; then
-        log_info "Skipping legacy Supabase compose migration; set SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE=true or pass --migrate-legacy-supabase-compose to clean old Pigsty compose residues."
-        return
-    fi
-
-    cleanup_legacy_supabase_compose_stack
-}
 
 
 
@@ -2197,13 +2201,8 @@ install_pigsty() {
     # orchestration is owned by SupaCloud multi-project services.
     log_info "Configuring Supabase templates (PostgreSQL ${target_pg_version})..."
     if ! ./configure -i "$INTERNAL_IP" -c "${PIGSTY_CONFIG_TEMPLATE:-supabase}" -v "$target_pg_version"; then
-        if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-            log_warn "Primary Supabase template failed, trying legacy app/supa template..."
-            ./configure -i "$INTERNAL_IP" -c app/supa -v "$target_pg_version"
-        else
-            log_warn "Primary Supabase template failed, falling back to Pigsty default template."
-            ./configure -i "$INTERNAL_IP" -v "$target_pg_version"
-        fi
+        log_warn "Primary Supabase template failed, falling back to Pigsty default template."
+        ./configure -i "$INTERNAL_IP" -v "$target_pg_version"
     fi
     
     # OpenCloudOS Special Handling: Disable Pigsty repo features, use system packages
@@ -2285,13 +2284,7 @@ install_pigsty() {
 
     log_info "Skipping legacy container runtime playbook; Podman Quadlet owns SupaCloud services."
  
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_error "The legacy Supabase container stack has been removed; use the Podman single-node provider."
-        return 1
-    else
-        log_info "Skipping Pigsty legacy Supabase compose stack; SupaCloud uses multi-project runtime services."
-        run_legacy_supabase_compose_migration_if_requested
-    fi
+    log_info "Skipping Pigsty legacy Supabase compose stack; SupaCloud uses multi-project runtime services."
 
     configure_grafana_subpath
 }
@@ -2350,28 +2343,7 @@ update_pigsty_config() {
         sed -i "s|10.2.0.14|${INTERNAL_IP}|g" "$PIGSTY_YML"
     fi
  
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_info "Patching Pigsty legacy Supabase app domains"
-        # SITE_URL -> Studio (Dashboard)
-        sed -i "s|SITE_URL: https://supa.pigsty|SITE_URL: https://${SUPABASE_STUDIO_DOMAIN}|g" "$PIGSTY_YML"
-
-        # API URL -> Public Domain (API Gateway)
-        sed -i "s|API_EXTERNAL_URL: https://supa.pigsty|API_EXTERNAL_URL: https://${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-        sed -i "s|SUPABASE_PUBLIC_URL: https://supa.pigsty|SUPABASE_PUBLIC_URL: https://${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-
-        # Nginx/certbot belongs only to the legacy Pigsty Supabase app stack.
-        sed -i "s|domain: supa.pigsty|domain: ${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-
-        if [[ "$SUPABASE_PUBLIC_DOMAIN" != "$SUPABASE_STUDIO_DOMAIN" ]]; then
-            sed -i "s|certbot: supa.pigsty|certbot: ${SUPABASE_PUBLIC_DOMAIN},${SUPABASE_STUDIO_DOMAIN}|g" "$PIGSTY_YML"
-        else
-            sed -i "s|certbot: supa.pigsty|certbot: ${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-        fi
-
-        sed -i "s|supa.pigsty|${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-    else
-        log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S)."
-    fi
+    log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S)."
     
     # Patch secret YAML scalars from a protected temporary input. Secret values
     # never become sed/Python process arguments and are JSON-quoted as valid YAML.
@@ -2479,18 +2451,7 @@ configure_s3_in_pigsty() {
         sed -i '/minio:/,/vars:/ { s/^#     hosts:/      hosts:/ }' "$PIGSTY_YML"
     fi
     
-    # Update Pigsty's legacy Supabase compose .env only when explicitly enabled.
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" && -f "$SUPABASE_ENV" ]]; then
-        log_info "Updating Supabase S3 configuration..."
-        local desired_s3_pairs=(S3_ENDPOINT "$S3_ENDPOINT")
-        [[ -z "$S3_ACCESS_KEY" ]] || desired_s3_pairs+=(S3_ACCESS_KEY "$S3_ACCESS_KEY")
-        [[ -z "$S3_SECRET_KEY" ]] || desired_s3_pairs+=(S3_SECRET_KEY "$S3_SECRET_KEY")
-        [[ -z "$S3_REGION" ]] || desired_s3_pairs+=(S3_REGION "$S3_REGION")
-        [[ "$S3_STORAGE_TYPE" != "minio" ]] || desired_s3_pairs+=(S3_FORCE_PATH_STYLE true)
-        supacloud_write_raw_env_pairs "$SUPABASE_ENV" "${desired_s3_pairs[@]}"
-    else
-        log_info "Skipping Pigsty Supabase .env S3 patch; legacy compose stack is disabled."
-    fi
+    log_info "Skipping Pigsty Supabase .env S3 patch; legacy compose stack is disabled."
     
     
     log_info "S3 storage configuration complete"
@@ -2678,6 +2639,7 @@ save_all_credentials() {
         EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
         EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
         EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-}" \
         MANAGEMENT_API_URL "http://${INTERNAL_IP}:9090" \
         MANAGEMENT_API_TOKEN "${MASTER_TOKEN:-}"
     log_info "All credentials saved to: $CREDENTIALS_FILE"
@@ -3530,8 +3492,6 @@ install_management_api() {
         existing_runtime_state="true"
     fi
     local explicit_runtime_encryption_key="${SECRETS_ENCRYPTION_KEY:-}"
-    local migration_legacy_encryption_key="${LEGACY_SECRETS_ENCRYPTION_KEY:-}"
-    unset LEGACY_SECRETS_ENCRYPTION_KEY
 
     # 3. Generate management credentials
     MASTER_TOKEN=$(supacloud_stable_secret "$MASTER_TOKEN_FILE" MASTER_TOKEN "$(openssl rand -hex 32)")
@@ -3573,6 +3533,14 @@ install_management_api() {
         pgbackrest_config="$PGBACKREST_CONFIG_FILE"
     fi
 
+    local resolved_project_s3_allowed_origins="${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-}"
+    if [[ -z "$resolved_project_s3_allowed_origins" && "${S3_STORAGE_TYPE:-}" == "external" && -n "${EXTERNAL_S3_ENDPOINT:-}" ]]; then
+        # Project-scoped S3 requires an explicit origin allowlist. A standard
+        # single-endpoint external deployment already declares its trusted
+        # upstream via EXTERNAL_S3_ENDPOINT, so seed the allowlist from that
+        # configured origin instead of leaving uploads broken after upgrade.
+        resolved_project_s3_allowed_origins="$(printf '%s' "$EXTERNAL_S3_ENDPOINT" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/,]+).*#\1#; s#/$##')"
+    fi
     local encoded_postgres_password
     encoded_postgres_password=$(printf '%s' "$POSTGRES_PASSWORD" | supacloud_urlencode_stdin)
     if systemctl cat supacloud >/dev/null 2>&1; then
@@ -3675,6 +3643,7 @@ install_management_api() {
         EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
         EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
         EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$resolved_project_s3_allowed_origins" \
         STORAGE_MAX_SIZE_MB "$storage_max_size_mb" \
         STORAGE_UPLOAD_MAX_BYTES "$resolved_storage_upload_max_bytes" \
         MANAGEMENT_API_MAX_REQUEST_BODY_SIZE "$resolved_management_max_body_bytes" \
@@ -3751,17 +3720,7 @@ install_management_api() {
     log_info "Initializing metadata database schema..."
     export DATABASE_URL="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta"
     local init_db_status=0
-    if [[ -z "$migration_legacy_encryption_key" \
-        && "$existing_runtime_state" == "true" \
-        && -z "$existing_runtime_encryption_key" \
-        && -z "$explicit_runtime_encryption_key" ]]; then
-        migration_legacy_encryption_key="$MASTER_TOKEN"
-    fi
-    if [[ -n "$migration_legacy_encryption_key" ]]; then
-        LEGACY_SECRETS_ENCRYPTION_KEY="$migration_legacy_encryption_key" "$staged_management_binary" --init-db || init_db_status=$?
-    else
-        "$staged_management_binary" --init-db || init_db_status=$?
-    fi
+    "$staged_management_binary" --init-db || init_db_status=$?
     unset DATABASE_URL
     local rotation_checkpoint_status checkpoint_read_status=0
     rotation_checkpoint_status=$( \
@@ -3777,7 +3736,7 @@ install_management_api() {
     if [[ "$rotation_checkpoint_status" == "complete" ]]; then
         management_keep_current_env_on_abort="true"
     fi
-    if (( init_db_status != 0 )) || { [[ "$rotation_checkpoint_status" != "complete" ]] && [[ "$existing_runtime_state" != "false" || -n "$migration_legacy_encryption_key" ]]; }; then
+    if (( init_db_status != 0 )) || { [[ "$rotation_checkpoint_status" != "complete" ]] && [[ "$existing_runtime_state" != "false" ]]; }; then
         local keep_current_env="false"
         local migration_failure_status="$init_db_status"
         [[ "$rotation_checkpoint_status" == "complete" ]] && keep_current_env="true"
@@ -3894,9 +3853,8 @@ install_jit_gateway_binary() {
         log_info "Installed supacloud-jit-gateway binary from $release_candidate (multicall deduplicated)"
         return 0
     fi
-
     if [[ -x "$target" ]]; then
-        log_info "supacloud-jit-gateway already installed: $($target --version 2>/dev/null || echo installed)"
+        log_info "supacloud-jit-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null || echo installed)"
         return 0
     fi
 
@@ -5198,12 +5156,12 @@ install_image_service_binary() {
     local variant="${SUPACLOUD_IMAGE_VARIANT:-standard}"
     supacloud_resolve_artifact_policy || return 1
     local prefix="supacloud-image"
-    local banner_re='supacloud-image .* \(rust(\+onnx)?\)'
+    local banner_re='supacloud-image .* \(rust(\+candle)?\)'
     local -a build_flags=()
-    if [[ "$variant" == "onnx" ]]; then
-        prefix="supacloud-image-onnx"
-        banner_re='supacloud-image .* \(rust\+onnx\)'
-        build_flags=(--onnx --outfile supacloud-image-onnx)
+    if [[ "$variant" == "candle" ]]; then
+        prefix="supacloud-image-candle"
+        banner_re='supacloud-image .* \(rust\+candle\)'
+        build_flags=(--candle --outfile supacloud-image-candle)
     fi
 
     local release_candidate=""
@@ -5361,7 +5319,7 @@ install_realtime_gateway_binary() {
         return 0
     fi
     if [[ -x "$target" ]]; then
-        log_info "supacloud-realtime-gateway already installed: $($target --version 2>/dev/null || echo installed)"
+        log_info "supacloud-realtime-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null || echo installed)"
         return 0
     fi
 
@@ -5655,7 +5613,7 @@ deploy_rust_ops_services() {
 
     local db_url master_tok pgredis_tok secrets_key jwt_sec logs_enabled vlogs_url log_state_dir
     local storage_type s3_type storage_mount jfs_mode s3_ep s3_proto s3_ak s3_sk s3_bucket s3_prefix s3_region s3_path_style
-    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk tus_max_size img_url functions_dir tenants_dir
+    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk project_s3_allowed_origins tus_max_size img_url functions_dir tenants_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
@@ -5689,20 +5647,39 @@ deploy_rust_ops_services() {
     ext_s3_prefix="${EXTERNAL_S3_PREFIX:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_PREFIX)}"
     ext_s3_ak="${EXTERNAL_S3_ACCESS_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ACCESS_KEY)}"
     ext_s3_sk="${EXTERNAL_S3_SECRET_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_SECRET_KEY)}"
+    project_s3_allowed_origins="${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS)}"
+    if [[ -z "$project_s3_allowed_origins" && "${s3_type:-$effective_storage_type}" == "external" && -n "$ext_s3_ep" ]]; then
+        project_s3_allowed_origins="$(printf '%s' "$ext_s3_ep" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/,]+).*#\1#; s#/$##')"
+    fi
     tus_max_size="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" TUS_MAX_SIZE)"
     img_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" IMAGE_TRANSFORM_URL)"
     functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
     tenants_dir="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
     local effective_storage_type="${storage_type:-${s3_type:-juicefs}}"
     local tus_spool_dir="${SUPACLOUD_TUS_SPOOL_DIR:-/var/lib/supacloud/tus-spool}"
-    mkdir -p /etc/supabase "$tenants_dir" "$functions_dir" /var/lib/supacloud/runtime "$tus_spool_dir" "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
-    chmod 700 "$tus_spool_dir"
+    local autobackup_dir="${SUPACLOUD_AUTOBACKUP_DIR:-/var/lib/supacloud/backups/platform}"
+    mkdir -p /etc/supabase "$tenants_dir" "$functions_dir" /var/lib/supacloud/runtime "$tus_spool_dir" "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR" "$autobackup_dir"
+    chmod 700 "$tus_spool_dir" "$autobackup_dir"
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
         TENANT_CONFIG_DIR "$tenants_dir" \
         SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
-        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime || return 1
+        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime \
+        SUPACLOUD_AUTOBACKUP_ENABLED "${SUPACLOUD_AUTOBACKUP_ENABLED:-true}" \
+        SUPACLOUD_AUTOBACKUP_DIR "$autobackup_dir" \
+        SUPACLOUD_AUTOBACKUP_INTERVAL_SECS "${SUPACLOUD_AUTOBACKUP_INTERVAL_SECS:-21600}" \
+        SUPACLOUD_AUTOBACKUP_KEEP_RECENT "${SUPACLOUD_AUTOBACKUP_KEEP_RECENT:-4}" \
+        SUPACLOUD_AUTOBACKUP_HOURLY_HOURS "${SUPACLOUD_AUTOBACKUP_HOURLY_HOURS:-48}" \
+        SUPACLOUD_AUTOBACKUP_DAILY_DAYS "${SUPACLOUD_AUTOBACKUP_DAILY_DAYS:-14}" \
+        SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS "${SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS:-8}" \
+        SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS "${SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS:-6}" \
+        SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION "${SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION:-20}" \
+        SUPACLOUD_PGBACKREST_CONFIG "${pgbackrest_config:-}" \
+        SUPACLOUD_PGBACKREST_STANZA "${SUPACLOUD_PGBACKREST_STANZA:-db-main}" \
+        SUPACLOUD_PGBACKREST_USER "${SUPACLOUD_PGBACKREST_USER:-postgres}" \
+        SUPACLOUD_PGBACKREST_BIN "${SUPACLOUD_PGBACKREST_BIN:-pgbackrest}" \
+        SUPACLOUD_BACKUP_MANAGER "${SUPACLOUD_BACKUP_MANAGER:-/opt/supacloud/scripts/lib/backup_manager.sh}" || return 1
     supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
@@ -5737,7 +5714,8 @@ deploy_rust_ops_services() {
         EXTERNAL_S3_BUCKET "$ext_s3_bucket" \
         EXTERNAL_S3_PREFIX "$ext_s3_prefix" \
         EXTERNAL_S3_ACCESS_KEY "$ext_s3_ak" \
-        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" || return 1
+        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$project_s3_allowed_origins" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
@@ -6040,15 +6018,6 @@ main() {
     install_pgredis_runtime
     install_management_api
     install_storage_data_plane
-    if [[ -f "${SCRIPT_DIR}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
-        # Pigsty exports PGUSER=dbuser_dba globally; ${PGUSER:-postgres} would inherit the
-        # wrong DBA role and make the compat script authenticate as dbuser_dba (auth fail
-        # on 127.0.0.1), aborting before install_web_console ever runs. Pin the superuser
-        # explicitly so role/password checks use postgres regardless of the shell env.
-        PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres \
-            PGPASSWORD="${PGPASSWORD:-$POSTGRES_PASSWORD}" \
-            bash "${SCRIPT_DIR}/scripts/upgrade_pigsty_4_4_compat.sh" --apply --skip-analytics
-    fi
     install_web_console
 
     # Deploy native image service + Realtime containers

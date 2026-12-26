@@ -1,5 +1,6 @@
 import type { DataCatalogDocument } from "./data-catalog";
-import type { ApplicationGraph, AspectRefNode, Diagnostic } from "./types";
+import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
+import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, Diagnostic } from "./types";
 
 const SQL_NOISE_WORDS = new Set([
   "select", "from", "where", "and", "or", "not", "null", "true", "false", "as",
@@ -157,16 +158,30 @@ export function lintSqlAgainstCatalog(input: {
   return diagnostics;
 }
 
+function effectiveAspectRole(aspect: AspectRefNode): AspectSemanticRole | undefined {
+  if (aspect.role !== undefined) return aspect.role;
+  const builtin = BUILTIN_ASPECT_INTRINSIC_META[aspect.name];
+  if (builtin?.role !== undefined) return builtin.role;
+  if (aspect.intrinsicEligibility?.readOnlyOnly === true) return "read-cache";
+  return undefined;
+}
+
 function isReadCacheAspect(aspect: AspectRefNode): boolean {
-  return /readcache|cacheaspect/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "read-cache";
+  return /^(?:readCache|cache)Aspect$/i.test(aspect.name);
 }
 
 function isTelemetryAspect(aspect: AspectRefNode): boolean {
-  return /otel|traceaspect|telemetry/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "telemetry";
+  return /^(?:otel|trace|telemetry)Aspect$/i.test(aspect.name);
 }
 
 function isBackpressureAspect(aspect: AspectRefNode): boolean {
-  return /ratelimit|bulkhead|circuitbreaker/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "backpressure";
+  return /^(?:rateLimit|bulkhead|circuitBreaker)Aspect$/i.test(aspect.name);
 }
 
 /**
@@ -177,6 +192,29 @@ function isBackpressureAspect(aspect: AspectRefNode): boolean {
 export function lintAspectUsage(graph: ApplicationGraph): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
 
+  const canAutoReorderDirectAspects = (aspects: readonly AspectRefNode[]): boolean => {
+    const names = aspects.map((a) => a.name);
+    if (new Set(names).size !== names.length) return false;
+    return aspects.every(
+      (a) =>
+        (a.binding === undefined || a.binding === "explicit")
+        && a.declaredBy !== "inherited"
+        && a.declaredBy !== "controller"
+        && !a.requiredBy,
+    );
+  };
+
+  const buildTelemetryFirstExpectedOrder = (
+    aspects: readonly AspectRefNode[],
+    telIdx: number,
+    bpIdx: number,
+  ): string[] => {
+    const names = aspects.map((a) => a.name);
+    const [telName] = names.splice(telIdx, 1);
+    names.splice(bpIdx, 0, telName!);
+    return names;
+  };
+
   for (const mod of graph.modules) {
     for (const cmd of mod.commands) {
       const aspects = cmd.aspects ?? [];
@@ -186,7 +224,7 @@ export function lintAspectUsage(graph: ApplicationGraph): Diagnostic[] {
             severity: "error",
             code: "aspect-read-cache-on-write",
             errorCode: "SC4105",
-            file: asp.file ?? mod.file,
+            file: asp.file ?? cmd.file ?? mod.file,
             line: mod.line,
             message: `ReadCache aspect "${asp.name}" cannot be bound to Durable Command "${cmd.name}" (${mod.name}).`,
             suggestion: "Remove read-through caching from write Commands; attach ReadCache aspects only to GET/HEAD read routes.",
@@ -196,14 +234,68 @@ export function lintAspectUsage(graph: ApplicationGraph): Diagnostic[] {
       const telIdx = aspects.findIndex(isTelemetryAspect);
       const bpIdx = aspects.findIndex(isBackpressureAspect);
       if (telIdx !== -1 && bpIdx !== -1 && telIdx > bpIdx) {
+        const targetFile = cmd.file ?? mod.file;
         diagnostics.push({
           severity: "warn",
           code: "aspect-telemetry-order",
           errorCode: "SC4106",
-          file: mod.file,
+          file: targetFile,
           line: mod.line,
           message: `Telemetry aspect on Command "${cmd.name}" is ordered inside backpressure aspect "${aspects[bpIdx]!.name}".`,
           suggestion: "Place createOtelAspect outermost (index 0) so rejected rate-limit/circuit-breaker calls are recorded in traces.",
+          ...(canAutoReorderDirectAspects(aspects)
+            ? {
+                fix: {
+                  type: "reorder_explicit_aspects",
+                  targetFile,
+                  ownerKind: "command",
+                  ownerClass: cmd.className,
+                  expectedOrder: buildTelemetryFirstExpectedOrder(aspects, telIdx, bpIdx),
+                },
+              }
+            : {}),
+        });
+      }
+    }
+
+    for (const job of mod.jobs ?? []) {
+      const aspects = job.aspects ?? [];
+      for (const asp of aspects) {
+        if (isReadCacheAspect(asp)) {
+          diagnostics.push({
+            severity: "error",
+            code: "aspect-read-cache-on-write",
+            errorCode: "SC4105",
+            file: asp.file ?? job.file ?? mod.file,
+            ...(job.line !== undefined ? { line: job.line } : {}),
+            message: `ReadCache aspect "${asp.name}" cannot be bound to background Job "${job.name}" (${mod.name}).`,
+            suggestion: "Remove read-through caching from background Jobs; attach ReadCache aspects only to GET/HEAD read routes.",
+          });
+        }
+      }
+      const telIdx = aspects.findIndex(isTelemetryAspect);
+      const bpIdx = aspects.findIndex(isBackpressureAspect);
+      if (telIdx !== -1 && bpIdx !== -1 && telIdx > bpIdx) {
+        const targetFile = job.file ?? mod.file;
+        diagnostics.push({
+          severity: "warn",
+          code: "aspect-telemetry-order",
+          errorCode: "SC4106",
+          file: targetFile,
+          ...(job.line !== undefined ? { line: job.line } : {}),
+          message: `Telemetry aspect on Job "${job.name}" is ordered inside backpressure aspect "${aspects[bpIdx]!.name}".`,
+          suggestion: "Place telemetry/OTel aspect outermost (index 0) so rejected rate-limit/bulkhead/circuit-breaker calls are traced.",
+          ...(canAutoReorderDirectAspects(aspects)
+            ? {
+                fix: {
+                  type: "reorder_explicit_aspects",
+                  targetFile,
+                  ownerKind: "job",
+                  ownerClass: job.className,
+                  expectedOrder: buildTelemetryFirstExpectedOrder(aspects, telIdx, bpIdx),
+                },
+              }
+            : {}),
         });
       }
     }
@@ -234,6 +326,18 @@ export function lintAspectUsage(graph: ApplicationGraph): Diagnostic[] {
             file: ctrl.file,
             message: `Telemetry aspect on ${route.method} ${route.path} is ordered inside "${aspects[bpIdx]!.name}".`,
             suggestion: "Place telemetry/OTel aspect first in the route aspects array so 429/503 rejections are traced.",
+            ...(canAutoReorderDirectAspects(aspects)
+              ? {
+                  fix: {
+                    type: "reorder_explicit_aspects",
+                    targetFile: ctrl.file,
+                    ownerKind: "route",
+                    ownerClass: ctrl.className,
+                    routeHandler: route.handler,
+                    expectedOrder: buildTelemetryFirstExpectedOrder(aspects, telIdx, bpIdx),
+                  },
+                }
+              : {}),
           });
         }
       }

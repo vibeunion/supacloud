@@ -62,7 +62,6 @@ pub struct HostInstallOptions {
     pub unified_password: Option<String>,
     pub pg_major: u8,
     pub edge_runtime_mode: String,
-    pub migrate_legacy_supabase_compose: bool,
     pub etc_dir: PathBuf,
     pub opt_dir: PathBuf,
 }
@@ -77,7 +76,6 @@ impl Default for HostInstallOptions {
             unified_password: None,
             pg_major: DEFAULT_PIGSTY_PG_MAJOR,
             edge_runtime_mode: "external".to_owned(),
-            migrate_legacy_supabase_compose: false,
             etc_dir: PathBuf::from("/etc/supabase"),
             opt_dir: PathBuf::from("/opt/supacloud"),
         }
@@ -115,7 +113,6 @@ pub struct HostInstallPlan {
     pub pg_major: u8,
     pub storage_backend: StorageBackendKind,
     pub edge_runtime_mode: String,
-    pub migrate_legacy_supabase_compose: bool,
     pub env_files: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -274,10 +271,6 @@ pub fn build_host_install_plan(
         "POSTGRES_PASSWORD".to_owned(),
         secrets.postgres_password.clone(),
     );
-    install_env.insert(
-        "SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE".to_owned(),
-        opts.migrate_legacy_supabase_compose.to_string(),
-    );
 
     let mut jwt_env = BTreeMap::new();
     jwt_env.insert("JWT_SECRET".to_owned(), secrets.jwt_secret.clone());
@@ -333,7 +326,6 @@ pub fn build_host_install_plan(
         pg_major: opts.pg_major,
         storage_backend: opts.storage_backend,
         edge_runtime_mode: opts.edge_runtime_mode.clone(),
-        migrate_legacy_supabase_compose: opts.migrate_legacy_supabase_compose,
         env_files,
     })
 }

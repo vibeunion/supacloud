@@ -197,7 +197,6 @@ describe("Strongly-typed SSE contracts & trusted-json AOT response serialization
       const compiled = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         generateClient: true,
         generateOpenApi: true,
         requireStaticAot: true,
@@ -480,7 +479,7 @@ describe("Strongly-typed SSE contracts & trusted-json AOT response serialization
           '  @Get("/conflict", { effect: false, sse: ChunkSchema, response: ChunkSchema })',
           "  conflict() { return []; }",
           "",
-          '  @Get("/opaque-trusted", { effect: false, response: OpaqueSchema, contract: { response: "trusted-json" } })',
+          '  @Get("/opaque-trusted", { effect: false, responses: { 200: OpaqueSchema }, contract: { response: "trusted-json" } })',
           "  opaqueTrusted() { return {}; }",
           "}",
           '@Module({ name: "bad", controllers: [BadController] })',

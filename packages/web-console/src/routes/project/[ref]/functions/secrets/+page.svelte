@@ -1,10 +1,18 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import ProFormPassword from "@svadmin/ui/components/pro-form/ProFormPassword.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
-  import { Loader2, Plus, KeyRound, Trash2, AlertTriangle, Lock } from "lucide-svelte";
+  import { KeyRound, Loader2, Lock, Plus, Trash2, X } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import { useList, useCustomMutation } from "$lib/admin/unsafe";
-  import type { BaseRecord } from "@svadmin/core";
+  import type { BaseRecord, FieldDefinition } from "@svadmin/core";
 
   interface Secret extends BaseRecord {
     name: string;
@@ -14,6 +22,7 @@
 
   const projectRef = $derived(page.params.ref);
   const query = useList<Secret>({ get resource() { return `v1/projects/${projectRef}/secrets`; } });
+
   function readSecrets(data: unknown): Secret[] {
     if (Array.isArray(data)) return data as Secret[];
     const record = data as Record<string, unknown> | null | undefined;
@@ -25,7 +34,11 @@
   let newKey = $state("");
   let newValue = $state("");
 
-
+  const fieldDefs = $derived<FieldDefinition[]>([
+    { key: "name", label: $t("Functions.secret_name"), type: "text", sortable: true },
+    { key: "masked_value", label: $t("Functions.secret_masked_value"), type: "code" },
+    { key: "created_at", label: $t("Functions.created_at"), type: "date", sortable: true },
+  ]);
 
   const addMutation = useCustomMutation<{ ok?: boolean }>({
     get url() { return `/v1/projects/${projectRef}/secrets`; },
@@ -63,111 +76,108 @@
   }
 </script>
 
-<div class="h-full flex flex-col space-y-4">
-  <div class="flex items-center justify-between">
-    <div>
-      <h1 class="text-2xl font-bold">{$t("Functions.secrets_title")}</h1>
-      <p class="text-sm text-muted-foreground mt-1">{$t("Functions.secrets_description")}</p>
+{#snippet nameCell({ record }: { value: unknown; record: Record<string, unknown> })}
+    <div class="flex items-center gap-2">
+      <KeyRound size={14} class="text-primary" />
+      <span class="font-mono text-xs font-semibold">{String(record.name ?? "")}</span>
     </div>
-    <button 
-      onclick={() => showAdd = !showAdd}
-      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors"
+  {/snippet}
+
+{#snippet maskedCell({ record }: { value: unknown; record: Record<string, unknown> })}
+    <span class="font-mono text-xs text-muted-foreground">{String(record.masked_value || "••••••••")}</span>
+  {/snippet}
+
+{#snippet createdAtCell({ value }: { value: unknown; record: Record<string, unknown> })}
+    <span class="text-xs tabular-nums text-muted-foreground">
+      {value ? new Date(String(value)).toLocaleDateString() : "—"}
+    </span>
+  {/snippet}
+
+{#snippet secretRowActions({ record }: { record: Record<string, unknown>; id: string | number })}
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      type="button"
+      onclick={() => deleteSecret(String(record.name ?? ""))}
+      disabled={deleteMutation.isPending}
+      title={$t("Common.delete")}
     >
-      <Plus size={14} />
-      {$t("Functions.secret_add")}
-    </button>
-  </div>
+      <Trash2 size={14} class="text-destructive" />
+    </Button>
+  {/snippet}
+
+{#snippet secretEmpty()}
+    <div class="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground">
+      <Lock size={36} class="opacity-25" />
+      <p class="text-sm font-medium">{$t("Functions.secrets_empty")}</p>
+      <p class="text-xs">{$t("Functions.secrets_empty_hint")}</p>
+    </div>
+  {/snippet}
+
+<PagePattern
+  kind="list"
+  title={$t("Functions.secrets_title")}
+  description={$t("Functions.secrets_description")}
+  state={query.isLoading && secrets.length === 0 ? "loading" : "ready"}
+  stateTitle={$t("Functions.secrets_loading")}
+>
+  {#snippet actions()}
+    <Button type="button" size="sm" onclick={() => { showAdd = !showAdd; }}>
+      {#if showAdd}<X size={14} />{:else}<Plus size={14} />{/if}
+      {$t(showAdd ? "Functions.cancel" : "Functions.secret_add")}
+    </Button>
+  {/snippet}
 
   {#if showAdd}
-    <div class="rounded-xl border bg-card p-5 space-y-3">
-      <h3 class="text-sm font-semibold">{$t("Functions.secret_new")}</h3>
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <span class="text-xs text-muted-foreground">{$t("Functions.secret_name")}</span>
-          <input
-            type="text"
-            bind:value={newKey}
-            placeholder="例如: OPENAI_API_KEY"
-            class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-          />
+    <DataPanel title={$t("Functions.secret_new")}>
+      <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={addSecret}>
+        <ProFormText
+          name="name"
+          label={$t("Functions.secret_name")}
+          bind:value={newKey}
+          placeholder="OPENAI_API_KEY"
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <ProFormPassword
+          name="secret_input"
+          label={$t("Functions.secret_value")}
+          bind:value={newValue}
+          placeholder="sk-..."
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <div class="col-span-full flex justify-end gap-2 pt-2">
+          <Button variant="outline" type="button" size="sm" onclick={() => { showAdd = false; }}>
+            {$t("Functions.cancel")}
+          </Button>
+          <Button type="submit" size="sm" disabled={addMutation.isPending || !newKey.trim() || !newValue.trim()}>
+            {#if addMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if}
+            {$t("Functions.save")}
+          </Button>
         </div>
-        <div>
-          <span class="text-xs text-muted-foreground">{$t("Functions.secret_value")}</span>
-          <input
-            type="password"
-            bind:value={newValue}
-            placeholder="sk-..."
-            class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-          />
-        </div>
-      </div>
-      <div class="flex justify-end gap-2">
-        <button onclick={() => showAdd = false} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">{$t("Functions.cancel")}</button>
-        <button onclick={addSecret} disabled={addMutation.isPending} class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
-          {#if addMutation.isPending}<Loader2 size={12} class="animate-spin mr-1 inline" />{/if}{$t("Functions.save")}
-        </button>
-      </div>
-    </div>
+      </ProForm>
+    </DataPanel>
   {/if}
 
-  <div class="rounded-lg border bg-amber-500/5 border-amber-500/20 p-3 flex items-start gap-2">
-    <AlertTriangle size={14} class="text-amber-600 mt-0.5 shrink-0" />
-    <p class="text-xs text-amber-700">{$t("Functions.secret_storage_notice")}</p>
-  </div>
+  <FeedbackNotice tone="warning" message={$t("Functions.secret_storage_notice")} />
 
-  <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
-    {#if query.isLoading}
-      <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
-        <p class="text-xs font-mono uppercase tracking-widest">{$t("Functions.secrets_loading")}</p>
-      </div>
-    {:else if secrets.length === 0}
-      <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Lock size={40} class="opacity-20" />
-        <p class="text-sm">{$t("Functions.secrets_empty")}</p>
-        <p class="text-xs">{$t("Functions.secrets_empty_hint")}</p>
-      </div>
-    {:else}
-      <div class="overflow-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-muted/30 border-b">
-            <tr>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.secret_name")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.secret_masked_value")}</th>
-              <th class="px-5 py-3 font-semibold text-muted-foreground text-xs">{$t("Functions.created_at")}</th>
-              <th class="px-5 py-3"></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/30">
-            {#each secrets as secret}
-              <tr class="hover:bg-muted/5 transition-colors group">
-                <td class="px-5 py-3">
-                  <div class="flex items-center gap-2">
-                    <KeyRound size={14} class="text-brand" />
-                    <span class="font-mono font-semibold text-xs">{secret.name}</span>
-                  </div>
-                </td>
-                <td class="px-5 py-3 text-muted-foreground font-mono text-xs">
-                  {secret.masked_value || "••••••••"}
-                </td>
-                <td class="px-5 py-3 text-muted-foreground text-xs tabular-nums">
-                  {new Date(secret.created_at).toLocaleDateString()}
-                </td>
-                <td class="px-5 py-3 text-right">
-                  <button
-                    onclick={() => deleteSecret(secret.name)}
-                    disabled={deleteMutation.isPending}
-                    class="p-1.5 hover:bg-destructive/10 hover:text-destructive rounded text-muted-foreground transition-colors opacity-0 group-hover:opacity-100 disabled:opacity-50"
-                    title={$t("Functions.delete")}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-  </div>
-</div>
+
+
+
+
+
+  <AutoTable
+    resourceName="function-secrets"
+    primaryKey="name"
+    {fieldDefs}
+    dataSource={secrets}
+    selectable={false}
+    syncWithLocation={false}
+    showHeader={false}
+    pagination={false}
+    columns={{ name: nameCell, masked_value: maskedCell, created_at: createdAtCell }}
+    rowActions={secretRowActions}
+    emptyState={secretEmpty}
+  />
+</PagePattern>

@@ -6,15 +6,111 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRecord, packageVersion, stableVersionPrecedence } from './package-validation.mjs';
 import { NPM_REGISTRY, waitForRegistryTarball, waitForRegistryVersion } from './npm-registry-visibility.mjs';
-import { appPackageSpecifiers, unmetAppSubpaths } from '../../scripts/check-elysia-compatibility.mjs';
 
 export { isNpmNotFoundError } from './npm-registry-visibility.mjs';
 
 const root = fileURLToPath(new URL('../../packages/', import.meta.url));
 const run = promisify(execFile);
-const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'host', 'elysia', 'query', 'supacloud-js'];
+const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'host', 'query', 'supacloud-js'];
 /** @param {string} directory */
 const packageName = (directory) => directory === 'supacloud-js' ? '@supacloud/js' : `@supacloud/${directory}`;
+
+/**
+ * Static `@supacloud/app` and `@supacloud/app/*` imports.
+ * Literal specifiers only; a computed import is invisible to this scan.
+ * @param {string} source
+ * @returns {string[]}
+ */
+export function appPackageSpecifiers(source) {
+  /** @type {Set<string>} */
+  const found = new Set();
+  const patterns = [
+    /(?:^|[^\w$])(?:import|export)\s*(?:type\s+)?[^"'`;]{0,4000}?\sfrom\s*["'](@supacloud\/app(?:\/[^"'\\\r\n]*)?)["']/g,
+    /(?:^|[^\w$])import\s*["'](@supacloud\/app(?:\/[^"'\\\r\n]*)?)["']/g,
+    /(?:^|[^\w$])import\s*\(\s*["'](@supacloud\/app(?:\/[^"'\\\r\n]*)?)["']/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      if (match[1]) found.add(match[1]);
+    }
+  }
+  return [...found].sort();
+}
+
+/** @param {string} specifier */
+function appExportSubpath(specifier) {
+  if (specifier === '@supacloud/app') return '.';
+  if (specifier.startsWith('@supacloud/app/')) return `.${specifier.slice('@supacloud/app'.length)}`;
+  return null;
+}
+
+/**
+ * @param {unknown} entry
+ * @param {boolean} typesOnly
+ * @returns {string[]}
+ */
+function conditionalTargets(entry, typesOnly) {
+  /** @type {string[]} */
+  const targets = [];
+  /** @param {unknown} value @param {boolean} inTypes */
+  const visit = (value, inTypes) => {
+    if (typeof value === 'string') {
+      const wanted = typesOnly
+        ? inTypes && value.startsWith('./') && value.endsWith('.d.ts')
+        : !inTypes && value.startsWith('./') && value.endsWith('.js');
+      if (wanted) targets.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, inTypes);
+      return;
+    }
+    if (!isRecord(value)) return;
+    for (const [key, child] of Object.entries(value)) visit(child, inTypes || key === 'types');
+  };
+  visit(entry, false);
+  return [...new Set(targets)];
+}
+
+/**
+ * Compare static app imports with an export map.
+ * When `files` is set, every runtime and declaration target must be in that tarball inventory.
+ * @param {readonly string[]} specifiers
+ * @param {unknown} exportsMap
+ * @param {readonly string[] | undefined} [files]
+ * @returns {string[]}
+ */
+export function unmetAppSubpaths(specifiers, exportsMap, files) {
+  /** @type {string[]} */
+  const problems = [];
+  /** @type {Set<string> | undefined} */
+  const inventory = files === undefined ? undefined : new Set(files.map((file) => file.replace(/^\.\//, '').replace(/^package\//, '')));
+  for (const specifier of [...specifiers].sort()) {
+    const subpath = appExportSubpath(specifier);
+    if (!subpath || !isRecord(exportsMap) || exportsMap[subpath] === undefined) {
+      problems.push(`static import ${specifier} is not an export (${subpath ?? 'unrecognized specifier'})`);
+      continue;
+    }
+    const runtime = conditionalTargets(exportsMap[subpath], false);
+    if (runtime.length === 0) {
+      problems.push(`static import ${specifier} export ${subpath} has no runtime JavaScript target`);
+      continue;
+    }
+    if (inventory) {
+      for (const target of runtime) {
+        if (!inventory.has(target.replace(/^\.\//, ''))) {
+          problems.push(`static import ${specifier} runtime file ${target} is not in the published tarball`);
+        }
+      }
+      for (const target of conditionalTargets(exportsMap[subpath], true)) {
+        if (!inventory.has(target.replace(/^\.\//, ''))) {
+          problems.push(`static import ${specifier} type file ${target} is not in the published tarball`);
+        }
+      }
+    }
+  }
+  return problems;
+}
 
 /**
  * Resolve development-only sibling references before packing. Exact versions
@@ -96,14 +192,14 @@ export async function assertPublishedDependencies(required, options = {}) {
 }
 
 /**
- * Read the built adapter. Publication must see the same static imports that
+ * Read the built host package. Publication must see the same static imports that
  * ship in dist, including declaration files such as worker.d.ts.
  * @param {string} directory
  */
-function readElysiaDist(directory) {
+function readHostDist(directory) {
   const dist = resolve(directory, 'dist');
   if (!existsSync(dist)) {
-    throw new Error('@supacloud/elysia publication requires dist/ before rewriting @supacloud/app');
+    throw new Error('@supacloud/host publication requires dist/ before rewriting @supacloud/app');
   }
   /** @type {string[]} */
   const texts = [];
@@ -116,8 +212,23 @@ function readElysiaDist(directory) {
     }
   };
   walk(dist);
-  if (texts.length === 0) throw new Error('@supacloud/elysia dist/ has no JavaScript or declaration files');
+  if (texts.length === 0) throw new Error('@supacloud/host dist/ has no JavaScript or declaration files');
   return texts.join('\n');
+}
+
+/**
+ * Registry tarballs the CLI install must resolve after manifest rewriting:
+ * compiler is a ranged runtime dependency and host is a local devDependency
+ * rewritten to an exact version. Either sibling may still be publishing in an
+ * overlapping release workflow.
+ * @param {ReadonlyMap<string, unknown>} siblings
+ * @returns {string[]}
+ */
+export function cliRegistryReadinessSpecs(siblings) {
+  return ['compiler', 'host'].map((directory) => {
+    const name = `@supacloud/${directory}`;
+    return `${name}@${packageVersion(siblings.get(name), name)}`;
+  });
 }
 
 /** @param {unknown} stdout @param {string} label */
@@ -135,12 +246,12 @@ function parseNpmJson(stdout, label) {
  * @param {Record<string, unknown>} prepared
  * @param {{ runNpm?: (arguments_: string[]) => Promise<{ stdout?: unknown, stderr?: unknown }> }} [options]
  */
-export async function assertElysiaAppPublication(directory, prepared, options = {}) {
-  const specifiers = appPackageSpecifiers(readElysiaDist(directory));
+export async function assertHostAppPublication(directory, prepared, options = {}) {
+  const specifiers = appPackageSpecifiers(readHostDist(directory));
   const dependencies = prepared['dependencies'];
   const range = isRecord(dependencies) ? dependencies['@supacloud/app'] : undefined;
   if (typeof range !== 'string' || !/^\d+\.\d+\.\d+$/.test(range)) {
-    throw new Error(`@supacloud/elysia must publish an exact @supacloud/app version, not ${String(range)}`);
+    throw new Error(`@supacloud/host must publish an exact @supacloud/app version, not ${String(range)}`);
   }
   if (specifiers.length === 0) return;
   const runNpm = options.runNpm ?? ((arguments_) => run('npm', arguments_));
@@ -165,8 +276,8 @@ export async function assertElysiaAppPublication(directory, prepared, options = 
   const problems = unmetAppSubpaths(specifiers, exportsMap, files);
   if (problems.length > 0) {
     throw new Error(
-      `Refusing to publish @supacloud/elysia against ${spec}.\n${problems.join('\n')}\n`
-      + 'Publish a new @supacloud/app version that contains these exports before this adapter.',
+      `Refusing to publish @supacloud/host against ${spec}.\n${problems.join('\n')}\n`
+      + 'Publish a new @supacloud/app version that contains these exports before @supacloud/host.',
     );
   }
 }
@@ -183,12 +294,12 @@ async function prepare(directory = process.cwd()) {
   for (const name of directories) siblings.set(packageName(name), await readJson(resolve(root, name, 'package.json')));
   const result = prepareCommandPackage(candidate, siblings);
   if (candidate['name'] === '@supacloud/cli') {
-    const compiler = '@supacloud/compiler';
-    const version = packageVersion(siblings.get(compiler), compiler);
-    await waitForRegistryTarball(`${compiler}@${version}`, (arguments_) => run('npm', arguments_));
+    for (const spec of cliRegistryReadinessSpecs(siblings)) {
+      await waitForRegistryTarball(spec, (arguments_) => run('npm', arguments_));
+    }
   }
   await assertPublishedDependencies(result.required);
-  if (candidate['name'] === '@supacloud/elysia' || candidate['name'] === '@supacloud/host') await assertElysiaAppPublication(directory, result.package);
+  if (candidate['name'] === '@supacloud/host') await assertHostAppPublication(directory, result.package);
   await writeFile(path, `${JSON.stringify(result.package, null, 2)}\n`);
 }
 

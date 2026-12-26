@@ -11,11 +11,18 @@ const kind = Type.Union([Type.Literal("http"), Type.Literal("worker")]);
 const hosts = Type.Array(Type.String({ minLength: 1, maxLength: 253 }), { maxItems: 32, uniqueItems: true });
 const bunVersion = Type.String({ pattern: "^\\d+\\.\\d+\\.\\d+$", maxLength: 32 });
 const startupTimeout = Type.Optional(Type.Integer({ minimum: 1, maximum: 300 }));
+export const ApplicationConfigurationDeliveryTierSchema = Type.Union([
+  Type.Literal("js-bundle"),
+  Type.Literal("native-aot"),
+  Type.Literal("auto"),
+]);
 export const ApplicationConfigurationSchema = Type.Object({
   bun_version: bunVersion,
   startup_timeout_seconds: startupTimeout,
+  delivery_tier: Type.Optional(ApplicationConfigurationDeliveryTierSchema),
   targets: Type.Array(Type.Object({
     name: targetName, kind, hosts,
+    delivery_tier: Type.Optional(ApplicationConfigurationDeliveryTierSchema),
     environment: Type.Record(variableName, Type.String({ maxLength: 16_384 }), {
       maxProperties: 128, additionalProperties: false,
     }),
@@ -34,11 +41,14 @@ export const ApplicationConfigurationViewSchema = Type.Object({
   configuration_id: ApplicationConfigurationIdSchema, created_at: Type.String(),
   bun_version: bunVersion,
   startup_timeout_seconds: startupTimeout,
+  delivery_tier: Type.Optional(ApplicationConfigurationDeliveryTierSchema),
   targets: Type.Array(Type.Object({
     name: targetName, kind, hosts,
+    delivery_tier: Type.Optional(ApplicationConfigurationDeliveryTierSchema),
     environment_names: Type.Array(variableName, { maxItems: 128, uniqueItems: true }),
   }, { additionalProperties: false }), { minItems: 1, maxItems: 32 }),
 }, { additionalProperties: false });
+export type ApplicationConfigurationDeliveryTier = Static<typeof ApplicationConfigurationDeliveryTierSchema>;
 export type ApplicationConfiguration = Static<typeof ApplicationConfigurationSchema>;
 export type ApplicationConfigurationWrite = Static<typeof ApplicationConfigurationWriteSchema>;
 export type ApplicationConfigurationView = Static<typeof ApplicationConfigurationViewSchema>;

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Shared helper for building SupaCloud Rust binaries with cargo-zigbuild.
-# Supports:
-#   - *-unknown-linux-musl: zero-glibc static ELF (+crt-static, 2 MiB thread stack)
-#   - *-unknown-linux-gnu:  glibc symbol baseline (default: 2.28)
+# Shared helper for building SupaCloud Rust binaries with cargo-zigbuild,
+# including fully static *-unknown-linux-musl targets and glibc-pinned
+# *-unknown-linux-gnu targets (default baseline: 2.28).
 #
 # Usage (sourced by scripts/build_supacloud_*.sh):
 #   source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
@@ -12,8 +11,7 @@
 #   SUPACLOUD_USE_ZIGBUILD   "true" | "false" | "auto" (default: auto)
 #                            In "auto" mode, uses cargo-zigbuild when both
 #                            `cargo-zigbuild` and `zig` are on PATH and the
-#                            resolved target is *-unknown-linux-musl or
-#                            *-unknown-linux-gnu.
+#                            resolved target is Linux GNU or musl.
 #   SUPACLOUD_GLIBC_VERSION  Minimum glibc symbol ceiling for *-unknown-linux-gnu
 #                            when zigbuild is active (default: 2.28).
 #   SUPACLOUD_MUSL_STACK_SIZE Default pthread stack size in bytes for static musl
@@ -43,7 +41,7 @@ supacloud_should_use_zigbuild() {
             ;;
         true|1|yes|on)
             case "$target" in
-                *-unknown-linux-musl|*-unknown-linux-gnu|*-unknown-linux-gnu.*)
+                *-unknown-linux-gnu|*-unknown-linux-gnu.*|*-unknown-linux-musl)
                     if ! command -v cargo-zigbuild >/dev/null 2>&1 || ! command -v zig >/dev/null 2>&1; then
                         echo "ERROR: SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH" >&2
                         return 2
@@ -57,7 +55,7 @@ supacloud_should_use_zigbuild() {
             ;;
         auto)
             case "$target" in
-                *-unknown-linux-musl|*-unknown-linux-gnu|*-unknown-linux-gnu.*)
+                *-unknown-linux-gnu|*-unknown-linux-gnu.*|*-unknown-linux-musl)
                     command -v cargo-zigbuild >/dev/null 2>&1 && command -v zig >/dev/null 2>&1
                     return $?
                     ;;
@@ -93,10 +91,8 @@ supacloud_configure_musl_rustflags() {
 }
 
 # supacloud_cargo_build <target_or_empty> <cargo_build_args...>
-# Calls either:
-#   - `cargo zigbuild --target <target> ...` for *-unknown-linux-musl (zero-glibc static)
-#   - `cargo zigbuild --target <target>.<glibc> ...` for *-unknown-linux-gnu
-#   - `cargo build [--target <target>] ...` otherwise
+# Calls either `cargo zigbuild --target <target>[.<glibc>] ...` or `cargo build [--target <target>] ...`.
+# musl targets are passed through unchanged; only GNU targets receive the glibc suffix.
 supacloud_cargo_build() {
     local raw_target="$1"
     shift
@@ -121,17 +117,10 @@ supacloud_cargo_build() {
     fi
 
     if [[ "$use_zig" -eq 0 ]]; then
-        if [[ "$effective_target" == *-unknown-linux-musl ]]; then
-            echo "=> Building zero-glibc static musl binary with cargo zigbuild --target ${effective_target}"
-            cargo zigbuild --target "$effective_target" "$@"
-        else
-            local glibc_ver="${SUPACLOUD_GLIBC_VERSION:-2.28}"
-            local zig_target="$effective_target"
-            if [[ "$zig_target" != *.2.* && "$zig_target" != *.3.* ]]; then
-                zig_target="${zig_target}.${glibc_ver}"
-            fi
-            echo "=> Building with cargo zigbuild --target ${zig_target}"
-            cargo zigbuild --target "$zig_target" "$@"
+        local glibc_ver="${SUPACLOUD_GLIBC_VERSION:-2.28}"
+        local zig_target="$effective_target"
+        if [[ "$zig_target" == *-unknown-linux-gnu && "$zig_target" != *.2.* && "$zig_target" != *.3.* ]]; then
+            zig_target="${zig_target}.${glibc_ver}"
         fi
     else
         if [[ -n "$raw_target" ]]; then

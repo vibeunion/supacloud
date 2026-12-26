@@ -8,6 +8,13 @@ export const END_MARKER = "<!-- benchmark-table:end -->";
 
 const ADAPTER_METADATA = [
   {
+    id: "supacloud-stage2-aot",
+    shortLabel: "SupaCloud Stage-2 Native AOT",
+    runtimeTemplate: (meta) => `Bun ${meta.bun} (--compile --aot --trim${meta.stage2AotMib ? `, ${meta.stage2AotMib} MiB` : ""})`,
+    validation: "Compiler .aot.ts static TypeBox AOT",
+    isSupaCloud: true,
+  },
+  {
     id: "supacloud-bun-native-compiled",
     shortLabel: "SupaCloud Native AOT Binary",
     runtimeTemplate: (meta) => `Bun ${meta.bun} (--compile --bytecode --trim${meta.nativeMib ? `, ${meta.nativeMib} MiB` : ""})`,
@@ -20,6 +27,13 @@ const ADAPTER_METADATA = [
     runtimeTemplate: (meta) => `Bun ${meta.bun} (@supacloud/host)`,
     validation: "Compiler static TypeBox Code() AOT",
     isSupaCloud: true,
+  },
+  {
+    id: "aspnet-aot",
+    shortLabel: "ASP.NET Core Native AOT",
+    runtimeTemplate: (meta) => `.NET ${meta.dotnet} NativeAOT (Kestrel${meta.aspnetMib ? `, ${meta.aspnetMib} MiB` : ""})`,
+    validation: "System.Text.Json SourceGen + RDG",
+    isSupaCloud: false,
   },
   {
     id: "elysia-native-contract-bun",
@@ -93,20 +107,26 @@ export function normalizeBenchmarkReport(report, nodeFetchReport) {
   const bun = findRuntime("supacloud-bun-native-aot", "bun", "1.5.0");
   const node = findRuntime("fastify", "node", "24.x");
   const go = cleanRuntimeVersion(report.client?.runtime, "go") || findRuntime("gin-go", "go", "1.27");
+  const dotnet = findRuntime("aspnet-aot", "\\.NET", "10.0");
   const deps = report.dependencies ?? {};
+  const stage2AotMib = report.compiledArtifacts?.["supacloud-stage2-aot"]?.mib;
   const nativeMib = report.compiledArtifacts?.["supacloud-bun-native-compiled"]?.mib;
+  const aspnetMib = report.compiledArtifacts?.["aspnet-aot"]?.mib;
   const ginMib = report.compiledArtifacts?.["gin-go"]?.mib;
   const meta = {
     bun,
     node,
     go,
+    dotnet,
     elysia: deps.elysia ?? "2.0.0-rc.9",
     hono: deps.hono ?? "5.0.5",
     gin: report.adapters?.find((item) => item.id === "gin-go")?.observed?.packageVersions?.gin ?? "1.11.0",
     fastify: deps.fastify ?? "5.12.8",
     nestjs: deps["@nestjs/core"] ?? "12.3.2",
     express: deps.express ?? "5.3.0",
+    stage2AotMib: stage2AotMib ? Number(stage2AotMib).toFixed(2) : null,
     nativeMib: nativeMib ? Number(nativeMib).toFixed(2) : null,
+    aspnetMib: aspnetMib ? Number(aspnetMib).toFixed(2) : null,
     ginMib: ginMib ? Number(ginMib).toFixed(2) : null,
   };
 

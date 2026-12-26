@@ -1,51 +1,50 @@
-# SupaCloud Deployment Profiles
+# Deployment Profiles
 
-SupaCloud supports a simple installation experience while keeping PostgreSQL,
-Supabase-compatible contracts, and component-level operational boundaries.
+[English](deployment-profiles.md) | [简体中文](deployment-profiles.zh-CN.md)
 
-The supported profiles are:
+SupaCloud ships explicit deployment profiles with non-overlapping operational boundaries. Choose the profile that matches your host topology, tenant isolation requirements, and backup/recovery ownership.
 
-| Profile | Use | Database | Runtime |
+## 1. Profile Comparison Matrix
+
+| Profile | Target Workload | Substrate & Runtime Units | Isolation & HA Boundary |
 | --- | --- | --- | --- |
-| `solo` | Small single-node deployments | Podman-managed local PostgreSQL; external databases use the external/Pigsty provider | Podman Quadlet + systemd |
-| `podman` | Explicit `solo` runtime entry | Podman-managed local PostgreSQL; external database units are not yet accepted | Podman Quadlet + systemd |
-| `pigsty` | Enterprise self-hosting and HA | Pigsty/Patroni PostgreSQL | systemd/Pigsty |
-| `cluster` | Multi-node deployments | External HA PostgreSQL or an accepted operator | Kubernetes/OpenShift or another cluster control plane |
+| **`pigsty`** (Primary Production Target) | Multi-project self-hosted platform on dedicated Linux servers | Native systemd + Pigsty `v4.7.0` / PostgreSQL 19 + Pingap + Rust daemons (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`, `realtime-gateway`, `image-gateway`) + per-tenant `supacloud-postrust@<ref>` & `supacloud-gotrue@<ref>` + VictoriaLogs | Per-project DB `supa_<ref>`, HBA `db: samerole` pairing, per-tenant ports (`:310x`/`:410x`), `pgBackRest` PITR; single-host baseline does not claim multi-node HA |
+| **`podman`** (Fresh-Install Single-Node Default) | Small single-node hosts without installing Pigsty | Podman Quadlet (`podman/self-host/quadlet/*.container`) under `supacloud.target` + containerized PostgreSQL 19 + `supacloud-realtime-gateway.service` | Single-node Quadlet containment with local `/var/lib/supacloud` storage; not Gate 2 multi-project Pigsty HBA/pgBackRest evidence |
+| **`solo`** | Single-node systemd host bound to an operator-managed external PostgreSQL 19 | Native systemd control/data-plane units + explicit `--external-db-url` + local JuiceFS/filesystem or bound S3 | Database physical backups, HBA rules, and failover remain owned by the external PostgreSQL operator |
+| **`standalone`** (`crates/standalone`) | Local AI Vibecoding, per-worktree CI tests, and compact single-project edge hosts | Single Rust binary (`supacloud` / `supacloud-standalone`) + private `0700` Unix-socket PostgreSQL + in-process Rust Realtime + embedded `SCR1` Bun worker + `/_studio` | Strictly one project per process (`listen_addresses=''`); state in `.supacloud/`; no multi-project control plane |
+| **`cluster`** (External Handoff Boundary) | Multi-node Kubernetes/OpenShift with managed HA PostgreSQL and S3 | Operator-managed K8s control plane + external Patroni/cloud PG 19 + external S3 | `install.sh` refuses to emulate a cluster via single-node Podman; see [podman-cluster-migration.md](podman-cluster-migration.md) |
 
-An external database must be selected explicitly. The installer never adopts an
-unknown local PostgreSQL process merely because port 5432 is open.
+## 2. Host Configuration & Directory Ownership
 
-The installation plan fixes component versions, providers, secrets, migrations,
-health checks and recovery metadata. `setup.sh` is only the verified bootstrap;
-the Admin installer reconciles the plan and preserves evidence for failed or
-unknown stages.
+| Path | Profile | Owner & Mutability Rule |
+| --- | --- | --- |
+| `/etc/supabase/install.env` | `pigsty` / `solo` | Persisted installer flags (`--ip`, `--domain`, `--s3`, profile); never overwrite with runtime secrets |
+| `/etc/supabase/management-api.env` (`0600` root) | `pigsty` / `solo` | Immutable bootstrap root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, `SECRETS_ENCRYPTION_KEY`, `SUPAOAUTH_BFF_SIGNING_SECRET`, `SUPACLOUD_KMS_*`) |
+| `/etc/supacloud/supacloud.env` (`0600` root) | `podman` | Quadlet root environment and per-component scoped env files (`podman/self-host`) |
+| `/var/lib/supacloud/` | `pigsty` / `podman` | Immutable Pages archives, attested Edge Function bundles, CAS pointers (`.project-release.json`, `active-release.json`, `data-plane-snapshot.json`), and local storage |
+| `<project>/.supacloud/` | `standalone` | Per-worktree Unix-socket PostgreSQL cluster, port lock, dev keys, and `.supacloud/ai-digest.md` |
 
-Operator input is intentionally conditional. `solo` derives component ports,
-internal URLs, service paths, Studio origin and generated keys. An external
-database requires an explicit database URL, and external object storage
-requires its own endpoint and credentials; unused provider settings are not
-requested. Generated `install.env` and `management-api.env` files are runtime
-artifacts, while the onboarding plan remains the operator-facing input.
+## 3. Installation Entrypoints by Profile
 
-The `solo` and `podman` profiles share the same project, identity, migration,
-Storage, Realtime and Management API contracts. Lite remains a separate
-single-project local-first runtime and is not evidence of Full Platform
-production readiness.
+```bash
+# 1. Default single-node Podman Quadlet install (when Pigsty is not requested)
+sudo ./podman/self-host/install.sh \
+  --public-url https://api.example.com \
+  --studio-url https://studio.example.com
 
-The Podman path is a single-node deployment. Production uses Quadlet and systemd;
-`podman compose` is only a migration/development convenience and is not the
-authoritative production format. A successful Podman start or health check does
-not by itself prove production recovery.
+# 2. Full multi-project native systemd + Pigsty v4.7.0 (PostgreSQL 19) install
+curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash
 
-Any historical `docker/` build or migration fixtures retained in the repository
-are not supported installation entrypoints. New installations do not install
-Docker, Docker Compose, or the `podman-docker` compatibility layer.
+# 3. Air-gapped Linux host (bundled PG 19 or --external-db-url)
+sudo ./supacloud-offline-v<version>-linux-amd64.run -- \
+  --ip 10.20.30.40 \
+  --domain api.internal.example
 
-Podman Pods do not provide cross-node scheduling, service discovery, rolling
-updates or persistent-volume orchestration. Cluster deployments should use
-Kubernetes/OpenShift (or another explicit cluster control plane); SupaCloud can
-publish Helm/Kustomize resources while keeping PostgreSQL and object storage under
-their own HA providers.
+# 4. Single-file Standalone runtime (local worktree or single-project host)
+./dist/supacloud start --project-dir .
+```
 
-See the [Chinese deployment profile guide](deployment-profiles.zh-CN.md) for the
-provider boundaries, migration alternatives and acceptance scenarios.
+## 4. Resource Sizing & Transition Rules
+
+- **Minimum Host Sizing (`pigsty` multi-project)**: At least 4 vCPU, 8–16 GiB RAM, and low-latency NVMe/SSD storage sized for `supa_<ref>` databases, `pgBackRest` local staging/WAL, and VictoriaLogs retention.
+- **No In-Place Profile Mixing**: Never run `podman` Quadlet database containers and native `pigsty` PostgreSQL systemd units on the same server. Transitioning from `standalone` or `podman` to `pigsty` or `cluster` follows the quiesced logical dump, object sync, and DNS cutover runbook in [podman-cluster-migration.md](podman-cluster-migration.md).

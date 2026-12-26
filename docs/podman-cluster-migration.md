@@ -1,29 +1,29 @@
-# Podman Single-Node to Cluster Migration
+# Podman Single-Node Boundary & Cluster Handoff
 
-Podman is the single-node container runtime and OCI build tool. A Podman Pod is
-not a cross-node scheduler and does not provide service discovery, rolling
-updates, rescheduling, or persistent-volume orchestration.
+SupaCloud's `podman` deployment profile manages a single Linux host using systemd Quadlet units (`podman/self-host`). It is deliberately scoped to single-node operation; `scripts/lib/deployment_profile.sh` refuses to emulate a multi-node `cluster` profile with single-host Podman containers.
 
-Production single-node deployments use Podman Quadlet and systemd. Each
-SupaCloud component retains its own container, data directory, health check and
-restart boundary; a systemd target provides the one-command lifecycle surface.
+## 1. What the `podman` Single-Node Profile Owns
 
-Multi-node deployments use Kubernetes/OpenShift or another explicit cluster
-control plane. SupaCloud should publish Helm/Kustomize resources for stateless
-Management API, Edge Runtime, Worker and Realtime services, ingress/TLS,
-ServiceAccounts, probes, disruption budgets, resource quotas and migration Jobs.
+- Systemd-supervised Quadlet container units on one Linux host without modifying host-wide Pigsty/Patroni packages.
+- Local containerized PostgreSQL 19 (or an explicit external PostgreSQL URI) plus local volume or bound S3 object storage.
+- Standard `supacloud` project CLI and `supacloud-admin` HTTP operations within a single-host fault domain.
 
-PostgreSQL, queues and object storage remain external HA providers or accepted
-operators. Moving application containers into a cluster does not turn a local
-volume into a durable database or object-store cluster.
+It **does not** provide multi-node container scheduling, automatic cross-host failover, distributed storage replication, or Gate 2 multi-project Pigsty HBA `samerole` isolation evidence.
 
-The migration path is: validate Podman images and Quadlet on one node, push
-digest-pinned images to a registry, export project configuration and recovery
-metadata, deploy stateless services into an isolated namespace, restore database
-and objects, run forward migrations, verify Supabase-compatible contracts and
-SupaCloud receipts/audit, then switch ingress traffic.
+## 2. Preconditions for Moving to `pigsty` or `cluster`
 
-`podman kube generate` is useful as a migration draft only. It is not a
-production Helm/Kustomize replacement or evidence of database recovery.
+Transition off `podman` single-node when you require multi-host database HA, dedicated per-project `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` systemd isolation, or Kubernetes/OpenShift horizontal worker scaling.
 
-See the [Chinese migration guide](podman-cluster-migration.zh-CN.md).
+Prepare the target environment before scheduling cutover:
+
+1. **Accepted Database Provider**: A verified Pigsty `v4.7.0` / PostgreSQL 19 cluster (with `ensure_pigsty_tenant_hba_rule` applied) or an external HA PostgreSQL 19 cluster with `pgvector`, `pgmq`, and logical replication enabled.
+2. **Durable Object Storage**: Shared S3-compatible storage (or per-project S3 bindings) reachable from all target data-gateway and image-gateway nodes.
+3. **Secret Encryption Key Continuity**: Export and securely transfer `SECRETS_ENCRYPTION_KEY` (or KMS envelope configuration) so `enc:v1:` / `enc:v2:` tenant credentials decrypt cleanly on the target control plane.
+
+## 3. Quiesced Handoff Sequence
+
+1. **Freeze Mutations**: Enable maintenance quiesce (`SUPACLOUD_CUTOVER_QUIESCED=1` or gateway read-only window) and drain in-flight `worker-supervisor` background tasks and PGMQ queues.
+2. **Logical Database & Metadata Dump**: Run a consistent `pg_dump` (custom format) for the control-plane metadata database and each `supa_<ref>` tenant database; verify schema and migration ledger checksums on the target PostgreSQL 19 cluster.
+3. **Object & Release Artifact Sync**: Sync Storage buckets, immutable Edge Function bundles, and active Pages archives to the target storage substrate, preserving `.project-release.json` and `active-release.json` digests.
+4. **Target Control & Data Plane Verification**: Start `platformd`, `opsd`, `data-gateway`, and `worker-supervisor` against the target substrate, reconcile tenant snapshots, and run authenticated REST, Auth, Storage, Functions, and cross-tenant denial probes before switching DNS.
+5. **Decommission Quadlet Host**: Keep the stopped Podman host snapshot read-only through one full business verification cycle before retiring local volumes.

@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { tryRunNativeProjectCli } from "./native-cli";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { optional, stringEnum, validateToolArguments } from "./shared/schema";
 import { cliToolResultIsError, parseCliToolArgs, runCli } from "./shared/cli";
@@ -360,7 +361,7 @@ DEFAULT CONTEXT
   Run \`${preferredCommand} login\` once to store credentials in ~/.config/supacloud/credentials.json,
   and \`${preferredCommand} link\` inside a project directory to save non-secret defaults in supacloud.json.
   Without a selector, the CLI automatically walks up to find supacloud.json and merges
-  your saved login session, named environment, or legacy .env.
+  your saved login session or named environment.
   In CI, set SUPACLOUD_API_TOKEN (plus supacloud.json, or SUPACLOUD_API_URL + SUPACLOUD_PROJECT_REF).
   Application status accepts SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
 
@@ -1183,11 +1184,22 @@ async function main() {
     await runCli(cliTools, args, { commandName });
 }
 
-const _nativeCliStatus = tryRunNativeProjectCli(process.argv.slice(2));
-if (_nativeCliStatus !== null) {
-    process.exit(_nativeCliStatus);
+function isDirectRun(): boolean {
+    if (!process.argv[1]) return false;
+    try {
+        return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+    } catch {
+        return false;
+    }
 }
-main().catch((error) => {
-    console.error(`${commandName} failed:`, error);
-    process.exitCode = 1;
-});
+
+if (isDirectRun()) {
+    const _nativeCliStatus = tryRunNativeProjectCli(process.argv.slice(2));
+    if (_nativeCliStatus !== null) {
+        process.exit(_nativeCliStatus);
+    }
+    main().catch((error) => {
+        console.error(`${commandName} failed:`, error);
+        process.exitCode = 1;
+    });
+}

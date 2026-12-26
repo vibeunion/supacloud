@@ -1,5 +1,6 @@
 use super::physical::*;
 use super::*;
+use base64::Engine as _;
 
 pub(super) fn apply_download_disposition(
     out_headers: &mut HeaderMap,
@@ -17,6 +18,35 @@ pub(super) fn apply_download_disposition(
     }
 }
 
+fn encode_filter_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn sanitize_filter_token(raw: &str, allowed: impl Fn(u8) -> bool, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .bytes()
+        .filter(|byte| allowed(*byte))
+        .take(64)
+        .map(|byte| byte as char)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool) -> Option<String> {
     if info_only {
         return Some("/meta/".to_owned());
@@ -27,6 +57,14 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
     let mut resize = "cover".to_owned();
     let mut quality: Option<u32> = None;
     let mut format: Option<String> = None;
+    let mut blur_sigma: Option<String> = None;
+    let mut watermark_text: Option<(String, String, String, String, String, u32)> = None;
+    let mut text: Option<String> = None;
+    let mut text_x = "center".to_owned();
+    let mut text_y = "bottom".to_owned();
+    let mut font = "sans bold 14".to_owned();
+    let mut color = "white".to_owned();
+    let mut opacity_percent: u32 = 30;
     let mut has_any = false;
 
     for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
@@ -57,11 +95,77 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
                 }
                 has_any = true;
             }
+            "sigma" | "blur" => {
+                if let Ok(sigma) = v.trim().parse::<f64>() {
+                    if sigma.is_finite() && sigma > 0.0 {
+                        blur_sigma = Some(
+                            format!("{:.3}", sigma.clamp(0.1, 100.0))
+                                .trim_end_matches('0')
+                                .trim_end_matches('.')
+                                .to_owned(),
+                        );
+                    }
+                }
+                has_any = true;
+            }
+            "text" | "watermark" | "wm" | "wm_text" => {
+                if !v.is_empty() {
+                    text = Some(v.to_string());
+                }
+                has_any = true;
+            }
+            "text_x" | "wm_dx" => {
+                text_x = sanitize_filter_token(
+                    &v,
+                    |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'),
+                    "center",
+                );
+            }
+            "text_y" | "wm_dy" => {
+                text_y = sanitize_filter_token(
+                    &v,
+                    |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'),
+                    "bottom",
+                );
+            }
+            "font" => {
+                font = sanitize_filter_token(
+                    &v,
+                    |b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-' | b'.'),
+                    "sans bold 14",
+                );
+            }
+            "text_color" | "color" => {
+                color = sanitize_filter_token(
+                    &v,
+                    |b| b.is_ascii_alphanumeric() || matches!(b, b'#'),
+                    "white",
+                );
+            }
+            "opacity" | "wm_opacity" => {
+                if let Ok(value) = v.trim().parse::<f64>() {
+                    if value.is_finite() {
+                        let normalized = if value > 1.0 { value / 100.0 } else { value };
+                        opacity_percent = (normalized.clamp(0.0, 1.0) * 100.0).round() as u32;
+                    }
+                }
+            }
             _ => {}
         }
     }
     if !has_any {
         return None;
+    }
+    if let Some(raw_text) = text {
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_text.as_bytes());
+        watermark_text = Some((
+            format!("b64:{encoded}"),
+            text_x,
+            text_y,
+            font,
+            color,
+            opacity_percent,
+        ));
     }
 
     let mut segs = Vec::new();
@@ -70,9 +174,6 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
     if w > 0 || h > 0 {
         match resize.as_str() {
             "contain" => segs.push(format!("fit-in/{w}x{h}")),
-            "fill" => {
-                segs.push(format!("{w}x{h}"));
-            }
             _ => segs.push(format!("{w}x{h}")),
         }
     }
@@ -85,6 +186,25 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
     }
     if let Some(fmt) = format {
         filters.push(format!("format({fmt})"));
+    }
+    if let Some(sigma) = blur_sigma {
+        filters.push(format!("blur({sigma})"));
+    }
+    if let Some((text_value, x, y, font, color, opacity)) = watermark_text {
+        let args = [
+            encode_filter_arg(&text_value),
+            encode_filter_arg(&x),
+            encode_filter_arg(&y),
+            encode_filter_arg(&font),
+            encode_filter_arg(&color),
+            opacity.to_string(),
+            String::new(),
+            "0".to_owned(),
+            "low".to_owned(),
+            "false".to_owned(),
+            "word".to_owned(),
+        ];
+        filters.push(format!("text({})", args.join(",")));
     }
     if !filters.is_empty() {
         segs.push(format!("filters:{}", filters.join(":")));
@@ -310,22 +430,7 @@ pub async fn serve_native_object_download(
         };
         let (active_store, head_meta) = match target.primary_store.head(&obj_path).await {
             Ok(m) => (&target.primary_store, m),
-            Err(_) => {
-                if let Some(ref legacy) = target.legacy_store {
-                    match legacy.head(&obj_path).await {
-                        Ok(m) => (legacy, m),
-                        Err(_) => {
-                            return storage_err(
-                                StatusCode::NOT_FOUND,
-                                "NotFound",
-                                "Object not found",
-                            )
-                        }
-                    }
-                } else {
-                    return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
-                }
-            }
+            Err(_) => return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found"),
         };
         let total_len = head_meta.size;
         let etag_val = etag
@@ -499,5 +604,27 @@ pub(super) async fn invoke_image_gateway_transform(
             "TransformUnavailable",
             format!("Media transform service unavailable: {e}"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_blur_and_watermark_transform_paths() {
+        let blur =
+            build_thumbor_transform_path(Some("sigma=10&quality=60"), false).expect("blur path");
+        assert!(blur.contains("quality(60)"));
+        assert!(blur.contains("blur(10)"));
+        let watermark = build_thumbor_transform_path(
+            Some("text=SupaCloud&font=sans%20bold%2014&opacity=0.3&quality=85"),
+            false,
+        )
+        .expect("watermark path");
+        assert!(watermark.contains("quality(85)"));
+        assert!(watermark.contains("text(b64%3A"));
+        assert!(watermark.contains("sans%20bold%2014"));
+        assert!(watermark.contains(",30,"));
     }
 }

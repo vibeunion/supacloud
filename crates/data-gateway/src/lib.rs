@@ -7,6 +7,7 @@ pub mod data_kernels;
 pub mod frontend_plane;
 pub mod function_auth;
 pub mod gateway;
+pub mod legacy_storage_compat_routes;
 pub mod locks;
 pub mod pgredis;
 pub mod sdk_proxy;
@@ -16,6 +17,7 @@ pub mod storage_engine;
 pub mod storage_plane;
 pub mod storage_security;
 pub mod storage_security_routes;
+pub mod storage_transform_routes;
 
 fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
     #[cfg(unix)]

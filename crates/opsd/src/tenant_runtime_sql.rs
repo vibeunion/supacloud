@@ -642,6 +642,17 @@ pub async fn ensure_auth_schema(
             .await?;
         }
     }
+    run_tenant_psql_or_throw(
+        admin_conn,
+        &[
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            "GRANT pg_use_reserved_connections TO supabase_auth_admin",
+        ],
+        "ensure GoTrue reserved connection access",
+    )
+    .await?;
 
     let users_out = run_tenant_psql_or_throw(
         admin_conn,

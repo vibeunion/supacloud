@@ -138,7 +138,7 @@ export const Receipt = Type.Object({ status: Type.Literal("confirmed"), result: 
 export class UpdateWebhook {}
 @Controller("/webhooks")
 export class WebhookController {
-  @Post("/update", { body: Input, response: Receipt, command: UpdateWebhook })
+  @Post("/update", { body: Input, responses: { 200: Receipt }, command: UpdateWebhook })
   update(@Body() input: unknown): never { throw new Error("Persistent adapter required"); }
 }
 @Module({ name: "webhook", controllers: [WebhookController], commands: [UpdateWebhook] })

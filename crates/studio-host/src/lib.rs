@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cli_auth_flows;
 pub mod config;
 pub mod grafana_proxy;
 pub mod mcp_server;
@@ -10,6 +11,9 @@ pub mod server;
 pub mod static_assets;
 pub mod studio_auth;
 pub mod ws_bus;
+
+#[cfg(test)]
+mod parity_contract_tests;
 
 pub use config::{
     resolve_web_console_dir, StudioHostConfig, DEFAULT_STUDIO_HOST_BIND,
@@ -344,6 +348,16 @@ mod tests {
             .unwrap();
         assert_eq!(m_unauth.status(), 401);
 
+        let v_ok: serde_json::Value = client
+            .get(format!("{}/version", harness.base_url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(v_ok["postgres_baseline"], "19");
+
         let m_ok = client
             .get(format!("{}/metrics", harness.base_url))
             .bearer_auth("metrics-scrape-token")
@@ -351,11 +365,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(m_ok.status(), 200);
-        assert!(m_ok
-            .text()
-            .await
-            .unwrap()
-            .contains("supacloud_studio_host_requests_total"));
+        let metrics_text = m_ok.text().await.unwrap();
+        assert!(metrics_text.contains("supacloud_studio_host_requests_total"));
+        assert!(metrics_text.contains("supacloud_management_http_requests_total"));
+        assert!(metrics_text.contains("supacloud_management_http_errors_total"));
+        assert!(metrics_text.contains("supacloud_management_http_request_duration_ms_bucket"));
 
         // ACME HTTP-01 challenge
         let acme_ok = client

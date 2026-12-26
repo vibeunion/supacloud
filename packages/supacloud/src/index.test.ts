@@ -246,6 +246,55 @@ describe("supacloud dispatcher", () => {
         expect(message).toContain("@supacloud/cli 未安装");
         expect(fetchCalls).toBe(0);
     });
+
+    test("resolveNativeUmbrellaBinary prefers native Rust by default outside test mode and honors opt-outs", async () => {
+        const { chmodSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+        const { resolveNativeUmbrellaBinary } = await import("./index");
+        const tempBinDir = mkdtempSync(join(tmpdir(), "supacloud-native-umbrella-"));
+        try {
+            const fakeCli = join(tempBinDir, "supacloud-cli");
+            const fakeAdmin = join(tempBinDir, "supacloud-admin");
+            mkdirSync(tempBinDir, { recursive: true });
+            writeFileSync(fakeCli, "#!/usr/bin/env sh\nexit 0\n");
+            writeFileSync(fakeAdmin, "#!/usr/bin/env sh\nexit 0\n");
+            chmodSync(fakeCli, 0o755);
+            chmodSync(fakeAdmin, 0o755);
+
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, { PATH: tempBinDir, NODE_ENV: "production" }),
+            ).toEqual({ command: fakeCli, prefixArgs: [] });
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.admin, { PATH: tempBinDir }),
+            ).toEqual({ command: fakeAdmin, prefixArgs: [] });
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, {
+                    PATH: tempBinDir,
+                    NODE_ENV: "test",
+                }),
+            ).toBeNull();
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, {
+                    PATH: tempBinDir,
+                    SUPACLOUD_FORCE_LEGACY: "true",
+                }),
+            ).toBeNull();
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, {
+                    PATH: tempBinDir,
+                    SUPACLOUD_PREFER_NATIVE_UMBRELLA: "false",
+                }),
+            ).toBeNull();
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, {
+                    PATH: tempBinDir,
+                    NODE_ENV: "test",
+                    SUPACLOUD_PREFER_NATIVE_UMBRELLA: "true",
+                }),
+            ).toEqual({ command: fakeCli, prefixArgs: [] });
+        } finally {
+            rmSync(tempBinDir, { recursive: true, force: true });
+        }
+    });
 });
 
 // Exercise the executable boundary, not just the launch-plan helpers under Bun.

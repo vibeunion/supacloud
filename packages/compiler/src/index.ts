@@ -128,6 +128,7 @@ export type {
   AotTrustSelectorInspection,
   AspectInspectionReport,
   AspectOperationInspection,
+  DoctorProjectOptions,
   GovernanceUpgradeAssessment,
 } from "./inspect";
 export { computeContractStageSignature, createSemanticSnapshot, createProjectSemanticSnapshot, diffSemanticSnapshots, diagnoseSemanticConflicts, createSemanticLens, parseSemanticSnapshot } from "./semantic";
@@ -223,7 +224,12 @@ export {
   compileOptionsFromConfig,
   defineSupacloudConfig,
   loadSupacloudConfig,
+  lowerControllerFabricsFromGraph,
+  lowerFabricsConfig,
+  lowerModuleFabricsFromGraph,
+  mergeLoweredFabricsIntoOptions,
   resolveAotGovernanceProfile,
+  resolveEffectiveAotGovernanceProfile,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
@@ -240,18 +246,39 @@ export {
 } from "./profiles";
 export type {
   AotGovernanceProfile,
+  PublishAotSetting,
   ApplicationGraph,
+  AspectDeclaredBy,
+  AspectEligibilityConfig,
+  AspectOptionsStrategy,
+  AspectOrderConfig,
   AspectPolicyConfig,
   AspectPolicyMatchConfig,
   AspectPolicyTarget,
   AspectRefNode,
+  AspectRuleConfig,
+  AspectRulesMap,
   AspectSkipNode,
+  CodeMetricsThresholdsConfig,
+  ControllerFabricNode,
+  ControllerFabricVerifyNode,
+  ControllerFabricWeaveNode,
+  DiagnosticSuppressionNode,
+  FabricConfig,
+  FabricVerifyConfig,
+  FabricWeaveConfig,
+  ModuleFabricImporterNode,
+  ModuleFabricNode,
+  ModuleFabricScope,
+  ModuleFabricVerifyNode,
+  ModuleFabricWeaveNode,
+  NamingConventionsConfig,
+  RebacOperationContractNode,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,
   CommandNode,
   CompileOptions,
-  CompilerHostTarget,
   CompilerIncrementalStage,
   CompilerStageCache,
   DatabaseGovernanceOptions,
@@ -287,7 +314,12 @@ export type {
   QueryNode,
   RouteNode,
   Scope,
+  AspectEffectKind,
+  AspectSemanticRole,
+  AspectTargetContractConfig,
   SliceHygieneOptions,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
   StaticAspectRefSpec,
   TokenKind,
   TypeSafetyOptions,
@@ -358,6 +390,7 @@ export {
   generateModelSchemasFromCatalog,
   generateRestTypesFromCatalog,
   generateSlicesRegistryFromGraph,
+  generateSqlRowMappersFromCatalog,
   generateTypedCommandTxFromCatalog,
   verifyGeneratedModelMatchesZModel,
 } from "./data-catalog-generators";
@@ -444,6 +477,7 @@ export type {
   ArchitectureRule,
   EnvSchemaConfig,
   EnvVarRule,
+  NamingConventionTarget,
   SourceTextFile,
 } from "./architecture-governance";
 export { SLICE_HYGIENE_DIAGNOSTIC_CODES, lintSliceHygiene } from "./slice-hygiene";
@@ -473,16 +507,111 @@ export type {
   SkippedAspectAxiom,
   TrustAxiomsManifest,
 } from "./trust-axioms";
-export { matchesAspectPolicy, resolveDefaultAspects } from "./default-aspects";
+export {
+  REBAC_ASPECT_NAMES,
+  resolveOperationRebacInspection,
+  tryParseZModelRebacSpec,
+  validateRebacOperationContracts,
+  validateRebacZModelCatalog,
+} from "./rebac-governance";
+export type { OperationRebacInspection } from "./rebac-governance";
+export {
+  renderImagePresetsModule,
+  renderStorageBucketsModule,
+  validateInfraDeepGovernance,
+  validateInfraOperationContracts,
+} from "./infra-governance";
+export type {
+  CacheGovernanceOptions,
+  ImagePresetFormat,
+  ImagePresetResizeMode,
+  ImagePresetSpec,
+  ImagePresetWatermarkSpec,
+  InfraOperationValidationOptions,
+  QueueGovernanceOptions,
+  StorageBucketContractSpec,
+} from "./infra-governance";
+export {
+  BUILTIN_ASPECT_FACTORY_NAMES,
+  BUILTIN_ASPECT_INTRINSIC_META,
+  OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES,
+  extractStaticAspectJsonLiteral,
+  extractStaticAspectMetadataForSpec,
+  extractStaticAspectMetadataFromDeclarationOrExpression,
+  extractStaticAspectMetadataFromExpression,
+  isStaticAspectBuilderCall,
+  isStaticAspectFactoryBuilderCall,
+} from "./aspect-metadata-ast";
+export type { ExtractedStaticAspectMetadata } from "./aspect-metadata-ast";
+export {
+  classifyAspectPipelineExecutionMode,
+  formatAspectTestSnapshot,
+  runAspectTestScenario,
+} from "./aspect-testing";
+export type {
+  AspectPipelineExecutionMode,
+  AspectTestControllerFabricSummary,
+  AspectTestModuleFabricSummary,
+  AspectTestScenarioInput,
+  AspectTestScenarioResult,
+  AspectTestTargetReport,
+  AspectTestWovenAspectReport,
+} from "./aspect-testing";
+export {
+  matchAspectWildcardPattern,
+  matchesAspectPolicy,
+  resolveDefaultAspects,
+} from "./default-aspects";
+export {
+  formatAspectDiffText,
+  materializeProjectAspects,
+  renderAspectDiffPreview,
+  verifyAspectDivorceEquivalence,
+} from "./aspect-diff";
+export type {
+  AspectDiffEntry,
+  AspectDiffReport,
+  MaterializeAspectsOptions,
+  MaterializeAspectsResult,
+  MaterializedAspectFile,
+} from "./aspect-diff";
+export {
+  CONTRACT_CODEGEN_DIAGNOSTIC_CODES,
+  compileContractValidator,
+  renderContractsModule,
+  validateContractsAgainstGraph,
+} from "./contract-codegen";
+export type {
+  CompiledContractValidatorArtifact,
+  ContractFieldPrimitiveKind,
+  ContractFieldRuleSpec,
+  ContractTargetBinding,
+  ContractValidatorSpec,
+} from "./contract-codegen";
 export { runDeepGovernanceChecks } from "./deep-governance";
+export {
+  inspectProjectAotDependencies,
+  isHardAotRuntimeBlockerPackage,
+  lintAotDependencyCompatibility,
+} from "./aot-compat-lint";
+export type {
+  AotDependencyBlockerKind,
+  AotDependencyClassification,
+  AotDependencyInspectionEntry,
+  AotDependencyPolicyConfig,
+} from "./aot-compat-lint";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
   extractStaticSqlQueriesFromSource,
   hashSqlQuery,
   normalizeSqlForPrepareHash,
+  pgParamTypeToTsType,
+  pgTypeOidToTsType,
+  renderTypedSqlQueriesModule,
   verifySqlQueriesAgainstPostgres,
 } from "./sql-prepare-verify";
 export type {
+  RenderTypedSqlQueriesOptions,
   SqlPrepareCacheDocument,
   SqlPrepareCacheEntry,
   SqlPrepareColumnMeta,
@@ -614,24 +743,39 @@ export {
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
   bundleStage1AotArtifact,
+  checkBunAotCompatibility,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
+  derivePgoOptimizedDeliveryBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
+  explainBunAotSlowPaths,
+  normalizePgoOrderForSandboxEntry,
+  parseBunAotExplainJsonOutput,
   probeBunToolchainAbi,
   resolveAotDeliveryTier,
 } from "./standalone-binary";
 export type {
   AotDeliveryTier,
   AotDeliveryTierDefaults,
+  BunAotAccessStats,
+  BunAotCallStats,
+  BunAotCheckOptions,
+  BunAotCheckResult,
+  BunAotExplainOptions,
+  BunAotExplainReport,
+  BunAotSlowPathCause,
   BunRuntimeAbiDescriptor,
   BunRuntimeLibc,
   BunToolchainAttestation,
   DerivedDeliveryBinaryArtifact,
+  PgoDerivedDeliveryBinaryArtifact,
   Stage1AotBundleArtifact,
   Stage1AotBundleOptions,
   Stage2DerivedBinaryOptions,
+  Stage2PgoDeriveOptions,
+  Stage2PgoWarmupContext,
   StandaloneBunBinaryArtifact,
   StandaloneBunBinaryErrorCode,
   StandaloneBunBinaryOptions,
@@ -760,3 +904,74 @@ export type {
   ViteDevServerLike,
   ViteUserConfigInputLike,
 } from "./vite-plugin";
+export {
+  scanAspectImmutability,
+  scanUnusedProjectStaticAspects,
+} from "./aspect-immutability";
+export type { UnusedStaticAspectScanInput } from "./aspect-immutability";
+export type { ArchitectureLayerSpec } from "./architecture-governance";
+export {
+  applyContractRuleAtRelativePath,
+  applyContractRuleToJsonSchema,
+  collectEffectiveContractSpecs,
+  contractAspectExportName,
+  deepMergeJsonSchemaConstraints,
+  resolveAutoWovenContractRefsForGraph,
+  resolveRouteContractProjection,
+} from "./contract-codegen";
+export type {
+  ResolvedAutoWovenContracts,
+  ResolvedRouteContractProjection,
+} from "./contract-codegen";
+export {
+  computeApplicationCodeMetrics,
+  countEffectiveLinesOfCode,
+  lintCodeMetricsThresholds,
+} from "./code-metrics";
+export type {
+  ApplicationCodeMetricsReport,
+  ClassCodeMetrics,
+  CodeMetricsRuleInput,
+  ModuleCodeMetrics,
+  OperationCodeMetrics,
+} from "./code-metrics";
+export {
+  SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES,
+  applyDiagnosticSuppressions,
+  graphHasDiagnosticSuppressions,
+  isDiagnosticCodeSuppressible,
+} from "./diagnostic-suppressions";
+export { expandCanonicalTokenAliases } from "./di-resolution";
+export { KNOWN_ZERO_EVAL_PACKAGE_SHIMS } from "./zero-eval-package-shims";
+export type { ZeroEvalPackageShimSpec } from "./zero-eval-package-shims";
+export {
+  AOT_ES3_NATIVE_SHIM_REGISTRY,
+  AOT_ESM_FIRST_CONDITIONS,
+  AOT_SHIM_NAMESPACE,
+  AOT_WEBCRYPTO_NAMESPACE,
+  BACKEND_LEGACY_AOT_PACKAGE_CATALOG,
+  applyAotCompatSourceTransforms,
+  createAotCompatBundlerPlugin,
+  resolveAotNativeShimByPath,
+  resolveAotNativeShimBySpecifier,
+  scanLegacyAotPackageAndCjsViolations,
+  scanMonomorphicShapeViolations,
+} from "./aot-compat-registry";
+export type {
+  AotCompatAppliedRecord,
+  AotNativeShimSpec,
+  CreateAotCompatBundlerPluginOptions,
+  LegacyAotImportAutofixKind,
+  LegacyAotPackageAutofix,
+  LegacyAotPackageCategory,
+  LegacyAotPackageReplacementSpec,
+  LegacyAotViolation,
+  MonomorphicShapeViolation,
+  ScanLegacyAotPackageInput,
+  ScanMonomorphicShapeInput,
+} from "./aot-compat-registry";
+export { compileCanonicalObjectMaterializer } from "./typebox-aot";
+export type {
+  CanonicalObjectMaterializerOptions,
+  CompiledCanonicalObjectMaterializer,
+} from "./typebox-aot";

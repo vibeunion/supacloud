@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -307,7 +309,7 @@
 
   {#if isLoading}
     <div class="flex items-center justify-center py-24">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={32} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if project}
     <div class="space-y-6">
@@ -320,24 +322,21 @@
         >
           <label class="block space-y-1.5">
             <span class="text-xs font-medium text-muted-foreground">{$t("Settings.project_name")}</span>
-            <input
+            <Input
               bind:value={generalName}
               required
-              maxlength="100"
-              class="w-full px-3 py-2 rounded-md border bg-background text-sm"
-              disabled={actionInProgress !== null}
-            />
+              maxlength={100}
+              class="w-full text-sm"
+              disabled={actionInProgress !== null} />
           </label>
-          <button
-            type="submit"
-            class="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-brand text-white text-sm font-medium disabled:opacity-50"
-            disabled={actionInProgress !== null || !generalName.trim()}
-          >
+          <Button type="submit"
+
+            disabled={actionInProgress !== null || !generalName.trim()}>
             {#if actionInProgress === "general"}
               <Loader2 size={14} class="animate-spin" />
             {/if}
             {$t("ProjectSettings.save")}
-          </button>
+          </Button>
         </form>
       </div>
 
@@ -401,47 +400,41 @@
               {$t("ProjectSettings.routing_description")}
             </p>
           </div>
-          <button
-            onclick={saveRoutingSettings}
-            disabled={routingMutation.isPending}
-            class="px-4 py-2 text-sm font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50 flex items-center gap-2"
-          >
+          <Button type="button" onclick={saveRoutingSettings}
+            disabled={routingMutation.isPending}>
             {#if routingMutation.isPending}
               <Loader2 size={14} class="animate-spin" />
             {/if}
             {$t("ProjectSettings.save")}
-          </button>
+          </Button>
         </div>
 
         <div class="grid gap-4 md:grid-cols-3">
           <label class="space-y-2">
             <span class="text-xs text-muted-foreground">{$t("ProjectSettings.custom_domain")}</span>
-            <input
+            <Input
               type="text"
               bind:value={customDomainInput}
               placeholder={$t("ProjectSettings.domain_example")}
-              class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 font-mono"
-            />
+              class="w-full text-sm focus:ring-ring/50 font-mono" />
           </label>
 
           <label class="space-y-2">
             <span class="text-xs text-muted-foreground">{$t("ProjectSettings.api_domain")}</span>
-            <input
+            <Input
               type="text"
               bind:value={apiDomainInput}
               placeholder="e.g. api.example.com"
-              class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 font-mono"
-            />
+              class="w-full text-sm focus:ring-ring/50 font-mono" />
           </label>
 
           <label class="space-y-2">
             <span class="text-xs text-muted-foreground">{$t("ProjectSettings.studio_domain")}</span>
-            <input
+            <Input
               type="text"
               bind:value={studioDomainInput}
               placeholder="e.g. studio.example.com"
-              class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 font-mono"
-            />
+              class="w-full text-sm focus:ring-ring/50 font-mono" />
           </label>
         </div>
       </div>
@@ -499,14 +492,13 @@
           <div class="space-y-3">
             <p class="text-xs text-muted-foreground">{$t("ProjectSettings.domain_bind_description")}</p>
             <div class="flex gap-2">
-              <input type="text" bind:value={newDomain} placeholder="e.g. api.example.com"
-                class="flex-1 px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 font-mono"
+              <Input type="text" bind:value={newDomain} placeholder="e.g. api.example.com"
+                class="flex-1 text-sm focus:ring-ring/50 font-mono"
                 onkeydown={(e: KeyboardEvent) => e.key === 'Enter' && addDomain()} />
-              <button onclick={addDomain} disabled={domainLoading || !newDomain.trim()}
-                class="px-4 py-2 text-sm font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50 flex items-center gap-2">
+              <Button type="button" onclick={addDomain} disabled={domainLoading || !newDomain.trim()}>
                 {#if domainLoading}<Loader2 size={14} class="animate-spin" />{/if}
                 {$t("ProjectSettings.add_domain")}
-              </button>
+              </Button>
             </div>
             {#if domainError}
               <p class="text-xs text-destructive flex items-center gap-1"><XCircle size={12} /> {domainError}</p>
@@ -563,11 +555,10 @@
       <div class="border rounded-xl bg-card p-6 space-y-4">
         <h2 class="text-lg font-semibold">{$t("ProjectSettings.project_actions")}</h2>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <button onclick={restartProject} disabled={!!actionInProgress}
-            class="flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
+          <Button type="button" onclick={restartProject} disabled={!!actionInProgress}>
             {#if actionInProgress === "restart"}<Loader2 size={16} class="animate-spin" />{:else}<RotateCw size={16} />{/if}
             {$t("ProjectSettings.restart_project")}
-          </button>
+          </Button>
           {#if (project as Record<string, unknown>)?.status === "active"}
             <button onclick={pauseProject} disabled={!!actionInProgress}
               class="flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold rounded-lg border border-amber-500 text-amber-600 hover:bg-amber-500/10 transition-colors disabled:opacity-50">

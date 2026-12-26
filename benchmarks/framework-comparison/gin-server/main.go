@@ -25,29 +25,42 @@ type echoBody struct {
 
 func main() {
 	port := flag.Int("port", 0, "listen port")
+	mode := flag.String("mode", "http", "benchmark mode: http or db-auth")
 	flag.Parse()
 
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
-	router.GET("/json", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true, "value": 42})
-	})
-	router.GET("/params/:id", func(c *gin.Context) {
-		var params pathParams
-		if err := c.ShouldBindUri(&params); err != nil {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Validation failed"})
-			return
+
+	var cleanup func()
+	if *mode == "db-auth" {
+		var err error
+		cleanup, err = registerDbAuthRoutes(router)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "id": params.ID})
-	})
-	router.POST("/echo", func(c *gin.Context) {
-		var body echoBody
-		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Validation failed"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "value": body.Value, "label": body.Label})
-	})
+		defer cleanup()
+	} else {
+		router.GET("/json", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{"ok": true, "value": 42})
+		})
+		router.GET("/params/:id", func(c *gin.Context) {
+			var params pathParams
+			if err := c.ShouldBindUri(&params); err != nil {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Validation failed"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "id": params.ID})
+		})
+		router.POST("/echo", func(c *gin.Context) {
+			var body echoBody
+			if err := c.ShouldBindJSON(&body); err != nil {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Validation failed"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "value": body.Value, "label": body.Label})
+		})
+	}
 
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {

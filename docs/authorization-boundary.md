@@ -1,123 +1,73 @@
-# Authorization Boundary
+# Authentication, OAuth 2.1 / OIDC, China Auth & ReBAC v1.2 Manual
 
-## Decision
+SupaCloud enforces three distinct, fail-closed security planes: **Platform Collaborator RBAC**, **Project End-User Authentication (GoTrue `v2.200.0` / SupAuth)**, and **Object-Level Business Authorization (PostgreSQL RLS + Compile-Time ReBAC v1.2)**.
 
-SupaCloud owns platform control-plane RBAC. Business applications own
-relationship-based authorization (ReBAC) and workflow authorization in their
-own PostgreSQL database.
+## 1. Three Non-Overlapping Security Planes
 
-SupAuth is the external unified user-center dependency for enterprise applications.
-Its platform authorization product and compatibility surface sits over SupaCloud
-RBAC; it is not a second RBAC database or a centralized ReBAC/PDP service.
-GoTrue remains the underlying authentication, session and token authority.
-Unified identity does not imply shared business permissions across applications.
-
-## Ownership
-
-| Capability | Authority | SupaCloud responsibility |
+| Security Plane | Authority | Governed Surface |
 | --- | --- | --- |
-| Enterprise unified user center | External SupAuth integration, backed by GoTrue | Provide trusted integration boundaries; do not duplicate application login/user centers |
-| Platform roles and permissions | SupaCloud Management API | Persist, version, audit, and expose project-scoped RBAC |
-| Organization and application assignments | SupaCloud Management API | Validate targets and provide management APIs |
-| RBAC projection | SupaCloud -> GoTrue metadata through the approved bridge | Preserve project isolation and bounded claims |
-| Business relationships | Application PostgreSQL schema | Provide the database and transaction substrate; do not copy facts into platform RBAC |
-| Workflow authorization | Application RPCs and RLS | Preserve state-machine, maker-checker, ownership, and concurrency rules |
-| Identity and tokens | GoTrue | Keep authentication, sessions, MFA, JWT signing, and standard claims |
+| **Platform Collaborator RBAC** | `supacloud-platformd` (`control-bff` + `auth-broker`) | Organization teams, project ownership, fine-grained collaborator capability allowlists (`operations.read`, `operations.manage`, DB/secret scopes), audit exports, and `sb_*` API key rotation |
+| **Project End-User Authentication** | Per-project GoTrue `v2.200.0` (`:410x`) or SupAuth Owner GoTrue | End-user sign-in, TOTP/Phone MFA, OAuth/OIDC/SSO providers, project OAuth 2.1 authorization server, signed JWT issuance (`sub`, `role`, `aal`, `amr`), and Auth Hooks |
+| **Application & Data Authorization** | PostgreSQL `FORCE ROW LEVEL SECURITY` + `@Command` + ReBAC v1.2 | Tenant membership validation, row/column visibility, durable command permissions, and relationship-based resource access |
 
-## Residual cluster roles
+A valid JWT `sub` never implies cross-project membership. Protected endpoints verify `iss`, `aud`, `exp`, and allowed signing keys before mapping identity; unverified decoded JWT payloads or client-supplied identity headers (`x-user-id`) are never trusted.
 
-`supabase_auth_admin` and `supabase_admin` stay cluster-wide LOGIN roles with
-those names. GoTrue and Realtime require them. Do not rename or scope-reduce
-them in application code. Pigsty owns `pg_hba.conf`. PostgreSQL matches user
-and database patterns separately; CONNECT grants remain the binding. Do not
-rewrite `pg_hba.conf` to change tenant isolation.
+## 2. GoTrue `v2.200.0` Local Mode vs. SupAuth Shared Authority
 
-## Runtime Rules
+| Mode | Configuration | Operational & Cryptographic Rules |
+| --- | --- | --- |
+| **Local Mode** (default) | Per-project `supacloud-gotrue@<ref>.service` | Dedicated `supa_<ref>.auth` schema, AES-256-GCM encrypted project `JWT_SECRET`, and full per-project Studio user/provider management |
+| **SupAuth Shared Mode** | `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` | Owner project signs tokens with asymmetric **ES256 or RS256** (HS256-only owners are rejected). Dependents run zero local GoTrue processes, route `/auth/v1` to `<owner-ref>`, verify JWTs via public JWKS, block GoTrue mutations in Studio, and retain local `supa_<ref>` authority for business tables, memberships, and RLS |
 
-- Management API and runtime command adapters may enforce coarse permission
-  strings such as `reports.export` or `users.read`.
-- A business application must resolve current relationship facts locally for
-  object-level decisions such as project membership, assignment, ownership, or
-  reviewer separation.
-- RLS and `SECURITY DEFINER` command functions remain the final boundary for
-  database reads and writes.
-- UI capability checks are hints only; they never replace API, RPC, or RLS
-  authorization.
-- Revocation of business relationships takes effect with the application
-  transaction and must not wait for JWT refresh.
+Note: Because upstream Realtime tenant auth expects a single project HS256 secret rather than asymmetric external JWKS, authenticated Realtime subscriptions on shared-mode dependent projects remain unsupported; use Local Mode when authenticated Realtime channels are required.
 
-## Control-plane slice
+## 3. Project-Scoped OAuth 2.1 / OIDC Server & China Enterprise Auth
 
-Organization teams can grant an existing project collaborator role to a project
-in that organization and optionally narrow it with a capability allowlist.
-That grant writes a `project_collaborators` row only when the organization
-member has a GoTrue `user_id` and no other collaborator row already exists.
-It is platform membership, not a copy of application ReBAC.
+### OAuth 2.1 / OIDC Authorization Server
 
-SAML administration is the existing GoTrue provider proxy. SCIM is not
-implemented. AWS KMS appears only as an `aws:kms:arn` field on a project JWT
-signing key; SupaCloud does not call a KMS provider. See
-[Enterprise governance](enterprise-governance.md).
+Each Local-Mode (or SupAuth owner) project can act as a standards-compliant OAuth 2.1 / OIDC provider:
 
-## Explicit Non-Goals
+- Discovery & JWKS: `GET /auth/v1/.well-known/openid-configuration` and `GET /auth/v1/.well-known/jwks.json`.
+- PKCE Authorization Code & Client Management: Register confidential or public PKCE clients via Web Console or CLI (`supacloud auth oauth-clients`), with custom client-authentication fixes validated on GoTrue `v2.200.0`.
 
-SupaCloud must not:
+### China OAuth Providers & Tencent Cloud SMS
 
-- store copied application memberships, assignments, or workflow relationships;
-- make JWT `role` represent a business role;
-- require applications to call a remote ReBAC service for every database row;
-- replace application-owned state-machine and audit decisions with platform RBAC.
+First-class built-in adapters cover domestic enterprise and consumer login workflows without external auth proxies:
 
-SupAuth and SupaCloud should expose reusable contracts, adapters, projection
-helpers, and conformance checks, but the business application's own facts
-remain authoritative for ReBAC.
+- **WeChat (`wechat` / `wechat_mp`)**: Open Platform Web QR login, Official Account OAuth2, and Mini-Program `code2Session` (`openid` / `unionid` + encrypted phone-number binding).
+- **Alipay & DingTalk**: Enterprise and consumer OAuth2 identity exchange with automatic account-linking policies.
+- **Tencent Cloud SMS OTP**: Native phone OTP & Auth Hook delivery supporting Tencent Cloud SMS SDK AppID, approved `SignName`, `TemplateId`, and per-IP / per-phone rate limiting.
 
-## Integration Contract
+## 4. Compile-Time ReBAC v1.2 Static Governance (`SC4040`–`SC4043`)
 
-SupAuth documents the product-facing projection and application-local
-authorization kit. SupaCloud provides the Management API, runtime boundary,
-GoTrue integration, and PostgreSQL/RLS substrate. Independent applications
-can use the framework contracts without installing SupAuth or moving their business
-authorization data into SupaCloud. Enterprise applications using unified identity
-connect to the external SupAuth center rather than installing a user center in
-every application. Framework-only local tests do not require that dependency.
+When role strings alone cannot express object-graph permissions (such as folder hierarchy inheritance or document reviewer assignments), `@supacloud/app` and `@supacloud/compiler` check ReBAC v1.2 contracts at compile time against ZModel `supacloud:rebac*` metadata:
 
-The host must construct request identity from verified credentials, resolve
-application-local access separately, and deny access when verification fails.
-See [Engineering Goals](engineering-goals.md#unified-identity-contract) for the
-integration and failure contract. The runtime's `createSupAuthRequestContext`
-and starter's `createSupAuthApp` provide verification integration; applications
-still supply local access resolution and durable authorization.
+```ts
+import { Controller, Get, RequirePermission, createRebacGuardAspect } from "@supacloud/app";
 
-See SupAuth's
-[`docs/application-authorization-kit.md`](https://github.com/vibeunion/supauth/blob/main/docs/application-authorization-kit.md)
-for the application-local adapter contract.
+@Controller("/documents")
+export class DocumentsController {
+  @Get("/:docId", {
+    params: DocParamsSchema,
+    responses: { 200: DocDetailSchema },
+    aspects: [
+      createRebacGuardAspect({
+        resourceType: "document",
+        relation: "viewer",
+        resourceIdParam: "docId",
+      }),
+    ],
+  })
+  @RequirePermission("document:viewer")
+  getDocument() { /* ... */ }
+}
+```
 
-### External-projection ReBAC SQL
+### Static ReBAC Diagnostics
 
-An application that already owns its membership, role and relationship ledger
-uses `emitRebacExternalProjectionSql` from `@supacloud/db`, not the managed
-`emitRebacModuleSql` ledger mode. It requires the application-owned seven-column
-`TEXT` `effective_permission_grants` view described by
-`@supauth/authorization-postgres`, and emits only the standard preflight,
-`authorization_allowed_scope_ids` helper and RLS policies. It does not create
-`supacloud_memberships`, `supacloud_resource_grants`, `supacloud_access_requests`
-or any `supacloud_*` function.
-
-The projection view and its source facts remain application-owned. Switching an
-existing managed deployment to external-projection mode is an explicit ownership
-migration: the forward generator does not drop previously created `supacloud_*`
-tables, views or functions, and the application must remove them deliberately.
-The declarative ZModel / `app-schema-diff` path currently emits managed-ledger
-ReBAC only; external-projection mode is a library-level adoption API until a
-source-level mode is defined for that path.
-
-### Managed-ledger ReBAC v1.2 capabilities
-
-When an application adopts the managed `emitRebacModuleSql` ledger in `@supacloud/db`, all runtime authorization executes inside PostgreSQL without an external gRPC policy sidecar or dual-write consistency token plumbing:
-
-- **Parent-child domain symmetry (`parentDomain`)**: Child tables inherit uncorrelated `IN (SELECT ...)` RLS directly from their parent root domain without per-child tuple duplication, and `supacloud_explain_access`, `supacloud_request_resource_access`, `supacloud_grant_resource_access`, `supacloud_revoke_resource_access`, `supacloud_batch_check_access`, and `supacloud_list_resource_subjects` resolve child resources symmetrically (exposing `inheritedFrom: { domainType, domainId }` and routing access requests to the governing parent resource).
-- **Vectorized 1-roundtrip `BatchCheck`**: `supacloud_batch_check_access(domain_type, domain_ids, permissions)`, `createSqlBatchAuthzPort` (`@supacloud/app`), and `createBatchResourceAccessStore` (`@supacloud/app-svelte`) evaluate effective permission sets across a page of resource IDs in one database roundtrip.
-- **Reverse subject lookup ("Who Has Access")**: `supacloud_list_resource_subjects(domain_type, domain_id, permission)` and `createSqlResourceSubjectsPort` (`@supacloud/app`) allow authorized administrators (`grantableByRoles`) and delegated resource owners (`grantableByRelations`) to inspect effective collaborators, grant sources (`owner`, `direct_grant`, `group:<type>:<id>`, `role:<duty_role>`), expirations, and active `deny` overrides.
-- **Direct push sharing, revocation, and time-boxed TTL grants**: `supacloud_grant_resource_access`, `supacloud_revoke_resource_access`, and `supacloud_decide_resource_access(..., p_expires_at)` support direct user/group sharing and optional expiration timestamps while blocking delegated privilege escalation (no delegated `deny` overrides, wildcard grants, or self-grants). Expired grants surface `expiredGrantAt` in `supacloud_explain_access` and `<PermissionBoundary>` for 1-click renewal.
-- **Compile-time static policy verification**: `analyzeRebacSpecInvariants(spec)` detects unreachable `RBAC ∩ ReBAC` relation permissions, unreachable RLS policy permissions, unindexed duty-scope permissions, and orphan delegated/default relations before SQL migrations run.
+- **`SC4035`**: Rejects weaving route-level ReBAC aspects onto `auth: "public"` endpoints or inside `transaction: "required"` `@Command` handlers (Command authorization executes inside the durable Command transaction).
+- **`SC4040` (`rebac-missing-contract`)**: Route/operation matched by `fabric.verify.requireRebacGovernance` omits a ReBAC guard or resource contract.
+- **`SC4041` (`rebac-unknown-resource-param`)**: `resourceIdParam` references a parameter absent from the route's TypeBox `params`/`query`/`body` schema.
+- **`SC4042` (`rebac-catalog-mismatch`)**: `resourceType` or `relation` does not exist in the ZModel ReBAC relation catalog.
+- **`SC4043` (`rebac-spec-invariant`)**: Detects cyclic or malformed relation-tuple definitions in ZModel metadata.
+- **`SC4230`**: Ratchets `requireRebacGovernance` rules against silent removal.

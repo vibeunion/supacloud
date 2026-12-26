@@ -3,11 +3,16 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
+import { scanAspectImmutability, scanUnusedProjectStaticAspects } from "./aspect-immutability";
 import { lintClientDataQueries } from "./client-query-lint";
 import { lintClientCjsInterop } from "./client-web-governance";
+import { computeApplicationCodeMetrics } from "./code-metrics";
+import { lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
+import { validateInfraDeepGovernance } from "./infra-governance";
+import { validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
@@ -84,14 +89,34 @@ export async function runDeepGovernanceChecks(input: {
   const diagnostics: Diagnostic[] = [
     ...lintAspectUsage(graph),
     ...lintEffectErrorExhaustiveness(graph),
+    ...(await scanAspectImmutability(serverFiles)),
+    ...(await scanUnusedProjectStaticAspects({
+      graph,
+      sourceFiles: serverFiles,
+      ...(options.defaultAspects ? { defaultAspects: options.defaultAspects } : {}),
+      ...(options.aspectPolicies ? { aspectPolicies: options.aspectPolicies } : {}),
+      ...(options.fabrics ? { fabrics: options.fabrics } : {}),
+    })),
   ];
 
-  if (options.architectureRules && options.architectureRules.length > 0) {
+  const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const loweredControllerFabrics = lowerControllerFabricsFromGraph(graph);
+  const existingArchRuleIds = new Set((options.architectureRules ?? []).map((r) => r.id));
+  const effectiveArchRules = [
+    ...(options.architectureRules ?? []),
+    ...loweredModuleFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
+    ...loweredControllerFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
+  ];
+  if (effectiveArchRules.length > 0) {
+    const codeMetricsReport = effectiveArchRules.some((r) => r.kind === "code-metrics")
+      ? await computeApplicationCodeMetrics({ graph, sourceFiles: serverFiles })
+      : undefined;
     diagnostics.push(...lintArchitectureRules({
       graph,
-      rules: options.architectureRules,
+      rules: effectiveArchRules,
       sourceFiles,
       ...(catalog ? { catalog } : {}),
+      ...(codeMetricsReport ? { codeMetricsReport } : {}),
     }));
   }
 
@@ -162,11 +187,12 @@ export async function runDeepGovernanceChecks(input: {
   }
 
   let zmodelText: string | undefined;
+  let relZmodel: string | undefined;
   const zmodelPath = resolveZModelPath(options.zmodel, projectRoot);
   if (zmodelPath) {
     try {
       zmodelText = await readFile(zmodelPath, "utf8");
-      const relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
+      relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
       const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
       const hasSqlDir = sqlDirs.some((relDir) => existsSync(join(projectRoot, relDir)));
       const migrationChunks: string[] = [];
@@ -225,6 +251,11 @@ export async function runDeepGovernanceChecks(input: {
         }
         diagnostics.push(...rlsDiagnostics);
       }
+      diagnostics.push(...validateRebacZModelCatalog({
+        graph,
+        zmodelText,
+        zmodelFile: relZmodel,
+      }));
     } catch {
       // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.
     }
@@ -259,6 +290,14 @@ export async function runDeepGovernanceChecks(input: {
       ...(options.governance ? { governance: options.governance } : {}),
     }));
   }
+
+  diagnostics.push(...validateInfraDeepGovernance({
+    graph,
+    options,
+    ...(catalog !== undefined ? { catalog } : {}),
+    ...(zmodelText !== undefined ? { zmodelText } : {}),
+    ...(relZmodel !== undefined ? { zmodelFile: relZmodel } : {}),
+  }));
 
   return diagnostics;
 }

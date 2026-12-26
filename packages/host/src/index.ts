@@ -25,6 +25,17 @@ export {
   requireTrustedIdentity,
   VERIFIED_JWT_SUBJECT_HEADER,
 } from "./runtime-core.js";
+export {
+  commandErrorCode,
+  commandErrorStatus,
+  isNonRetryableAspectProtocolError,
+  resolveAspectHttpError,
+} from "./command-errors.js";
+export type {
+  AspectHttpErrorDetail,
+  AspectHttpErrorResolution,
+  AspectProtocolErrorCode,
+} from "./command-errors.js";
 export type {
   ApplicationAspect,
   ApplicationAspectContext,
@@ -116,6 +127,9 @@ export {
   executeBunNativeJob as executeJob,
 } from "./bun-native.js";
 export {
+  assertNativeCommandGovernanceReady,
+  assertNativeProductionReady,
+  assertNativeProductionReady as assertProductionApplicationReady,
   createBunNativeApplication,
   createBunNativeApplication as createApplication,
   createBunNativeApplication as createTestApp,

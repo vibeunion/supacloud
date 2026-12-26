@@ -57,6 +57,9 @@ if [[ -n "${EDGE_GATEWAY_BUILD_TARGETS:-}" ]]; then
           build_one "x86_64-unknown-linux-musl" "supacloud-edge-gateway-linux-amd64"
         fi
         ;;
+      linux-amd64-musl)
+        build_one "x86_64-unknown-linux-musl" "supacloud-edge-gateway-linux-amd64"
+        ;;
       linux-arm64)
         if [[ "$LINUX_LIBC" == "gnu" ]]; then
           if supacloud_should_use_zigbuild "aarch64-unknown-linux-gnu"; then
@@ -69,6 +72,14 @@ if [[ -n "${EDGE_GATEWAY_BUILD_TARGETS:-}" ]]; then
           fi
         else
           build_one "aarch64-unknown-linux-musl" "supacloud-edge-gateway-linux-arm64"
+        fi
+        ;;
+      linux-arm64-musl)
+        if supacloud_should_use_zigbuild "aarch64-unknown-linux-musl"; then
+          build_one "aarch64-unknown-linux-musl" "supacloud-edge-gateway-linux-arm64"
+        else
+          echo "linux-arm64-musl requires cargo-zigbuild and zig on PATH" >&2
+          exit 1
         fi
         ;;
       host)

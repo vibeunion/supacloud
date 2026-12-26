@@ -1,78 +1,46 @@
 # @supacloud/testing
 
-Testing utilities for SupaCloud applications. The package is dependency-free:
-all inputs are accepted through structural typing, so it works with
-`@supacloud/app` metadata, Elysia apps and any SQL executor without importing
-them (npm-publish safe — no `file:` dependencies).
+Zero-runtime-coupling test harness for SupaCloud applications, static AOP pipelines, durable `@Command` suites, HTTP contracts, and PostgreSQL / PGlite RLS matrices.
 
-## Provider overrides — `createTestModule`
+Uses structural TypeScript interfaces so tests run seamlessly against `@supacloud/app` modules, `@supacloud/host` (`Bun.serve` / Web Standard `fetch`), `Bun.sql`, or in-process `PgliteTestDatabase`.
 
-Instantiate a module with a lightweight container and replace any provider
-with a fake. Deps are read from the static metadata written by
-`@Injectable()` / `@Inject()` (`supacloud:injectable`, `supacloud:inject-params`)
-or from explicit `deps` on object providers.
+## Core Test Primitives
+
+### 1. Module DI Overrides (`createTestModule` / `createTestModuleHarness`)
 
 ```ts
 import { createTestModule } from "@supacloud/testing";
+import { OrdersModule } from "../src/features/orders/orders.module";
 
-const container = createTestModule(caseModuleMeta, [
-  { token: CASE_REPOSITORY, useValue: fakeRepository },
+const harness = createTestModule(OrdersModule, [
+  { provide: ORDER_GATEWAY, useValue: fakeOrderGateway },
 ]);
-
-const command = container.createCaseCommand as CreateCaseCommand;
-// command's transitive CASE_REPOSITORY dependency is the fake.
 ```
 
-Result keys are derived from the token: `InjectionToken` names are camelCased
-(`'case.repository'` → `caseRepository`), classes use the class name with a
-lowercase first letter. `tokenKey(token)` exposes the same mapping for
-assertions. Circular dependencies throw with the ring path. Only
-application-level instantiation is supported — re-create request/job scoped
-providers yourself with a context object.
-
-## HTTP helpers — `testRequest` / `testJson` / `testJsonError`
-
-Dispatch in-memory requests against any fetch-style handle (Elysia included):
+### 2. HTTP & Error Protocol Assertions (`testRequest` / `testJson` / `testJsonError` / `createHttpTestBackend`)
 
 ```ts
-import { testJson, testJsonError, testRequest } from "@supacloud/testing";
+import { testJson, testJsonError } from "@supacloud/testing";
 
-const res = await testRequest(app, "/health");
-const { status, body } = await testJson<{ id: string }>(app, "/cases", {
-  method: "POST",
-  body: JSON.stringify({ title: "hello" }),
+const ok = await testJson(app, "POST", "/orders/123/approve", {
+  headers: { authorization: "Bearer ...", "idempotency-key": "op-1" },
+  body: { note: "ship" },
+  expectStatus: 200,
 });
 
-await testJsonError(app, "/cases/forbidden", {
-  status: 403,
-  code: "FORBIDDEN",
+const denied = await testJsonError(app, "POST", "/orders/123/approve", {
+  expectStatus: 403,
+  expectCode: "FORBIDDEN",
 });
 ```
 
-## SQL tests and RLS assertions — `runSqlTests`, `assertPolicyAllows`, `assertPolicyDenies`
+### 3. Durable Command Contract Suite (`runDurableCommandContractSuite`)
 
-Write SQL tests as files with `-- @test <name>` segments; each segment runs in
-a `BEGIN`/`ROLLBACK` transaction. Add `-- @expect error` to a segment that
-must fail:
+Verifies idempotency replay (`verifyCommandIdempotency`), same-key payload conflict rejection, optimistic-lock concurrency (`verifyCommandConcurrency`), and atomic receipt + audit rollback (`verifyCommandRollbackAtomicity`).
 
-```sql
--- @test owner can read own cases
-SELECT * FROM cases;
+### 4. PostgreSQL & PGlite RLS Matrix Verification (`runRlsMatrix` / `createPgliteTestEngine`)
 
--- @test anonymous cannot insert
--- @expect error
-INSERT INTO cases (title) VALUES ('x');
-```
-
-```ts
-import { assertPolicyDenies, assertPolicyAllows, runSqlTests } from "@supacloud/testing";
-
-const results = await runSqlTests(executor, ["sql/cases.test.sql"]);
-expect(results.every((r) => r.passed)).toBe(true);
-
-await assertPolicyAllows(userExecutor, "SELECT * FROM cases WHERE id = $1", { params: [id] });
-await assertPolicyDenies(anonExecutor, "DELETE FROM cases"); // throws, or returns 0 rows
-```
-
-`SqlExecutor` is structural (`query(sql, params)`), so postgres.js, `pg` or a
-fake all work.
+- `buildRlsMatrixFromCatalog` + `runRlsMatrix` + `assertRlsMatrix`: Exhaustively probes `SELECT` / `INSERT` / `UPDATE` / `DELETE` across `anon`, `authenticated` (cross-tenant vs. owner), and `service_role` contexts against compiled ZModel/SQL catalogs.
+- `runSqlTests`, `withRollbackTransaction`, `assertPolicyAllows`, `assertPolicyDenies`: Rollback-isolated SQL policy assertions.
+- `defineModelFactory` & `seedModels`: Deterministic model fixture builders grounded in `DataCatalog` metadata.
+- `createPgliteTestEngine` & `PGMQ_SQL`: Fast local in-memory PostgreSQL + PGMQ test harness when a native PostgreSQL daemon is unavailable.

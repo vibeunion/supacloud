@@ -1,39 +1,23 @@
 # @supacloud/delivery
 
-Shared delivery manifests, immutable object inventories, verified artifact
-readers, and deployment evidence contracts. Used by the compiler and the
-Management API without making either depend on the other.
+Canonical TypeScript delivery manifests, Release Saga v2 wire contracts (`supacloud.release-control.v2`), runtime compatibility epochs, immutable object inventories, verified frontend/application archive readers, and deployment evidence schemas shared between `@supacloud/compiler`, `@supacloud/cli`, `@supacloud/admin`, and the pure-Rust control/data plane (`crates/contracts`, `crates/opsd`, `crates/fs-authority`).
 
-`readDeliveryExecutableArchive(manifestPath)` returns verified HTTP/Worker
-artifact bytes for all targets in an application release. It never imports
-application code. `readDeliveryMigrationArchive(manifestPath, target)` validates
-archived migration metadata and SQL bytes without executing SQL.
+See [Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md), [Local Delivery Builds](../compiler/DELIVERY.md), and [Two-Mode AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
-Neither reader proves runtime readiness, migration compatibility, deployment,
-or data recovery. These remain platform acceptance requirements.
+## Key Subpath Exports
 
-`supacloud.deployment-evidence.v1` is the platform-side read model for those
-acceptance results. It records the immutable build, environment binding,
-database provider, component health, activation identity, authenticated smoke
-test and rollback readiness. `parseDeploymentEvidence` fails closed:
-`unknown` observations never become `confirmed`, and missing recovery or
-rollback proof remains `incomplete`.
+| Subpath | Responsibility |
+| --- | --- |
+| `@supacloud/delivery` / `./schema` / `./build-schema` | Stage-1 `DeliveryOptions`, `DeliveryPlan`, `DeliveryBuildManifest`, immutable `DeliveryObject` (`bundle/index.js` + optional `bundle/index.aot.ts`), release target AOT capability contracts (`ReleaseTargetAotCapability`), and hosted `ApplicationConfigurationDeliveryTier` (`js-bundle`, `native-aot`, `auto`) |
+| `./release-contract` & `./release-saga-contract` | Byte-identical TypeScript validators, dollar-quote-aware SQL rollback safety classifier, and HMAC-SHA256 data-plane snapshot signer verified against `crates/contracts/contracts/wire.schema.json` |
+| `./release-manifest` & `./offline-bundle` | Platform component release manifest (`SUPACLOUD-RELEASE.json`) allowlists, SHA-256 asset verification, and Ed25519 air-gap bundle schemas |
+| `./runtime-compat` & `./worker-execution` & `./tenant-capacity` | Edge Runtime 2-epoch sliding compatibility window (`supacloud.edge-runtime-compat.v1`), worker pool contracts, and per-tenant capacity bounds |
+| `./frontend-archive` & `./frontend-archive-reader` | SupaCloud Pages immutable static release tar/zip archive verification and CAS activation metadata |
+| `./deployment-evidence` & `./platform-deployment` | Structured Gate 1–4 release acceptance receipts and rollback lineage summaries |
 
-`supacloud.platform-deployment-state.v1` is the single-node host read model for
-the next deployment-control-plane boundary. It records the supported host
-profile, desired release, observed component state and the current mutation
-recovery action. An interrupted or lost response is explicitly recovered by
-reading back the same mutation identity; the contract does not authorize an
-automatic second mutation.
+## Verification
 
-The database provider is represented as data (`provider`, `version`, `topology`,
-migration, backup and recovery evidence). The current single-node platform can
-use `postgresql`; this contract does not implement YugabyteDB or distributed
-orchestration.
-
-Bun consumers use the shipped TypeScript sources; Node consumers use `dist`
-after `bun run build`. Types resolve from the same shipped source contracts.
-The compiler's Node-targeted bundle uses the `supacloud-source` export condition
-to include these sources directly, without depending on a prior library build.
-The schema, build-schema, files and artifact subpaths support compiler
-compatibility exports and share one implementation with the platform reader.
+```bash
+cd packages/delivery
+bun test
+```

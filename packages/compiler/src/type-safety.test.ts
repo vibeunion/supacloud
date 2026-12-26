@@ -240,7 +240,6 @@ describe("compiler type-safety gates", () => {
       outDir: join(rootDir, "generated"),
       strict: false,
       writeOnError: true,
-      typeSafety: { scanProductionSource: false, noAnyInGenerated: false },
     };
     const compiled = await compileProject(options);
     const checked = await checkProject(options);
@@ -260,7 +259,7 @@ describe("compiler type-safety gates", () => {
     const options = {
       rootDir: join(root, "src"),
       outDir: join(root, "generated"),
-      ...(mode === "explicit" ? { strict: false, typeSafety: { scanProductionSource: false } } : {}),
+      ...(mode === "explicit" ? { strict: false } : {}),
     };
     const incremental = createIncrementalCompiler();
     const first = await incremental.compile(options);

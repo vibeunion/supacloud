@@ -1,0 +1,122 @@
+name: Framework PostgreSQL & Auth Benchmark
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/framework-db-auth-benchmark.yml"
+      - "benchmarks/framework-comparison/**"
+      - "packages/host/**"
+      - "packages/compiler/**"
+      - "packages/db/**"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to benchmark (empty uses selected branch)
+        required: false
+        default: ""
+      requests:
+        description: Measured requests per scenario and round
+        required: false
+        default: "3000"
+      rounds:
+        description: Measured rounds per adapter and scenario
+        required: false
+        default: "5"
+      concurrency:
+        description: Concurrent keep-alive HTTP workers
+        required: false
+        default: "64"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framework-db-auth-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  db-auth-benchmark:
+    name: PG18 + ES256 User Auth Benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: bench_password
+          POSTGRES_DB: supacloud_auth_bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench -d supacloud_auth_bench"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
+          --shm-size=256m
+    env:
+      BUN_VERSION: "1.5.0"
+      DATABASE_URL: "postgres://bench:bench_password@127.0.0.1:5432/supacloud_auth_bench"
+      REQUESTS: ${{ inputs.requests || '3000' }}
+      ROUNDS: ${{ inputs.rounds || '5' }}
+      CONCURRENCY: ${{ inputs.concurrency || '64' }}
+      TARGET_REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out target source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: |
+            benchmarks/framework-comparison/gin-server/go.sum
+            benchmarks/framework-comparison/loadgen/go.mod
+
+      - name: Build SupaCloud compiler, db, app and host packages
+        run: |
+          for package in contracts delivery commands db compiler app host; do
+            (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
+          done
+          SUPACLOUD_CORE_VERSION=$(node -p "require('./packages/host/package.json').version")
+          echo "SUPACLOUD_CORE_VERSION=$SUPACLOUD_CORE_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install benchmark dependencies & run HTTP smoke tests
+        working-directory: benchmarks/framework-comparison
+        run: |
+          bun install --frozen-lockfile
+          node --test test/*.test.mjs
+
+      - name: Run 5-round PostgreSQL 18 + ES256 User Authentication benchmark
+        working-directory: benchmarks/framework-comparison
+        env:
+          BENCHMARK_SOURCE_REF: ${{ env.TARGET_REF }}
+          GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
+        run: |
+          node db-auth/runner.mjs \
+            --requests "$REQUESTS" \
+            --rounds "$ROUNDS" \
+            --concurrency "$CONCURRENCY" \
+            --output db-auth-report.json
+
+      - name: Upload PostgreSQL + Auth benchmark report artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: framework-db-auth-benchmark-${{ github.run_id }}
+          path: |
+            benchmarks/framework-comparison/db-auth-report.json
+            benchmarks/framework-comparison/db-auth-report.md
+          if-no-files-found: error

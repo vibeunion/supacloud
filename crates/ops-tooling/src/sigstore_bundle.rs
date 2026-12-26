@@ -26,9 +26,9 @@ pub const SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE: usize = 5_748;
 const EMBEDDED_TRUSTED_ROOT_RAW: &str =
     include_str!("../assets/sigstore-public-good-trusted-root.jsonl");
 
-const RELEASE_MANIFEST_NAME: &str = "SUPACLOUD-RELEASE.json";
+const RELEASE_MANIFEST_NAME: &str = crate::release_manifest::RELEASE_MANIFEST_NAME;
 const RELEASE_ATTESTATION_NAME: &str = "SUPACLOUD-RELEASE.attestation.jsonl";
-const RELEASE_CHECKSUMS_NAME: &str = "SHA256SUMS";
+const RELEASE_CHECKSUMS_NAME: &str = crate::release_manifest::RELEASE_CHECKSUMS_NAME;
 
 const LIMIT_MANIFEST_BYTES: u64 = 1024 * 1024;
 const LIMIT_ATTESTATION_BYTES: u64 = 32 * 1024 * 1024;
@@ -136,23 +136,7 @@ pub struct ReleaseSourceMetadata {
     pub commit: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReleaseManifestReleaseMetadata {
-    pub component: String,
-    pub version: String,
-    pub tag: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseManifestDoc {
-    pub schema_version: u32,
-    pub repository: String,
-    pub source: ReleaseSourceMetadata,
-    pub workflow: String,
-    pub release: ReleaseManifestReleaseMetadata,
-    pub artifacts: Vec<ReleaseArtifactEntry>,
-}
+pub type ReleaseManifestDoc = crate::release_manifest::ReleaseManifest;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -450,10 +434,10 @@ fn verify_component_dir(
 
     let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
     let manifest: ReleaseManifestDoc = serde_json::from_str(&manifest_raw)
-        .map_err(|e| format!("Invalid SUPACLOUD-RELEASE.json: {e}"))?;
+        .map_err(|e| format!("Invalid {RELEASE_MANIFEST_NAME}: {e}"))?;
     if manifest.schema_version != 1 {
         return Err(format!(
-            "Unsupported SUPACLOUD-RELEASE.json schemaVersion: expected 1, got {}",
+            "Unsupported {RELEASE_MANIFEST_NAME} schemaVersion: expected 1, got {}",
             manifest.schema_version
         ));
     }
@@ -677,6 +661,23 @@ mod tests {
                 { "name": "SHA256SUMS", "sha256": sums_sha, "size": sums.len() },
             ]
         });
+
+        let write_bundle = |manifest_doc: &serde_json::Value| {
+            for (name, bytes) in [
+                ("supacloud-linux-amd64", bin_bytes.as_slice()),
+                ("web-console-build.tar.gz", web_bytes.as_slice()),
+                ("SHA256SUMS", sums.as_bytes()),
+                ("SUPACLOUD-RELEASE.attestation.jsonl", b"{}\n".as_slice()),
+                (
+                    "SUPACLOUD-RELEASE.json",
+                    serde_json::to_vec(manifest_doc).unwrap().as_slice(),
+                ),
+            ] {
+                let p = mgmt.join(name);
+                fs::write(&p, bytes).unwrap();
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
 
         let req = OfflineUpgradeBundleRequest {
             asset_bundle_dir: root.to_string_lossy().into_owned(),

@@ -5,6 +5,17 @@ import { WorkerExecutionGroupSchema, ComputeResourcesSchema, validateWorkerExecu
 
 export const ApplicationIdSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" });
 export const ApplicationReleaseIdSchema = Type.String({ pattern: "^[a-f0-9]{64}$" });
+export const HostedApplicationDeliveryTierSchema = Type.Union([
+  Type.Literal("js-bundle"),
+  Type.Literal("native-aot"),
+]);
+export const ReleaseTargetAotCapabilitySchema = Type.Object({
+  pureAotCompatible: Type.Boolean(),
+  hasAotTsEntrypoint: Type.Boolean(),
+  pureAot: Type.Boolean(),
+  aotFallbackCount: Type.Integer({ minimum: 0 }),
+  recommendedDeliveryTier: HostedApplicationDeliveryTierSchema,
+}, { additionalProperties: false });
 export const ApplicationReleaseRecordSchema = Type.Object({
   schema: Type.Literal("supacloud.application-release.v1"),
   project_ref: Type.String({ pattern: "^[A-Za-z0-9_-]{1,20}$" }),
@@ -19,9 +30,12 @@ export const ApplicationReleaseRecordSchema = Type.Object({
     entrypoint: Type.Literal("bundle/index.js"),
     execution: Type.Optional(WorkerExecutionGroupSchema),
     compute: Type.Optional(ComputeResourcesSchema),
+    aot: Type.Optional(ReleaseTargetAotCapabilitySchema),
   }, { additionalProperties: false }), { minItems: 1, maxItems: 32 }),
 }, { additionalProperties: false });
 
+export type HostedApplicationDeliveryTier = Static<typeof HostedApplicationDeliveryTierSchema>;
+export type ReleaseTargetAotCapability = Static<typeof ReleaseTargetAotCapabilitySchema>;
 export type ApplicationReleaseRecord = Static<typeof ApplicationReleaseRecordSchema>;
 export interface ApplicationReleaseInventory {
   project_ref: string;
@@ -53,6 +67,11 @@ export function parseApplicationReleaseRecord(candidate: unknown): ApplicationRe
   if (candidate.targets.some(target => target.execution
     && (target.compute || target.kind !== "worker" || target.execution.target !== target.name))) {
     throw new Error("Invalid application execution binding.");
+  }
+  if (candidate.targets.some(target => target.aot
+    && !target.aot.pureAotCompatible
+    && target.aot.recommendedDeliveryTier === "native-aot")) {
+    throw new Error("Invalid application release AOT capability.");
   }
   return candidate;
 }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import {
@@ -224,7 +226,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="flex items-center gap-2 text-lg font-semibold">
-        <Users class="size-4 text-brand" />
+        <Users class="size-4 text-primary" />
         {$t("Collaborators.title")}
       </h2>
       <p class="mt-0.5 text-xs text-muted-foreground">{$t("Collaborators.subtitle")}</p>
@@ -249,7 +251,7 @@
   {/if}
 
   {#if issuedToken}
-    <div class="rounded-lg border border-brand/30 bg-brand/5 p-3.5 text-xs space-y-2">
+    <div class="rounded-lg border border-primary/30 bg-primary/5 p-3.5 text-xs space-y-2">
       <p class="font-medium text-foreground">{$t("Collaborators.invite_token_notice")}</p>
       <div class="flex items-center gap-2">
         <code class="flex-1 rounded border bg-background px-2.5 py-1.5 font-mono text-xs break-all">{issuedToken}</code>
@@ -276,49 +278,46 @@
         <DataState state="empty" title={$t("Collaborators.empty_members")} />
       {:else}
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="border-b bg-muted/30">
-              <tr>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_email")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_role")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_status")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_capabilities")}</th>
-                <th class="px-3 py-2.5 text-right font-semibold text-muted-foreground">{$t("Collaborators.member_actions")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/40">
+          <Table.Root class="w-full text-left text-xs">
+            <Table.Header class="border-b bg-muted/30">
+              <Table.Row>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_email")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_role")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_status")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_capabilities")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-right font-semibold text-muted-foreground">{$t("Collaborators.member_actions")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y divide-border/40">
               {#each members as member (member.id)}
-                <tr class="align-top hover:bg-muted/20">
-                  <td class="px-3 py-3">
+                <Table.Row class="align-top hover:bg-muted/20">
+                  <Table.Cell class="px-3 py-3">
                     <div class="font-medium text-foreground">{member.email || member.principal_id}</div>
                     <div class="font-mono text-[11px] text-muted-foreground">{member.principal_id}</div>
-                  </td>
-                  <td class="px-3 py-3">
-                    <select
+                  </Table.Cell>
+                  <Table.Cell class="px-3 py-3">
+                    <NativeCustomizableSelect
                       value={member.role}
                       disabled={readonlyNotice || busyId === member.id}
-                      aria-label={`${member.email || member.principal_id} ${$t("Collaborators.member_role")}`}
-                      onchange={(e) => void handleRoleChange(member, e.currentTarget.value as CollaboratorRole)}
-                      class="h-8 rounded-md border bg-background px-2 text-xs disabled:opacity-60"
-                    >
-                      {#each COLLABORATOR_ROLES as role (role)}
-                        <option value={role}>{roleLabel(role)}</option>
-                      {/each}
-                    </select>
-                  </td>
-                  <td class="px-3 py-3">
+                      ariaLabel={`${member.email || member.principal_id} ${$t("Collaborators.member_role")}`}
+                      onchange={(next) => void handleRoleChange(member, next as CollaboratorRole)}
+                      options={COLLABORATOR_ROLES.map((role) => ({ value: role, label: roleLabel(role) }))}
+                      class="h-8 text-xs"
+                    />
+                  </Table.Cell>
+                  <Table.Cell class="px-3 py-3">
                     <StatusBadge
                       status={statusTone(member.status)}
                       label={$t(`Collaborators.status_${member.status}`)}
                     />
-                  </td>
-                  <td class="px-3 py-3">
+                  </Table.Cell>
+                  <Table.Cell class="px-3 py-3">
                     <button
                       type="button"
                       onclick={() => { expandedCapsId = expandedCapsId === member.id ? null : member.id; }}
                       class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs hover:bg-muted/40"
                     >
-                      <Shield class="size-3 text-brand" />
+                      <Shield class="size-3 text-primary" />
                       <span class="tabular-nums font-semibold">{member.capabilities.length}</span>
                       {#if member.capability_allowlist}
                         <span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700">{$t("Collaborators.capabilities_narrowed")}</span>
@@ -331,8 +330,8 @@
                         {/each}
                       </div>
                     {/if}
-                  </td>
-                  <td class="px-3 py-3 text-right">
+                  </Table.Cell>
+                  <Table.Cell class="px-3 py-3 text-right">
                     <div class="inline-flex items-center gap-1.5">
                       <Button
                         variant="outline"
@@ -363,11 +362,11 @@
                         </Button>
                       {/if}
                     </div>
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
     </DataPanel>
@@ -388,15 +387,13 @@
           </label>
           <label class="space-y-1 text-xs">
             <span class="font-medium text-muted-foreground">{$t("Collaborators.invite_role")}</span>
-            <select
-              bind:value={inviteRole}
+            <NativeCustomizableSelect
+              value={inviteRole}
+              onchange={(next) => { inviteRole = next as typeof inviteRole; }}
               disabled={readonlyNotice || inviting}
-              class="h-9 w-full rounded-md border bg-background px-2.5 text-xs"
-            >
-              {#each INVITATION_ROLES as role (role)}
-                <option value={role}>{roleLabel(role)}</option>
-              {/each}
-            </select>
+              options={INVITATION_ROLES.map((role) => ({ value: role, label: roleLabel(role) }))}
+              class="h-9 w-full text-xs"
+            />
           </label>
           <label class="space-y-1 text-xs">
             <span class="font-medium text-muted-foreground">{$t("Collaborators.invite_ttl")}</span>
@@ -421,26 +418,26 @@
           <DataState state="empty" title={$t("Collaborators.empty_invitations")} />
         {:else}
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="border-b bg-muted/30">
-                <tr>
-                  <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_email")}</th>
-                  <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_role")}</th>
-                  <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_status")}</th>
-                  <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.invitation_expires")}</th>
-                  <th class="px-3 py-2.5 text-right font-semibold text-muted-foreground">{$t("Collaborators.member_actions")}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/40">
+            <Table.Root class="w-full text-left text-xs">
+              <Table.Header class="border-b bg-muted/30">
+                <Table.Row>
+                  <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_email")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_role")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.member_status")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.invitation_expires")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 text-right font-semibold text-muted-foreground">{$t("Collaborators.member_actions")}</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-border/40">
                 {#each invitations as invitation (invitation.id)}
-                  <tr class="hover:bg-muted/20">
-                    <td class="px-3 py-3 font-medium">{invitation.email}</td>
-                    <td class="px-3 py-3">{roleLabel(invitation.role)}</td>
-                    <td class="px-3 py-3">
+                  <Table.Row class="hover:bg-muted/20">
+                    <Table.Cell class="px-3 py-3 font-medium">{invitation.email}</Table.Cell>
+                    <Table.Cell class="px-3 py-3">{roleLabel(invitation.role)}</Table.Cell>
+                    <Table.Cell class="px-3 py-3">
                       <StatusBadge status={statusTone(invitation.status)} label={invitation.status} />
-                    </td>
-                    <td class="px-3 py-3 text-muted-foreground">{formatDate(invitation.expires_at)}</td>
-                    <td class="px-3 py-3 text-right">
+                    </Table.Cell>
+                    <Table.Cell class="px-3 py-3 text-muted-foreground">{formatDate(invitation.expires_at)}</Table.Cell>
+                    <Table.Cell class="px-3 py-3 text-right">
                       {#if invitation.status === "pending"}
                         <div class="inline-flex items-center gap-1.5">
                           <Button
@@ -461,11 +458,11 @@
                           </Button>
                         </div>
                       {/if}
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         {/if}
       </DataPanel>
@@ -476,39 +473,39 @@
       description={$t("Collaborators.matrix_desc")}
     >
       <div class="overflow-x-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="border-b bg-muted/30">
-            <tr>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.matrix_group")}</th>
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="border-b bg-muted/30">
+            <Table.Row>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Collaborators.matrix_group")}</Table.Head>
               {#each COLLABORATOR_ROLES as role (role)}
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">
                   {roleLabel(role)} ({ROLE_CAPABILITIES[role].length})
-                </th>
+                </Table.Head>
               {/each}
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/40">
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/40">
             {#each CAPABILITY_GROUPS as group (group.id)}
-              <tr class="align-top">
-                <td class="px-3 py-3 font-medium text-foreground">{$t(group.labelKey)}</td>
+              <Table.Row class="align-top">
+                <Table.Cell class="px-3 py-3 font-medium text-foreground">{$t(group.labelKey)}</Table.Cell>
                 {#each COLLABORATOR_ROLES as role (role)}
-                  {@const granted = group.capabilities.filter((c) => ROLE_CAPABILITIES[role].includes(c))}
-                  <td class="px-3 py-3">
+                  {let granted = $derived(group.capabilities.filter((c) => ROLE_CAPABILITIES[role].includes(c)))}
+                  <Table.Cell class="px-3 py-3">
                     {#if granted.length === 0}
                       <span class="text-muted-foreground">—</span>
                     {:else}
                       <div class="flex flex-wrap gap-1">
                         {#each granted as cap (cap)}
-                          <span class="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] text-brand">{cap}</span>
+                          <span class="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary">{cap}</span>
                         {/each}
                       </div>
                     {/if}
-                  </td>
+                  </Table.Cell>
                 {/each}
-              </tr>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </DataPanel>
   {/if}

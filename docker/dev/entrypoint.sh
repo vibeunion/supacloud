@@ -31,7 +31,6 @@ start_detached() {
   shift
   (
     unset SUPAOAUTH_BFF_SIGNING_SECRET
-    unset LEGACY_SECRETS_ENCRYPTION_KEY
     log "starting ${name}"
     exec "$@"
   ) &
@@ -44,7 +43,6 @@ start_in() {
   shift 2
   (
     unset SUPAOAUTH_BFF_SIGNING_SECRET
-    unset LEGACY_SECRETS_ENCRYPTION_KEY
     cd "$dir"
     log "starting ${name}"
     exec "$@"

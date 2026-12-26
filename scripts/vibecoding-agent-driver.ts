@@ -53,13 +53,16 @@ export function buildStageAgentPrompt(ctx: StagePromptContext): string {
     "- Keep TypeBox contracts, ZenStack ZModel RLS policies (`@@allow`), and Effects cleanly separated by feature under `src/features/<name>/`; never cross-import internal feature files (`SC4208`) or skip `@Command` on mutation routes (`SC4209`).",
     "- NEVER expose `SUPABASE_SERVICE_ROLE_KEY`, read ZModel tables lacking `@@allow(\"read\")`, directly mutate Command-governed tables from browser code (`SC4214`), or `.select(\"*\")` sensitive/PII columns (`SC4215`).",
     "- Do NOT weaken governance checks (`requirePersistentAdapters`, permission checks, idempotency, transaction boundaries) or introduce `any` / `@ts-ignore`.",
-    "- After edits, verify with `supacloud app compile`, `supacloud app heal --write`, and relevant tests before finishing.",
+    "",
+    "## Empirical Done Check",
+    "- Prove empirically that the slice works before finishing: run `supacloud app compile`, `supacloud app heal --write`, `supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json` (confirming `completion.done: true` whenever schema or RLS changed), and focused tests, checking actual command outputs rather than assuming compilation implies runtime correctness.",
   ];
 
   if (ctx.lastError?.trim()) {
     sections.push(
       "",
-      "## Previous Attempt Failure (Fix This First)",
+      "## Previous Attempt Failure (Fix Root Cause First)",
+      "- Trace the failure below to its root cause in ZModel policies, TypeBox contracts, or `@Module` wiring. Do NOT leave temporary workaround patches or comments that later stages would copy.",
       ctx.lastError.trim(),
     );
   }

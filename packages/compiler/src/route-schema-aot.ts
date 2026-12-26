@@ -18,6 +18,7 @@
 import * as ts from "@supacloud/db/typescript";
 import { Type, type TProperties, type TSchema } from "typebox";
 import { Code } from "typebox/compile";
+import { HasCodec } from "typebox/value";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
   HTTP_COERCE_META_KEY,
@@ -112,6 +113,8 @@ export interface CollectedCompiledRouteValidators {
     eventName: string,
     symbol: string,
   ): "static" | "opaque" | "runtime";
+  /** Check whether `route.params` is a pure zero-coercion string object schema covering every `:param` segment. */
+  isPureZeroCoerceStringParams(controller: ControllerNode, route: RouteNode): boolean;
   /** Check whether a job boundary is 100% covered by static validators. */
   isJobBoundaryStaticallyCovered(job: JobNode, field: JobContractBoundary): boolean;
 }
@@ -1350,6 +1353,38 @@ async function evaluateSchemaExpression(
     return evaluateSchemaExpression(decl.initializer, resolveIdentifier, nextSeen);
   }
 
+  if (
+    ts.isPropertyAccessExpression(expr)
+    && ts.isPropertyAccessExpression(expr.expression)
+    && expr.expression.name.text === "properties"
+  ) {
+    const props = await resolveStaticObjectProperties(expr.expression, resolveIdentifier, seen);
+    if (props.kind !== "resolved") return props;
+    const fieldName = expr.name.text;
+    const propSchema = Object.hasOwn(props.properties, fieldName) ? props.properties[fieldName] : undefined;
+    return isTSchemaRecord(propSchema)
+      ? { kind: "resolved", schema: propSchema }
+      : { kind: "skipped", reason: "dynamic-expression" };
+  }
+
+  if (
+    ts.isElementAccessExpression(expr)
+    && ts.isPropertyAccessExpression(expr.expression)
+    && expr.expression.name.text === "properties"
+    && expr.argumentExpression
+  ) {
+    const keyVal = await evaluateStaticJsonValue(expr.argumentExpression, resolveIdentifier, seen);
+    if (!keyVal.ok || typeof keyVal.value !== "string") {
+      return { kind: "skipped", reason: "dynamic-expression" };
+    }
+    const props = await resolveStaticObjectProperties(expr.expression, resolveIdentifier, seen);
+    if (props.kind !== "resolved") return props;
+    const propSchema = Object.hasOwn(props.properties, keyVal.value) ? props.properties[keyVal.value] : undefined;
+    return isTSchemaRecord(propSchema)
+      ? { kind: "resolved", schema: propSchema }
+      : { kind: "skipped", reason: "dynamic-expression" };
+  }
+
   if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
     const decl = await resolveIdentifier(expr.expression);
     if (
@@ -1847,6 +1882,7 @@ export function collectCompiledRouteValidators(
       isRouteBoundaryStaticallyCovered: () => false,
       classifyRouteResponseSelectorCoverage: () => "runtime",
       classifyRouteSseEventCoverage: () => "runtime",
+      isPureZeroCoerceStringParams: () => false,
       isJobBoundaryStaticallyCovered: () => false,
     };
   }
@@ -2017,8 +2053,51 @@ export function collectCompiledRouteValidators(
   const routeCoveredMap = new Map<string, Set<RouteContractBoundary>>();
   const routeResponseSelectorCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
   const routeSseEventCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
+  const pureZeroCoerceParamsSet = new Set<string>();
   const jobValidatorsMap = new Map<string, string>();
   const jobCoveredMap = new Map<string, Set<JobContractBoundary>>();
+
+  const isPureZeroCoerceParamsRoute = (controller: ControllerNode, route: RouteNode): boolean => {
+    if (route.schemaKinds?.params === "opaque" || typeof route.params !== "string") return false;
+    if (route.paramTransforms && Object.keys(route.paramTransforms).length > 0) return false;
+    if (route.paramDefaults && Object.keys(route.paramDefaults).length > 0) return false;
+    const fullPath = joinInspectionRoutePath(controller.path, route.path);
+    const rawParts = fullPath.split("/").filter((part) => part.length > 0);
+    const paramNames: string[] = [];
+    for (const part of rawParts) {
+      if (part === "*") return false;
+      if (part.startsWith(":")) paramNames.push(part.slice(1));
+    }
+    if (paramNames.length === 0) return false;
+    const importPath = controller.schemaImports?.[route.params];
+    const schema = resolveExpandedSchema(importPath, route.params);
+    if (!schema || !isPlainRecord(schema) || schema["type"] !== "object" || HasCodec(schema) || "~codec" in schema) {
+      return false;
+    }
+    if (
+      "allOf" in schema
+      || "anyOf" in schema
+      || "oneOf" in schema
+      || "not" in schema
+      || "$ref" in schema
+      || "patternProperties" in schema
+    ) {
+      return false;
+    }
+    const addl = schema["additionalProperties"];
+    if (addl !== undefined && typeof addl !== "boolean") return false;
+    const props = schema["properties"];
+    if (!isPlainRecord(props)) return false;
+    let count = 0;
+    for (const [key, prop] of Object.entries(props)) {
+      if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+      if (!isPlainRecord(prop) || prop["type"] !== "string") return false;
+      if ("default" in prop || HTTP_COERCE_META_KEY in prop || "~codec" in prop) return false;
+      count += 1;
+    }
+    if (count === 0) return false;
+    return paramNames.every((paramName) => Object.prototype.hasOwnProperty.call(props, paramName));
+  };
 
   for (const mod of modules) {
     for (const controller of mod.controllers) {
@@ -2039,8 +2118,7 @@ export function collectCompiledRouteValidators(
         const serializerProps: string[] = [];
         const covered = new Set<RouteContractBoundary>();
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          if (field === "response" && hasResponseMap) continue;
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
           if (field === "body" && route.parse === "none") {
             covered.add("body");
             continue;
@@ -2058,18 +2136,6 @@ export function collectCompiledRouteValidators(
             const decName = registerHttpDecoder(importPath, symbol, field);
             if (decName) {
               decoderProps.push(`${field}: ${decName}`);
-              fieldCovered = true;
-            }
-          }
-          if (field === "response" && route.nativeResponse !== true) {
-            const serName = registerResponseSerializer(
-              importPath,
-              symbol,
-              isTrustedResponse,
-              unaryProvenance,
-            );
-            if (serName) {
-              serializerProps.push(`response: ${serName}`);
               fieldCovered = true;
             }
           }
@@ -2235,6 +2301,9 @@ export function collectCompiledRouteValidators(
         if (serializerProps.length > 0) {
           routeSerializersMap.set(rKey, `serializers: { ${serializerProps.join(", ")} }`);
         }
+        if (isPureZeroCoerceParamsRoute(controller, route)) {
+          pureZeroCoerceParamsSet.add(rKey);
+        }
         routeCoveredMap.set(rKey, covered);
       }
     }
@@ -2300,6 +2369,8 @@ export function collectCompiledRouteValidators(
       routeResponseSelectorCoverageMap.get(routeLookupKey(controller, route))?.get(selector) ?? "runtime",
     classifyRouteSseEventCoverage: (controller, route, eventName, _symbol) =>
       routeSseEventCoverageMap.get(routeLookupKey(controller, route))?.get(eventName) ?? "runtime",
+    isPureZeroCoerceStringParams: (controller, route) =>
+      pureZeroCoerceParamsSet.has(routeLookupKey(controller, route)),
     isJobBoundaryStaticallyCovered: (job, field) =>
       jobCoveredMap.get(jobLookupKey(job))?.has(field) === true,
   };
@@ -2436,8 +2507,7 @@ export function inspectAotCoverage(
           return plan.size;
         };
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          if (field === "response" && hasResponseMap) continue;
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
           if (field === "body" && route.parse === "none") continue;
           if (route.schemaKinds?.[field] === "opaque") continue;
           const symbol = route[field];
@@ -2461,22 +2531,6 @@ export function inspectAotCoverage(
             }
             if (!decCheck.ok && !valCheck.ok) {
               fallbacks.push({ boundary: field, symbol, reason: decCheck.reason });
-            }
-            continue;
-          }
-
-          if (field === "response") {
-            const valCheck = classifySymbol(importPath, symbol, "validator");
-            if (valCheck.ok) staticValidators.push("response");
-            const serCheck = route.nativeResponse === true
-              ? { ok: false as const, reason: "unsupported-json-schema" as const }
-              : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) {
-              staticSerializers.push("response");
-              collectAutoPromotedPaths(importPath, symbol, unaryProvenance);
-            }
-            if (!valCheck.ok && !serCheck.ok) {
-              fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
             }
             continue;
           }

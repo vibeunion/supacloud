@@ -51,6 +51,11 @@ pub(crate) const RESERVED_ENVIRONMENT_NAMES: &[&str] = &[
     "HOST",
     "PORT",
     "SHUTDOWN_TIMEOUT_MS",
+    "SUPACLOUD_DB_POOL_MAX",
+    "SUPACLOUD_DB_IDLE_TIMEOUT",
+    "SUPACLOUD_DB_MAX_LIFETIME",
+    "SUPACLOUD_DB_CONNECTION_TIMEOUT",
+    "SUPACLOUD_DB_CLOSE_TIMEOUT",
     "NODE_OPTIONS",
     "BUN_OPTIONS",
     "SUPACLOUD_PROJECT_REF",
@@ -180,14 +185,99 @@ fn valid_host(value: &str) -> bool {
 }
 
 pub(super) fn valid_delivery_tier(value: &str) -> bool {
-    matches!(
-        value,
-        "js-bundle" | "l1-balanced" | "l2-strict" | "l3-native-aot"
-    )
+    matches!(value, "js-bundle" | "native-aot" | "auto")
 }
 
 pub(super) fn valid_non_default_delivery_tier(value: &str) -> bool {
-    matches!(value, "l1-balanced" | "l2-strict" | "l3-native-aot")
+    value == "native-aot"
+}
+
+fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
+    let trimmed = version.trim().trim_start_matches('v');
+    let core = trimmed.split(['+', '-']).next().unwrap_or_default();
+    let mut parts = core.split('.');
+    let (Some(maj_s), Some(min_s), Some(pat_s)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(maj), Ok(minor), Ok(pat)) = (
+        maj_s.parse::<u64>(),
+        min_s.parse::<u64>(),
+        pat_s.parse::<u64>(),
+    ) else {
+        return false;
+    };
+    (maj, minor, pat) >= min
+}
+
+pub(super) fn resolve_auto_delivery_tier(
+    release: &Value,
+    target_name: &str,
+    configured_bun_version: &str,
+) -> &'static str {
+    if !configured_bun_version.trim().is_empty()
+        && !bun_semver_at_least(configured_bun_version, (1, 5, 0))
+    {
+        return "js-bundle";
+    }
+    let Some(targets) = release.get("targets").and_then(Value::as_array) else {
+        return "js-bundle";
+    };
+    let Some(target) = targets
+        .iter()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some(target_name))
+    else {
+        return "js-bundle";
+    };
+    if target
+        .pointer("/aot/pureAotCompatible")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && target
+            .pointer("/aot/recommendedDeliveryTier")
+            .and_then(Value::as_str)
+            == Some("native-aot")
+    {
+        "native-aot"
+    } else {
+        "js-bundle"
+    }
+}
+
+pub(super) fn resolve_effective_target_delivery_tiers(
+    configuration: &Value,
+    release: &Value,
+) -> BTreeMap<String, String> {
+    let configured_bun_version = configuration
+        .get("bun_version")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let default_tier = configuration
+        .get("delivery_tier")
+        .and_then(Value::as_str)
+        .unwrap_or("js-bundle");
+    let mut delivery_tiers = BTreeMap::new();
+    let Some(config_targets) = configuration.get("targets").and_then(Value::as_array) else {
+        return delivery_tiers;
+    };
+    for target in config_targets {
+        let name = target
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let raw_tier = target
+            .get("delivery_tier")
+            .and_then(Value::as_str)
+            .unwrap_or(default_tier);
+        let effective_tier = if raw_tier == "auto" {
+            resolve_auto_delivery_tier(release, name, configured_bun_version)
+        } else {
+            raw_tier
+        };
+        if valid_non_default_delivery_tier(effective_tier) {
+            delivery_tiers.insert(name.to_owned(), effective_tier.to_owned());
+        }
+    }
+    delivery_tiers
 }
 
 fn has_control_chars(value: &str) -> bool {
@@ -783,11 +873,11 @@ fn configuration_view(
 }
 
 fn decrypt_configuration(state: &ControlBffState, encrypted: &str) -> Result<Value, Response> {
-    let legacy = std::env::var("LEGACY_SECRETS_ENCRYPTION_KEY").ok();
+    let previous = std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS").ok();
     let plain = supacloud_meta_db::crypto::decrypt_secret_if_needed(
         encrypted,
         &state.secrets_encryption_key,
-        legacy.as_deref(),
+        previous.as_deref(),
     )
     .map_err(|err| {
         app_error(
@@ -989,11 +1079,7 @@ async fn resolve_configuration(
             "Configuration targets do not match release targets",
         ));
     }
-    let default_tier = parsed
-        .configuration
-        .get("delivery_tier")
-        .and_then(Value::as_str)
-        .unwrap_or("js-bundle");
+    let delivery_tiers = resolve_effective_target_delivery_tiers(&parsed.configuration, release);
     let mut environment = Map::new();
     let mut hosts = Map::new();
     let mut delivery_tiers = BTreeMap::new();

@@ -23,7 +23,8 @@ const TUNED_POSTGRES_CONF: &str = "\n\
 listen_addresses = ''\n\
 shared_buffers = 32MB\n\
 dynamic_shared_memory_type = posix\n\
-max_connections = 48\n\
+max_connections = 96\n\
+reserved_connections = 8\n\
 wal_level = logical\n\
 max_wal_senders = 8\n\
 max_replication_slots = 8\n\
@@ -49,6 +50,7 @@ DO $$ BEGIN
 END $$;
 
 GRANT anon, authenticated, service_role TO CURRENT_USER;
+GRANT pg_use_reserved_connections TO supabase_auth_admin;
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
 CREATE SCHEMA IF NOT EXISTS extensions;

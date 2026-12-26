@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.2](https://github.com/vibeunion/supacloud/compare/commands-v0.20.1...commands-v0.20.2) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+## [0.20.1](https://github.com/vibeunion/supacloud/compare/commands-v0.20.0...commands-v0.20.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
 ## [0.20.0](https://github.com/vibeunion/supacloud/compare/commands-v0.19.2...commands-v0.20.0) (2026-12-21)
 
 

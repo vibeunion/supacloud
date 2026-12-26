@@ -97,13 +97,14 @@ export type HttpTelemetryObserver = (event: Readonly<HttpTelemetryEvent>) => voi
 
 const requestIds = new WeakMap<Request, string>();
 const requestTraces = new WeakMap<Request, HttpTraceContext>();
+let hasTelemetryEntries = false;
 
 export function httpRequestId(request: Request): string | undefined {
-  return requestIds.get(request);
+  return hasTelemetryEntries ? requestIds.get(request) : undefined;
 }
 
 export function httpTraceContext(request: Request): HttpTraceContext | undefined {
-  return requestTraces.get(request);
+  return hasTelemetryEntries ? requestTraces.get(request) : undefined;
 }
 
 export function beginHttpRequestTelemetry(request: Request): {
@@ -124,6 +125,7 @@ export function beginHttpRequestTelemetry(request: Request): {
     traceFlags: ctx.traceFlags,
     traceparent: formatTraceparent(ctx),
   };
+  hasTelemetryEntries = true;
   requestIds.set(request, requestId);
   requestTraces.set(request, trace);
   return {
@@ -160,11 +162,79 @@ export function createOtlpHttpTelemetryObserver(
   };
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function safeHeaderValue(value: string | null, maxLength: number): string | undefined {
-  if (!value || value.length > maxLength || /[\u0000-\u001f\u007f]/u.test(value)) {
+  if (!value || value.length > maxLength || hasControlChar(value)) {
     return undefined;
   }
   return value;
+}
+
+export function resolveLazyRequestId(request: Request): string {
+  const headers = request.headers;
+  return httpRequestId(request)
+    ?? safeHeaderValue(headers.get(EXECUTION_ID_HEADER), 256)
+    ?? safeHeaderValue(headers.get("x-request-id"), 256)
+    ?? crypto.randomUUID();
+}
+
+export function resolveLazyIdempotencyKey(request: Request): string | undefined {
+  return safeHeaderValue(request.headers.get(IDEMPOTENCY_KEY_HEADER), 512);
+}
+
+export function resolveRequestCorrelationIds(request: Request): {
+  readonly requestId: string;
+  readonly idempotencyKey: string | undefined;
+} {
+  return {
+    requestId: resolveLazyRequestId(request),
+    idempotencyKey: resolveLazyIdempotencyKey(request),
+  };
+}
+
+const FROZEN_UNAUTHENTICATED_IDENTITY: TrustedRequestIdentity = Object.freeze({
+  authenticated: false,
+});
+
+class LazySupaCloudRequestContext implements SupaCloudRequestContext {
+  readonly request: Request;
+  readonly identity: TrustedRequestIdentity;
+  #requestId: string | undefined;
+  #idempotencyKeyResolved = false;
+  #idempotencyKey: string | undefined;
+
+  constructor(request: Request, identity: TrustedRequestIdentity) {
+    this.request = request;
+    this.identity = identity;
+  }
+
+  get requestId(): string {
+    let resolved = this.#requestId;
+    if (resolved === undefined) {
+      resolved = resolveLazyRequestId(this.request);
+      this.#requestId = resolved;
+    }
+    return resolved;
+  }
+
+  get idempotencyKey(): string | undefined {
+    if (!this.#idempotencyKeyResolved) {
+      this.#idempotencyKey = resolveLazyIdempotencyKey(this.request);
+      this.#idempotencyKeyResolved = true;
+    }
+    return this.#idempotencyKey;
+  }
+}
+
+export function createAnonymousSupaCloudRequestContext(request: Request): SupaCloudRequestContext {
+  return new LazySupaCloudRequestContext(request, FROZEN_UNAUTHENTICATED_IDENTITY);
 }
 
 function bearerToken(request: Request): string | undefined {
@@ -203,19 +273,13 @@ export const createSupaCloudRequestContext = (
     request.headers.get(VERIFIED_JWT_SUBJECT_HEADER),
     1_024,
   );
-  const accessToken = subject ? bearerToken(request) : undefined;
-  const requestId = httpRequestId(request)
-    ?? safeHeaderValue(request.headers.get(EXECUTION_ID_HEADER), 256)
-    ?? safeHeaderValue(request.headers.get("x-request-id"), 256)
-    ?? crypto.randomUUID();
-  const idempotencyKey = safeHeaderValue(
-    request.headers.get(IDEMPOTENCY_KEY_HEADER),
-    512,
-  );
-
+  if (subject === undefined) {
+    return new LazySupaCloudRequestContext(request, FROZEN_UNAUTHENTICATED_IDENTITY);
+  }
+  const accessToken = bearerToken(request);
   const identity: TrustedRequestIdentity = {
-    authenticated: subject !== undefined,
-    ...(subject === undefined ? {} : { subject }),
+    authenticated: true,
+    subject,
   };
   if (accessToken !== undefined) {
     Object.defineProperty(identity, "accessToken", {
@@ -225,12 +289,7 @@ export const createSupaCloudRequestContext = (
     });
   }
 
-  return {
-    requestId,
-    request,
-    identity,
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-  };
+  return new LazySupaCloudRequestContext(request, identity);
 };
 
 export function requireTrustedIdentity(
@@ -256,12 +315,16 @@ import type {
   CommandRuntimeMiddleware,
 } from "@supacloud/app";
 import { requireFeatureRequestContext } from "@supacloud/app/core";
-import { composeAspects as composeApplicationAspects } from "@supacloud/app/execution";
+import {
+  composeAspects as composeApplicationAspects,
+  executionTrace,
+  observeExecution,
+  type ExecutionObserver,
+} from "@supacloud/app/execution";
 import type { PendingWorkRegistry } from "@supacloud/app/pending-work";
 import { commandFailureMetadata, decodeCommandPreview, type CommandPreview } from "@supacloud/contracts";
-import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
+import { commandErrorCode, commandErrorStatus, resolveAspectHttpError } from "./command-errors.js";
 import type { CompiledEffectDescriptor } from "./effect.js";
-import { executionTrace, observeExecution, type ExecutionObserver } from "./execution.js";
 
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
@@ -376,7 +439,9 @@ export interface CompiledRoute {
     headers: Record<string, unknown>,
     cookie: Record<string, unknown>,
     body: unknown,
+    requestContext?: unknown,
   ) => unknown | Promise<unknown>;
+  positionalParamsScalarOnly?: boolean;
   executionMode?: "direct" | "pipeline";
   command?: string;
   permission?: string;
@@ -936,6 +1001,15 @@ export function defaultErrorResponse(
       message: protocolCode,
       metadata: commandFailureMetadata(protocolCode),
     }, { status: commandErrorStatus(protocolCode) });
+  }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return Response.json({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
+    }, { status: aspectError.status });
   }
   if (isPublicApplicationError(error)) {
     return Response.json({

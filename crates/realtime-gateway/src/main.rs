@@ -13,6 +13,10 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args().skip(1).any(|arg| arg == "--version") {
+        println!("SupaCloud Version: {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     init_tracing("info,supacloud_realtime_gateway=debug,tower_http=info");
 
     let addr = resolve_socket_addr(

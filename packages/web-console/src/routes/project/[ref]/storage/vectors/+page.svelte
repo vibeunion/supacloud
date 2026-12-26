@@ -1,10 +1,20 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import ProFormDigit from "@svadmin/ui/components/pro-form/ProFormDigit.svelte";
+  import ProFormSelect from "@svadmin/ui/components/pro-form/ProFormSelect.svelte";
+  import ProFormTextArea from "@svadmin/ui/components/pro-form/ProFormTextArea.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
   import { apiClient } from "$lib/api";
-  import { Braces, Database, Loader2, Plus, Search, Trash2 } from "lucide-svelte";
+  import { Braces, Plus, Search, Trash2 } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import { onMount } from "svelte";
+  import type { FieldDefinition } from "@svadmin/core";
 
   type VectorBucket = { vectorBucketName: string; creationTime?: number };
   type VectorIndex = {
@@ -30,6 +40,12 @@
   let queryTopK = $state(10);
   let queryResult = $state<QueryResult | null>(null);
 
+  const indexFields: FieldDefinition[] = [
+    { key: "indexName", label: "Index", type: "code", sortable: true },
+    { key: "dimension", label: "Dimension", type: "number" },
+    { key: "distanceMetric", label: "Metric", type: "text" },
+  ];
+
   async function vectorRequest<T>(operation: string, body: Record<string, unknown>): Promise<T> {
     const response = await apiClient(
       `/v1/projects/${encodeURIComponent(projectRef)}/storage/vector/${encodeURIComponent(operation)}`,
@@ -40,11 +56,11 @@
       },
     );
     if (!response.ok) {
-      const payload = await response.json().catch(() => ({})) as { message?: string; error?: string };
+      const payload = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
       throw new Error(payload.message || payload.error || response.statusText);
     }
     if (!response.headers.get("content-type")?.includes("application/json")) return undefined as T;
-    return await response.json() as T;
+    return (await response.json()) as T;
   }
 
   async function loadBuckets() {
@@ -152,93 +168,146 @@
     }
   }
 
-  onMount(() => {
-    void loadBuckets();
-  });
+  onMount(() => { void loadBuckets(); });
 </script>
 
 <svelte:head><title>Vector Buckets · SupaCloud</title></svelte:head>
 
-<div class="space-y-6">
-  <header class="flex flex-wrap items-start justify-between gap-4">
-    <div>
-      <h1 class="text-2xl font-bold">Vector Buckets</h1>
-      <p class="mt-1 text-sm text-muted-foreground">Supabase Storage Vectors 兼容的向量桶、索引与相似度查询。</p>
-    </div>
-    <a href={resolve("/project/[ref]/storage", { ref: projectRef })} class="rounded-lg border px-3 py-2 text-sm hover:bg-muted">返回文件存储</a>
-  </header>
+{#snippet indexNameCell({ record }: { value: unknown; record: Record<string, unknown> })}
+  <button
+    type="button"
+    class="font-mono text-xs font-semibold {selectedIndex === record.indexName ? 'text-primary' : 'text-foreground hover:underline'}"
+    onclick={() => { selectedIndex = String(record.indexName ?? ""); }}
+  >
+    {String(record.indexName ?? "")}
+  </button>
+{/snippet}
+
+{#snippet indexActions({ record }: { record: Record<string, unknown>; id: string | number })}
+  <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteIndex(String(record.indexName ?? ""))} title="删除索引">
+    <Trash2 size={14} class="text-destructive" />
+  </Button>
+{/snippet}
+
+{#snippet indexEmpty()}
+  <p class="p-6 text-center text-sm text-muted-foreground">请选择桶并创建索引</p>
+{/snippet}
+
+<PagePattern
+  kind="list"
+  title="Vector Buckets"
+  description="Supabase Storage Vectors 兼容的向量桶、索引与相似度查询。"
+>
+  {#snippet actions()}
+    <Button variant="outline" size="sm" href={resolve("/project/[ref]/storage", { ref: projectRef })}>
+      返回文件存储
+    </Button>
+  {/snippet}
 
   <div class="grid gap-6 xl:grid-cols-[280px_minmax(0,1fr)]">
-    <section class="rounded-xl border bg-card">
-      <div class="flex items-center justify-between border-b p-4">
-        <div class="flex items-center gap-2 font-semibold"><Database size={16} />Buckets</div>
-        {#if loading}<Loader2 size={15} class="animate-spin text-muted-foreground" />{/if}
-      </div>
-      <div class="space-y-2 border-b p-3">
-        <input bind:value={newBucketName} placeholder="embeddings" class="w-full rounded-lg border bg-background px-3 py-2 text-sm font-mono" />
-        <button onclick={createBucket} class="flex w-full items-center justify-center gap-2 rounded-lg bg-brand px-3 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={!newBucketName.trim()}>
-          <Plus size={14} />创建 Vector Bucket
-        </button>
-      </div>
-      <div class="p-2">
+    <DataPanel title="Buckets">
+      <ProForm submitter={false} onFinish={() => void createBucket()}>
+        <ProFormText name="bucket" bind:value={newBucketName} placeholder="embeddings" />
+        <Button type="submit" size="sm" class="mt-2 w-full" disabled={!newBucketName.trim()}>
+          <Plus size={14} /> 创建 Vector Bucket
+        </Button>
+      </ProForm>
+
+      <div class="mt-4 space-y-1">
         {#if buckets.length === 0 && !loading}
-          <p class="p-4 text-center text-sm text-muted-foreground">暂无 Vector Bucket</p>
+          <p class="p-3 text-center text-xs text-muted-foreground">暂无 Vector Bucket</p>
         {/if}
         {#each buckets as bucket (bucket.vectorBucketName)}
-          <div class="group flex items-center rounded-lg {selectedBucket === bucket.vectorBucketName ? 'bg-brand/10 text-brand' : 'hover:bg-muted'}">
-            <button class="min-w-0 flex-1 truncate px-3 py-2 text-left text-sm font-mono" onclick={async () => { selectedBucket = bucket.vectorBucketName; await loadIndexes(); }}>
+          <div class="group flex items-center rounded-lg {selectedBucket === bucket.vectorBucketName ? 'bg-primary/10 text-primary' : 'hover:bg-muted'}">
+            <button
+              type="button"
+              class="min-w-0 flex-1 truncate px-3 py-2 text-left font-mono text-xs"
+              onclick={async () => { selectedBucket = bucket.vectorBucketName; await loadIndexes(); }}
+            >
               {bucket.vectorBucketName}
             </button>
-            <button class="p-2 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100" onclick={() => deleteBucket(bucket.vectorBucketName)} title="删除桶"><Trash2 size={14} /></button>
+            <Button variant="ghost" size="icon-sm" type="button" onclick={() => void deleteBucket(bucket.vectorBucketName)} title="删除桶">
+              <Trash2 size={13} class="text-destructive" />
+            </Button>
           </div>
         {/each}
       </div>
-    </section>
+    </DataPanel>
 
-    <div class="space-y-6">
-      <section class="rounded-xl border bg-card">
-        <div class="border-b p-4">
-          <h2 class="font-semibold">Indexes {#if selectedBucket}<span class="font-mono text-sm text-muted-foreground">/ {selectedBucket}</span>{/if}</h2>
-        </div>
-        <div class="grid gap-3 border-b p-4 md:grid-cols-[minmax(0,1fr)_140px_140px_auto]">
-          <input bind:value={newIndexName} placeholder="documents-openai" class="rounded-lg border bg-background px-3 py-2 text-sm font-mono" />
-          <input bind:value={newIndexDimension} type="number" min="1" max="4096" class="rounded-lg border bg-background px-3 py-2 text-sm" aria-label="Dimension" />
-          <select bind:value={newIndexMetric} class="rounded-lg border bg-background px-3 py-2 text-sm">
-            <option value="cosine">cosine</option>
-            <option value="euclidean">euclidean</option>
-          </select>
-          <button onclick={createIndex} disabled={!selectedBucket || !newIndexName.trim()} class="rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-50">创建索引</button>
-        </div>
-        <div class="divide-y">
-          {#if indexes.length === 0}<p class="p-6 text-center text-sm text-muted-foreground">请选择桶并创建索引</p>{/if}
-          {#each indexes as index (index.indexName)}
-            <div class="flex items-center gap-3 p-4 {selectedIndex === index.indexName ? 'bg-brand/5' : ''}">
-              <button class="min-w-0 flex-1 text-left" onclick={() => selectedIndex = index.indexName}>
-                <div class="font-mono text-sm font-medium">{index.indexName}</div>
-                <div class="mt-1 text-xs text-muted-foreground">点击后用于向量查询</div>
-              </button>
-              <button class="rounded-lg p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" onclick={() => deleteIndex(index.indexName)} title="删除索引"><Trash2 size={15} /></button>
-            </div>
-          {/each}
-        </div>
-      </section>
-
-      <section class="rounded-xl border bg-card">
-        <div class="flex items-center gap-2 border-b p-4 font-semibold"><Search size={16} />Query Vectors</div>
-        <div class="space-y-4 p-4">
-          <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_120px_auto]">
-            <textarea bind:value={queryVectorText} rows="3" class="rounded-lg border bg-background px-3 py-2 font-mono text-sm" placeholder="[0.1, 0.2, 0.3]"></textarea>
-            <input bind:value={queryTopK} type="number" min="1" max="100" class="h-10 rounded-lg border bg-background px-3 text-sm" aria-label="Top K" />
-            <button onclick={queryVectors} disabled={!selectedIndex} class="h-10 rounded-lg bg-brand px-4 text-sm font-medium text-white disabled:opacity-50">查询</button>
+    <div class="space-y-5">
+      <DataPanel title={`Indexes ${selectedBucket ? `/ ${selectedBucket}` : ""}`}>
+        <ProForm grid={true} rowProps={{ gutter: 12 }} submitter={false} onFinish={() => void createIndex()}>
+          <ProFormText name="indexName" label="索引名" bind:value={newIndexName} placeholder="documents-openai" colProps={{ span: 9 }} />
+          <ProFormDigit
+            name="dimension"
+            label="维度"
+            value={newIndexDimension}
+            onchange={(next) => { if (next !== null) newIndexDimension = next; }}
+            min={1}
+            max={4096}
+            colProps={{ span: 5 }}
+          />
+          <ProFormSelect
+            name="metric"
+            label="距离度量"
+            value={newIndexMetric}
+            onchange={(next) => { newIndexMetric = next === "euclidean" ? "euclidean" : "cosine"; }}
+            options={[
+              { value: "cosine", label: "cosine" },
+              { value: "euclidean", label: "euclidean" },
+            ]}
+            colProps={{ span: 6 }}
+          />
+          <div class="col-span-4 flex items-end pb-1">
+            <Button type="submit" size="sm" class="w-full" disabled={!selectedBucket || !newIndexName.trim()}>创建索引</Button>
           </div>
-          {#if queryResult}
-            <div class="rounded-lg border bg-muted/30 p-4">
-              <div class="mb-3 flex items-center gap-2 text-xs font-semibold uppercase text-muted-foreground"><Braces size={14} />{queryResult.vectors.length} results</div>
-              <pre class="overflow-auto text-xs">{JSON.stringify(queryResult, null, 2)}</pre>
-            </div>
-          {/if}
+        </ProForm>
+
+        <div class="mt-4">
+          <AutoTable
+            resourceName="vector-indexes"
+            primaryKey="indexName"
+            fieldDefs={indexFields}
+            dataSource={indexes as unknown as Record<string, unknown>[]}
+            selectable={false}
+            syncWithLocation={false}
+            showHeader={false}
+            pagination={false}
+            columns={{ indexName: indexNameCell }}
+            rowActions={indexActions}
+            emptyState={indexEmpty}
+          />
         </div>
-      </section>
+      </DataPanel>
+
+      <DataPanel title="Query Vectors">
+        <ProForm grid={true} rowProps={{ gutter: 12 }} submitter={false} onFinish={() => void queryVectors()}>
+          <ProFormTextArea name="vector" label="查询向量 (JSON)" bind:value={queryVectorText} rows={3} placeholder="[0.1, 0.2, 0.3]" colProps={{ span: 16 }} />
+          <ProFormDigit
+            name="topK"
+            label="Top K"
+            value={queryTopK}
+            onchange={(next) => { if (next !== null) queryTopK = next; }}
+            min={1}
+            max={100}
+            colProps={{ span: 4 }}
+          />
+          <div class="col-span-4 flex items-end pb-1">
+            <Button type="submit" size="sm" class="w-full" disabled={!selectedIndex}>
+              <Search size={14} /> 查询
+            </Button>
+          </div>
+        </ProForm>
+
+        {#if queryResult}
+          <div class="mt-4 rounded-lg border bg-muted/30 p-4">
+            <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase text-muted-foreground">
+              <Braces size={14} /> {queryResult.vectors.length} results
+            </div>
+            <pre class="overflow-auto text-xs">{JSON.stringify(queryResult, null, 2)}</pre>
+          </div>
+        {/if}
+      </DataPanel>
     </div>
   </div>
-</div>
+</PagePattern>

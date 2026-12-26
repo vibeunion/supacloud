@@ -38,7 +38,7 @@ test("TypeBox 1 opacity follows the boundary kind across routes, response maps a
         @Controller("/fixture")
         class FixtureController {
           ${cases.map(([name]) => `
-            @Post("/${name}", { body: ${name}, response: ${name} })
+            @Post("/${name}", { body: ${name}, responses: { 200: ${name} } })
             ${name}() {}
             @Post("/${name}/map", { responses: { 200: ${name} } })
             ${name}Map() {}

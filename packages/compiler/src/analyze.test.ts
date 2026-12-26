@@ -126,7 +126,7 @@ describe("analyzeProject：controller 与路由", () => {
       handler: "accept",
       body: "CreateCaseBody",
       params: "AcceptParams",
-      response: "AcceptResult",
+      responses: { "200": "AcceptResult" },
       effect: { required: true, dependencies: [], errors: [], retry: "none" },
       schemaKinds: { body: "declared", params: "declared", response: "declared" },
       command: "AcceptCaseCommand",
@@ -172,6 +172,7 @@ describe("analyzeProject：command 与 externalTokens", () => {
       {
         className: "AcceptCaseCommand",
         file: "src/features/case/accept-case.command.ts",
+        line: 4,
         name: "case.accept",
         permission: "case.accept",
         transaction: "required",
@@ -271,8 +272,12 @@ describe("analyzeProject：command 与 externalTokens", () => {
     expect(analyzed.diagnostics).toEqual([]);
     const jobs = analyzed.modules[0];
     expect(jobs?.jobs).toEqual([
-      { className: "RebuildJob", name: "case.rebuild", serviceKey: "rebuildJob", scope: "job" },
-      { className: "RefreshJob", name: "case.refresh", serviceKey: "refreshJob", scope: "application" },
+      {
+        className: "RebuildJob", file: "src/jobs.module.ts", line: 4, name: "case.rebuild", serviceKey: "rebuildJob", scope: "job",
+      },
+      {
+        className: "RefreshJob", file: "src/jobs.module.ts", line: 9, name: "case.refresh", serviceKey: "refreshJob", scope: "application",
+      },
     ]);
     expect(jobs?.providers.map((provider) => ({
       token: provider.token,
@@ -319,8 +324,12 @@ describe("analyzeProject：command 与 externalTokens", () => {
 
     const analyzed = await analyzeProject(root);
     expect(analyzed.modules[0]?.jobs).toEqual([
-      { className: "RebuildJob", name: "case.rebuild", serviceKey: "jobToken", scope: "job" },
-      { className: "InvalidJob", name: "case.invalid", serviceKey: "invalidJob", scope: "request" },
+      {
+        className: "RebuildJob", file: "src/jobs.module.ts", line: 6, name: "case.rebuild", serviceKey: "jobToken", scope: "job",
+      },
+      {
+        className: "InvalidJob", file: "src/jobs.module.ts", line: 11, name: "case.invalid", serviceKey: "invalidJob", scope: "request",
+      },
     ]);
     expect(analyzed.modules[0]?.providers.filter((provider) => provider.useClass === "RebuildJob")).toHaveLength(1);
     expect(analyzed.diagnostics?.find((diagnostic) => diagnostic.code === "invalid-job-scope")).toMatchObject({
@@ -372,6 +381,8 @@ describe("analyzeProject：command 与 externalTokens", () => {
     const analyzed = await analyzeProject(root);
     expect(analyzed.modules[0]?.jobs?.[0]).toEqual({
       className: "AcceptJob",
+      file: "src/jobs.module.ts",
+      line: 5,
       name: "case.accept",
       serviceKey: "acceptJob",
       scope: "job",

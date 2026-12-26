@@ -31,10 +31,10 @@ const MANAGEMENT_API_ASSETS: &[&str] = &[
     "supacloud-data-gateway-linux-arm64",
     "supacloud-edge-gateway-linux-amd64",
     "supacloud-edge-gateway-linux-arm64",
+    "supacloud-image-candle-linux-amd64",
+    "supacloud-image-candle-linux-arm64",
     "supacloud-image-linux-amd64",
     "supacloud-image-linux-arm64",
-    "supacloud-image-onnx-linux-amd64",
-    "supacloud-image-onnx-linux-arm64",
     "supacloud-jit-gateway-linux-amd64",
     "supacloud-jit-gateway-linux-arm64",
     "supacloud-linux-amd64",
@@ -81,9 +81,7 @@ impl ReleaseComponent {
             "management-api" => Ok(Self::ManagementApi),
             "edge-runtime" => Ok(Self::EdgeRuntime),
             "web-console" => Ok(Self::WebConsole),
-            _ => Err(
-                "--component must be management-api, edge-runtime, or web-console".to_owned(),
-            ),
+            _ => Err("--component must be management-api, edge-runtime, or web-console".to_owned()),
         }
     }
 
@@ -401,6 +399,14 @@ pub fn run_generate_release_manifest_cli(args: &[String]) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn management_asset_allowlist_is_sorted() {
+        let assets = ReleaseComponent::ManagementApi.asset_names();
+        let mut sorted = assets.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(assets, sorted.as_slice());
+    }
 
     #[test]
     fn generates_edge_runtime_release_manifest_and_rejects_mismatched_checksums() {

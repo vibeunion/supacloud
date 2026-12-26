@@ -129,7 +129,7 @@
         <RefreshCw size={12} /> {$t("Hosting.refresh")}
       </button>
       {#if deployments.length > 0}
-        <a href={`/project/${projectRef}/hosting/new`} class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
+        <a href={`/project/${projectRef}/hosting/new`} class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors">
           + {$t("Hosting.new_deploy")}
         </a>
       {/if}
@@ -144,7 +144,7 @@
 
   {#if loading}
     <div class="flex items-center justify-center py-24">
-      <Loader2 size={24} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={24} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if loadError}
     <div role="alert" class="border-l-2 border-red-500 px-4 py-3 text-sm text-red-600">无法加载部署列表</div>
@@ -153,23 +153,23 @@
       <Globe size={48} class="mx-auto text-muted-foreground/30 mb-4" />
       <h3 class="text-lg font-bold mb-2">{$t("Hosting.no_deployments")}</h3>
       <p class="text-xs text-muted-foreground mb-4">{$t("Hosting.no_deployments_desc")}</p>
-      <a href={`/project/${projectRef}/hosting/new`} class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
+      <a href={`/project/${projectRef}/hosting/new`} class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors">
         + {$t("Hosting.new_deploy")}
       </a>
     </div>
   {:else}
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       {#each deployments as dep}
-        <div class="rounded-xl border bg-card overflow-hidden hover:border-brand/30 transition-all">
+        <div class="rounded-xl border bg-card overflow-hidden hover:border-primary/30 transition-all">
           <div class="p-5">
             <div class="flex items-start justify-between mb-3">
               <div>
                 <div class="flex items-center gap-2">
                   <h3 class="text-sm font-bold">{dep.name}</h3>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand/10 text-brand">{getFrameworkLabel(dep.framework)}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary">{getFrameworkLabel(dep.framework)}</span>
                 </div>
                 {#if dep.deployment_url}
-                  <a href={dep.deployment_url} target="_blank" rel="noopener noreferrer" class="text-[11px] text-brand hover:underline flex items-center gap-1 mt-1">
+                  <a href={dep.deployment_url} target="_blank" rel="noopener noreferrer" class="text-[11px] text-primary hover:underline flex items-center gap-1 mt-1">
                     <ExternalLink size={10} /> {dep.deployment_url}
                   </a>
                 {/if}
@@ -212,7 +212,7 @@
               </button>
             </div>
             <div class="flex items-center gap-1">
-              <button onclick={() => mutateDeployment(dep.id, "redeploy")} disabled={pending.has(dep.id)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md text-brand hover:bg-brand/10 transition-colors disabled:opacity-50">
+              <button onclick={() => mutateDeployment(dep.id, "redeploy")} disabled={pending.has(dep.id)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md text-primary hover:bg-primary/10 transition-colors disabled:opacity-50">
                 ↻ 重新部署
               </button>
               <button onclick={() => deleteDeployment(dep.id)} disabled={pending.has(dep.id)} class="px-2.5 py-1 text-[10px] font-semibold rounded-md text-red-500 hover:bg-red-500/10 transition-colors disabled:opacity-50">

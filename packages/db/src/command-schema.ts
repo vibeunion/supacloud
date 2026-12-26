@@ -4,7 +4,7 @@
  *
  * This is not the tenant bootstrap table `supacloud_commands.receipts`
  * (FK to `supacloud_workflows.runs`) installed by
- * `packages/management-api/src/db/sql-modules/commands-public.sql`.
+ * `crates/meta-db/sql/sql-modules/commands-public.sql`.
  * Do not merge the tables or the pipelines.
  */
 

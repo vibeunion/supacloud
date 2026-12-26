@@ -70,7 +70,7 @@ describe("edge-runtime bundle-function subcommand", () => {
     ).rejects.toThrow("Deno.*");
   });
 
-  test("enforces verifyZeroEval by default and stamps legacyEvalOptOut receipt metadata on --legacy-allow-eval", async () => {
+  test("enforces zero-eval unconditionally and rejects --legacy-allow-eval", async () => {
     const dir = mkdtempSync(join(tmpdir(), "supacloud-edge-zero-eval-"));
     tempDirs.push(dir);
     const entry = join(dir, "eval.ts");
@@ -88,7 +88,6 @@ describe("edge-runtime bundle-function subcommand", () => {
     ]);
     expect(parsedDefault.ok).toBe(true);
     if (!parsedDefault.ok) throw new Error(parsedDefault.message);
-    expect(parsedDefault.options.verifyZeroEval).toBe(true);
 
     await expect(executeBundleFunction(parsedDefault.options)).rejects.toThrow(/Function/);
 
@@ -99,10 +98,6 @@ describe("edge-runtime bundle-function subcommand", () => {
       join(dir, "out-legacy"),
       "--legacy-allow-eval",
     ]);
-    expect(parsedLegacy.ok).toBe(true);
-    if (!parsedLegacy.ok) throw new Error(parsedLegacy.message);
-    const receipt = await executeBundleFunction(parsedLegacy.options);
-    expect(receipt.zeroEvalVerified).toBe(false);
-    expect(receipt.legacyEvalOptOut).toBe(true);
+    expect(parsedLegacy.ok).toBe(false);
   });
 });

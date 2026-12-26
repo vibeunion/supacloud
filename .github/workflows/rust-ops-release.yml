@@ -118,7 +118,10 @@ jobs:
           sudo apt-get install -y binutils zstd protobuf-compiler
           bash scripts/ci/install_zigbuild.sh
 
-      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64, zero-glibc static musl)
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64, static musl)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
         run: |
@@ -138,7 +141,7 @@ jobs:
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             bash scripts/build_supacloud_rust_ops.sh
 
-          bash scripts/check_glibc_baseline.sh --require-static \
+          bash scripts/check_glibc_baseline.sh --require-static --max-glibc 2.28 \
             stage-amd64/supacloud-platformd-linux-amd64 \
             stage-arm64/supacloud-platformd-linux-arm64
 

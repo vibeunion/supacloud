@@ -4,7 +4,7 @@ import { flattenProviders } from "./provider";
 import type { Scope } from "./scope";
 import { DEFAULT_SCOPE } from "./scope";
 import type { StaticDecode, TSchema } from "typebox";
-import type { Aspect } from "./aspect";
+import type { AnyAspect, Aspect, ControllerFabricSpec, InlineContractFieldRule, ModuleFabricSpec } from "./aspect";
 import type { RouteContractSchemas } from "./route_contract";
 
 declare global {
@@ -73,12 +73,15 @@ export interface InjectableOptions {
   providedIn?: "root";
   /** Explicit constructor dependency tokens, in parameter order. */
   deps?: ProviderDep[];
+  /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
+  experimental?: string;
 }
 
 export interface InjectableMeta {
   scope: Scope;
   providedIn?: "root";
   deps: ProviderDep[];
+  experimental?: string;
 }
 
 export type InfraResourceKind = "database" | "bucket" | "queue" | "config" | "secret";
@@ -106,6 +109,17 @@ export interface InfraResourceUse {
   operations?: InfraResourceOperation[];
 }
 
+/**
+ * Audit-justified scoped compiler diagnostic suppression (`SuppressionDefinition` /
+ * `ScopedDiagnosticSink.Suppress` equivalent -> validated by `SC4052` and ratcheted by `SC4230`).
+ */
+export interface DiagnosticSuppressionDeclaration {
+  /** Allowlisted suppressible diagnostic code (`SC4xxx` / `SC9xxx`, e.g. `"SC4220"` or `"SC4249"`). */
+  readonly code: string;
+  /** Mandatory non-empty architectural justification explaining why this diagnostic is waived here. */
+  readonly reason: string;
+}
+
 export interface ModuleOptions {
   name: string;
   /** Tags for architectural boundary governance (e.g. ['scope:case', 'type:feature']). */
@@ -119,15 +133,28 @@ export interface ModuleOptions {
   /** Logical infrastructure resources this module requires. Declaration only; no credentials. */
   resources?: Array<Type<unknown>>;
   /** Explicit static aspects applied to every route and command in this module. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) owned by this module. */
+  fabric?: ModuleFabricSpec;
+  /** Marks this module as experimental; cross-module imports require `allowExperimental` on the importing `@Module` (`SC4039`). */
+  experimental?: string;
+  /** Explicit opt-in list of experimental module, provider, or aspect names (or `"*"`) permitted in this module (`SC4039`). */
+  allowExperimental?: readonly string[];
+  /** Audit-justified scoped suppressions for allowlisted governance/hygiene diagnostics within this module (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   exports?: Token[];
 }
 
-export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources">> {
+export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric" | "experimental" | "allowExperimental" | "suppressDiagnostics">> {
   tags?: string[];
-  aspects: Aspect[];
+  aspects: Array<Aspect | AnyAspect>;
   /** Present only when the module declared one or more resources. */
   resources?: Array<Type<unknown>>;
+  /** Present only when the module declared a colocated compile-time Fabric. */
+  fabric?: ModuleFabricSpec;
+  experimental?: string;
+  allowExperimental?: readonly string[];
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   exports: Token[];
 }
 
@@ -155,14 +182,24 @@ export interface CommandOptions {
   /** Idempotency strategy, e.g. "required". */
   idempotency?: "required" | "none";
   tenantScope?: "required" | "none";
+  /** Optional TypeBox input contract schema validated at compile time (`SC6014`/`SC6015`). */
+  input?: unknown;
+  /** Optional TypeBox output contract schema validated at compile time (`SC6014`/`SC6015`). */
+  output?: unknown;
   /** Automatically discover and register without manual module declaration. */
   standalone?: boolean;
   /** Infrastructure resources this command uses, with the operations it performs. */
   uses?: InfraResourceUse[];
   /** Explicit static aspects applied around this command invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this command (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
+  /** Marks this command as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export interface CommandBranchOptions {
@@ -207,13 +244,19 @@ export interface JobOptions<
   idempotency?: JobIdempotency;
   tenantScope?: "required" | "none";
   /** Explicit static aspects applied around this job invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this job (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   /** Infrastructure resources this job uses, with the operations it performs. */
   uses?: InfraResourceUse[];
   /** Optional declarative cron schedule projected into supacloud.json backend.schedules. */
   schedule?: JobScheduleOptions;
+  /** Marks this job as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export type ScheduleOverlapPolicy = "skip" | "buffer_one" | "allow";
@@ -249,11 +292,23 @@ export type QueryMeta = QueryOptions;
 export interface ControllerMeta {
   path: string;
   standalone?: boolean;
+  aspects?: Array<Aspect | AnyAspect>;
+  skipAspects?: readonly AspectSkipDeclaration[];
+  fabric?: ControllerFabricSpec;
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export interface ControllerOptions {
   path?: string;
   standalone?: boolean;
+  /** Explicit static aspects cascaded onto every route in this controller (`declaredBy: "controller"`). */
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Explicit audit-justified skips for configured project default aspects across every route in this controller. */
+  skipAspects?: readonly AspectSkipDeclaration[];
+  /** Colocated class-level controller Fabric (`TypeFabric` equivalent) with `verify` & `weave` rules. */
+  fabric?: ControllerFabricSpec;
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this controller (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export type CanActivateFn<TContext = import("./route_pipeline").RoutePipelineContext> = (
@@ -303,8 +358,6 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   headers?: Schemas["headers"] extends TSchema ? Schemas["headers"] : unknown;
   /** TypeBox schema for request cookies. */
   cookie?: Schemas["cookie"] extends TSchema ? Schemas["cookie"] : unknown;
-  /** @deprecated Use `responses` with an explicit HTTP status map. */
-  response?: Schemas["response"] extends TSchema ? Schemas["response"] : unknown;
   /** TypeBox schemas keyed by the HTTP response status code. */
   responses?: Schemas["responses"] extends Readonly<Record<string | number, unknown>>
     ? Schemas["responses"] : Readonly<Record<string | number, unknown>>;
@@ -340,9 +393,13 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   /** Static route metadata dictionary (modeled after Angular Route.data). */
   data?: Record<string, unknown>;
   /** Explicit static aspects applied around this route invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this route (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export type EffectRetryPolicy = "none" | "explicit";
@@ -431,6 +488,7 @@ export function Injectable(options: InjectableOptions = {}): ClassDecorator {
       scope: options.scope ?? DEFAULT_SCOPE,
       ...(options.providedIn === undefined ? {} : { providedIn: options.providedIn }),
       deps: options.deps ?? [],
+      ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
     };
     defineMetadata(target, INJECTABLE_METADATA, meta);
   };
@@ -576,12 +634,16 @@ export function Module(options: ModuleOptions): ClassDecorator {
       name: options.name,
       tags: options.tags ?? [],
       imports: options.imports ?? [],
-    providers: options.providers ? flattenProviders(options.providers) : [],
+      providers: options.providers ? flattenProviders(options.providers) : [],
       controllers: options.controllers ?? [],
       commands: options.commands ?? [],
       jobs: options.jobs ?? [],
       queries: options.queries ?? [],
       ...(options.resources ? { resources: options.resources } : {}),
+      ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
+      ...(options.allowExperimental !== undefined ? { allowExperimental: [...options.allowExperimental] } : {}),
+      ...(options.suppressDiagnostics !== undefined ? { suppressDiagnostics: [...options.suppressDiagnostics] } : {}),
+      ...(options.fabric ? { fabric: options.fabric } : {}),
       aspects: options.aspects ?? [],
       exports: options.exports ?? [],
     };
@@ -818,13 +880,25 @@ export const Delete = createRouteDecorator("DELETE");
 export const Head = createRouteDecorator("HEAD");
 export const Options = createRouteDecorator("OPTIONS");
 
+export type SseRouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> =
+  RouteOptions<Schemas> & {
+    /** Shorthand alias for `sse` on `@Sse(...)` streaming routes. */
+    response?: RouteOptions<Schemas>["sse"];
+  };
+
+export type NdjsonRouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> =
+  RouteOptions<Schemas> & {
+    /** Shorthand alias for `ndjson` on `@Ndjson(...)` streaming routes. */
+    response?: RouteOptions<Schemas>["ndjson"];
+  };
+
 /**
  * Declares a strongly-typed Server-Sent Events (`GET`, `text/event-stream`) route.
  * Accepts `{ sse: EventChunkSchema | EventSchemaMap }` (or `{ response: EventChunkSchema }` shorthand).
  */
 export function Sse<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
   path = "/",
-  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+  options: SseRouteOptions<Schemas> = {} as SseRouteOptions<Schemas>,
 ): MethodDecorator {
   if (
     options.sse === undefined
@@ -835,7 +909,8 @@ export function Sse<const Schemas extends RouteContractSchemas = RouteContractSc
     const { response, ...rest } = options;
     return Get(path, { ...rest, sse: response } as RouteOptions<Schemas>);
   }
-  return Get(path, options);
+  const { response: _ignored, ...rest } = options;
+  return Get(path, rest as RouteOptions<Schemas>);
 }
 
 /**
@@ -844,7 +919,7 @@ export function Sse<const Schemas extends RouteContractSchemas = RouteContractSc
  */
 export function Ndjson<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
   path = "/",
-  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+  options: NdjsonRouteOptions<Schemas> = {} as NdjsonRouteOptions<Schemas>,
 ): MethodDecorator {
   if (
     options.ndjson === undefined
@@ -855,7 +930,8 @@ export function Ndjson<const Schemas extends RouteContractSchemas = RouteContrac
     const { response, ...rest } = options;
     return Get(path, { ...rest, ndjson: response } as RouteOptions<Schemas>);
   }
-  return Get(path, options);
+  const { response: _ignored, ...rest } = options;
+  return Get(path, rest as RouteOptions<Schemas>);
 }
 
 /**

@@ -1,35 +1,21 @@
-# SupaCloud VS Code Extension & Generic LSP Setup
+# SupaCloud VS Code Extension & LSP Integration (`supacloud-vscode`)
 
-Integrates `@supacloud/compiler`'s zero-dependency LSP 3.17 server (`supacloud-compiler lsp`) with VS Code, Neovim, Zed, and other LSP-compatible editors.
+Integrates `@supacloud/compiler`'s zero-dependency Language Server Protocol 3.17 server (`SupaCloudLanguageServer`, `supacloud-compiler lsp`) with VS Code, Cursor, Zed, Neovim, and any LSP-compatible editor.
+
+See [Compile-Time Metalama Fabrics & Ceiling Governance](../../docs/architecture/metalama-alignment.md) and [Vibecoding Golden Paths](../../docs/vibecoding-golden-paths.md).
 
 ## Capabilities
 
-- Real-time compiler diagnostics (`textDocument/publishDiagnostics`) for DI scopes, static AOP contracts, Effect governance, and RLS missing-index hints (`SC4101`)
-- CodeLens above `@Module`, `@Controller`, `@Command`, and `@Job` showing the exact compiled execution pipeline stages and DI summary
-- Hover documentation with module / provider / command metadata (`explainGraph`)
-- Verified semantic Quick Fixes (`supacloud.applyDiagnosticFix`) guarded by source hash checks
+- **Live Compiler, Fabric & Type-Safety Diagnostics (`textDocument/publishDiagnostics`)**: Real-time feedback across all 236 `SC1xxx`–`SC8xxx` rules (DI scopes, module boundaries, route/Effect schemas, ZModel RLS/index lints, slice hygiene, and governance ratchets) with clickable `docs/errors/SCxxxx.md` links.
+- **Aspect Provenance Hover & Inlay Hints (`textDocument/hover`, `textDocument/inlayHint`)**: Displays the exact 7-tier specificity cascade, woven aspect execution order (`aspectPipeline`), implied auth/error status codes, and originating Fabric ID (`project`, `module:<name>`, `transitive-module:<name>`, `controller:<name>`) on every `@Controller`, `@Get`/`@Post`, `@Command`, and `@Job`.
+- **Deterministic Code Actions & Quickfixes (`textDocument/codeAction`)**:
+  - Preview and apply compiler quickfixes (missing route status maps, permission colon normalization, conflicting `aspectPolicies` cleanup `SC4033`).
+  - **Metalama `divorce` Materialization**: Preview (`diff`) and materialize implicit Fabric-woven aspects into explicit local decorator `aspects: [...]` declarations when a single operation requires custom local ordering.
 
-## Generic Editor Configuration
+## Generic LSP Client Command
 
-### Neovim (`nvim-lspconfig` / custom)
-```lua
-vim.lsp.start({
-  name = "supacloud",
-  cmd = { "supacloud-compiler", "lsp", "--root", vim.fn.getcwd() .. "/src" },
-  root_dir = vim.fn.getcwd(),
-})
-```
+For Neovim (`nvim-lspconfig`), Helix, or Zed, launch the stdio language server directly from the workspace compiler:
 
-### Zed (`settings.json`)
-```json
-{
-  "lsp": {
-    "supacloud": {
-      "binary": {
-        "path": "supacloud-compiler",
-        "arguments": ["lsp"]
-      }
-    }
-  }
-}
+```bash
+bunx supacloud-compiler lsp --stdio
 ```

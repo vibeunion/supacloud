@@ -75,18 +75,80 @@ pub fn build_openssh_command_args(
     Ok(args)
 }
 
+/// Redacts common credential tokens and database connection strings from operator output/errors.
+pub fn redact_sensitive_text(input: &str) -> String {
+    let mut out = input.to_owned();
+    for key in [
+        "SUPACLOUD_API_TOKEN=",
+        "SUPABASE_SERVICE_ROLE_KEY=",
+        "POSTGRES_PASSWORD=",
+        "DATABASE_URL=",
+        "JWT_SECRET=",
+        "Authorization: Bearer ",
+        "authorization: bearer ",
+    ] {
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut cursor = 0;
+        while let Some(pos) = out[cursor..].find(key) {
+            let start = cursor + pos;
+            rebuilt.push_str(&out[cursor..start]);
+            rebuilt.push_str(key);
+            rebuilt.push_str("[REDACTED]");
+            let val_start = start + key.len();
+            let mut val_end = val_start;
+            let bytes = out.as_bytes();
+            while val_end < bytes.len()
+                && !matches!(
+                    bytes[val_end],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b',' | b';' | b')'
+                )
+            {
+                val_end += 1;
+            }
+            cursor = val_end;
+        }
+        rebuilt.push_str(&out[cursor..]);
+        out = rebuilt;
+    }
+    for prefix in ["postgresql://", "postgres://", "sbp_", "sb_secret_"] {
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut cursor = 0;
+        while let Some(pos) = out[cursor..].find(prefix) {
+            let start = cursor + pos;
+            rebuilt.push_str(&out[cursor..start]);
+            rebuilt.push_str("[REDACTED]");
+            let mut val_end = start + prefix.len();
+            let bytes = out.as_bytes();
+            while val_end < bytes.len()
+                && !matches!(
+                    bytes[val_end],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b',' | b';' | b')'
+                )
+            {
+                val_end += 1;
+            }
+            cursor = val_end;
+        }
+        rebuilt.push_str(&out[cursor..]);
+        out = rebuilt;
+    }
+    out
+}
+
 pub fn execute_ssh_command(
     host: &AdminHostEntry,
     known_hosts_file: Option<&std::path::Path>,
     remote_argv: &[String],
 ) -> Result<(i32, String, String), String> {
     let ssh_args = build_openssh_command_args(host, known_hosts_file, remote_argv)?;
-    let output = Command::new("ssh")
-        .args(&ssh_args)
-        .output()
-        .map_err(|e| format!("failed to invoke system OpenSSH client ('ssh'): {e}"))?;
+    let output = Command::new("ssh").args(&ssh_args).output().map_err(|e| {
+        format!(
+            "failed to invoke system OpenSSH client ('ssh'): {}",
+            redact_sensitive_text(&e.to_string())
+        )
+    })?;
     let code = output.status.code().unwrap_or(255);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = redact_sensitive_text(&String::from_utf8_lossy(&output.stderr));
     Ok((code, stdout, stderr))
 }

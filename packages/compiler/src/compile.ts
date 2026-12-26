@@ -2,19 +2,23 @@ import { createHash } from "node:crypto";
 import { access, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeProject } from "./analyze";
+import { lintAotDependencyCompatibility } from "./aot-compat-lint";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
+import { mergeLoweredFabricsIntoOptions } from "./config";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
-import { resolveAotGovernanceProfile } from "./config";
+import { resolveAotGovernanceProfile, resolveEffectiveAotGovernanceProfile } from "./config";
 import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { resolveDefaultAspects } from "./default-aspects";
 import { collectDeprecationDiagnostics } from "./deprecations";
+import { applyDiagnosticSuppressions, graphHasDiagnosticSuppressions } from "./diagnostic-suppressions";
 import { canonical, digest } from "./delivery-files";
 import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
 import { ensureCompilerEnvCache } from "./incremental";
+import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { validateRouteContracts } from "./route-contracts";
@@ -70,12 +74,8 @@ function collectAotFallbackDiagnostics(
   options: CompileOptions,
   catalog: DataCatalogDocument | undefined,
 ): Diagnostic[] {
-  const effectiveHostTarget = options.hostTarget ?? "bun-native";
-  const enforceCodecOnBunNative = effectiveHostTarget === "bun-native";
+  const enforceCodecOnBunNative = true;
   const reportFallbacks = options.warnOnAotFallback === true || options.requireStaticAot === true;
-  if (!enforceCodecOnBunNative && !reportFallbacks) {
-    return [];
-  }
   const fallbackSeverity: "error" | "warn" = options.requireStaticAot === true ? "error" : "warn";
   const codecMeta = COMPILER_DIAGNOSTIC_CODES["aot-codec-unsupported"];
   const fallbackMeta = COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"];
@@ -143,12 +143,10 @@ function collectAotFallbackDiagnostics(
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
   let aotOverrides: Partial<CompileOptions> = {};
-  if (options.aotProfile !== undefined) {
-    const aotDefaults = resolveAotGovernanceProfile(options.aotProfile);
-    if (options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
-    }
-    if (options.aotProfile === "strict") {
+  const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
+  if (effectiveAotProfile !== undefined) {
+    const aotDefaults = resolveAotGovernanceProfile(effectiveAotProfile);
+    if (effectiveAotProfile === "strict") {
       for (const invariantKey of [
         "requireStaticAot",
         "warnOnAotFallback",
@@ -158,15 +156,34 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
         "generateResponseSerializers",
       ] as const) {
         if (options[invariantKey] === false) {
-          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+          throw new Error(`aotProfile "strict" (publishAot: true) forbids weakening static AOT invariant "${invariantKey}: false".`);
         }
       }
       if (options.pureAot === false) {
-        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+        throw new Error(`aotProfile "strict" (publishAot: true) forbids disabling "pureAot: false".`);
       }
     }
+    if (effectiveAotProfile === "aot-compatible") {
+      for (const invariantKey of [
+        "warnOnAotFallback",
+        "omitRuntimeSchemas",
+        "generateRouteValidators",
+        "generateRouteDecoders",
+        "generateResponseSerializers",
+      ] as const) {
+        if (options[invariantKey] === false) {
+          throw new Error(`aotProfile "aot-compatible" (publishAot: "compatible") forbids weakening static AOT invariant "${invariantKey}: false".`);
+        }
+      }
+    }
+    if (
+      (effectiveAotProfile === "compatible" || effectiveAotProfile === "aot-compatible")
+      && options.pureAot === true
+      && options.requireStaticAot !== true
+    ) {
+      throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
+    }
     aotOverrides = {
-      hostTarget: "bun-native",
       warnOnAotFallback: options.warnOnAotFallback ?? aotDefaults.warnOnAotFallback,
       requireStaticAot: options.requireStaticAot ?? aotDefaults.requireStaticAot,
       omitRuntimeSchemas: options.omitRuntimeSchemas ?? aotDefaults.omitRuntimeSchemas,
@@ -179,7 +196,7 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
         ? { generateResponseSerializers: aotDefaults.generateResponseSerializers } : {}),
     };
   }
-  return {
+  return mergeLoweredFabricsIntoOptions({
     ...options,
     ...aotOverrides,
     requireRouteContracts: options.requireRouteContracts ?? true,
@@ -192,7 +209,7 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
       idempotency: true,
       transaction: true,
     } } : {}),
-  };
+  });
 }
 
 async function renderOptionalGraphql(options: CompileOptions): Promise<GraphqlArtifacts> {
@@ -298,7 +315,7 @@ async function runCachedDatabaseGovernance(
   }
 
   if (dbGov.rpcBoundary) {
-    for (const rpcFile of [dbGov.rpcBoundary.registry, dbGov.rpcBoundary.catalog, dbGov.rpcBoundary.legacy]) {
+    for (const rpcFile of [dbGov.rpcBoundary.registry, dbGov.rpcBoundary.catalog]) {
       if (rpcFile) {
         await hashSingleFileIfPresent(resolve(dbProjectRoot, rpcFile), dbProjectRoot, fileHashes);
       }
@@ -397,18 +414,38 @@ export async function compileProject(options: CompileOptions): Promise<CompileRe
   return retainTypeServers(() => compileProjectNow(options));
 }
 
+async function readGraphSourceFilesForSuppressions(rootDir: string, outDir: string): Promise<Array<{ file: string; content: string }>> {
+  const skipDirs = new Set(["node_modules", ".git", "dist", resolve(outDir)]);
+  const out: Array<{ file: string; content: string }> = [];
+  const walk = async (dir: string) => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name) && !skipDirs.has(resolve(full))) await walk(full);
+        continue;
+      }
+      if (!entry.isFile() || !/\.(?:ts|mts|cts|tsx)$/.test(entry.name) || entry.name.endsWith(".d.ts")) continue;
+      const rel = relative(rootDir, full).split(sep).join("/");
+      const content = await readFile(full, "utf8").catch(() => "");
+      out.push({ file: rel, content });
+    }
+  };
+  await walk(rootDir);
+  return out;
+}
+
 async function compileProjectNow(options: CompileOptions): Promise<CompileResult> {
   options = withDefaultGovernance(options);
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(
-    rawGraph,
-    options.defaultAspects,
-    options.rootDir,
-    options.aspectPolicies,
-  );
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, {
+    ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
+  });
   const graph = woven.graph;
+  const effectiveContracts = collectEffectiveContractSpecs(graph, options.contracts);
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
@@ -447,7 +484,26 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (databaseDiagnostics.some((diagnostic) => diagnostic.severity === "error")) {
     return { diagnostics, graph, written: [] };
   }
-  if (diagnostics.some(blocksStaticCompilation)) return { diagnostics, graph, written: [] };
+  const hasSuppressions = graphHasDiagnosticSuppressions(graph);
+  const suppressionSourceFiles = hasSuppressions
+    ? await readGraphSourceFilesForSuppressions(options.rootDir, options.outDir)
+    : undefined;
+  if (diagnostics.some(blocksStaticCompilation)) {
+    if (hasSuppressions) {
+      const earlyFiltered = await applyDiagnosticSuppressions({
+        graph,
+        diagnostics,
+        ...(suppressionSourceFiles ? { sourceFiles: suppressionSourceFiles } : {}),
+        strict: options.strict === true,
+        emitStaleWarnings: false,
+      });
+      if (earlyFiltered.some(blocksStaticCompilation)) {
+        return { diagnostics: earlyFiltered, graph, written: [] };
+      }
+    } else {
+      return { diagnostics, graph, written: [] };
+    }
+  }
   const typeSafety = resolveTypeSafety(options);
   const graphql = await renderOptionalGraphql(options);
   if (graphql.contract) graph.graphql = graphql.contract;
@@ -473,12 +529,14 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
+  diagnostics.push(...(await lintAotDependencyCompatibility({ graph, options })));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
   }));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
     ...(zmodelLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelLoaded.zmodelSource }),
@@ -488,14 +546,15 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
-  if (typeSafety.scanProductionSource) {
-    diagnostics.push(...(await scanProductionSource({
-      ...options,
-      ...typeSafety,
-    })));
+  if (effectiveContracts.length > 0) {
+    diagnostics.push(...renderContractsModule(effectiveContracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(effectiveContracts, graph));
   }
-  if (typeSafety.noAnyInGenerated) {
-    diagnostics.push(...(await scanGeneratedArtifacts({
+  diagnostics.push(...(await scanProductionSource({
+    ...options,
+    ...typeSafety,
+  })));
+  diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
@@ -507,6 +566,9 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "contracts.ts": rendered.contractsCode,
+      "storage-buckets.ts": rendered.storageBucketsCode,
+      "image-presets.ts": rendered.imagePresetsCode,
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
@@ -527,11 +589,20 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "api-smoke.ts": rendered.apiSmokeCode,
       "i18n.ts": rendered.i18nCode,
       "office-contracts.ts": rendered.officeContractsCode,
+      "sql-mappers.ts": rendered.sqlMappersCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
-      "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false, options.cache)));
+    "graphql.documents.ts": graphql.files["graphql.documents.ts"],
+  }, options.strict ?? false, options.cache)));
+  if (hasSuppressions) {
+    const filtered = await applyDiagnosticSuppressions({
+      graph,
+      diagnostics,
+      ...(suppressionSourceFiles ? { sourceFiles: suppressionSourceFiles } : {}),
+      strict: options.strict === true || options.governance === "enterprise",
+    });
+    diagnostics.splice(0, diagnostics.length, ...filtered);
   }
   const hasErrors = diagnostics.some((diagnostic) => diagnostic.severity === "error");
   const hasTypeErrors = diagnostics.some(({ severity, code }) =>
@@ -583,13 +654,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(
-    rawGraph,
-    options.defaultAspects,
-    options.rootDir,
-    options.aspectPolicies,
-  );
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, {
+    ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}),
+    ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
+  });
   const graph = woven.graph;
+  const effectiveCheckContracts = collectEffectiveContractSpecs(graph, options.contracts);
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
@@ -626,8 +696,25 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     return { diagnostics, graph, upToDate: false, mismatches: ["Database governance verification failed."] };
   }
 
+  const hasCheckSuppressions = graphHasDiagnosticSuppressions(graph);
+  const checkSuppressionSourceFiles = hasCheckSuppressions
+    ? await readGraphSourceFilesForSuppressions(options.rootDir, options.outDir)
+    : undefined;
   if (diagnostics.some(blocksStaticCompilation)) {
-    return { diagnostics, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+    if (hasCheckSuppressions) {
+      const earlyFiltered = await applyDiagnosticSuppressions({
+        graph,
+        diagnostics,
+        ...(checkSuppressionSourceFiles ? { sourceFiles: checkSuppressionSourceFiles } : {}),
+        strict: options.strict === true,
+        emitStaleWarnings: false,
+      });
+      if (earlyFiltered.some(blocksStaticCompilation)) {
+        return { diagnostics: earlyFiltered, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+      }
+    } else {
+      return { diagnostics, graph, upToDate: false, mismatches: ["Static DI, aspect or command boundary violations must be fixed before compilation."] };
+    }
   }
   const typeSafety = resolveTypeSafety(options);
   const graphql = await renderOptionalGraphql(options);
@@ -654,12 +741,14 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
+  diagnostics.push(...(await lintAotDependencyCompatibility({ graph, options })));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
   }));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(effectiveCheckContracts.length > 0 ? { contracts: effectiveCheckContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
     ...(zmodelCheckLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelCheckLoaded.zmodelSource }),
@@ -669,14 +758,15 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
-  if (typeSafety.scanProductionSource) {
-    diagnostics.push(...(await scanProductionSource({
-      ...options,
-      ...typeSafety,
-    })));
+  if (effectiveCheckContracts.length > 0) {
+    diagnostics.push(...renderContractsModule(effectiveCheckContracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(effectiveCheckContracts, graph));
   }
-  if (typeSafety.noAnyInGenerated) {
-    diagnostics.push(...(await scanGeneratedArtifacts({
+  diagnostics.push(...(await scanProductionSource({
+    ...options,
+    ...typeSafety,
+  })));
+  diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
@@ -688,6 +778,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "contracts.ts": rendered.contractsCode,
+      "storage-buckets.ts": rendered.storageBucketsCode,
+      "image-presets.ts": rendered.imagePresetsCode,
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
@@ -701,9 +794,28 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "fsm.ts": rendered.fsmCode,
       "hybrid-search.ts": rendered.hybridSearchCode,
       "dev-personas.ts": rendered.devPersonasCode,
+      "cache-tags.ts": rendered.cacheTagsCode,
+      "queries.ts": rendered.queryBridgeCode,
+      "events.schema.ts": rendered.outboxEventsCode,
+      "approvals.ts": rendered.approvalsCode,
+      "api-smoke.ts": rendered.apiSmokeCode,
+      "i18n.ts": rendered.i18nCode,
+      "office-contracts.ts": rendered.officeContractsCode,
+      "sql-mappers.ts": rendered.sqlMappersCode,
+      "contracts.manifest.json": rendered.contractsManifestJson,
+      "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
-      "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false, options.cache)));
+    "graphql.documents.ts": graphql.files["graphql.documents.ts"],
+  }, options.strict ?? false, options.cache)));
+
+  if (hasCheckSuppressions) {
+    const filtered = await applyDiagnosticSuppressions({
+      graph,
+      diagnostics,
+      ...(checkSuppressionSourceFiles ? { sourceFiles: checkSuppressionSourceFiles } : {}),
+      strict: options.strict === true || options.governance === "enterprise",
+    });
+    diagnostics.splice(0, diagnostics.length, ...filtered);
   }
 
   const expectedFiles: Record<string, string> = {
@@ -744,6 +856,15 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.piiCode) {
     expectedFiles["pii.ts"] = rendered.piiCode;
+  }
+  if (rendered.contractsCode) {
+    expectedFiles["contracts.ts"] = rendered.contractsCode;
+  }
+  if (rendered.storageBucketsCode) {
+    expectedFiles["storage-buckets.ts"] = rendered.storageBucketsCode;
+  }
+  if (rendered.imagePresetsCode) {
+    expectedFiles["image-presets.ts"] = rendered.imagePresetsCode;
   }
   if (rendered.modelsSchemaCode) {
     expectedFiles["models.schema.ts"] = rendered.modelsSchemaCode;
@@ -808,6 +929,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (rendered.officeContractsCode) {
     expectedFiles["office-contracts.ts"] = rendered.officeContractsCode;
   }
+  if (rendered.sqlMappersCode) {
+    expectedFiles["sql-mappers.ts"] = rendered.sqlMappersCode;
+  }
 
   const mismatchResults = await Promise.all(
     Object.entries(expectedFiles).map(async ([filename, expectedContent]) => {
@@ -853,8 +977,6 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
 
 function resolveTypeSafety(options: CompileOptions): NonNullable<CompileOptions["typeSafety"]> {
   return {
-    noAnyInGenerated: true,
-    scanProductionSource: true,
     ...(options.typeSafety?.exclude ? { exclude: options.typeSafety.exclude } : {}),
     ...(options.typeSafety?.allowAlternativeLibraries
       ? { allowAlternativeLibraries: options.typeSafety.allowAlternativeLibraries }

@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.45.2](https://github.com/vibeunion/supacloud/compare/db-v0.45.1...db-v0.45.2) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+
+### Miscellaneous Chores
+
+* **governance:** encode AGENTS.md structural guardrails and empirical vibecoding checks ([#3511](https://github.com/vibeunion/supacloud/issues/3511)) ([5ac1234](https://github.com/vibeunion/supacloud/commit/5ac12349c0313d2dc0144890e620462641d68aad))
+
+## [0.45.1](https://github.com/vibeunion/supacloud/compare/db-v0.45.0...db-v0.45.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
+## [0.45.0](https://github.com/vibeunion/supacloud/compare/db-v0.44.2...db-v0.45.0) (2026-12-25)
+
+
+### Features
+
+* **db,compiler:** split @supacloud/db runtime/governance exports and enforce portability across all bundlers ([#3502](https://github.com/vibeunion/supacloud/issues/3502)) ([96f43bb](https://github.com/vibeunion/supacloud/commit/96f43bb0bf36b4f6f30129255c3fbea2a610be03))
+
+## [0.44.2](https://github.com/vibeunion/supacloud/compare/db-v0.44.1...db-v0.44.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** lazy-load libpg-query so backend bundles stay portable ([#3500](https://github.com/vibeunion/supacloud/issues/3500)) ([1a14722](https://github.com/vibeunion/supacloud/commit/1a14722c13d5e8c530add70fc44ebd5408ea3972))
+
+## [0.44.1](https://github.com/vibeunion/supacloud/compare/db-v0.44.0...db-v0.44.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **db,compiler,opsd:** automate Bun SQL host pool lifecycle and URL boundary validation ([#3485](https://github.com/vibeunion/supacloud/issues/3485)) ([bba926b](https://github.com/vibeunion/supacloud/commit/bba926b455ca4b597d27a3b468004830c04f5efb))
+
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/db-v0.43.0...db-v0.44.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+
+
+### Bug Fixes
+
+* **db,postgres:** bound idle app pools and reserve GoTrue connections ([#3441](https://github.com/vibeunion/supacloud/issues/3441)) ([132cf70](https://github.com/vibeunion/supacloud/commit/132cf702914f27fe7e0fdce5125e51fbbb1e8e6e))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
+## [0.43.0](https://github.com/vibeunion/supacloud/compare/db-v0.42.2...db-v0.43.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** add declarative provider, MCP guard, async batch usage sink, CLI schema, and PG ledger contracts ([#3397](https://github.com/vibeunion/supacloud/issues/3397)) ([673f309](https://github.com/vibeunion/supacloud/commit/673f309ae8b8ca2a84f0baaabf8de3f60eab4c36))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
 ## [0.42.2](https://github.com/vibeunion/supacloud/compare/db-v0.42.1...db-v0.42.2) (2026-12-22)
 
 

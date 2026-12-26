@@ -1,8 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import type { DiagnosticFix } from "./types";
+
+const PROJECT_CONFIG_FILENAMES = new Set([
+  "supacloud.config.ts",
+  "supacloud.config.mts",
+  "supacloud.config.js",
+  "supacloud.config.mjs",
+]);
 
 export interface ApplyDiagnosticFixOptions {
   rootDir?: string;
@@ -25,7 +33,13 @@ export async function applyDiagnosticFix(
   options: ApplyDiagnosticFixOptions = {},
 ): Promise<AppliedDiagnosticFix> {
   if (!fix || typeof fix.targetFile !== "string") throw new Error("Invalid DiagnosticFix");
-  const root = await realpath(options.rootDir ?? process.cwd());
+  const baseRoot = await realpath(options.rootDir ?? process.cwd());
+  const root =
+    PROJECT_CONFIG_FILENAMES.has(fix.targetFile)
+    && !existsSync(resolve(baseRoot, fix.targetFile))
+    && existsSync(resolve(dirname(baseRoot), fix.targetFile))
+      ? await realpath(dirname(baseRoot))
+      : baseRoot;
   const file = resolve(root, fix.targetFile);
   const stat = await lstat(file);
   const resolved = await realpath(file);
@@ -244,6 +258,411 @@ export async function applyDiagnosticFix(
       content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
       break;
     }
+    case "remove_fabric_weave_rule": {
+      const policyId = fix.policyId?.trim();
+      const fabricId = fix.fabricId?.trim();
+      if (!policyId || !fabricId) {
+        throw new Error("Fabric weave fix requires non-empty policyId and fabricId");
+      }
+      const tsSource = source!;
+      if (fabricId.startsWith("module:") || fabricId.startsWith("transitive-module:")) {
+        const prefix = fabricId.startsWith("transitive-module:") ? "transitive-module:" : "module:";
+        const targetModName = fix.targetModule?.trim() || fabricId.slice(prefix.length);
+        const targetEntry = unique(
+          namedModuleEntries(tsSource).filter(
+            (entry) => entry.name === targetModName || entry.symbolName === targetModName,
+          ),
+          `module '${targetModName}'`,
+        );
+        const fabricProp = property(targetEntry.object, "fabric");
+        if (!fabricProp) {
+          throw new Error(`Module '${targetModName}' does not declare a static fabric property`);
+        }
+        const resolvedFabric = resolveModuleFabricObject(tsSource, fabricProp.initializer);
+        const weaveProp = property(resolvedFabric.object, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Module '${targetModName}' fabric.weave must be a static array`);
+        }
+        const baseFabricId = fabricId.startsWith("transitive-module:")
+          ? `module:${fabricId.slice("transitive-module:".length)}`
+          : fabricId;
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          baseFabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in module '${targetModName}' fabric`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in module '${targetModName}' fabric`);
+        }
+        const hasOtherSections = Boolean(
+          property(resolvedFabric.object, "importers") || property(resolvedFabric.object, "verify"),
+        );
+        if (kept.length === 0 && !hasOtherSections) {
+          if (!resolvedFabric.inline) {
+            throw new Error(
+              `Module '${targetModName}' standalone fabric constant cannot be left empty without importers or verify`,
+            );
+          }
+          const propEdit = removeObjectProperty(original, tsSource, fabricProp);
+          content = original.slice(0, propEdit.start) + propEdit.replacement + original.slice(propEdit.end);
+        } else {
+          const edit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+        }
+      } else if (fabricId.startsWith("controller:")) {
+        const targetCtrlName = fix.targetController?.trim() || fabricId.slice("controller:".length).split(".")[1];
+        if (!targetCtrlName) {
+          throw new Error("Controller fabric weave fix requires targetController");
+        }
+        const ctrlCls = findClass(tsSource, targetCtrlName);
+        const ctrlDec = unique(
+          (ts.getDecorators(ctrlCls) ?? []).filter(
+            (item) => ts.isCallExpression(item.expression) && item.expression.expression.getText(tsSource) === "Controller",
+          ),
+          "@Controller decorator",
+        );
+        const ctrlCall = ts.isCallExpression(ctrlDec.expression) ? ctrlDec.expression : undefined;
+        const ctrlObj =
+          ctrlCall?.arguments[1] && ts.isObjectLiteralExpression(ctrlCall.arguments[1])
+            ? ctrlCall.arguments[1]
+            : ctrlCall?.arguments[0] && ts.isObjectLiteralExpression(ctrlCall.arguments[0])
+              ? ctrlCall.arguments[0]
+              : undefined;
+        if (!ctrlObj) {
+          throw new Error(`@Controller on '${targetCtrlName}' has no options object`);
+        }
+        const fabricProp = property(ctrlObj, "fabric");
+        if (!fabricProp) {
+          throw new Error(`Controller '${targetCtrlName}' does not declare a static fabric property`);
+        }
+        const resolvedFabric = resolveModuleFabricObject(tsSource, fabricProp.initializer);
+        const weaveProp = property(resolvedFabric.object, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Controller '${targetCtrlName}' fabric.weave must be a static array`);
+        }
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          fabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in controller '${targetCtrlName}' fabric`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in controller '${targetCtrlName}' fabric`);
+        }
+        const hasOtherSections = Boolean(property(resolvedFabric.object, "verify"));
+        if (kept.length === 0 && !hasOtherSections) {
+          if (!resolvedFabric.inline) {
+            throw new Error(
+              `Controller '${targetCtrlName}' standalone fabric constant cannot be left empty without verify`,
+            );
+          }
+          const propEdit = removeObjectProperty(original, tsSource, fabricProp);
+          content = original.slice(0, propEdit.start) + propEdit.replacement + original.slice(propEdit.end);
+        } else {
+          const edit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+        }
+      } else {
+        const fabricsProps: ts.PropertyAssignment[] = [];
+        const visitFabrics = (node: ts.Node): void => {
+          if (ts.isObjectLiteralExpression(node)) {
+            for (const member of node.properties) {
+              if (ts.isSpreadAssignment(member) || nameOf(member.name) !== "fabrics") continue;
+              if (!ts.isPropertyAssignment(member)) {
+                throw new Error("fabrics must be a static property assignment");
+              }
+              fabricsProps.push(member);
+            }
+          }
+          ts.forEachChild(node, visitFabrics);
+        };
+        visitFabrics(tsSource);
+        const fabricsProp = unique(fabricsProps, "fabrics property");
+        if (!ts.isArrayLiteralExpression(fabricsProp.initializer)) {
+          throw new Error("fabrics must be a static array");
+        }
+        let targetFabricObj: ts.ObjectLiteralExpression | undefined;
+        let fabricMatchCount = 0;
+        const otherFabricTexts: string[] = [];
+        for (const elem of fabricsProp.initializer.elements) {
+          if (!ts.isObjectLiteralExpression(elem)) {
+            throw new Error("fabrics entries must be static object literals");
+          }
+          const id = stringProperty(elem, "id")?.trim();
+          if (!id) {
+            throw new Error("Each fabrics entry requires a static string 'id'");
+          }
+          if (id === fabricId) {
+            fabricMatchCount += 1;
+            targetFabricObj = elem;
+          } else {
+            otherFabricTexts.push(elem.getText(tsSource));
+          }
+        }
+        if (fabricMatchCount === 0 || !targetFabricObj) {
+          throw new Error(`Fabric '${fabricId}' was not found in fabrics`);
+        }
+        if (fabricMatchCount > 1) {
+          throw new Error(`Duplicate fabric '${fabricId}' in fabrics`);
+        }
+        const weaveProp = property(targetFabricObj, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Fabric '${fabricId}' weave must be a static array`);
+        }
+        const baseFabricId = fabricId.startsWith("transitive-module:")
+          ? `module:${fabricId.slice("transitive-module:".length)}`
+          : fabricId;
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          baseFabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in fabric '${fabricId}'`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in fabric '${fabricId}'`);
+        }
+        const hasVerify = Boolean(property(targetFabricObj, "verify"));
+        if (kept.length === 0 && !hasVerify) {
+          const outerEdit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            fabricsProp,
+            fabricsProp.initializer,
+            otherFabricTexts,
+          );
+          content = original.slice(0, outerEdit.start) + outerEdit.replacement + original.slice(outerEdit.end);
+        } else {
+          const innerEdit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, innerEdit.start) + innerEdit.replacement + original.slice(innerEdit.end);
+        }
+      }
+      break;
+    }
+    case "remove_module_import": {
+      const targetModule = fix.targetModule?.trim();
+      const importedModule = fix.importedModule?.trim();
+      const importedSymbol = fix.importedSymbol?.trim();
+      if (!targetModule || !importedModule) {
+        throw new Error("remove_module_import requires non-empty targetModule and importedModule");
+      }
+      const tsSource = source!;
+      const targetEntry = unique(
+        namedModuleEntries(tsSource).filter(
+          (entry) => entry.name === targetModule || entry.symbolName === targetModule,
+        ),
+        `module '${targetModule}'`,
+      );
+      const importsProp = property(targetEntry.object, "imports");
+      if (!importsProp || !ts.isArrayLiteralExpression(importsProp.initializer)) {
+        throw new Error(`Module '${targetModule}' imports must be a static array`);
+      }
+      if (importsProp.initializer.elements.some(ts.isSpreadElement)) {
+        throw new Error("Module imports cannot contain spread elements");
+      }
+      const matchesTargetImport = (expr: ts.Expression): boolean => {
+        if (ts.isIdentifier(expr)) {
+          return expr.text === importedSymbol || expr.text === importedModule;
+        }
+        if (ts.isStringLiteral(expr)) {
+          return expr.text === importedModule || (importedSymbol !== undefined && expr.text === importedSymbol);
+        }
+        if (
+          ts.isCallExpression(expr)
+          && expr.expression.getText(tsSource) === "forwardRef"
+          && expr.arguments[0]
+          && ts.isArrowFunction(expr.arguments[0])
+        ) {
+          const body = expr.arguments[0].body;
+          if (ts.isIdentifier(body)) {
+            return body.text === importedSymbol || body.text === importedModule;
+          }
+        }
+        return false;
+      };
+      const kept: string[] = [];
+      let removedCount = 0;
+      for (const elem of importsProp.initializer.elements) {
+        if (matchesTargetImport(elem)) {
+          removedCount += 1;
+          continue;
+        }
+        kept.push(elem.getText(tsSource));
+      }
+      if (removedCount === 0) {
+        throw new Error(
+          `Import '${importedSymbol ?? importedModule}' was not found in module '${targetModule}' imports`,
+        );
+      }
+      const edit = removeOrUpdateObjectArrayProperty(
+        original,
+        tsSource,
+        importsProp,
+        importsProp.initializer,
+        kept,
+      );
+      content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+      break;
+    }
+    case "reorder_explicit_aspects":
+    case "remove_explicit_aspect": {
+      const tsSource = source!;
+      const cls = findClass(tsSource, fix.ownerClass);
+      const findAspectsProp = (): ts.PropertyAssignment => {
+        if (fix.ownerKind === "module" || fix.ownerKind === "command" || fix.ownerKind === "job") {
+          const decName = fix.ownerKind === "module" ? "Module" : fix.ownerKind === "command" ? "Command" : "Job";
+          const obj = decoratorObject(cls, decName);
+          const prop = property(obj, "aspects");
+          if (!prop) {
+            throw new Error(`@${decName} on '${fix.ownerClass}' has no explicit aspects property`);
+          }
+          return prop;
+        }
+        if (!fix.routeHandler?.trim()) {
+          throw new Error("Route aspect quickfix requires routeHandler");
+        }
+        const method = unique(
+          cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === fix.routeHandler),
+          `route handler '${fix.routeHandler}'`,
+        );
+        const routeDecs = (ts.getDecorators(method) ?? []).filter(
+          (d) =>
+            ts.isCallExpression(d.expression)
+            && ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Sse", "Ndjson"].includes(
+              d.expression.expression.getText(tsSource),
+            ),
+        );
+        const routeDec = unique(routeDecs, `route decorator on '${fix.ownerClass}.${fix.routeHandler}'`);
+        if (!ts.isCallExpression(routeDec.expression)) {
+          throw new Error("Route decorator must be a call expression");
+        }
+        const optsObj =
+          routeDec.expression.arguments[1] && ts.isObjectLiteralExpression(routeDec.expression.arguments[1])
+            ? routeDec.expression.arguments[1]
+            : routeDec.expression.arguments[0] && ts.isObjectLiteralExpression(routeDec.expression.arguments[0])
+              ? routeDec.expression.arguments[0]
+              : undefined;
+        if (!optsObj) {
+          throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' options object not found`);
+        }
+        const prop = property(optsObj, "aspects");
+        if (!prop) {
+          throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' has no explicit aspects property`);
+        }
+        return prop;
+      };
+
+      const aspectsProp = findAspectsProp();
+      if (!ts.isArrayLiteralExpression(aspectsProp.initializer)) {
+        throw new Error("Explicit aspects property must be a static array literal");
+      }
+      const elemName = (el: ts.Expression): string => {
+        if (ts.isIdentifier(el)) return el.text;
+        if (ts.isCallExpression(el) && ts.isIdentifier(el.expression)) return el.expression.text;
+        return el.getText(tsSource).trim();
+      };
+      const arr = aspectsProp.initializer;
+      if (fix.type === "reorder_explicit_aspects") {
+        const elems = [...arr.elements];
+        const byName = new Map<string, ts.Expression[]>();
+        for (const el of elems) {
+          const k = elemName(el);
+          byName.set(k, [...(byName.get(k) ?? []), el]);
+        }
+        const used = new Set<ts.Expression>();
+        const orderedText: string[] = [];
+        for (const desired of fix.expectedOrder) {
+          const list = byName.get(desired);
+          if (!list || list.length === 0) continue;
+          const nextEl = list.shift()!;
+          used.add(nextEl);
+          orderedText.push(nextEl.getText(tsSource));
+        }
+        for (const el of elems) {
+          if (!used.has(el)) orderedText.push(el.getText(tsSource));
+        }
+        const replacement = `[${orderedText.join(", ")}]`;
+        content = original.slice(0, arr.getStart(tsSource)) + replacement + original.slice(arr.end);
+      } else {
+        const kept: string[] = [];
+        let removedCount = 0;
+        for (const el of arr.elements) {
+          if (elemName(el) === fix.aspect) {
+            removedCount += 1;
+            continue;
+          }
+          kept.push(el.getText(tsSource));
+        }
+        if (removedCount === 0) {
+          throw new Error(`Aspect '${fix.aspect}' was not found in explicit aspects on '${fix.ownerClass}'`);
+        }
+        const edit = removeOrUpdateObjectArrayProperty(original, tsSource, aspectsProp, arr, kept);
+        content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+      }
+      break;
+    }
+    case "allow_experimental_dependency": {
+      const targetMod = fix.targetModule?.trim();
+      const dependency = fix.dependency?.trim();
+      if (!targetMod || !dependency) {
+        throw new Error("allow_experimental_dependency requires non-empty targetModule and dependency");
+      }
+      const tsSource = await parse(file, original);
+      const entries = namedModuleEntries(tsSource);
+      const matched = entries.filter((e) => e.name === targetMod || e.symbolName === targetMod);
+      if (matched.length !== 1) {
+        throw new Error(`Expected exactly one module declaration matching '${targetMod}', found ${matched.length}`);
+      }
+      const obj = matched[0]!.object;
+      const allowProp = property(obj, "allowExperimental");
+      if (allowProp) {
+        if (!ts.isArrayLiteralExpression(allowProp.initializer)) {
+          throw new Error("allowExperimental must be a static string array literal");
+        }
+        const existingValues = allowProp.initializer.elements.map((el) =>
+          ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el) ? el.text : undefined);
+        if (existingValues.includes("*") || existingValues.includes(dependency)) {
+          content = original;
+          break;
+        }
+        const updatedArray = ts.factory.createArrayLiteralExpression([
+          ...allowProp.initializer.elements,
+          ts.factory.createStringLiteral(dependency, ts.TokenFlags.None),
+        ], false);
+        content = await replaceProperty(tsSource, obj, "allowExperimental", updatedArray);
+      } else {
+        const createdArray = ts.factory.createArrayLiteralExpression([ts.factory.createStringLiteral(dependency, ts.TokenFlags.None)], false);
+        content = await replaceProperty(tsSource, obj, "allowExperimental", createdArray);
+      }
+      break;
+    }
     case "replace_client_service_role_env": {
       content = original.replace(/\bSUPABASE_SERVICE_ROLE_KEY\b/g, "SUPABASE_ANON_KEY");
       break;
@@ -256,6 +675,117 @@ export async function applyDiagnosticFix(
         .replace(/[ \t]*\/\/\s*@(?:ts-ignore|ts-expect-error|ts-nocheck)\b[^\n]*/g, "")
         .replace(/[ \t]*\/\/\s*eslint-disable(?:-next-line)?\b[^\n]*/g, "")
         .replace(/[ \t]*\/\*\s*eslint-disable[\s\S]*?\*\//g, "");
+      break;
+    }
+    case "remove_diagnostic_suppression": {
+      const tsSource = source!;
+      const targetCode = fix.code.trim();
+      if (!targetCode) {
+        throw new Error("remove_diagnostic_suppression requires non-empty code");
+      }
+      const findSuppressProp = (): ts.PropertyAssignment => {
+        if (fix.ownerKind === "module") {
+          const modKey = (fix.ownerClass ?? fix.ownerName)?.trim();
+          if (!modKey) {
+            throw new Error("remove_diagnostic_suppression for module requires ownerClass or ownerName");
+          }
+          const matched = unique(
+            namedModuleEntries(tsSource).filter(
+              (e) =>
+                e.name === fix.ownerClass
+                || e.symbolName === fix.ownerClass
+                || (fix.ownerName !== undefined && (e.name === fix.ownerName || e.symbolName === fix.ownerName)),
+            ),
+            `module '${modKey}'`,
+          );
+          const prop = property(matched.object, "suppressDiagnostics");
+          if (!prop) throw new Error(`Module '${modKey}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        const clsName = fix.ownerClass?.trim();
+        if (!clsName) {
+          throw new Error("remove_diagnostic_suppression requires ownerClass");
+        }
+        const cls = findClass(tsSource, clsName);
+        if (fix.ownerKind === "controller") {
+          const ctrlDec = unique(
+            (ts.getDecorators(cls) ?? []).filter(
+              (d) => ts.isCallExpression(d.expression) && d.expression.expression.getText(tsSource) === "Controller",
+            ),
+            "@Controller decorator",
+          );
+          const call = ts.isCallExpression(ctrlDec.expression) ? ctrlDec.expression : undefined;
+          const optsObj =
+            call?.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])
+              ? call.arguments[1]
+              : call?.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])
+                ? call.arguments[0]
+                : undefined;
+          if (!optsObj) throw new Error(`@Controller on '${clsName}' has no options object`);
+          const prop = property(optsObj, "suppressDiagnostics");
+          if (!prop) throw new Error(`@Controller on '${clsName}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        if (fix.ownerKind === "command" || fix.ownerKind === "job") {
+          const decName = fix.ownerKind === "command" ? "Command" : "Job";
+          const obj = decoratorObject(cls, decName);
+          const prop = property(obj, "suppressDiagnostics");
+          if (!prop) throw new Error(`@${decName} on '${clsName}' has no suppressDiagnostics property`);
+          return prop;
+        }
+        if (!fix.routeHandler?.trim()) {
+          throw new Error("Route diagnostic suppression quickfix requires routeHandler");
+        }
+        const method = unique(
+          cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === fix.routeHandler),
+          `route handler '${fix.routeHandler}'`,
+        );
+        const routeDec = unique(
+          (ts.getDecorators(method) ?? []).filter(
+            (d) =>
+              ts.isCallExpression(d.expression)
+              && ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Sse", "Ndjson"].includes(
+                d.expression.expression.getText(tsSource),
+              ),
+          ),
+          `route decorator on '${fix.ownerClass}.${fix.routeHandler}'`,
+        );
+        const call = ts.isCallExpression(routeDec.expression) ? routeDec.expression : undefined;
+        const optsObj =
+          call?.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])
+            ? call.arguments[1]
+            : call?.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])
+              ? call.arguments[0]
+              : undefined;
+        if (!optsObj) throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' options object not found`);
+        const prop = property(optsObj, "suppressDiagnostics");
+        if (!prop) throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' has no suppressDiagnostics property`);
+        return prop;
+      };
+
+      const suppressProp = findSuppressProp();
+      if (!ts.isArrayLiteralExpression(suppressProp.initializer)) {
+        throw new Error("suppressDiagnostics must be a static array literal");
+      }
+      const normCode = (raw: string): string => (/^sc\d{4}$/i.test(raw) ? raw.toUpperCase() : raw);
+      const targetNorm = normCode(targetCode);
+      const kept: string[] = [];
+      let removed = 0;
+      for (const el of suppressProp.initializer.elements) {
+        if (ts.isObjectLiteralExpression(el)) {
+          const c = stringProperty(el, "code")?.trim();
+          if (c && normCode(c) === targetNorm) {
+            removed += 1;
+            continue;
+          }
+        }
+        kept.push(el.getText(tsSource));
+      }
+      if (removed === 0) {
+        throw new Error(`Diagnostic suppression '${targetCode}' was not found on '${fix.ownerClass}'`);
+      }
+      const edit = removeOrUpdateObjectArrayProperty(original, tsSource, suppressProp, suppressProp.initializer, kept);
+      content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
       break;
     }
     case "narrow_client_select_columns": {
@@ -271,6 +801,163 @@ export async function applyDiagnosticFix(
       );
       const colListLiteral = JSON.stringify(columns.join(", "));
       content = original.replace(chainSelectRegex, `$1${colListLiteral})`);
+      break;
+    }
+    case "replace_legacy_aot_import": {
+      const tsSource = source!;
+      const targetStmt = tsSource.statements.find((stmt): stmt is ts.ImportDeclaration => {
+        if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+        const stmtLine = tsSource.getLineAndCharacterOfPosition(stmt.getStart(tsSource)).line + 1;
+        return stmtLine === fix.line && stmt.moduleSpecifier.text === fix.specifier;
+      });
+      if (!targetStmt) {
+        throw new Error(`Import '${fix.specifier}' at line ${String(fix.line)} was not found`);
+      }
+      const start = targetStmt.getStart(tsSource);
+      let end = targetStmt.end;
+      if (fix.autofixKind === "strip-dotenv-config") {
+        if (targetStmt.importClause || fix.specifier !== "dotenv/config") {
+          throw new Error("strip-dotenv-config requires a side-effect-only import of 'dotenv/config'");
+        }
+        const lineStart = original.lastIndexOf("\n", start - 1);
+        const sliceStart = lineStart === -1 ? 0 : lineStart + 1;
+        const trailingNewline = original.slice(end).startsWith("\r\n")
+          ? 2
+          : original.slice(end).startsWith("\n")
+            ? 1
+            : 0;
+        content = `${original.slice(0, sliceStart)}${original.slice(end + trailingNewline)}`;
+      } else if (fix.autofixKind === "uuid-v4-to-webcrypto") {
+        const clause = targetStmt.importClause;
+        if (
+          !clause
+          || clause.name
+          || !clause.namedBindings
+          || !ts.isNamedImports(clause.namedBindings)
+          || clause.namedBindings.elements.length !== 1
+        ) {
+          throw new Error("uuid-v4-to-webcrypto requires a single named import of 'v4' from 'uuid'");
+        }
+        const spec = clause.namedBindings.elements[0]!;
+        const importedName = spec.propertyName ? spec.propertyName.text : spec.name.text;
+        const localId = spec.name.text;
+        if (importedName !== "v4" || (fix.localIdentifier !== undefined && localId !== fix.localIdentifier)) {
+          throw new Error("uuid import does not match expected single 'v4' binding");
+        }
+        identifier(localId);
+        const replacement = localId === "randomUUID"
+          ? 'import { randomUUID } from "node:crypto";'
+          : `import { randomUUID as ${localId} } from "node:crypto";`;
+        content = `${original.slice(0, start)}${replacement}${original.slice(end)}`;
+      } else if (fix.autofixKind === "fetch-polyfill-to-globalthis") {
+        const clause = targetStmt.importClause;
+        if (!clause || !clause.name || clause.namedBindings) {
+          throw new Error("fetch-polyfill-to-globalthis requires a default-only import");
+        }
+        const localId = clause.name.text;
+        if (fix.localIdentifier !== undefined && localId !== fix.localIdentifier) {
+          throw new Error(`fetch polyfill default import '${localId}' does not match '${fix.localIdentifier}'`);
+        }
+        identifier(localId);
+        const replacement = `const ${localId} = globalThis.fetch;`;
+        content = `${original.slice(0, start)}${replacement}${original.slice(end)}`;
+      } else {
+        throw new Error(`Unsupported replace_legacy_aot_import autofixKind '${String(fix.autofixKind)}'`);
+      }
+      break;
+    }
+    case "canonicalize_object_shape": {
+      if (!Array.isArray(fix.canonicalKeys) || fix.canonicalKeys.length < 2) {
+        throw new Error("canonicalize_object_shape requires at least two canonical keys");
+      }
+      const tsSource = source!;
+      let targetObj: ts.ObjectLiteralExpression | undefined;
+      const unwrapParens = (expr: ts.Expression): ts.Expression => {
+        let cur = expr;
+        while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+        return cur;
+      };
+      const findReturn = (node: ts.Node): void => {
+        if (targetObj) return;
+        if (ts.isReturnStatement(node) && node.expression) {
+          const line = tsSource.getLineAndCharacterOfPosition(node.getStart(tsSource)).line + 1;
+          if (line === fix.line) {
+            const unwrapped = unwrapParens(node.expression);
+            if (ts.isObjectLiteralExpression(unwrapped)) {
+              targetObj = unwrapped;
+              return;
+            }
+          }
+        }
+        ts.forEachChild(node, findReturn);
+      };
+      findReturn(tsSource);
+      if (!targetObj) {
+        throw new Error(`Return object literal at line ${String(fix.line)} was not found`);
+      }
+      const isPureAstValueExpr = (expr: ts.Expression): boolean => {
+        if (
+          ts.isIdentifier(expr)
+          || ts.isNumericLiteral(expr)
+          || ts.isStringLiteral(expr)
+          || ts.isRegularExpressionLiteral(expr)
+          || ts.isNoSubstitutionTemplateLiteral(expr)
+          || expr.kind === ts.SyntaxKind.TrueKeyword
+          || expr.kind === ts.SyntaxKind.FalseKeyword
+          || expr.kind === ts.SyntaxKind.NullKeyword
+          || expr.kind === ts.SyntaxKind.ThisKeyword
+        ) {
+          return true;
+        }
+        if (ts.isPrefixUnaryExpression(expr)) {
+          return (
+            (expr.operator === ts.SyntaxKind.PlusToken
+              || expr.operator === ts.SyntaxKind.MinusToken
+              || expr.operator === ts.SyntaxKind.ExclamationToken)
+            && isPureAstValueExpr(expr.operand)
+          );
+        }
+        if (ts.isPropertyAccessExpression(expr)) {
+          return isPureAstValueExpr(expr.expression);
+        }
+        return false;
+      };
+      const propTextByKey = new Map<string, string>();
+      for (const prop of targetObj.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          throw new Error("Cannot reorder object literal containing spread properties");
+        }
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          if (!ts.isIdentifier(prop.name)) {
+            throw new Error("Cannot reorder shorthand object property without an identifier name");
+          }
+          propTextByKey.set(prop.name.text, prop.getText(tsSource));
+        } else if (ts.isPropertyAssignment(prop)) {
+          if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) {
+            throw new Error("Cannot reorder object literal with computed property names");
+          }
+          if (!isPureAstValueExpr(prop.initializer)) {
+            throw new Error(`Cannot safely reorder property '${prop.name.text}' because its value expression may have side effects`);
+          }
+          propTextByKey.set(prop.name.text, prop.getText(tsSource));
+        } else {
+          throw new Error("Cannot reorder object literal containing methods or accessors");
+        }
+      }
+      const expectedSet = new Set(fix.canonicalKeys);
+      if (
+        expectedSet.size !== propTextByKey.size
+        || fix.canonicalKeys.some((k) => !propTextByKey.has(k))
+      ) {
+        throw new Error("Returned object literal keys no longer match canonicalKeys");
+      }
+      const reordered = fix.canonicalKeys.map((k) => propTextByKey.get(k)!);
+      const rawText = targetObj.getText(tsSource);
+      const multiline = rawText.includes("\n");
+      const replacement = multiline
+        ? `{\n${reordered.map((entry) => `  ${entry},`).join("\n")}\n}`
+        : `{ ${reordered.join(", ")} }`;
+      content = `${original.slice(0, targetObj.getStart(tsSource))}${replacement}${original.slice(targetObj.end)}`;
       break;
     }
     default:
@@ -337,6 +1024,24 @@ function stringProperty(object: ts.ObjectLiteralExpression, key: string): string
   return value && ts.isStringLiteral(value) ? value.text : undefined;
 }
 
+function removeObjectProperty(
+  original: string,
+  tsSource: ts.SourceFile,
+  prop: ts.PropertyAssignment,
+): { readonly start: number; readonly end: number; readonly replacement: string } {
+  let start = prop.getStart(tsSource);
+  let end = prop.end;
+  if (original[end] === ",") end += 1;
+  while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
+  if (original[end] === "\r") end += 1;
+  if (original[end] === "\n") end += 1;
+  const prevNewline = original.lastIndexOf("\n", start - 1);
+  if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
+    start = prevNewline + 1;
+  }
+  return { start, end, replacement: "" };
+}
+
 function removeOrUpdateObjectArrayProperty(
   original: string,
   tsSource: ts.SourceFile,
@@ -345,23 +1050,86 @@ function removeOrUpdateObjectArrayProperty(
   kept: readonly string[],
 ): { readonly start: number; readonly end: number; readonly replacement: string } {
   if (kept.length === 0) {
-    let start = prop.getStart(tsSource);
-    let end = prop.end;
-    if (original[end] === ",") end += 1;
-    while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
-    if (original[end] === "\r") end += 1;
-    if (original[end] === "\n") end += 1;
-    const prevNewline = original.lastIndexOf("\n", start - 1);
-    if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
-      start = prevNewline + 1;
-    }
-    return { start, end, replacement: "" };
+    return removeObjectProperty(original, tsSource, prop);
   }
   return {
     start: array.getStart(tsSource),
     end: array.end,
     replacement: `[${kept.join(", ")}]`,
   };
+}
+
+function filterWeaveArrayElements(
+  tsSource: ts.SourceFile,
+  weaveArray: ts.ArrayLiteralExpression,
+  fabricId: string,
+  targetPolicyId: string,
+): { readonly kept: string[]; readonly matchCount: number } {
+  const strippedPolicyId = targetPolicyId.endsWith("@importers")
+    ? targetPolicyId.slice(0, -"@importers".length)
+    : undefined;
+  const kept: string[] = [];
+  let matchCount = 0;
+  for (const [idx, elem] of weaveArray.elements.entries()) {
+    if (!ts.isObjectLiteralExpression(elem)) {
+      throw new Error("Fabric weave entries must be static object literals");
+    }
+    const entryId = stringProperty(elem, "id")?.trim() || `${fabricId}#${idx}`;
+    if (entryId === targetPolicyId || (strippedPolicyId !== undefined && entryId === strippedPolicyId)) {
+      matchCount += 1;
+      continue;
+    }
+    kept.push(elem.getText(tsSource));
+  }
+  return { kept, matchCount };
+}
+
+function unwrapInlineFabricObject(expr: ts.Expression): ts.ObjectLiteralExpression | undefined {
+  let cursor = expr;
+  while (
+    ts.isAsExpression(cursor)
+    || ts.isSatisfiesExpression(cursor)
+    || ts.isParenthesizedExpression(cursor)
+  ) {
+    cursor = cursor.expression;
+  }
+  if (ts.isObjectLiteralExpression(cursor)) return cursor;
+  const calleeLeaf = ts.isCallExpression(cursor)
+    ? cursor.expression.getText().split(".").pop()
+    : undefined;
+  if (
+    ts.isCallExpression(cursor)
+    && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric" || calleeLeaf === "defineControllerFabric")
+    && cursor.arguments[0]
+  ) {
+    return unwrapInlineFabricObject(cursor.arguments[0]);
+  }
+  return undefined;
+}
+
+function resolveModuleFabricObject(
+  source: ts.SourceFile,
+  initializer: ts.Expression,
+): { readonly object: ts.ObjectLiteralExpression; readonly inline: boolean } {
+  const inlineObj = unwrapInlineFabricObject(initializer);
+  if (inlineObj) {
+    return { object: inlineObj, inline: true };
+  }
+  if (ts.isIdentifier(initializer)) {
+    for (const stmt of source.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === initializer.text && decl.initializer) {
+          const resolved = unwrapInlineFabricObject(decl.initializer);
+          if (resolved) {
+            return { object: resolved, inline: false };
+          }
+        }
+      }
+    }
+  }
+  throw new Error("Module fabric must be a static object literal, defineModuleFabric({...}), or defineTransitiveModuleFabric({...})");
 }
 
 async function replaceProperty(
@@ -391,12 +1159,23 @@ function decoratorObject(node: ts.ClassDeclaration, name: string): ts.ObjectLite
   return argument;
 }
 
-function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
-  const result: ts.ObjectLiteralExpression[] = [];
+interface NamedModuleEntry {
+  readonly name: string | undefined;
+  readonly symbolName: string | undefined;
+  readonly object: ts.ObjectLiteralExpression;
+}
+
+function namedModuleEntries(source: ts.SourceFile): NamedModuleEntry[] {
+  const result: NamedModuleEntry[] = [];
   for (const statement of source.statements) {
     if (ts.isClassDeclaration(statement) && (ts.getDecorators(statement) ?? []).some((item) =>
       ts.isCallExpression(item.expression) && item.expression.expression.getText() === "Module")) {
-      result.push(decoratorObject(statement, "Module"));
+      const obj = decoratorObject(statement, "Module");
+      result.push({
+        name: stringProperty(obj, "name") ?? statement.name?.text,
+        symbolName: statement.name?.text,
+        object: obj,
+      });
     }
     if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
@@ -404,12 +1183,22 @@ function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
         if (call && ts.isCallExpression(call) &&
           ["defineModule", "defineFeatureSlice"].includes(call.expression.getText()) &&
           call.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])) {
-          result.push(call.arguments[0]);
+          const obj = call.arguments[0];
+          const sym = ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+          result.push({
+            name: stringProperty(obj, "name") ?? sym,
+            symbolName: sym,
+            object: obj,
+          });
         }
       }
     }
   }
   return result;
+}
+
+function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
+  return namedModuleEntries(source).map((entry) => entry.object);
 }
 
 async function importSymbol(source: ts.SourceFile, path: string, symbol: string): Promise<string> {

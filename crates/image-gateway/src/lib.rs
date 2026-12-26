@@ -8,7 +8,6 @@ pub mod error;
 pub mod hdr;
 pub mod imgproxy;
 pub mod info_meta;
-pub mod legacy_query;
 pub mod media;
 pub mod metadata;
 pub mod metrics;
@@ -17,12 +16,12 @@ pub mod server;
 pub mod types;
 pub mod watermark;
 
-#[cfg(feature = "onnx")]
+#[cfg(feature = "candle")]
 pub const VERSION_BANNER: &str = concat!(
     "supacloud-image ",
     env!("CARGO_PKG_VERSION"),
-    " (rust+onnx)"
+    " (rust+candle)"
 );
 
-#[cfg(not(feature = "onnx"))]
+#[cfg(not(feature = "candle"))]
 pub const VERSION_BANNER: &str = concat!("supacloud-image ", env!("CARGO_PKG_VERSION"), " (rust)");

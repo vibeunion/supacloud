@@ -57,12 +57,9 @@ impl OidcEs256Signer {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
             .map_err(|_| "failed to generate P-256 OIDC signing key".to_owned())?;
-        let key_pair = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            pkcs8.as_ref(),
-            &rng,
-        )
-        .map_err(|_| "failed to parse P-256 PKCS#8 OIDC signing key".to_owned())?;
+        let key_pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .map_err(|_| "failed to parse P-256 PKCS#8 OIDC signing key".to_owned())?;
         let pub_bytes = key_pair.public_key().as_ref();
         if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 {
             return Err("unexpected P-256 public key encoding".to_owned());
@@ -1067,7 +1064,8 @@ fn with_no_store(mut resp: Response) -> Response {
 }
 
 fn validate_oauth_redirect_uri(raw: &str) -> Result<url::Url, &'static str> {
-    let parsed = url::Url::parse(raw.trim()).map_err(|_| "redirect_uri must be a valid absolute URL")?;
+    let parsed =
+        url::Url::parse(raw.trim()).map_err(|_| "redirect_uri must be a valid absolute URL")?;
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
         return Err("redirect_uri must not contain credentials or URL fragments");
     }
@@ -1254,7 +1252,9 @@ async fn oauth_register_client(State(state): State<Arc<DevAuthState>>, req: Requ
         "grant_types": ["authorization_code"],
         "response_types": ["code"],
     });
-    state.registered_oauth_clients.insert(client_id, doc.clone());
+    state
+        .registered_oauth_clients
+        .insert(client_id, doc.clone());
     with_no_store((StatusCode::CREATED, Json(doc)).into_response())
 }
 
@@ -1388,7 +1388,9 @@ async fn oauth_authorize(
     let issuer_origin = request_public_origin(req.headers());
 
     let now = current_unix_secs();
-    state.pending_oauth_codes.retain(|_, v| v.expires_at_unix > now);
+    state
+        .pending_oauth_codes
+        .retain(|_, v| v.expires_at_unix > now);
     state.pending_oauth_codes.insert(
         code.clone(),
         PendingOAuthCode {
@@ -1423,8 +1425,14 @@ async fn oauth_authorize(
     with_no_store(resp)
 }
 
-fn parse_oauth_token_params(content_type: &str, bytes: &[u8]) -> Result<HashMap<String, String>, &'static str> {
-    if content_type.to_ascii_lowercase().contains("application/json") {
+fn parse_oauth_token_params(
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<HashMap<String, String>, &'static str> {
+    if content_type
+        .to_ascii_lowercase()
+        .contains("application/json")
+    {
         let val: Value = serde_json::from_slice(bytes).map_err(|_| "Malformed JSON body")?;
         let Some(obj) = val.as_object() else {
             return Err("Expected JSON object");
@@ -1473,7 +1481,11 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
 
     let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
     if grant_type == "refresh_token" {
-        let Some(raw_refresh) = params.get("refresh_token").map(String::as_str).filter(|s| !s.is_empty()) else {
+        let Some(raw_refresh) = params
+            .get("refresh_token")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             return with_no_store(
                 (
                     StatusCode::BAD_REQUEST,
@@ -1491,16 +1503,30 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
                     .into_response(),
             );
         };
-        let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("").to_owned();
-        let email = claims.get("email").and_then(Value::as_str).unwrap_or("").to_owned();
+        let sub = claims
+            .get("sub")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let email = claims
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         let user = AuthUserView {
             id: sub,
             aud: "authenticated".to_owned(),
             role: "authenticated".to_owned(),
             email,
             phone: String::new(),
-            app_metadata: claims.get("app_metadata").cloned().unwrap_or_else(|| json!({})),
-            user_metadata: claims.get("user_metadata").cloned().unwrap_or_else(|| json!({})),
+            app_metadata: claims
+                .get("app_metadata")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            user_metadata: claims
+                .get("user_metadata")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
             created_at: String::new(),
         };
         let Ok(env) = session_envelope(&user, &state.jwt_secret) else {
@@ -1519,11 +1545,17 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
         );
     }
 
-    let Some(code) = params.get("code").map(String::as_str).filter(|s| !s.is_empty()) else {
+    let Some(code) = params
+        .get("code")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return with_no_store(
             (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "invalid_request", "error_description": "code is required" })),
+                Json(
+                    json!({ "error": "invalid_request", "error_description": "code is required" }),
+                ),
             )
                 .into_response(),
         );
@@ -1550,7 +1582,11 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
         );
     }
 
-    if let Some(req_cid) = params.get("client_id").map(String::as_str).filter(|s| !s.is_empty()) {
+    if let Some(req_cid) = params
+        .get("client_id")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+    {
         if req_cid != pending.client_id {
             return with_no_store(
                 (
@@ -1562,7 +1598,11 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
         }
     }
 
-    if let Some(req_redir) = params.get("redirect_uri").map(String::as_str).filter(|s| !s.is_empty()) {
+    if let Some(req_redir) = params
+        .get("redirect_uri")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+    {
         if req_redir != pending.redirect_uri {
             return with_no_store(
                 (
@@ -1575,7 +1615,11 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
     }
 
     if let Some(ref challenge) = pending.code_challenge {
-        let Some(verifier) = params.get("code_verifier").map(String::as_str).filter(|s| !s.is_empty()) else {
+        let Some(verifier) = params
+            .get("code_verifier")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             return with_no_store(
                 (
                     StatusCode::BAD_REQUEST,

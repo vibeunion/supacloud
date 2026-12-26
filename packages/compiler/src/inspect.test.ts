@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonical, digest } from "./delivery-files";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
 import {
@@ -328,5 +329,93 @@ export class FeatureModule {}`);
     const dot = exportGraphDot(graph);
     expect(dot).toContain("digraph ApplicationGraph");
     expect(dot).toContain('"case" -> "audit"');
+  });
+
+  test("doctorProject production mode passes compliant graphs and fails closed on gaps", async () => {
+    const compliantGraph: ApplicationGraph = structuredClone(graph);
+    for (const mod of compliantGraph.modules) {
+      for (const cmd of mod.commands) {
+        cmd.permission = cmd.permission?.replaceAll(".", ":") ?? "case:accept";
+        cmd.transaction = "required";
+        cmd.idempotency = "required";
+        cmd.audit = cmd.audit ?? "case.accepted";
+      }
+      for (const ctrl of mod.controllers) {
+        for (const route of ctrl.routes) {
+          if (!route.responses || Object.keys(route.responses).length === 0) {
+            route.responses = { "200": "AcceptResult" };
+          }
+        }
+      }
+    }
+
+    const okResult = doctorProject(rootDir, outDir, compliantGraph, true, [], {
+      production: true,
+      strict: true,
+      governance: "standard",
+      aotProfile: "strict",
+    });
+    expect(okResult.errors).toBe(0);
+    expect(okResult.checks.every((check) => check.ok)).toBe(true);
+    expect(okResult.checks.map((check) => check.name)).toEqual(
+      expect.arrayContaining([
+        "strict-diagnostics",
+        "governance-tier",
+        "command-governance-contracts",
+        "route-response-contracts",
+      ]),
+    );
+
+    const warned = doctorProject(rootDir, outDir, compliantGraph, true, [
+      { severity: "warn", code: "SC4102", message: "aot fallback warning" },
+    ], { production: true, strict: false, governance: "starter" });
+    expect(warned.checks.find((check) => check.name === "strict-diagnostics")?.ok).toBe(false);
+    expect(warned.checks.find((check) => check.name === "governance-tier")?.ok).toBe(false);
+    expect(warned.errors).toBeGreaterThanOrEqual(2);
+
+    const badContracts = structuredClone(compliantGraph);
+    const badCmd = badContracts.modules.find((mod) => mod.commands.length > 0)!.commands[0]!;
+    badCmd.permission = "case.accept";
+    delete badCmd.audit;
+    badContracts.modules.find((mod) => mod.controllers.some((c) => c.routes.length > 0))!
+      .controllers[0]!.routes[0]!.responses = {};
+    const badResult = doctorProject(rootDir, outDir, badContracts, true, [], {
+      production: true,
+      strict: true,
+      governance: "enterprise",
+    });
+    expect(badResult.checks.find((check) => check.name === "command-governance-contracts")?.ok).toBe(false);
+    expect(badResult.checks.find((check) => check.name === "route-response-contracts")?.ok).toBe(false);
+    expect(badResult.errors).toBeGreaterThanOrEqual(2);
+
+    const evalOutDir = await mkdtemp(join(tmpdir(), "supacloud-doctor-eval-"));
+    try {
+      const objectId = digest("obj");
+      const bundleDir = join(evalOutDir, "delivery/objects", objectId, "bundle");
+      await mkdir(bundleDir, { recursive: true });
+      const evalBytes = Buffer.from('export const bad = () => eval("1");\n');
+      await writeFile(join(bundleDir, "index.js"), evalBytes);
+      await writeFile(
+        join(evalOutDir, "delivery/delivery.manifest.json"),
+        canonical({
+          schemaVersion: 1,
+          objects: [{
+            name: "api",
+            objectId,
+            files: [{ path: "bundle/index.js", sha256: digest(evalBytes), bytes: evalBytes.length }],
+          }],
+        }),
+      );
+      const evalDoctor = doctorProject(rootDir, evalOutDir, compliantGraph, true, [], { production: true });
+      expect(evalDoctor.checks.find((check) => check.name === "delivery-zero-eval")?.ok).toBe(false);
+
+      // Tampered digest must also fail closed.
+      await writeFile(join(bundleDir, "index.js"), "export const ok = true;\n");
+      const tamperedDoctor = doctorProject(rootDir, evalOutDir, compliantGraph, true, [], { production: true });
+      expect(tamperedDoctor.checks.find((check) => check.name === "delivery-zero-eval")?.ok).toBe(false);
+      expect(tamperedDoctor.checks.find((check) => check.name === "delivery-zero-eval")?.detail).toContain("digest mismatch");
+    } finally {
+      await rm(evalOutDir, { recursive: true, force: true });
+    }
   });
 });

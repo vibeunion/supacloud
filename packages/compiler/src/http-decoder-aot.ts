@@ -1,6 +1,6 @@
 /**
  * Zero-eval static HTTP `params`, `query`, `headers`, and `cookie` string-coercing
- * decoder codegen for `@supacloud/compiler`, `@supacloud/host`, and `@supacloud/elysia`.
+ * decoder codegen for `@supacloud/compiler` and `@supacloud/host`.
  *
  * Compiles object schemas declared with TypeBox (`Type.*`) or Elysia (`t.Numeric`,
  * `t.IntegerString`, `t.BooleanString`, `t.ArrayString`, `t.ObjectString`,
@@ -322,25 +322,7 @@ interface DecoderHelperFlags {
   usesFormatIpv4: boolean;
   usesRecordGuard: boolean;
   regexDecls: Map<string, string>;
-  keySetDecls: Map<string, { readonly ident: string; readonly keysJson: string }>;
-}
-
-function renderIsNotDeclaredKeyExpr(
-  keyExpr: string,
-  normalizedDeclKeys: readonly string[],
-  flags: DecoderHelperFlags,
-): string {
-  if (normalizedDeclKeys.length === 0) return "true";
-  if (normalizedDeclKeys.length <= 6) {
-    const checks = normalizedDeclKeys.map((k) => `${keyExpr} !== ${JSON.stringify(k)}`);
-    return checks.length === 1 ? checks[0]! : `(${checks.join(" && ")})`;
-  }
-  const keysJson = JSON.stringify(normalizedDeclKeys);
-  const existing = flags.keySetDecls.get(keysJson);
-  if (existing) return `!${existing.ident}.has(${keyExpr})`;
-  const ident = `__scDecKeySet${String(flags.keySetDecls.size)}`;
-  flags.keySetDecls.set(keysJson, { ident, keysJson });
-  return `!${ident}.has(${keyExpr})`;
+  setDecls: Map<string, string>;
 }
 
 function registerRegex(flags: DecoderHelperFlags, pattern: string): string {
@@ -349,6 +331,29 @@ function registerRegex(flags: DecoderHelperFlags, pattern: string): string {
   const name = `__scDecRe${String(flags.regexDecls.size)}`;
   flags.regexDecls.set(pattern, name);
   return name;
+}
+
+function registerKeySet(flags: DecoderHelperFlags, keys: readonly string[]): string {
+  const serialized = JSON.stringify(keys);
+  const existing = flags.setDecls.get(serialized);
+  if (existing) return existing;
+  const name = `__scDecSet${String(flags.setDecls.size)}`;
+  flags.setDecls.set(serialized, name);
+  return name;
+}
+
+function renderKeyMatchExpr(
+  keyExpr: string,
+  keys: readonly string[],
+  flags: DecoderHelperFlags,
+): string {
+  if (keys.length === 0) return "false";
+  if (keys.length === 1) return `${keyExpr} === ${JSON.stringify(keys[0])}`;
+  if (keys.length <= 4) {
+    return `(${keys.map((k) => `${keyExpr} === ${JSON.stringify(k)}`).join(" || ")})`;
+  }
+  const setName = registerKeySet(flags, keys);
+  return `${setName}.has(${keyExpr})`;
 }
 
 function renderStringChecks(
@@ -686,182 +691,9 @@ function renderObjectPropertiesDecode(
   const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
   const normalizedDeclKeys = propEntries.map(([k]) => (caseInsensitiveKeys ? k.toLowerCase() : k));
 
-  // Monomorphic fast path for standard `params`, `query`, and nested DTO objects:
-  // - Zero `new Set` or `Object.keys()` array allocations per call.
-  // - Zero object allocation when validation fails (`!ok`).
-  // - Returns a fixed-shape object literal `{ key: val, ... }` when no undeclared keys
-  //   are present, avoiding dictionary-mode `#changed-shape` deoptimizations in JSC & Bun `--aot`.
-  if (fieldInput === undefined && recordValueSchema === undefined) {
-    const fastLines: string[] = [`let ${outVar}: Record<string, unknown> | undefined = undefined;`];
-    if (strictAdditional) {
-      const kVar = `${uidPrefix}_k`;
-      const notDecl = renderIsNotDeclaredKeyExpr(kVar, normalizedDeclKeys, flags);
-      fastLines.push(`for (const ${kVar} in ${rawMapVar}) {`);
-      fastLines.push(`  if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${kVar}) && ${notDecl}) { ${okVar} = false; break; }`);
-      fastLines.push(`}`);
-    }
-
-    const fixedProps: Array<{ readonly outKeyLit: string; readonly valVar: string }> = [];
-    const optionalProps: Array<{ readonly outKeyLit: string; readonly presentVar: string; readonly valVar: string }> = [];
-
-    for (let idx: number = 0; idx < propEntries.length; idx += 1) {
-      const entry = propEntries[idx];
-      if (!entry) continue;
-      const [propName, rawPropSchema] = entry;
-      const pUid = `${uidPrefix}_${String(idx)}`;
-      const lookupKey = caseInsensitiveKeys ? propName.toLowerCase() : propName;
-      const lookupLit = JSON.stringify(lookupKey);
-      const hasDefault = rawPropSchema["default"] !== undefined;
-      const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
-      const valVar = `${pUid}_out`;
-      fastLines.push(`let ${valVar}: unknown = undefined;`);
-      const presentVar = `${pUid}_present`;
-      if (!hasDefault && !isRequired) {
-        fastLines.push(`let ${presentVar}: boolean = false;`);
-        optionalProps.push({ outKeyLit: lookupLit, presentVar, valVar });
-      } else {
-        fixedProps.push({ outKeyLit: lookupLit, valVar });
-      }
-
-      const body: string[] = [
-        `const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`,
-        `const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`,
-        `if (${pUid}_raw === undefined) {`,
-      ];
-      if (hasDefault) {
-        body.push(`  ${valVar} = ${JSON.stringify(rawPropSchema["default"])};`);
-      } else if (isRequired) {
-        body.push(`  ${okVar} = false;`);
-      }
-      body.push(`} else {`);
-      for (const sub of renderValueDecoderLines(
-        `${pUid}_raw`,
-        valVar,
-        okVar,
-        rawPropSchema,
-        fromHttpString,
-        pUid,
-        flags,
-      )) {
-        body.push(`  ${sub}`);
-      }
-      if (!hasDefault && !isRequired) {
-        body.push(`  if (${okVar}) { ${presentVar} = true; }`);
-      }
-      body.push(`}`);
-
-      if (idx > 0 || strictAdditional) {
-        fastLines.push(`if (${okVar}) {`);
-        for (const line of body) fastLines.push(`  ${line}`);
-        fastLines.push(`}`);
-      } else {
-        fastLines.push(...body);
-      }
-    }
-
-    const literalEntries = fixedProps.map((p) => `${p.outKeyLit}: ${p.valVar}`).join(", ");
-    const literalExpr = literalEntries.length > 0 ? `{ ${literalEntries} }` : `{}`;
-    fastLines.push(`if (${okVar}) {`);
-    fastLines.push(`  const ${uidPrefix}_base: Record<string, unknown> = ${literalExpr};`);
-    for (const opt of optionalProps) {
-      fastLines.push(`  if (${opt.presentVar}) { ${uidPrefix}_base[${opt.outKeyLit}] = ${opt.valVar}; }`);
-    }
-    if (strictAdditional) {
-      fastLines.push(`  ${outVar} = ${uidPrefix}_base;`);
-    } else {
-      const kVar = `${uidPrefix}_k`;
-      const extraVar = `${uidPrefix}_extra`;
-      const notDecl = renderIsNotDeclaredKeyExpr(kVar, normalizedDeclKeys, flags);
-      fastLines.push(`  let ${extraVar}: Record<string, unknown> | undefined = undefined;`);
-      fastLines.push(`  for (const ${kVar} in ${rawMapVar}) {`);
-      fastLines.push(`    if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${kVar}) && ${notDecl} && ${kVar} !== "__proto__" && ${kVar} !== "constructor" && ${kVar} !== "prototype") {`);
-      fastLines.push(`      if (${extraVar} === undefined) { ${extraVar} = {}; }`);
-      fastLines.push(`      ${extraVar}[${kVar}] = ${rawMapVar}[${kVar}];`);
-      fastLines.push(`    }`);
-      fastLines.push(`  }`);
-      fastLines.push(`  ${outVar} = ${extraVar} === undefined ? ${uidPrefix}_base : Object.assign(${extraVar}, ${uidPrefix}_base);`);
-    }
-    fastLines.push(`}`);
-    return fastLines;
-  }
-
-  const lines: string[] = [`const ${outVar}: Record<string, unknown> = {};`];
-  const prePropsCanFail = fieldInput !== "cookie" && (strictAdditional || recordValueSchema !== undefined);
-
-  if (fieldInput === "headers") {
-    if (strictAdditional) {
-      const notAllowedHk = renderIsNotDeclaredKeyExpr("__scHk.toLowerCase()", normalizedDeclKeys, flags);
-      const notAllowedK = renderIsNotDeclaredKeyExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
-      lines.push(`if (__scIsHeaders) {`);
-      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { if (${notAllowedHk}) { ${okVar} = false; } });`);
-      lines.push(`} else {`);
-      lines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && ${notAllowedK}) { ${okVar} = false; break; } }`);
-      lines.push(`}`);
-    } else if (recordValueSchema) {
-      const extraVar = `${uidPrefix}_extra`;
-      const notDeclLk = renderIsNotDeclaredKeyExpr("__scLk", normalizedDeclKeys, flags);
-      const notDeclK = renderIsNotDeclaredKeyExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
-      lines.push(`const ${extraVar}: Record<string, unknown> = {};`);
-      lines.push(`if (__scIsHeaders) {`);
-      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (${notDeclLk}) { ${extraVar}[__scLk] = __scHv; } });`);
-      lines.push(`} else {`);
-      lines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && ${notDeclK}) { ${extraVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
-      lines.push(`}`);
-      lines.push(`for (const ${uidPrefix}_k in ${extraVar}) {`);
-      lines.push(`  if (!Object.prototype.hasOwnProperty.call(${extraVar}, ${uidPrefix}_k)) continue;`);
-      lines.push(`  let ${uidPrefix}_rval: unknown = undefined;`);
-      for (const sub of renderValueDecoderLines(
-        `${extraVar}[${uidPrefix}_k]`,
-        `${uidPrefix}_rval`,
-        okVar,
-        recordValueSchema,
-        fromHttpString,
-        `${uidPrefix}_rec`,
-        flags,
-      )) {
-        lines.push(`  ${sub}`);
-      }
-      lines.push(`  if (!${okVar}) break;`);
-      lines.push(`  ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
-      lines.push(`}`);
-    } else {
-      const notDeclLk = renderIsNotDeclaredKeyExpr("__scLk", normalizedDeclKeys, flags);
-      const notDeclK = renderIsNotDeclaredKeyExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
-      lines.push(`if (__scIsHeaders) {`);
-      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (${notDeclLk} && __scLk !== "__proto__" && __scLk !== "constructor" && __scLk !== "prototype") { ${outVar}[__scLk] = __scHv; } });`);
-      lines.push(`} else {`);
-      lines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && ${notDeclK} && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
-      lines.push(`}`);
-    }
-  } else if (fieldInput === "cookie") {
-    // Optimized raw-cookie-header path: only declared cookie keys are extracted from string
-    // headers (no full-cookie map allocation); record inputs still pass through extra keys.
-    const notDeclK = renderIsNotDeclaredKeyExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
-    lines.push(`if (!__scIsCookieString) {`);
-    lines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && ${notDeclK} && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
-    lines.push(`}`);
-  } else if (recordValueSchema) {
-    const notDeclK = renderIsNotDeclaredKeyExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
-    lines.push(`for (const ${uidPrefix}_k in ${rawMapVar}) {`);
-    lines.push(`  if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && ${notDeclK}) {`);
-    lines.push(`    let ${uidPrefix}_rval: unknown = undefined;`);
-    for (const sub of renderValueDecoderLines(
-      `${rawMapVar}[${uidPrefix}_k]`,
-      `${uidPrefix}_rval`,
-      okVar,
-      recordValueSchema,
-      fromHttpString,
-      `${uidPrefix}_rec`,
-      flags,
-    )) {
-      lines.push(`    ${sub}`);
-    }
-    lines.push(`    if (!${okVar}) break;`);
-    lines.push(`    ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
-    lines.push(`  }`);
-    lines.push(`}`);
-  }
-
+  // Decode declared properties first in deterministic schema order so JSC hidden classes
+  // (`Structure` slot offsets) stay monomorphic regardless of arbitrary extra query/header keys,
+  // and malformed requests fail fast before scanning undeclared keys.
   for (let idx: number = 0; idx < propEntries.length; idx += 1) {
     const entry = propEntries[idx];
     if (!entry) continue;
@@ -909,13 +741,107 @@ function renderObjectPropertiesDecode(
     body.push(`  if (${okVar}) { ${outVar}[${outKeyLit}] = ${pUid}_val; }`);
     body.push(`}`);
 
-    const needsGuard = idx > 0 || prePropsCanFail;
-    if (needsGuard) {
+    if (idx > 0) {
       lines.push(`if (${okVar}) {`);
       for (const line of body) lines.push(`  ${line}`);
       lines.push(`}`);
     } else {
       lines.push(...body);
+    }
+  }
+
+  const extraLines: string[] = [];
+  if (fieldInput === "headers") {
+    if (strictAdditional) {
+      const matchLk = renderKeyMatchExpr("__scLk", normalizedDeclKeys, flags);
+      const matchRk = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+      extraLines.push(`if (__scIsHeaders) {`);
+      extraLines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (!(${matchLk})) { ${okVar} = false; } });`);
+      extraLines.push(`} else {`);
+      extraLines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchRk})) { ${okVar} = false; break; } }`);
+      extraLines.push(`}`);
+    } else if (recordValueSchema) {
+      const extraVar = `${uidPrefix}_extra`;
+      const matchLk = renderKeyMatchExpr("__scLk", normalizedDeclKeys, flags);
+      const matchRk = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+      extraLines.push(`const ${extraVar}: Record<string, unknown> = {};`);
+      extraLines.push(`if (__scIsHeaders) {`);
+      extraLines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (!(${matchLk})) { ${extraVar}[__scLk] = __scHv; } });`);
+      extraLines.push(`} else {`);
+      extraLines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchRk})) { ${extraVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+      extraLines.push(`}`);
+      extraLines.push(`for (const ${uidPrefix}_k in ${extraVar}) {`);
+      extraLines.push(`  if (!Object.prototype.hasOwnProperty.call(${extraVar}, ${uidPrefix}_k)) continue;`);
+      extraLines.push(`  let ${uidPrefix}_rval: unknown = undefined;`);
+      for (const sub of renderValueDecoderLines(
+        `${extraVar}[${uidPrefix}_k]`,
+        `${uidPrefix}_rval`,
+        okVar,
+        recordValueSchema,
+        fromHttpString,
+        `${uidPrefix}_rec`,
+        flags,
+      )) {
+        extraLines.push(`  ${sub}`);
+      }
+      extraLines.push(`  if (!${okVar}) break;`);
+      extraLines.push(`  ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
+      extraLines.push(`}`);
+    } else {
+      const matchLk = renderKeyMatchExpr("__scLk", normalizedDeclKeys, flags);
+      const matchRk = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+      extraLines.push(`if (__scIsHeaders) {`);
+      extraLines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (!(${matchLk}) && __scLk !== "__proto__" && __scLk !== "constructor" && __scLk !== "prototype") { ${outVar}[__scLk] = __scHv; } });`);
+      extraLines.push(`} else {`);
+      extraLines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchRk}) && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+      extraLines.push(`}`);
+    }
+  } else if (fieldInput === "cookie") {
+    // Optimized raw-cookie-header path: only declared cookie keys are extracted from string
+    // headers (no full-cookie map allocation); record inputs still pass through extra keys.
+    const matchCk = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+    extraLines.push(`if (!__scIsCookieString) {`);
+    extraLines.push(`  for (const ${uidPrefix}_k in ${rawMapVar}) { if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchCk}) && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+    extraLines.push(`}`);
+  } else if (strictAdditional) {
+    const matchKey = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+    extraLines.push(`for (const ${uidPrefix}_k in ${rawMapVar}) {`);
+    extraLines.push(`  if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchKey})) { ${okVar} = false; break; }`);
+    extraLines.push(`}`);
+  } else if (recordValueSchema) {
+    const matchKey = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+    extraLines.push(`for (const ${uidPrefix}_k in ${rawMapVar}) {`);
+    extraLines.push(`  if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchKey})) {`);
+    extraLines.push(`    let ${uidPrefix}_rval: unknown = undefined;`);
+    for (const sub of renderValueDecoderLines(
+      `${rawMapVar}[${uidPrefix}_k]`,
+      `${uidPrefix}_rval`,
+      okVar,
+      recordValueSchema,
+      fromHttpString,
+      `${uidPrefix}_rec`,
+      flags,
+    )) {
+      extraLines.push(`    ${sub}`);
+    }
+    extraLines.push(`    if (!${okVar}) break;`);
+    extraLines.push(`    ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
+    extraLines.push(`  }`);
+    extraLines.push(`}`);
+  } else if (fieldInput !== "cookie") {
+    const matchKey = renderKeyMatchExpr(`${uidPrefix}_k`, normalizedDeclKeys, flags);
+    extraLines.push(`for (const ${uidPrefix}_k in ${rawMapVar}) {`);
+    extraLines.push(`  if (Object.prototype.hasOwnProperty.call(${rawMapVar}, ${uidPrefix}_k) && !(${matchKey}) && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; }`);
+    extraLines.push(`}`);
+  }
+
+  if (extraLines.length > 0) {
+    if (propEntries.length > 0) {
+      lines.push(`if (${okVar}) {`);
+      for (const line of extraLines) lines.push(`  ${line}`);
+      lines.push(`}`);
+    } else {
+      lines.push(...extraLines);
     }
   }
 
@@ -939,7 +865,7 @@ function assembleDecodersBlock(
     usesFormatIpv4: false,
     usesRecordGuard: false,
     regexDecls: new Map<string, string>(),
-    keySetDecls: new Map<string, { readonly ident: string; readonly keysJson: string }>(),
+    setDecls: new Map<string, string>(),
   };
 
   const fnKeyword = options.exportFunctions ? "export function" : "function";
@@ -1149,13 +1075,14 @@ function assembleDecodersBlock(
         `  if (!plusFixed.includes("%")) return plusFixed;`,
         `  try { return decodeURIComponent(plusFixed); } catch { return plusFixed; }`,
         `}`,
+        `const __scEmptyRawQuery: Readonly<Record<string, string | string[]>> = Object.freeze({});`,
         `function __scParseRawQuery(url: string): Record<string, string | string[]> {`,
-        `  const out: Record<string, string | string[]> = {};`,
         `  const qIdx: number = url.indexOf("?");`,
-        `  if (qIdx === -1) return out;`,
+        `  if (qIdx === -1) return __scEmptyRawQuery as Record<string, string | string[]>;`,
         `  const hIdx: number = url.indexOf("#", qIdx + 1);`,
         `  const end: number = hIdx === -1 ? url.length : hIdx;`,
-        `  if (qIdx + 1 >= end) return out;`,
+        `  if (qIdx + 1 >= end) return __scEmptyRawQuery as Record<string, string | string[]>;`,
+        `  const out: Record<string, string | string[]> = {};`,
         `  let pos: number = qIdx + 1;`,
         `  while (pos < end) {`,
         `    const amp: number = url.indexOf("&", pos);`,
@@ -1211,8 +1138,8 @@ function assembleDecodersBlock(
   for (const [pattern, reName] of flags.regexDecls.entries()) {
     helpers.push(`const ${reName}: RegExp = new RegExp(${JSON.stringify(pattern)}, "u");`);
   }
-  for (const { ident, keysJson } of flags.keySetDecls.values()) {
-    helpers.push(`const ${ident}: ReadonlySet<string> = new Set<string>(${keysJson});`);
+  for (const [keysJson, setName] of flags.setDecls.entries()) {
+    helpers.push(`const ${setName}: ReadonlySet<string> = new Set<string>(${keysJson});`);
   }
 
   return [...helpers, ...fnBlocks].join("\n\n") + "\n";

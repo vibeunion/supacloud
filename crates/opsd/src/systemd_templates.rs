@@ -417,7 +417,7 @@ Environment=WORKER_SUPERVISOR_UDS_PATH={uds_path}
 # Single-node zero-TCP hardening toggle (overridable via EnvironmentFile or --disable-tcp)
 Environment=WORKER_SUPERVISOR_DISABLE_TCP={disable_tcp_flag}
 Environment=BUN_EDGE_WORKER_INTERNAL_URL={}
-Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=1
+Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=2
 Environment=EDGE_RUNTIME_MAX_COMPAT_EPOCH=2
 Environment=WORKER_MAX_CONCURRENT_PER_TENANT={}
 Environment=WORKER_DRAIN_TIMEOUT_MS={}

@@ -18,3 +18,16 @@ for (const [version, packageVersion, tag] of [
     assert.throws(() => validateReleaseIdentity(path, version, config, packageVersion, tag));
   });
 }
+
+const platformdPath = 'crates/platformd';
+const platformdConfig = { packages: { [platformdPath]: { component: 'management-api' } } };
+test('Release identity supports crates/* release packages such as crates/platformd', () => {
+  validateReleaseIdentity(platformdPath, '0.2.3', platformdConfig, '0.2.3', 'management-api-v0.2.3');
+});
+for (const unsupported of ['crates/platformd/extra', 'crates/../platformd', 'src/platformd']) {
+  test(`Release identity rejects unsupported release path ${JSON.stringify(unsupported)}`, () => {
+    assert.throws(() => validateReleaseIdentity(unsupported, '0.2.3',
+      { packages: { [unsupported]: { component: 'management-api' } } }, '0.2.3', 'management-api-v0.2.3'),
+    /Unsupported release identity/);
+  });
+}

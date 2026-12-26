@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkEsmManifest, checkEsmPack, checkRepository, checkPackedDirectory, checkEsmSourcePaths } from './esm-package-policy.mjs';
+import { checkEsmManifest, checkEsmPack, checkRepository, checkPackedDirectory, checkEsmSourcePaths, normalizeNpmPackReports } from './esm-package-policy.mjs';
 
 const manifest = () => ({
   name: '@supacloud/example', version: '1.0.0', type: 'module', main: './dist/index.js', types: './dist/index.d.ts',
@@ -133,4 +133,11 @@ test('real npm pack inventory rejects stale CJS files and skips prepack/postpack
 
 test('main-only libraries cannot bypass the policy by omitting exports', () => {
   assert.match(checkEsmManifest({ name: '@supacloud/example', main: 'dist/index.cjs' }).join('\n'), /CommonJS target/);
+});
+
+test('normalizeNpmPackReports handles npm array and keyed-object JSON outputs identically', () => {
+  const entry = { files: [] };
+  assert.deepEqual(normalizeNpmPackReports([entry]), [entry]);
+  assert.deepEqual(normalizeNpmPackReports({ '@supacloud/example': entry }), [entry]);
+  assert.deepEqual(normalizeNpmPackReports(null), []);
 });

@@ -78,7 +78,7 @@ test("isolated bundle children are reaped on cancellation and caller termination
   } finally { await rm(project, { recursive: true, force: true }); }
 }, 30_000);
 
-test("delivery bundle enforces disallowEval by default even on legacy @supacloud/elysia comments and stamps explicit opt-out metadata", async () => {
+test("delivery bundle enforces disallowEval unconditionally even on legacy @supacloud/elysia comments", async () => {
   const project = await mkdtemp(join(tmpdir(), "delivery-zero-eval-"));
   try {
     const cleanCode = `export default { fetch() { return new Response("ok"); } };\n`;
@@ -86,28 +86,57 @@ test("delivery bundle enforces disallowEval by default even on legacy @supacloud
     expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
     expect(cleanBundle.files.has("bundle/legacy-eval-opt-out.json")).toBe(false);
 
-    // Even if code mentions @supacloud/elysia, runtime eval / new Function must fail closed by default.
     const evalCode = `// @supacloud/elysia legacy marker\nconst dyn = new Function("a", "return a + 1");\nexport default { fetch() { return new Response(String(dyn(1))); } };\n`;
     await expect(
       bundleDeliveryTargetInProcess("http", evalCode, project, project, { version: 1 }),
     ).rejects.toThrow(/new Function/);
-
-    // Explicit legacyAllowRuntimeEval opt-out is required and recorded into bundle metadata.
-    const optedOut = await bundleDeliveryTargetInProcess("http", evalCode, project, project, {
-      version: 1,
-      build: { legacyAllowRuntimeEval: true },
-    });
-    expect(optedOut.files.has("bundle/legacy-eval-opt-out.json")).toBe(true);
-    const metadata = JSON.parse(
-      new TextDecoder().decode(optedOut.files.get("bundle/legacy-eval-opt-out.json")!),
-    ) as { zeroEvalVerified: boolean; legacyAllowRuntimeEval: boolean };
-    expect(metadata).toEqual({ zeroEvalVerified: false, legacyAllowRuntimeEval: true });
   } finally {
     await rm(project, { recursive: true, force: true });
   }
 });
 
-test("pureAot delivery builds emit deterministic type-preserving bundle/index.aot.ts for decorated modules and derive Stage-2 l3-native-aot binaries", async () => {
+test("delivery bundle rejects embedded build-host node_modules paths and non-portable libpg-query wasm loaders", async () => {
+  const project = await mkdtemp(join(tmpdir(), "delivery-portable-check-"));
+  try {
+    const parserCode = `const wasmFile = "libpg-query.wasm";\nexport default { fetch() { return new Response(wasmFile); } };\n`;
+    await expect(
+      bundleDeliveryTargetInProcess("http", parserCode, project, project, { version: 1 }),
+    ).rejects.toThrow(/non-portable SQL parser asset reference/);
+
+    const modDir = join(project, "node_modules", "leaky-cjs");
+    await Bun.write(
+      join(modDir, "package.json"),
+      JSON.stringify({ name: "leaky-cjs", version: "1.0.0", main: "index.cjs" }),
+    );
+    await Bun.write(
+      join(modDir, "index.cjs"),
+      `module.exports = { assetDir: __dirname };\n`,
+    );
+    const leakyCode = `import leaky from "leaky-cjs";\nconst quoteRegex = /'/;\nconst urlRegex = /https?:\\/\\//;\nexport default { fetch() { return new Response(String(quoteRegex.test(leaky.assetDir)) + String(urlRegex.test(leaky.assetDir)) + leaky.assetDir); } };\n`;
+    await expect(
+      bundleDeliveryTargetInProcess("http", leakyCode, project, project, { version: 1 }),
+    ).rejects.toThrow(/non-portable build-host node_modules path/);
+
+    const cleanModDir = join(project, "node_modules", "clean-esm");
+    await Bun.write(
+      join(cleanModDir, "package.json"),
+      JSON.stringify({ name: "clean-esm", version: "1.0.0", type: "module", main: "index.js" }),
+    );
+    await Bun.write(
+      join(cleanModDir, "index.js"),
+      `export const greeting = "hello-portable";\n`,
+    );
+    const cleanCode = `import { greeting } from "clean-esm";\nexport default { fetch() { return new Response(greeting); } };\n`;
+    const cleanBundle = await bundleDeliveryTargetInProcess("http", cleanCode, project, project, {
+      version: 1,
+      build: { minify: false },
+    });
+    expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+test("pureAot delivery builds emit deterministic type-preserving bundle/index.aot.ts for decorated modules and derive Stage-2 native-aot binaries", async () => {
   const { buildDeliveryProject } = await import("./delivery-build");
   const { compileDerivedDeliveryBinary } = await import("./standalone-binary");
   const { GOOD_PROJECT_FILES } = await import("./fixtures/good-project");
@@ -123,31 +152,46 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     });
     const commandCapabilities = { permission: true, audit: true, transaction: true, idempotency: true };
 
-    // 1. Default balanced build omits bundle/index.aot.ts (zero overhead)
-    const balanced = await buildDeliveryProject(
+    // 1. Compatible builds keep the typed sidecar while the runtime entrypoint remains index.js.
+    const compatible = await buildDeliveryProject(
       {
         rootDir: project,
-        outDir: join(project, "generated-balanced"),
+        outDir: join(project, "generated-compatible"),
         strict: false,
-        aotProfile: "balanced",
+        aotProfile: "compatible",
         commandCapabilities,
         generateClient: false,
         generatePermissions: false,
       },
       { version: 1 },
     );
-    if (!balanced.ok) throw new Error(JSON.stringify(balanced.diagnostics));
-    const balancedObj = requireValue(balanced.manifest.objects[0]);
-    expect(balancedObj.entrypoint).toBe("bundle/index.js");
-    expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(false);
+    if (!compatible.ok) throw new Error(JSON.stringify(compatible.diagnostics));
+    const compatibleObj = requireValue(compatible.manifest.objects[0]);
+    expect(compatibleObj.entrypoint).toBe("bundle/index.js");
+    expect(compatibleObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(true);
+    const compatibleAotMeta = JSON.parse(
+      await readFile(
+        join(project, "generated-compatible/delivery/objects", compatibleObj.objectId, "bundle/aot.json"),
+        "utf8",
+      ),
+    ) as { schemaVersion: number; hostTarget: string; aotProfile: string; pureAot: boolean; pureAotCompatible: boolean; aotFallbackCount: number; hasAotTsEntrypoint: boolean };
+    expect(compatibleAotMeta).toEqual({
+      schemaVersion: 1,
+      hostTarget: "bun-native",
+      aotProfile: "compatible",
+      pureAot: false,
+      pureAotCompatible: true,
+      aotFallbackCount: 0,
+      hasAotTsEntrypoint: true,
+    });
 
-    // 2. Strict / pureAot build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
+    // 2. Strict / publishAot: true keeps the same typed sidecar and enables pure-AOT tree shaking.
     const strictFirst = await buildDeliveryProject(
       {
         rootDir: project,
         outDir: join(project, "generated-strict"),
         strict: false,
-        aotProfile: "strict",
+        publishAot: true,
         commandCapabilities,
         generateClient: false,
         generatePermissions: false,
@@ -159,6 +203,21 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     expect(strictObj.entrypoint).toBe("bundle/index.js");
     const aotTsEntry = strictObj.files.find((f) => f.path === "bundle/index.aot.ts");
     expect(aotTsEntry).toBeDefined();
+    const strictAotMeta = JSON.parse(
+      await readFile(
+        join(project, "generated-strict/delivery/objects", strictObj.objectId, "bundle/aot.json"),
+        "utf8",
+      ),
+    ) as { schemaVersion: number; hostTarget: string; aotProfile: string; pureAot: boolean; pureAotCompatible: boolean; aotFallbackCount: number; hasAotTsEntrypoint: boolean };
+    expect(strictAotMeta).toEqual({
+      schemaVersion: 1,
+      hostTarget: "bun-native",
+      aotProfile: "strict",
+      pureAot: true,
+      pureAotCompatible: true,
+      aotFallbackCount: 0,
+      hasAotTsEntrypoint: true,
+    });
     const aotTsDiskPath = join(
       project,
       "generated-strict/delivery/objects",
@@ -166,8 +225,9 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
       "bundle/index.aot.ts",
     );
     const aotTsSource = await readFile(aotTsDiskPath, "utf8");
-    // Verify TypeScript type annotations survived inside bundle/index.aot.ts!
+    // Verify TypeScript type annotations survived inside bundle/index.aot.ts without explicit any in prelude!
     expect(aotTsSource).toContain("CompiledApplicationModule[]");
+    expect(aotTsSource).not.toContain("desc?: PropertyDescriptor | null): any;");
 
     // 3. Rebuilding unchanged sources preserves exact objectId and unchangedTargets determinism
     const strictSecond = await buildDeliveryProject(
@@ -186,20 +246,62 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     expect(strictSecond.unchangedTargets).toEqual(["api"]);
     expect(requireValue(strictSecond.manifest.objects[0]).objectId).toBe(strictObj.objectId);
 
-    // 4. Stage-2 l3-native-aot sandboxed derivation compiles bundle/index.aot.ts cleanly
-    const derivedBinPath = join(project, "derived-l3-bin");
+    // 4. Stage-2 native-aot sandboxed derivation compiles bundle/index.aot.ts cleanly with Feature Switches
+    const derivedBinPath = join(project, "derived-native-aot-bin");
     const derived = await compileDerivedDeliveryBinary({
       bundlePath: aotTsDiskPath,
       expectedSha256: aotTsEntry!.sha256,
       outfile: derivedBinPath,
       objectId: strictObj.objectId,
-      tier: "l3-native-aot",
+      tier: "native-aot",
     });
     expect(derived.mode).toBe("aot");
     expect(derived.pureAot).toBe(true);
+    expect(derived.compileRuntime).toBe(true);
+    expect(derived.args).toContain("--disallow-code-generation-from-strings=strict");
+    expect(derived.args).toContain("--no-compile-function-source");
     expect(derived.args.some((arg) => arg.endsWith("index.aot.ts"))).toBe(true);
     expect(derived.bytes).toBeGreaterThan(0);
   } finally {
     await rm(project, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("pureAot delivery bundle preserves custom class decorator replacement constructors", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  const project = await mkdtemp(join(tmpdir(), "delivery-custom-decorator-"));
+  try {
+    const code = [
+      "class ServiceBase { readonly replaced: boolean = false; }",
+      "function ReplaceCtor(Base: typeof ServiceBase): typeof ServiceBase {",
+      "  return class extends Base { override readonly replaced = true; };",
+      "}",
+      "@ReplaceCtor",
+      "class Service extends ServiceBase {}",
+      "export default { fetch() { return new Response(String(new Service().replaced)); } };",
+    ].join("\n");
+    const bundled = await bundleDeliveryTargetInProcess(
+      "api",
+      code,
+      project,
+      project,
+      { version: 1 },
+      { pureAot: true },
+    );
+    const jsBytes = bundled.files.get("bundle/index.js");
+    expect(jsBytes).toBeDefined();
+    const outMjs = join(project, "run-bundle.mjs");
+    await writeFile(outMjs, jsBytes!);
+    const mod = (await import(pathToFileURL(outMjs).href)) as {
+      default: { fetch(): Response };
+    };
+    expect(await mod.default.fetch().text()).toBe("true");
+    // Preserving unknown class decorators prevents silently rewriting them into void calls
+    // that drop replacement constructors; Bun 1.5 --dts rejects constructor-reassigning
+    // class decorators with TS2629, so tryEmitAotTsBundle safely omits .aot.ts.
+    expect(bundled.files.get("bundle/index.aot.ts")).toBeUndefined();
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});

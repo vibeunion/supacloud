@@ -1,16 +1,26 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
-
   import { onMount } from "svelte";
-  import { Loader2, Activity, RefreshCw, Trash2, AlertTriangle, Wifi, WifiOff } from "lucide-svelte";
+  import { RefreshCw, Trash2 } from "lucide-svelte";
   import { t } from "svelte-i18n";
+
   let projectRef = $state("");
+
   async function resolveProjectRef() {
     try {
       const res = await apiClient("/v1/projects");
-      const projects = await res.json();
+      const projects: unknown = await res.json();
       if (Array.isArray(projects) && projects.length > 0) {
-        projectRef = projects[0].ref;
+        const first = projects[0] as Record<string, unknown>;
+        if (typeof first.ref === "string") projectRef = first.ref;
       }
     } catch {}
   }
@@ -39,8 +49,9 @@
   let pools: PoolInfo[] = $state.raw([]);
   let clients: ClientInfo[] = $state.raw([]);
   let isLoading = $state(true);
-  let actionMsg: string | null = $state.raw(null);
-    
+  let actionMsg: { tone: "info" | "danger"; text: string } | null = $state.raw(null);
+  let searchQuery = $state("");
+
   async function runBouncerSql(sql: string): Promise<Record<string, unknown>[]> {
     if (!projectRef || projectRef === "default") {
       await resolveProjectRef();
@@ -49,24 +60,23 @@
       return [];
     }
     try {
-      // Query pgbouncer admin port via management API SQL endpoint
       const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql })
+        body: JSON.stringify({ sql }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as { rows?: Record<string, unknown>[] };
       return data.rows || [];
-    } catch { return []; }
+    } catch {
+      return [];
+    }
   }
 
   async function fetchDiagnostics() {
     isLoading = true;
-    // Try SHOW POOLS and SHOW CLIENTS (these work when connected to pgbouncer admin db)
-    // Fallback: query pg_stat_activity for connection diagnostics
     const [poolData, clientData] = await Promise.all([
-      runBouncerSql(`SELECT 
-        datname as database, usename as "user", 
+      runBouncerSql(`SELECT
+        datname as database, usename as "user",
         count(*) FILTER (WHERE state = 'active') as cl_active,
         count(*) FILTER (WHERE wait_event IS NOT NULL AND state != 'active') as cl_waiting,
         count(*) FILTER (WHERE state = 'idle') as sv_idle,
@@ -75,12 +85,12 @@
         'transaction' as pool_mode
         FROM pg_stat_activity WHERE backend_type = 'client backend'
         GROUP BY datname, usename;`),
-      runBouncerSql(`SELECT 
-        'client' as type, usename as "user", datname as database, 
+      runBouncerSql(`SELECT
+        'client' as type, usename as "user", datname as database,
         state, client_addr as addr, client_port::text as port,
         backend_start::text as connect_time
         FROM pg_stat_activity WHERE backend_type = 'client backend'
-        ORDER BY backend_start DESC LIMIT 50;`)
+        ORDER BY backend_start DESC LIMIT 50;`),
     ]);
     pools = poolData as unknown as PoolInfo[];
     clients = clientData as unknown as ClientInfo[];
@@ -91,30 +101,62 @@
     if (!confirm($t("PlatformPooling.disconnect_all_idle_connections_this"))) return;
     actionMsg = null;
     try {
-      const result = await runBouncerSql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle' AND backend_type = 'client backend' AND pid != pg_backend_pid();`);
-      actionMsg = `✅ ${$t("PlatformPooling.disconnected")} ${result.length} ${$t("PlatformPooling.idle_connections")}`;
+      const result = await runBouncerSql(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle' AND backend_type = 'client backend' AND pid != pg_backend_pid();`,
+      );
+      actionMsg = {
+        tone: "info",
+        text: `${$t("PlatformPooling.disconnected")} ${result.length} ${$t("PlatformPooling.idle_connections")}`,
+      };
     } catch (err: unknown) {
-      actionMsg = `❌ ${(err instanceof Error ? err.message : String(err))}`;
+      actionMsg = { tone: "danger", text: err instanceof Error ? err.message : String(err) };
     }
-    setTimeout(() => actionMsg = null, 5000);
+    setTimeout(() => { actionMsg = null; }, 5000);
     await fetchDiagnostics();
   }
 
   async function terminateConnection(addr: string, port: string) {
     try {
       await runBouncerSql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE client_addr = '${addr}' AND client_port = ${port};`);
-      actionMsg = `✅ ${$t("PlatformPooling.disconnected_connection_from")} ${addr}:${port}`;
-      setTimeout(() => actionMsg = null, 4000);
+      actionMsg = { tone: "info", text: `${$t("PlatformPooling.disconnected_connection_from")} ${addr}:${port}` };
+      setTimeout(() => { actionMsg = null; }, 4000);
       await fetchDiagnostics();
     } catch {}
   }
 
-  onMount(async () => { await resolveProjectRef(); if (projectRef) await fetchDiagnostics(); });
+  onMount(async () => {
+    await resolveProjectRef();
+    if (projectRef) await fetchDiagnostics();
+    else isLoading = false;
+  });
 
   const totalActive = $derived(pools.reduce((a, p) => a + parseInt(p.cl_active || "0"), 0));
   const totalWaiting = $derived(pools.reduce((a, p) => a + parseInt(p.cl_waiting || "0"), 0));
   const totalIdle = $derived(pools.reduce((a, p) => a + parseInt(p.sv_idle || "0"), 0));
   const totalUsed = $derived(pools.reduce((a, p) => a + parseInt(p.sv_used || "0"), 0));
+
+  const filteredPools = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return q
+      ? pools.filter(
+          (item) =>
+            String(item.database ?? "").toLowerCase().includes(q) ||
+            String(item.user ?? "").toLowerCase().includes(q),
+        )
+      : pools;
+  });
+
+  const filteredClients = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return q
+      ? clients.filter(
+          (item) =>
+            String(item.database ?? "").toLowerCase().includes(q) ||
+            String(item.user ?? "").toLowerCase().includes(q) ||
+            String(item.addr ?? "").toLowerCase().includes(q),
+        )
+      : clients;
+  });
 
   function poolModeLabel(mode: string): string {
     return mode === "transaction" ? $t("PlatformPooling.transaction_mode") : mode;
@@ -136,134 +178,130 @@
 </script>
 
 <div class="space-y-4">
-  <div class="flex items-center justify-between">
+  <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="text-xl font-bold">{$t("PlatformPooling.connection_pool_diagnostics")}</h2>
-      <p class="text-xs text-muted-foreground mt-1">{$t("PlatformPooling.monitor_pgbouncer_postgresql_pooling_status")}</p>
+      <p class="mt-1 text-xs text-muted-foreground">{$t("PlatformPooling.monitor_pgbouncer_postgresql_pooling_status")}</p>
     </div>
     <div class="flex items-center gap-2">
-      <button onclick={killIdleConnections} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-red-500/20 text-red-500 hover:bg-red-500/10 transition-colors">
-        <Trash2 size={12} /> {$t("PlatformPooling.disconnect_idle")}
-      </button>
-      <button onclick={() => fetchDiagnostics()} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
-        <RefreshCw size={12} /> {$t("PlatformPooling.refresh")}
-      </button>
+      <Button variant="destructive" size="sm" type="button" onclick={() => void killIdleConnections()}>
+        <Trash2 size={12} />
+        {$t("PlatformPooling.disconnect_idle")}
+      </Button>
+      <Button variant="outline" size="sm" type="button" onclick={() => void fetchDiagnostics()}>
+        <RefreshCw size={12} />
+        {$t("PlatformPooling.refresh")}
+      </Button>
     </div>
   </div>
 
   {#if actionMsg}
-    <div class="rounded-lg border px-4 py-3 text-xs font-medium {actionMsg.startsWith('✅') ? 'bg-green-500/10 border-green-500/20 text-green-700' : 'bg-red-500/10 border-red-500/20 text-red-700'}">
-      {actionMsg}
-    </div>
+    <FeedbackNotice tone={actionMsg.tone} message={actionMsg.text} />
   {/if}
 
   {#if isLoading}
-    <div class="flex items-center justify-center py-24">
-      <Loader2 size={24} class="animate-spin text-brand opacity-50" />
-    </div>
+    <DataState state="loading" />
   {:else}
-    <!-- Stats Overview -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-      <div class="rounded-xl border bg-card p-4 text-center">
-        <div class="flex items-center justify-center gap-2 text-green-600 mb-1"><Wifi size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformPooling.active_1")}</span></div>
-        <div class="text-2xl font-bold">{totalActive}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4 text-center">
-        <div class="flex items-center justify-center gap-2 text-amber-600 mb-1"><Activity size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformPooling.waiting_1")}</span></div>
-        <div class="text-2xl font-bold">{totalWaiting}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4 text-center">
-        <div class="flex items-center justify-center gap-2 text-muted-foreground mb-1"><WifiOff size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformPooling.idle_1")}</span></div>
-        <div class="text-2xl font-bold">{totalIdle}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4 text-center">
-        <div class="flex items-center justify-center gap-2 text-brand mb-1"><Activity size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformPooling.total_1")}</span></div>
-        <div class="text-2xl font-bold">{totalUsed}</div>
-      </div>
+    <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <MetricBlock label={$t("PlatformPooling.active_1")} value={totalActive} trendTone="positive" />
+      <MetricBlock
+        label={$t("PlatformPooling.waiting_1")}
+        value={totalWaiting}
+        trendTone={totalWaiting > 0 ? "warning" : "neutral"}
+      />
+      <MetricBlock label={$t("PlatformPooling.idle_1")} value={totalIdle} />
+      <MetricBlock label={$t("PlatformPooling.total_1")} value={totalUsed} />
     </div>
 
-    <!-- Pools Table -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-5 py-3 bg-muted/20">
-        <h3 class="text-sm font-semibold">{$t("PlatformPooling.pool_distribution")}</h3>
-      </div>
-      {#if pools.length === 0}
-        <div class="p-8 text-center text-muted-foreground text-xs">{$t("PlatformPooling.no_active_pool_data_yet")}</div>
+    <FilterToolbar bind:query={searchQuery} placeholder={$t("PlatformPooling.database_1")} />
+
+    <DataPanel title={$t("PlatformPooling.pool_distribution")} padding="none" headingLevel="h3">
+      {#if filteredPools.length === 0}
+        <DataState
+          state={searchQuery.trim() ? "filtered-empty" : "empty"}
+          title={$t("PlatformPooling.no_active_pool_data_yet")}
+          class="m-4"
+        />
       {:else}
         <div class="overflow-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-muted/30 border-b">
-              <tr>
-                <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.database_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.user_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("PlatformPooling.active_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("PlatformPooling.waiting_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("PlatformPooling.idle_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("PlatformPooling.total_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.mode")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/20">
-              {#each pools as pool}
-                <tr class="hover:bg-muted/10 transition-colors">
-                  <td class="px-4 py-2.5 font-mono font-medium">{pool.database}</td>
-                  <td class="px-3 py-2.5 font-mono text-muted-foreground">{pool.user}</td>
-                  <td class="px-3 py-2.5 text-center font-bold text-green-600">{pool.cl_active}</td>
-                  <td class="px-3 py-2.5 text-center font-bold {parseInt(pool.cl_waiting) > 0 ? 'text-amber-600' : 'text-muted-foreground'}">{pool.cl_waiting}</td>
-                  <td class="px-3 py-2.5 text-center text-muted-foreground">{pool.sv_idle}</td>
-                  <td class="px-3 py-2.5 text-center font-bold">{pool.sv_used}</td>
-                  <td class="px-3 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand/10 text-brand">{poolModeLabel(pool.pool_mode)}</span></td>
-                </tr>
+          <Table.Root class="w-full text-left text-xs">
+            <Table.Header class="border-b bg-muted/30">
+              <Table.Row>
+                <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.database_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.user_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-center font-semibold text-muted-foreground">{$t("PlatformPooling.active_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-center font-semibold text-muted-foreground">{$t("PlatformPooling.waiting_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-center font-semibold text-muted-foreground">{$t("PlatformPooling.idle_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-center font-semibold text-muted-foreground">{$t("PlatformPooling.total_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.mode")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y divide-border/20">
+              {#each filteredPools as pool (`${pool.database}:${pool.user}`)}
+                <Table.Row class="transition-colors hover:bg-muted/10">
+                  <Table.Cell class="px-4 py-2.5 font-mono font-medium">{pool.database}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{pool.user}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-center font-bold">{pool.cl_active}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-center font-bold">{pool.cl_waiting}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-center text-muted-foreground">{pool.sv_idle}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-center font-bold">{pool.sv_used}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5">
+                    <StatusBadge status="info" label={poolModeLabel(pool.pool_mode)} />
+                  </Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
-    </div>
+    </DataPanel>
 
-    <!-- Clients Table -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-5 py-3 bg-muted/20">
-        <h3 class="text-sm font-semibold">{$t("PlatformPooling.client_connection_details_latest_50")}</h3>
-      </div>
-      {#if clients.length === 0}
-        <div class="p-8 text-center text-muted-foreground text-xs">{$t("PlatformPooling.no_active_client_connections")}</div>
+    <DataPanel title={$t("PlatformPooling.client_connection_details_latest_50")} padding="none" headingLevel="h3">
+      {#if filteredClients.length === 0}
+        <DataState
+          state={searchQuery.trim() ? "filtered-empty" : "empty"}
+          title={$t("PlatformPooling.no_active_client_connections")}
+          class="m-4"
+        />
       {:else}
-        <div class="overflow-auto max-h-80">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-muted/30 border-b sticky top-0">
-              <tr>
-                <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.user_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.database_1")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.status")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.source_ip")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.connected_at")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("PlatformPooling.actions")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/20">
-              {#each clients as client}
-                <tr class="hover:bg-muted/10 transition-colors">
-                  <td class="px-4 py-2.5 font-mono">{client.user}</td>
-                  <td class="px-3 py-2.5 font-mono text-muted-foreground">{client.database}</td>
-                  <td class="px-3 py-2.5">
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {client.state === 'active' ? 'bg-green-500/10 text-green-600' : client.state === 'idle' ? 'bg-muted text-muted-foreground' : 'bg-amber-500/10 text-amber-600'}">{clientStateLabel(client.state)}</span>
-                  </td>
-                  <td class="px-3 py-2.5 font-mono text-muted-foreground">{client.addr || '-'}:{client.port || '-'}</td>
-                  <td class="px-3 py-2.5 text-muted-foreground text-[10px]">{formatConnectionTime(client.connect_time)}</td>
-                  <td class="px-3 py-2.5 text-right">
-                    {#if client.state === 'idle' && client.addr}
-                      <button onclick={() => terminateConnection(client.addr, client.port)} class="px-2 py-1 text-[10px] rounded border border-red-500/20 text-red-500 hover:bg-red-500/10 transition-colors">
+        <div class="max-h-80 overflow-auto">
+          <Table.Root class="w-full text-left text-xs">
+            <Table.Header class="sticky top-0 border-b bg-muted/30">
+              <Table.Row>
+                <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.user_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.database_1")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.status")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.source_ip")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformPooling.connected_at")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 text-right font-semibold text-muted-foreground">{$t("PlatformPooling.actions")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y divide-border/20">
+              {#each filteredClients as client (`${client.user}:${client.database}:${client.addr}:${client.port}:${client.connect_time}`)}
+                <Table.Row class="transition-colors hover:bg-muted/10">
+                  <Table.Cell class="px-4 py-2.5 font-mono">{client.user}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{client.database}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5">
+                    <StatusBadge
+                      status={client.state === "active" ? "success" : client.state === "idle" ? "neutral" : "warning"}
+                      label={clientStateLabel(client.state)}
+                    />
+                  </Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{client.addr || "-"}:{client.port || "-"}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-[10px] text-muted-foreground">{formatConnectionTime(client.connect_time)}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-right">
+                    {#if client.state === "idle" && client.addr}
+                      <Button variant="outline" size="sm" type="button" onclick={() => void terminateConnection(client.addr, client.port)}>
                         {$t("PlatformPooling.disconnect")}
-                      </button>
+                      </Button>
                     {/if}
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
-    </div>
+    </DataPanel>
   {/if}
 </div>

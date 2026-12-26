@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.11.2](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.11.1...db-zenstack-v0.11.2) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+## [0.11.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.11.0...db-zenstack-v0.11.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
+## [0.11.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.10.1...db-zenstack-v0.11.0) (2026-12-25)
+
+
+### Features
+
+* **db,compiler:** split @supacloud/db runtime/governance exports and enforce portability across all bundlers ([#3502](https://github.com/vibeunion/supacloud/issues/3502)) ([96f43bb](https://github.com/vibeunion/supacloud/commit/96f43bb0bf36b4f6f30129255c3fbea2a610be03))
+
+## [0.10.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.10.0...db-zenstack-v0.10.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
+## [0.10.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.9.1...db-zenstack-v0.10.0) (2026-12-24)
+
+
+### Features
+
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
+
+### Miscellaneous Chores
+
+* **deps:** align transitive hono lockfiles and benchmark version metadata ([#3418](https://github.com/vibeunion/supacloud/issues/3418)) ([f11b3af](https://github.com/vibeunion/supacloud/commit/f11b3af5b507a5c7e001bd5ba61e5f778c91b84b))
+
 ## [0.9.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.9.0...db-zenstack-v0.9.1) (2026-12-22)
 
 

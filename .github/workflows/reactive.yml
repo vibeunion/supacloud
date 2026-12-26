@@ -7,7 +7,7 @@ on:
       - "packages/app/**"
       - "packages/compiler/**"
       - "packages/testing/**"
-      - "packages/elysia/**"
+      - "packages/host/**"
       - "packages/supacloud-js/**"
       - "packages/contracts/**"
       - "packages/cli/**"
@@ -22,7 +22,7 @@ on:
       - "packages/app/**"
       - "packages/compiler/**"
       - "packages/testing/**"
-      - "packages/elysia/**"
+      - "packages/host/**"
       - "packages/supacloud-js/**"
       - "packages/contracts/**"
       - "packages/cli/**"
@@ -93,12 +93,12 @@ jobs:
           bun test
       - name: Host build and lifecycle verification
         run: |
-          bun run scripts/build-command-dependencies.ts elysia
-          cd packages/elysia
+          bun run scripts/build-command-dependencies.ts host
+          cd packages/host
           bun install --force --frozen-lockfile --ignore-scripts
           bun run build
           bun run typecheck:test
-          bun test src/pending-work-host.test.ts src/application-lifecycle.test.ts src/worker.test.ts src/http-context.test.ts
+          bun test src/host.test.ts src/aspect-http-e2e.test.ts
       - name: Packed Angular host identity and scoped interop
         run: bun run scripts/check_angular_consumer.ts
       - name: Packed minimum Angular version

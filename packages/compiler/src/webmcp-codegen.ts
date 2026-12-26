@@ -1,7 +1,15 @@
+import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
+import {
+  collectEffectiveContractSpecs,
+  deepMergeJsonSchemaConstraints,
+  resolveRouteContractProjection,
+  type ContractValidatorSpec,
+} from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import { expandNonRecursiveJsonRefs, extractCatalogRouteSchemas, routeSchemaGraphKey } from "./route-schema-aot";
 import type {
   ApplicationGraph,
+  AspectRefNode,
   ControllerNode,
   Diagnostic,
   ModuleNode,
@@ -15,6 +23,19 @@ import type { TSchema } from "typebox";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function effectiveAspectRole(ref: AspectRefNode): string | undefined {
+  return ref.role ?? BUILTIN_ASPECT_INTRINSIC_META[ref.name]?.role;
+}
+
+function isGlobalReadCacheAspect(ref: AspectRefNode): boolean {
+  const firstArg = ref.factoryArgs?.[0];
+  return isPlainRecord(firstArg) && firstArg["scope"] === "global";
 }
 
 const VALID_TS_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -390,10 +411,12 @@ export function collectWebMcpToolSpecs(
   options: {
     readonly webMcp?: WebMcpOptions;
     readonly catalog?: DataCatalogDocument;
+    readonly contracts?: readonly ContractValidatorSpec[];
     readonly inspectExplicitOnlyWhenDisabled?: boolean;
   } = {},
 ): FlattenedWebMcpToolSpec[] {
   const lookup = buildStandaloneSchemaLookup(graph, options.catalog);
+  const effectiveContractSpecs = collectEffectiveContractSpecs(graph, options.contracts);
   const specs: FlattenedWebMcpToolSpec[] = [];
   const usedNames = new Set<string>();
 
@@ -408,6 +431,15 @@ export function collectWebMcpToolSpecs(
         if (!meta.enabled) continue;
 
         const fullPath = joinRoutePaths(controller.path, route.path);
+        const featureTransition = featureTransitionForRoute(mod, controller, route);
+        const boundCommand = route.command
+          ? mod.commands.find((c) => c.className === route.command || c.name === route.command)
+          : undefined;
+        const featureCommand = featureTransition?.command
+          ? mod.commands.find((c) => c.className === featureTransition.command || c.name === featureTransition.command)
+          : undefined;
+        const governedCommand = boundCommand ?? featureCommand;
+
         const paramsSchema = lookup.resolveSchema(
           route.params ? controller.schemaImports?.[route.params] : undefined,
           route.params,
@@ -437,6 +469,65 @@ export function collectWebMcpToolSpecs(
               required: new Set<string>(isSchemaCompletelyOptional(bodySchema) ? [] : ["body"]),
             }
           : extractObjectPropertiesForWebMcp(bodySchema);
+
+        const contractProjection = resolveRouteContractProjection({
+          module: mod,
+          controller,
+          route,
+          effectiveSpecs: effectiveContractSpecs,
+          ...(governedCommand
+            ? { boundCommandName: governedCommand.name, boundCommandClassName: governedCommand.className }
+            : {}),
+          pathParamNames: pathParams,
+          queryParamNames: Object.keys(queryProps.properties),
+          bodyPropertyNames: bodyIsNonObject ? [] : Object.keys(bodyProps.properties),
+          hasBody: Boolean(route.body || route.parse === "none"),
+        });
+        for (const [key, overlay] of Object.entries(contractProjection.paramConstraints)) {
+          paramsProps.properties[key] = deepMergeJsonSchemaConstraints(
+            paramsProps.properties[key] ?? { type: "string" },
+            overlay,
+          );
+        }
+        for (const reqKey of contractProjection.paramRequired) {
+          paramsProps.properties[reqKey] ??= { type: "string" };
+          paramsProps.required.add(reqKey);
+        }
+        for (const [key, overlay] of Object.entries(contractProjection.queryConstraints)) {
+          queryProps.properties[key] = deepMergeJsonSchemaConstraints(
+            queryProps.properties[key] ?? { type: "string" },
+            overlay,
+          );
+        }
+        for (const reqKey of contractProjection.queryRequired) {
+          queryProps.properties[reqKey] ??= { type: "string" };
+          queryProps.required.add(reqKey);
+        }
+        if (!bodyIsNonObject && contractProjection.bodyOverlaySchema) {
+          const mergedBodyObj = deepMergeJsonSchemaConstraints(
+            {
+              type: "object",
+              properties: bodyProps.properties,
+              required: [...bodyProps.required],
+            },
+            contractProjection.bodyOverlaySchema,
+          );
+          if (isPlainRecord(mergedBodyObj["properties"])) {
+            for (const [propKey, propVal] of Object.entries(mergedBodyObj["properties"])) {
+              if (isPlainRecord(propVal)) {
+                bodyProps.properties[propKey] = propVal;
+              }
+            }
+          }
+          if (isUnknownArray(mergedBodyObj["required"])) {
+            for (let i: number = 0; i < mergedBodyObj["required"].length; i += 1) {
+              const reqItem = mergedBodyObj["required"][i];
+              if (typeof reqItem === "string") {
+                bodyProps.required.add(reqItem);
+              }
+            }
+          }
+        }
 
         const ownerByKey = new Map<string, "params" | "query" | "body">();
         const collisions: Array<{
@@ -473,19 +564,21 @@ export function collectWebMcpToolSpecs(
         registerBoundary("query", queryProps);
         registerBoundary("body", bodyProps);
 
-        const featureTransition = featureTransitionForRoute(mod, controller, route);
-        const boundCommand = route.command
-          ? mod.commands.find((c) => c.className === route.command || c.name === route.command)
-          : undefined;
-        const featureCommand = featureTransition?.command
-          ? mod.commands.find((c) => c.className === featureTransition.command || c.name === featureTransition.command)
-          : undefined;
-        const governedCommand = boundCommand ?? featureCommand;
+        const wovenChain: readonly AspectRefNode[] = [
+          ...(mod.aspects ?? []),
+          ...(route.aspects ?? []),
+          ...(governedCommand?.aspects ?? []),
+        ];
+        const hasAspectImpliedAuth = wovenChain.some((ref) => {
+          const role = effectiveAspectRole(ref);
+          return role === "authz" || (role === "read-cache" && !isGlobalReadCacheAspect(ref));
+        });
         const effectivePermission = route.permission ?? governedCommand?.permission ?? featureTransition?.permission;
         const effectiveIdempotency = route.idempotency ?? boundCommand?.idempotency ?? featureTransition?.idempotency;
+        const baseAuth = route.auth ?? "authenticated";
         const auth: "public" | "authenticated" | "permission" = effectivePermission
           ? "permission"
-          : (route.auth ?? "authenticated");
+          : (baseAuth === "public" && hasAspectImpliedAuth ? "authenticated" : baseAuth);
 
         const isSafeRead = route.method === "GET" || route.method === "HEAD";
         const readOnlyHint = meta.readOnlyHint ?? isSafeRead;
@@ -512,12 +605,13 @@ export function collectWebMcpToolSpecs(
           ?? route.title
           ?? `${route.method} ${fullPath} (${controller.className}.${route.handler})`;
 
-        const hasParamsInput = Boolean(route.params || pathParams.length > 0);
-        const hasQueryInput = Boolean(route.query || (route.queryBindings?.length ?? 0) > 0);
-        const hasBodyInput = Boolean(route.body || route.parse === "none");
+        const hasParamsInput = Boolean(route.params || pathParams.length > 0 || Object.keys(paramsProps.properties).length > 0);
+        const hasQueryInput = Boolean(route.query || (route.queryBindings?.length ?? 0) > 0 || Object.keys(queryProps.properties).length > 0);
+        const hasBodyInput = Boolean(route.body || route.parse === "none" || (!bodyIsNonObject && Object.keys(bodyProps.properties).length > 0));
         const hasRouteInput = hasParamsInput || hasQueryInput || hasBodyInput;
         const inputOptional =
-          !hasParamsInput
+          mergedRequired.size === 0
+          && !hasParamsInput
           && (!hasBodyInput || (route.body !== undefined && isSchemaCompletelyOptional(bodySchema)))
           && (!hasQueryInput || (route.query !== undefined && isSchemaCompletelyOptional(querySchema)));
 
@@ -566,11 +660,13 @@ export function validateWebMcpInputCollisions(
     readonly generateWebMcp?: boolean;
     readonly webMcp?: WebMcpOptions;
     readonly catalog?: DataCatalogDocument;
+    readonly contracts?: readonly ContractValidatorSpec[];
   } = {},
 ): Diagnostic[] {
   const specs = collectWebMcpToolSpecs(graph, {
     ...(options.webMcp ? { webMcp: options.webMcp } : {}),
     ...(options.catalog ? { catalog: options.catalog } : {}),
+    ...(options.contracts ? { contracts: options.contracts } : {}),
     inspectExplicitOnlyWhenDisabled: options.generateWebMcp !== true,
   });
   const meta = COMPILER_DIAGNOSTIC_CODES["webmcp-input-property-collision"];
@@ -599,11 +695,13 @@ export function renderWebMcpModule(
   options: {
     readonly webMcp?: WebMcpOptions;
     readonly catalog?: DataCatalogDocument;
+    readonly contracts?: readonly ContractValidatorSpec[];
   } = {},
 ): string {
   const specs = collectWebMcpToolSpecs(graph, {
     ...(options.webMcp ? { webMcp: options.webMcp } : {}),
     ...(options.catalog ? { catalog: options.catalog } : {}),
+    ...(options.contracts ? { contracts: options.contracts } : {}),
   });
 
   const descriptorEntries = specs.map((spec) => {

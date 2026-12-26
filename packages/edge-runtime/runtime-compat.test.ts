@@ -124,23 +124,17 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
     });
     pools.push(pool);
 
-    // 1. Omitted compat defaults to Epoch 1: plain object return is coerced to 200 JSON
-    const legacyRes = await pool.dispatch({
-      functionId: "proj1_fn_v1",
+    // 1. Omitted compat defaults to hardened Epoch 2: non-Response return rejects with 500 TypeError
+    const defaultRes = await pool.dispatch({
+      functionId: "proj1_fn_default_v2",
       functionPath: fnPath,
       projectRoot,
       projectRef: "proj1",
       env: {},
       request: new Request("http://edge.local/coerce"),
     });
-    expect(legacyRes.status).toBe(200);
-    const legacyBody = await legacyRes.json() as {
-      coerced: boolean;
-      compat: { epoch: number; flags: { strictResponseType: boolean } };
-    };
-    expect(legacyBody.coerced).toBe(true);
-    expect(legacyBody.compat.epoch).toBe(1);
-    expect(legacyBody.compat.flags.strictResponseType).toBe(false);
+    expect(defaultRes.status).toBe(500);
+    await defaultRes.text();
 
     // 2. Epoch 2 enforces strictResponseType: non-Response return rejects with 500 TypeError
     const epoch2CoerceRes = await pool.dispatch({

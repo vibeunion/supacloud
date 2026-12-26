@@ -70,7 +70,7 @@ checks, not complete database coverage, ORM usage, runtime authorization, or SQL
 test behavior. Passing it is not deployment acceptance. Keep one existing
 append-only migration ledger, maintain ZModel structure and SQL sources
 separately, and explicitly generate/review RPC contracts before compiling.
-See `docs/database-governance.md` and `docs/database-source-contracts.md` for
+See `docs/database-governance.md` and `docs/database-governance.md` for
 the database checks and their limitations.
 
 Generated HTTP clients export `ApiClientError` with `code`, `method`, route
@@ -79,14 +79,14 @@ embed raw response bodies in their message; explicit inspection remains
 available through the non-enumerable `response` property. Declared non-2xx
 response unions, caller decoders, binary/stream routes and GraphQL stay intact.
 These errors do not prove write rollback and do not add automatic retries.
-See [typed clients and recovery](../../docs/framework-composition.md).
+See [typed clients and recovery](../../docs/application-framework.md).
 
 For Elysia routes, the compiler governs Effect contracts by default:
 `effect.dependencies` documents the runtime environment, `effect.errors`
 documents safe HTTP mappings, and `effect.retry` requires explicit bounded
 attempts. The default policy requires `requireRouteEffects`,
 `requireErrorMappings` and `requireDependencies`. See
-[Effect governance](../../docs/effect-governance.md).
+[Effect governance](../../docs/application-framework.md).
 
 ## Unified Database Contracts
 
@@ -141,7 +141,7 @@ shared enforcement. It does not emit REST types, OpenAPI, GraphQL SDL, or
 `/v1/graphql`, with no `graphql_public` profile). A null row-policy `hash` means
 `projection-incomplete`, not an empty policy. When `modelPolicy` is also set,
 it must be the same ZModel file. See
-[ZenStack data catalog](../../docs/zenstack-data-catalog.md).
+[ZenStack data catalog](../../docs/architecture/graphql-mutation-boundary.md).
 
 `--check` detects drift in supplied snapshots, local ZModel imports, RPC
 registry/catalog inputs, migration content/order and generated artifacts without
@@ -181,7 +181,7 @@ intent and read-only reconciliation instead.
 `command-persistence-required` and `command-external-transaction` diagnostics include
 recovery suggestions and participate in JSON output and the existing no-write-on-error
 gate. These checks validate declared policy, not the implementation of a custom
-adapter. See [configuration and migration](../../docs/command-migration.md).
+adapter. See [configuration and migration](../../docs/approval-durable.md).
 
 ## Source Migrations
 
@@ -211,11 +211,11 @@ revert a migration.
 The current route-contract migration is `route-response-to-responses` (`0.11.0`
 to `0.12.0`): it changes `response: Schema` into
 `responses: { 200: Schema }`. It refuses to guess when `responses` is already
-present. See the [route contract migration guide](../../docs/route-contract-migration.md)
+present. See the [route contract migration guide](../../docs/compatibility-and-deprecation-policy.md)
 for the complete upgrade and release sequence.
 
 Example-derived direct-command RPC ownership, contract inspection and POST command
-protocol migration are documented in `docs/example-consumer-governance.md` in the
+protocol migration are documented in `docs/compatibility-and-deprecation-policy.md` in the
 repository. `context <module> --json` reports `routeContracts` and standalone
 command execution plans; these are declarations and obligations, not runtime proof.
 
@@ -400,7 +400,7 @@ export default defineSupacloudConfig({
 executes Commands inside its own service boundary. `disallowControllerDirectDb`
 and `detectOrphanModules` expose the existing optional architecture checks too.
 Keep application-specific governance and business queries in the application.
-See `docs/compiler-consumer-simplification.md` in the repository for the ownership
+See `docs/application-framework.md` in the repository for the ownership
 checklist and migration boundaries.
 
 ## 安装
@@ -653,7 +653,7 @@ decoder 即可；需要保留自定义转换时，将它作为第二个参数传
 由实际 Elysia `app.routes` 投影生成，不应再维护平行的路由清单。
 
 完整的破坏性升级步骤（包括 headers、cookie、客户端 decoder、OpenAPI 和生成物
-刷新）见 [route contract migration guide](../../docs/route-contract-migration.md)。
+刷新）见 [route contract migration guide](../../docs/compatibility-and-deprecation-policy.md)。
 
 `<outDir>/openapi.ts` 是无额外运行时依赖的 OpenAPI 3.1 module，导出
 `OPENAPI_DOCUMENT`、`OPENAPI_JSON`、`createOpenApiDocument` 和
@@ -819,7 +819,7 @@ supacloud-compiler doctor ./app
 
 `graph` 输出模块拓扑和平台注入 token；`explain` 解释模块、provider 或 external token 的来源与依赖；`doctor` 检查项目结构、模块发现、生成物漂移和编译诊断。每项检查带 `layer`：`source`（源码）、`artifact`（产物）或 `runtime`（运行时）。失败时文本行和 `--json` 都标出问题落在哪一层，不另建检查目录。加 `--json` 可供 IDE、脚本和 CI 消费结构化结果。
 
-`lens` 在同一只读图上提供 `sourceHash` 与 `semanticHash`，并按模块、路由、Command、权限、Effect、契约和迁移节点输出稳定身份；默认输出只含身份与摘要（可用 `--detail` 附带用于解释变更的节点值），`semantic-diff` 比较两个 lens 快照并报告变更与治理冲突。Effect 冲突直接复用编译器的 `validateEffectPolicies`，因此 lens 不会与 `app check` 给出不同结论。完整边界见 [semantic codebase identity](../../docs/semantic-codebase-identity.md)。
+`lens` 在同一只读图上提供 `sourceHash` 与 `semanticHash`，并按模块、路由、Command、权限、Effect、契约和迁移节点输出稳定身份；默认输出只含身份与摘要（可用 `--detail` 附带用于解释变更的节点值），`semantic-diff` 比较两个 lens 快照并报告变更与治理冲突。Effect 冲突直接复用编译器的 `validateEffectPolicies`，因此 lens 不会与 `app check` 给出不同结论。完整边界见 [semantic codebase identity](../../docs/vibecoding-golden-paths.md)。
 
 AI Agent 可以只读取目标模块的上下文包，而不需要扫描整个项目：
 
@@ -874,7 +874,7 @@ compile、依赖失效耗时、重用/重析模块和生成产物字节数。`ge
 
 基准是本地证据，不是跨机器性能承诺，也不证明整次编译按相同比例加速。
 测试不以机器耗时比例作为通过条件。具体数据及限制见
-[本地验收记录](../../docs/vibecoding-acceptance.md#performance-evidence)。
+[本地验收记录](../../docs/vibecoding-golden-paths.zh-CN.md)。
 
 ## 开发
 
@@ -918,7 +918,7 @@ the enclosing tsconfig. When this gate is enabled, incremental compilation
 rechecks types instead of returning an unchecked cached result.
 
 Generated route calls require all path parameters and a decoder for typed
-responses. See [type safety and migration](../../docs/type-safety.md).
+responses. See [type safety and migration](../../docs/application-framework.md).
 
 ### Raw Requests and Legacy DELETE Bodies
 
@@ -952,10 +952,46 @@ silently overwriting OpenAPI operations.
 ### Hidden Route Documentation
 
 Use `data: { openapi: { hide: true } }` to retain an endpoint at runtime while
-excluding it from generated OpenAPI and the Elysia Swagger view. Its compiled
+excluding it from generated OpenAPI and the `@supacloud/host` OpenAPI documentation view. Its compiled
 descriptor, contract manifest and client remain available. This is documentation
 metadata, not an authorization boundary.
 
+## Client Environment Governance & Vite Preset (`@supacloud/compiler/vite`)
+
+When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with `/_supacloud/runtime-config.json` overlay priority) and `generated/vite-env.d.ts`, enforcing `SC4246` (no scattered `import.meta.env` reads), `SC4247` (no bare CJS default imports in client/Svelte modules), and `SC4248` (`vite-env.d.ts` drift check). Pair frontend builds with `supacloudVitePlugin` from `@supacloud/compiler/vite` to unify `define` bindings, enforce dev/build byte-parity for `/llms.txt` and `/.well-known/model-context.json`, fail on unlisted bundler warnings, and cap per-chunk JS size. See [Frontend Hosting](../../docs/frontend-hosting.md).
+
+
+## Progressive AOT Governance (`publishAot` / `aotProfile`), Stage-2 `derive-binary` & `explain-aot`
+
+`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes a progressive three-step AOT governance ladder in `supacloud.config.ts`:
+
+```ts
+import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  // false ("compatible") -> "compatible" ("aot-compatible") -> true ("strict")
+  publishAot: "compatible",
+  governance: "standard",
+});
+```
+
+- **`publishAot: false` (`aotProfile: "compatible"`, default)**: Emits monomorphic TypeBox `Code()` validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`, `warnOnAotFallback: true`). Routes with dynamic schemas fall back per-route to zero-eval `typebox/value` with an `SC4102` warning, and incompatible third-party packages emit `SC4108` warnings.
+- **`publishAot: "compatible"` (`aotProfile: "aot-compatible"`, Hybrid Native AOT)**: Keeps `pureAot: false` (zero-eval `Value.Check` fallbacks remain alive) while opportunistically emitting Stage-1 `bundle/index.aot.ts`, blocking **hard runtime blockers** in `SC4108` as `error` and warning on **soft JSC slow-paths**, and forbidding weakening overrides.
+- **`publishAot: true` (`aotProfile: "strict"`)**: Enforces `requireStaticAot: true` (`SC4101`/`SC4102`/`SC4108` become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 bundling to tree-shake runtime TypeBox fallbacks, and emits a type-preserving `bundle/index.aot.ts` artifact alongside `bundle/aot.json` inside the `DeliveryObject`.
+
+Derive verified Stage-2 standalone binaries or inspect concrete Bun 1.5 Native AOT slow-path causes via:
+
+```sh
+supacloud-compiler derive-binary <bundlePath> \
+  --expected-sha256 <64-hex-sha256> \
+  --out <outfile> \
+  --tier <compatible|aot-compatible|native-aot> \ # or --publish-aot / --publish-aot=compatible / --no-publish-aot
+  [--json]
+
+supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
+```
+
+See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## License
 

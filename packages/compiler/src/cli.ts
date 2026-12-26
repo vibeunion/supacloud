@@ -4,6 +4,12 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import {
+  formatAspectDiffText,
+  materializeProjectAspects,
+  renderAspectDiffPreview,
+} from "./aspect-diff";
+import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
@@ -11,6 +17,8 @@ import { runDatabaseContractsFile } from "./database-contracts";
 import { bundleEdgeFunctionArtifact } from "./edge-bundle";
 import {
   compileDerivedDeliveryBinary,
+  derivePgoOptimizedDeliveryBinary,
+  explainBunAotSlowPaths,
   type AotDeliveryTier,
   type StandaloneBunCompileMode,
 } from "./standalone-binary";
@@ -20,9 +28,11 @@ import {
   doctorProject,
   explainGraph,
   formatAotTrustReportText,
+  formatAspectInspectionText,
   formatDoctorCheck,
   formatGraph,
   inspectAotTrustReport,
+  inspectApplicationAspects,
 } from "./inspect";
 import { startStdioLanguageServer } from "./lsp";
 import { generateMultiLangClient } from "./multi-lang-client";
@@ -41,7 +51,7 @@ import { readEnvironmentBindingsFile } from "./environment-bindings-file";
 import { createDeliveryExecutionContextPack, DeliveryContextError } from "./delivery-context";
 import { watchProject } from "./watch";
 import type { Diagnostic, ModuleBoundaryPresetName } from "./types";
-import { compileOptionsFromConfig, loadSupacloudConfig, resolveSupacloudConfig } from "./config";
+import { compileOptionsFromConfig, loadSupacloudConfig, lowerFabricsConfig, resolveSupacloudConfig } from "./config";
 import { applyDiagnosticFix } from "./fixes";
 import { runPreviewFixCommand } from "./preview-fix-cli";
 import { runReleaseEvidenceCommand } from "./release-evidence-cli";
@@ -104,19 +114,21 @@ Usage:
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler aot [rootDir] [--target <name>] [--zmodel <path>] [--json] [options]
+  supacloud-compiler aspects [rootDir] [--target <name>] [--diff] [--materialize] [--strip-config] [--write] [--json] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
   supacloud-compiler semantic-diff <base.json> <current.json> [--json]
   supacloud-compiler preview-fix --production <dir> --preview <dir> --preview-id <uuid> --project-ref <ref> --application-id <id> --environment-id <id> --property transaction|idempotency --value required|none [--json]
   supacloud-compiler dev-context [rootDir] [options]
   supacloud-compiler environment-bindings [rootDir] [options]
   supacloud-compiler release-evidence --delivery-manifest <file> --delivery-target <name> [--json]
-  supacloud-compiler doctor  [rootDir] [options]
+  supacloud-compiler doctor  [rootDir] [--production] [options]
   supacloud-compiler migrate [rootDir] [options]
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
-  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <compatible|aot-compatible|native-aot>] [--publish-aot|--publish-aot=compatible|--no-publish-aot] [--mode <bytecode|aot>] [--pure-aot] [--no-compile-runtime] [--disallow-code-generation-from-strings [strict|true|false]] [--invariant-globalization] [--trim-locales <csv>] [--no-compile-function-source|--keep-function-source] [--external-sourcemap] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--timeout-ms <ms>] [--json]
+  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
   supacloud-compiler fix     <fix.json> [options]
@@ -138,6 +150,8 @@ Commands:
   explain             Explain a module, provider, or external token
   context             Extract an AI-sized module context pack
   aot                 Inspect static AOT coverage and streaming/route catalog field-trust proofs
+  explain-aot         Analyze Bun 1.5 --compile --aot --explain=json slow-path causes
+  aspects             Inspect woven aspects, preview unified diffs, or materialize (divorce) them into source
   lens                Print a read-only semantic lens over the compiler graph
   semantic-diff       Compare two persisted semantic snapshots
   preview-fix         Edit, compile, invoke, and record a timeline inside one isolated preview. Does not deploy or write production.
@@ -292,12 +306,23 @@ async function run(): Promise<void> {
     let expectedSha256: string | undefined;
     let outfile: string | undefined;
     let objectId: string | undefined;
+    let publishAot: boolean | "compatible" | undefined;
     let tier: AotDeliveryTier | undefined;
     let mode: StandaloneBunCompileMode | undefined;
     let pureAot: boolean | undefined;
+    let compileRuntime: boolean | undefined;
+    let disallowCodeGenerationFromStrings: boolean | "strict" | undefined;
+    let invariantGlobalization: boolean | undefined;
+    let trimLocales: string | undefined;
+    let stripFunctionSource: boolean | undefined;
+    let externalSourcemap: boolean | undefined;
     let trim = true;
     let minify = true;
     let aotRecordOrder = false;
+    let pgoAuto = false;
+    const pgoProbeArgs: string[] = [];
+    let pgoProbeTimeoutMs: number | undefined;
+    let pgoSaveOrder: string | undefined;
     const bytecodeOrders: string[] = [];
     const aotOrders: string[] = [];
     let expectedBunVersion: string | undefined;
@@ -314,12 +339,41 @@ async function run(): Promise<void> {
         expectedSha256 = args[++idx];
       } else if (flag === "--object-id" && next && !next.startsWith("-")) {
         objectId = args[++idx];
-      } else if (flag === "--tier" && (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot")) {
-        tier = args[++idx] as AotDeliveryTier;
+      } else if (flag === "--tier") {
+        if (next === "compatible" || next === "aot-compatible" || next === "native-aot") {
+          tier = args[++idx] as AotDeliveryTier;
+        } else {
+          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "compatible" | "aot-compatible" | "native-aot".`);
+        }
+      } else if (flag === "--publish-aot") {
+        publishAot = true;
+      } else if (flag === "--publish-aot=compatible") {
+        publishAot = "compatible";
+      } else if (flag === "--no-publish-aot") {
+        publishAot = false;
       } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
         mode = args[++idx] as StandaloneBunCompileMode;
       } else if (flag === "--pure-aot") {
         pureAot = true;
+      } else if (flag === "--no-compile-runtime") {
+        compileRuntime = false;
+      } else if (flag === "--disallow-code-generation-from-strings") {
+        if (next === "strict" || next === "true" || next === "false") {
+          const rawVal = args[++idx]!;
+          disallowCodeGenerationFromStrings = rawVal === "strict" ? "strict" : rawVal === "true";
+        } else {
+          disallowCodeGenerationFromStrings = "strict";
+        }
+      } else if (flag === "--invariant-globalization") {
+        invariantGlobalization = true;
+      } else if (flag === "--trim-locales" && next && !next.startsWith("-")) {
+        trimLocales = args[++idx];
+      } else if (flag === "--no-compile-function-source") {
+        stripFunctionSource = true;
+      } else if (flag === "--keep-function-source") {
+        stripFunctionSource = false;
+      } else if (flag === "--external-sourcemap") {
+        externalSourcemap = true;
       } else if (flag === "--no-trim") {
         trim = false;
       } else if (flag === "--trim") {
@@ -334,6 +388,18 @@ async function run(): Promise<void> {
         aotOrders.push(args[++idx]!);
       } else if (flag === "--aot-record-order") {
         aotRecordOrder = true;
+      } else if (flag === "--pgo-auto") {
+        pgoAuto = true;
+      } else if (flag === "--pgo-probe-arg" && next !== undefined) {
+        pgoProbeArgs.push(args[++idx]!);
+      } else if (flag === "--pgo-probe-timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--pgo-probe-timeout-ms must be a positive integer");
+        }
+        pgoProbeTimeoutMs = parsed;
+      } else if (flag === "--pgo-save-order" && next && !next.startsWith("-")) {
+        pgoSaveOrder = args[++idx];
       } else if (flag === "--expected-bun-version" && next && !next.startsWith("-")) {
         expectedBunVersion = args[++idx];
       } else if (flag === "--expected-bun-revision" && next && !next.startsWith("-")) {
@@ -355,31 +421,117 @@ async function run(): Promise<void> {
       throw new Error("derive-binary requires both --expected-sha256 <hex> and --out <outfile>");
     }
 
-    const derived = await compileDerivedDeliveryBinary({
+    const baseDeriveOptions = {
       bundlePath,
       expectedSha256,
       outfile,
+      ...(publishAot === undefined ? {} : { publishAot }),
       ...(tier === undefined ? {} : { tier }),
       ...(mode === undefined ? {} : { mode }),
       ...(pureAot === undefined ? {} : { pureAot }),
+      ...(compileRuntime === undefined ? {} : { compileRuntime }),
+      ...(disallowCodeGenerationFromStrings === undefined ? {} : { disallowCodeGenerationFromStrings }),
+      ...(invariantGlobalization === undefined ? {} : { invariantGlobalization }),
+      ...(trimLocales === undefined ? {} : { trimLocales }),
+      ...(stripFunctionSource === undefined ? {} : { stripFunctionSource }),
+      ...(externalSourcemap === undefined ? {} : { externalSourcemap }),
       trim,
       minify,
-      aotRecordOrder,
       ...(objectId === undefined ? {} : { objectId }),
-      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
-      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
       ...(expectedBunVersion === undefined ? {} : { expectedBunVersion }),
       ...(expectedBunRevision === undefined ? {} : { expectedBunRevision }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    };
+
+    if (pgoAuto) {
+      const derived = await derivePgoOptimizedDeliveryBinary({
+        ...baseDeriveOptions,
+        ...(pgoProbeArgs.length === 0 ? {} : { probeArgs: pgoProbeArgs }),
+        ...(pgoProbeTimeoutMs === undefined ? {} : { probeTimeoutMs: pgoProbeTimeoutMs }),
+        ...(pgoSaveOrder === undefined ? {} : { saveOrderPath: pgoSaveOrder }),
+      });
+      if (jsonOut) {
+        console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
+      } else {
+        console.log(
+          `Stage-2 PGO ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256}, pgoOrderSha256=${derived.pgoOrderSha256}, pgoRecordedSymbols=${String(derived.pgoRecordedSymbols)})`,
+        );
+      }
+      return;
+    }
+
+    const derived = await compileDerivedDeliveryBinary({
+      ...baseDeriveOptions,
+      aotRecordOrder,
+      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
+      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
     });
 
     if (jsonOut) {
       console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
     } else {
       console.log(
-        `Stage-2 ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
+        `Stage-2 ${derived.mode.toUpperCase()} artifact derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
       );
     }
+    return;
+  }
+  if (command === "explain-aot") {
+    const entrypoint = args[1];
+    if (!entrypoint || entrypoint.startsWith("-")) {
+      throw new Error(
+        "explain-aot requires <entrypoint> and optional --app-only, --limit <n>, --timeout-ms <ms>, --json",
+      );
+    }
+    let includeDependencies = true;
+    let limit: number | undefined;
+    let timeoutMs: number | undefined;
+    let jsonOut = false;
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const next = args[idx + 1];
+      if (flag === "--app-only") {
+        includeDependencies = false;
+      } else if (flag === "--limit" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--limit must be a positive integer");
+        }
+        limit = parsed;
+      } else if (flag === "--timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--timeout-ms must be a positive integer");
+        }
+        timeoutMs = parsed;
+      } else if (flag === "--json") {
+        jsonOut = true;
+      } else {
+        throw new Error(`Unsupported explain-aot option: ${flag ?? ""}`);
+      }
+    }
+    const report = await explainBunAotSlowPaths({
+      entrypoint,
+      includeDependencies,
+      ...(limit === undefined ? {} : { limit }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    if (jsonOut) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (!report.ok) {
+      console.error(`AOT explain failed (exit ${String(report.exitCode)}): ${report.stderr.trim()}`);
+    } else {
+      console.log(
+        `AOT explain: ${String(report.totalCauses)} cause(s) (${String(report.appCausesCount)} app, ${String(report.dependencyCausesCount)} dependency)`,
+      );
+      for (const cause of report.causes) {
+        const loc = cause.file ? `${cause.file}${cause.line !== undefined ? `:${String(cause.line)}` : ""}` : "<unknown>";
+        console.log(
+          `  #${String(cause.rank)} [${cause.level}] ${cause.reason}${cause.why ? ` (${cause.why})` : ""} at ${loc}${cause.functionName ? ` in ${cause.functionName}` : ""}: ${cause.message}`,
+        );
+      }
+    }
+    if (!report.ok) process.exitCode = 1;
     return;
   }
   if (command === "bundle-edge") {
@@ -391,9 +543,7 @@ async function run(): Promise<void> {
     let slug: string | undefined;
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
-    let verifyZeroEval = true;
-    let usedLegacyAllowEval = false;
-    let bundleStrictDeprecations = false;
+    const verifyZeroEval = true;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -408,34 +558,11 @@ async function run(): Promise<void> {
       } else if (flag === "--minify") {
         minify = true;
       } else if (flag === "--verify-zero-eval") {
-        verifyZeroEval = true;
-      } else if (flag === "--legacy-allow-eval") {
-        verifyZeroEval = false;
-        usedLegacyAllowEval = true;
-      } else if (flag === "--strict-deprecations") {
-        bundleStrictDeprecations = true;
-      } else if (flag === "--no-strict-deprecations") {
-        bundleStrictDeprecations = false;
+        // Always enforced.
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
-      }
-    }
-    if (usedLegacyAllowEval) {
-      const entry = getDeprecationEntry("legacy-allow-eval-flag");
-      if (entry) {
-        const evaluation = evaluateDeprecationLifecycle(entry, {
-          ...(bundleStrictDeprecations ? { strictDeprecations: true } : {}),
-        });
-        const lifecycleNote = evaluation.stage === "auto-retired"
-          ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
-          : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
-        const message = `[${evaluation.severity}] ${entry.diagnosticCode} (${entry.errorCode}): ${entry.summary} ${lifecycleNote} ${entry.remediation}`;
-        if (evaluation.severity === "error") {
-          throw new Error(message);
-        }
-        console.error(message);
       }
     }
     const built = await bundleEdgeFunctionArtifact({
@@ -534,7 +661,7 @@ async function run(): Promise<void> {
     }
     return;
   }
-  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
+  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "aspects", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
     process.exit(1);
@@ -563,8 +690,12 @@ async function run(): Promise<void> {
   let bindingsFile: string | undefined;
   let bindingProfile: RuntimeBindingProfile | undefined;
   let json: boolean = false;
+  let productionDoctor = false;
   let detail = false;
   let dryRun = true;
+  let aspectDiff = false;
+  let aspectMaterialize = false;
+  let stripConfig = false;
   let fromVersion: string | undefined;
   let toVersion: string | undefined;
   let noGraphql = false;
@@ -696,9 +827,21 @@ async function run(): Promise<void> {
       bindingProfile = value;
     } else if (arg === "--json") {
       json = true;
+    } else if (arg === "--production") {
+      if (command !== "doctor") throw new Error("--production is only supported by doctor");
+      productionDoctor = true;
     } else if (arg === "--detail") {
       if (command !== "lens") throw new Error("--detail is only supported by lens");
       detail = true;
+    } else if (arg === "--diff") {
+      if (command !== "aspects") throw new Error("--diff is only supported by aspects");
+      aspectDiff = true;
+    } else if (arg === "--materialize") {
+      if (command !== "aspects") throw new Error("--materialize is only supported by aspects");
+      aspectMaterialize = true;
+    } else if (arg === "--strip-config") {
+      if (command !== "aspects") throw new Error("--strip-config is only supported by aspects");
+      stripConfig = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--zmodel") {
@@ -745,7 +888,7 @@ async function run(): Promise<void> {
       if ((command === "explain" || command === "context" || command === "fix") && !query) query = arg;
       else rootDir = arg;
     } else if (arg === "--target") {
-      if (command !== "lens" && command !== "aot") throw new Error("--target is only supported by lens and aot");
+      if (command !== "lens" && command !== "aot" && command !== "aspects") throw new Error("--target is only supported by lens, aot, and aspects");
       query = args[++i];
       if (!query || query.startsWith("-")) throw new Error("--target requires a value");
     } else if (!arg.startsWith("-") && (command === "explain" || command === "context" || command === "fix") && !query) {
@@ -892,6 +1035,42 @@ async function run(): Promise<void> {
     ...(generateValidators === undefined ? {} : { generateValidators }),
     ...(generateRouteValidators === undefined ? {} : { generateRouteValidators }),
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
+  };
+
+  const analyzeWovenCliGraph = async () => {
+    const raw = await analyzeProject(
+      resolvedRoot,
+      compileDefaults.include,
+      undefined,
+      undefined,
+      compileDefaults.effect,
+      resolvedOut,
+    );
+    const loweredPolicies = compileDefaults.fabrics
+      ? lowerFabricsConfig(compileDefaults.fabrics).aspectPolicies
+      : [];
+    const seenPolicyIds = new Set((compileDefaults.aspectPolicies ?? []).map((p) => p.id));
+    const effectivePolicies = [
+      ...(compileDefaults.aspectPolicies ?? []),
+      ...loweredPolicies.filter((p) => !seenPolicyIds.has(p.id)),
+    ];
+    const woven = await resolveDefaultAspects(
+      raw,
+      compileDefaults.defaultAspects,
+      resolvedRoot,
+      effectivePolicies,
+      compileDefaults.aspectRules,
+      {
+        ...(compileDefaults.strictExplicitAspectOrder !== undefined
+          ? { strictExplicitAspectOrder: compileDefaults.strictExplicitAspectOrder }
+          : {}),
+        ...(compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {}),
+      },
+    );
+    return {
+      ...woven.graph,
+      diagnostics: [...(woven.graph.diagnostics ?? []), ...woven.diagnostics],
+    };
   };
 
   const loadCliCatalog = async (autoDiscover: boolean): Promise<DataCatalogDocument | undefined> => {
@@ -1079,7 +1258,7 @@ async function run(): Promise<void> {
     await handle.ready;
     await new Promise<void>(() => undefined);
   } else if (command === "graph") {
-    const graph = await analyzeProject(resolvedRoot);
+    const graph = await analyzeWovenCliGraph();
     if (json) console.log(JSON.stringify(graph, null, 2));
     else console.log(formatGraph(graph));
   } else if (command === "health-graph") {
@@ -1098,7 +1277,7 @@ async function run(): Promise<void> {
       process.exit(1);
     }
     try {
-      const graph = await analyzeProject(resolvedRoot);
+      const graph = await analyzeWovenCliGraph();
       const explanation = explainGraph(graph, query);
       if (json) console.log(JSON.stringify({ subject: query, explanation }, null, 2));
       else console.log(explanation);
@@ -1107,7 +1286,7 @@ async function run(): Promise<void> {
       process.exit(1);
     }
   } else if (command === "dev-context") {
-    const graph = await analyzeProject(resolvedRoot);
+    const graph = await analyzeWovenCliGraph();
     const context = createApplicationDevelopmentContext(graph);
     if (json) console.log(JSON.stringify(context, null, 2));
     else console.log(formatApplicationDevelopmentContext(context));
@@ -1144,6 +1323,7 @@ async function run(): Promise<void> {
   } else if (command === "context") {
     if (!query) {
       console.error("Error: context requires a module or owned symbol name");
+      process.exitCode = 1;
       process.exit(1);
     }
     try {
@@ -1187,6 +1367,84 @@ async function run(): Promise<void> {
       }
       process.exit(1);
     }
+  } else if (command === "aot") {
+    try {
+      const [graph, catalog] = await Promise.all([
+        analyzeWovenCliGraph(),
+        loadCliCatalog(true),
+      ]);
+      const report = inspectAotTrustReport(graph, {
+        ...(catalog === undefined ? {} : { catalog }),
+        ...(query === undefined ? {} : { target: query }),
+      });
+      if (json) console.log(JSON.stringify(report, null, 2));
+      else console.log(formatAotTrustReportText(report));
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+  } else if (command === "aspects") {
+    try {
+      if (!aspectMaterialize && !dryRun) {
+        throw new Error("aspects --write requires --materialize");
+      }
+      const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
+      if (aspectMaterialize) {
+        const result = await materializeProjectAspects({
+          rootDir: resolvedRoot,
+          projectDir,
+          outDir: resolvedOut,
+          ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
+          ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
+          ...(compileDefaults.aspectRules ? { aspectRules: compileDefaults.aspectRules } : {}),
+          ...(compileDefaults.fabrics ? { fabrics: compileDefaults.fabrics } : {}),
+          ...(compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {}),
+          dryRun,
+          stripConfigPolicies: stripConfig,
+        });
+        if (json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          const changedFiles = result.files.filter((f) => f.changed);
+          console.log(
+            `${result.dryRun ? "[dry-run] " : ""}materialized ${result.operationsMaterialized} operation(s) across ${changedFiles.length} file(s)`,
+          );
+          for (const f of changedFiles) {
+            if (f.unifiedDiff) console.log(`\n${f.unifiedDiff}`);
+          }
+        }
+      } else {
+        const graph = await analyzeWovenCliGraph();
+        if (aspectDiff) {
+          const report = renderAspectDiffPreview(graph, query === undefined ? {} : { target: query });
+          if (json) console.log(JSON.stringify(report, null, 2));
+          else console.log(formatAspectDiffText(report));
+        } else {
+          const loweredPolicies = compileDefaults.fabrics
+            ? lowerFabricsConfig(compileDefaults.fabrics).aspectPolicies
+            : [];
+          const seenPolicyIds = new Set((compileDefaults.aspectPolicies ?? []).map((p) => p.id));
+          const effectivePolicies = [
+            ...(compileDefaults.aspectPolicies ?? []),
+            ...loweredPolicies.filter((p) => !seenPolicyIds.has(p.id)),
+          ];
+          const hasPolicies = compileDefaults.aspectPolicies !== undefined || compileDefaults.fabrics !== undefined;
+          const report = inspectApplicationAspects(
+            graph,
+            {
+              ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
+              ...(hasPolicies ? { aspectPolicies: effectivePolicies } : {}),
+            },
+            query,
+          );
+          if (json) console.log(JSON.stringify(report, null, 2));
+          else console.log(formatAspectInspectionText(report));
+        }
+      }
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else if (command === "lens") {
     try {
       const result = await checkProject(compileDefaults);
@@ -1204,8 +1462,15 @@ async function run(): Promise<void> {
       process.exit(1);
     }
   } else {
+    const doctorCompileOptions = productionDoctor
+      ? {
+          ...compileDefaults,
+          strict: strict ?? true,
+          strictDeprecations: strictDeprecations ?? true,
+        }
+      : compileDefaults;
     const [result, catalog] = await Promise.all([
-      checkProject(compileDefaults),
+      checkProject(doctorCompileOptions),
       loadCliCatalog(false),
     ]);
     const doctor = doctorProject(
@@ -1214,7 +1479,17 @@ async function run(): Promise<void> {
       result.graph,
       result.upToDate,
       result.diagnostics,
-      catalog ? { catalog } : undefined,
+      {
+        ...(catalog ? { catalog } : {}),
+        ...(productionDoctor
+          ? {
+              production: true,
+              strict: doctorCompileOptions.strict ?? true,
+              ...(loadedConfig.governance ? { governance: loadedConfig.governance } : {}),
+              ...(compileDefaults.aotProfile ? { aotProfile: compileDefaults.aotProfile } : {}),
+            }
+          : {}),
+      },
     );
     if (json) {
       console.log(JSON.stringify(doctor, null, 2));

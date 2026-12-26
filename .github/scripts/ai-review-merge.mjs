@@ -197,11 +197,6 @@ const BASELINE_SKILLS = [
 
 const PATH_SKILL_RULES = [
   {
-    skill: 'elysiajs',
-    reason: 'management API or edge-runtime Elysia route/runtime changes',
-    matches: (file) => file.startsWith('crates/control-bff/') || file.startsWith('crates/meta-db/') || file.startsWith('crates/studio-host/') || file.startsWith('packages/edge-runtime/'),
-  },
-  {
     skill: 'svelte-code-writer',
     reason: 'Svelte 5 component/module syntax must be checked with Svelte tooling',
     matches: (file) => file.startsWith('packages/web-console/') && /\.(svelte|svelte\.[jt]s)$/.test(file),

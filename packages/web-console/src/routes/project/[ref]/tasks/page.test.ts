@@ -52,7 +52,7 @@ test("compiled task center validates boundaries and isolates project, selection 
   Object.assign(globalThis, {
     window, document: window.document, navigator: window.navigator,
     HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement, HTMLButtonElement: window.HTMLButtonElement,
-    HTMLTableRowElement: window.HTMLTableRowElement,
+    HTMLTableRowElement: window.HTMLTableRowElement, HTMLMediaElement: window.HTMLMediaElement,
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent, MessageEvent: window.MessageEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,

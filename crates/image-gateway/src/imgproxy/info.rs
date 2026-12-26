@@ -8,8 +8,8 @@ use supacloud_image_core::pixels::dominant_colors_rgba;
 
 use crate::config::ImgproxyConfig;
 use crate::engine::decode_image;
-#[cfg(feature = "onnx")]
-use crate::engine::gateway_onnx_error;
+#[cfg(feature = "candle")]
+use crate::engine::gateway_candle_error;
 use crate::error::GatewayError;
 use crate::types::{GravityType, InfoOptions};
 use image::codecs::png::PngEncoder;
@@ -226,7 +226,7 @@ fn relative_dimension(value: f64, full: u32) -> u32 {
     (value.round() as u32).clamp(1, full)
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(feature = "candle")]
 fn classes_filter_matches(class_id: i64, filter: &[String], name: &str) -> bool {
     if filter.is_empty() {
         return true;
@@ -241,7 +241,7 @@ fn classes_filter_matches(class_id: i64, filter: &[String], name: &str) -> bool 
     })
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(feature = "candle")]
 fn object_name(config: &ImgproxyConfig, class_id: i64) -> String {
     usize::try_from(class_id)
         .ok()
@@ -251,7 +251,7 @@ fn object_name(config: &ImgproxyConfig, class_id: i64) -> String {
         .unwrap_or_else(|| format!("#{class_id}"))
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(feature = "candle")]
 fn classification_name(config: &ImgproxyConfig, class_id: i64) -> String {
     usize::try_from(class_id)
         .ok()
@@ -278,15 +278,15 @@ fn crop_info_json(
     let gravity = crop.gravity.as_ref().or(None);
     let kind = gravity.map(|g| g.kind).unwrap_or(GravityType::Ce);
     let rect = if matches!(kind, GravityType::Obj | GravityType::Objw) {
-        #[cfg(feature = "onnx")]
+        #[cfg(feature = "candle")]
         {
-            let detections = supacloud_image_core::onnx::detect_with_config(
+            let detections = supacloud_image_core::candle::detect_with_config(
                 bytes,
-                &supacloud_image_core::onnx::DetectConfig {
+                &supacloud_image_core::candle::DetectConfig {
                     model_path: &config.object_detection_model_path,
                     net_type: &config.object_detection_net_type,
                     input_size: config.object_detection_net_size,
-                    threads: config.onnx_threads,
+                    threads: config.candle_threads,
                     confidence_threshold: config.object_detection_confidence,
                     nms_threshold: config.object_detection_nms_threshold,
                     swap_rb: config.object_detection_swap_rb,
@@ -296,7 +296,7 @@ fn crop_info_json(
                     output_schema: &config.object_detection_output_schema,
                 },
             )
-            .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
+            .map_err(|err| gateway_candle_error("Object detection failed", err))?;
             let classes = gravity.map(|g| g.classes.as_slice()).unwrap_or(&[]);
             let weights = gravity.map(|g| g.weights.as_slice()).unwrap_or(&[]);
             let mut wx = 0.0;
@@ -367,7 +367,7 @@ fn crop_info_json(
                 }
             }
         }
-        #[cfg(not(feature = "onnx"))]
+        #[cfg(not(feature = "candle"))]
         {
             let _ = bytes;
             crate::engine::gravity_rect(decoded.width, decoded.height, cw, ch, None)
@@ -579,18 +579,18 @@ pub fn build_info_json(
     if options.detect_objects {
         if !config.object_detection_ready() {
             return Err(GatewayError::unprocessable(
-                "detect_objects requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_OBJECT_DETECTION_NET",
+                "detect_objects requires Candle build (supacloud-image-candle), IMGPROXY_ENABLE_CANDLE=1, and IMGPROXY_OBJECT_DETECTION_NET",
             ));
         }
-        #[cfg(feature = "onnx")]
+        #[cfg(feature = "candle")]
         {
-            let detections = supacloud_image_core::onnx::detect_with_config(
+            let detections = supacloud_image_core::candle::detect_with_config(
                 &inference_bytes,
-                &supacloud_image_core::onnx::DetectConfig {
+                &supacloud_image_core::candle::DetectConfig {
                     model_path: &config.object_detection_model_path,
                     net_type: &config.object_detection_net_type,
                     input_size: config.object_detection_net_size,
-                    threads: config.onnx_threads,
+                    threads: config.candle_threads,
                     confidence_threshold: config.object_detection_confidence,
                     nms_threshold: config.object_detection_nms_threshold,
                     swap_rb: config.object_detection_swap_rb,
@@ -600,7 +600,7 @@ pub fn build_info_json(
                     output_schema: &config.object_detection_output_schema,
                 },
             )
-            .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
+            .map_err(|err| gateway_candle_error("Object detection failed", err))?;
             let wf = decoded.width.max(1) as f32;
             let hf = decoded.height.max(1) as f32;
             let objects: Vec<serde_json::Value> = detections
@@ -624,24 +624,24 @@ pub fn build_info_json(
     if options.classify && options.classify_top_k > 0 {
         if !config.classification_ready() {
             return Err(GatewayError::unprocessable(
-                "classify requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_CLASSIFICATION_NET",
+                "classify requires Candle build (supacloud-image-candle), IMGPROXY_ENABLE_CANDLE=1, and IMGPROXY_CLASSIFICATION_NET",
             ));
         }
-        #[cfg(feature = "onnx")]
+        #[cfg(feature = "candle")]
         {
-            let classes = supacloud_image_core::onnx::classify_with_config(
+            let classes = supacloud_image_core::candle::classify_with_config(
                 &inference_bytes,
-                &supacloud_image_core::onnx::ClassifyConfig {
+                &supacloud_image_core::candle::ClassifyConfig {
                     model_path: &config.classification_model_path,
                     net_type: &config.classification_net_type,
                     input_size: config.classification_net_size,
-                    threads: config.onnx_threads,
+                    threads: config.candle_threads,
                     normalization: &config.classification_normalization,
                     layout: &config.classification_layout,
                     output_type: &config.classification_output_type,
                 },
             )
-            .map_err(|err| gateway_onnx_error("Classification failed", err))?;
+            .map_err(|err| gateway_candle_error("Classification failed", err))?;
             let mut filtered: Vec<(String, serde_json::Value)> = classes
                 .into_iter()
                 .filter(|c| c.score >= config.classification_threshold)

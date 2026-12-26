@@ -45,7 +45,7 @@ Start with this minimal 8-command backbone for everyday Vibecoding and delivery;
 ## Dev Loop vs Pre-Ship Gate
 
 - **Dev Loop (fast iteration + soft warnings + full hot reload)**:
-  - Run `supacloud dev` (or `supacloud lite dev --studio --apphost --project_dir .`) to start local PGlite, Auth, Storage, Realtime, Edge Functions, Local Studio (`/_supacloud/studio`), Trace Waterfall (`/_supacloud/traces/ui`), and any `supacloud.apphost.json` services.
+  - Run `supacloud dev` (or `supacloud lite dev --studio --apphost --project_dir .`) to start local Unix-socket PostgreSQL (`crates/standalone`), Auth, Storage, Realtime, Edge Functions, Local Studio (`/_supacloud/studio`), Trace Waterfall (`/_supacloud/traces/ui`), and any `supacloud.apphost.json` services.
   - Saving `supabase/functions/**`, `supabase/migrations/*.sql`, `supabase/config.toml`, or `*.zmodel` hot-reloads functions, applies pending migrations, and regenerates `database.types.ts` automatically.
   - While Lite is running, `supacloud lite migrate`, `supacloud lite complete`, `supacloud lite db_check`, `supacloud lite gen_types`, `supacloud lite auth_create_user`, `supacloud lite auth_dev_tokens`, `supacloud lite inspect`, and `supacloud lite db_reset` route transparently over the Loopback Control RPC without stopping the server.
   - Mint dev-only multi-user JWTs (`userA`, `userB`, `admin`) for instant RLS testing via:
@@ -55,6 +55,12 @@ Start with this minimal 8-command backbone for everyday Vibecoding and delivery;
 - **Pre-Ship Gate (strict fail-closed)**:
   - Run `supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json` (or `supacloud db module_check --lite --project_dir .`), `supacloud app check --format json`, `supacloud app verify --changed`, and multi-user RLS tests using `@supacloud/testing` (`defineRlsMatrix` / `runRlsMatrix`).
   - `completion.rls_checks: "skipped"` is not done. Never ship with `--runtime-mode` weaknesses or privileged keys in client bundles.
+
+## Goal Alignment & Domain Reframing
+
+- **Align before editing**: When a request is ambiguous, restate the user's goal, problem, and pass/fail done check in plain human language before scaffolding or mutating files.
+- **Reframe into declarative primitives**: Translate informal feature descriptions into SupaCloud's ZModel & decorator primitives in [references/vibecoding-autogen.md](references/vibecoding-autogen.md) (`@@allow`, `supacloud:optimisticLock`, `supacloud:transitions`, `supacloud:approval`, `supacloud:outbox`, `supacloud:hybridSearch`, `supacloud:softDelete`, `/// @pii.mask`) rather than hand-rolling ad-hoc glue or workaround patches that future turns would copy.
+- **Prove empirically**: Fix root causes in schema, contracts, or `@Module` wiring rather than symptom guards, and verify against real command output (`completion.done: true` and focused tests), never compilation alone.
 
 ## Workflow
 
@@ -97,7 +103,7 @@ supacloud lite auth_dev_tokens --project_dir . --format json
 supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json
 ```
 
-`handoff` prints only `url`, `anon_key`, and `next`. Schema and seed changes are forward files under `supabase/migrations`, applied with `supacloud lite migrate` (or automatically on save in `supacloud dev`). See `docs/vibecoding-lite-agent-contract.md` and [references/app-workflow.md](references/app-workflow.md).
+`handoff` prints only `url`, `anon_key`, and `next`. Schema and seed changes are forward files under `supabase/migrations`, applied with `supacloud lite migrate` (or automatically on save in `supacloud dev`). See `docs/vibecoding-golden-paths.md` and [references/app-workflow.md](references/app-workflow.md).
 
 ## Project endpoint inspection
 

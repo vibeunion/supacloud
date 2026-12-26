@@ -1,8 +1,16 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
-
   import { onMount } from "svelte";
-  import { Loader2, Database, HardDrive, Cloud, RefreshCw, ArrowRight, AlertTriangle, CheckCircle2, FolderOpen, Server } from "lucide-svelte";
+  import { ArrowRight, Loader2, RefreshCw } from "lucide-svelte";
   import { t } from "svelte-i18n";
 
   interface StorageStatus {
@@ -25,16 +33,21 @@
   let status: StorageStatus | null = $state.raw(null);
   let buckets: BucketInfo[] = $state.raw([]);
   let isLoading = $state(true);
-  let actionMsg: string | null = $state.raw(null);
+  let actionMsg: { tone: "info" | "danger"; text: string } | null = $state.raw(null);
   let statusError: string | null = $state.raw(null);
+  let bucketQuery = $state("");
 
-  // Migration form
   let showMigration = $state(false);
   let migEndpoint = $state("");
   let migAccessKey = $state("");
   let migSecretKey = $state("");
   let migBucket = $state("");
   let isMigrating = $state(false);
+
+  const filteredBuckets = $derived.by(() => {
+    const q = bucketQuery.trim().toLowerCase();
+    return q ? buckets.filter((item) => item.name.toLowerCase().includes(q)) : buckets;
+  });
 
   function storageDiagnostic(): string | null {
     if (!status?.reason) return statusError;
@@ -44,7 +57,14 @@
     if (status.reason === "object_storage_unreachable") return $t("PlatformStorage.object_storage_unreachable");
     return $t("PlatformStorage.storage_mount_unavailable");
   }
-    
+
+  function backendDetail(backend: string | undefined): string {
+    if (backend === "local") return $t("Common.local_filesystem");
+    if (backend === "s3") return $t("Common.s3_compatible_storage");
+    if (backend === "minio") return $t("Common.minio_object_storage");
+    return $t("Common.local_storage");
+  }
+
   async function fetchStatus() {
     isLoading = true;
     statusError = null;
@@ -53,7 +73,7 @@
       if (res.ok) {
         const data = await res.json();
         const reason = ["storage_mount_unavailable", "object_storage_http_error", "object_storage_unreachable"].includes(data.reason)
-          ? data.reason as StorageStatus["reason"]
+          ? (data.reason as StorageStatus["reason"])
           : null;
         status = {
           backend: data.backend || data.type || "local",
@@ -71,7 +91,6 @@
       statusError = $t("PlatformStorage.status_request_failed");
     }
 
-    // Fetch buckets
     try {
       const res = await apiClient("/v1/storage/default/buckets");
       if (res.ok) {
@@ -85,7 +104,7 @@
 
   async function startMigration() {
     if (!migEndpoint || !migAccessKey || !migSecretKey) {
-      actionMsg = `ERROR: ${$t("PlatformStorage.please_fill_in_complete_s3")}`;
+      actionMsg = { tone: "danger", text: $t("PlatformStorage.please_fill_in_complete_s3") };
       return;
     }
     if (!confirm($t("PlatformStorage.start_storage_migration_this_will"))) return;
@@ -101,163 +120,157 @@
           credentials: {
             endpoint: migEndpoint,
             access_key: migAccessKey,
-            secret_key: migSecretKey
-          }
-        })
+            secret_key: migSecretKey,
+          },
+        }),
       });
       const data = await res.json();
-      actionMsg = data instanceof Error ? String(data.message || "") : String(data) ? `SUCCESS: ${data.message}` : `SUCCESS: ${$t("PlatformStorage.migration_task_started")}`;
-      showMigration = false;
+      const text =
+        data && typeof data === "object" && "message" in data && data.message
+          ? String(data.message)
+          : $t("PlatformStorage.migration_task_started");
+      actionMsg = { tone: res.ok ? "info" : "danger", text };
+      if (res.ok) showMigration = false;
     } catch (err: unknown) {
-      actionMsg = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+      actionMsg = { tone: "danger", text: err instanceof Error ? err.message : String(err) };
     } finally {
       isMigrating = false;
-      setTimeout(() => actionMsg = null, 8000);
+      setTimeout(() => { actionMsg = null; }, 8000);
     }
   }
 
-  onMount(() => fetchStatus());
+  onMount(() => {
+    void fetchStatus();
+  });
 </script>
 
 <div class="space-y-4">
   <div class="flex items-center justify-between">
     <div>
       <h2 class="text-xl font-bold">{$t("PlatformStorage.storage_management")}</h2>
-      <p class="text-xs text-muted-foreground mt-1">{$t("PlatformStorage.manage_supabase_storage_backend_minios3compatible")}</p>
+      <p class="mt-1 text-xs text-muted-foreground">{$t("PlatformStorage.manage_supabase_storage_backend_minios3compatible")}</p>
     </div>
-    <button onclick={() => fetchStatus()} class="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
-      <RefreshCw size={12} /> {$t("PlatformStorage.refresh")}
-    </button>
+    <Button variant="outline" size="sm" type="button" onclick={() => void fetchStatus()}>
+      <RefreshCw size={12} />
+      {$t("PlatformStorage.refresh")}
+    </Button>
   </div>
 
   {#if actionMsg}
-    <div class="rounded-lg border px-4 py-3 text-xs font-medium {actionMsg.startsWith('SUCCESS:') ? 'bg-green-500/10 border-green-500/20 text-green-700' : 'bg-red-500/10 border-red-500/20 text-red-700'}">
-      {actionMsg}
-    </div>
+    <FeedbackNotice tone={actionMsg.tone} message={actionMsg.text} />
   {/if}
 
   {#if isLoading}
-    <div class="flex items-center justify-center py-24">
-      <Loader2 size={24} class="animate-spin text-brand opacity-50" />
-    </div>
+    <DataState state="loading" />
   {:else}
-    <!-- Storage Status Overview -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center gap-2 text-muted-foreground mb-2"><Server size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformStorage.backend_type")}</span></div>
-        <div class="text-lg font-bold capitalize">{status?.backend || 'local'}</div>
-        <div class="text-[10px] text-muted-foreground mt-1">{status?.backend === 'local' ? $t("Common.local_filesystem") : status?.backend === 's3' ? $t("Common.s3_compatible_storage") : status?.backend === 'minio' ? $t("Common.minio_object_storage") : $t("Common.local_storage")}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center gap-2 text-muted-foreground mb-2"><HardDrive size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformStorage.used_space")}</span></div>
-        <div class="text-lg font-bold">{status?.usedSize || "—"}</div>
-        <div class="text-[10px] text-muted-foreground mt-1">{$t("PlatformStorage.total")}: {status?.totalSize || "—"}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center gap-2 text-muted-foreground mb-2"><FolderOpen size={14} /><span class="text-[10px] font-bold uppercase">{$t("PlatformStorage.mount_point")}</span></div>
-        <div class="text-sm font-mono font-bold truncate">{status?.mountPoint || "—"}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center gap-2 text-muted-foreground mb-2">
-          {#if status?.healthy}<CheckCircle2 size={14} class="text-green-500" />{:else}<AlertTriangle size={14} class="text-red-500" />{/if}
-          <span class="text-[10px] font-bold uppercase">{$t("PlatformStorage.health")}</span>
-        </div>
-        <div class="text-lg font-bold {status?.healthy ? 'text-green-600' : 'text-red-600'}">{status?.healthy ? $t("Common.healthy") : $t("Common.unhealthy")}</div>
-        {#if storageDiagnostic()}
-          <p class="mt-1 text-[10px] text-muted-foreground" title={storageDiagnostic() || undefined}>
-            {storageDiagnostic()}
-          </p>
-        {/if}
-      </div>
+    <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <MetricBlock
+        label={$t("PlatformStorage.backend_type")}
+        value={status?.backend || "local"}
+        detail={backendDetail(status?.backend)}
+      />
+      <MetricBlock
+        label={$t("PlatformStorage.used_space")}
+        value={status?.usedSize || "—"}
+        detail={`${$t("PlatformStorage.total")}: ${status?.totalSize || "—"}`}
+      />
+      <MetricBlock
+        label={$t("PlatformStorage.mount_point")}
+        value={status?.mountPoint || "—"}
+      />
+      <MetricBlock
+        label={$t("PlatformStorage.health")}
+        value={status?.healthy ? $t("Common.healthy") : $t("Common.unhealthy")}
+        detail={storageDiagnostic() ?? undefined}
+        detailTitle={storageDiagnostic() ?? undefined}
+        trendTone={status?.healthy ? "positive" : "negative"}
+      />
     </div>
 
-    <!-- Storage Buckets -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-5 py-3 bg-muted/20">
-        <h3 class="text-sm font-semibold flex items-center gap-2"><Database size={16} /> {$t("PlatformStorage.bucket_list")}</h3>
+    <DataPanel title={$t("PlatformStorage.bucket_list")} padding="none" headingLevel="h3">
+      <div class="border-b p-3">
+        <FilterToolbar bind:query={bucketQuery} placeholder={$t("PlatformStorage.name")} />
       </div>
-      {#if buckets.length === 0}
-        <div class="p-8 text-center text-muted-foreground text-xs">{$t("PlatformStorage.no_bucket_data_yet_buckets")}</div>
+      {#if filteredBuckets.length === 0}
+        <DataState
+          state={bucketQuery.trim() ? "filtered-empty" : "empty"}
+          title={$t("PlatformStorage.no_bucket_data_yet_buckets")}
+          class="m-4"
+        />
       {:else}
         <div class="overflow-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-muted/30 border-b">
-              <tr>
-                <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.name")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.size")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.objects")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.access")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/20">
-              {#each buckets as bucket}
-                <tr class="hover:bg-muted/10">
-                  <td class="px-4 py-2.5 font-mono font-medium">{bucket.name}</td>
-                  <td class="px-3 py-2.5 text-muted-foreground">{bucket.size || '-'}</td>
-                  <td class="px-3 py-2.5 text-muted-foreground">{bucket.objects || 0}</td>
-                  <td class="px-3 py-2.5">
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {bucket.public ? 'bg-amber-500/10 text-amber-600' : 'bg-green-500/10 text-green-600'}">{bucket.public ? $t("Common.public") : $t("Common.private")}</span>
-                  </td>
-                </tr>
+          <Table.Root class="w-full text-left text-xs">
+            <Table.Header class="border-b bg-muted/30">
+              <Table.Row>
+                <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.name")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.size")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.objects")}</Table.Head>
+                <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformStorage.access")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y divide-border/20">
+              {#each filteredBuckets as bucket (bucket.name)}
+                <Table.Row class="hover:bg-muted/10">
+                  <Table.Cell class="px-4 py-2.5 font-mono font-medium">{bucket.name}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-muted-foreground">{bucket.size || "-"}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5 text-muted-foreground">{bucket.objects || 0}</Table.Cell>
+                  <Table.Cell class="px-3 py-2.5">
+                    <StatusBadge
+                      status={bucket.public ? "warning" : "success"}
+                      label={bucket.public ? $t("Common.public") : $t("Common.private")}
+                    />
+                  </Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
-    </div>
+    </DataPanel>
 
-    <!-- Storage Migration -->
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <div class="border-b px-5 py-3 bg-muted/20 flex items-center justify-between">
-        <h3 class="text-sm font-semibold flex items-center gap-2"><Cloud size={16} /> {$t("PlatformStorage.storage_migration_local_s3minio")}</h3>
-        <button onclick={() => showMigration = !showMigration} class="px-3 py-1 text-[10px] font-semibold rounded-md border hover:bg-muted/50 transition-colors">
+    <DataPanel
+      title={$t("PlatformStorage.storage_migration_local_s3minio")}
+      description={$t("PlatformStorage.migrate_local_storage_files_to")}
+      headingLevel="h3"
+    >
+      {#snippet actions()}
+        <Button variant="outline" size="sm" type="button" onclick={() => { showMigration = !showMigration; }}>
           {showMigration ? $t("Common.collapse") : $t("PlatformStorage.configure_migration")}
-        </button>
-      </div>
-      {#if !showMigration}
-        <div class="p-4">
-          <p class="text-xs text-muted-foreground">{$t("PlatformStorage.migrate_local_storage_files_to")}</p>
-        </div>
-      {:else}
-        <div class="p-5 space-y-4">
-          <div class="rounded-lg border bg-amber-500/5 border-amber-500/20 p-3 flex items-start gap-2">
-            <AlertTriangle size={14} class="text-amber-600 mt-0.5 shrink-0" />
-            <p class="text-xs text-amber-700">{$t("PlatformStorage.storage_service_will_be_briefly")}</p>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        </Button>
+      {/snippet}
+
+      {#if showMigration}
+        <div class="space-y-4">
+          <FeedbackNotice tone="warning" message={$t("PlatformStorage.storage_service_will_be_briefly")} />
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label for="a11y-routes-platform-storage--page-svelte-201" class="text-xs font-semibold text-muted-foreground block mb-1">S3 Endpoint</label>
-              <input id="a11y-routes-platform-storage--page-svelte-201" bind:value={migEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+              <label for="platform-storage-s3-endpoint" class="mb-1 block text-xs font-semibold text-muted-foreground">S3 Endpoint</label>
+              <Input id="platform-storage-s3-endpoint" bind:value={migEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" class="w-full font-mono text-xs" />
             </div>
             <div>
-              <label for="a11y-routes-platform-storage--page-svelte-205" class="text-xs font-semibold text-muted-foreground block mb-1">{$t("PlatformStorage.bucket_name")}</label>
-              <input id="a11y-routes-platform-storage--page-svelte-205" bind:value={migBucket} placeholder="supacloud-storage" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+              <label for="platform-storage-s3-bucket" class="mb-1 block text-xs font-semibold text-muted-foreground">{$t("PlatformStorage.bucket_name")}</label>
+              <Input id="platform-storage-s3-bucket" bind:value={migBucket} placeholder="supacloud-storage" class="w-full font-mono text-xs" />
             </div>
             <div>
-              <label for="a11y-routes-platform-storage--page-svelte-209" class="text-xs font-semibold text-muted-foreground block mb-1">Access Key</label>
-              <input id="a11y-routes-platform-storage--page-svelte-209" bind:value={migAccessKey} placeholder="AKIAIOSFODNN7EXAMPLE" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+              <label for="platform-storage-s3-ak" class="mb-1 block text-xs font-semibold text-muted-foreground">Access Key</label>
+              <Input id="platform-storage-s3-ak" bind:value={migAccessKey} placeholder="AKIAIOSFODNN7EXAMPLE" class="w-full font-mono text-xs" />
             </div>
             <div>
-              <label for="a11y-routes-platform-storage--page-svelte-213" class="text-xs font-semibold text-muted-foreground block mb-1">Secret Key</label>
-              <input id="a11y-routes-platform-storage--page-svelte-213" bind:value={migSecretKey} type="password" placeholder="••••••••" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+              <label for="platform-storage-s3-sk" class="mb-1 block text-xs font-semibold text-muted-foreground">Secret Key</label>
+              <Input id="platform-storage-s3-sk" bind:value={migSecretKey} type="password" placeholder="••••••••" class="w-full font-mono text-xs" />
             </div>
           </div>
-          <button onclick={startMigration} disabled={isMigrating} class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors flex items-center gap-2 disabled:opacity-50">
+          <Button type="button" size="sm" onclick={() => void startMigration()} disabled={isMigrating}>
             {#if isMigrating}<Loader2 size={14} class="animate-spin" />{:else}<ArrowRight size={14} />{/if}
             {$t("PlatformStorage.start_migration")}
-          </button>
+          </Button>
         </div>
       {/if}
-    </div>
+    </DataPanel>
 
-    <!-- Pigsty Storage Features Info -->
-    <div class="rounded-lg border bg-blue-500/5 border-blue-500/20 p-3 flex items-start gap-2">
-      <Database size={14} class="text-blue-600 mt-0.5 shrink-0" />
-      <div class="text-xs text-blue-700">
-        <b>{$t("PlatformStorage.pigsty_storage_capabilities")}</b>
-        {$t("PlatformStorage.supports_local_filesystem_builtin_minio")}
-        {$t("PlatformStorage.pgbackrest_backups_also_support_direct")}
-      </div>
-    </div>
+    <FeedbackNotice
+      tone="info"
+      message={`${$t("PlatformStorage.pigsty_storage_capabilities")} ${$t("PlatformStorage.supports_local_filesystem_builtin_minio")} ${$t("PlatformStorage.pgbackrest_backups_also_support_direct")}`}
+    />
   {/if}
 </div>

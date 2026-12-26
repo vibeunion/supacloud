@@ -12,9 +12,16 @@ import {
 } from "./runtime-compat";
 import {
   ZeroEvalBundleVerificationError,
-  stripJsCommentsAndStringPayloads,
+  assertPortableBundle,
   verifySelfContainedZeroEvalBundle,
 } from "./zero-eval-bundle";
+import { applyKnownZeroEvalSourceShim } from "./zero-eval-package-shims";
+import {
+  AOT_ES3_NATIVE_SHIM_REGISTRY,
+  AOT_SHIM_NAMESPACE,
+  AOT_SHIM_SPECIFIER_FILTER,
+  resolveAotNativeShimBySpecifier,
+} from "./aot-compat-registry";
 
 const MODULE_STUB = "supacloud-edge:module-stub";
 const MODULE_STUB_NAMESPACE = "supacloud-edge-module-stub";
@@ -92,35 +99,8 @@ function tryResolveFrom(specifier: string, baseDir: string): string | null {
 }
 
 /**
- * Rewrites Elysia's `syncRequire(import.meta.url)` fallback into static ESM
- * imports so multi-tenant Edge isolates never encounter a native CJS loader.
- */
-function rewriteElysiaSyncRequire(filePath: string, source: string): string | null {
-  const loaderImport = /^import \{ syncRequire \} from "\.\.?\/sync-require\.mjs";$/mu;
-  const loaderCall = "syncRequire(import.meta.url)";
-  if (!loaderImport.test(source) || source.split(loaderCall).length !== 2) {
-    return null;
-  }
-  const modules = filePath.endsWith("typebox-type.mjs")
-    ? ["typebox/type", "typebox/system"]
-    : filePath.endsWith("typebox-value.mjs")
-      ? ["typebox/value", "typebox/schema", "typebox/compile"]
-      : filePath.endsWith("typebox-system-require.mjs")
-        ? ["typebox/system"]
-        : ["exact-mirror"];
-  const imports = modules
-    .map((specifier, index) => `import * as __supacloudStaticDep${index} from ${JSON.stringify(specifier)};`)
-    .join("\n");
-  const entries = modules
-    .map((specifier, index) => `${JSON.stringify(specifier)}: __supacloudStaticDep${index}`)
-    .join(", ");
-  const staticLoader = `((specifier) => ({ ${entries} })[specifier])`;
-  return source.replace(loaderImport, imports).replace(loaderCall, staticLoader);
-}
-
-/**
- * Creates the official set of Bun bundler plugins that sanitize Elysia,
- * TypeBox, ZenStack/Bun-SQL, `file-type`, `fflate`, `cuid`, and `@noble/hashes`
+ * Creates the official set of Bun bundler plugins that sanitize TypeBox,
+ * ZenStack/Bun-SQL, `file-type`, `fflate`, `cuid`, and `@noble/hashes`
  * dependencies for execution inside `@supacloud/edge-runtime`.
  */
 export function createEdgeRuntimePlugins(options: {
@@ -152,45 +132,38 @@ export function createEdgeRuntimePlugins(options: {
         ].join("\n"),
         loader: "js",
       }));
+      build.onResolve({ filter: AOT_SHIM_SPECIFIER_FILTER }, (args) => {
+        const shim = resolveAotNativeShimBySpecifier(args.path);
+        if (!shim) return undefined;
+        return {
+          path: args.kind === "require-call" || args.kind === "require-resolve" ? `${shim.id}:cjs` : shim.id,
+          namespace: AOT_SHIM_NAMESPACE,
+        };
+      });
+      build.onLoad({ filter: /.*/u, namespace: AOT_SHIM_NAMESPACE }, (args) => {
+        const isCjs = args.path.endsWith(":cjs");
+        const shimId = isCjs ? args.path.slice(0, -4) : args.path;
+        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === shimId);
+        return {
+          contents: spec
+            ? (isCjs ? spec.cjsSource : spec.esmSource)
+            : (isCjs ? "module.exports = undefined;\n" : "export default undefined;\n"),
+          loader: "js",
+        };
+      });
       build.onLoad({ filter: SOURCE_FILE_PATTERN }, async (args) => {
         if (args.namespace !== "file") return undefined;
         const normalizedPath = args.path.replaceAll("\\", "/");
-        if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+        const rawBytes = new Uint8Array(await Bun.file(args.path).arrayBuffer());
+        const shimmedBytes = applyKnownZeroEvalSourceShim(normalizedPath, rawBytes);
+        if (shimmedBytes !== undefined) {
           return {
-            contents: "module.exports = Function.prototype.bind;\n",
-            loader: "js",
+            contents: new TextDecoder().decode(shimmedBytes),
+            loader: normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx") ? "ts" : "js",
             resolveDir: dirname(args.path),
           };
         }
-        if (/\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)) {
-          const zodSource = readFileSync(args.path, "utf8");
-          if (zodSource.includes("const F = Function;")) {
-            return {
-              contents: zodSource.replaceAll(
-                "const F = Function;",
-                'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
-              ),
-              loader: normalizedPath.endsWith(".ts") ? "ts" : "js",
-              resolveDir: dirname(args.path),
-            };
-          }
-        }
-        if (
-          /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
-            normalizedPath,
-          )
-        ) {
-          const elysiaSource = readFileSync(args.path, "utf8");
-          const rewritten = rewriteElysiaSyncRequire(normalizedPath, elysiaSource);
-          if (rewritten !== null) {
-            return {
-              contents: rewritten,
-              loader: "js",
-              resolveDir: dirname(args.path),
-            };
-          }
-        }
-        const source = await Bun.file(args.path).text();
+        const source = new TextDecoder().decode(rawBytes);
         if (!/["'](?:node:)?module["']/u.test(source)) return undefined;
         const contents = source
           .replace(/(\bfrom\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)
@@ -303,9 +276,28 @@ export function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): stri
   return code;
 }
 
+function assertPortableEdgeBundle(
+  code: string,
+  slug: string,
+  inputPaths?: Iterable<string>,
+): void {
+  try {
+    assertPortableBundle(code, {
+      label: slug,
+      ...(inputPaths === undefined ? {} : { inputPaths }),
+    });
+  } catch (err) {
+    if (err instanceof Error) {
+      throw new Error(err.message.replace(/^Bundle '/u, "Function '"));
+    }
+    throw err;
+  }
+}
+
 /**
  * Asserts that a bundled Edge Function artifact is 100% free of runtime code
- * generation (`new Function`, direct `eval`), native addons, and legacy Elysia runtime adapters.
+ * generation (`new Function`, direct `eval`), native addons, non-portable parser/host paths,
+ * and legacy Elysia runtime adapters.
  */
 export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
   try {
@@ -323,6 +315,7 @@ export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
     }
     throw err;
   }
+  assertPortableEdgeBundle(code, slug);
 }
 
 /**
@@ -357,6 +350,7 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
     minify: options.minify ?? true,
     env: "disable",
     conditions: ["browser"],
+    metafile: true,
     plugins: [
       ...(options.plugins ?? []),
       ...createEdgeRuntimePlugins({
@@ -379,6 +373,10 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
 
   const rawCode = await entryOutput.text();
   const code = sanitizeAndVerifyEdgeBundle(rawCode, slug);
+  const metafileInputPaths = Object.keys(buildResult.metafile?.inputs ?? {}).map((inputPath) =>
+    resolve(process.cwd(), inputPath),
+  );
+  assertPortableEdgeBundle(code, slug, metafileInputPaths);
   const verifyZeroEval = options.verifyZeroEval !== false;
   if (verifyZeroEval) {
     verifyZeroEvalEdgeBundle(code, slug);

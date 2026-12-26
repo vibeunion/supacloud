@@ -559,3 +559,165 @@ async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_wo
     assert_eq!(events[0]["stream"], true);
     assert_eq!(events[0]["aborted"], false);
 }
+
+#[derive(Debug, Clone)]
+struct CapturedTransformCall {
+    method: String,
+    path: String,
+    query: Option<String>,
+    content_type: Option<String>,
+    transform_path: Option<String>,
+    body: Vec<u8>,
+}
+
+#[tokio::test]
+async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
+    use std::sync::Mutex;
+
+    let calls: Arc<Mutex<Vec<CapturedTransformCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_for_route = Arc::clone(&calls);
+    let mock = Router::new().fallback(
+        move |method: Method, uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
+            let calls = Arc::clone(&calls_for_route);
+            async move {
+                calls.lock().unwrap().push(CapturedTransformCall {
+                    method: method.to_string(),
+                    path: uri.path().to_owned(),
+                    query: uri.query().map(str::to_owned),
+                    content_type: headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned),
+                    transform_path: headers
+                        .get("x-supacloud-transform-path")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned),
+                    body: body.to_vec(),
+                });
+                if uri.path() == "/health" {
+                    return Json(json!({
+                        "status": "healthy",
+                        "engine": "supacloud-image/rust",
+                        "media": { "pdfium_available": true },
+                    }))
+                    .into_response();
+                }
+                if let Some(rest) = uri.path().strip_prefix("/media/pdf/page/") {
+                    let page = rest.split('/').next().unwrap_or("");
+                    let mut out = Response::new(Body::from(format!("page-{page}-bytes")));
+                    out.headers_mut()
+                        .insert("content-type", HeaderValue::from_static("image/webp"));
+                    out.headers_mut()
+                        .insert("x-pdf-page-count", HeaderValue::from_static("5"));
+                    return out;
+                }
+                let mut out = Response::new(Body::from("transformed-bytes"));
+                out.headers_mut()
+                    .insert("content-type", HeaderValue::from_static("image/png"));
+                out
+            }
+        },
+    );
+    let mock_base = serve_test_router(mock).await;
+    std::env::set_var("IMAGE_TRANSFORM_URL", &mock_base);
+
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let gateway = serve_test_router(build_data_gateway_router(state)).await;
+    let client = reqwest::Client::new();
+
+    let bytes_resp = client
+        .post(format!(
+            "{gateway}/v1/storage/{PROJECT}/transform/bytes?width=4096&height=4096&resize=contain&format=png&quality=88"
+        ))
+        .bearer_auth("sb_secret_demo_admin")
+        .header("content-type", "image/png")
+        .body("raw-image")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bytes_resp.status(), StatusCode::OK);
+    assert_eq!(
+        bytes_resp.headers().get("cache-control").unwrap(),
+        "private, max-age=3600"
+    );
+    assert_eq!(bytes_resp.text().await.unwrap(), "transformed-bytes");
+    {
+        let recorded = calls.lock().unwrap();
+        let call = recorded.last().expect("gateway call");
+        assert_eq!(call.method, "POST");
+        assert_eq!(
+            call.path,
+            "/fit-in/4096x4096/filters:format(png):quality(88)/"
+        );
+        assert_eq!(call.content_type.as_deref(), Some("image/png"));
+        assert_eq!(call.body, b"raw-image");
+    }
+
+    let denied = client
+        .post(format!("{gateway}/v1/storage/{PROJECT}/transform/bytes"))
+        .bearer_auth("sb_publishable_demo")
+        .header("content-type", "image/png")
+        .body("raw-image")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let unauthenticated = client
+        .post(format!("{gateway}/v1/storage/{PROJECT}/transform/bytes"))
+        .header("content-type", "image/png")
+        .body("raw-image")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+    let pdf_resp = client
+        .post(format!(
+            "{gateway}/v1/storage/{PROJECT}/transform/pdf/page/2?dpi=200&maxWidth=1200&format=webp&quality=80"
+        ))
+        .bearer_auth("sb_secret_demo_admin")
+        .header("content-type", "application/pdf")
+        .body("%PDF-1.4\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pdf_resp.status(), StatusCode::OK);
+    assert_eq!(pdf_resp.headers().get("x-pdf-page-count").unwrap(), "5");
+    assert_eq!(pdf_resp.text().await.unwrap(), "page-2-bytes");
+    {
+        let recorded = calls.lock().unwrap();
+        let call = recorded.last().expect("pdf gateway call");
+        assert_eq!(call.path, "/media/pdf/page/2");
+        assert_eq!(call.query.as_deref(), Some("dpi=200"));
+        assert_eq!(
+            call.transform_path.as_deref(),
+            Some("/fit-in/1200x0/filters:format(webp):quality(80):no_upscale(1)/")
+        );
+    }
+
+    let bad_dpi = client
+        .post(format!(
+            "{gateway}/v1/storage/{PROJECT}/transform/pdf/page/1?dpi=10"
+        ))
+        .bearer_auth("sb_secret_demo_admin")
+        .header("content-type", "application/pdf")
+        .body("%PDF-1.4\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_dpi.status(), StatusCode::BAD_REQUEST);
+
+    let health: Value = client
+        .get(format!("{gateway}/v1/storage/image-transform/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "healthy");
+    assert_eq!(health["engine"], "supacloud-image/rust");
+    assert_eq!(health["media"]["pdfium_available"], true);
+}

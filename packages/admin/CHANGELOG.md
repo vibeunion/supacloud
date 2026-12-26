@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.44.5](https://github.com/vibeunion/supacloud/compare/admin-v0.44.4...admin-v0.44.5) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
+## [0.44.4](https://github.com/vibeunion/supacloud/compare/admin-v0.44.3...admin-v0.44.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **release-upgrade:** unify CLI contract and restore direct downloads ([#3498](https://github.com/vibeunion/supacloud/issues/3498)) ([c49b794](https://github.com/vibeunion/supacloud/commit/c49b79473f618a2c20473990e583f844808c36bb))
+
+## [0.44.3](https://github.com/vibeunion/supacloud/compare/admin-v0.44.2...admin-v0.44.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **delivery:** sort candle assets in release manifest allowlist ([#3492](https://github.com/vibeunion/supacloud/issues/3492)) ([0ab8967](https://github.com/vibeunion/supacloud/commit/0ab8967745a24f2c677c41510c2a24a335d7dfd7))
+
+## [0.44.2](https://github.com/vibeunion/supacloud/compare/admin-v0.44.1...admin-v0.44.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
 ## [0.44.1](https://github.com/vibeunion/supacloud/compare/admin-v0.44.0...admin-v0.44.1) (2026-12-22)
 
 

@@ -43,63 +43,39 @@ fn default_verify_jwt() -> bool {
     true
 }
 
-pub async fn get_auth_config(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            serde_json::json!({
-                "SITE_URL": "http://localhost:3000",
-                "DISABLE_SIGNUP": false,
-                "JWT_EXP": 3600,
-                "EXTERNAL_EMAIL_ENABLED": true
-            })
-        });
-    Json(cfg).into_response()
-}
-
-pub async fn patch_auth_config(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(patch): Json<serde_json::Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let serde_json::Value::Object(patch_map) = patch else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "400",
-            "Auth config patch must be a JSON object",
-        );
+fn canonical_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
+    let mut normalized = match legacy_auth_config_response(auth) {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
     };
-    let mut guard = state.mem.lock();
-    let entry = guard.auth_configs.entry(project_ref).or_insert_with(
-        || serde_json::json!({ "SITE_URL": "http://localhost:3000", "JWT_EXP": 3600 }),
-    );
-    if let serde_json::Value::Object(ref mut target) = entry {
-        for (k, v) in patch_map {
-            target.insert(k, v);
+    let sanitized = strip_auth_secret_fields(auth);
+    if let serde_json::Value::Object(raw_map) = sanitized {
+        for (k, v) in raw_map {
+            normalized.insert(k, v);
         }
     }
-    Json(entry.clone()).into_response()
+    let site_url = normalized
+        .get("site_url")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!("http://localhost:3000"));
+    normalized.entry("SITE_URL".to_owned()).or_insert(site_url);
+    let disable_signup = normalized
+        .get("disable_signup")
+        .cloned()
+        .unwrap_or(serde_json::Value::Bool(false));
+    normalized
+        .entry("DISABLE_SIGNUP".to_owned())
+        .or_insert(disable_signup);
+    let jwt_exp = normalized
+        .get("jwt_expiry")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!(3600));
+    normalized.entry("JWT_EXP".to_owned()).or_insert(jwt_exp);
+    normalized
+        .entry("EXTERNAL_EMAIL_ENABLED".to_owned())
+        .or_insert_with(|| serde_json::json!(true));
+    serde_json::Value::Object(normalized)
 }
 
 fn legacy_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
@@ -279,9 +255,7 @@ async fn load_project_auth_settings(
         .unwrap_or_else(|| serde_json::json!({})))
 }
 
-/// Legacy Studio-compatible `GET /v1/projects/{ref}/config/auth` contract.
-/// SupAuth reads this route to resolve password policy and signup settings.
-pub async fn get_legacy_auth_config(
+pub async fn get_auth_config(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
     method: Method,
@@ -293,16 +267,12 @@ pub async fn get_legacy_auth_config(
         return resp;
     }
     match load_project_auth_settings(&state, &project_ref).await {
-        Ok(auth) => crate::vertical_domains::with_deprecation_headers(
-            Json(legacy_auth_config_response(&auth)).into_response(),
-            &format!("/v1/projects/{project_ref}/auth/config"),
-        ),
+        Ok(auth) => Json(canonical_auth_config_response(&auth)).into_response(),
         Err(resp) => resp,
     }
 }
 
-/// Legacy Studio-compatible `PATCH /v1/projects/{ref}/config/auth` contract.
-pub async fn patch_legacy_auth_config(
+pub async fn patch_auth_config(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
     method: Method,
@@ -365,10 +335,7 @@ pub async fn patch_legacy_auth_config(
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
     }
-    crate::vertical_domains::with_deprecation_headers(
-        Json(legacy_auth_config_response(&merged_value)).into_response(),
-        &format!("/v1/projects/{project_ref}/auth/config"),
-    )
+    Json(canonical_auth_config_response(&merged_value)).into_response()
 }
 
 pub async fn list_auth_providers(
@@ -871,18 +838,127 @@ pub async fn proxy_dataplane_compat(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if headers.contains_key("x-supacloud-dataplane-hop") {
-        return json_error(
-            StatusCode::LOOP_DETECTED,
-            "DATA_GATEWAY_LOOP_DETECTED",
-            "Detected recursive storage/data-plane proxy loop between control-bff and data-gateway",
-        );
-    }
     if uri.path().starts_with("/rest/v1") && is_blocked_postrust_compat_path(uri.path()) {
         return json_error(
             StatusCode::FORBIDDEN,
             "POSTRUST_PATH_BLOCKED",
             "Requested Postrust system path is blocked on the public SDK gateway",
+        );
+    }
+    let project_ref = compat_project_ref(&headers);
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+}
+
+/// 兼容已退役 Management API 的 `/v1/storage/:ref/transform/*` 与
+/// `/v1/storage/image-transform/health`，转发到 data-gateway 的 Rust 实现。
+/// 鉴权继续由 data-gateway 使用租户投影校验 `service_role`。
+pub async fn proxy_storage_legacy_compat(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_project_ref(uri.path());
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+}
+
+fn storage_legacy_project_ref(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/storage/")?;
+    let (project_ref, _) = rest.split_once('/')?;
+    let candidate = project_ref.trim();
+    if candidate.is_empty() || candidate == "image-transform" {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+/// 兼容已退役 Management API 的 `/v1/storage` 管理面（bucket / 文件 / 状态 / 旧对象渲染）。
+/// 管理面先按 control-bff 的 admin 或项目 RBAC 完成鉴权，再以内部信任头转发给 data-gateway。
+pub async fn proxy_storage_management_compat(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_management_project_ref(uri.path());
+    match project_ref.as_deref() {
+        Some(project_ref) => {
+            if let Err(resp) =
+                crate::state::authorize_project_route(&state, &method, &uri, &headers, project_ref)
+                    .await
+            {
+                return resp;
+            }
+        }
+        None => {
+            if let Err(resp) = crate::state::authorize_admin(&state, &method, &uri, &headers).await
+            {
+                return resp;
+            }
+        }
+    }
+    let mut extra = Vec::new();
+    let internal_token = state
+        .master_token
+        .clone()
+        .or_else(|| std::env::var("DATA_GATEWAY_INTERNAL_TOKEN").ok())
+        .or_else(|| std::env::var("MASTER_TOKEN").ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(token) = internal_token {
+        extra.push(("x-supacloud-internal-auth".to_owned(), token));
+    }
+    let base_domain = std::env::var("SUPACLOUD_BASE_DOMAIN")
+        .or_else(|_| std::env::var("BASE_DOMAIN"))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(base_domain) = base_domain {
+        extra.push(("x-supacloud-base-domain".to_owned(), base_domain));
+    }
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &extra).await
+}
+
+/// 旧 `/v1/storage/:ref/render/image/public/*` 公开对象别名，与 data-gateway 原生
+/// `/storage/v1/render/image/public/*` 一样允许匿名访问（由 data-gateway 校验 bucket public）。
+pub async fn proxy_storage_legacy_public_render(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_management_project_ref(uri.path());
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+}
+
+fn storage_legacy_management_project_ref(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/storage/")?;
+    let (first, _) = rest.split_once('/')?;
+    let candidate = first.trim();
+    if candidate.is_empty() || matches!(candidate, "status" | "default" | "migrate") {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_dataplane_to_gateway(
+    state: &ControlBffState,
+    method: Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Body,
+    project_ref: Option<String>,
+    extra_headers: &[(String, String)],
+) -> Response {
+    if headers.contains_key("x-supacloud-dataplane-hop") {
+        return json_error(
+            StatusCode::LOOP_DETECTED,
+            "DATA_GATEWAY_LOOP_DETECTED",
+            "Detected recursive storage/data-plane proxy loop between control-bff and data-gateway",
         );
     }
     let base = state.data_gateway_url.trim_end_matches('/');
@@ -896,16 +972,18 @@ pub async fn proxy_dataplane_compat(
     // Host header is stripped before forwarding to data-gateway. Preserve the
     // project context explicitly so data-gateway never falls back to parsing
     // the internal upstream address (`127.0.0.1`) as a project reference.
-    let project_ref = compat_project_ref(&headers);
     let mut req = state
         .proxy_http
         .request(method.clone(), &target)
         .header("x-supacloud-dataplane-hop", "1");
     let mut sanitized = HeaderMap::new();
-    sanitize_proxy_request_headers(&headers, &mut sanitized);
+    sanitize_proxy_request_headers(headers, &mut sanitized);
     for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
-        if lower == "x-supacloud-dataplane-hop" {
+        if lower == "x-supacloud-dataplane-hop"
+            || lower == "x-supacloud-internal-auth"
+            || lower == "x-supacloud-base-domain"
+        {
             continue;
         }
         if project_ref.is_some()
@@ -919,6 +997,9 @@ pub async fn proxy_dataplane_compat(
         req = req
             .header("x-supacloud-project-ref", &project_ref)
             .header("x-project-ref", project_ref);
+    }
+    for (name, value) in extra_headers {
+        req = req.header(name.as_str(), value.as_str());
     }
     if !matches!(method, Method::GET | Method::HEAD) {
         req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
@@ -961,6 +1042,133 @@ pub fn fence_snapshot_for_test(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn storage_legacy_project_ref_extracts_path_prefix() {
+        assert_eq!(
+            storage_legacy_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes")
+                .as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+        assert_eq!(
+            storage_legacy_project_ref("/v1/storage/image-transform/health"),
+            None
+        );
+        assert_eq!(storage_legacy_project_ref("/v1/storage/"), None);
+    }
+
+    #[test]
+    fn storage_legacy_management_project_ref_extracts_path_prefix() {
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/buckets")
+                .as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/status"),
+            None
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/default/buckets"),
+            None
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/migrate/job-1"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_storage_legacy_compat_forwards_transform_path_and_project_header() {
+        use axum::body::Bytes;
+        use axum::routing::any;
+        use axum::Router;
+        use std::sync::{Arc, Mutex};
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        type CapturedStorageLegacyRequest = (String, Option<String>, Option<String>, Vec<u8>);
+        let captured: Arc<Mutex<Vec<CapturedStorageLegacyRequest>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured_for_route = Arc::clone(&captured);
+        let upstream = Router::new().route(
+            "/v1/storage/{project_ref}/transform/{*rest}",
+            any(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+                let captured = Arc::clone(&captured_for_route);
+                async move {
+                    captured.lock().unwrap().push((
+                        uri.path().to_owned(),
+                        uri.query().map(str::to_owned),
+                        headers
+                            .get("x-supacloud-project-ref")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                        body.to_vec(),
+                    ));
+                    (StatusCode::OK, "forwarded")
+                }
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream).await;
+        });
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            None,
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("http://{upstream_addr}"),
+            format!("{}://127.0.0.1:9", "http"),
+        ));
+        let app = crate::build_control_bff_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind bff");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{addr}/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes?width=640&format=png"
+            ))
+            .bearer_auth("service-role-token")
+            .header("content-type", "image/png")
+            .body("image-bytes")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), "forwarded");
+        let recorded = captured.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            recorded[0].0,
+            "/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes"
+        );
+        assert_eq!(recorded[0].1.as_deref(), Some("width=640&format=png"));
+        assert_eq!(recorded[0].2.as_deref(), Some("vxmnblbzsxzutzrjntyu"));
+        assert_eq!(recorded[0].3, b"image-bytes");
+    }
 
     #[test]
     fn compat_project_ref_prefers_headers_and_falls_back_to_host() {

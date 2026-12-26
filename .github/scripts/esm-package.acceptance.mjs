@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareCommandPackage } from './prepare-command-package.mjs';
-import { checkEsmPack } from './esm-package-policy.mjs';
+import { checkEsmPack, normalizeNpmPackReports } from './esm-package-policy.mjs';
 import { writeSdkConsumers, checkConsumerTypes } from './esm-package-sdk.mjs';
 // Run after building these packages. Installation is outside the checkout and
 // uses real tarballs, never workspace links or source-resolution conditions.
@@ -33,9 +33,12 @@ function run(command, args, cwd) {
 
 /** @param {string} directory @param {string} destination */
 function pack(directory, destination) {
-  const reports = JSON.parse(run('npm', [
+  const rawReports = JSON.parse(run('npm', [
     'pack', '--ignore-scripts', '--json', '--pack-destination', destination,
   ], directory));
+  const entryCount = Array.isArray(rawReports) ? rawReports.length : (rawReports !== null && typeof rawReports === 'object' ? Object.keys(rawReports).length : 0);
+  const reports = normalizeNpmPackReports(rawReports);
+  assert.equal(entryCount, 1, 'npm pack must report exactly one package');
   assert.equal(reports.length, 1, 'npm pack must report exactly one package');
   const report = reports[0];
   assert.equal(basename(report.filename), report.filename, 'pack filename must not contain directories');

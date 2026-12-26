@@ -2,8 +2,70 @@
 // frontend applications use their framework and @supacloud/js.
 export { SCOPES, DEFAULT_SCOPE, SCOPE_LIFETIME_RANK, isScopeViolation } from "./scope";
 export type { Scope } from "./scope";
-export { defineOperationAspect, AspectExecutionError } from "./aspect";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export {
+  AspectExecutionError,
+  defineBoundaryAdvice,
+  defineControllerFabric,
+  defineInjectableAspect,
+  defineInjectableAspectFactory,
+  defineModuleFabric,
+  defineOperationAspect,
+  defineStaticAspect,
+  defineStaticAspectFactory,
+  defineTransitiveModuleFabric,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  isStaticAspectFactory,
+  STATIC_ASPECT_FACTORY_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
+export type {
+  AnyAspect,
+  BoundaryAdviceOptions,
+  CodeMetricsThresholdsSpec,
+  ControllerFabricSpec,
+  ControllerFabricVerifyRule,
+  ControllerFabricWeaveRule,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectFactory,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  InlineContractFieldRule,
+  ModuleFabricAspectRefSpec,
+  ModuleFabricImplementContractRule,
+  ModuleFabricImporterRule,
+  ModuleFabricNamingConventionRule,
+  ModuleFabricNamingConventions,
+  ModuleFabricScope,
+  ModuleFabricSpec,
+  ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyCacheGovernanceRule,
+  ModuleFabricVerifyOperationAspectsRule,
+  ModuleFabricVerifyQueueGovernanceRule,
+  ModuleFabricVerifyRebacGovernanceRule,
+  ModuleFabricVerifyRule,
+  ModuleFabricWeaveRule,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectFactory,
+  StaticAspectHttpMethod,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
+  StaticAspectMeta,
+  StaticAspectOptionsStrategy,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectStatefulMeta,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
 export {
   RoutePermissionDeniedError,
   createRoutePermissionAspect,
@@ -158,6 +220,7 @@ export type {
   ScheduleOverlapPolicy,
   ControllerMeta,
   ControllerOptions,
+  DiagnosticSuppressionDeclaration,
   EffectErrorMapping,
   EffectRetryPolicy,
   EffectRouteOptions,
@@ -255,7 +318,7 @@ export {
 } from "./interceptor";
 export type { HttpInterceptorFn, HttpRequestPayload } from "./interceptor";
 export { HttpReplayError } from "./http_replay";
-export type { HttpReplayPolicy } from "./http_replay";
+export type { HttpReplayPolicy } from "@supacloud/contracts/client";
 export {
   computed,
   effect,
@@ -394,15 +457,18 @@ export {
   RequirePermission,
   createBatchResourcePermissionChecker,
   createCommandAuthzAuthorizer,
+  createRebacGuardAspect,
   createResourcePermissionGuard,
   createSqlBatchAuthzPort,
   createSqlExplainAuthzPort,
   createSqlResourceSubjectsPort,
+  extractRebacDomainIdFromAspectInput,
   formatAuthzDenyRemediation,
   getRequiredPermissionMeta,
   normalizeAuthzBatchCheck,
   normalizeAuthzExplanation,
   normalizeAuthzResourceSubjects,
+  rebacGuardAspect,
 } from "./resource_authz";
 export type {
   AuthzAccessExplanation,
@@ -426,6 +492,7 @@ export type {
   AuthzResourceSubjectsSnapshot,
   CheckResourcePermissionInput,
   CommandAuthzAuthorizerOptions,
+  RebacGuardAspectConfig,
   RequirePermissionMeta,
   RequirePermissionOptions,
   ResourcePermissionGuardOptions,
@@ -434,3 +501,21 @@ export type {
   SqlExplainAuthzPortOptions,
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
+export {
+  METRICS_COLLECTOR,
+  METRICS_COLLECTOR_PORT,
+  RATE_LIMIT_STORE,
+  RATE_LIMIT_STORE_PORT,
+  READ_CACHE_STORE,
+  READ_CACHE_STORE_PORT,
+  cacheInvalidationAspect,
+  extractCacheScopeIdentity,
+  rateLimitAspect,
+  readCacheAspect,
+} from "./aspects";
+export type {
+  CacheInvalidationStaticAspectConfig,
+  RateLimitStaticAspectConfig,
+  ReadCacheStaticAspectConfig,
+  ReadCacheVaryBy,
+} from "./aspects";

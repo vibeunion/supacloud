@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BunPlugin } from "bun";
 import { JSDOM } from "jsdom";
-import { compile, preprocess } from "svelte/compiler";
+import { compile, compileModule, preprocess } from "svelte/compiler";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -77,9 +77,17 @@ function compiler(): BunPlugin {
         () => ({ path: localFile("dashboard.test-fixture.ts") }));
       builder.onResolve({ filter: /^\$lib\/(api|dashboard)$/ },
         ({ path }) => ({ path: localFile(`../lib/${path.slice("$lib/".length)}.ts`) }));
+      const typescript = new Bun.Transpiler({ loader: "ts" });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
         return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };
+      });
+      builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+        const javascript = typescript.transformSync(await Bun.file(path).text());
+        return { contents: compileModule(javascript, { filename: path, generate: "client" }).js.code, loader: "js" };
+      });
+      builder.onLoad({ filter: /\.svelte\.js$/ }, async ({ path }) => {
+        return { contents: compileModule(await Bun.file(path).text(), { filename: path, generate: "client" }).js.code, loader: "js" };
       });
     },
   };
@@ -101,7 +109,7 @@ test("compiled dashboard separates resources, clears failures and fences refresh
   const window = dom.window;
   Object.assign(globalThis, {
     window, document: window.document, navigator: window.navigator,
-    HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement, HTMLButtonElement: window.HTMLButtonElement,
+    HTMLElement: window.HTMLElement, HTMLMediaElement: window.HTMLMediaElement, HTMLInputElement: window.HTMLInputElement, HTMLButtonElement: window.HTMLButtonElement,
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,

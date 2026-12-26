@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.64.0](https://github.com/vibeunion/supacloud/compare/app-v0.63.0...app-v0.64.0) (2026-12-25)
+
+
+### Features
+
+* **compiler:** complete Metalama Wave 11 cross-package convergence and ceiling ([#3555](https://github.com/vibeunion/supacloud/issues/3555)) ([4dc4560](https://github.com/vibeunion/supacloud/commit/4dc456045bb2968187e3420f41b401ffc7945c5b))
+
+## [0.63.0](https://github.com/vibeunion/supacloud/compare/app-v0.62.0...app-v0.63.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler,host:** complete Metalama Wave 10 cross-package ceiling closure ([#3543](https://github.com/vibeunion/supacloud/issues/3543)) ([b09e566](https://github.com/vibeunion/supacloud/commit/b09e5667e2b27ad7147f5bdc3979b04e648ba6a5))
+
+## [0.62.0](https://github.com/vibeunion/supacloud/compare/app-v0.61.1...app-v0.62.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave 9 compile-time ceiling closure (auto-woven contracts, SC4053, SC4054, SC4250) ([#3538](https://github.com/vibeunion/supacloud/issues/3538)) ([d1b8283](https://github.com/vibeunion/supacloud/commit/d1b82837fb6c8fbf9c17769357571834c0c23cbb))
+
+## [0.61.1](https://github.com/vibeunion/supacloud/compare/app-v0.61.0...app-v0.61.1) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+## [0.61.0](https://github.com/vibeunion/supacloud/compare/app-v0.60.0...app-v0.61.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave-7 convergence and ceiling governance ([#3493](https://github.com/vibeunion/supacloud/issues/3493)) ([e295c1b](https://github.com/vibeunion/supacloud/commit/e295c1bd4ca2b9ee6cdd19c661a631043389ea59))
+
+## [0.60.0](https://github.com/vibeunion/supacloud/compare/app-v0.59.0...app-v0.60.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,app:** compile-time cache, storage, outbox queue, and media static governance ([#3488](https://github.com/vibeunion/supacloud/issues/3488)) ([0f72a5b](https://github.com/vibeunion/supacloud/commit/0f72a5b9409f72975014e9b44fc173d568ba4cd1))
+
+## [0.59.0](https://github.com/vibeunion/supacloud/compare/app-v0.58.0...app-v0.59.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app:** align compile-time ReBAC v1.2 static governance with Metalama ([#3486](https://github.com/vibeunion/supacloud/issues/3486)) ([e88275a](https://github.com/vibeunion/supacloud/commit/e88275ae04e3209ec5dbbfc6fa2e1c7959b58628))
+
+## [0.58.0](https://github.com/vibeunion/supacloud/compare/app-v0.57.0...app-v0.58.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler,delivery:** add Metalama contracts, cache invalidation, diff preview, and aspect divorce ([#3461](https://github.com/vibeunion/supacloud/issues/3461)) ([36b3cab](https://github.com/vibeunion/supacloud/commit/36b3cab1e1a33c9ecc03aca2adce750f0b47103e))
+* **app,compiler:** add Metalama hierarchical options, inherited cascade, ifEligible selectors, and SC4039/SC4216/SC4217 governance ([#3465](https://github.com/vibeunion/supacloud/issues/3465)) ([423d6ff](https://github.com/vibeunion/supacloud/commit/423d6ffbd8ff0184fd55734197147d472780636c))
+
+## [0.57.0](https://github.com/vibeunion/supacloud/compare/app-v0.56.0...app-v0.57.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app,delivery:** complete Metalama Phase 4 compile-time AOP & fabric convergence ([#3457](https://github.com/vibeunion/supacloud/issues/3457)) ([c98b9f8](https://github.com/vibeunion/supacloud/commit/c98b9f80feda050e872f5c761479bc04099cdcd0))
+
+## [0.56.0](https://github.com/vibeunion/supacloud/compare/app-v0.55.0...app-v0.56.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Phase 2-3 compile-time AOP & fabric alignment ([#3438](https://github.com/vibeunion/supacloud/issues/3438)) ([3da012c](https://github.com/vibeunion/supacloud/commit/3da012c22b72c170ae9b348cb43d14939c141e7d))
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
 ## [0.55.0](https://github.com/vibeunion/supacloud/compare/app-v0.54.0...app-v0.55.0) (2026-12-22)
 
 

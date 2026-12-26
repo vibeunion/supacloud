@@ -17,7 +17,7 @@ use crate::application_runtime::{
     prepare_application_runtime_files_with_options, require_application_ready,
     require_stopped_application_systemd_units, start_application_systemd_units,
     stop_application_systemd_units, ApplicationRuntimeInput, Stage2DeriveOptions,
-    APPLICATION_DERIVED_CACHE_ROOT,
+    APPLICATION_DERIVED_CACHE_ROOT, APPLICATION_RUNTIME_ROOT,
 };
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
@@ -500,7 +500,13 @@ async fn dispatch_inner(
         }
         "application.prepare_runtime_files" => {
             let storage = app_storage(&payload);
-            let runtime_root = app_runtime_root(&payload);
+            let runtime_root = PathBuf::from(
+                payload
+                    .get("runtimeRoot")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
+            );
             let mut stage2_opts = Stage2DeriveOptions::default();
             if let Some(cache_dir) = payload
                 .get("derivedCacheRoot")
@@ -509,12 +515,19 @@ async fn dispatch_inner(
             {
                 stage2_opts.derived_cache_root = PathBuf::from(cache_dir);
             }
-            if let Some(bun_bin) = payload
-                .get("bunExecutable")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                stage2_opts.bun_executable_override = Some(PathBuf::from(bun_bin));
+            let allow_bun_override = cfg!(test)
+                || std::env::var("SUPACLOUD_ALLOW_STAGE2_BUN_OVERRIDE")
+                    .ok()
+                    .as_deref()
+                    == Some("1");
+            if allow_bun_override {
+                if let Some(bun_bin) = payload
+                    .get("bunExecutable")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    stage2_opts.bun_executable_override = Some(PathBuf::from(bun_bin));
+                }
             }
             if let Some(timeout_ms) = payload.get("stage2TimeoutMs").and_then(Value::as_u64) {
                 stage2_opts.timeout_ms = timeout_ms;
@@ -789,7 +802,13 @@ async fn dispatch_inner(
         }
         "application.prune_releases" => {
             let storage = app_storage(&payload);
-            let runtime_root = app_runtime_root(&payload);
+            let runtime_root = PathBuf::from(
+                payload
+                    .get("runtimeRoot")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
+            );
             let derived_cache_root: Option<PathBuf> = match payload
                 .get("derivedCacheRoot")
                 .and_then(Value::as_str)

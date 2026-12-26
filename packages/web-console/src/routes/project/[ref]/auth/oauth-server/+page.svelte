@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import {
@@ -268,7 +271,7 @@
           <input type="checkbox" bind:checked={allowDynamicRegistration} disabled={saving || !!secret} aria-label={$t("OAuthServer.allow_dynamic_registration")} />
           {$t("OAuthServer.allow_dynamic_registration")}
         </label>
-        <button class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-2 text-sm text-brand-foreground disabled:opacity-50"
+        <button class="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50"
           onclick={migrate} disabled={saving || !!secret} aria-label={$t("OAuthServer.apply_configuration")}>
           {#if saving}<Loader2 size={14} class="animate-spin" />{:else}<KeyRound size={14} />{/if}
           {statusData.enabled ? $t("OAuthServer.reapply_configuration") : $t("OAuthServer.enable")}
@@ -313,23 +316,41 @@
         <div class="grid gap-6 xl:grid-cols-[minmax(240px,0.8fr)_minmax(0,1.2fr)]">
           <fieldset class="min-w-0 space-y-3" disabled={!canManageClients}>
             <legend class="mb-3 text-sm font-medium">{$t("OAuthServer.create_client")}</legend>
-            <input class="w-full rounded-md border bg-background px-3 py-2 text-sm" bind:value={clientName}
+            <Input class="w-full text-sm" bind:value={clientName}
               aria-label={$t("OAuthServer.client_name_label")} placeholder={$t("OAuthServer.client_name_placeholder")} />
-            <textarea class="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm" bind:value={redirectUrisText}
-              aria-label={$t("OAuthServer.redirect_uri_label")} placeholder={$t("OAuthServer.redirect_uri_placeholder")}></textarea>
+            <Textarea class="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm" bind:value={redirectUrisText}
+              aria-label={$t("OAuthServer.redirect_uri_label")} placeholder={$t("OAuthServer.redirect_uri_placeholder")} />
             <div class="grid gap-2">
-              <select class="min-w-0 rounded-md border bg-background px-3 py-2 text-sm" bind:value={clientType} aria-label={$t("OAuthServer.client_type_label")}>
-                <option value="confidential">confidential</option><option value="public">public</option>
-              </select>
+              <NativeCustomizableSelect
+                value={clientType}
+                onchange={(next) => { clientType = next as "confidential" | "public"; }}
+                ariaLabel={$t("OAuthServer.client_type_label")}
+                options={[
+                  { value: "confidential", label: "confidential" },
+                  { value: "public", label: "public" },
+                ]}
+                class="min-w-0 text-sm"
+              />
               {#if clientType === "public"}
-                <select class="min-w-0 rounded-md border bg-background px-3 py-2 text-sm" disabled aria-label={$t("OAuthServer.client_auth_method_label")}>
-                  <option value="none">none</option>
-                </select>
+                <NativeCustomizableSelect
+                  value="none"
+                  disabled={true}
+                  ariaLabel={$t("OAuthServer.client_auth_method_label")}
+                  options={[{ value: "none", label: "none" }]}
+                  class="min-w-0 text-sm"
+                />
               {:else}
-                <select class="min-w-0 rounded-md border bg-background px-3 py-2 text-sm" bind:value={authMethod}
-                  disabled={!canManageClients} aria-label={$t("OAuthServer.client_auth_method_label")}>
-                  <option value="client_secret_basic">client_secret_basic</option><option value="client_secret_post">client_secret_post</option>
-                </select>
+                <NativeCustomizableSelect
+                  value={authMethod}
+                  onchange={(next) => { authMethod = next as "client_secret_basic" | "client_secret_post"; }}
+                  disabled={!canManageClients}
+                  ariaLabel={$t("OAuthServer.client_auth_method_label")}
+                  options={[
+                    { value: "client_secret_basic", label: "client_secret_basic" },
+                    { value: "client_secret_post", label: "client_secret_post" },
+                  ]}
+                  class="min-w-0 text-sm"
+                />
               {/if}
             </div>
             <button class="inline-flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm disabled:opacity-50"

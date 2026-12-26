@@ -1,5 +1,86 @@
 # Changelog
 
+## [0.46.3](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.2...delivery-v0.46.3) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
+## [0.46.2](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.1...delivery-v0.46.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **compiler:** keep SC9001-SC9009 active during 0.100 release ([#3494](https://github.com/vibeunion/supacloud/issues/3494)) ([843ec02](https://github.com/vibeunion/supacloud/commit/843ec02aadc0bafa2e780ace3bc9ee03ae59dad8))
+
+## [0.46.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.0...delivery-v0.46.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **delivery:** sort candle assets in release manifest allowlist ([#3492](https://github.com/vibeunion/supacloud/issues/3492)) ([0ab8967](https://github.com/vibeunion/supacloud/commit/0ab8967745a24f2c677c41510c2a24a335d7dfd7))
+
+
+### Miscellaneous Chores
+
+* release main ([#3487](https://github.com/vibeunion/supacloud/issues/3487)) ([cd31ea3](https://github.com/vibeunion/supacloud/commit/cd31ea3b47b30e1ba1719558d77e7e990f88e600))
+
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.45.0...delivery-v0.46.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+* **image:** replace ONNX with pure-Rust candle safetensors, static musl release, and split optional pdfium ([#3478](https://github.com/vibeunion/supacloud/issues/3478)) ([191a9de](https://github.com/vibeunion/supacloud/commit/191a9deb19fbcea2faaf6e349b7d8e15d4ac08c8))
+
+## [0.45.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.44.0...delivery-v0.45.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,delivery:** complete Phase-6 Metalama convergence (controller/inherited divorce, SC4039 quickfix, LSP hover, contracts ratchet) ([#3469](https://github.com/vibeunion/supacloud/issues/3469)) ([cabe374](https://github.com/vibeunion/supacloud/commit/cabe3747573c8ff2fcf73d178e6442238f34de14))
+
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.43.0...delivery-v0.44.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler,delivery:** add Metalama contracts, cache invalidation, diff preview, and aspect divorce ([#3461](https://github.com/vibeunion/supacloud/issues/3461)) ([36b3cab](https://github.com/vibeunion/supacloud/commit/36b3cab1e1a33c9ecc03aca2adce750f0b47103e))
+
+## [0.43.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.42.0...delivery-v0.43.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app,delivery:** complete Metalama Phase 4 compile-time AOP & fabric convergence ([#3457](https://github.com/vibeunion/supacloud/issues/3457)) ([c98b9f8](https://github.com/vibeunion/supacloud/commit/c98b9f80feda050e872f5c761479bc04099cdcd0))
+
+## [0.42.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.41.0...delivery-v0.42.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
+
+### Bug Fixes
+
+* **storage,tus,release:** close 8 production storage, TUS, glibc, and web-console release defects ([#3437](https://github.com/vibeunion/supacloud/issues/3437)) ([ccfca8d](https://github.com/vibeunion/supacloud/commit/ccfca8dddc7be1a6c4795f14426bb08119abd394))
+
+## [0.41.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.1...delivery-v0.41.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** production AI gateway data plane with control-plane sync, hexagonal ports, and streaming edge routes ([#3396](https://github.com/vibeunion/supacloud/issues/3396)) ([6668d08](https://github.com/vibeunion/supacloud/commit/6668d08409529d12b55a24863c0be3a68c369b80))
+* **compiler:** add aspect policies, provenance, and conflict quickfix ([#3425](https://github.com/vibeunion/supacloud/issues/3425)) ([c81f5cf](https://github.com/vibeunion/supacloud/commit/c81f5cfa18323c5a7f490cf7602de71b3ed98bbb))
+* **control-bff,opsd,pingap-edge:** support native application runtime deployment and cutover ([#3414](https://github.com/vibeunion/supacloud/issues/3414)) ([0c01df7](https://github.com/vibeunion/supacloud/commit/0c01df742c55125e29641739e2cce4a1e8614b76))
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
 ## [0.40.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.0...delivery-v0.40.1) (2026-12-22)
 
 

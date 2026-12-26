@@ -151,14 +151,14 @@
     <ChevronRight size={14} class="opacity-50" />
     <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{schema}</span>
     <ChevronRight size={14} class="opacity-50" />
-    <TableIcon size={14} class="text-brand" />
+    <TableIcon size={14} class="text-primary" />
     <span class="font-mono text-xs font-semibold tracking-wide text-foreground">{tableName}</span>
   </div>
 
   <div class="mb-2 mt-2 flex flex-wrap items-center justify-between gap-3">
     <div class="flex items-center gap-3">
       <h1 class="text-2xl font-bold">{$t("TableViewer.title")}</h1>
-      <span class="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-0.5 text-xs font-medium text-brand">
+      <span class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
         <ShieldCheck size={12} />
         {$t("TableViewer.readonly_badge")}
       </span>
@@ -168,37 +168,37 @@
         type="button"
         onclick={() => { showCodegen = true; }}
         disabled={loadedColumns.length === 0}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40 disabled:opacity-50"
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 disabled:opacity-50"
       >
-        <Code2 size={13} class="text-brand" />
+        <Code2 size={13} class="text-primary" />
         {$t("Codegen.generate_button")}
       </button>
       <a
         href={sqlHref}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
       >
-        <Code2 size={13} class="text-brand" />
+        <Code2 size={13} class="text-primary" />
         {$t("TableViewer.open_sql")}
       </a>
       <a
         href={resolve("/project/[ref]/database/rls-tester", { ref: projectRef })}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
       >
-        <ShieldCheck size={13} class="text-brand" />
+        <ShieldCheck size={13} class="text-primary" />
         {$t("TableViewer.rls_tester")}
       </a>
       <a
         href={visualizerHref}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
       >
-        <GitFork size={13} class="text-brand" />
+        <GitFork size={13} class="text-primary" />
         {$t("TableViewer.schema_visualizer")}
       </a>
       <a
         href={resolve("/project/[ref]/api", { ref: projectRef })}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
       >
-        <BookOpen size={13} class="text-brand" />
+        <BookOpen size={13} class="text-primary" />
         {$t("TableViewer.api_docs")}
         <ArrowUpRight size={12} class="opacity-60" />
       </a>
@@ -222,7 +222,7 @@
     {:else if tableResource?.name === currentResourceName}
       {#snippet customDefaultRenderer({ value }: { value: unknown })}
         <div class="max-w-[200px] truncate" title={String(value)}>
-          <span class:text-blue-500={typeof value === "number" || typeof value === "boolean"} class:font-mono={typeof value === "number" || typeof value === "boolean"} class:tabular-nums={typeof value === "number" || typeof value === "boolean"} class="text-xs text-foreground">
+          <span class={["text-xs text-foreground", (typeof value === "number" || typeof value === "boolean") && "font-mono tabular-nums text-blue-500"]}>
             {value === null ? "null" : String(value)}
           </span>
         </div>

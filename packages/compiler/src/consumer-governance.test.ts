@@ -28,7 +28,7 @@ export const Result: Record<string, never> = {};
 export class Remove {}
 @Controller("/items")
 export class Items {
-  @Post("/delete", {body: Input, response: Result, contract: {body: "domain", response: "native-json", evidence: "items.test.ts"}})
+  @Post("/delete", {body: Input, responses: { 200: Result }, contract: {body: "domain", response: "native-json", evidence: "items.test.ts"}})
   remove(@Body() body: unknown): Response { return new Response(JSON.stringify(body)); }
 }
 @Module({name: "items", controllers: [Items], commands: [Remove]})

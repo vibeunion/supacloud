@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { resolve } from "$app/paths";
 
@@ -39,8 +42,8 @@
 
   const projectRef = $derived(page.params.ref!);
 
-  const bucketsQuery = useList<Bucket>({ 
-    get resource() { return `v1/storage/${projectRef}/buckets`; } 
+  const bucketsQuery = useList<Bucket>({
+    get resource() { return `v1/storage/${projectRef}/buckets`; }
   });
   const buckets = $derived(Array.isArray(bucketsQuery.data?.data) ? bucketsQuery.data.data : []);
 
@@ -270,21 +273,21 @@
       <div class="p-4 border-b flex items-center justify-between bg-muted/30">
         <h2 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{$t("Storage.buckets")}</h2>
         <div class="flex items-center gap-1">
-          <a href={resolve("/project/[ref]/storage/vectors", { ref: projectRef })} class="p-1 hover:bg-muted rounded transition-colors" title="Vector Buckets"><BrainCircuit size={16} class="text-brand" /></a>
+          <a href={resolve("/project/[ref]/storage/vectors", { ref: projectRef })} class="p-1 hover:bg-muted rounded transition-colors" title="Vector Buckets"><BrainCircuit size={16} class="text-primary" /></a>
           <button onclick={() => showCreateBucket = !showCreateBucket} class="p-1 hover:bg-muted rounded transition-colors" title={$t("Storage.new_bucket")}>
-            <Plus size={16} class="text-brand" />
+            <Plus size={16} class="text-primary" />
           </button>
         </div>
       </div>
 
       {#if showCreateBucket}
-        <div class="p-3 border-b bg-brand/5 space-y-2">
+        <div class="p-3 border-b bg-primary/5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[10px] font-bold text-brand uppercase">{$t("Storage.new_bucket")}</span>
+            <span class="text-[10px] font-bold text-primary uppercase">{$t("Storage.new_bucket")}</span>
             <button onclick={() => showCreateBucket = false} class="text-muted-foreground hover:text-foreground"><X size={12} /></button>
           </div>
-          <input type="text" bind:value={newBucketName} placeholder="bucket-name"
-            class="w-full px-2 py-1.5 text-xs font-mono rounded border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="text" bind:value={newBucketName} placeholder="bucket-name"
+            class="w-full text-xs font-mono" />
           <div class="flex items-center justify-between">
             <label class="flex items-center gap-1.5 text-[10px] cursor-pointer">
               <input type="checkbox" bind:checked={newBucketPublic} class="rounded" /> {$t("Storage.public_access")}
@@ -295,32 +298,32 @@
               <span class="text-[9px] text-muted-foreground">MB</span>
             </div>
           </div>
-          <button onclick={createBucket} disabled={createBucketMutation.isPending}
-            class="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold rounded bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
+          <Button type="button" size="sm" onclick={createBucket} disabled={createBucketMutation.isPending}
+            class="w-full">
             {#if createBucketMutation.isPending}<Loader2 size={10} class="animate-spin" />{:else}<Save size={10} />{/if} {$t("Storage.create")}
-          </button>
+          </Button>
           {#if bucketMsg}
             <div class="text-[10px] {bucketMsg.startsWith('✅') ? 'text-green-700' : 'text-red-600'}">{bucketMsg}</div>
           {/if}
         </div>
       {/if}
-      
+
       <div class="flex-1 overflow-y-auto p-2 space-y-1">
         {#if bucketsQuery.isLoading}
           <div class="flex flex-col items-center justify-center py-12 gap-2 opacity-50">
-            <Loader2 size={16} class="animate-spin text-brand" />
+            <Loader2 size={16} class="animate-spin text-primary" />
             <span class="text-[10px] uppercase tracking-tighter">{$t("Storage.scanning")}</span>
           </div>
         {:else}
           {#each buckets as bucket (bucket.id || bucket.name)}
             <div class="group flex items-center rounded-md transition-all
-              {selectedBucketId === String(bucket.id || bucket.name) ? 'bg-brand/10 text-brand font-medium' : 'hover:bg-muted/50 text-foreground'}">
+              {selectedBucketId === String(bucket.id || bucket.name) ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/50 text-foreground'}">
               <button
                 onclick={() => selectedBucketId = String(bucket.id || bucket.name)}
                 class="min-w-0 flex-1 flex items-center justify-between px-3 py-2 text-sm"
               >
                 <span class="min-w-0 flex items-center gap-2">
-                  <Database size={14} class={selectedBucketId === String(bucket.id || bucket.name) ? 'text-brand' : 'text-muted-foreground'} />
+                  <Database size={14} class={selectedBucketId === String(bucket.id || bucket.name) ? 'text-primary' : 'text-muted-foreground'} />
                   <span class="truncate" title={bucket.name}>{bucketDisplayName(bucket.name)}</span>
                 </span>
                 {#if bucket.public}
@@ -351,21 +354,20 @@
             <span>{$t("Storage.breadcrumb", { values: { bucket: selectedBucketId ?? "" } })}</span>
           </div>
         </div>
-        
+
         <div class="flex items-center gap-2">
           <div class="relative group">
-            <Search size={14} class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground group-focus-within:text-brand transition-colors" />
-            <input 
-              type="text" 
+            <Search size={14} class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary transition-colors" />
+            <Input
+              type="text"
               bind:value={fileSearch}
-              placeholder={$t("Storage.search_files")} 
-              class="pl-9 pr-4 py-1.5 bg-muted/40 border-none rounded-full text-xs focus:ring-1 focus:ring-brand w-48 transition-all"
-            />
+              placeholder={$t("Storage.search_files")}
+              class="pl-9 pr-4 bg-muted/40 border-none rounded-full text-xs w-48 transition-all" />
           </div>
-          <button 
+          <button
             onclick={() => fileInput.click()}
             disabled={uploadMutation.isPending || !selectedBucketId}
-            class="flex items-center gap-2 px-4 py-1.5 bg-brand text-white text-xs font-semibold rounded-full shadow-lg shadow-brand/20 hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 disabled:hover:scale-100"
+            class="flex items-center gap-2 px-4 py-1.5 bg-primary text-primary-foreground text-xs font-semibold rounded-full shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 disabled:hover:scale-100"
           >
             {#if uploadMutation.isPending}
               <Loader2 size={14} class="animate-spin" />
@@ -375,11 +377,11 @@
               <span>{$t("Storage.upload_file")}</span>
             {/if}
           </button>
-          <input 
-            type="file" 
-            bind:this={fileInput} 
-            onchange={handleFileUpload} 
-            class="hidden" 
+          <input
+            type="file"
+            bind:this={fileInput}
+            onchange={handleFileUpload}
+            class="hidden"
           />
         </div>
       </header>
@@ -389,39 +391,39 @@
         <div class="rounded-xl border border-border/50 shadow-sm overflow-hidden bg-background">
           {#if filesQuery.isLoading || (selectedBucketId && !filesQuery.isSuccess && !filesQuery.isError)}
             <div class="py-24 flex flex-col items-center justify-center text-muted-foreground gap-3">
-              <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+              <Loader2 size={32} class="animate-spin text-primary opacity-50" />
               <p class="text-xs font-mono uppercase tracking-widest">{$t("Storage.hydrating_streams")}</p>
             </div>
           {:else}
-            <table class="w-full text-left text-sm">
-              <thead class="bg-muted/10">
-                <tr>
-                  <th class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.name")}</th>
-                  <th class="px-6 py-4 font-medium text-muted-foreground text-right">{$t("Storage.size")}</th>
-                  <th class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.type")}</th>
-                  <th class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.last_modified")}</th>
-                  <th class="px-6 py-4"></th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/50">
+            <Table.Root class="w-full text-left text-sm">
+              <Table.Header class="bg-muted/10">
+                <Table.Row>
+                  <Table.Head class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.name")}</Table.Head>
+                  <Table.Head class="px-6 py-4 font-medium text-muted-foreground text-right">{$t("Storage.size")}</Table.Head>
+                  <Table.Head class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.type")}</Table.Head>
+                  <Table.Head class="px-6 py-4 font-medium text-muted-foreground">{$t("Storage.last_modified")}</Table.Head>
+                  <Table.Head class="px-6 py-4"></Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-border/50">
               {#each visibleFiles as file (file.id || file.name)}
-                  <tr class="hover:bg-muted/10 group transition-colors">
-                    <td class="px-6 py-4">
+                  <Table.Row class="hover:bg-muted/10 group transition-colors">
+                    <Table.Cell class="px-6 py-4">
                       <div class="flex items-center gap-3">
-                        <div class="w-8 h-8 rounded flex items-center justify-center bg-brand/5 text-brand">
+                        <div class="w-8 h-8 rounded flex items-center justify-center bg-primary/5 text-primary">
                           <Folder size={16} />
                         </div>
-                        <button onclick={() => previewFile(file)} class="font-medium group-hover:text-brand transition-colors text-left">
+                        <button onclick={() => previewFile(file)} class="font-medium group-hover:text-primary transition-colors text-left">
                           {file.name}
                         </button>
                       </div>
-                    </td>
-                    <td class="px-6 py-4 text-right text-muted-foreground tabular-nums">{file.size}</td>
-                    <td class="px-6 py-4">
+                    </Table.Cell>
+                    <Table.Cell class="px-6 py-4 text-right text-muted-foreground tabular-nums">{file.size}</Table.Cell>
+                    <Table.Cell class="px-6 py-4">
                       <span class="text-xs px-2 py-0.5 bg-muted rounded text-muted-foreground">{file.type}</span>
-                    </td>
-                    <td class="px-6 py-4 text-muted-foreground tabular-nums">{new Date(String(file.updated)).toLocaleString()}</td>
-                    <td class="px-6 py-4 text-right">
+                    </Table.Cell>
+                    <Table.Cell class="px-6 py-4 text-muted-foreground tabular-nums">{new Date(String(file.updated)).toLocaleString()}</Table.Cell>
+                    <Table.Cell class="px-6 py-4 text-right">
                       <div class="flex items-center justify-end gap-1 text-muted-foreground">
                         <button onclick={() => previewFile(file)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.preview_file")}>
                           <Eye size={15} />
@@ -436,12 +438,12 @@
                           <Trash2 size={15} />
                         </button>
                       </div>
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
-            
+              </Table.Body>
+            </Table.Root>
+
             {#if visibleFiles.length === 0}
               <div class="py-24 flex flex-col items-center justify-center text-muted-foreground">
                 <Folder size={48} class="mb-4 opacity-20" />

@@ -108,7 +108,7 @@ pub fn parse_control_plane_guard(
 pub struct InitDbConfig {
     pub database_url: String,
     pub secrets_encryption_key: Option<String>,
-    pub legacy_secrets_encryption_key: Option<String>,
+    pub previous_secrets_encryption_key: Option<String>,
     pub master_token: Option<String>,
     pub auth_runtime_owner_ref: Option<String>,
     pub initialize_storage_schema: bool,
@@ -163,7 +163,7 @@ impl InitDbConfig {
             validate_secrets_encryption_key(sec_key, master_token.as_deref())
                 .map_err(InitDbError::Config)?;
         }
-        let legacy_secrets_encryption_key = std::env::var("LEGACY_SECRETS_ENCRYPTION_KEY")
+        let previous_secrets_encryption_key = std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS")
             .ok()
             .filter(|s| s.len() >= 32);
         let auth_runtime_owner_ref = std::env::var("SUPACLOUD_AUTH_RUNTIME_OWNER_REF")
@@ -185,7 +185,7 @@ impl InitDbConfig {
         Ok(Self {
             database_url,
             secrets_encryption_key,
-            legacy_secrets_encryption_key,
+            previous_secrets_encryption_key,
             master_token,
             auth_runtime_owner_ref,
             initialize_storage_schema,
@@ -522,7 +522,7 @@ pub async fn init_control_plane_database(cfg: &InitDbConfig) -> Result<InitDbRep
             backfill_opaque_keys_and_scrub_plaintext(
                 &tx,
                 sec_key,
-                cfg.legacy_secrets_encryption_key.as_deref(),
+                cfg.previous_secrets_encryption_key.as_deref(),
             )
             .await?
         } else {

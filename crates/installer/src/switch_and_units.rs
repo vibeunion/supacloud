@@ -199,19 +199,22 @@ pub fn render_systemd_service_units(
 
     for (unit_name, desc, bin_name, env_file) in services {
         let extra_env_file = if env_file == "data-gateway.env" {
-            format!("EnvironmentFile=-{}\n", etc_dir.join("management-api.env").display())
+            format!(
+                "EnvironmentFile=-{}\n",
+                etc_dir.join("management-api.env").display()
+            )
         } else {
             String::new()
         };
-        let (extra_service_lines, extra_rw_paths) =
-            if unit_name == "supacloud-data-gateway.service" {
-                (
+        let (extra_service_lines, extra_rw_paths) = if unit_name == "supacloud-data-gateway.service"
+        {
+            (
                     "Environment=SUPACLOUD_TUS_SPOOL_DIR=/var/lib/supacloud/tus-spool\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE\n",
                     " -/var/supacloud -/data/storage",
                 )
-            } else {
-                ("", "")
-            };
+        } else {
+            ("", "")
+        };
         let unit_body = format!(
             "[Unit]\nDescription={desc}\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n\
              [Service]\nType=simple\n{extra_env_file}EnvironmentFile=-{}\nExecStart={}\nRestart=always\nRestartSec=2s\n\
@@ -367,9 +370,6 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
                         opts.opt_dir = PathBuf::from(require_arg_value(args, i, "--opt-dir")?);
                         i += 2;
                         continue;
-                    }
-                    "--migrate-legacy-supabase-compose" => {
-                        opts.migrate_legacy_supabase_compose = true;
                     }
                     "--dry-run" => {
                         dry_run = true;
@@ -581,23 +581,6 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&plan).unwrap_or_default()
-            );
-            Ok(0)
-        }
-        "container-entrypoint" => {
-            let migration_path = std::env::var("LEGACY_SECRETS_MIGRATION_FILE")
-                .unwrap_or_else(|_| "/run/secrets/supacloud-legacy-secrets-migration".to_owned());
-            let consumed = crate::pg_tune_and_entrypoint::consume_legacy_secret_migration_file(
-                Path::new(&migration_path),
-            )?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "ok": true,
-                    "migrationFile": migration_path,
-                    "legacyKeyConsumed": consumed.is_some(),
-                }))
-                .unwrap_or_default()
             );
             Ok(0)
         }

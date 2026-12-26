@@ -1,6 +1,6 @@
 /**
  * Zero-eval static single-pass JSON response serializer + validator codegen
- * for `@supacloud/compiler`, `@supacloud/host`, and `@supacloud/elysia`.
+ * for `@supacloud/compiler` and `@supacloud/host`.
  *
  * Eliminates the dual-pass overhead of running a TypeBox response validator
  * followed by `JSON.stringify(output)` (and `Value.Clean(structuredClone)` when

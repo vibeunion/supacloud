@@ -91,11 +91,11 @@ export function checkStrictGovernance(root: string): string[] {
     }
   }
 
-  const compatibility = readJson(resolve(root, "packages/elysia/compatibility.json"));
-  const compatibilityPackages = record(compatibility["packages"]);
-  const effectVersion = compatibilityPackages?.["effect"];
+  const hostManifest = readJson(resolve(root, "packages/host/package.json"));
+  const hostDependencies = record(hostManifest["dependencies"]);
+  const effectVersion = hostDependencies?.["effect"];
   if (effectVersion !== "4.2.1") {
-    problems.push("packages/elysia/compatibility.json must pin Effect to 4.2.1.");
+    problems.push("packages/host/package.json must pin Effect to 4.2.1.");
   }
 
   const packagesRoot = resolve(root, "packages");

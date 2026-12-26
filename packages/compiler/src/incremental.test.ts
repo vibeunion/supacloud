@@ -239,7 +239,7 @@ export class CaseController {
   @Post("/:caseId/accept", {
     body: CreateCaseBody,
     params: AcceptParams,
-    response: AcceptResult,
+    responses: { 200: AcceptResult },
     command: AcceptCaseCommand,
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })
@@ -404,7 +404,7 @@ export class CaseController {
   @Post("/:caseId/accept", {
     body: CreateCaseBody,
     params: AcceptParams,
-    response: AcceptResult,
+    responses: { 200: AcceptResult },
     command: AcceptCaseCommand,
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })
@@ -480,7 +480,7 @@ export class CaseController {
   @Post("/:caseId/accept", {
     body: CreateCaseBody,
     params: AcceptParams,
-    response: AcceptResult,
+    responses: { 200: AcceptResult },
     command: AcceptCaseCommand,
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })

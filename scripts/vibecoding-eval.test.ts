@@ -272,6 +272,8 @@ test("vibecoding-agent-driver builds prompt, resolves adapters, and supports --d
   });
   expect(prompt).toContain("day0_init_and_first_slice");
   expect(prompt).toContain("app_generate_slice");
+  expect(prompt).toContain("Prove empirically");
+  expect(prompt).toContain("Fix Root Cause First");
   expect(prompt).toContain("SC4020 missing transaction capability");
 
   expect(resolveAdapterCommand("claude", prompt).bin).toBe("claude");

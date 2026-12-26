@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
   import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
@@ -100,18 +102,18 @@
       {#key `${projectRef}-${tableListEpoch}`}
         {#snippet tableNameRenderer({ value, record }: { value: unknown, record: Record<string, unknown> })}
           <div class="flex items-center gap-2">
-            <TableProperties size={14} class="text-brand" />
+            <TableProperties size={14} class="text-primary" />
             <a href={resolve(
               "/project/[ref]/tables/[schema]/[table_name]",
               tableRowsRouteParams(projectRef, String(record.table_schema), String(value)),
-            )} class="font-mono font-medium text-sm text-foreground hover:text-brand hover:underline transition-colors block py-1">
+            )} class="font-mono font-medium text-sm text-foreground hover:text-primary hover:underline transition-colors block py-1">
               {String(value ?? "")}
             </a>
           </div>
         {/snippet}
 
         {#snippet schemaRenderer({ value }: { value: unknown })}
-          <span class="px-2 py-0.5 bg-brand/10 text-brand text-[10px] rounded-full uppercase font-medium tracking-wider">
+          <span class="px-2 py-0.5 bg-primary/10 text-primary text-[10px] rounded-full uppercase font-medium tracking-wider">
             <span title={String(value)}>{schemaLabel(value)}</span>
           </span>
         {/snippet}
@@ -121,7 +123,7 @@
         {/snippet}
 
         {#snippet rowsRenderer({ value }: { value: unknown })}
-          {@const count = normalizeRowEstimate(value)}
+          {let count = $derived(normalizeRowEstimate(value))}
           <span class="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
             {count === null ? "—" : $t("Tables.estimated_rows", { values: { count } })}
           </span>
@@ -142,24 +144,26 @@
       <form class="p-5 space-y-4" onsubmit={(event) => { event.preventDefault(); submitTable(); }}>
         <label class="block space-y-1.5">
           <span class="text-xs font-medium text-muted-foreground">{$t("Tables.table_name")}</span>
-          <input bind:value={tableName} required maxlength="63" pattern="[A-Za-z_][A-Za-z0-9_]*" class="w-full px-3 py-2 rounded-md border bg-background text-sm font-mono" placeholder="orders" autocomplete="off" />
+          <Input bind:value={tableName} required maxlength={63} pattern="[A-Za-z_][A-Za-z0-9_]*" class="w-full text-sm font-mono" placeholder="orders" autocomplete="off" />
         </label>
 
         <div class="space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium text-muted-foreground">{$t("Tables.columns")}</span>
-            <button type="button" onclick={addColumn} disabled={columns.length >= 64} class="inline-flex items-center gap-1 text-xs text-brand hover:underline disabled:opacity-50 disabled:no-underline">
+            <button type="button" onclick={addColumn} disabled={columns.length >= 64} class="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50 disabled:no-underline">
               <Plus size={13} /> {$t("Tables.add_column")}
             </button>
           </div>
           {#each columns as column, index (column)}
             <div class="grid grid-cols-[minmax(0,1fr)_112px_auto] gap-2 items-center">
-              <input bind:value={column.name} required maxlength="63" pattern="[A-Za-z_][A-Za-z0-9_]*" class="min-w-0 px-2.5 py-2 rounded-md border bg-background text-xs font-mono" aria-label={$t("Tables.column_name_aria", { values: { index: index + 1 } })} />
-              <select value={column.type} onchange={(event) => updateColumnType(index, event.currentTarget.value as TableColumnType)} class="px-2 py-2 rounded-md border bg-background text-xs font-mono" aria-label={$t("Tables.column_type_aria", { values: { index: index + 1 } })}>
-                {#each tableColumnTypes as type (type)}
-                  <option value={type}>{$t(`Tables.type_${type.replaceAll(" ", "_")}`)}</option>
-                {/each}
-              </select>
+              <Input bind:value={column.name} required maxlength={63} pattern="[A-Za-z_][A-Za-z0-9_]*" class="min-w-0 text-xs font-mono" aria-label={$t("Tables.column_name_aria", { values: { index: index + 1 } })} />
+              <NativeCustomizableSelect
+                value={column.type}
+                onchange={(next) => updateColumnType(index, next as TableColumnType)}
+                ariaLabel={$t("Tables.column_type_aria", { values: { index: index + 1 } })}
+                options={tableColumnTypes.map((type) => ({ value: type, label: $t(`Tables.type_${type.replaceAll(" ", "_")}`) }))}
+                class="font-mono text-xs"
+              />
               {#if index === 0}
                 <span class="text-[10px] text-muted-foreground whitespace-nowrap">{$t("Tables.primary_key")}</span>
               {:else}
@@ -181,7 +185,7 @@
             {formError || createTableMutation.error?.message}
           </div>
         {/if}
-        <button disabled={createTableMutation.isPending || !tableName.trim() || columns.some((column) => !column.name.trim())} class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-brand text-white text-sm font-medium disabled:opacity-50">
+        <button disabled={createTableMutation.isPending || !tableName.trim() || columns.some((column) => !column.name.trim())} class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50">
           {#if createTableMutation.isPending}
             <Loader2 size={14} class="animate-spin" />
           {:else}

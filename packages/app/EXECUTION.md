@@ -1,22 +1,19 @@
 # Portable application execution / 独立应用执行管线
 
 `@supacloud/app/execution` is an opt-in, transport-neutral entry point. It does not
-load Elysia, Angular, TypeBox or a reflection container. Existing compiler-emitted
-`aspectPipeline` functions and the `@supacloud/elysia` root API remain supported.
+load an HTTP framework, Angular, TypeBox or a reflection container. Existing compiler-emitted
+`aspectPipeline` functions and the `@supacloud/host` root API remain supported.
 This is an additive migration path, not a replacement compiler or a new DI framework.
 
 ## Keep the two boundaries separate
 
 | Boundary | Responsibility |
 | --- | --- |
-| Elysia native Plugin / Macro / lifecycle | HTTP validation, HTTP context extraction, rate limits, response mapping and access telemetry |
+| Native `@supacloud/host` (`Bun.serve`) | HTTP AOT validation/decoding, context extraction, rate limits, response serialization and access telemetry |
 | Application execution | Authorization and project binding, receipt replay, transaction boundaries, command audit, module/command aspects |
 | Durable adapters and scheduler | Persistent receipts, atomic database work, external-effect reconciliation, explicitly configured retry policies |
 
-Elysia stays pinned to **`2.0.0-rc.9`** in the adapter. Use Elysia 2 object-style
-`.macro({ ... })`, `derive` rather than `resolve`, string hook scopes such as
-`"plugin"`, and `.post(path, options, handler)`. Do not copy 1.x lifecycle APIs.
-There is deliberately no replacement HTTP abstraction or decorator dependency.
+`@supacloud/host` executes directly on native `Bun.serve({ routes })` and Web Standard `Request` / `Response` with zero third-party HTTP framework dependency. There is deliberately no reflection container or runtime decorator framework.
 
 ## Reuse one application executor
 
@@ -25,7 +22,7 @@ import {
   createCommandPipeline,
   type CommandPipelineGovernance,
 } from '@supacloud/app/execution'
-import { createApplication } from '@supacloud/elysia'
+import { createApplication } from '@supacloud/host'
 
 // Construct these ports at the composition root. The authorizer must verify
 // the principal and project binding for every call, including receipt replays.
@@ -76,7 +73,7 @@ import { composeAspects } from '@supacloud/app/execution'
 
 const aspects = composeAspects(
   async (context, next) => {
-    // Explicit application behavior; no Elysia Context is required.
+    // Explicit application behavior; no HTTP framework context is required.
     const result = await next()
     return result
   },
@@ -117,22 +114,22 @@ business aspects inside their transaction; outer HTTP formatting is separate.
 
 SupaCloud follows Micronaut for compile-time AOP/DI architecture, NestJS for
 feature module organization, and Angular for DI semantics. Its own declarations
-target the existing Elysia host and static factories. It does not accept
+target the native `@supacloud/host` runtime and static factories. It does not accept
 those frameworks' decorators or provide their full runtime compatibility.
 The generated execution plan is inspection metadata; the request path uses the
 already generated invokers and pipelines, without reflection, `Proxy`, or runtime
 pointcut discovery.
 
-| Framework feature | Compile-time representation | Elysia/runtime boundary |
+| Framework feature | Compile-time representation | `@supacloud/host` runtime boundary |
 | --- | --- | --- |
-| Nest module/provider graph | `ApplicationGraph`, topological module order, static provider factories | Elysia receives compiled module descriptors |
-| Nest controller/decorator routes | compiled route descriptor and direct invoker | Elysia plugin registers routes and lifecycle hooks |
-| Nest guard / Adonis middleware | explicit HTTP policy declarations and command permissions | native Elysia hooks and authorization adapters |
+| Nest module/provider graph | `ApplicationGraph`, topological module order, static provider factories | `@supacloud/host` receives compiled module descriptors |
+| Nest controller/decorator routes | compiled route descriptor and direct positional invoker | `Bun.serve` router mounts static & parameterized routes |
+| Nest guard / Adonis middleware | explicit HTTP policy declarations and command permissions | `createHttpPolicySuite` and authorization adapters |
 | Nest interceptor / Adonis hooks | module, route, command, and job `around(context, next)` aspects | one generated pipeline call |
-| Nest pipes / Adonis validators | input/output schemas and parameter transforms | Elysia validates and maps the HTTP value |
-| Nest exception filters | declared response/error contracts | adapter error mapper and Elysia `onError` handle runtime errors |
+| Nest pipes / Adonis validators | static AOT TypeBox validators, HTTP decoders, and single-pass serializers | `@supacloud/host` executes compiled decoders/validators |
+| Nest exception filters | declared response/error contracts | Effect error mappings and `errorMapper` handle runtime errors |
 | Nest lifecycle hooks / Adonis boot hooks | generated initialize/destroy plans | application startup and teardown |
-| Nest custom providers | constructor-injection factory, value/factory/existing provider descriptors | Elysia composition root supplies external tokens |
+| Nest custom providers | constructor-injection factory, value/factory/existing provider descriptors | composition root supplies external tokens |
 | Nest jobs / Adonis queues | compiled job descriptor with scope, timeout, attempts and idempotency | durable scheduler owns delivery and retry |
 
 The compiler may reject an incomplete declaration, but it must not claim runtime
@@ -144,7 +141,7 @@ Angular supplies DI semantics for the runtime application API. Compiled server
 factories use explicit constructor calls without an injector on the HTTP path.
 The compiled environment scopes have no Angular element-injector tree; `@Host()`
 does not introduce a DOM boundary. Angular Router metadata such as `canMatch` is
-not automatically executable by the Elysia adapter. Use its supported HTTP policy
+not automatically executable by `@supacloud/host`. Use its supported HTTP policy
 contract for HTTP checks and the command executor for business authorization.
 
 Validation, generated factories and manifests share one static dependency resolver.
@@ -158,11 +155,11 @@ Multi contributions complete in declaration order before consumers, aliases pres
 identity, and repeated destruction runs owned hooks once. See the supported
 [DI profile and migration](../../docs/architecture/static-aop.md#已实施的静态服务端-di-语义).
 
-Generated modules also contain a static `registerRoutes(register)` callback. The
-Elysia adapter requires this callback for modules with HTTP routes and does not
+Generated modules also contain a static `registerRoutes(register)` callback.
+`@supacloud/host` requires this callback for modules with HTTP routes and does not
 fall back to traversing `controllers[].routes[]`. If a custom descriptor reports
-`COMPILED_ROUTE_REGISTRATION_REQUIRED`, upgrade compiler and adapter together and
-recompile. See the [route registration migration](../elysia/README.md#static-route-registration-migration).
+`COMPILED_ROUTE_REGISTRATION_REQUIRED`, upgrade `@supacloud/compiler` and `@supacloud/host` together and
+recompile. See [static route registration migration](../host/README.md#static-route-registration-migration).
 
 ## Versioned compilation contract
 
@@ -177,7 +174,7 @@ pack and manifest use the same execution-stage calculation.
 Routes with an explicit command binding have `commandBoundary: "route"`.
 Feature routes that invoke a command inside their handler have
 `commandBoundary: "handler"`; their HTTP stages do not claim that authorization
-wraps the entire handler. Elysia host options can add hooks or force a pipeline.
+wraps the entire handler. Host options can bind HTTP policies or explicit command pipelines.
 Guards and resolvers recorded as metadata do not become executable HTTP hooks.
 
 Delivery rendering calls `validateExecutionManifest(plan, commandCapabilities)`
@@ -236,29 +233,24 @@ settled promise unless the application explicitly includes it in that promise.
 
 `onExecution` / `ExecutionObserver` remains best-effort metadata-only telemetry.
 Observers cannot change the result. Request bodies, credentials, results and error
-objects are not emitted. The Elysia adapter re-exports the same portable telemetry
-implementation while retaining its previous import paths.
+objects are not emitted. `@supacloud/host` re-exports the same portable telemetry
+implementation.
 
 ## Verification
 
 ```sh
-bun run scripts/build-command-dependencies.ts elysia
-cd packages/elysia
-bun install --frozen-lockfile
-bun run typecheck
-bun run typecheck:test
-bun run test:conformance
+cd packages/host
+bun test
 ```
 
-`test:conformance` includes the native Elysia 2 Macro integration, compiled-command
-integration, portable execution behavioral tests and dependency-free bundle test.
-Existing adapter and compiler suites should also pass before merging.
+`packages/host` covers `Bun.serve` AOT fast paths, compiled-command
+integration, portable execution behavioral tests and zero-eval bundle checks.
+Focused compiler suites should also pass before merging.
 
 ## 中文实施边界
 
-本次新增可直接调用的应用层执行入口，并复用现有 `commandExecutor` 和编译产物契约。
-应用执行入口不依赖 Elysia；Elysia 2 只处理 HTTP 宿主职责。没有引入 Nestelia、
-反射容器或新的装饰器框架，也没有改写现有编译器生成链。
+应用层执行入口复用 `commandExecutor` 与静态编译产物契约，运行期完全基于原生 `Bun.serve`（`@supacloud/host`，零第三方 HTTP 框架依赖）。
+没有引入反射容器或新的装饰器框架，也没有改写静态代码生成链。
 
 事务、幂等、审计、项目身份绑定仍由明确配置的适配器和授权器负责；它们不是自动获得的能力。
 现有使用 `commandGovernance` 的应用不会被自动迁移。需要跨 HTTP、任务、Workflow 复用时，
@@ -266,8 +258,8 @@ Existing adapter and compiler suites should also pass before merging.
 
 ## Default Host & Standalone Binary Baseline (2026-12)
 
-- **Primary Default Host & Pure `bun-native` Tiered Governance**: `@supacloud/compiler` defaults `hostTarget` to `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) with `omitRuntimeSchemas: true`. Projects select between `aotProfile: "balanced"` (L1 default: static AOT fast paths with warn-only per-route zero-eval `typebox/value` fallback) and `aotProfile: "strict"` (L2 Pure-AOT: `requireStaticAot: true` + `pureAot: true` Stage-1 `--define __SUPACLOUD_PURE_AOT__=true` tree-shaking); configuring `aotProfile` strictly forbids `"elysia"` and `legacyAllowRuntimeEval`.
-- **Platform-Controlled Delivery Tiers (`AotDeliveryTier`)**: Canonical source of truth remains Stage-1 `DeliveryObject` (`bundle/index.js + objectId + digest`); Stage-2 `compileDerivedDeliveryBinary` (`supacloud-compiler derive-binary --tier <l1-balanced|l2-strict|l3-native-aot>`) pre-verifies SHA-256 + zero-eval + zero-Elysia + no dynamic `import()` + no native addons before running pinned Bun in an isolated scrubbed temp directory (`l1-balanced`: `--compile --bytecode --trim --format=esm` preserving JSC FTL JIT; `l2-strict`: `--compile --bytecode --trim --format=esm --define __SUPACLOUD_PURE_AOT__=true`; `l3-native-aot`: `--compile --aot --trim --define __SUPACLOUD_PURE_AOT__=true`, same-ABI only).
+- **Primary Default Host & Three-Step `.NET PublishAot` Governance**: `@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) exclusively with `omitRuntimeSchemas: true`. Projects configure `publishAot: false` (default / `aotProfile: "compatible"`: static AOT fast paths with warn-only per-route zero-eval `typebox/value` fallback for JSC FTL JIT), `publishAot: "compatible"` (`aotProfile: "aot-compatible"`), or `publishAot: true` (`aotProfile: "strict"`: `requireStaticAot: true` + `pureAot: true` Stage-1 `--define __SUPACLOUD_PURE_AOT__=true` tree-shaking + `bundle/index.aot.ts` + `bun check --aot` analysis while keeping local `dev` on Bun JIT); `hostTarget`, `aotProfile: "balanced"`, and `legacyAllowRuntimeEval` are retired and rejected by schema validation.
+- **Two-Mode Delivery (`AotDeliveryTier` & `opsd` Shared Runtime)**: Canonical source of truth remains Stage-1 `DeliveryObject` (`bundle/index.js + objectId + digest`); standalone `compileDerivedDeliveryBinary` (`supacloud-compiler derive-binary --tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) pre-verifies SHA-256 + zero-eval + zero-Elysia + no dynamic `import()` + no native addons inside an isolated scrubbed sandbox (`compatible`: `--compile --bytecode --trim --format=esm` preserving JSC FTL JIT; `native-aot`: `--compile --aot --trim --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true`, same-ABI only, with optional `--invariant-globalization` / `--trim-locales`, `--external-sourcemap`, `--pgo-auto`, or `--no-compile-runtime`). On multi-tenant `opsd` hosts, `js-bundle` runs directly on the shared host Bun runtime with FTL JIT, `native-aot` compiles `--compile --aot --no-compile-runtime` (omitting `--trim`) executed via `bun --aot-program-file <artifact>`, and control-plane config `delivery_tier: "auto"` promotes only after `opsd` cross-verifies `bundle/aot.json` (`pureAotCompatible: true`) against the zero-eval/fallback scanner and Bun >= `1.5.0`. Third-party zero-eval shims stay closed in `KNOWN_ZERO_EVAL_PACKAGE_SHIMS` (`function-bind`, `zod` v4 jitless), while incompatible packages are gated by `SC4108` (`error` under `publishAot: true`, `warn` under `publishAot: false`).
 - **Three-Track Data Plane**: (1) frozen constant `Bun.sql` infrastructure templates (`COMMAND_LEDGER_SQL`, `BUN_SESSION_SQL`, `PGMQ_SQL`) inside `@supacloud/db` (`DATABASE_PREPARE=false` supported for PgBouncer transaction pooling); (2) standard `@supabase/supabase-js` CRUD via Rust `data-gateway` / Postrust + PostgreSQL RLS (PG19 baseline with PG18 compatibility); (3) server-side complex `@Command` via `@supacloud/db-zenstack` (`BunPostgresDialect`, sole ZenStack adapter, explicit `BUN_SQL_CURSOR_STREAMING_UNSUPPORTED` boundary).
 
 ### AOT Fast-Path, pureAot Tree-Shaking & Single-RTT Session GUCs (Waves A–E)

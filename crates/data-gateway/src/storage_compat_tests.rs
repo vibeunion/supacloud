@@ -261,9 +261,15 @@ async fn persisted_tus_upload_survives_restart_reconciles_offset_and_omits_plain
         .tus_uploads
         .get(upload_id)
         .expect("persisted TUS session must hydrate across restart");
-    assert_eq!(recovered.offset, 6, "offset must reconcile to actual .part byte length");
+    assert_eq!(
+        recovered.offset, 6,
+        "offset must reconcile to actual .part byte length"
+    );
     assert_eq!(recovered.total_size, 11);
-    assert_eq!(recovered.state, "pending", "crashed writing state must reset to pending");
+    assert_eq!(
+        recovered.state, "pending",
+        "crashed writing state must reset to pending"
+    );
     assert!(recovered.authorization.is_none());
     assert!(recovered.apikey.is_none());
 }

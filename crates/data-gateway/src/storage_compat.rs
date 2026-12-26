@@ -31,11 +31,11 @@ use supacloud_runtime_core::proxy_stream::{
 
 #[path = "storage_compat_tus.rs"]
 mod tus;
-pub use tus::{tus_create, tus_delete, tus_head, tus_options, tus_patch};
 #[cfg(test)]
 use tus::{
     meta_path_for_spool_path, parse_tus_metadata, persist_tus_upload_meta, TusWriteLeaseGuard,
 };
+pub use tus::{tus_create, tus_delete, tus_head, tus_options, tus_patch};
 
 const TUS_VERSION: &str = "1.0.0";
 /// Maximum bytes accepted by a single TUS `PATCH` request (64 MiB).

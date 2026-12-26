@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { buildContractManifest } from "./contract-manifest";
 import type { ApplicationGraph } from "./types";
 
-test("contract manifest preserves status-aware response schemas without removing legacy fields", () => {
+test("contract manifest emits status-aware responseSchemas without legacy responseSchema", () => {
   const graph: ApplicationGraph = {
     externalTokens: [],
     modules: [{
@@ -27,7 +27,6 @@ test("contract manifest preserves status-aware response schemas without removing
           path: "/",
           handler: "create",
           idempotency: "required",
-          response: "CreatedOrder",
           responses: {
             "201": "CreatedOrder",
             "409": "OrderConflict",
@@ -40,12 +39,12 @@ test("contract manifest preserves status-aware response schemas without removing
   const manifest = buildContractManifest(graph, { client: true, openapi: true, permissions: true });
   expect(manifest.routes).toEqual([expect.objectContaining({
     idempotency: "required",
-    responseSchema: "CreatedOrder",
     responseSchemas: {
       "201": "CreatedOrder",
       "409": "OrderConflict",
     },
   })]);
+  expect("responseSchema" in (manifest.routes[0] ?? {})).toBe(false);
 });
 
 test("contract manifest preserves tenant boundaries for commands and queries", () => {

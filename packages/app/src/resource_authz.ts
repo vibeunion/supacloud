@@ -17,6 +17,13 @@ import {
   resolveAuthorization as supauthResolveAuthorization,
   type AuthorizationContext as SupAuthContext,
 } from "@supauth/authorization-core";
+import {
+  defineInjectableAspectFactory,
+  defineStaticAspect,
+  type Aspect,
+  type InjectableAspectFactory,
+  type StaticAspectMeta,
+} from "./aspect";
 import type {
   CommandRuntimeAuthorizer,
   CommandRuntimeDescriptor,
@@ -1055,6 +1062,139 @@ export function createCommandAuthzAuthorizer<
     }
   };
 }
+
+export interface RebacGuardAspectConfig extends ResourcePermissionGuardOptions {
+  /** ReBAC resource domain type (e.g. `"case"`). May be cascaded from Fabric / `@Controller` via `optionsStrategy: "merge"`. */
+  readonly domainType?: string;
+  /** Required `resource:action` permission token. Falls back to pre-frozen `context.target?.permission` when omitted at the operation tier. */
+  readonly permission?: string;
+  /** Parameter key extracted from `context.input` (`params` / `body` / `query` or flat object). Defaults to `"id"`. */
+  readonly resourceParam?: string;
+  /** Optional explicit static domain ID (e.g. `"*"` for domain-wide duty-scope check) bypassing input extraction. */
+  readonly staticDomainId?: string;
+  /** Optional error code override when access is denied (403). */
+  readonly forbiddenCode?: string;
+  /** Mutable `context.scope` property name receiving the resolved `AuthzGuardOutcome` (default: `"authz"`). */
+  readonly scopeKey?: string;
+}
+
+const REBAC_GUARD_STATIC_META: StaticAspectMeta = Object.freeze({
+  effectKind: "guard",
+  role: "authz",
+  optionsStrategy: "merge",
+  inheritable: true,
+  eligibility: Object.freeze({
+    requireAuth: true,
+    forbidInsideTransaction: true,
+  }),
+});
+
+/**
+ * Extracts a ReBAC resource identifier from an operation aspect input (`params`,
+ * `body`, `query`, or flat object for `@Job`/direct inputs), or returns the
+ * configured `staticDomainId` when explicitly declared.
+ */
+export function extractRebacDomainIdFromAspectInput(
+  input: unknown,
+  resourceParam = "id",
+  staticDomainId?: string,
+): string {
+  if (typeof staticDomainId === "string" && staticDomainId.trim()) {
+    return staticDomainId.trim();
+  }
+  if (!isRecord(input)) return "";
+  const paramKey = resourceParam.trim() || "id";
+  for (const slot of ["params", "body", "query"] as const) {
+    const container = input[slot];
+    if (isRecord(container)) {
+      const value = container[paramKey];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+  const direct = input[paramKey];
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  return "";
+}
+
+/**
+ * Creates a compile-time-compatible static ReBAC guard aspect backed by an
+ * `AuthzExplainPort` (single-roundtrip `supacloud_explain_access`).
+ *
+ * Uses `effectKind: "guard"`, `role: "authz"`, `optionsStrategy: "merge"`,
+ * `inheritable: true`, and rejects transactional `@Command` or `auth: "public"`
+ * targets at compile time (`SC4035`). Durable write commands continue to be
+ * authorized by `CommandAuthorizer` + PostgreSQL RLS.
+ */
+export function createRebacGuardAspect(
+  port: AuthzExplainPort,
+  config: RebacGuardAspectConfig = {},
+): Aspect {
+  const guard = createResourcePermissionGuard(port, config);
+  const configuredDomainType = config.domainType?.trim() ?? "";
+  const configuredPermission = config.permission?.trim() ?? "";
+  const resourceParam = config.resourceParam?.trim() || "id";
+  const scopeKey = config.scopeKey?.trim() || "authz";
+
+  return defineStaticAspect(REBAC_GUARD_STATIC_META, async (context, next) => {
+    const domainType = configuredDomainType;
+    const permissionName = configuredPermission || context.target?.permission?.trim() || "";
+    if (!domainType) {
+      throw new AuthzInputInvalidError("rebacGuardAspect requires a non-empty domainType");
+    }
+    if (!permissionName) {
+      throw new AuthzInputInvalidError(
+        "rebacGuardAspect requires a non-empty permission (via config.permission or operation permission)",
+      );
+    }
+
+    const domainId = extractRebacDomainIdFromAspectInput(
+      context.input,
+      resourceParam,
+      config.staticDomainId,
+    );
+    const requestId =
+      context.request?.headers.get("x-request-id")
+      ?? (isRecord(context.scope) && typeof context.scope["requestId"] === "string"
+        ? context.scope["requestId"]
+        : undefined);
+
+    const outcome = await guard({
+      permission: permissionName,
+      domainType,
+      domainId,
+      ...(requestId !== undefined ? { requestId } : {}),
+      ...(config.forbiddenCode !== undefined ? { forbiddenCode: config.forbiddenCode } : {}),
+    });
+
+    if (isRecord(context.scope) && !Object.isFrozen(context.scope)) {
+      (context.scope as Record<string, unknown>)[scopeKey] = outcome;
+    }
+
+    return await next();
+  });
+}
+
+/**
+ * Compile-time injectable ReBAC guard aspect factory (`[AuthorizeRelation]` +
+ * `[IntroduceDependency]` equivalent).
+ *
+ * Statically injects `RESOURCE_AUTHZ_EXPLAIN_PORT` at application scope, supports
+ * 6-tier `optionsStrategy: "merge"` configuration cascading (`defaultAspects` ->
+ * `fabrics` -> `moduleFabric` -> `inherited` -> `@Controller` -> operation), and
+ * unrolls monomorphically on non-command routes and `@Job` boundaries.
+ */
+export const rebacGuardAspect: InjectableAspectFactory<
+  RebacGuardAspectConfig,
+  readonly [typeof RESOURCE_AUTHZ_EXPLAIN_PORT]
+> = defineInjectableAspectFactory(
+  {
+    ...REBAC_GUARD_STATIC_META,
+    deps: [RESOURCE_AUTHZ_EXPLAIN_PORT],
+    scope: "application",
+  },
+  (config: RebacGuardAspectConfig, port: AuthzExplainPort) =>
+    createRebacGuardAspect(port, config),
+);
 
 /**
  * Validates and normalizes the JSONB output of `supacloud_batch_check_access`,

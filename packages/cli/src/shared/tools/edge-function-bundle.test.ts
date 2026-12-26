@@ -51,16 +51,13 @@ test("keeps Bun builtins available", async () => {
     }
 });
 
-test("enforces zero-eval by default and records legacyAllowEval opt-out metadata", async () => {
+test("enforces zero-eval unconditionally on edge bundles", async () => {
     const f = await fixture('const fn = new Function("return 7");\nexport default { fetch: () => new Response(String(fn())) };\n');
     try {
         await expect(bundleEdgeFunction(f.entrypoint, "eval-fn", f.directory))
             .rejects.toThrow(/dynamic Function\(\.\.\.\)/);
-        const legacy = await bundleEdgeFunctionWithMetadata(f.entrypoint, "eval-fn", f.directory, {
-            legacyAllowEval: true,
-        });
-        expect(legacy.zeroEvalVerified).toBe(false);
-        expect(legacy.legacyEvalOptOut).toBe(true);
+        await expect(bundleEdgeFunctionWithMetadata(f.entrypoint, "eval-fn", f.directory))
+            .rejects.toThrow(/dynamic Function\(\.\.\.\)/);
     } finally {
         await rm(f.directory, { recursive: true, force: true });
     }

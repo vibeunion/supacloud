@@ -85,6 +85,30 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "POST /storage/v1/object/upload/sign/:bucket/*path",
     "PUT /storage/v1/object/upload/sign/:bucket/*path",
     "ANY /v1/storage/:project_ref/s3/*rest",
+    "POST /v1/storage/:project_ref/transform/bytes",
+    "POST /v1/storage/:project_ref/transform/pdf/meta",
+    "POST /v1/storage/:project_ref/transform/pdf/page/:page",
+    "POST /v1/storage/:project_ref/transform/pdf/pages",
+    "POST /v1/storage/:project_ref/transform/video/meta",
+    "POST /v1/storage/:project_ref/transform/video/frame",
+    "POST /v1/storage/:project_ref/transform/video/frames",
+    "GET /v1/storage/image-transform/health",
+    "GET /v1/storage/status",
+    "GET /v1/storage/default/buckets",
+    "GET /v1/storage/:project_ref/buckets",
+    "POST /v1/storage/:project_ref/buckets",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files/content",
+    "DELETE /v1/storage/:project_ref/buckets/:bucket/files/content",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files/public-url",
+    "POST /v1/storage/:project_ref/buckets/:bucket/files/preview",
+    "DELETE /v1/storage/:project_ref/buckets/:bucket/files/:filename",
+    "POST /v1/storage/:project_ref/buckets/:bucket/upload",
+    "GET /v1/storage/:project_ref/render/image/public/:bucket/*key",
+    "GET /v1/storage/:project_ref/transform/:operation/:bucket/*key",
+    "POST /v1/storage/migrate",
+    "GET /v1/storage/migrate/:job_id",
+    "POST /v1/storage/:project_ref/vector/:operation",
     "ANY /auth/v1",
     "ANY /auth/v1/",
     "ANY /auth/v1/*rest",
@@ -376,6 +400,8 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         )
         .layer(TraceLayer::new_for_http());
     let router = crate::storage_compat::storage_compat_routes(router);
+    let router = crate::storage_transform_routes::legacy_storage_transform_routes(router);
+    let router = crate::legacy_storage_compat_routes::legacy_storage_compat_routes(router);
     router.with_state(state)
 }
 
@@ -600,11 +626,16 @@ fn authorize_project_privileged_route(
         .snapshots
         .resolve_active_tenant(project_ref)
         .map_err(map_gateway_err)?;
+    let jwt_secret = crate::gateway::resolve_tenant_jwt_hs256_secret(
+        state.auth_admin.tenants_dir(),
+        project_ref,
+        state.jwt_secret_fallback.as_deref(),
+    );
     let role = crate::gateway::authenticate_credential_with_verifier(
         &tenant,
         raw_cred,
         &state.jwt_verifier,
-        state.jwt_secret_fallback.as_deref(),
+        jwt_secret.as_deref(),
         now,
     )
     .map_err(map_gateway_err)?;

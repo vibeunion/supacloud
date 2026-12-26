@@ -175,7 +175,7 @@ using Postrust/governed RPC. Existing plans without either profile and without
 a Function binding keep their behavior. These checks validate declared topology;
 they do not infer arbitrary outbound dependencies or verify live trust or grants.
 
-Custom bundlers (for example, a bundler using an Elysia AOT plugin) can reuse
+Custom bundlers can reuse
 `renderDeliveryFunctionEntry(generatedDirectory, hostPath, databaseSecret)`
 with a validated delivery target. Import `createCompiledModules` into the entry
 from the compiled application before appending the rendered adapter.
@@ -227,6 +227,7 @@ delivery/
   objects/<objectId>/
     generated/application.ts
     bundle/index.js
+    bundle/index.aot.ts        # emitted when pureAot / aotProfile: "strict" is active
     bundle/package.json
     bundle/app.manifest.json      # module-backed targets
     bundle/function.json          # Function targets only
@@ -361,7 +362,7 @@ For a stateless, public HTTP application:
 
 ```ts
 import type { SQL } from "bun";
-import { createApplication, type CompiledModule } from "@supacloud/elysia";
+import { createApplication, type CompiledModule } from "@supacloud/host";
 
 export function createDeliveryApplication(
   modules: CompiledModule[],
@@ -400,7 +401,7 @@ For the Bun PostgreSQL adapter, use `createBunSqlHost` from `@supacloud/db/bun`:
 
 ```ts
 import { createBunSqlHost } from "@supacloud/db/bun";
-import { createApplication, type CompiledModule } from "@supacloud/elysia";
+import { createApplication, type CompiledModule } from "@supacloud/host";
 
 export function createDeliveryApplication(modules: CompiledModule[]) {
   const host = createBunSqlHost();
@@ -600,7 +601,7 @@ context output limit.
 manifest and caller-supplied event identity are not authenticated runtime
 attestations; `eventsTrusted` and `deploymentVerified` stay false. Hosts still own
 metadata collection, naming, retention and access control. See
-`docs/execution-context.md` for the envelope and interpretation boundaries.
+`docs/application-framework.md` for the envelope and interpretation boundaries.
 
 ## Migration Artifact Identity
 
@@ -692,7 +693,28 @@ Declare every RPC branch. External adapters need reconciliation and must not
 claim a database transaction around a remote effect. These declarations are
 checked structurally; deployment still needs runtime adapter verification.
 
-Upgrade compiler and Elysia adapter together, regenerate artifacts, and rebuild
+Upgrade `@supacloud/compiler` and `@supacloud/host` together, regenerate artifacts, and rebuild
 the bundle. HTTP modules require the generated `registerRoutes` callback; old
-route-array fallback has been removed. See the [adapter migration](../elysia/README.md#static-route-registration-migration)
+route-array fallback has been removed. See [static route registration migration](../host/README.md#static-route-registration-migration)
 and [command boundary migration](../app/EXECUTION.md#command-boundary-migration-sc4029).
+
+## Two-Mode AOT Artifacts & Stage-2 Binary Derivation (`derive-binary --tier`)
+
+Stage-1 `build-delivery` produces portable zero-eval JavaScript objects (`bundle/index.js`) plus a type-preserving `bundle/index.aot.ts` sidecar when the typed build succeeds. Compatible mode executes only `index.js`; `publishAot: true` (`aotProfile: "strict"`, or `pureAot: true`) additionally applies `__SUPACLOUD_PURE_AOT__` fallback pruning to the typed sidecar.
+
+To derive a host-local standalone executable (`--tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) from an attested Stage-1 bundle without re-reading project sources or `.env` files:
+
+```sh
+supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.js \
+  --expected-sha256 <64-hex-sha256> \
+  --out ./dist/orders-api \
+  --tier native-aot \
+  --json
+```
+
+| Stage-2 Tier | Bun Compile Flags | Characteristics |
+| --- | --- | --- |
+| `compatible` (`--no-publish-aot`) | `--compile --bytecode --trim --format=esm` | Preserves JSC FTL JIT and zero-eval per-route TypeBox fallbacks |
+| `native-aot` (`--publish-aot`) | `--compile --aot --trim --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (or `--no-compile-runtime` without `--trim` on shared-runtime hosts) | Same-ABI host only; requires the verified type-preserving `bundle/index.aot.ts` and fails closed when it is missing or invalid |
+
+See [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md) for full Stage-1/Stage-2 contracts, hosted `delivery_tier: "auto"` promotion, and `supacloud-opsd` node-local caching (`/var/supacloud/application-derived-cache`).

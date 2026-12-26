@@ -14,7 +14,7 @@ fi
 
 TARGET="${SUPACLOUD_IMAGE_TARGET:-}"
 EXPLICIT_OUTFILE="${SUPACLOUD_IMAGE_OUTFILE:-}"
-BUILD_ONNX=false
+BUILD_CANDLE=false
 BUILD_ALL=false
 
 while [[ $# -gt 0 ]]; do
@@ -37,14 +37,14 @@ while [[ $# -gt 0 ]]; do
             EXPLICIT_OUTFILE="$2"
             shift
             ;;
-        --onnx)
-            BUILD_ONNX=true
+        --candle)
+            BUILD_CANDLE=true
             ;;
         --all)
             BUILD_ALL=true
             ;;
         *)
-            echo "Usage: $0 [--target <triple>] [--outfile supacloud-image] [--onnx|--all]" >&2
+            echo "Usage: $0 [--target <triple>] [--outfile supacloud-image] [--candle|--all]" >&2
             exit 2
             ;;
     esac
@@ -67,14 +67,14 @@ build_variant() {
     local variant="$1"
     local outfile="$2"
     local -a extra_args=()
-    if [[ "$variant" == "onnx" ]]; then
-        extra_args+=(--features onnx)
+    if [[ "$variant" == "candle" ]]; then
+        extra_args+=(--features candle)
     fi
 
     echo "=> Building ${outfile} (release, variant=${variant})..."
     supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
     local target_bin
-    target_bin="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-image")"
+    target_bin="$(supacloud_target_bin_path "${CARGO_TARGET_DIR:-${SCRIPT_DIR}/crates/target}" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-image")"
 
     if [[ ! -f "$target_bin" ]]; then
         echo "Build output not found at ${target_bin}" >&2
@@ -90,14 +90,14 @@ build_variant() {
 BUILT_FILES=()
 if [[ "$BUILD_ALL" == true ]]; then
     std_out="${EXPLICIT_OUTFILE:-supacloud-image}"
-    onnx_out="${std_out/supacloud-image/supacloud-image-onnx}"
-    if [[ "$onnx_out" == "$std_out" ]]; then
-        onnx_out="${std_out}-onnx"
+    candle_out="${std_out/supacloud-image/supacloud-image-candle}"
+    if [[ "$candle_out" == "$std_out" ]]; then
+        candle_out="${std_out}-candle"
     fi
     build_variant "standard" "$std_out"
-    build_variant "onnx" "$onnx_out"
-elif [[ "$BUILD_ONNX" == true ]]; then
-    build_variant "onnx" "${EXPLICIT_OUTFILE:-supacloud-image-onnx}"
+    build_variant "candle" "$candle_out"
+elif [[ "$BUILD_CANDLE" == true ]]; then
+    build_variant "candle" "${EXPLICIT_OUTFILE:-supacloud-image-candle}"
 else
     build_variant "standard" "${EXPLICIT_OUTFILE:-supacloud-image}"
 fi

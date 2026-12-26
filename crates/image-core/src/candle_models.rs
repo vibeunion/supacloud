@@ -36,7 +36,7 @@ fn inspect_safetensors_shapes(
 ) -> std::result::Result<HashMap<String, Vec<usize>>, String> {
     let st = SliceSafetensors::new(bytes).map_err(|error| {
         format!(
-            "failed to parse .safetensors weights ({error}); arbitrary .onnx files are not supported by the pure-Rust Candle backend"
+            "failed to parse .safetensors weights ({error}); Candle requires .safetensors model weights"
         )
     })?;
     let mut shapes = HashMap::new();
@@ -386,40 +386,21 @@ struct YoloV8Neck {
 impl YoloV8Neck {
     fn load(vb: VarBuilder, spec: YoloV8Spec) -> CandleResult<Self> {
         Ok(Self {
-            n1: C2f::load(
-                vb.pp("n1"),
-                spec.f3 + spec.f2,
-                spec.f2,
-                spec.n_short,
-                false,
-            )?,
-            n2: C2f::load(
-                vb.pp("n2"),
-                spec.f2 + spec.f1,
-                spec.f1,
-                spec.n_short,
-                false,
-            )?,
+            n1: C2f::load(vb.pp("n1"), spec.f3 + spec.f2, spec.f2, spec.n_short, false)?,
+            n2: C2f::load(vb.pp("n2"), spec.f2 + spec.f1, spec.f1, spec.n_short, false)?,
             n3: ConvBlock::load(vb.pp("n3"), spec.f1, spec.f1, 3, 2, Some(1))?,
-            n4: C2f::load(
-                vb.pp("n4"),
-                spec.f1 + spec.f2,
-                spec.f2,
-                spec.n_short,
-                false,
-            )?,
+            n4: C2f::load(vb.pp("n4"), spec.f1 + spec.f2, spec.f2, spec.n_short, false)?,
             n5: ConvBlock::load(vb.pp("n5"), spec.f2, spec.f2, 3, 2, Some(1))?,
-            n6: C2f::load(
-                vb.pp("n6"),
-                spec.f2 + spec.f3,
-                spec.f3,
-                spec.n_short,
-                false,
-            )?,
+            n6: C2f::load(vb.pp("n6"), spec.f2 + spec.f3, spec.f3, spec.n_short, false)?,
         })
     }
 
-    fn forward(&self, p3: &Tensor, p4: &Tensor, p5: &Tensor) -> CandleResult<(Tensor, Tensor, Tensor)> {
+    fn forward(
+        &self,
+        p3: &Tensor,
+        p4: &Tensor,
+        p5: &Tensor,
+    ) -> CandleResult<(Tensor, Tensor, Tensor)> {
         let x = self
             .n1
             .forward(&Tensor::cat(&[&upsample_nearest_2x(p5)?, p4], 1)?)?;
@@ -1111,8 +1092,7 @@ impl ConvNeXt {
                 ));
             }
             counts[stage_idx] = n;
-            channels[stage_idx] =
-                require_dim(&shapes, &format!("{prefix}.0.conv_dw.weight"), 0)?;
+            channels[stage_idx] = require_dim(&shapes, &format!("{prefix}.0.conv_dw.weight"), 0)?;
         }
 
         let preset = match net_type {
@@ -1162,8 +1142,9 @@ impl ConvNeXt {
             let downsample = if stage_idx > 0 {
                 let prev = channels[stage_idx - 1];
                 Some(
-                    ConvNeXtDownsample::load(prev, dim, svb.pp("downsample"))
-                        .map_err(|e| format!("failed to load ConvNeXt stage {stage_idx} downsample: {e}"))?,
+                    ConvNeXtDownsample::load(prev, dim, svb.pp("downsample")).map_err(|e| {
+                        format!("failed to load ConvNeXt stage {stage_idx} downsample: {e}")
+                    })?,
                 )
             } else {
                 None
@@ -1187,7 +1168,12 @@ impl ConvNeXt {
             Ok(ConvNeXtStage { downsample, blocks })
         };
 
-        let stages = [make_stage(0)?, make_stage(1)?, make_stage(2)?, make_stage(3)?];
+        let stages = [
+            make_stage(0)?,
+            make_stage(1)?,
+            make_stage(2)?,
+            make_stage(3)?,
+        ];
         let head_norm = layer_norm(channels[3], 1e-6, vb.pp("head.norm"))
             .map_err(|e| format!("failed to load ConvNeXt head norm: {e}"))?;
         let head_fc = linear(channels[3], num_classes, vb.pp("head.fc"))

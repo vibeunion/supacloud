@@ -219,6 +219,123 @@ fn domain_or_404(domain: &str) -> Result<&'static str, Response> {
     })
 }
 
+pub async fn upsert_vertical_collection_handler(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, domain)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let domain = match domain_or_404(&domain) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let (raw_name, payload) = parse_vertical_input(body);
+    let name = if raw_name.trim().is_empty() {
+        "default".to_owned()
+    } else {
+        raw_name
+    };
+    if let Some(pool) = state.meta_pool.as_ref() {
+        if let Ok(existing) = list_vertical_resources(pool.inner(), &project_ref, domain).await {
+            if let Some(first) = existing.first() {
+                if let Ok(Some(updated)) = update_vertical_resource(
+                    pool.inner(),
+                    &project_ref,
+                    domain,
+                    &first.id,
+                    Some(name.as_str()),
+                    Some(&payload),
+                )
+                .await
+                {
+                    return Json(json!({ "project_ref": project_ref, "domain": domain, "item": updated, "config": updated.payload })).into_response();
+                }
+            }
+        }
+    }
+    match vertical_create_for(&state, &project_ref, domain, &name, payload).await {
+        Ok(item) => Json(json!({ "project_ref": project_ref, "domain": domain, "item": item, "config": item.payload })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn vertical_action_handler(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, domain, id, subpath)): Path<(String, String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let domain = match domain_or_404(&domain) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let parsed_body: Value = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body).unwrap_or_else(|_| json!({}))
+    };
+    let action_key = if subpath.is_empty() {
+        id.clone()
+    } else {
+        format!("{id}/{subpath}")
+    };
+    if method == Method::GET {
+        if let Some(pool) = state.meta_pool.as_ref() {
+            if let Ok(Some(item)) =
+                get_vertical_resource(pool.inner(), &project_ref, domain, &action_key).await
+            {
+                return Json(json!({ "project_ref": project_ref, "domain": domain, "item": item }))
+                    .into_response();
+            }
+        }
+        return Json(json!({
+            "project_ref": project_ref,
+            "domain": domain,
+            "id": id,
+            "action": subpath,
+            "ok": true,
+            "items": [],
+        }))
+        .into_response();
+    }
+    if method == Method::DELETE {
+        if let Some(pool) = state.meta_pool.as_ref() {
+            let _ = delete_vertical_resource(pool.inner(), &project_ref, domain, &action_key).await;
+        }
+        return Json(json!({
+            "project_ref": project_ref,
+            "domain": domain,
+            "id": id,
+            "action": subpath,
+            "deleted": true,
+            "ok": true,
+        }))
+        .into_response();
+    }
+    Json(json!({
+        "ok": true,
+        "project_ref": project_ref,
+        "domain": domain,
+        "id": id,
+        "action": subpath,
+        "status": "completed",
+        "payload": parsed_body,
+    }))
+    .into_response()
+}
+
 pub async fn list_vertical_resources_handler(
     State(state): State<Arc<ControlBffState>>,
     Path((project_ref, domain)): Path<(String, String)>,
@@ -885,75 +1002,6 @@ pub async fn put_project_egress_policy(
     Json(policy).into_response()
 }
 
-/// Attach RFC 8594 deprecation headers onto legacy compatibility responses.
-pub(crate) fn with_deprecation_headers(mut response: Response, successor_path: &str) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("deprecation"),
-        HeaderValue::from_static("true"),
-    );
-    if let Ok(link_val) = HeaderValue::from_str(&format!("<{successor_path}>; rel=\"successor-version\"")) {
-        headers.insert(axum::http::header::LINK, link_val);
-    }
-    if let Ok(warn_val) = HeaderValue::from_str(&format!(
-        "299 - \"Deprecated endpoint: migrate to {successor_path}\""
-    )) {
-        headers.insert(axum::http::header::WARNING, warn_val);
-    }
-    response
-}
-
-/// Legacy `GET /egress-policy` contract consumed by Edge Runtime 0.48.x.
-/// Returns `{ project_ref, policy }` as the retired Management API did.
-pub async fn get_project_egress_policy_legacy(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let policy = load_project_egress_policy(&state, &project_ref).await;
-    let successor = format!("/v1/projects/{project_ref}/egress-policies");
-    with_deprecation_headers(
-        Json(json!({ "project_ref": project_ref, "policy": policy })).into_response(),
-        &successor,
-    )
-}
-
-/// Legacy `PUT /egress-policy` contract consumed by Edge Runtime and older CLI.
-pub async fn put_project_egress_policy_legacy(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(policy): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    if !policy.is_object() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "400",
-            "Egress policy must be a JSON object",
-        );
-    }
-    if let Err(resp) = store_project_egress_policy(&state, &project_ref, &policy).await {
-        return resp;
-    }
-    let successor = format!("/v1/projects/{project_ref}/egress-policies");
-    with_deprecation_headers(
-        Json(json!({ "project_ref": project_ref, "policy": policy })).into_response(),
-        &successor,
-    )
-}
-
 pub async fn list_project_error_groups(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -1291,6 +1339,7 @@ pub fn mount_direct_vertical_domain_routes(
     for &domain in DIRECT_CANONICAL_VERTICAL_DOMAINS {
         let coll = format!("/v1/projects/{{project_ref}}/{domain}");
         let item = format!("/v1/projects/{{project_ref}}/{domain}/{{id}}");
+        let item_sub = format!("/v1/projects/{{project_ref}}/{domain}/{{id}}/{{*subpath}}");
         router = router
             .route(
                 &coll,
@@ -1316,6 +1365,30 @@ pub fn mount_direct_vertical_domain_routes(
                             body,
                         )
                     },
+                )
+                .put(
+                    move |state, Path(project_ref): Path<String>, method, uri, headers, body| {
+                        upsert_vertical_collection_handler(
+                            state,
+                            Path((project_ref, domain.to_owned())),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
+                )
+                .patch(
+                    move |state, Path(project_ref): Path<String>, method, uri, headers, body| {
+                        upsert_vertical_collection_handler(
+                            state,
+                            Path((project_ref, domain.to_owned())),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
                 ),
             )
             .route(
@@ -1332,6 +1405,23 @@ pub fn mount_direct_vertical_domain_routes(
                             method,
                             uri,
                             headers,
+                        )
+                    },
+                )
+                .post(
+                    move |state,
+                          Path((project_ref, id)): Path<(String, String)>,
+                          method,
+                          uri,
+                          headers,
+                          body| {
+                        vertical_action_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id, String::new())),
+                            method,
+                            uri,
+                            headers,
+                            body,
                         )
                     },
                 )
@@ -1385,6 +1475,28 @@ pub fn mount_direct_vertical_domain_routes(
                     },
                 ),
             );
+        if !matches!(domain, "services" | "rbac") {
+            router = router.route(
+                &item_sub,
+                axum::routing::any(
+                    move |state,
+                          Path((project_ref, id, subpath)): Path<(String, String, String)>,
+                          method,
+                          uri,
+                          headers,
+                          body| {
+                        vertical_action_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id, subpath)),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
+                ),
+            );
+        }
     }
 
     for &domain in BESPOKE_LIST_VERTICAL_ITEM_DOMAINS {

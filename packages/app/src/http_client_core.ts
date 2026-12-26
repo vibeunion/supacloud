@@ -2,8 +2,10 @@ import { HttpContext } from "./http_context";
 import { HttpHeaders } from "./http_headers";
 import { HttpParams } from "./http_params";
 import { type HttpInterceptorFn, type HttpRequestPayload } from "./interceptor";
-import { decodeHttpContract, HttpContractError, type HttpContract } from "./http_contract";
-import { allowsHttpReplay, HttpReplayError, isReadMethod, replayHeaders, validateReplayPolicy, type HttpReplayPolicy } from "./http_replay";
+import type { HttpContract } from "@supacloud/contracts";
+import { decodeHttpContract, HttpContractError } from "./http_contract";
+import type { HttpReplayPolicy } from "@supacloud/contracts/client";
+import { allowsHttpReplay, HttpReplayError, isReadMethod, replayHeaders, validateReplayPolicy } from "./http_replay";
 
 export interface HttpClientConfig {
   baseUrl?: string;

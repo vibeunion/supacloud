@@ -13,6 +13,7 @@ import {
   type PolicySqlCommand,
   type ProjectedPolicySpec,
 } from "./policy-rls";
+import { parseZModelIr, ZModelIrParseError } from "./zmodel-ir";
 
 export type StorageBucketOperation = "select" | "insert" | "update" | "delete";
 export type StorageClientRole = "anon" | "authenticated";
@@ -441,165 +442,28 @@ interface ParsedZModelModelMeta {
   readonly metas: ReadonlyMap<string, readonly string[]>;
 }
 
-function stripNonDocComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^/])\/\/(?!\/)[^\n]*/gm, "$1");
-}
-
 function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZModelModelMeta[] {
-  const clean = stripNonDocComments(zmodelSource);
-  const results: ParsedZModelModelMeta[] = [];
-  const modelRe = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
-
-  for (const match of clean.matchAll(modelRe)) {
-    const modelName = match[1]!;
-    const openBrace = match.index + match[0].length - 1;
-    let depth = 0;
-    let closeBrace = -1;
-    let quote: '"' | "'" | undefined;
-    for (let i = openBrace; i < clean.length; i += 1) {
-      const ch = clean[i]!;
-      if (quote) {
-        if (ch === "\\" && i + 1 < clean.length) {
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = undefined;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        continue;
-      }
-      if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          closeBrace = i;
-          break;
-        }
-      }
+  try {
+    const ir = parseZModelIr(zmodelSource);
+    return ir.models.map((m) => ({
+      modelName: m.modelName,
+      schema: m.schema,
+      table: m.table,
+      ignored: m.ignored,
+      pkColumns: m.pkColumns,
+      fieldToColumn: m.fieldToColumn,
+      ...(m.tenantColumn !== undefined ? { tenantColumn: m.tenantColumn } : {}),
+      updatedAtColumns: m.updatedAtColumns,
+      versionColumns: m.versionColumns,
+      piiColumns: m.piiColumns,
+      metas: m.metas,
+    }));
+  } catch (error) {
+    if (error instanceof ZModelIrParseError) {
+      throw new PolicyRlsError(error.message);
     }
-    if (closeBrace < 0) continue;
-    const body = clean.slice(openBrace + 1, closeBrace);
-
-    let schema = "public";
-    let table = modelName;
-    let ignored = false;
-    const pkFieldNames: string[] = [];
-    const fieldToColumn = new Map<string, string>();
-    const updatedAtColumns: string[] = [];
-    const versionColumns: string[] = [];
-    const piiColumns: string[] = [];
-    const metas = new Map<string, string[]>();
-    let pendingFieldDocs: string[] = [];
-
-    for (const rawLine of body.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (line.startsWith("///")) {
-        pendingFieldDocs.push(line.slice(3).trim());
-        continue;
-      }
-
-      if (/^@@ignore\b/.test(line)) {
-        ignored = true;
-        pendingFieldDocs = [];
-        continue;
-      }
-      const schemaMatch = /^@@schema\(\s*"([^"]+)"\s*\)/.exec(line);
-      if (schemaMatch) {
-        schema = schemaMatch[1]!;
-        pendingFieldDocs = [];
-        continue;
-      }
-      const mapMatch = /^@@map\(\s*"([^"]+)"\s*\)/.exec(line);
-      if (mapMatch) {
-        table = mapMatch[1]!;
-        pendingFieldDocs = [];
-        continue;
-      }
-      const compoundIdMatch = /^@@id\(\s*\[([^\]]+)\]\s*\)/.exec(line);
-      if (compoundIdMatch) {
-        for (const token of compoundIdMatch[1]!.split(",")) {
-          const trimmed = token.trim();
-          if (trimmed) pkFieldNames.push(trimmed);
-        }
-        pendingFieldDocs = [];
-        continue;
-      }
-      const metaMatch = /^@@meta\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)/.exec(line);
-      if (metaMatch) {
-        const key = metaMatch[1]!;
-        const val = metaMatch[2]!.replace(/\\(["\\])/g, "$1");
-        const list = metas.get(key) ?? [];
-        list.push(val);
-        metas.set(key, list);
-        pendingFieldDocs = [];
-        continue;
-      }
-      if (line.startsWith("@@")) {
-        pendingFieldDocs = [];
-        continue;
-      }
-
-      const fieldMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\]|\?)?(?:\s+(.*))?$/.exec(line);
-      if (!fieldMatch) {
-        pendingFieldDocs = [];
-        continue;
-      }
-      const fieldName = fieldMatch[1]!;
-      const fieldType = fieldMatch[2]!;
-      const modifiers = fieldMatch[3] ?? "";
-      const attrs = fieldMatch[4] ?? "";
-      const docText = pendingFieldDocs.join(" ");
-      pendingFieldDocs = [];
-      if (/@ignore\b/.test(attrs) || /@relation\b/.test(attrs)) continue;
-
-      const colMap = /@map\(\s*"([^"]+)"\s*\)/.exec(attrs);
-      const colName = colMap?.[1] ?? fieldName;
-      fieldToColumn.set(fieldName, colName);
-
-      if (/@pii(?:\.|\(|\b)/.test(docText) && !piiColumns.includes(colName)) {
-        piiColumns.push(colName);
-      }
-      if (/@id\b/.test(attrs)) {
-        pkFieldNames.push(fieldName);
-      }
-      if (/@updatedAt\b/.test(attrs)) {
-        updatedAtColumns.push(colName);
-      }
-      if (fieldType === "Int" && !modifiers.includes("[") && (fieldName === "version" || colName === "version")) {
-        versionColumns.push(colName);
-      }
-    }
-
-    const pkColumns = pkFieldNames
-      .map((f) => fieldToColumn.get(f) ?? f)
-      .filter((col, idx, arr) => arr.indexOf(col) === idx);
-    if (pkColumns.length === 0 && fieldToColumn.has("id")) {
-      pkColumns.push(fieldToColumn.get("id")!);
-    }
-    const tenantColumn = fieldToColumn.get("tenantId")
-      ?? ([...fieldToColumn.values()].includes("tenant_id") ? "tenant_id" : undefined);
-
-    results.push({
-      modelName,
-      schema,
-      table,
-      ignored,
-      pkColumns,
-      fieldToColumn,
-      ...(tenantColumn !== undefined ? { tenantColumn } : {}),
-      updatedAtColumns,
-      versionColumns,
-      piiColumns,
-      metas,
-    });
+    throw error;
   }
-
-  return results;
 }
 
 function parseSingleTransitionSpec(

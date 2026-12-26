@@ -60,6 +60,26 @@ fix_gotrue_search_path() {
     fi
 }
 
+fix_gotrue_reserved_connections() {
+    local pg_host="${PG_HOST:-localhost}"
+    local pg_port="${PG_PORT:-5432}"
+    local pg_user="${PG_USER:-postgres}"
+    local pg_password="${PGPASSWORD:-${POSTGRES_PASSWORD:-postgres}}"
+    local reserved_access
+
+    log_info "Checking GoTrue reserved connection access..."
+    reserved_access=$(PGPASSWORD="$pg_password" psql -h "$pg_host" -p "$pg_port" -U "$pg_user" -tAc \
+        "SELECT pg_has_role('supabase_auth_admin', 'pg_use_reserved_connections', 'MEMBER')" 2>/dev/null || echo "")
+
+    if [[ "$reserved_access" != "t" ]]; then
+        log_warn "supabase_auth_admin cannot use reserved connections, granting..."
+        PGPASSWORD="$pg_password" psql -h "$pg_host" -p "$pg_port" -U "$pg_user" -c \
+            "GRANT pg_use_reserved_connections TO supabase_auth_admin;" 2>/dev/null || true
+    else
+        log_info "GoTrue reserved connection access already configured"
+    fi
+}
+
 ensure_gateway_running() {
     local gateway_unit="${GATEWAY_UNIT:-supacloud-edge-gateway}"
     if systemctl list-unit-files "${gateway_unit}.service" &>/dev/null || systemctl list-units "${gateway_unit}.service" &>/dev/null; then
@@ -122,6 +142,7 @@ main() {
     
     check_postmaster_pid_liveness
     fix_gotrue_search_path
+    fix_gotrue_reserved_connections
     ensure_gateway_running
     # Container recovery stays outside this sandbox. Realtime has a dedicated
     # systemd unit, and the native image service has its own systemd unit.

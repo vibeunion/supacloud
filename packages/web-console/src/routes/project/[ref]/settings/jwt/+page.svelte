@@ -109,7 +109,7 @@
       JWT 配置暂不可用，请稍后重试。
     </div>
   {:else if loading && !snapshot}
-    <div class="flex flex-1 items-center justify-center"><Loader2 size={32} class="animate-spin text-brand opacity-50" /></div>
+    <div class="flex flex-1 items-center justify-center"><Loader2 size={32} class="animate-spin text-primary opacity-50" /></div>
   {:else if snapshot}
     {#if snapshot.executionMode === "shared"}
       <section class="rounded-xl border border-amber-500/30 bg-amber-500/5 p-6">
@@ -162,7 +162,7 @@
           <div class="divide-y">
             <div class="flex items-center justify-between gap-4 px-5 py-4">
               <div class="text-sm font-medium">Access Token 有效期</div>
-              <span class="rounded-lg bg-brand/10 px-3 py-1 font-mono text-sm font-semibold text-brand">{formatSeconds(policy?.accessExpiry ?? null)}</span>
+              <span class="rounded-lg bg-primary/10 px-3 py-1 font-mono text-sm font-semibold text-primary">{formatSeconds(policy?.accessExpiry ?? null)}</span>
             </div>
             <div class="flex items-center justify-between gap-4 px-5 py-4">
               <div class="text-sm font-medium">Refresh Token 轮换</div>

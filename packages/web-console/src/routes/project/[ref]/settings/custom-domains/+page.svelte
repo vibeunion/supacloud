@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -249,7 +253,7 @@
 
   {#if isLoading}
     <div class="flex-1 flex items-center justify-center">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={32} class="animate-spin text-primary opacity-50" />
     </div>
   {:else}
     <!-- Current Domain Status -->
@@ -288,7 +292,7 @@
             <span class="text-sm">尚未配置自定义域名，使用默认域名 <span class="font-mono text-foreground">{projectRef}.api.{baseDomain}</span></span>
           </div>
           <button onclick={() => showAdd = true}
-            class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
+            class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors">
             <Plus size={14} /> 添加自定义域名
           </button>
         {/if}
@@ -301,8 +305,8 @@
         <h3 class="font-semibold text-sm">添加自定义域名</h3>
         <div>
           <span class="text-xs text-muted-foreground">域名</span>
-          <input type="text" bind:value={newDomain} placeholder="api.yourdomain.com"
-            class="w-full mt-1 px-3 py-2 text-sm font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="text" bind:value={newDomain} placeholder="api.yourdomain.com"
+            class="w-full mt-1 text-sm font-mono" />
         </div>
 
         <div class="rounded-lg border bg-amber-500/5 border-amber-500/20 p-4 space-y-2">
@@ -324,10 +328,9 @@
 
         <div class="flex justify-end gap-2">
           <button onclick={() => showAdd = false} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">取消</button>
-          <button onclick={addDomain} disabled={addMutation.isPending || !newDomain.trim()}
-            class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50 flex items-center gap-2">
+          <Button type="button" size="sm" onclick={addDomain} disabled={addMutation.isPending || !newDomain.trim()}>
             {#if addMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if} 添加域名
-          </button>
+          </Button>
         </div>
       </div>
     {/if}
@@ -344,44 +347,55 @@
         <div class="grid gap-4 md:grid-cols-3">
           <label class="space-y-1.5">
             <span class="text-xs text-muted-foreground">证书来源</span>
-            <select bind:value={certMode} class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand">
-              <option value="lego">lego 自动签发</option>
-              <option value="manual">上传已有证书</option>
-            </select>
+            <NativeCustomizableSelect
+              value={certMode}
+              onchange={(next) => { certMode = next as typeof certMode; }}
+              options={[
+                { value: "lego", label: "lego 自动签发" },
+                { value: "manual", label: "上传已有证书" },
+              ]}
+              class="w-full text-sm"
+            />
           </label>
 
           <label class="space-y-1.5">
             <span class="text-xs text-muted-foreground">验证方式</span>
-            <select bind:value={certChallenge} disabled={certMode === "manual"} class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand disabled:opacity-50">
-              <option value="dns-01">DNS-01</option>
-              <option value="http-01">HTTP-01</option>
-            </select>
+            <NativeCustomizableSelect
+              value={certChallenge}
+              onchange={(next) => { certChallenge = next as typeof certChallenge; }}
+              disabled={certMode === "manual"}
+              options={[
+                { value: "dns-01", label: "DNS-01" },
+                { value: "http-01", label: "HTTP-01" },
+              ]}
+              class="w-full text-sm"
+            />
           </label>
 
           <label class="space-y-1.5">
             <span class="text-xs text-muted-foreground">ACME 邮箱</span>
-            <input bind:value={certEmail} disabled={certMode === "manual"} placeholder="admin@example.com"
-              class="w-full px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand disabled:opacity-50" />
+            <Input bind:value={certEmail} disabled={certMode === "manual"} placeholder="admin@example.com"
+              class="w-full text-sm" />
           </label>
         </div>
 
         <div class="grid gap-4 md:grid-cols-2">
           <label class="space-y-1.5">
             <span class="text-xs text-muted-foreground">证书域名</span>
-            <textarea bind:value={certDomains} rows="4" placeholder="api.example.com&#10;studio.example.com"
-              class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand"></textarea>
+            <Textarea bind:value={certDomains} rows={4} placeholder="api.example.com&#10;studio.example.com"
+              class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring" />
           </label>
 
           <div class="space-y-3">
             <label class="space-y-1.5 block">
               <span class="text-xs text-muted-foreground">{$t("CustomDomains.dns_provider")}</span>
-              <input bind:value={certDnsProvider} disabled={certMode === "manual" || certChallenge !== "dns-01"} placeholder="cloudflare"
-                class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand disabled:opacity-50" />
+              <Input bind:value={certDnsProvider} disabled={certMode === "manual" || certChallenge !== "dns-01"} placeholder="cloudflare"
+                class="w-full text-sm font-mono" />
             </label>
             <label class="space-y-1.5 block">
               <span class="text-xs text-muted-foreground">DNS 凭证环境变量</span>
-              <textarea bind:value={certDnsEnv} disabled={certMode === "manual" || certChallenge !== "dns-01"} rows="2" placeholder="CLOUDFLARE_DNS_API_TOKEN"
-                class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand disabled:opacity-50"></textarea>
+              <Textarea bind:value={certDnsEnv} disabled={certMode === "manual" || certChallenge !== "dns-01"} rows={2} placeholder="CLOUDFLARE_DNS_API_TOKEN"
+                class="w-full px-3 py-2 text-sm font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50" />
             </label>
           </div>
         </div>
@@ -394,13 +408,13 @@
           <div class="grid gap-4 md:grid-cols-2">
             <label class="space-y-1.5">
               <span class="text-xs text-muted-foreground">fullchain.pem</span>
-              <textarea bind:value={manualCert} rows="6" placeholder="-----BEGIN CERTIFICATE-----"
-                class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand"></textarea>
+              <Textarea bind:value={manualCert} rows={6} placeholder="-----BEGIN CERTIFICATE-----"
+                class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring" />
             </label>
             <label class="space-y-1.5">
               <span class="text-xs text-muted-foreground">privkey.pem</span>
-              <textarea bind:value={manualKey} rows="6" placeholder="-----BEGIN PRIVATE KEY-----"
-                class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand"></textarea>
+              <Textarea bind:value={manualKey} rows={6} placeholder="-----BEGIN PRIVATE KEY-----"
+                class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring" />
             </label>
           </div>
         {/if}
@@ -413,13 +427,13 @@
           </button>
           {#if certMode === "lego"}
             <button onclick={() => issueCertMutation.mutate()} disabled={certBusy || !certEmail.trim() || !certDomains.trim()}
-              class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50 flex items-center gap-2">
+              class="px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 flex items-center gap-2">
               {#if issueCertMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Play size={12} />{/if}
               签发并部署
             </button>
           {:else}
             <button onclick={() => deployCertMutation.mutate()} disabled={certBusy || !manualCert.trim() || !manualKey.trim() || !certDomains.trim()}
-              class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50 flex items-center gap-2">
+              class="px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 flex items-center gap-2">
               {#if deployCertMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Play size={12} />{/if}
               部署到 Pingap
             </button>

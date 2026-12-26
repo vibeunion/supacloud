@@ -6,11 +6,11 @@ use crate::application_release::{
     ApplicationReleaseRecord, ApplicationReleaseStorage, ComputeResources,
 };
 use crate::frontend_release::{canonical_json, is_uuid_v4, sha256_hex};
+use crate::stage2_derivation::derive_or_load_cached_stage2_binary;
 pub use crate::stage2_derivation::{
     is_default_delivery_tier, ApplicationDeliveryTier, Stage2DeriveOptions,
     APPLICATION_DERIVED_CACHE_ROOT,
 };
-use crate::stage2_derivation::derive_or_load_cached_stage2_binary;
 use crate::systemd_broker::install_managed_systemd_unit;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,11 @@ pub const RESERVED_ENV_NAMES: &[&str] = &[
     "HOST",
     "PORT",
     "SHUTDOWN_TIMEOUT_MS",
+    "SUPACLOUD_DB_POOL_MAX",
+    "SUPACLOUD_DB_IDLE_TIMEOUT",
+    "SUPACLOUD_DB_MAX_LIFETIME",
+    "SUPACLOUD_DB_CONNECTION_TIMEOUT",
+    "SUPACLOUD_DB_CLOSE_TIMEOUT",
     "NODE_OPTIONS",
     "BUN_OPTIONS",
     "SUPACLOUD_PROJECT_REF",
@@ -55,6 +60,35 @@ pub const RESERVED_ENV_NAMES: &[&str] = &[
 
 pub fn validate_application_env_var(name: &str, value: &str) -> Result<String, String> {
     render_systemd_env_line(name, value)
+}
+
+fn compute_managed_db_pool_budget(
+    kind: &str,
+    total_instances: usize,
+    shutdown_ms: u64,
+) -> (usize, u64, u64, u64, u64) {
+    let instances = total_instances.max(1);
+    let max = if kind == "worker" {
+        (8 / instances).clamp(2, 8)
+    } else {
+        (12 / instances).clamp(2, 12)
+    };
+    let idle_timeout = 60;
+    let max_lifetime = 1_800;
+    let connection_timeout = if kind == "worker" { 10 } else { 5 };
+    let close_timeout = if kind == "worker" {
+        ((shutdown_ms / 1_000).saturating_sub(1)).clamp(1, 30)
+    } else {
+        let http_drain_ms = (shutdown_ms / 2).max(1);
+        (((shutdown_ms.saturating_sub(http_drain_ms)) / 1_000).saturating_sub(1)).clamp(1, 30)
+    };
+    (
+        max,
+        idle_timeout,
+        max_lifetime,
+        connection_timeout,
+        close_timeout,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,7 +347,9 @@ pub fn application_runtime_plan_with_root(
                 .to_string_lossy()
                 .into_owned();
             let exec_start_cmd = match derived_binary_for_source {
-                Some(ref derived_bin) => derived_bin.clone(),
+                Some(ref derived_aot) => {
+                    format!("/opt/supacloud/bun/{bun_version}/bun --aot-program-file {derived_aot}")
+                }
                 None => format!("/opt/supacloud/bun/{bun_version}/bun --no-env-file {entrypoint}"),
             };
             let port = if target.kind == "http" {
@@ -354,6 +390,14 @@ pub fn application_runtime_plan_with_root(
             };
             let shutdown_ms = shutdown_grace_sec.map_or(10_000, |s| s * 1_000);
             let timeout_stop = shutdown_grace_sec.map_or(15, |s| s + 5);
+            let total_instances = replica_count * shard_count;
+            let (
+                db_pool_max,
+                db_idle_timeout,
+                db_max_lifetime,
+                db_connection_timeout,
+                db_close_timeout,
+            ) = compute_managed_db_pool_budget(&target.kind, total_instances, shutdown_ms);
             let syslog_id = unit.strip_suffix(".service").unwrap_or(&unit);
 
             let unit_content = format!(
@@ -383,6 +427,11 @@ Environment=\"SUPACLOUD_ENVIRONMENT_ID={}\"\n\
 Environment=\"SUPACLOUD_TARGET={name}\"\n\
 Environment=\"SUPACLOUD_OBJECT_ID={}\"\n\
 Environment=\"SHUTDOWN_TIMEOUT_MS={shutdown_ms}\"\n\
+Environment=\"SUPACLOUD_DB_POOL_MAX={db_pool_max}\"\n\
+Environment=\"SUPACLOUD_DB_IDLE_TIMEOUT={db_idle_timeout}\"\n\
+Environment=\"SUPACLOUD_DB_MAX_LIFETIME={db_max_lifetime}\"\n\
+Environment=\"SUPACLOUD_DB_CONNECTION_TIMEOUT={db_connection_timeout}\"\n\
+Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT={db_close_timeout}\"\n\
 {uds_line}\
 {exec_block}\
 {res_block}\
@@ -723,8 +772,46 @@ pub fn prepare_application_runtime_files_with_options(
 
     let dest_stat = fs::symlink_metadata(&destination).map_err(|e| e.to_string())?;
     let stored_receipt = fs::read_to_string(destination.join("runtime.json")).unwrap_or_default();
-    if dest_stat.file_type().is_symlink() || !dest_stat.is_dir() || stored_receipt != receipt {
+    if dest_stat.file_type().is_symlink() || !dest_stat.is_dir() {
         return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+    }
+    let mut effective_derived_digests = derived_digests.clone();
+    let mut verify_exact_artifact_len = true;
+    if stored_receipt != receipt {
+        let stored_val: Value = serde_json::from_str(&stored_receipt)
+            .map_err(|_| "APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned())?;
+        if stored_val.get("plan") != receipt_val.get("plan")
+            || stored_val.get("environmentDigests") != receipt_val.get("environmentDigests")
+        {
+            return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+        }
+        if derived_digests.is_empty() {
+            if stored_val.get("derivedDigests").is_some() {
+                return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+            }
+        } else {
+            let Some(stored_digests_obj) =
+                stored_val.get("derivedDigests").and_then(Value::as_object)
+            else {
+                return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+            };
+            let stored_keys: BTreeSet<&str> =
+                stored_digests_obj.keys().map(String::as_str).collect();
+            let expected_keys: BTreeSet<&str> =
+                derived_digests.keys().map(String::as_str).collect();
+            if stored_keys != expected_keys {
+                return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+            }
+            let mut adopted = BTreeMap::new();
+            for (k, v) in stored_digests_obj {
+                let Some(hex) = v.as_str() else {
+                    return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
+                };
+                adopted.insert(k.clone(), hex.to_owned());
+            }
+            effective_derived_digests = adopted;
+            verify_exact_artifact_len = false;
+        }
     }
     let existing = read_delivery_executable_archive(&destination.join("delivery.manifest.json"))
         .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
@@ -762,6 +849,9 @@ pub fn prepare_application_runtime_files_with_options(
         }
     }
     for artifact in &derived_artifacts {
+        let expected_sha = effective_derived_digests
+            .get(&artifact.target)
+            .ok_or_else(|| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
         let path = destination
             .join("derived")
             .join(&artifact.object_id)
@@ -771,13 +861,13 @@ pub fn prepare_application_runtime_files_with_options(
         if meta.file_type().is_symlink()
             || !meta.is_file()
             || (meta.permissions().mode() & 0o777) != 0o555
-            || meta.len() != artifact.bytes_len
+            || (verify_exact_artifact_len && meta.len() != artifact.bytes_len)
         {
             return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
         }
         let read_bytes =
             fs::read(&path).map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
-        if sha256_hex(&read_bytes) != artifact.binary_sha256 {
+        if sha256_hex(&read_bytes) != *expected_sha {
             return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
         }
         let mut parent = path.parent().map(Path::to_path_buf);
@@ -813,7 +903,7 @@ pub fn prepare_application_runtime_files_with_options(
     }
     Ok(PrepareRuntimeFilesReceipt {
         directory: destination.to_string_lossy().into_owned(),
-        derived_digests,
+        derived_digests: effective_derived_digests,
         derived_sources,
         derived_cache_hits,
     })
@@ -1338,5 +1428,233 @@ pub async fn require_application_ready(
         }
         let sleep_dur = (deadline - now).min(Duration::from_millis(250));
         tokio::time::sleep(sleep_dur).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application_release::delivery_object_digest;
+    use tempfile::TempDir;
+
+    fn import_runtime_fixture(store_dir: &Path) -> ApplicationReleaseRecord {
+        let upload_dir = store_dir.join(".fixture-upload");
+        let api_target = json!({
+            "compute": { "cpuLimit": 0.5, "memoryLimitMiB": 256 },
+            "externalTokens": [],
+            "isolation": "process",
+            "jobs": [],
+            "kind": "api",
+            "modules": [{ "importedBy": [], "name": "api", "reason": "owner" }],
+            "name": "api",
+            "requirements": { "capabilities": [], "durableQueue": false, "processIsolation": true },
+            "roots": ["api"],
+            "routes": [],
+            "runtimeStatus": "declared-compatible",
+        });
+        let idx_js = "export const ok = 1;\n";
+        let idx_aot_ts = "export const ok: number = 1;\n";
+        let trust_json = r#"{"summary":{"aotFallbackCount":0},"aotFallbacks":[]}"#;
+        let app_manifest = r#"{"executionPlan":{"host":{"adapter":"bun-native"}}}"#;
+        let target_json = canonical_json(&json!({
+            "deploymentReady": false,
+            "entryKind": "bun-http-application",
+            "target": api_target,
+        }));
+        let app_ts = "export function createCompiledModules() { return []; }\nexport async function initializeApplication() {}\n";
+        let files = json!([
+            {
+                "bytes": app_manifest.len(),
+                "path": "bundle/app.manifest.json",
+                "sha256": sha256_hex(app_manifest.as_bytes()),
+            },
+            {
+                "bytes": idx_js.len(),
+                "path": "bundle/index.js",
+                "sha256": sha256_hex(idx_js.as_bytes()),
+            },
+            {
+                "bytes": idx_aot_ts.len(),
+                "path": "bundle/index.aot.ts",
+                "sha256": sha256_hex(idx_aot_ts.as_bytes()),
+            },
+            {
+                "bytes": target_json.len(),
+                "path": "bundle/target.json",
+                "sha256": sha256_hex(target_json.as_bytes()),
+            },
+            {
+                "bytes": trust_json.len(),
+                "path": "bundle/trust-axioms.manifest.json",
+                "sha256": sha256_hex(trust_json.as_bytes()),
+            },
+            {
+                "bytes": app_ts.len(),
+                "path": "generated/application.ts",
+                "sha256": sha256_hex(app_ts.as_bytes()),
+            },
+        ]);
+        let input_digest = sha256_hex(b"idempotent-retry");
+        let object_id = delivery_object_digest(&input_digest, "bun-http-application", &files);
+        let obj_root = upload_dir.join("objects").join(&object_id);
+        let obj_bundle = obj_root.join("bundle");
+        let obj_generated = obj_root.join("generated");
+        fs::create_dir_all(&obj_bundle).expect("mkdir bundle");
+        fs::create_dir_all(&obj_generated).expect("mkdir generated");
+        fs::write(obj_bundle.join("app.manifest.json"), app_manifest).expect("write app manifest");
+        fs::write(obj_bundle.join("index.js"), idx_js).expect("write index.js");
+        fs::write(obj_bundle.join("index.aot.ts"), idx_aot_ts).expect("write index.aot.ts");
+        fs::write(obj_bundle.join("target.json"), &target_json).expect("write target.json");
+        fs::write(obj_bundle.join("trust-axioms.manifest.json"), trust_json).expect("write trust");
+        fs::write(obj_generated.join("application.ts"), app_ts).expect("write application.ts");
+
+        let manifest = json!({
+            "deploymentReady": false,
+            "jobs": [],
+            "objects": [{
+                "entryKind": "bun-http-application",
+                "entrypoint": "bundle/index.js",
+                "files": files,
+                "inputDigest": input_digest,
+                "name": "api",
+                "objectId": object_id,
+                "runtimeImports": [],
+            }],
+            "plan": {
+                "deploymentReady": false,
+                "digestScope": "topology-only",
+                "policyVersion": "module-workload-v1",
+                "schemaVersion": 1,
+                "targets": [api_target],
+                "topologyDigest": sha256_hex(b"idempotent-retry-topo"),
+            },
+            "producer": "@supacloud/compiler/delivery-build-v1",
+            "routes": [],
+            "schemaVersion": 1,
+        });
+        let manifest_path = upload_dir.join("delivery.manifest.json");
+        fs::write(&manifest_path, canonical_json(&manifest)).expect("write manifest");
+        let expected = BTreeMap::from([("api".to_owned(), object_id)]);
+        ApplicationReleaseStorage::new(store_dir)
+            .import_release("demo", "retryapp", &manifest_path, &expected)
+            .expect("import fixture")
+    }
+
+    #[test]
+    fn prepare_runtime_accepts_idempotent_retry_with_recompiled_derived_bytes_and_rejects_conflicts(
+    ) {
+        let tmp = TempDir::new().expect("tempdir");
+        let store_dir = tmp.path().join("store");
+        let runtime_root = tmp.path().join("runtime");
+        let cache_root = tmp.path().join("cache");
+        let fake_bun = tmp.path().join("fake-bun");
+        let nonce_file = tmp.path().join("nonce");
+        fs::write(&nonce_file, "build-1").expect("write nonce");
+        fs::write(
+            &fake_bun,
+            format!(
+                r##"#!/bin/sh
+set -eu
+if [ "${{1:-}}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+outfile=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outfile" ]; then outfile="$arg"; fi
+  prev="$arg"
+done
+printf "#!/bin/sh\necho %s\n" "$(cat '{}')" > "$outfile"
+chmod 755 "$outfile"
+"##,
+                nonce_file.display()
+            ),
+        )
+        .expect("write fake bun");
+        fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let release = import_runtime_fixture(&store_dir);
+        let storage = ApplicationReleaseStorage::new(&store_dir);
+        let input = ApplicationRuntimeInput {
+            release,
+            activation_id: "51234567-89ab-4def-8123-456789abcdef".to_owned(),
+            environment_id: "production".to_owned(),
+            bun_version: Some("1.5.0".to_owned()),
+            ports: BTreeMap::from([("api".to_owned(), 31210)]),
+            delivery_tiers: BTreeMap::from([(
+                "api".to_owned(),
+                ApplicationDeliveryTier::NativeAot,
+            )]),
+        };
+        let env_map = BTreeMap::from([(
+            "api".to_owned(),
+            BTreeMap::from([("APP_ENV".to_owned(), "prod".to_owned())]),
+        )]);
+        let opts = Stage2DeriveOptions {
+            derived_cache_root: cache_root.clone(),
+            bun_executable_override: Some(fake_bun),
+            ..Stage2DeriveOptions::default()
+        };
+
+        let first = prepare_application_runtime_files_with_options(
+            &storage,
+            &runtime_root,
+            &input,
+            &env_map,
+            &opts,
+        )
+        .expect("first prepare");
+        let first_sha = first.derived_digests.get("api").expect("first sha").clone();
+
+        // Simulate cache miss producing non-byte-identical derived binary on idempotent retry
+        fs::remove_dir_all(&cache_root).expect("clear cache");
+        fs::write(&nonce_file, "build-2-different-bytes").expect("update nonce");
+        let second = prepare_application_runtime_files_with_options(
+            &storage,
+            &runtime_root,
+            &input,
+            &env_map,
+            &opts,
+        )
+        .expect("idempotent retry succeeds");
+        assert_eq!(second.derived_digests.get("api"), Some(&first_sha));
+
+        // Conflicting environment must still fail with APPLICATION_RUNTIME_CONFIGURATION_CONFLICT
+        let bad_env = BTreeMap::from([(
+            "api".to_owned(),
+            BTreeMap::from([("APP_ENV".to_owned(), "staging".to_owned())]),
+        )]);
+        assert_eq!(
+            prepare_application_runtime_files_with_options(
+                &storage,
+                &runtime_root,
+                &input,
+                &bad_env,
+                &opts,
+            )
+            .unwrap_err(),
+            "APPLICATION_RUNTIME_CONFIGURATION_CONFLICT"
+        );
+
+        // Tampered binary on disk must still fail verification
+        let bin_path = PathBuf::from(&first.directory)
+            .join("derived")
+            .join(&input.release.targets[0].object_id)
+            .join("api");
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755)).expect("unlock");
+        fs::write(&bin_path, b"tampered").expect("tamper");
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o555)).expect("relock");
+        assert_eq!(
+            prepare_application_runtime_files_with_options(
+                &storage,
+                &runtime_root,
+                &input,
+                &env_map,
+                &opts,
+            )
+            .unwrap_err(),
+            "APPLICATION_RUNTIME_ARTIFACT_MISMATCH"
+        );
     }
 }

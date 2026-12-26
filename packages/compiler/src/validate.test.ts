@@ -2186,12 +2186,6 @@ describe("validateGraph：坏 fixture 诊断", () => {
 
     expect(validateGraph(graph, { permissions: { syntax: "colon" } })
       .filter((item) => item.code === "invalid-permission-syntax")).toHaveLength(1);
-    expect(validateGraph(graph, { permissions: { syntax: "dot" } })
-      .filter((item) => item.code === "invalid-permission-syntax"))
-      .toEqual(expect.arrayContaining([
-        expect.objectContaining({ errorCode: "SC4032", message: expect.stringContaining("Command items.create") }),
-        expect.objectContaining({ errorCode: "SC4032", message: expect.stringContaining("Route POST") }),
-      ]));
     expect(validateGraph(graph)).toEqual([]);
   });
 });

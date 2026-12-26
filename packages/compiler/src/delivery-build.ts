@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import { checkProject } from "./compile";
+import { resolveEffectiveAotGovernanceProfile } from "./config";
 import { createDeliveryPlan } from "./delivery-plan";
 import { parseDeliveryOptions, type DeliveryDiagnostic } from "./delivery-schema";
 import { deliveryObjectDigest, parseDeliveryBuildManifest, parseDeliveryBuildResult, type DeliveryBuildResult, type DeliveryObject } from "./delivery-build-schema";
@@ -15,6 +16,7 @@ import { renderDeliveryFunctionEntry, renderStandaloneFunctionEntry } from "./de
 import { prepareDeliveryMigrations } from "./delivery-migrations";
 import { artifactInventory, canonical, digest, exists, inside, noLinks, publishPointer, readOwned, reserveOutput, sourceInventory, writeArtifact } from "./delivery-files";
 import { scanGeneratedArtifacts } from "./type-safety";
+import { normalizePgoOrderForSandboxEntry } from "./standalone-binary";
 import type { CompileOptions } from "./types";
 
 const producer = "@supacloud/compiler/delivery-build-v1" as const;
@@ -35,13 +37,12 @@ export async function buildDeliveryProject(
   const temporary: string[] = [];
   try {
     const settings = parseDeliveryOptions(delivery);
-    const effectivePureAot = options.pureAot === true || options.aotProfile === "strict";
-    if (options.aotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget.`);
-    }
-    if ((options.aotProfile !== undefined || effectivePureAot) && settings.build?.legacyAllowRuntimeEval === true) {
-      throw new Error("Tiered pure bun-native AOT governance forbids delivery.build.legacyAllowRuntimeEval.");
-    }
+    const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
+    const effectivePureAot = options.pureAot === true || effectiveAotProfile === "strict";
+    const effectiveEmitAotTs =
+      effectivePureAot
+      || effectiveAotProfile === "compatible"
+      || effectiveAotProfile === "aot-compatible";
     if (typeof Bun === "undefined") throw new Error("Independent delivery builds require Bun.");
     const configPath = ts.findConfigFile(resolve(options.rootDir), ts.sys.fileExists);
     if (!configPath) throw new Error("Independent delivery builds require a project tsconfig.json.");
@@ -82,6 +83,12 @@ export async function buildDeliveryProject(
     }
     const assetOwners = assets.map((asset) => `${asset.target}/${asset.path}`);
     if (new Set(assetOwners).size !== assetOwners.length) throw new Error("Duplicate target asset path.");
+    const pgoOrders = settings.build?.pgoOrders ?? [];
+    for (const pgoOrder of pgoOrders) {
+      if (!planned.plan.targets.some((target) => target.name === pgoOrder.target)) {
+        throw new Error("A pgoOrder entry refers to an unknown delivery target.");
+      }
+    }
     const httpApplications = settings.build?.httpApplications ?? [];
     const workerApplications = settings.build?.workerApplications ?? [];
     const hosts = new Map<string, {
@@ -235,7 +242,12 @@ export async function buildDeliveryProject(
         project,
         generatedDirectory,
         settings,
-        effectivePureAot ? { pureAot: true } : undefined,
+        effectivePureAot || effectiveEmitAotTs
+          ? {
+              ...(effectivePureAot ? { pureAot: true } : {}),
+              ...(effectiveEmitAotTs ? { emitAotTsEntrypoint: true } : {}),
+            }
+          : undefined,
       );
       phase = `target:${target.name}:host-resolution`;
       if (host && bundled.inputs.get(host.path) !== host.hash) {
@@ -258,6 +270,16 @@ export async function buildDeliveryProject(
         await writeArtifact(stage, "bundle/execution-context.json", rendered.executionSnapshot);
         await writeArtifact(stage, "bundle/application-development.json", rendered.applicationDevelopment);
       }
+      const aotFallbackCount = rendered?.aotFallbackCount ?? 0;
+      await writeArtifact(stage, "bundle/aot.json", canonical({
+        schemaVersion: 1,
+        hostTarget: "bun-native",
+        aotProfile: effectiveAotProfile ?? null,
+        pureAot: effectivePureAot,
+        pureAotCompatible: aotFallbackCount === 0,
+        aotFallbackCount,
+        hasAotTsEntrypoint: bundled.files.has("bundle/index.aot.ts"),
+      }));
       for (const [path, bytes] of migrations.files) await writeArtifact(stage, path, bytes);
       await writeArtifact(stage, "bundle/target.json", canonical({
         target, entryKind, deploymentReady: false,
@@ -273,11 +295,40 @@ export async function buildDeliveryProject(
         assetInputs[asset.source] = hash;
         await writeArtifact(stage, `bundle/assets/${asset.path}`, bytes);
       }
+      const pgoOrderSpec = pgoOrders.find((item) => item.target === target.name);
+      const pgoOrderInputs: Record<string, string> = {};
+      if (pgoOrderSpec?.aotOrderSource) {
+        const path = resolve(sourceRoot, pgoOrderSpec.aotOrderSource);
+        const bytes = await readOwned(sourceRoot, path);
+        const hash = digest(bytes);
+        const previousHash = snapshots.get(path);
+        if (previousHash !== undefined && previousHash !== hash) throw new Error("PGO order changed during build; retry.");
+        snapshots.set(path, hash);
+        pgoOrderInputs["aotOrderSource"] = hash;
+        const normalized = normalizePgoOrderForSandboxEntry(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          "index.aot.ts",
+        );
+        await writeArtifact(stage, "bundle/pgo.aot.order", normalized);
+      }
+      if (pgoOrderSpec?.bytecodeOrderSource) {
+        const path = resolve(sourceRoot, pgoOrderSpec.bytecodeOrderSource);
+        const bytes = await readOwned(sourceRoot, path);
+        const hash = digest(bytes);
+        const previousHash = snapshots.get(path);
+        if (previousHash !== undefined && previousHash !== hash) throw new Error("PGO order changed during build; retry.");
+        snapshots.set(path, hash);
+        pgoOrderInputs["bytecodeOrderSource"] = hash;
+        const normalized = normalizePgoOrderForSandboxEntry(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          "index.js",
+        );
+        await writeArtifact(stage, "bundle/pgo.bytecode.order", normalized);
+      }
       const inputDigest = digest(canonical({
         target, generated, toolchain, configuration,
         build: { minify: settings.build?.minify ?? true,
           ...(effectivePureAot ? { pureAot: true } : {}),
-          ...(settings.build?.legacyAllowRuntimeEval === true ? { legacyAllowRuntimeEval: true } : {}),
           environmentContract: settings.build?.environmentContract,
           migrations: settings.build?.migrations,
           httpApplication: httpApplications.find((app) => app.target === target.name),
@@ -286,6 +337,7 @@ export async function buildDeliveryProject(
         inputs: Object.fromEntries([...bundled.inputs].map(([path, hash]) =>
           [relative(project, path).split(sep).join("/"), hash])),
         assets: assetInputs,
+        ...(Object.keys(pgoOrderInputs).length > 0 ? { pgoOrder: pgoOrderInputs } : {}),
         ...(migrations.entries.length ? { migrations: migrations.entries } : {}),
       }));
       const files = await artifactInventory(stage);

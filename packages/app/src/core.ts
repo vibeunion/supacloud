@@ -10,7 +10,7 @@ export {
 } from "./decorators";
 export type {
   AspectSkipDeclaration,
-  CanActivateFn, CommandOptions, ControllerOptions, InfraResourceOptions,
+  CanActivateFn, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
   EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
@@ -44,8 +44,74 @@ export type {
   DiscriminatedSseOutput, RouteContractSchemas, RouteHandlerInput, RouteHandlerOutput, RouteResponseMap, SseEventPacket, SseSchemaMap,
 } from "./route_contract";
 export type { Scope } from "./scope";
-export type { Aspect, AspectContext, AspectNext } from "./aspect";
-export { defineOperationAspect, AspectExecutionError } from "./aspect";
+export type {
+  AnyAspect,
+  Aspect,
+  AspectContext,
+  AspectKind,
+  AspectNext,
+  BoundaryAdviceOptions,
+  CodeMetricsThresholdsSpec,
+  ControllerFabricSpec,
+  ControllerFabricVerifyRule,
+  ControllerFabricWeaveRule,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectFactory,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  InlineContractFieldRule,
+  ModuleFabricAspectRefSpec,
+  ModuleFabricImplementContractRule,
+  ModuleFabricImporterRule,
+  ModuleFabricNamingConventionRule,
+  ModuleFabricNamingConventions,
+  ModuleFabricScope,
+  ModuleFabricSpec,
+  ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyCacheGovernanceRule,
+  ModuleFabricVerifyOperationAspectsRule,
+  ModuleFabricVerifyQueueGovernanceRule,
+  ModuleFabricVerifyRebacGovernanceRule,
+  ModuleFabricVerifyRule,
+  ModuleFabricWeaveRule,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectFactory,
+  StaticAspectHttpMethod,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
+  StaticAspectMeta,
+  StaticAspectOptionsStrategy,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectStatefulMeta,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
+export {
+  AspectExecutionError,
+  defineBoundaryAdvice,
+  defineControllerFabric,
+  defineInjectableAspect,
+  defineInjectableAspectFactory,
+  defineModuleFabric,
+  defineOperationAspect,
+  defineStaticAspect,
+  defineStaticAspectFactory,
+  defineTransitiveModuleFabric,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  isStaticAspectFactory,
+  STATIC_ASPECT_FACTORY_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
 export {
   RoutePermissionDeniedError,
   createRoutePermissionAspect,
@@ -59,7 +125,6 @@ export type {
   RoutePermissionMetadata,
   RoutePermissionResolution,
 } from "./route_permission";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
 export {
   STANDARD_GOVERNANCE_ERRORS,
   withStandardErrors,
@@ -126,3 +191,21 @@ export type {
   SqlExplainAuthzPortOptions,
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
+export {
+  METRICS_COLLECTOR,
+  METRICS_COLLECTOR_PORT,
+  RATE_LIMIT_STORE,
+  RATE_LIMIT_STORE_PORT,
+  READ_CACHE_STORE,
+  READ_CACHE_STORE_PORT,
+  cacheInvalidationAspect,
+  extractCacheScopeIdentity,
+  rateLimitAspect,
+  readCacheAspect,
+} from "./aspects";
+export type {
+  CacheInvalidationStaticAspectConfig,
+  RateLimitStaticAspectConfig,
+  ReadCacheStaticAspectConfig,
+  ReadCacheVaryBy,
+} from "./aspects";

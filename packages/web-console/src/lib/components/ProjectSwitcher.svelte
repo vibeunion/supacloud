@@ -37,7 +37,7 @@
   <Button
     variant="ghost"
     size="sm"
-    class="w-full justify-start text-brand"
+    class="w-full justify-start text-primary"
     onclick={() => goto("/projects/create")}
   >
     <Plus data-icon="inline-start" />

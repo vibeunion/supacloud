@@ -12,9 +12,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_meta_db::resolve_client_ip;
 use uuid::Uuid;
 
+const MANAGEMENT_DURATION_BUCKETS_MS: [u64; 9] = [10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000];
+
 #[derive(Default)]
 pub struct StudioMetricsCollector {
     total_requests: AtomicU64,
+    management_errors_5xx: AtomicU64,
+    duration_ms_buckets: [AtomicU64; 9],
+    duration_ms_sum: AtomicU64,
+    duration_ms_count: AtomicU64,
     by_status_class: DashMap<(String, u16), u64>,
     rate_windows: DashMap<String, (u64, u32)>,
 }
@@ -25,7 +31,22 @@ impl StudioMetricsCollector {
     }
 
     pub fn record_request(&self, method: &str, status: u16) {
+        self.record_request_with_duration(method, status, 0);
+    }
+
+    pub fn record_request_with_duration(&self, method: &str, status: u16, elapsed_ms: u64) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
+        if status >= 500 {
+            self.management_errors_5xx.fetch_add(1, Ordering::Relaxed);
+        }
+        self.duration_ms_count.fetch_add(1, Ordering::Relaxed);
+        self.duration_ms_sum
+            .fetch_add(elapsed_ms, Ordering::Relaxed);
+        for (idx, bound) in MANAGEMENT_DURATION_BUCKETS_MS.iter().enumerate() {
+            if elapsed_ms <= *bound {
+                self.duration_ms_buckets[idx].fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let key = (method.to_owned(), status);
         let mut entry = self.by_status_class.entry(key).or_insert(0);
         *entry += 1;
@@ -53,12 +74,40 @@ impl StudioMetricsCollector {
     }
 
     pub fn render_prometheus(&self, draining: bool, ws_connections: usize) -> String {
-        let mut out = String::with_capacity(1024);
+        let mut out = String::with_capacity(2048);
+        let total = self.total_requests.load(Ordering::Relaxed);
+        let errors_5xx = self.management_errors_5xx.load(Ordering::Relaxed);
+        let dur_sum = self.duration_ms_sum.load(Ordering::Relaxed);
+        let dur_count = self.duration_ms_count.load(Ordering::Relaxed);
         out.push_str("# HELP supacloud_studio_host_requests_total Total HTTP requests handled by studio-host.\n");
         out.push_str("# TYPE supacloud_studio_host_requests_total counter\n");
+        out.push_str(&format!("supacloud_studio_host_requests_total {total}\n"));
+        out.push_str("# HELP supacloud_management_http_requests_total Total HTTP requests handled by the management API.\n");
+        out.push_str("# TYPE supacloud_management_http_requests_total counter\n");
         out.push_str(&format!(
-            "supacloud_studio_host_requests_total {}\n",
-            self.total_requests.load(Ordering::Relaxed)
+            "supacloud_management_http_requests_total {total}\n"
+        ));
+        out.push_str("# HELP supacloud_management_http_errors_total Total 5xx HTTP responses from the management API.\n");
+        out.push_str("# TYPE supacloud_management_http_errors_total counter\n");
+        out.push_str(&format!(
+            "supacloud_management_http_errors_total {errors_5xx}\n"
+        ));
+        out.push_str("# HELP supacloud_management_http_request_duration_ms Management API HTTP request duration in milliseconds.\n");
+        out.push_str("# TYPE supacloud_management_http_request_duration_ms histogram\n");
+        for (idx, bound) in MANAGEMENT_DURATION_BUCKETS_MS.iter().enumerate() {
+            let count = self.duration_ms_buckets[idx].load(Ordering::Relaxed);
+            out.push_str(&format!(
+                "supacloud_management_http_request_duration_ms_bucket{{le=\"{bound}\"}} {count}\n"
+            ));
+        }
+        out.push_str(&format!(
+            "supacloud_management_http_request_duration_ms_bucket{{le=\"+Inf\"}} {dur_count}\n"
+        ));
+        out.push_str(&format!(
+            "supacloud_management_http_request_duration_ms_sum {dur_sum}\n"
+        ));
+        out.push_str(&format!(
+            "supacloud_management_http_request_duration_ms_count {dur_count}\n"
         ));
         out.push_str("# HELP supacloud_studio_host_responses_by_status_total HTTP responses grouped by method and status.\n");
         out.push_str("# TYPE supacloud_studio_host_responses_by_status_total counter\n");
@@ -185,9 +234,13 @@ pub async fn studio_observability_middleware(
         .metrics
         .check_rate_window(&client_ip, obs.rate_limit_max);
 
+    let started = std::time::Instant::now();
     let mut resp = next.run(req).await;
-    obs.metrics
-        .record_request(&method_str, resp.status().as_u16());
+    obs.metrics.record_request_with_duration(
+        &method_str,
+        resp.status().as_u16(),
+        started.elapsed().as_millis() as u64,
+    );
 
     let headers = resp.headers_mut();
     insert_header(

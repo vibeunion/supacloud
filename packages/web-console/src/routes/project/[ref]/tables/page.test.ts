@@ -226,16 +226,16 @@ describe("database tables column visibility", () => {
     const packageJson: unknown = await Bun.file(new URL("package.json", packageRoot)).json();
     const lockSource = await Bun.file(new URL("bun.lock", packageRoot)).text();
 
-    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.152.0" } });
-    expect(lockSource).toContain('"@svadmin/ui": "0.152.0"');
-    expect(lockSource).toContain('"@svadmin/ui@0.152.0"');
+    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.164.0" } });
+    expect(lockSource).toContain('"@svadmin/ui": "0.164.0"');
+    expect(lockSource).toContain('"@svadmin/ui@0.164.0"');
   });
 
   test("keeps every installed SVAdmin adapter compatible with the shared Core", async () => {
     const core: { version: string } = await Bun.file(
       new URL("node_modules/@svadmin/core/package.json", packageRoot),
     ).json();
-    for (const name of ["ui", "elysia", "sveltekit", "ai-elements", "devtools"]) {
+    for (const name of ["ui", "sveltekit", "ai-elements", "devtools"]) {
       const adapter: { peerDependencies: { "@svadmin/core": string } } = await Bun.file(
         new URL(`node_modules/@svadmin/${name}/package.json`, packageRoot),
       ).json();
@@ -274,7 +274,7 @@ describe("database tables column visibility", () => {
     const initialId = initialTableColumns()[0]!;
 
     expect(source).not.toContain("disabled={index === 0}");
-    expect(source).toContain("updateColumnType(index, event.currentTarget.value as TableColumnType)");
+    expect(source).toContain("updateColumnType(index, next as TableColumnType)");
     expect(tableColumnWithType(initialId, "integer")).toMatchObject({
       type: "integer",
       identity: true,

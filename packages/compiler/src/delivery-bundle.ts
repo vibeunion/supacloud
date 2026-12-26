@@ -7,15 +7,58 @@ import { digest, exists, inside } from "./delivery-files";
 import { staticDeliveryImports } from "./delivery-imports";
 import { parseDeliveryBundleResponse, type DeliveryBundleRequest } from "./delivery-bundle-protocol";
 import type { DeliveryOptions } from "./delivery-schema";
-import { verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
+import {
+  createAotDtsJsOptionalParamsPlugin,
+  createAotPackageDedupePlugin,
+  synthesizeSelfContainedAotTsTypeStubs,
+} from "./aot-dts-helpers";
+import {
+  assertPortableBundle,
+  verifySelfContainedZeroEvalBundle,
+  ZeroEvalBundleVerificationError,
+} from "./zero-eval-bundle";
+import { applyKnownZeroEvalBundledOutputShims } from "./zero-eval-package-shims";
+import {
+  AOT_ESM_FIRST_CONDITIONS,
+  AOT_SHIM_NAMESPACE,
+  AOT_WEBCRYPTO_NAMESPACE,
+  createAotCompatBundlerPlugin,
+} from "./aot-compat-registry";
 
 const AOT_DTS_REFLECT_PRELUDE = `declare global {
   namespace Reflect {
-    function decorate(decorators: Function[], target: object, key?: PropertyKey, desc?: PropertyDescriptor | null): any;
-    function metadata(metadataKey: unknown, metadataValue: unknown): Function;
+    function decorate(decorators: readonly ((...args: never[]) => unknown)[], target: object, key?: PropertyKey, desc?: PropertyDescriptor | null): unknown;
+    function metadata(metadataKey: unknown, metadataValue: unknown): (...args: never[]) => unknown;
   }
 }
 `;
+
+const KNOWN_METADATA_ONLY_CLASS_DECORATORS = new Set([
+  "Module",
+  "Controller",
+  "Injectable",
+  "Command",
+  "Job",
+  "Schedule",
+  "InfraResource",
+  "UseGuards",
+  "RequirePermission",
+  "Pipe",
+  "Data",
+  "Title",
+  "CanDeactivate",
+  "Resolve",
+]);
+
+function decoratorRootName(dec: ts.Decorator): string | undefined {
+  let expr: ts.Expression = dec.expression;
+  while (ts.isCallExpression(expr)) {
+    expr = expr.expression;
+  }
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  return undefined;
+}
 
 async function resolveCanonicalWithMissingTail(targetPath: string): Promise<string> {
   const absolute = resolve(targetPath);
@@ -59,7 +102,12 @@ async function rewriteClassDecoratorsForAotDts(path: string, text: string): Prom
         }
       }
 
-      if (classDecs.length > 0 || ctorParamDecs.length > 0) {
+      // Preserve custom class decorators that may return a replacement constructor.
+      const onlyKnownClassDecorators = classDecs.every((dec) => {
+        const name = decoratorRootName(dec);
+        return name !== undefined && KNOWN_METADATA_ONLY_CLASS_DECORATORS.has(name);
+      });
+      if (onlyKnownClassDecorators && (classDecs.length > 0 || ctorParamDecs.length > 0)) {
         for (const dec of classDecs) {
           edits.push({ start: dec.getStart(sf), end: dec.end, replacement: "" });
         }
@@ -145,6 +193,7 @@ async function tryEmitPureAotTsBundle(params: {
   readonly project: string;
   readonly entry: string;
   readonly inputs: ReadonlyMap<string, string>;
+  readonly pureAot: boolean;
 }): Promise<{ readonly bytes: Uint8Array; readonly runtimeImports: readonly string[] } | undefined> {
   const realProject = await resolveCanonicalWithMissingTail(params.project);
   const realEntry = await resolveCanonicalWithMissingTail(params.entry);
@@ -207,7 +256,10 @@ async function tryEmitPureAotTsBundle(params: {
         const destPath = join(stageProject, relFile);
         await mkdir(dirname(destPath), { recursive: true });
         if (/\.d\.[cm]?ts$/iu.test(ent.name)) {
-          ambientDtsRelPaths.push(relFile.split(sep).join("/"));
+          const relPosix = relFile.split(sep).join("/");
+          if (relPosix.startsWith("src/") || relPosix.startsWith("generated/")) {
+            ambientDtsRelPaths.push(relPosix);
+          }
           await writeFile(destPath, await readFile(fullPath));
         } else if (/\.[cm]?tsx?$/iu.test(ent.name)) {
           const rawText = await readFile(fullPath, "utf8");
@@ -290,39 +342,28 @@ async function tryEmitPureAotTsBundle(params: {
     };
     await writeFile(join(stageProject, "package.json"), JSON.stringify(pkgJson, null, 2));
 
-    const environment: Record<string, string> = {};
-    for (const envKey of ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SystemRoot", "BUN_INSTALL"]) {
-      const val = process.env[envKey];
-      if (val !== undefined) environment[envKey] = val;
-    }
-
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--no-env-file",
-        "build",
-        mirroredEntry,
-        "--target=bun",
-        "--dts",
-        "--outdir",
-        dtsOutDir,
-        "--define",
-        "__SUPACLOUD_PURE_AOT__=true",
+    const dtsBuild = await Bun.build({
+      entrypoints: [mirroredEntry],
+      outdir: dtsOutDir,
+      target: "bun",
+      format: "esm",
+      packages: "bundle",
+      splitting: false,
+      sourcemap: "none",
+      env: "disable",
+      conditions: [...AOT_ESM_FIRST_CONDITIONS],
+      dts: true,
+      tsconfig: join(stageProject, "tsconfig.json"),
+      ...(params.pureAot ? { define: { __SUPACLOUD_PURE_AOT__: "true" } } : {}),
+      plugins: [
+        createAotCompatBundlerPlugin({ baseDir: realProject, handleFileTransforms: false }),
+        createAotPackageDedupePlugin({ cwd: realProject }),
+        createAotDtsJsOptionalParamsPlugin(),
       ],
-      {
-        cwd: stageProject,
-        env: environment,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [, , exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    if (exitCode !== 0) {
+      metafile: true,
+      throw: false,
+    });
+    if (!dtsBuild.success) {
       return undefined;
     }
     const stem = basename(mirroredEntry).replace(/\.[cm]?[jt]sx?$/iu, "");
@@ -336,6 +377,12 @@ async function tryEmitPureAotTsBundle(params: {
       if (await exists(candidate)) {
         resolvedAotTs = candidate;
         break;
+      }
+    }
+    if (resolvedAotTs === undefined) {
+      const matchedOutput = dtsBuild.outputs.find((o) => o.path.endsWith(".aot.ts"));
+      if (matchedOutput !== undefined && await exists(matchedOutput.path)) {
+        resolvedAotTs = matchedOutput.path;
       }
     }
     if (resolvedAotTs === undefined) {
@@ -357,25 +404,31 @@ async function tryEmitPureAotTsBundle(params: {
       return undefined;
     }
 
-    let rawAotText = await readFile(resolvedAotTs, "utf8");
-    if (rawAotText.includes("const F = Function;")) {
-      rawAotText = rawAotText.replaceAll(
-        "const F = Function;",
-        'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
-      );
-    }
+    const rawAotText = await readFile(resolvedAotTs, "utf8");
+    const dtsDirName = basename(dtsRoot).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const dtsStagePrefixRe = new RegExp(`(?:(?:\\.\\.\\/)+|\\/[^\\s]*\\/)${dtsDirName}\\/project\\/`, "gu");
+    const dtsRootPrefixRe = new RegExp(`(?:(?:\\.\\.\\/)+|\\/[^\\s]*\\/)${dtsDirName}\\/`, "gu");
     const escapedStage = stageProject.replaceAll("\\", "/");
     const escapedRoot = dtsRoot.replaceAll("\\", "/");
     const normalizedText = rawAotText
       .split("\n")
       .map((line) =>
         line.startsWith("// ")
-          ? line.replaceAll(escapedStage, ".").replaceAll(escapedRoot, ".")
+          ? line
+              .replaceAll(escapedStage, ".")
+              .replaceAll(escapedRoot, ".")
+              .replace(dtsStagePrefixRe, "./")
+              .replace(dtsRootPrefixRe, "./")
           : line,
       )
       .join("\n");
 
-    const verified = verifySelfContainedZeroEvalBundle(normalizedText, {
+    const dtsInputPaths = Object.keys(dtsBuild.metafile?.inputs ?? {}).map((inputPath) =>
+      resolve(process.cwd(), inputPath),
+    );
+    const shimmedText = applyKnownZeroEvalBundledOutputShims(normalizedText, dtsInputPaths);
+    const finalAotText = await synthesizeSelfContainedAotTsTypeStubs(shimmedText, dtsInputPaths);
+    const verified = verifySelfContainedZeroEvalBundle(finalAotText, {
       label: `${params.name}:index.aot.ts`,
       requireSelfContained: true,
       disallowDynamicImport: true,
@@ -383,12 +436,24 @@ async function tryEmitPureAotTsBundle(params: {
       disallowEval: true,
       disallowElysiaAdapter: true,
     });
+    assertPortableBundle(finalAotText, {
+      label: `${params.name}:index.aot.ts`,
+      inputPaths: dtsInputPaths,
+    });
     return {
-      bytes: new TextEncoder().encode(normalizedText),
+      bytes: new TextEncoder().encode(finalAotText),
       runtimeImports: verified.runtimeImports,
     };
   } catch (error) {
-    if (error instanceof Error && error.message === "Source changed during bundling; retry the build.") {
+    if (error instanceof ZeroEvalBundleVerificationError) {
+      if (params.pureAot) throw error;
+      return undefined;
+    }
+    if (
+      error instanceof Error
+      && (error.message === "Source changed during bundling; retry the build."
+        || error.message.includes("non-portable"))
+    ) {
       throw error;
     }
     return undefined;
@@ -406,6 +471,8 @@ export interface BundledDeliveryTarget {
 export interface DeliveryBundleCompileOptions {
   /** Inject `__SUPACLOUD_PURE_AOT__=true` to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks. */
   readonly pureAot?: boolean;
+  /** Emit type-preserving `bundle/index.aot.ts` even when `pureAot` is false (Hybrid `aot-compatible`). */
+  readonly emitAotTsEntrypoint?: boolean;
 }
 
 export async function bundleDeliveryTarget(
@@ -440,6 +507,7 @@ export async function bundleDeliveryTarget(
       generatedDirectory,
       options,
       ...(compileOptions?.pureAot === true ? { pureAot: true } : {}),
+      ...(compileOptions?.emitAotTsEntrypoint === true ? { emitAotTsEntrypoint: true } : {}),
     };
     child.stdin.write(JSON.stringify(request));
     child.stdin.end();
@@ -471,9 +539,7 @@ export async function bundleDeliveryTargetInProcess(
   compileOptions?: DeliveryBundleCompileOptions,
 ): Promise<BundledDeliveryTarget> {
   const pureAot = compileOptions?.pureAot === true;
-  if (pureAot && options.build?.legacyAllowRuntimeEval === true) {
-    throw new Error("Pure AOT delivery bundles forbid legacyAllowRuntimeEval.");
-  }
+  const emitAotTs = pureAot || compileOptions?.emitAotTsEntrypoint === true;
   const inputs = new Map<string, string>();
   const workingDirectory = process.cwd();
   const entry = resolve(generatedDirectory, `delivery-${name}.ts`);
@@ -492,26 +558,32 @@ export async function bundleDeliveryTargetInProcess(
     naming: { entry: "index.js", asset: "assets/[name]-[hash].[ext]", chunk: "chunks/[name]-[hash].[ext]" },
     metafile: true,
     throw: false,
-    plugins: [{
-      name: "supacloud-delivery-inputs",
-      setup(build) {
-        // A stable file-namespace entry lets Bun own normal package resolution.
-        // Broad resolver callbacks can interfere with dependency re-exports.
-        build.onResolve({ filter: entryPattern }, () => ({ path: entry, namespace: "file" }));
-        build.onLoad({ filter: /.*/, namespace: "file" }, async (args) => {
-          if (args.path === entry) return { contents: code, loader: "ts" };
-          const bytes = await readFile(args.path);
-          inputs.set(resolve(args.path), digest(bytes));
-          return { contents: (await staticDeliveryImports(args.path, bytes)), loader: args.loader };
-        });
+    plugins: [
+      createAotCompatBundlerPlugin({ baseDir: project, handleFileTransforms: false }),
+      {
+        name: "supacloud-delivery-inputs",
+        setup(build) {
+          // A stable file-namespace entry lets Bun own normal package resolution.
+          // Broad resolver callbacks can interfere with dependency re-exports.
+          build.onResolve({ filter: entryPattern }, () => ({ path: entry, namespace: "file" }));
+          build.onLoad({ filter: /.*/, namespace: "file" }, async (args) => {
+            if (args.path === entry) return { contents: code, loader: "ts" };
+            const bytes = await readFile(args.path);
+            inputs.set(resolve(args.path), digest(bytes));
+            return { contents: (await staticDeliveryImports(args.path, bytes)), loader: args.loader };
+          });
+        },
       },
-    }],
+    ],
   });
   if (!result.success || !result.metafile) throw new Error("Independent bundle failed or has no dependency metadata.");
   const runtimeImports = new Set<string>();
   for (const [path, metadata] of Object.entries(result.metafile.inputs)) {
+    const isVirtualAotShim =
+      path.startsWith(`${AOT_SHIM_NAMESPACE}:`)
+      || path.startsWith(`${AOT_WEBCRYPTO_NAMESPACE}:`);
     // Metafile paths are relative to the invoking process, not BuildConfig.root.
-    if (resolve(workingDirectory, path) !== entry && !inputs.has(resolve(workingDirectory, path))) {
+    if (!isVirtualAotShim && resolve(workingDirectory, path) !== entry && !inputs.has(resolve(workingDirectory, path))) {
       throw new Error("Bundler reported an input that was not captured by the delivery snapshot.");
     }
     // Bun's input metadata can label tree-shaken re-exports and optional missing
@@ -538,8 +610,12 @@ export async function bundleDeliveryTargetInProcess(
         requireSelfContained: true,
         disallowDynamicImport: true,
         disallowNativeAddons: true,
-        disallowEval: !legacyAllowRuntimeEval,
-        disallowElysiaAdapter: !legacyAllowRuntimeEval,
+        disallowEval: true,
+        disallowElysiaAdapter: true,
+      });
+      assertPortableBundle(decodedText, {
+        label: `${name}:${path}`,
+        inputPaths: inputs.keys(),
       });
       for (const rtImport of verified.runtimeImports) {
         runtimeImports.add(rtImport);
@@ -548,13 +624,14 @@ export async function bundleDeliveryTargetInProcess(
     files.set(`bundle/${path}`, bytes);
   }
   if (!files.has("bundle/index.js")) throw new Error("Independent bundle has no index.js entrypoint.");
-  if (pureAot && !legacyAllowRuntimeEval) {
+  if (emitAotTs) {
     const aotTsBundle = await tryEmitPureAotTsBundle({
       name,
       code,
       project,
       entry,
       inputs,
+      pureAot,
     });
     if (aotTsBundle !== undefined) {
       files.set("bundle/index.aot.ts", aotTsBundle.bytes);
@@ -562,14 +639,6 @@ export async function bundleDeliveryTargetInProcess(
         runtimeImports.add(rtImport);
       }
     }
-  }
-  if (legacyAllowRuntimeEval) {
-    files.set(
-      "bundle/legacy-eval-opt-out.json",
-      new TextEncoder().encode(
-        `${JSON.stringify({ zeroEvalVerified: false, legacyAllowRuntimeEval: true })}\n`,
-      ),
-    );
   }
   // Some native loaders do not appear as normal module imports. Their emitted assets
   // are included above, but deployment still has to attest the destination platform.

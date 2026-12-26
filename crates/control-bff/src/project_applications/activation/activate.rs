@@ -440,15 +440,7 @@ pub(crate) async fn activate_configured_core(
                     | "APPLICATION_DELIVERY_TIER_INVALID"
             )
         {
-            complete_project_mutation_failure(
-                state,
-                &lease,
-                false,
-                true,
-                upstream_code,
-                409,
-            )
-            .await;
+            complete_project_mutation_failure(state, &lease, false, true, upstream_code, 409).await;
             return Err(err_out(
                 StatusCode::CONFLICT,
                 upstream_code,

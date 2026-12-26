@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
+import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
+import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
+import {
+  collectEffectiveContractSpecs,
+  resolveAutoWovenContractRefsForGraph,
+  resolveRouteContractProjection,
+} from "./contract-codegen";
 import { featureTransitionForRoute } from "./feature";
-import type { TSchema } from "typebox";
 import type {
   ApplicationGraph,
+  AspectRefNode,
   ControllerNode,
-  ModuleNode,
-  OpenApiOptions,
-  RouteNode,
 } from "./types";
 import {
   joinRoutePaths,
@@ -16,6 +20,7 @@ import {
   inspectAotCoverage,
   type AotRouteCoverageEntry,
 } from "./route-schema-aot";
+import { buildStandaloneSchemaLookup } from "./webmcp-codegen";
 import {
   HEADER,
   ImportManager,
@@ -24,10 +29,22 @@ import {
   type GenerateOptions,
 } from "./codegen-shared";
 
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function effectiveAspectRole(ref: AspectRefNode): string | undefined {
+  return ref.role ?? BUILTIN_ASPECT_INTRINSIC_META[ref.name]?.role;
+}
+
+function isGlobalReadCacheAspect(ref: AspectRefNode): boolean {
+  const firstArg = ref.factoryArgs?.[0];
+  return isPlainObjectRecord(firstArg) && firstArg["scope"] === "global";
+}
+
 export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions): string {
   const rootDir = options?.rootDir ?? process.cwd();
   const outDir = options?.outDir ?? process.cwd();
-  const snapshots = options?.openApi?.snapshots !== false;
   const includeAotMetadata = options?.openApi?.includeAotMetadata === true;
   const aotCoverageByRoute = new Map<string, AotRouteCoverageEntry>();
   if (includeAotMetadata) {
@@ -36,6 +53,10 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
       aotCoverageByRoute.set(`${r.method} ${r.path}`, r);
     }
   }
+  const effectiveContractSpecs = collectEffectiveContractSpecs(graph, options?.contracts);
+  const autoWovenContracts = resolveAutoWovenContractRefsForGraph(graph, effectiveContractSpecs);
+  const schemaLookup = buildStandaloneSchemaLookup(graph, options?.catalog);
+
   const imports = new ImportManager();
   const schemaLocals = new Map<string, string>();
   const schemaComponents = new Map<string, string>();
@@ -74,7 +95,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
   const schemaRef = (
     controller: ControllerNode,
     route: ControllerNode["routes"][number],
-    field: "body" | "params" | "query" | "headers" | "cookie" | "response",
+    field: "body" | "params" | "query" | "headers" | "cookie",
   ): string | undefined => symbolComponentRef(controller, route[field]);
 
   const commandByClass = new Map(
@@ -121,7 +142,151 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ?? featureTransition?.idempotency
           ?? "none";
         const permission = route.permission ?? governedCommand?.permission ?? featureTransition?.permission;
-        const requiresAuth = (route.guards?.length ?? 0) > 0 || permission !== undefined || governedCommand !== undefined;
+
+        // Collect effective woven aspects across module -> route -> bound command (including pre-weave auto contracts)
+        const routeAutoContractRefs = autoWovenContracts.byRoute.get(`${module.name}::${controller.className}::${route.handler}`) ?? [];
+        const cmdAutoContractRefs = governedCommand
+          ? (autoWovenContracts.byCommand.get(`${module.name}::${governedCommand.className}::${governedCommand.name}`) ?? [])
+          : [];
+        const effectiveRouteAspects: AspectRefNode[] = [
+          ...(route.aspects ?? []),
+          ...routeAutoContractRefs.filter((r) => !(route.aspects ?? []).some((existing) => existing.name === r.name)),
+        ];
+        const effectiveCommandAspects: AspectRefNode[] = [
+          ...(governedCommand?.aspects ?? []),
+          ...cmdAutoContractRefs.filter((r) => !(governedCommand?.aspects ?? []).some((existing) => existing.name === r.name)),
+        ];
+        const wovenChainEntries: Array<{
+          readonly boundary: "module" | "route" | "command";
+          readonly ref: AspectRefNode;
+          readonly role?: string;
+        }> = [
+          ...(module.aspects ?? []).map((ref) => {
+            const role = effectiveAspectRole(ref);
+            return { boundary: "module" as const, ref, ...(role ? { role } : {}) };
+          }),
+          ...effectiveRouteAspects.map((ref) => {
+            const role = effectiveAspectRole(ref);
+            return { boundary: "route" as const, ref, ...(role ? { role } : {}) };
+          }),
+          ...effectiveCommandAspects.map((ref) => {
+            const role = effectiveAspectRole(ref);
+            return { boundary: "command" as const, ref, ...(role ? { role } : {}) };
+          }),
+        ];
+
+        let hasAspectImpliedAuth = false;
+        const aspectErrorResponses: Record<string, string> = {};
+        for (const entry of wovenChainEntries) {
+          if (entry.role === "authz") {
+            hasAspectImpliedAuth = true;
+            aspectErrorResponses["401"] ??= "Authentication required";
+            aspectErrorResponses["403"] ??= "Permission denied";
+          } else if (entry.role === "read-cache" && !isGlobalReadCacheAspect(entry.ref)) {
+            hasAspectImpliedAuth = true;
+            aspectErrorResponses["401"] ??= "Authentication or tenant identity is required";
+          } else if (entry.role === "backpressure" || entry.role === "rate-limit") {
+            const lowerName = entry.ref.name.toLowerCase();
+            if (entry.role === "rate-limit" || lowerName.includes("rate")) {
+              aspectErrorResponses["429"] ??= "Rate limit exceeded";
+            } else {
+              aspectErrorResponses["503"] ??= "Service backpressure or concurrency capacity exceeded";
+            }
+          } else if (entry.role === "bulkhead") {
+            aspectErrorResponses["503"] ??= "Concurrency bulkhead capacity exceeded";
+          } else if (entry.role === "circuit-breaker") {
+            aspectErrorResponses["503"] ??= "Circuit breaker is open";
+          } else if (entry.role === "timeout") {
+            aspectErrorResponses["504"] ??= "Operation timed out";
+          }
+        }
+
+        const requiresAuth =
+          route.auth === "authenticated"
+          || route.auth === "permission"
+          || (route.guards?.length ?? 0) > 0
+          || permission !== undefined
+          || governedCommand !== undefined
+          || hasAspectImpliedAuth;
+
+        const resolvedQuerySchema = schemaLookup.resolveSchema(
+          route.query ? controller.schemaImports?.[route.query] : undefined,
+          route.query,
+        );
+        const resolvedHeadersSchema = schemaLookup.resolveSchema(
+          route.headers ? controller.schemaImports?.[route.headers] : undefined,
+          route.headers,
+        );
+        const resolvedCookieSchema = schemaLookup.resolveSchema(
+          route.cookie ? controller.schemaImports?.[route.cookie] : undefined,
+          route.cookie,
+        );
+        const resolvedBodySchema = schemaLookup.resolveSchema(
+          route.body ? controller.schemaImports?.[route.body] : undefined,
+          route.body,
+        );
+        const knownQueryNames = [
+          ...new Set([
+            ...queryParams,
+            ...(resolvedQuerySchema && isPlainObjectRecord(resolvedQuerySchema["properties"])
+              ? Object.keys(resolvedQuerySchema["properties"])
+              : []),
+          ]),
+        ];
+        const knownHeaderNames = resolvedHeadersSchema && isPlainObjectRecord(resolvedHeadersSchema["properties"])
+          ? Object.keys(resolvedHeadersSchema["properties"])
+          : [];
+        const knownCookieNames = resolvedCookieSchema && isPlainObjectRecord(resolvedCookieSchema["properties"])
+          ? Object.keys(resolvedCookieSchema["properties"])
+          : [];
+        const knownBodyPropNames = resolvedBodySchema && isPlainObjectRecord(resolvedBodySchema["properties"])
+          ? Object.keys(resolvedBodySchema["properties"])
+          : [];
+
+        const contractProjection = resolveRouteContractProjection({
+          module,
+          controller,
+          route,
+          effectiveSpecs: effectiveContractSpecs,
+          ...(governedCommand ? { boundCommandName: governedCommand.name, boundCommandClassName: governedCommand.className } : {}),
+          pathParamNames: pathParams,
+          queryParamNames: knownQueryNames,
+          headerParamNames: knownHeaderNames,
+          cookieParamNames: knownCookieNames,
+          bodyPropertyNames: knownBodyPropNames,
+          hasBody: Boolean(route.body || route.parse === "none"),
+        });
+
+        const aspectsMeta = wovenChainEntries.length > 0
+          ? {
+              executionMode: classifyAspectPipelineExecutionMode({
+                kind: "route",
+                moduleAspects: module.aspects,
+                targetAspects: effectiveRouteAspects.length > 0 ? effectiveRouteAspects : undefined,
+                ...(effectiveCommandAspects.length > 0 ? { boundCommandAspects: effectiveCommandAspects } : {}),
+                isCommandBoundRoute: governedCommand !== undefined,
+              }),
+              chain: wovenChainEntries.map((entry) => ({
+                name: entry.ref.name,
+                boundary: entry.boundary,
+                ...(entry.role ? { role: entry.role } : {}),
+                ...(entry.ref.effectKind ? { effectKind: entry.ref.effectKind } : {}),
+              })),
+            }
+          : undefined;
+
+        const contractsMeta = contractProjection.validatorNames.length > 0
+          ? {
+              validators: [...contractProjection.validatorNames],
+              preconditionCount: contractProjection.preconditionRules.length,
+              postconditionCount: contractProjection.postconditionRules.length,
+              preconditionPaths: [...new Set(contractProjection.preconditionRules.map((r) => r.path))],
+              ...(contractProjection.postconditionRules.length > 0
+                ? { postconditionPaths: [...new Set(contractProjection.postconditionRules.map((r) => r.path))] }
+                : {}),
+            }
+          : undefined;
+
         const responseKind = isSseRoute
           ? "sse"
           : isNdjsonRoute
@@ -170,9 +335,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(schemaRef(controller, route, "body") === undefined
             ? {}
             : { bodySchema: schemaRef(controller, route, "body") }),
-          ...(hasResponseMap || isSseRoute || isNdjsonRoute || schemaRef(controller, route, "response") === undefined
-            ? {}
-            : { responseSchema: schemaRef(controller, route, "response") }),
           ...(hasResponseMap
             ? { responseSchemas: Object.fromEntries(responseEntries.map(([status, symbol]) => {
               const ref = symbolComponentRef(controller, symbol);
@@ -201,6 +363,33 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(route.contract === undefined ? {} : { contract: route.contract }),
           ...(route.data === undefined ? {} : { data: route.data }),
           ...(requiresAuth ? { requiresAuth: true } : {}),
+          ...(Object.keys(aspectErrorResponses).length > 0 ? { aspectErrorResponses } : {}),
+          ...(aspectsMeta ? { aspectsMeta } : {}),
+          ...(contractsMeta ? { contractsMeta } : {}),
+          ...(Object.keys(contractProjection.paramConstraints).length > 0
+            ? { contractParamSchemas: contractProjection.paramConstraints }
+            : {}),
+          ...(Object.keys(contractProjection.queryConstraints).length > 0
+            ? { contractQuerySchemas: contractProjection.queryConstraints }
+            : {}),
+          ...(contractProjection.queryRequired.size > 0
+            ? { contractQueryRequired: [...contractProjection.queryRequired].sort() }
+            : {}),
+          ...(Object.keys(contractProjection.headerConstraints).length > 0
+            ? { contractHeaderSchemas: contractProjection.headerConstraints }
+            : {}),
+          ...(contractProjection.headerRequired.size > 0
+            ? { contractHeaderRequired: [...contractProjection.headerRequired].sort() }
+            : {}),
+          ...(Object.keys(contractProjection.cookieConstraints).length > 0
+            ? { contractCookieSchemas: contractProjection.cookieConstraints }
+            : {}),
+          ...(contractProjection.cookieRequired.size > 0
+            ? { contractCookieRequired: [...contractProjection.cookieRequired].sort() }
+            : {}),
+          ...(contractProjection.bodyOverlaySchema !== undefined
+            ? { contractBodyOverlay: contractProjection.bodyOverlaySchema }
+            : {}),
           ...(isSseRoute
             ? {
                 streaming: {
@@ -305,7 +494,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  headersSchema?: string;",
     "  cookieSchema?: string;",
     "  bodySchema?: string;",
-    "  responseSchema?: string;",
     "  responseSchemas?: Record<string, string>;",
     "  ndjsonSchema?: string;",
     "  sseSchema?: string;",
@@ -326,6 +514,17 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  allowDeleteBody?: true;",
     "  data?: Record<string, unknown>;",
     "  requiresAuth?: boolean;",
+    "  aspectErrorResponses?: Readonly<Record<string, string>>;",
+    "  aspectsMeta?: Record<string, unknown>;",
+    "  contractsMeta?: Record<string, unknown>;",
+    "  contractParamSchemas?: Readonly<Record<string, OpenApiSchema>>;",
+    "  contractQuerySchemas?: Readonly<Record<string, OpenApiSchema>>;",
+    "  contractQueryRequired?: readonly string[];",
+    "  contractHeaderSchemas?: Readonly<Record<string, OpenApiSchema>>;",
+    "  contractHeaderRequired?: readonly string[];",
+    "  contractCookieSchemas?: Readonly<Record<string, OpenApiSchema>>;",
+    "  contractCookieRequired?: readonly string[];",
+    "  contractBodyOverlay?: OpenApiSchema;",
     "  streaming?: Record<string, unknown>;",
     "  aot?: Record<string, unknown>;",
     "  agent: Record<string, unknown>;",
@@ -510,6 +709,33 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  return isRecord(properties) && isRecord(properties[name]) ? properties[name] : { type: \"string\" };",
     "}",
     "",
+    "function mergeOpenApiContractSchema(base: OpenApiSchema, overlay: OpenApiSchema | undefined): OpenApiSchema {",
+    "  if (!overlay) return base;",
+    "  const out: OpenApiSchema = cloneSchema(base);",
+    "  for (const [key, overVal] of Object.entries(overlay)) {",
+    "    if (key === \"type\") {",
+    "      if (out[\"type\"] === undefined || (out[\"type\"] === \"number\" && overVal === \"integer\")) out[\"type\"] = overVal;",
+    "    } else if ((key === \"minimum\" || key === \"exclusiveMinimum\" || key === \"minLength\" || key === \"minItems\") && typeof overVal === \"number\") {",
+    "      const prev = out[key];",
+    "      out[key] = typeof prev === \"number\" ? Math.max(prev, overVal) : overVal;",
+    "    } else if ((key === \"maximum\" || key === \"exclusiveMaximum\" || key === \"maxLength\" || key === \"maxItems\") && typeof overVal === \"number\") {",
+    "      const prev = out[key];",
+    "      out[key] = typeof prev === \"number\" ? Math.min(prev, overVal) : overVal;",
+    "    } else if (key === \"pattern\" && typeof overVal === \"string\") {",
+    "      const prev = out[\"pattern\"];",
+    "      if (typeof prev === \"string\" && prev !== overVal) {",
+    "        const prevAllOf = Array.isArray(out[\"allOf\"]) ? [...out[\"allOf\"]] : [];",
+    "        out[\"allOf\"] = [...prevAllOf, { pattern: overVal }];",
+    "      } else {",
+    "        out[\"pattern\"] = overVal;",
+    "      }",
+    "    } else {",
+    "      out[key] = isRecord(overVal) ? cloneSchema(overVal) : overVal;",
+    "    }",
+    "  }",
+    "  return out;",
+    "}",
+    "",
     "function schemaPropertyNames(schema: unknown): string[] {",
     "  const document = resolveRegistrySchema(schema);",
     "  return isRecord(document[\"properties\"]) ? Object.keys(document[\"properties\"]).sort() : [];",
@@ -562,16 +788,17 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  const parameters: Record<string, unknown>[] = [];",
     "  const paramsSchema = definition.paramsSchema ? OPENAPI_SCHEMA_REGISTRY[definition.paramsSchema as keyof typeof OPENAPI_SCHEMA_REGISTRY] : undefined;",
     "  for (const name of definition.pathParams) parameters.push({",
-    '    name: name === "*" ? wildcardParameterName(definition.path) : name, in: "path", required: true, schema: schemaProperty(paramsSchema, name),',
+    '    name: name === "*" ? wildcardParameterName(definition.path) : name, in: "path", required: true, schema: mergeOpenApiContractSchema(schemaProperty(paramsSchema, name), definition.contractParamSchemas?.[name]),',
     "  });",
     "  const querySchema = definition.querySchema ? OPENAPI_SCHEMA_REGISTRY[definition.querySchema as keyof typeof OPENAPI_SCHEMA_REGISTRY] : undefined;",
-    "  const queryNames = new Set([...(querySchema ? schemaPropertyNames(querySchema) : []), ...definition.queryParams]);",
+    "  const queryNames = new Set([...(querySchema ? schemaPropertyNames(querySchema) : []), ...definition.queryParams, ...Object.keys(definition.contractQuerySchemas ?? {})]);",
     "  for (const name of [...queryNames].sort()) parameters.push({",
-    '    name, in: "query", required: querySchema ? schemaRequired(querySchema, name) : false, schema: schemaProperty(querySchema, name),',
+    '    name, in: "query", required: Boolean(definition.contractQueryRequired?.includes(name)) || (querySchema ? schemaRequired(querySchema, name) : false), schema: mergeOpenApiContractSchema(schemaProperty(querySchema, name), definition.contractQuerySchemas?.[name]),',
     "  });",
     "  const headersSchema = definition.headersSchema ? OPENAPI_SCHEMA_REGISTRY[definition.headersSchema as keyof typeof OPENAPI_SCHEMA_REGISTRY] : undefined;",
-    "  for (const name of headersSchema ? schemaPropertyNames(headersSchema) : []) parameters.push({",
-    '    name, in: "header", required: schemaRequired(headersSchema, name), schema: schemaProperty(headersSchema, name),',
+    "  const headerNames = new Set([...(headersSchema ? schemaPropertyNames(headersSchema) : []), ...Object.keys(definition.contractHeaderSchemas ?? {})]);",
+    "  for (const name of [...headerNames].sort()) parameters.push({",
+    '    name, in: "header", required: Boolean(definition.contractHeaderRequired?.includes(name)) || (headersSchema ? schemaRequired(headersSchema, name) : false), schema: mergeOpenApiContractSchema(schemaProperty(headersSchema, name), definition.contractHeaderSchemas?.[name]),',
     "  });",
     "  if (definition.idempotency === \"required\") {",
     '    const keySchema = { type: "string", minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9._:-]{1,512}$" };',
@@ -586,8 +813,9 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "    }",
     "  }",
     "  const cookieSchema = definition.cookieSchema ? OPENAPI_SCHEMA_REGISTRY[definition.cookieSchema as keyof typeof OPENAPI_SCHEMA_REGISTRY] : undefined;",
-    "  for (const name of cookieSchema ? schemaPropertyNames(cookieSchema) : []) parameters.push({",
-    '    name, in: "cookie", required: schemaRequired(cookieSchema, name), schema: schemaProperty(cookieSchema, name),',
+    "  const cookieNames = new Set([...(cookieSchema ? schemaPropertyNames(cookieSchema) : []), ...Object.keys(definition.contractCookieSchemas ?? {})]);",
+    "  for (const name of [...cookieNames].sort()) parameters.push({",
+    '    name, in: "cookie", required: Boolean(definition.contractCookieRequired?.includes(name)) || (cookieSchema ? schemaRequired(cookieSchema, name) : false), schema: mergeOpenApiContractSchema(schemaProperty(cookieSchema, name), definition.contractCookieSchemas?.[name]),',
     "  });",
     "  const responses: Record<string, unknown> = {};",
     "  if (definition.responseKind === \"sse\" || definition.responseKind === \"ndjson\") {",
@@ -618,10 +846,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "    for (const [status, schema] of Object.entries(definition.responseSchemas)) responses[status] = { description: `HTTP ${status} response`, ...(responseHasBody(status, definition.responseKind) ? { content: { [responseContentTypeFor(status, definition.responseKind, definition.responseContentType)]: { schema: schemaReference(schema) } } } : {}) };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 422)) responses[\"422\"] = { description: \"Request validation failed\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 500)) responses[\"500\"] = { description: \"Internal server error\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
-    "  } else if (definition.responseSchema) {",
-    '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
-    '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
-    '    responses["200"] = { description: "Successful response", ...(responseHasBody("200", definition.responseKind) ? { content: { [definition.responseContentType]: { schema: schemaReference(definition.responseSchema) } } } : {}) };',
     "  } else if (definition.responseKind === \"binary\" || definition.responseKind === \"stream\") {",
     '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
     '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
@@ -632,10 +856,23 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     '    responses["200"] = { description: "Successful response" };',
     "  }",
     '  if (definition.idempotency === "required" && (!definition.responseSchemas || !responseMapCoversStatus(definition.responseSchemas, 400))) responses["400"] = { description: "Idempotency-Key is missing or invalid", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
+    "  if (definition.aspectErrorResponses) {",
+    "    for (const [status, description] of Object.entries(definition.aspectErrorResponses)) {",
+    "      if (!Object.hasOwn(responses, status) && (!definition.responseSchemas || !responseMapCoversStatus(definition.responseSchemas, Number(status)))) {",
+    "        responses[status] = { description, content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
+    "      }",
+    "    }",
+    "  }",
+    "  const requestBodySchema = definition.bodySchema",
+    "    ? (definition.contractBodyOverlay ? { allOf: [schemaReference(definition.bodySchema), definition.contractBodyOverlay] } : schemaReference(definition.bodySchema))",
+    "    : definition.contractBodyOverlay;",
+    "  const requestBodyRequired = definition.bodySchema",
+    "    ? (Boolean(definition.contractBodyOverlay && Array.isArray(definition.contractBodyOverlay[\"required\"]) && definition.contractBodyOverlay[\"required\"].length > 0) || !schemaAllowsUndefined(OPENAPI_SCHEMA_REGISTRY[definition.bodySchema as keyof typeof OPENAPI_SCHEMA_REGISTRY]))",
+    "    : Boolean(definition.contractBodyOverlay && Array.isArray(definition.contractBodyOverlay[\"required\"]) && definition.contractBodyOverlay[\"required\"].length > 0);",
     "  const operation: Record<string, unknown> = {",
     "    operationId: definition.operationId, tags: [...definition.tags], summary: definition.summary, responses,",
     "    ...(parameters.length === 0 ? {} : { parameters }),",
-    "    ...(definition.bodySchema ? { requestBody: { required: !schemaAllowsUndefined(OPENAPI_SCHEMA_REGISTRY[definition.bodySchema as keyof typeof OPENAPI_SCHEMA_REGISTRY]), content: { \"application/json\": { schema: schemaReference(definition.bodySchema) } } } } : {}),",
+    "    ...(requestBodySchema ? { requestBody: { required: requestBodyRequired, content: { \"application/json\": { schema: requestBodySchema } } } } : {}),",
     '    ...(definition.parse === "none" ? { requestBody: { required: false, description: "Raw request bytes; validation and media types are owned by the domain handler.", content: { "*/*": { schema: { type: "string", format: "binary" } } } } } : {}),',
     "    ...(definition.requiresAuth ? { security: [{ bearerAuth: [] }] } : {}),",
     "    \"x-supacloud\": {",
@@ -652,6 +889,8 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "      ...(definition.data ? { data: definition.data } : {}),",
     "      ...(definition.streaming ? { streaming: definition.streaming } : {}),",
     "      ...(definition.aot ? { aot: definition.aot } : {}),",
+    "      ...(definition.aspectsMeta ? { aspects: definition.aspectsMeta } : {}),",
+    "      ...(definition.contractsMeta ? { contracts: definition.contractsMeta } : {}),",
     "      agent: definition.agent,",
     "    },",
     "  };",
@@ -675,18 +914,9 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  };",
     "}",
     "",
-    ...(snapshots ? [
-      "export const OPENAPI_DOCUMENT = /* @__PURE__ */ createOpenApiDocument();",
-      "",
-    ] : []),
-    `export function serializeOpenApiDocument(document: OpenApiDocument = ${snapshots ? "OPENAPI_DOCUMENT" : "createOpenApiDocument()"}, space = 2): string {`,
+    "export function serializeOpenApiDocument(document: OpenApiDocument = createOpenApiDocument(), space = 2): string {",
     "  return JSON.stringify(document, null, space) + \"\\n\";",
     "}",
-    "",
-    ...(snapshots ? [
-      "export const OPENAPI_JSON = /* @__PURE__ */ serializeOpenApiDocument();",
-      "",
-    ] : []),
   ].join("\n");
 }
 

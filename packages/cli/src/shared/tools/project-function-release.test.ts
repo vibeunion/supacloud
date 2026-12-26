@@ -40,7 +40,7 @@ test("stages requested functions and publishes one complete project release", as
                     data: {
                         project_ref: "proj",
                         active_release_id: RELEASE_ID,
-                        functions: [{ slug: "legacy", version: "7", activation_id: "legacy" }],
+                        functions: [{ slug: "legacy", version: "7", activation_id: "00000000-0000-4000-8000-000000000000" }],
                     },
                 };
             }
@@ -129,7 +129,7 @@ test("returns outcome unknown when atomic publication acknowledgement is unavail
                 ok: true, status: 200,
                 data: {
                     project_ref: "proj", slug, active_version: "absent",
-                    activation_id: "legacy", verify_jwt: slug === "alpha" ? false : true, background_routes: [],
+                    activation_id: "00000000-0000-4000-8000-000000000000", verify_jwt: slug === "alpha" ? false : true, background_routes: [],
                 },
             };
         },
@@ -173,7 +173,7 @@ test("returns outcome unknown for a malformed atomic publication receipt", async
                 ok: true, status: 200,
                 data: {
                     project_ref: "proj", slug: path.includes("/beta/") ? "beta" : "alpha",
-                    active_version: "absent", activation_id: "legacy", verify_jwt: true, background_routes: [],
+                    active_version: "absent", activation_id: "00000000-0000-4000-8000-000000000000", verify_jwt: true, background_routes: [],
                 },
             },
         postReleaseMutation: async (path: string) => path.endsWith("/stage")
@@ -188,7 +188,7 @@ test("returns outcome unknown for a malformed atomic publication receipt", async
                 ok: true, status: 200,
                 data: {
                     project_ref: "proj", active_release_id: MUTATION_ID, generation: 1,
-                    functions: [{ slug: "alpha", version: "1", activation_id: "legacy" }],
+                    functions: [{ slug: "alpha", version: "1", activation_id: "00000000-0000-4000-8000-000000000000" }],
                     mutation: { mutation_id: MUTATION_ID, status: "succeeded" },
                 },
             },
@@ -219,7 +219,7 @@ test("an empty manifest publishes an empty release and removes previous members"
                 ok: true, status: 200,
                 data: {
                     project_ref: "proj", active_release_id: RELEASE_ID,
-                    functions: [{ slug: "legacy", version: "7", activation_id: "legacy" }],
+                    functions: [{ slug: "legacy", version: "7", activation_id: "00000000-0000-4000-8000-000000000000" }],
                 },
             };
         },
@@ -278,7 +278,7 @@ test.skipIf(process.platform === "win32")("rejects manifest entrypoints reached 
                     project_ref: "proj",
                     slug: "alpha",
                     active_version: "absent",
-                    activation_id: "legacy",
+                    activation_id: "00000000-0000-4000-8000-000000000000",
                     verify_jwt: true,
                     background_routes: [],
                 },
@@ -310,7 +310,7 @@ test("stops before staging when the manifest omits an active member", async () =
                     functions: [
                         { slug: "alpha", version: "8", activation_id: ALPHA_ACTIVATION },
                         { slug: "beta", version: "3", activation_id: BETA_ACTIVATION },
-                        { slug: "legacy", version: "7", activation_id: "legacy" },
+                        { slug: "legacy", version: "7", activation_id: "00000000-0000-4000-8000-000000000000" },
                     ],
                 },
             };

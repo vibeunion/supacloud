@@ -6,7 +6,7 @@ import type {
 } from "@supacloud/contracts";
 import { CommandError } from "@supacloud/contracts";
 import { plaintextCommandInput, type CommandInputCodec } from "./context";
-import type { CommandStore, OperationReference, StoredCommand } from "./store";
+import type { CommandStore, OperationReference, StoredCommand } from "@supacloud/contracts";
 import { createTypeBoxTransactionalCommand } from "./typebox";
 
 export interface ModelCommandPrincipal {

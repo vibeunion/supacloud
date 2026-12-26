@@ -9,6 +9,7 @@
  * - Self-contained bundle imports (only Node builtins and non-FFI `bun`/`bun:*` allowed)
  * - Optional strict zero-Elysia enforcement (`ElysiaAdapter` rejected on `bun-native` / Edge AOT)
  */
+import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 
 export type ZeroEvalBundleViolationCode =
@@ -43,7 +44,7 @@ export interface VerifySelfContainedZeroEvalOptions {
   readonly disallowNativeAddons?: boolean;
   /** Reject any external non-builtin `import` / `export` / `require` specifiers (default: `true`). */
   readonly requireSelfContained?: boolean;
-  /** Reject bundled `ElysiaAdapter` runtime classes (default: `false`). */
+  /** Reject bundled `ElysiaAdapter` runtime classes (default: `true`). */
   readonly disallowElysiaAdapter?: boolean;
 }
 
@@ -117,12 +118,7 @@ function tryMaskRegexLiteral(source: string, slashIndex: number): { nextIndex: n
   return null;
 }
 
-/**
- * Masks comments, regex literal bodies, and non-interpolated string characters with spaces
- * while keeping `${...}` template expression payloads intact so zero-eval pattern scans never
- * false-positive on error messages or get desynchronized by quotes inside regex literals.
- */
-export function stripJsCommentsAndStringPayloads(source: string): string {
+function scanJsLexically(source: string, maskLiterals: boolean): string {
   const out: string[] = [];
   const templateBraceDepths: number[] = [];
   let braceDepth = 0;
@@ -142,7 +138,12 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     while (i < len) {
       const c = source[i]!;
       if (c === "\\") {
-        out.push("  ");
+        if (maskLiterals) {
+          out.push("  ");
+        } else {
+          out.push(c);
+          if (i + 1 < len) out.push(source[i + 1]!);
+        }
         i += 2;
         continue;
       }
@@ -162,7 +163,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
         braceDepth += 1;
         return;
       }
-      out.push(c === "\n" ? "\n" : " ");
+      out.push(maskLiterals ? (c === "\n" ? "\n" : " ") : c);
       i += 1;
     }
   };
@@ -195,7 +196,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
       const maskedRegex = tryMaskRegexLiteral(source, i);
       if (maskedRegex) {
-        out.push(maskedRegex.masked);
+        out.push(maskLiterals ? maskedRegex.masked : source.slice(i, maskedRegex.nextIndex));
         prevToken = "/";
         prevWord = "";
         i = maskedRegex.nextIndex;
@@ -209,7 +210,12 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
       while (i < len) {
         const cur = source[i]!;
         if (cur === "\\") {
-          out.push("  ");
+          if (maskLiterals) {
+            out.push("  ");
+          } else {
+            out.push(cur);
+            if (i + 1 < len) out.push(source[i + 1]!);
+          }
           i += 2;
           continue;
         }
@@ -218,7 +224,7 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
           i += 1;
           break;
         }
-        out.push(cur === "\n" ? "\n" : " ");
+        out.push(maskLiterals ? (cur === "\n" ? "\n" : " ") : cur);
         i += 1;
       }
       prevToken = quote;
@@ -288,21 +294,52 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
   return out.join("");
 }
 
+/**
+ * Masks comments, regex literal bodies, and non-interpolated string characters with spaces
+ * while keeping `${...}` template expression payloads intact so zero-eval pattern scans never
+ * false-positive on error messages or get desynchronized by quotes inside regex literals.
+ */
+export function stripJsCommentsAndStringPayloads(source: string): string {
+  return scanJsLexically(source, true);
+}
+
+/**
+ * Masks JS comments while preserving string, template, and regex literal payloads so
+ * bundle portability checks can inspect emitted literals without tripping on bundler
+ * debug comments or regex literals containing quotes/slashes.
+ */
+export function stripJsComments(source: string): string {
+  return scanJsLexically(source, false);
+}
+
 function isAllowedRuntimeBuiltin(specifier: string): boolean {
   return isBuiltin(specifier) || specifier === "bun" || specifier.startsWith("bun:");
 }
 
-let jsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
-let tsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
+type BunImportScannerLoader = "js" | "jsx" | "ts" | "tsx";
+const importScanners = new Map<
+  BunImportScannerLoader,
+  { scanImports(code: string): Iterable<{ kind: string; path: string }> }
+>();
 
-function scanBundleImports(code: string, isTypeScript: boolean): Iterable<{ kind: string; path: string }> {
+function detectImportScannerLoader(label?: string): BunImportScannerLoader {
+  if (!label) return "js";
+  const clean = label.split(/[?#]/u, 1)[0]?.toLowerCase() ?? "";
+  if (clean.endsWith(".tsx")) return "tsx";
+  if (clean.endsWith(".ts") || clean.endsWith(".mts") || clean.endsWith(".cts")) return "ts";
+  if (clean.endsWith(".jsx")) return "jsx";
+  return "js";
+}
+
+function scanJsImports(code: string, label?: string): Iterable<{ kind: string; path: string }> {
   if (typeof Bun === "undefined" || typeof Bun.Transpiler !== "function") return [];
-  if (isTypeScript) {
-    tsImportScanner ??= new Bun.Transpiler({ loader: "ts" });
-    return tsImportScanner.scanImports(code);
+  const loader = detectImportScannerLoader(label);
+  let scanner = importScanners.get(loader);
+  if (!scanner) {
+    scanner = new Bun.Transpiler({ loader });
+    importScanners.set(loader, scanner);
   }
-  jsImportScanner ??= new Bun.Transpiler({ loader: "js" });
-  return jsImportScanner.scanImports(code);
+  return scanner.scanImports(code);
 }
 
 /**
@@ -320,7 +357,7 @@ export function verifySelfContainedZeroEvalBundle(
     disallowDynamicImport = true,
     disallowNativeAddons = true,
     requireSelfContained = true,
-    disallowElysiaAdapter = false,
+    disallowElysiaAdapter = true,
   } = options;
 
   const executableCode = stripJsCommentsAndStringPayloads(code);
@@ -407,8 +444,7 @@ export function verifySelfContainedZeroEvalBundle(
     }
   };
 
-  const isTypeScriptSource = /\.[cm]?ts$/iu.test(label);
-  for (const imported of scanBundleImports(code, isTypeScriptSource)) {
+  for (const imported of scanJsImports(code, label)) {
     if (disallowDynamicImport && imported.kind === "dynamic-import") {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_IMPORT",
@@ -429,4 +465,80 @@ export function verifySelfContainedZeroEvalBundle(
   return {
     runtimeImports: [...runtimeImports].sort(),
   };
+}
+
+export interface AssertPortableBundleOptions {
+  /** Human-readable bundle or target label for diagnostics. */
+  readonly label: string;
+  /** Optional resolved input paths captured during bundling to detect host-specific `node_modules` leaks. */
+  readonly inputPaths?: Iterable<string>;
+}
+
+const NON_PORTABLE_PARSER_PATTERN = /(?:libpg-query[\\/]wasm(?:[\\/]|["'`])|libpg-query\.wasm)/u;
+const NON_PORTABLE_CI_RUNNER_PATH_PATTERN = /(["'`])\/home\/runner\/work\//u;
+const NON_PORTABLE_HOST_NODE_MODULES_PATTERN =
+  /(["'`])(?:\/(?:Users|home|private\/tmp|tmp|var\/folders|opt|srv|root)\/|[A-Za-z]:\\\\)[^"'`\n]*[\\/]node_modules[\\/]/u;
+
+function collectHostNodeModulesPrefixes(inputPaths: Iterable<string>): string[] {
+  const prefixes = new Set<string>();
+  const record = (rawPath: string): void => {
+    const normalized = rawPath.replaceAll("\\", "/");
+    let searchFrom = 0;
+    while (true) {
+      const idx = normalized.indexOf("/node_modules/", searchFrom);
+      if (idx === -1) break;
+      const posixPrefix = normalized.slice(0, idx + "/node_modules/".length);
+      prefixes.add(posixPrefix);
+      if (rawPath.includes("\\")) {
+        prefixes.add(posixPrefix.replaceAll("/", "\\"));
+        prefixes.add(posixPrefix.replaceAll("/", "\\\\"));
+      }
+      searchFrom = idx + "/node_modules/".length;
+    }
+  };
+  for (const inputPath of inputPaths) {
+    record(inputPath);
+    try {
+      const real = realpathSync(inputPath);
+      if (real !== inputPath) record(real);
+    } catch {
+      // Virtual or already-removed inputs do not have a distinct realpath.
+    }
+  }
+  return [...prefixes];
+}
+
+/**
+ * Verifies that an emitted JS bundle contains no non-portable SQL parser WASM loader
+ * references or hardcoded build-host absolute `node_modules` / CI workspace paths.
+ */
+export function assertPortableBundle(code: string, options: AssertPortableBundleOptions): void {
+  const withoutComments = stripJsComments(code);
+  const parserMatch = NON_PORTABLE_PARSER_PATTERN.exec(withoutComments);
+  if (parserMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable SQL parser asset reference '${parserMatch[0]}'.`,
+    );
+  }
+  if (options.inputPaths) {
+    for (const prefix of collectHostNodeModulesPrefixes(options.inputPaths)) {
+      if (withoutComments.includes(prefix)) {
+        throw new Error(
+          `Bundle '${options.label}' embeds non-portable build-host node_modules path '${prefix}'.`,
+        );
+      }
+    }
+  }
+  const ciMatch = NON_PORTABLE_CI_RUNNER_PATH_PATTERN.exec(withoutComments);
+  if (ciMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable CI build path '/home/runner/work/'.`,
+    );
+  }
+  const hostNmMatch = NON_PORTABLE_HOST_NODE_MODULES_PATTERN.exec(withoutComments);
+  if (hostNmMatch) {
+    throw new Error(
+      `Bundle '${options.label}' embeds non-portable build-host node_modules path.`,
+    );
+  }
 }

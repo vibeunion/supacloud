@@ -19,7 +19,7 @@ function fixture(): ApplicationGraph {
         schemaImports: { Params: "./items.controller", Result: "./contracts" },
         routes: [
           { method: "GET", path: "/:id", handler: "detail", params: "Params", responses: { 200: "Result" } },
-          { method: "POST", path: "/:id", handler: "save", params: "Params", response: "Result" },
+          { method: "POST", path: "/:id", handler: "save", params: "Params", responses: { 200: "Result" } },
         ],
       }],
     }],
@@ -48,7 +48,7 @@ test("separate contract modules are allowed and extension-qualified paths are no
 
 test("unused controller exports do not trigger a schema warning", () => {
   const graph = fixture();
-  graph.modules[0]!.controllers[0]!.routes = [{ method: "GET", path: "", handler: "list", response: "Result" }];
+  graph.modules[0]!.controllers[0]!.routes = [{ method: "GET", path: "", handler: "list", responses: { 200: "Result" } }];
   expect(validateClientSchemaBoundaries(graph, { rootDir: "/project", generateClient: true })).toEqual([]);
 });
 
@@ -69,7 +69,7 @@ test("compile and check report the same diagnostic and strict compilation preser
         'import { Type } from "typebox";',
         'export const Result = Type.Object({ id: Type.String() });',
         '@Controller("/items")',
-        'export class ItemsController { @Get("", { response: Result }) list() { return { id: "1" }; } }',
+        'export class ItemsController { @Get("", { responses: { 200: Result } }) list() { return { id: "1" }; } }',
         '@Module({ name: "items", controllers: [ItemsController] })',
         'export class ItemsModule {}',
       ].join("\n"),

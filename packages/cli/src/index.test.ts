@@ -1648,11 +1648,10 @@ describe("supacloud process contract", () => {
 
     test("documents the implemented atomic Function manifest contract", () => {
         const spec = readFileSync(
-            join(PACKAGE_ROOT, "../../docs/release-control-automation-spec.md"),
+            join(PACKAGE_ROOT, "../../docs/cli-guide.md"),
             "utf8",
         );
 
-        expect(spec).toContain("> **Status: Proposed architecture.");
         expect(spec).toContain("contract is implemented by");
         expect(spec).toContain("`edge_functions deploy_manifest --atomic`");
         expect(spec).toContain("Implemented `edge_functions deploy_manifest --atomic`");
