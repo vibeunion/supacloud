@@ -45,6 +45,7 @@ import {
 import {
     EDGE_RUNTIME_COMPAT_FLAGS,
     MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+    MIN_EDGE_RUNTIME_COMPAT_EPOCH,
     normalizeEdgeRuntimeCompatFlags,
     type EdgeRuntimeCompatFlag,
 } from "@supacloud/delivery/runtime-compat";
@@ -1266,8 +1267,8 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
             verify_jwt: optional(Type.Boolean(), "[deploy/deploy_bundle/config] Set JWT verification for this function"),
             bytecode: optional(withDescription(stringEnum(["off", "auto", "required"]), "[deploy/deploy_bundle/config] Generate Bun bytecode during Edge Runtime preheat")),
             compat_epoch: optional(
-                Type.Integer({ minimum: 1, maximum: MAX_EDGE_RUNTIME_COMPAT_EPOCH }),
-                "[deploy/deploy_bundle/config] Edge Runtime integer compatibility epoch (>= 1)",
+                Type.Integer({ minimum: MIN_EDGE_RUNTIME_COMPAT_EPOCH, maximum: MAX_EDGE_RUNTIME_COMPAT_EPOCH }),
+                "[deploy/deploy_bundle/config] Edge Runtime integer compatibility epoch (>= 2)",
             ),
             compat_flags: withDescription(
                 compatFlagsSchema,

@@ -9,7 +9,7 @@ Edge Functions execute inside a bounded **Bun Worker Thread Pool** (default `127
 ### Bundle & Attestation Invariants
 
 - **Zero-Eval Bundle Gate**: `supacloud-compiler bundle-edge` enforces `verifyZeroEval` across bundled application and dependency code (forbidding `eval`, `new Function`, `node:vm`, and dynamic runtime code generation).
-- **2-Epoch Compatibility Window**: `supacloud-worker-supervisor` validates each bundle's `compat_epoch` against the `[N-1, N]` sliding floor (`EDGE_RUNTIME_MIN_COMPAT_EPOCH`), rejecting retired epochs with `503 COMPAT_EPOCH_RETIRED`.
+- **2-Epoch Compatibility Window (`compat_epoch >= 2`)**: Both `@supacloud/edge-runtime` and `supacloud-worker-supervisor` enforce the `[N-1, N]` sliding floor (`EDGE_RUNTIME_MIN_COMPAT_EPOCH >= 2`), rejecting retired Epoch-1 bundles with `503 COMPAT_EPOCH_RETIRED` and enforcing standard `Response` returns and `redirect: "error"` semantics without legacy coercion shims.
 - **Linux `/proc/self/fd` Inode Attestation**: On Linux hosts, `crates/fs-authority` opens activated bundles with `O_NOFOLLOW | O_CLOEXEC`, verifies SHA-256 digests against the authoritative activation record, and workers import directly from `/proc/self/fd/<fd>` so symlink swaps or post-check file replacements fail closed.
 - **Per-Function Guardrails**: Enforces wall-clock execution timeouts, `30 MiB` ingress body caps (`data-gateway`), outbound egress host allowlists (`/v1/projects/:ref/egress-policies`), explicit secret allowlists, and `waitUntil` structured draining.
 

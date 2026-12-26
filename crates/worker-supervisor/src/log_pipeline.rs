@@ -536,11 +536,29 @@ pub struct LogPipelineConfig {
     pub allow_private_drain_ips: bool,
 }
 
+pub(crate) fn parse_log_pipeline_engine_enabled(raw: Option<&str>) -> Result<bool, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(true);
+    };
+    match trimmed.to_ascii_lowercase().as_str() {
+        "rust" => Ok(true),
+        "disabled" | "off" | "false" | "0" => Ok(false),
+        "legacy-bun" => Err(
+            "SUPACLOUD_LOG_PIPELINE_ENGINE='legacy-bun' has been retired; use 'rust' or 'disabled'"
+                .to_owned(),
+        ),
+        _ => Err(format!(
+            "Unsupported SUPACLOUD_LOG_PIPELINE_ENGINE='{trimmed}'; expected 'rust' or 'disabled'"
+        )),
+    }
+}
+
 impl LogPipelineConfig {
     pub fn from_env() -> Option<Self> {
-        let engine =
-            std::env::var("SUPACLOUD_LOG_PIPELINE_ENGINE").unwrap_or_else(|_| "rust".to_owned());
-        if engine.eq_ignore_ascii_case("legacy-bun") || engine.eq_ignore_ascii_case("disabled") {
+        let raw_engine = std::env::var("SUPACLOUD_LOG_PIPELINE_ENGINE").ok();
+        if !parse_log_pipeline_engine_enabled(raw_engine.as_deref())
+            .expect("invalid SUPACLOUD_LOG_PIPELINE_ENGINE configuration")
+        {
             return None;
         }
         let logs_enabled = resolve_logs_enabled(
@@ -1053,5 +1071,21 @@ mod tests {
         assert!(!resolve_logs_enabled(Some("false"), Some("true")));
         assert!(resolve_logs_enabled(Some("true"), Some("false")));
         assert!(!resolve_logs_enabled(Some(""), Some("false")));
+    }
+
+    #[test]
+    fn log_pipeline_engine_rejects_retired_legacy_bun_and_supports_explicit_disable() {
+        assert_eq!(parse_log_pipeline_engine_enabled(None), Ok(true));
+        assert_eq!(parse_log_pipeline_engine_enabled(Some("rust")), Ok(true));
+        assert_eq!(
+            parse_log_pipeline_engine_enabled(Some("disabled")),
+            Ok(false)
+        );
+        assert_eq!(parse_log_pipeline_engine_enabled(Some("off")), Ok(false));
+        assert_eq!(parse_log_pipeline_engine_enabled(Some("false")), Ok(false));
+        assert_eq!(parse_log_pipeline_engine_enabled(Some("0")), Ok(false));
+        let retired = parse_log_pipeline_engine_enabled(Some("legacy-bun")).unwrap_err();
+        assert!(retired.contains("has been retired"));
+        assert!(parse_log_pipeline_engine_enabled(Some("legacy-node")).is_err());
     }
 }

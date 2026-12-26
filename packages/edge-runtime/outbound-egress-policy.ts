@@ -140,7 +140,6 @@ export type EdgeOutboundPolicyOptions = {
   trustedOrigins?: string[];
   allowPrivate?: boolean;
   maxRedirects?: number;
-  strictFetchRedirectError?: boolean;
   strictFetchCacheMode?: boolean;
   lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>;
 };
@@ -341,7 +340,7 @@ export function createEdgeOutboundFetch(
 
     const redirectMode = extractRequestRedirectMode(input, init);
     const requestedManual = redirectMode === "manual";
-    const requestedError = options.strictFetchRedirectError === true && redirectMode === "error";
+    const requestedError = redirectMode === "error";
 
     let currentUrl = initialUrl;
     let currentInit = init;

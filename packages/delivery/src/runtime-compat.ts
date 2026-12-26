@@ -17,8 +17,6 @@ export const MAX_EDGE_RUNTIME_COMPAT_EPOCH = 1_000_000 as const;
 
 export const EDGE_RUNTIME_COMPAT_FLAGS = [
   "allow_shared_fetch_cache",
-  "legacy_follow_redirect_error",
-  "legacy_json_response_coercion",
   "strict_fetch_cache_mode",
   "strict_fetch_redirect_error",
   "strict_response_type",
@@ -109,14 +107,12 @@ export class EdgeRuntimeCompatError extends Error {
 }
 
 export const EdgeRuntimeCompatEpochSchema = Type.Integer({
-  minimum: 1,
+  minimum: MIN_EDGE_RUNTIME_COMPAT_EPOCH,
   maximum: MAX_EDGE_RUNTIME_COMPAT_EPOCH,
 });
 
 export const EdgeRuntimeCompatFlagSchema = Type.Union([
   Type.Literal("allow_shared_fetch_cache"),
-  Type.Literal("legacy_follow_redirect_error"),
-  Type.Literal("legacy_json_response_coercion"),
   Type.Literal("strict_fetch_cache_mode"),
   Type.Literal("strict_fetch_redirect_error"),
   Type.Literal("strict_response_type"),
@@ -164,22 +160,10 @@ interface CompatFlagSwitchRule {
 
 const COMPAT_FLAG_SWITCH_RULES: readonly CompatFlagSwitchRule[] = [
   {
-    key: "strictFetchRedirectError",
-    defaultEnabledEpoch: 2,
-    enableFlag: "strict_fetch_redirect_error",
-    disableFlag: "legacy_follow_redirect_error",
-  },
-  {
     key: "strictFetchCacheMode",
     defaultEnabledEpoch: 2,
     enableFlag: "strict_fetch_cache_mode",
     disableFlag: "allow_shared_fetch_cache",
-  },
-  {
-    key: "strictResponseType",
-    defaultEnabledEpoch: 2,
-    enableFlag: "strict_response_type",
-    disableFlag: "legacy_json_response_coercion",
   },
 ];
 
@@ -202,6 +186,18 @@ function assertValidCompatEpochInteger(value: unknown, label: string): number {
     );
   }
   return value;
+}
+
+function assertSupportedCompatEpoch(value: unknown, label: string): number {
+  const epoch = assertValidCompatEpochInteger(value, label);
+  if (epoch < MIN_EDGE_RUNTIME_COMPAT_EPOCH) {
+    throw new EdgeRuntimeCompatError(
+      "COMPAT_EPOCH_RETIRED",
+      `${label} ${epoch} is below the retired epoch floor (${MIN_EDGE_RUNTIME_COMPAT_EPOCH}); use compat_epoch >= ${MIN_EDGE_RUNTIME_COMPAT_EPOCH}`,
+      epoch,
+    );
+  }
+  return epoch;
 }
 
 export function normalizeEdgeRuntimeCompatFlags(
@@ -330,14 +326,19 @@ function checkEdgeRuntimeHostCompatDescriptor(
     );
 }
 
-export function parseEdgeRuntimeCompatConfig(value: unknown): EdgeRuntimeCompatConfig {
+export function parseEdgeRuntimeCompatConfig(
+  value: unknown,
+  options?: { readonly allowRetiredEpoch?: boolean },
+): EdgeRuntimeCompatConfig {
   if (!checkEdgeRuntimeCompatConfig(value)) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",
       "Invalid Edge Runtime compatibility configuration",
     );
   }
-  const compatEpoch = assertValidCompatEpochInteger(value.compat_epoch, "compat_epoch");
+  const compatEpoch = options?.allowRetiredEpoch === true
+    ? assertValidCompatEpochInteger(value.compat_epoch, "compat_epoch")
+    : assertSupportedCompatEpoch(value.compat_epoch, "compat_epoch");
   const normalizedFlags = normalizeEdgeRuntimeCompatFlags(value.compat_flags);
   return normalizedFlags.length > 0
     ? { compat_epoch: compatEpoch, compat_flags: normalizedFlags }
@@ -353,7 +354,7 @@ export function parseDeliveryFunctionRuntimeCompat(
       "Invalid delivery Function runtimeCompat configuration",
     );
   }
-  const compatEpoch = assertValidCompatEpochInteger(value.compatEpoch, "runtimeCompat.compatEpoch");
+  const compatEpoch = assertSupportedCompatEpoch(value.compatEpoch, "runtimeCompat.compatEpoch");
   const normalizedFlags = normalizeEdgeRuntimeCompatFlags(value.compatFlags);
   return normalizedFlags.length > 0
     ? { compatEpoch, compatFlags: normalizedFlags }
@@ -511,27 +512,18 @@ export function resolveEdgeRuntimeCompatFlagsForEpoch(
   compatEpoch: number,
   compatFlags?: readonly EdgeRuntimeCompatFlag[],
 ): ResolvedEdgeRuntimeCompatFlags {
-  const epoch = assertValidCompatEpochInteger(compatEpoch, "compat_epoch");
+  assertSupportedCompatEpoch(compatEpoch, "compat_epoch");
   const normalized = new Set<EdgeRuntimeCompatFlag>(
     normalizeEdgeRuntimeCompatFlags(compatFlags),
   );
-  let strictFetchRedirectError = epoch >= 2;
-  let strictFetchCacheMode = epoch >= 2;
-  let strictResponseType = epoch >= 2;
-
-  if (normalized.has("strict_fetch_redirect_error")) strictFetchRedirectError = true;
-  if (normalized.has("legacy_follow_redirect_error")) strictFetchRedirectError = false;
-
+  let strictFetchCacheMode = true;
   if (normalized.has("strict_fetch_cache_mode")) strictFetchCacheMode = true;
   if (normalized.has("allow_shared_fetch_cache")) strictFetchCacheMode = false;
 
-  if (normalized.has("strict_response_type")) strictResponseType = true;
-  if (normalized.has("legacy_json_response_coercion")) strictResponseType = false;
-
   return {
-    strictFetchRedirectError,
+    strictFetchRedirectError: true,
     strictFetchCacheMode,
-    strictResponseType,
+    strictResponseType: true,
   };
 }
 

@@ -59,7 +59,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
     expect(resolved.fingerprint).toBe("e2-c1-r1-t1");
   });
 
-  test("supports targeted flag opt-out on epoch 2 while rejecting retired epoch 1", () => {
+  test("supports targeted shared-cache opt-out on epoch 2 while rejecting retired epoch 1 and retired legacy flags", () => {
     expect(() =>
       resolveEdgeRuntimeCompat({
         compat_epoch: 1,
@@ -67,20 +67,38 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       }),
     ).toThrow(EdgeRuntimeCompatError);
 
+    expect(() =>
+      parseEdgeRuntimeCompatConfig({ compat_epoch: 1 }),
+    ).toThrow(/retired epoch floor/);
+
+    expect(() =>
+      parseEdgeRuntimeCompatConfig({
+        compat_epoch: 2,
+        compat_flags: ["legacy_json_response_coercion"],
+      }),
+    ).toThrow(EdgeRuntimeCompatError);
+
+    expect(() =>
+      parseEdgeRuntimeCompatConfig({
+        compat_epoch: 2,
+        compat_flags: ["legacy_follow_redirect_error"],
+      }),
+    ).toThrow(EdgeRuntimeCompatError);
+
     const optOutEpoch2 = resolveEdgeRuntimeCompat({
       compat_epoch: 2,
-      compat_flags: ["legacy_json_response_coercion", "allow_shared_fetch_cache"],
+      compat_flags: ["strict_response_type", "allow_shared_fetch_cache"],
     });
     expect(optOutEpoch2.compatFlags).toEqual([
       "allow_shared_fetch_cache",
-      "legacy_json_response_coercion",
+      "strict_response_type",
     ]);
     expect(optOutEpoch2.resolvedFlags).toEqual({
       strictFetchRedirectError: true,
       strictFetchCacheMode: false,
-      strictResponseType: false,
+      strictResponseType: true,
     });
-    expect(optOutEpoch2.fingerprint).toBe("e2-c0-r1-t0");
+    expect(optOutEpoch2.fingerprint).toBe("e2-c0-r1-t1");
   });
 
   test("rejects unknown, duplicate, and mutually exclusive compatibility flags", () => {
@@ -102,7 +120,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
     try {
       resolveEdgeRuntimeCompat({
         compat_epoch: 2,
-        compat_flags: ["strict_response_type", "legacy_json_response_coercion"],
+        compat_flags: ["strict_fetch_cache_mode", "allow_shared_fetch_cache"],
       });
     } catch (error) {
       thrown = error;
@@ -263,7 +281,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
           slug: "custom-fn",
           entrypoint: "src/custom-fn.ts",
           verifyJwt: false,
-          runtimeCompat: { compatEpoch: 1, compatFlags: ["strict_response_type"] },
+          runtimeCompat: { compatEpoch: 2, compatFlags: ["strict_response_type"] },
         },
       }],
     });
@@ -272,7 +290,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       compatFlags: ["allow_shared_fetch_cache"],
     });
     expect(configured.targets?.find((t) => t.name === "custom-fn")?.function?.runtimeCompat).toEqual({
-      compatEpoch: 1,
+      compatEpoch: 2,
       compatFlags: ["strict_response_type"],
     });
 
@@ -280,8 +298,18 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       parseDeliveryOptions({
         version: 1,
         runtimeCompat: {
+          compatEpoch: 1,
+          compatFlags: ["strict_response_type"],
+        },
+      }),
+    ).toThrow();
+
+    expect(() =>
+      parseDeliveryOptions({
+        version: 1,
+        runtimeCompat: {
           compatEpoch: 2,
-          compatFlags: ["strict_response_type", "legacy_json_response_coercion"],
+          compatFlags: ["strict_fetch_cache_mode", "allow_shared_fetch_cache"],
         },
       }),
     ).toThrow();

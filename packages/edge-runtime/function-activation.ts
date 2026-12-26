@@ -128,10 +128,13 @@ export function parseFunctionCompatFields(
   }
   let parsed: EdgeRuntimeCompatConfig;
   try {
-    parsed = parseEdgeRuntimeCompatConfig({
-      compat_epoch: document.compat_epoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-      ...(document.compat_flags === undefined ? {} : { compat_flags: document.compat_flags }),
-    });
+    parsed = parseEdgeRuntimeCompatConfig(
+      {
+        compat_epoch: document.compat_epoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+        ...(document.compat_flags === undefined ? {} : { compat_flags: document.compat_flags }),
+      },
+      { allowRetiredEpoch: true },
+    );
   } catch (error) {
     throw new Error(
       error instanceof Error

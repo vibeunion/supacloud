@@ -234,11 +234,29 @@ pub struct AsyncSchedulerConfig {
     pub webhook_allow_private_ip: bool,
 }
 
+pub(crate) fn parse_async_scheduler_engine_enabled(raw: Option<&str>) -> Result<bool, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(true);
+    };
+    match trimmed.to_ascii_lowercase().as_str() {
+        "rust" => Ok(true),
+        "disabled" | "off" | "false" | "0" => Ok(false),
+        "legacy-bun" => Err(
+            "SUPACLOUD_ASYNC_SCHEDULER_ENGINE='legacy-bun' has been retired; use 'rust' or 'disabled'"
+                .to_owned(),
+        ),
+        _ => Err(format!(
+            "Unsupported SUPACLOUD_ASYNC_SCHEDULER_ENGINE='{trimmed}'; expected 'rust' or 'disabled'"
+        )),
+    }
+}
+
 impl AsyncSchedulerConfig {
     pub fn from_env(bun_worker_url: &str) -> Option<Self> {
-        let engine =
-            std::env::var("SUPACLOUD_ASYNC_SCHEDULER_ENGINE").unwrap_or_else(|_| "rust".to_owned());
-        if engine.trim().eq_ignore_ascii_case("legacy-bun") {
+        let raw_engine = std::env::var("SUPACLOUD_ASYNC_SCHEDULER_ENGINE").ok();
+        if !parse_async_scheduler_engine_enabled(raw_engine.as_deref())
+            .expect("invalid SUPACLOUD_ASYNC_SCHEDULER_ENGINE configuration")
+        {
             return None;
         }
         let database_url = std::env::var("DATABASE_URL")
@@ -501,7 +519,28 @@ impl AsyncSchedulerRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_edge_runtime_url;
+    use super::{parse_async_scheduler_engine_enabled, resolve_edge_runtime_url};
+
+    #[test]
+    fn async_scheduler_engine_rejects_retired_legacy_bun_and_supports_explicit_disable() {
+        assert_eq!(parse_async_scheduler_engine_enabled(None), Ok(true));
+        assert_eq!(parse_async_scheduler_engine_enabled(Some("  ")), Ok(true));
+        assert_eq!(parse_async_scheduler_engine_enabled(Some("rust")), Ok(true));
+        assert_eq!(parse_async_scheduler_engine_enabled(Some("RUST")), Ok(true));
+        assert_eq!(
+            parse_async_scheduler_engine_enabled(Some("disabled")),
+            Ok(false)
+        );
+        assert_eq!(parse_async_scheduler_engine_enabled(Some("off")), Ok(false));
+        assert_eq!(
+            parse_async_scheduler_engine_enabled(Some("false")),
+            Ok(false)
+        );
+        assert_eq!(parse_async_scheduler_engine_enabled(Some("0")), Ok(false));
+        let retired = parse_async_scheduler_engine_enabled(Some("legacy-bun")).unwrap_err();
+        assert!(retired.contains("has been retired"));
+        assert!(parse_async_scheduler_engine_enabled(Some("unknown-engine")).is_err());
+    }
 
     #[test]
     fn foreground_cron_defaults_to_local_edge_runtime() {

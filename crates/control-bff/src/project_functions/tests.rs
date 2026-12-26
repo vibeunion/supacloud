@@ -427,3 +427,43 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
     assert_eq!(after_arr.as_array().unwrap().len(), 0);
     std::env::remove_var("SUPACLOUD_FUNCTIONS_DIR");
 }
+
+#[test]
+fn validate_config_patch_enforces_compat_epoch_floor_and_active_compat_flags() {
+    assert!(validate_config_patch(&json!({ "compat_epoch": 1 }))
+        .unwrap_err()
+        .contains("has been retired"));
+    assert!(validate_config_patch(&json!({ "compat_epoch": 0 })).is_err());
+
+    let valid = validate_config_patch(&json!({
+        "compat_epoch": 2,
+        "compat_flags": ["strict_response_type", "allow_shared_fetch_cache"]
+    }))
+    .expect("valid epoch 2 patch");
+    assert_eq!(valid["compat_epoch"], json!(2));
+    assert_eq!(
+        valid["compat_flags"],
+        json!(["allow_shared_fetch_cache", "strict_response_type"])
+    );
+
+    assert!(validate_config_patch(&json!({
+        "compat_epoch": 2,
+        "compat_flags": ["legacy_json_response_coercion"]
+    }))
+    .unwrap_err()
+    .contains("unsupported or retired"));
+
+    assert!(validate_config_patch(&json!({
+        "compat_epoch": 2,
+        "compat_flags": ["legacy_follow_redirect_error"]
+    }))
+    .unwrap_err()
+    .contains("unsupported or retired"));
+
+    assert!(validate_config_patch(&json!({
+        "compat_epoch": 2,
+        "compat_flags": ["allow_shared_fetch_cache", "strict_fetch_cache_mode"]
+    }))
+    .unwrap_err()
+    .contains("mutually exclusive"));
+}

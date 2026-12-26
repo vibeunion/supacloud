@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () => {
-  test("parses compat_epoch and compat_flags in activation manifests and rejects conflicts", () => {
+  test("parses compat_epoch and compat_flags in activation manifests and rejects retired or conflicting flags", () => {
     const legacy = parseEdgeFunctionActivationManifest(JSON.stringify({ verify_jwt: true }));
     expect(legacy.config.compat_epoch).toBeUndefined();
     expect(legacy.config.compat_flags).toBeUndefined();
@@ -39,34 +39,34 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
       parseEdgeFunctionActivationManifest(JSON.stringify({
         verify_jwt: false,
         compat_epoch: 2,
-        compat_flags: ["strict_response_type", "legacy_json_response_coercion"],
+        compat_flags: ["legacy_json_response_coercion"],
+      })),
+    ).toThrow(/invalid runtime compatibility settings/);
+
+    expect(() =>
+      parseEdgeFunctionActivationManifest(JSON.stringify({
+        verify_jwt: false,
+        compat_epoch: 2,
+        compat_flags: ["legacy_follow_redirect_error"],
+      })),
+    ).toThrow(/invalid runtime compatibility settings/);
+
+    expect(() =>
+      parseEdgeFunctionActivationManifest(JSON.stringify({
+        verify_jwt: false,
+        compat_epoch: 2,
+        compat_flags: ["strict_fetch_cache_mode", "allow_shared_fetch_cache"],
       })),
     ).toThrow(/mutually exclusive/);
   });
 
-  test("enforces strictFetchRedirectError and strictFetchCacheMode in outbound fetch policy", async () => {
+  test("unconditionally enforces redirect: 'error' and honors strictFetchCacheMode in outbound fetch policy", async () => {
     const fakeUpstream: typeof globalThis.fetch = (async () =>
       new Response(null, {
         status: 302,
         headers: { location: "https://example.com/next" },
       })) as unknown as typeof globalThis.fetch;
 
-    const legacyUpstream: typeof globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
-      if (String(input) === "https://example.com/start") {
-        return new Response(null, {
-          status: 302,
-          headers: { location: "https://example.com/next" },
-        });
-      }
-      return new Response("legacy-followed", { status: 200 });
-    }) as unknown as typeof globalThis.fetch;
-
-    const legacyFetch = createEdgeOutboundFetch(legacyUpstream, {
-      lookupImpl: async () => [{ address: "93.184.216.34" }],
-      maxRedirects: 1,
-      strictFetchRedirectError: false,
-      strictFetchCacheMode: false,
-    });
     const allowedCacheRes = await createEdgeOutboundFetch(
       (async () => new Response("ok", { status: 200 })) as unknown as typeof globalThis.fetch,
       {
@@ -75,13 +75,16 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
       },
     )("https://example.com/resource", { cache: "force-cache" });
     expect(allowedCacheRes.status).toBe(200);
-    const legacyFollowedRes = await legacyFetch("https://example.com/start", { redirect: "error" });
-    expect(legacyFollowedRes.status).toBe(200);
-    expect(await legacyFollowedRes.text()).toBe("legacy-followed");
+
+    const optOutCacheFetch = createEdgeOutboundFetch(fakeUpstream, {
+      lookupImpl: async () => [{ address: "93.184.216.34" }],
+      strictFetchCacheMode: false,
+    });
+    await expect(optOutCacheFetch("https://example.com/start", { redirect: "error" }))
+      .rejects.toThrow(/redirect: 'error' policy/);
 
     const modernFetch = createEdgeOutboundFetch(fakeUpstream, {
       lookupImpl: async () => [{ address: "93.184.216.34" }],
-      strictFetchRedirectError: true,
       strictFetchCacheMode: true,
     });
     await expect(modernFetch("https://example.com/start", { redirect: "error" }))
@@ -172,30 +175,45 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
       rawFlags: [],
     });
 
-    // 4. Epoch 2 with targeted opt-out flag `legacy_json_response_coercion` restores JSON coercion
-    const optOutRes = await pool.dispatch({
-      functionId: "proj1_fn_v2_optout",
+    // 4. Epoch 2 with `allow_shared_fetch_cache` toggles strictFetchCacheMode while keeping Response enforcement
+    const cacheOptOutInspectRes = await pool.dispatch({
+      functionId: "proj1_fn_v2_cache_optout",
       functionPath: fnPath,
       projectRoot,
       projectRef: "proj1",
       compat: {
         compat_epoch: 2,
-        compat_flags: ["legacy_json_response_coercion"],
+        compat_flags: ["allow_shared_fetch_cache"],
       },
       env: {},
-      request: new Request("http://edge.local/coerce"),
+      request: new Request("http://edge.local/inspect"),
     });
-    expect(optOutRes.status).toBe(200);
-    const optOutBody = await optOutRes.json() as {
-      coerced: boolean;
-      compat: { epoch: number; rawFlags: string[]; flags: { strictResponseType: boolean } };
-    };
-    expect(optOutBody.coerced).toBe(true);
-    expect(optOutBody.compat.epoch).toBe(2);
-    expect(optOutBody.compat.flags.strictResponseType).toBe(false);
-    expect(optOutBody.compat.rawFlags).toEqual(["legacy_json_response_coercion"]);
+    expect(cacheOptOutInspectRes.status).toBe(200);
+    expect(await cacheOptOutInspectRes.json()).toEqual({
+      epoch: 2,
+      flags: {
+        strictFetchRedirectError: true,
+        strictFetchCacheMode: false,
+        strictResponseType: true,
+      },
+      rawFlags: ["allow_shared_fetch_cache"],
+    });
 
-    // 5. Future unsupported compat_epoch > maxSupportedEpoch fails preheat deterministically
+    // 5. Retired compat_epoch 1 fails preheat deterministically with retirement message
+    const retiredPreheat = await pool.preheatIdleWorkers(
+      "proj1_fn_retired_v1",
+      fnPath,
+      projectRoot,
+      {},
+      {
+        projectRef: "proj1",
+        compat: { compat_epoch: 1 },
+      },
+    );
+    expect(retiredPreheat.succeeded).toBe(0);
+    expect(retiredPreheat.error).toContain("has been retired");
+
+    // 6. Future unsupported compat_epoch > maxSupportedEpoch fails preheat deterministically
     const futurePreheat = await pool.preheatIdleWorkers(
       "proj1_fn_future",
       fnPath,

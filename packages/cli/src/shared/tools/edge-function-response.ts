@@ -1,5 +1,6 @@
 import {
     MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+    MIN_EDGE_RUNTIME_COMPAT_EPOCH,
     isEdgeRuntimeCompatFlag,
     normalizeEdgeRuntimeCompatFlags,
     type EdgeRuntimeCompatFlag,
@@ -95,7 +96,7 @@ function stringRoutes(candidate: unknown): candidate is string[] {
 export function projectedCompatEpoch(candidate: unknown): number | null {
     return typeof candidate === "number"
         && Number.isSafeInteger(candidate)
-        && candidate >= 1
+        && candidate >= MIN_EDGE_RUNTIME_COMPAT_EPOCH
         && candidate <= MAX_EDGE_RUNTIME_COMPAT_EPOCH
         ? candidate
         : null;

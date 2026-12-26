@@ -648,36 +648,30 @@ async function loadModule(input: {
   return { handler, cacheHit: false, moduleCacheSize: moduleCache.size };
 }
 
-function coerceFunctionResult(result: unknown, strictResponseType: boolean): Response {
+function coerceFunctionResult(result: unknown): Response {
   if (result instanceof Response) return result;
-  if (strictResponseType) {
-    throw new TypeError("Function handler must return a Response instance");
-  }
-  return new Response(JSON.stringify(result), {
-    headers: { "Content-Type": "application/json" },
-  });
+  throw new TypeError("Function handler must return a Response instance");
 }
 
 async function executeFunction(
   handler: unknown,
   request: Request,
-  compatFlags: ResolvedEdgeRuntimeCompatFlags,
 ): Promise<Response> {
   if (typeof handler === "function") {
     const result = await handler(request);
-    return coerceFunctionResult(result, compatFlags.strictResponseType);
+    return coerceFunctionResult(result);
   }
 
   if (handler && typeof handler === "object") {
     const objectHandler = handler as Record<string, unknown>;
     if (typeof objectHandler.handle === "function") {
       const result = await objectHandler.handle(request);
-      return coerceFunctionResult(result, compatFlags.strictResponseType);
+      return coerceFunctionResult(result);
     }
 
     if (typeof objectHandler.fetch === "function") {
       const result = await objectHandler.fetch(request);
-      return coerceFunctionResult(result, compatFlags.strictResponseType);
+      return coerceFunctionResult(result);
     }
   }
 
@@ -711,7 +705,7 @@ function isTlsPolicy(candidate: unknown): candidate is EdgeFetchTlsPolicy {
 
 function isValidCompatConfig(candidate: unknown): candidate is EdgeRuntimeCompatConfig {
   try {
-    parseEdgeRuntimeCompatConfig(candidate);
+    parseEdgeRuntimeCompatConfig(candidate, { allowRetiredEpoch: true });
     return true;
   } catch {
     return false;
@@ -853,7 +847,6 @@ function installOutboundHostPolicy(
       : {}),
     trustedOrigins: mergeTrustedOrigins(env, hostTrustedOrigins),
     allowPrivate,
-    strictFetchRedirectError: compatFlags?.strictFetchRedirectError === true,
     strictFetchCacheMode: compatFlags?.strictFetchCacheMode === true,
   });
   return () => {
@@ -1059,7 +1052,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
             signal: requestAbortController.signal,
           });
 
-          const result = await executeFunction(handler, req, resolvedCompat.resolvedFlags);
+          const result = await executeFunction(handler, req);
           const response = trace ? new Response(result.body, {
             status: result.status, statusText: result.statusText,
             headers: traceHeaders(trace, result.headers),

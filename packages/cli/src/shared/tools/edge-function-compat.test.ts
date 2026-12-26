@@ -28,11 +28,36 @@ describe("CLI Edge Function runtime compatibility projection & CAS confirmation"
             activation_id: "22222222-2222-4222-8222-222222222222",
             verify_jwt: false,
             compat_epoch: 2,
-            compat_flags: ["legacy_json_response_coercion", "strict_fetch_cache_mode"],
+            compat_flags: ["strict_response_type", "allow_shared_fetch_cache"],
             background_routes: [],
         }, "proj_demo", "hello");
         expect(modern?.compat_epoch).toBe(2);
-        expect(modern?.compat_flags).toEqual(["legacy_json_response_coercion", "strict_fetch_cache_mode"]);
+        expect(modern?.compat_flags).toEqual(["allow_shared_fetch_cache", "strict_response_type"]);
+
+        const retiredEpoch1 = projectedFunctionIdentity({
+            project_ref: "proj_demo",
+            slug: "hello",
+            active_version: "2",
+            version: "2",
+            activation_id: "22222222-2222-4222-8222-222222222222",
+            verify_jwt: false,
+            compat_epoch: 1,
+            background_routes: [],
+        }, "proj_demo", "hello");
+        expect(retiredEpoch1).toBeNull();
+
+        const retiredFlag = projectedFunctionIdentity({
+            project_ref: "proj_demo",
+            slug: "hello",
+            active_version: "2",
+            version: "2",
+            activation_id: "22222222-2222-4222-8222-222222222222",
+            verify_jwt: false,
+            compat_epoch: 2,
+            compat_flags: ["legacy_json_response_coercion"],
+            background_routes: [],
+        }, "proj_demo", "hello");
+        expect(retiredFlag).toBeNull();
 
         const conflicting = projectedFunctionIdentity({
             project_ref: "proj_demo",
@@ -42,7 +67,7 @@ describe("CLI Edge Function runtime compatibility projection & CAS confirmation"
             activation_id: "22222222-2222-4222-8222-222222222222",
             verify_jwt: false,
             compat_epoch: 2,
-            compat_flags: ["strict_response_type", "legacy_json_response_coercion"],
+            compat_flags: ["strict_fetch_cache_mode", "allow_shared_fetch_cache"],
             background_routes: [],
         }, "proj_demo", "hello");
         expect(conflicting).toBeNull();
