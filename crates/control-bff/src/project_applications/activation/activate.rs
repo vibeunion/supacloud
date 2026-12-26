@@ -64,6 +64,7 @@ pub(crate) async fn activate_configured_core(
         configuration_id,
         &resolved_cfg.bun_version,
         &release,
+        &resolved_cfg.delivery_tiers,
     )
     .await
     .map_err(|alloc_err| match alloc_err.kind {
@@ -165,6 +166,13 @@ pub(crate) async fn activate_configured_core(
             )
             .await
             .map_err(|(st, code, msg)| err_out(st, code, &msg))?;
+            super::super::evidence::persist_observed_evidence_best_effort(
+                state,
+                project_ref,
+                application_id,
+                environment_id,
+            )
+            .await;
             return Ok(activation_result_value(
                 project_ref,
                 application_id,
@@ -406,7 +414,7 @@ pub(crate) async fn activate_configured_core(
         ));
     }
 
-    if opsd_rpc(
+    if let Err((prep_status, prep_body)) = opsd_rpc_detailed(
         state,
         "application.prepare_runtime_files",
         json!({
@@ -415,14 +423,61 @@ pub(crate) async fn activate_configured_core(
         }),
     )
     .await
-    .is_err()
-        || opsd_rpc(
+    {
+        let upstream_code = prep_body
+            .get("code")
+            .or_else(|| prep_body.get("error_code"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if prep_status == 409
+            && matches!(
+                upstream_code,
+                "APPLICATION_DELIVERY_TIER_INCOMPATIBLE"
+                    | "APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN"
+                    | "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED"
+                    | "APPLICATION_DELIVERY_TIER_UNSUPPORTED_TARGET"
+                    | "APPLICATION_DELIVERY_TIER_TOOLCHAIN_UNSUPPORTED"
+                    | "APPLICATION_DELIVERY_TIER_INVALID"
+            )
+        {
+            complete_project_mutation_failure(
+                state,
+                &lease,
+                false,
+                true,
+                upstream_code,
+                409,
+            )
+            .await;
+            return Err(err_out(
+                StatusCode::CONFLICT,
+                upstream_code,
+                "Candidate release bundle is incompatible with configured delivery_tier",
+            ));
+        }
+        complete_project_mutation_failure(
             state,
-            "application.systemd_install",
-            json!({ "input": runtime }),
+            &lease,
+            false,
+            false,
+            "APPLICATION_RUNTIME_PREPARE_FAILED",
+            503,
         )
-        .await
-        .is_err()
+        .await;
+        return Err(err_out(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_ACTIVATION_OUTCOME_UNKNOWN",
+            "Failed to prepare runtime files",
+        ));
+    }
+
+    if opsd_rpc(
+        state,
+        "application.systemd_install",
+        json!({ "input": runtime }),
+    )
+    .await
+    .is_err()
     {
         complete_project_mutation_failure(
             state,
@@ -436,7 +491,7 @@ pub(crate) async fn activate_configured_core(
         return Err(err_out(
             StatusCode::SERVICE_UNAVAILABLE,
             "APPLICATION_ACTIVATION_OUTCOME_UNKNOWN",
-            "Failed to prepare runtime files or install systemd units",
+            "Failed to install systemd units",
         ));
     }
 
@@ -740,5 +795,12 @@ pub(crate) async fn activate_configured_core(
     .await?;
 
     complete_project_mutation_success(state, &lease, &result_false, 200).await?;
+    super::super::evidence::persist_observed_evidence_best_effort(
+        state,
+        project_ref,
+        application_id,
+        environment_id,
+    )
+    .await;
     Ok(result_false)
 }

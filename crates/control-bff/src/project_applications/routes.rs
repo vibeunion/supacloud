@@ -327,11 +327,16 @@ pub async fn try_dispatch_application_route(
                     )
                     .await
                 }
-                (Some("deployment-evidence"), Some("refresh"), None, Method::POST) => app_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "APPLICATION_DEPLOYMENT_EVIDENCE_OBSERVER_UNAVAILABLE",
-                    "Deployment evidence observer is unavailable",
-                ),
+                (Some("deployment-evidence"), Some("refresh"), None, Method::POST) => {
+                    refresh_evidence_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        body,
+                    )
+                    .await
+                }
                 (Some("rollback-snapshot"), None, None, Method::GET) => {
                     rollback_snapshot_handler(
                         state,

@@ -1,3 +1,4 @@
+use super::allocation::allocation_request_fingerprint;
 use super::evidence::*;
 use super::release::parse_multipart_upload;
 use super::state::{
@@ -844,4 +845,515 @@ async fn gateway_admin_proxy_strips_caller_bearer_and_maps_rebuild_all_to_reconc
 
     gw_handle.abort();
     mock.handle.abort();
+}
+
+#[test]
+fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_stage1_compat_and_block_elysia() {
+    // 1. Omitting `delivery_tier` produces byte-for-byte legacy `public_configuration` summary
+    let legacy_req = json!({
+        "configuration_id": "33333333-3333-4333-8333-333333333333",
+        "expected_configuration_id": null,
+        "configuration": {
+            "bun_version": "1.5.0",
+            "targets": [{
+                "name": "api",
+                "kind": "http",
+                "hosts": ["api.demo.test"],
+                "environment": { "MODE": "prod" }
+            }]
+        }
+    });
+    let parsed_legacy =
+        parse_configuration_write("demo", "qualification", "production", &legacy_req)
+            .expect("parse legacy configuration");
+    assert!(parsed_legacy.summary.get("delivery_tier").is_none());
+    assert!(parsed_legacy.summary["targets"][0]
+        .get("delivery_tier")
+        .is_none());
+    assert!(valid_configuration_public(
+        parsed_legacy.summary.as_object().expect("summary obj")
+    ));
+
+    // 2. Top-level + per-target `delivery_tier` parse, summarize, and pass public validation
+    let tiered_req = json!({
+        "configuration_id": "44444444-4444-4444-8444-444444444444",
+        "expected_configuration_id": "33333333-3333-4333-8333-333333333333",
+        "configuration": {
+            "bun_version": "1.5.0",
+            "delivery_tier": "l1-balanced",
+            "targets": [
+                {
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "delivery_tier": "l2-strict",
+                    "environment": { "MODE": "prod" }
+                },
+                {
+                    "name": "jobs",
+                    "kind": "worker",
+                    "hosts": [],
+                    "environment": {}
+                }
+            ]
+        }
+    });
+    let parsed_tiered =
+        parse_configuration_write("demo", "qualification", "production", &tiered_req)
+            .expect("parse tiered configuration");
+    assert_eq!(parsed_tiered.summary["delivery_tier"], "l1-balanced");
+    assert_eq!(
+        parsed_tiered.summary["targets"][0]["delivery_tier"],
+        "l2-strict"
+    );
+    assert!(parsed_tiered.summary["targets"][1]
+        .get("delivery_tier")
+        .is_none());
+    assert!(valid_configuration_public(
+        parsed_tiered.summary.as_object().expect("summary obj")
+    ));
+
+    // 3. Invalid or forbidden (`elysia`) delivery_tier values fail closed
+    for forbidden_tier in ["elysia", "elysia-aot", "aot", "jit", ""] {
+        let bad_top = json!({
+            "configuration_id": "55555555-5555-4555-8555-555555555555",
+            "expected_configuration_id": null,
+            "configuration": {
+                "bun_version": "1.5.0",
+                "delivery_tier": forbidden_tier,
+                "targets": [{
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "environment": {}
+                }]
+            }
+        });
+        assert!(
+            parse_configuration_write("demo", "qualification", "production", &bad_top).is_err()
+        );
+
+        let bad_target = json!({
+            "configuration_id": "55555555-5555-4555-8555-555555555555",
+            "expected_configuration_id": null,
+            "configuration": {
+                "bun_version": "1.5.0",
+                "targets": [{
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "delivery_tier": forbidden_tier,
+                    "environment": {}
+                }]
+            }
+        });
+        assert!(
+            parse_configuration_write("demo", "qualification", "production", &bad_target).is_err()
+        );
+    }
+
+    // 4. Checkpoint encode/decode round-trip with `deliveryTiers`
+    let active_tiered = json!({
+        "schema": "supacloud.application-active.v1",
+        "configurationId": "44444444-4444-4444-8444-444444444444",
+        "configurationDigest": "a".repeat(64),
+        "hosts": {"api": ["api.demo.test"]},
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.5.0",
+            "deliveryTiers": {
+                "api": "l3-native-aot",
+                "jobs": "l1-balanced"
+            },
+            "environmentId": "production",
+            "ports": {"api": 24964},
+            "release": {
+                "project_ref": "demo",
+                "application_id": "qualification",
+                "release_id": "c".repeat(64)
+            }
+        }
+    });
+    let encoded = encode_active_for_checkpoint(&active_tiered).expect("encode tiered active");
+    assert_eq!(
+        encoded["runtime"]["deliveryTiers"],
+        json!([
+            {"target": "api", "tier": "l3-native-aot"},
+            {"target": "jobs", "tier": "l1-balanced"}
+        ])
+    );
+    let decoded =
+        decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
+            .expect("decode tiered active");
+    assert_eq!(canonical_json(&decoded), canonical_json(&active_tiered));
+
+    // Non-canonical `js-bundle` or `elysia` inside checkpoint `deliveryTiers` must fail closed
+    let mut bad_cp = encoded.clone();
+    bad_cp["runtime"]["deliveryTiers"] = json!([{"target": "api", "tier": "js-bundle"}]);
+    assert!(
+        decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
+    );
+
+    // 5. Allocation fingerprint preserves exact Stage-1 digest when empty and differentiates tiers
+    let rel = json!({ "project_ref": "demo", "release_id": "c".repeat(64) });
+    let empty_tiers = BTreeMap::new();
+    let fp_stage1 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &empty_tiers,
+    );
+    let expected_legacy_fp = stable_sha256(&json!({
+        "configurationId": "33333333-3333-4333-8333-333333333333",
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.5.0",
+            "environmentId": "production",
+            "release": rel,
+        }
+    }));
+    assert_eq!(fp_stage1, expected_legacy_fp);
+
+    let l1_tiers = BTreeMap::from([("api".to_owned(), "l1-balanced".to_owned())]);
+    let l2_tiers = BTreeMap::from([("api".to_owned(), "l2-strict".to_owned())]);
+    let fp_l1 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &l1_tiers,
+    );
+    let fp_l2 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &l2_tiers,
+    );
+    assert_ne!(fp_stage1, fp_l1);
+    assert_ne!(fp_l1, fp_l2);
+}
+
+#[derive(Clone)]
+struct EvidenceMockConfig {
+    active_present: bool,
+    changes_during_read: bool,
+    ready: bool,
+}
+
+async fn spawn_evidence_mock_opsd(
+    cfg: EvidenceMockConfig,
+) -> (
+    String,
+    Arc<parking_lot::Mutex<Option<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let stored_evidence: Arc<parking_lot::Mutex<Option<Value>>> =
+        Arc::new(parking_lot::Mutex::new(None));
+    let active_reads = Arc::new(AtomicUsize::new(0));
+    let stored_clone = Arc::clone(&stored_evidence);
+    let app = axum::Router::new().route(
+        "/v1/ops/release-rpc/{action}",
+        post(
+            move |Path(action): Path<String>, Json(payload): Json<Value>| {
+                let cfg = cfg.clone();
+                let stored = Arc::clone(&stored_clone);
+                let active_reads = Arc::clone(&active_reads);
+                async move {
+                    let release = json!({
+                        "application_id": "qualification",
+                        "created_at": "2026-12-22T14:30:40.757Z",
+                        "manifest_sha256": "b".repeat(64),
+                        "project_ref": "demo",
+                        "release_id": "c".repeat(64),
+                        "schema": "supacloud.application-release.v1",
+                        "targets": [
+                            {
+                                "entrypoint": "bundle/index.js",
+                                "kind": "http",
+                                "name": "api",
+                                "object_id": "d".repeat(64)
+                            },
+                            {
+                                "entrypoint": "bundle/index.js",
+                                "kind": "worker",
+                                "name": "jobs",
+                                "object_id": "e".repeat(64)
+                            }
+                        ]
+                    });
+                    match action.as_str() {
+                        "application.active_read" => {
+                            if !cfg.active_present {
+                                return Json(json!({ "ok": true, "result": Value::Null }))
+                                    .into_response();
+                            }
+                            let count = active_reads.fetch_add(1, Ordering::SeqCst);
+                            let activation_id = if cfg.changes_during_read && count > 0 {
+                                "22222222-2222-4222-8222-222222222222"
+                            } else {
+                                "11111111-1111-4111-8111-111111111111"
+                            };
+                            Json(json!({
+                                "ok": true,
+                                "result": {
+                                    "schema": "supacloud.application-active.v1",
+                                    "configurationId": "33333333-3333-4333-8333-333333333333",
+                                    "configurationDigest": "a".repeat(64),
+                                    "hosts": {"api": ["cq.example.test"]},
+                                    "runtime": {
+                                        "activationId": activation_id,
+                                        "bunVersion": "1.5.0",
+                                        "environmentId": "production",
+                                        "ports": {"api": 24964},
+                                        "release": release
+                                    }
+                                }
+                            }))
+                            .into_response()
+                        }
+                        "application.read_release" => {
+                            Json(json!({ "ok": true, "result": release })).into_response()
+                        }
+                        "application.read_migrations" => Json(json!({
+                            "ok": true,
+                            "result": {
+                                "record": release,
+                                "archives": [
+                                    {
+                                        "target": "api",
+                                        "objectId": "d".repeat(64),
+                                        "artifactVerified": true,
+                                        "migrations": []
+                                    },
+                                    {
+                                        "target": "jobs",
+                                        "objectId": "e".repeat(64),
+                                        "artifactVerified": true,
+                                        "migrations": []
+                                    }
+                                ]
+                            }
+                        }))
+                        .into_response(),
+                        "application.readiness_inspect" => Json(json!({
+                            "ok": true,
+                            "result": {
+                                "project_ref": "demo",
+                                "application_id": "qualification",
+                                "environment_id": "production",
+                                "release_id": "c".repeat(64),
+                                "activation_id": "11111111-1111-4111-8111-111111111111",
+                                "ready": cfg.ready,
+                                "targets": [
+                                    {"target": "api", "kind": "http", "unit": "app-api.service", "pid": 42, "invocation_id": null, "ready": cfg.ready, "code": if cfg.ready { "ready" } else { "not_ready" }},
+                                    {"target": "jobs", "kind": "worker", "unit": "app-jobs.service", "pid": 43, "invocation_id": null, "ready": cfg.ready, "code": if cfg.ready { "ready" } else { "not_ready" }}
+                                ]
+                            }
+                        }))
+                        .into_response(),
+                        "application.evidence_write" => {
+                            let ev = payload.get("evidence").cloned().unwrap_or(Value::Null);
+                            *stored.lock() = Some(ev.clone());
+                            Json(json!({ "ok": true, "result": ev })).into_response()
+                        }
+                        "application.evidence_read" => {
+                            let ev = stored.lock().clone().unwrap_or(Value::Null);
+                            Json(json!({ "ok": true, "result": ev })).into_response()
+                        }
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "ok": false, "code": "UNKNOWN_RELEASE_RPC_ACTION" })),
+                        )
+                            .into_response(),
+                    }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind evidence mock opsd");
+    let addr = listener.local_addr().expect("addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), stored_evidence, handle)
+}
+
+#[tokio::test]
+async fn deployment_evidence_refresh_observes_runtime_persists_and_reads_back() {
+    let (base_url, stored, handle) = spawn_evidence_mock_opsd(EvidenceMockConfig {
+        active_present: true,
+        changes_during_read: false,
+        ready: true,
+    })
+    .await;
+    let state = test_state(&base_url);
+    let refresh_uri = uri(
+        "/v1/projects/demo/applications/qualification/environments/production/deployment-evidence/refresh",
+    );
+    let response = try_dispatch_application_route(
+        &state,
+        "demo",
+        "/qualification/environments/production/deployment-evidence/refresh",
+        &Method::POST,
+        &refresh_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("refresh route matched");
+    let (status, value) = response_json(response).await;
+    assert_eq!(status, StatusCode::OK);
+    let ev = &value["evidence"];
+    assert!(valid_deployment_evidence(ev));
+    assert_eq!(ev["schema"], "supacloud.deployment-evidence.v1");
+    assert_eq!(ev["status"], "unknown");
+    assert_eq!(ev["health"]["status"], "confirmed");
+    assert_eq!(ev["health"]["authenticated_smoke"], "unknown");
+    assert_eq!(ev["source"]["manifest_sha256"], "b".repeat(64));
+    assert_eq!(ev["source"]["environment_binding_version"], "a".repeat(64));
+    assert_eq!(ev["activation"]["release_id"], "c".repeat(64));
+    assert_eq!(
+        ev["activation"]["configuration_id"],
+        "33333333-3333-4333-8333-333333333333"
+    );
+    assert_eq!(
+        ev["activation"]["activation_id"],
+        "11111111-1111-4111-8111-111111111111"
+    );
+    let comps = ev["components"].as_array().expect("components");
+    assert_eq!(comps.len(), 2);
+    assert_eq!(comps[0]["name"], "edge-runtime");
+    assert_eq!(comps[0]["status"], "confirmed");
+    assert_eq!(comps[1]["name"], "worker");
+    assert_eq!(comps[1]["status"], "confirmed");
+    assert!(stored.lock().is_some());
+
+    // Readback via GET .../deployment-evidence returns persisted snapshot
+    let read_uri = uri(
+        "/v1/projects/demo/applications/qualification/environments/production/deployment-evidence",
+    );
+    let read_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "/qualification/environments/production/deployment-evidence",
+        &Method::GET,
+        &read_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("evidence read route matched");
+    let (read_status, read_val) = response_json(read_resp).await;
+    assert_eq!(read_status, StatusCode::OK);
+    assert_eq!(read_val["evidence"], *ev);
+
+    // Rejects non-empty invalid JSON body
+    let bad_body_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "/qualification/environments/production/deployment-evidence/refresh",
+        &Method::POST,
+        &refresh_uri,
+        &admin_headers(),
+        Bytes::from_static(b"{\"unexpected\":true}"),
+    )
+    .await
+    .expect("refresh route matched");
+    let (bad_status, bad_val) = response_json(bad_body_resp).await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_val["code"], "APPLICATION_REQUEST_INVALID");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn deployment_evidence_refresh_handles_unhealthy_inactive_and_concurrent_change() {
+    let refresh_uri = uri(
+        "/v1/projects/demo/applications/qualification/environments/production/deployment-evidence/refresh",
+    );
+
+    // 1. Unhealthy runtime derives `failed` status
+    let (unhealthy_url, _, h1) = spawn_evidence_mock_opsd(EvidenceMockConfig {
+        active_present: true,
+        changes_during_read: false,
+        ready: false,
+    })
+    .await;
+    let state1 = test_state(&unhealthy_url);
+    let resp1 = try_dispatch_application_route(
+        &state1,
+        "demo",
+        "/qualification/environments/production/deployment-evidence/refresh",
+        &Method::POST,
+        &refresh_uri,
+        &admin_headers(),
+        Bytes::from_static(b"{}"),
+    )
+    .await
+    .expect("refresh route matched");
+    let (st1, val1) = response_json(resp1).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert!(valid_deployment_evidence(&val1["evidence"]));
+    assert_eq!(val1["evidence"]["status"], "failed");
+    assert_eq!(val1["evidence"]["health"]["status"], "failed");
+    h1.abort();
+
+    // 2. Inactive runtime returns 409 APPLICATION_DEPLOYMENT_EVIDENCE_RUNTIME_NOT_ACTIVE
+    let (inactive_url, stored2, h2) = spawn_evidence_mock_opsd(EvidenceMockConfig {
+        active_present: false,
+        changes_during_read: false,
+        ready: true,
+    })
+    .await;
+    let state2 = test_state(&inactive_url);
+    let resp2 = try_dispatch_application_route(
+        &state2,
+        "demo",
+        "/qualification/environments/production/deployment-evidence/refresh",
+        &Method::POST,
+        &refresh_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("refresh route matched");
+    let (st2, val2) = response_json(resp2).await;
+    assert_eq!(st2, StatusCode::CONFLICT);
+    assert_eq!(
+        val2["code"],
+        "APPLICATION_DEPLOYMENT_EVIDENCE_RUNTIME_NOT_ACTIVE"
+    );
+    assert!(stored2.lock().is_none());
+    h2.abort();
+
+    // 3. Concurrent activation change returns 409 APPLICATION_RUNTIME_CHANGED without writing torn evidence
+    let (race_url, stored3, h3) = spawn_evidence_mock_opsd(EvidenceMockConfig {
+        active_present: true,
+        changes_during_read: true,
+        ready: true,
+    })
+    .await;
+    let state3 = test_state(&race_url);
+    let resp3 = try_dispatch_application_route(
+        &state3,
+        "demo",
+        "/qualification/environments/production/deployment-evidence/refresh",
+        &Method::POST,
+        &refresh_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("refresh route matched");
+    let (st3, val3) = response_json(resp3).await;
+    assert_eq!(st3, StatusCode::CONFLICT);
+    assert_eq!(val3["code"], "APPLICATION_RUNTIME_CHANGED");
+    assert!(stored3.lock().is_none());
+    h3.abort();
 }

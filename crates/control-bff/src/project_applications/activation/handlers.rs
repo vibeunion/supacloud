@@ -347,6 +347,14 @@ pub(crate) async fn reconcile_activation_handler(
         }
     }
 
+    super::super::evidence::persist_observed_evidence_best_effort(
+        state,
+        &project_ref,
+        &application_id,
+        &environment_id,
+    )
+    .await;
+
     Json(activation_result_value(
         &project_ref,
         &application_id,

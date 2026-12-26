@@ -105,16 +105,14 @@ Scenario: Preserve failure precedence
   Then the overall assessment remains failed and both issues are listed
 ```
 
-## Next steps
+## Implementation Status & Next Steps
 
-1. Have the Management API persist and expose deployment evidence after each
-   single-node activation or reconcile operation. The current observer can be
-   refreshed through `POST
-   /v1/projects/:ref/applications/:id/environments/:environmentId/deployment-evidence/refresh`;
-   it records runtime, migration and readiness observations while leaving
-   backup, recovery, authenticated smoke and rollback proof as `unknown` until
-   independent checks produce evidence.
-2. Connect Preview lifecycle and recovery drills to the database provider,
-   backup, migration, health and rollback fields.
-3. Surface build and deployment evidence together in the Web Console release
-   view beside the application development context.
+### Implemented
+
+- **Compiler build slice (`supacloud.release-evidence.v1`)**: `supacloud-compiler release-evidence` verifies target file hashes, embedded contract summary, migration inventory, and explicit rollback boundaries without executing application code or SQL.
+- **Control-plane deployment evidence (`supacloud.deployment-evidence.v1`)**: Rust `control-bff` + `opsd` persist and expose deployment evidence (`GET`/`PUT .../deployment-evidence`), automatically observe and persist evidence on single-node activation and reconcile completion, and support live on-demand observation via `POST /v1/projects/:ref/applications/:id/environments/:environmentId/deployment-evidence/refresh` (recording active runtime, release manifest, migration ledger, and readiness observations while keeping backup, recovery, authenticated smoke, and rollback proof as `unknown` until independent checks supply evidence).
+
+### Remaining Work
+
+1. Connect Preview lifecycle and recovery drills directly to the database provider, backup, migration, health, and rollback fields.
+2. Surface build and deployment evidence together in the Web Console release view beside the application development context.
