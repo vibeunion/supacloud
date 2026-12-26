@@ -177,7 +177,7 @@ describe("auth CLI mutation contract", () => {
             redirect_to: "https://app.example.test/callback",
         });
         expect(requests).toEqual([{
-            path: "/v1/projects/project-a/auth/generate_link",
+            path: "/v1/projects/project-a/auth/users/generate-link",
             body: { type: "magiclink", email: "user@example.test", redirect_to: "https://app.example.test/callback" },
         }]);
         expect(JSON.parse(response.content[0].text)).toEqual({

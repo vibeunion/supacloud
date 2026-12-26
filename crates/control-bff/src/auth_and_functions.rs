@@ -830,7 +830,10 @@ fn is_blocked_postrust_compat_path(raw_path: &str) -> bool {
 }
 
 /// Unified `:8080` SDK & Storage compatibility reverse proxy forwarding `/storage/v1/*`,
-/// `/rest/v1/*`, `/graphql/v1/*`, `/auth/v1/*`, and `/functions/v1/*` to `supacloud-data-gateway`.
+/// `/rest/v1/*`, and `/graphql/v1/*` to `supacloud-data-gateway`.
+///
+/// Bare `/functions/v1/*` invocation on Management HTTP is retired; Edge Functions must be
+/// invoked via the explicit tenant data-plane API origin.
 pub async fn proxy_dataplane_compat(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
@@ -838,6 +841,13 @@ pub async fn proxy_dataplane_compat(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if uri.path() == "/functions/v1" || uri.path().starts_with("/functions/v1/") {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "MANAGEMENT_FUNCTIONS_PREFIX_RETIRED",
+            "Bare /functions/v1/* invocation on Management HTTP is retired; invoke Edge Functions via the project data-plane API origin",
+        );
+    }
     if uri.path().starts_with("/rest/v1") && is_blocked_postrust_compat_path(uri.path()) {
         return json_error(
             StatusCode::FORBIDDEN,
@@ -849,9 +859,115 @@ pub async fn proxy_dataplane_compat(
     forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
 }
 
-/// 兼容已退役 Management API 的 `/v1/storage/:ref/transform/*` 与
-/// `/v1/storage/image-transform/health`，转发到 data-gateway 的 Rust 实现。
-/// 鉴权继续由 data-gateway 使用租户投影校验 `service_role`。
+pub(crate) fn internal_storage_proxy_headers(state: &ControlBffState) -> Vec<(String, String)> {
+    let mut extra = Vec::new();
+    let internal_token = state
+        .master_token
+        .clone()
+        .or_else(|| std::env::var("DATA_GATEWAY_INTERNAL_TOKEN").ok())
+        .or_else(|| std::env::var("MASTER_TOKEN").ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(token) = internal_token {
+        extra.push(("x-supacloud-internal-auth".to_owned(), token));
+    }
+    let base_domain = std::env::var("SUPACLOUD_BASE_DOMAIN")
+        .or_else(|_| std::env::var("BASE_DOMAIN"))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(base_domain) = base_domain {
+        extra.push(("x-supacloud-base-domain".to_owned(), base_domain));
+    }
+    extra
+}
+
+pub(crate) async fn forward_storage_management_to_gateway(
+    state: &ControlBffState,
+    method: Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Body,
+    project_ref: Option<String>,
+) -> Response {
+    let extra = internal_storage_proxy_headers(state);
+    forward_dataplane_to_gateway(state, method, uri, headers, body, project_ref, &extra).await
+}
+
+fn canonical_project_storage_ref(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/projects/")?;
+    let (project_ref, tail) = rest.split_once('/')?;
+    let candidate = project_ref.trim();
+    if candidate.is_empty() || !(tail == "storage" || tail.starts_with("storage/")) {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+/// Canonical project-scoped storage management proxy (`/v1/projects/{project_ref}/storage/*`).
+pub async fn proxy_project_storage_management(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(project_ref) = canonical_project_storage_ref(uri.path()) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Missing project_ref in canonical project storage route",
+        );
+    };
+    if let Err(resp) =
+        crate::state::authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    forward_storage_management_to_gateway(&state, method, &uri, &headers, body, Some(project_ref))
+        .await
+}
+
+/// Canonical project-scoped media transform proxy (`/v1/projects/{project_ref}/storage/transform/*`).
+/// `data-gateway` validates tenant `service_role` credentials against its signed snapshot projection.
+pub async fn proxy_project_storage_transform(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = canonical_project_storage_ref(uri.path());
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+}
+
+/// Canonical platform-scoped storage management proxy (`/v1/platform/storage/*`).
+pub async fn proxy_platform_storage_management(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(resp) = crate::state::authorize_admin(&state, &method, &uri, &headers).await {
+        return resp;
+    }
+    forward_storage_management_to_gateway(&state, method, &uri, &headers, body, None).await
+}
+
+/// Canonical platform image-transform health check (`GET /v1/platform/storage/image-transform/health`).
+pub async fn proxy_platform_image_transform_health(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, None, &[]).await
+}
+
+/// Deprecated Management API `/v1/storage/:ref/transform/*` & `/v1/storage/image-transform/health`
+/// compatibility proxy governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
 pub async fn proxy_storage_legacy_compat(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
@@ -859,8 +975,20 @@ pub async fn proxy_storage_legacy_compat(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
+        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
+            uri.path(),
+            "control_bff_transform",
+        );
+    }
     let project_ref = storage_legacy_project_ref(uri.path());
-    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+    let resp =
+        forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await;
+    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
+        resp,
+        uri.path(),
+        "control_bff_transform",
+    )
 }
 
 fn storage_legacy_project_ref(path: &str) -> Option<String> {
@@ -873,8 +1001,8 @@ fn storage_legacy_project_ref(path: &str) -> Option<String> {
     Some(candidate.to_owned())
 }
 
-/// 兼容已退役 Management API 的 `/v1/storage` 管理面（bucket / 文件 / 状态 / 旧对象渲染）。
-/// 管理面先按 control-bff 的 admin 或项目 RBAC 完成鉴权，再以内部信任头转发给 data-gateway。
+/// Deprecated Management API `/v1/storage/*` management compatibility proxy
+/// governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
 pub async fn proxy_storage_management_compat(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
@@ -899,30 +1027,24 @@ pub async fn proxy_storage_management_compat(
             }
         }
     }
-    let mut extra = Vec::new();
-    let internal_token = state
-        .master_token
-        .clone()
-        .or_else(|| std::env::var("DATA_GATEWAY_INTERNAL_TOKEN").ok())
-        .or_else(|| std::env::var("MASTER_TOKEN").ok())
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(token) = internal_token {
-        extra.push(("x-supacloud-internal-auth".to_owned(), token));
+    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
+        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
+            uri.path(),
+            "control_bff_management",
+        );
     }
-    let base_domain = std::env::var("SUPACLOUD_BASE_DOMAIN")
-        .or_else(|_| std::env::var("BASE_DOMAIN"))
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(base_domain) = base_domain {
-        extra.push(("x-supacloud-base-domain".to_owned(), base_domain));
-    }
-    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &extra).await
+    let resp =
+        forward_storage_management_to_gateway(&state, method, &uri, &headers, body, project_ref)
+            .await;
+    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
+        resp,
+        uri.path(),
+        "control_bff_management",
+    )
 }
 
-/// 旧 `/v1/storage/:ref/render/image/public/*` 公开对象别名，与 data-gateway 原生
-/// `/storage/v1/render/image/public/*` 一样允许匿名访问（由 data-gateway 校验 bucket public）。
+/// Deprecated `/v1/storage/:ref/render/image/public/*` public object render alias
+/// governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
 pub async fn proxy_storage_legacy_public_render(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
@@ -930,8 +1052,20 @@ pub async fn proxy_storage_legacy_public_render(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
+        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
+            uri.path(),
+            "control_bff_public_render",
+        );
+    }
     let project_ref = storage_legacy_management_project_ref(uri.path());
-    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+    let resp =
+        forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await;
+    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
+        resp,
+        uri.path(),
+        "control_bff_public_render",
+    )
 }
 
 fn storage_legacy_management_project_ref(path: &str) -> Option<String> {
@@ -1238,5 +1372,275 @@ mod tests {
         assert_eq!(patch["password_min_length"], serde_json::json!(10));
         assert!(patch.get("security_captcha_secret").is_none());
         assert!(patch["external"]["github"].get("client_secret").is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_v1_storage_proxies_emit_deprecation_headers_and_honor_kill_switch() {
+        use crate::legacy_api_governance::ENV_LEGACY_V1_STORAGE_ENABLED;
+        use axum::body::to_bytes;
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        static STORAGE_ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+        assert_eq!(
+            canonical_project_storage_ref(
+                "/v1/projects/vxmnblbzsxzutzrjntyu/storage/buckets/demo/files"
+            )
+            .as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+        assert_eq!(
+            canonical_project_storage_ref("/v1/platform/storage/status"),
+            None
+        );
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-test-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("{}://127.0.0.1:9", "http"),
+            format!("{}://127.0.0.1:9", "http"),
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer master-test-token"),
+        );
+
+        let served_resp = {
+            let _guard = STORAGE_ENV_LOCK.lock();
+            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
+            proxy_storage_management_compat(
+                State(Arc::clone(&state)),
+                Method::GET,
+                "/v1/storage/status".parse().unwrap(),
+                headers.clone(),
+                Body::empty(),
+            )
+            .await
+        };
+        assert_eq!(
+            served_resp
+                .headers()
+                .get("deprecation")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            served_resp
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok()),
+            Some("</v1/platform/storage/status>; rel=\"successor-version\"")
+        );
+        assert!(served_resp.headers().contains_key("warning"));
+
+        let retired_resp = {
+            let _guard = STORAGE_ENV_LOCK.lock();
+            std::env::set_var(ENV_LEGACY_V1_STORAGE_ENABLED, "false");
+            let resp = proxy_storage_legacy_compat(
+                State(state),
+                Method::POST,
+                "/v1/storage/vxmnblbzsxzutzrjntyu/transform/pdf/meta"
+                    .parse()
+                    .unwrap(),
+                headers,
+                Body::empty(),
+            )
+            .await;
+            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
+            resp
+        };
+        assert_eq!(retired_resp.status(), StatusCode::GONE);
+        let bytes = to_bytes(retired_resp.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
+        assert_eq!(
+            body["successor"],
+            "/v1/projects/vxmnblbzsxzutzrjntyu/storage/transform/pdf/meta"
+        );
+    }
+
+    #[tokio::test]
+    async fn canonical_auth_surfaces_and_retired_management_fallbacks_behave_deterministically() {
+        use axum::body::to_bytes;
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-secret".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("{}://127.0.0.1:9", "http"),
+            format!("{}://127.0.0.1:9", "http"),
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer master-secret"),
+        );
+        let proj = "vxmnblbzsxzutzrjntyu";
+
+        // 1. Canonical /auth/templates GET, PUT (structured), PATCH (MAILER_SUBJECTS_*), and DELETE (reset).
+        let get_tpl = crate::auth_surfaces::get_auth_templates(
+            State(Arc::clone(&state)),
+            Path(proj.to_owned()),
+            Method::GET,
+            format!("/v1/projects/{proj}/auth/templates")
+                .parse()
+                .unwrap(),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(get_tpl.status(), StatusCode::OK);
+        let get_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(get_tpl.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            get_json["templates"]["confirmation"]["subject"],
+            "Confirm Your Email"
+        );
+        assert_eq!(
+            get_json["MAILER_SUBJECTS_CONFIRMATION"],
+            "Confirm Your Email"
+        );
+
+        let put_tpl = crate::auth_surfaces::put_auth_templates(
+            State(Arc::clone(&state)),
+            Path(proj.to_owned()),
+            Method::PUT,
+            format!("/v1/projects/{proj}/auth/templates")
+                .parse()
+                .unwrap(),
+            headers.clone(),
+            axum::Json(serde_json::json!({
+                "templates": {
+                    "confirmation": { "subject": "Welcome!", "content": "<p>Welcome</p>" }
+                }
+            })),
+        )
+        .await;
+        assert_eq!(put_tpl.status(), StatusCode::OK);
+        let put_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(put_tpl.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(put_json["saved"], true);
+        assert_eq!(put_json["templates"]["confirmation"]["subject"], "Welcome!");
+        assert_eq!(put_json["MAILER_SUBJECTS_CONFIRMATION"], "Welcome!");
+
+        let del_tpl = crate::auth_surfaces::delete_auth_templates(
+            State(Arc::clone(&state)),
+            Path(proj.to_owned()),
+            Method::DELETE,
+            format!("/v1/projects/{proj}/auth/templates")
+                .parse()
+                .unwrap(),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(del_tpl.status(), StatusCode::OK);
+        let del_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(del_tpl.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(del_json["reset"], true);
+        assert_eq!(
+            del_json["templates"]["confirmation"]["subject"],
+            "Confirm Your Email"
+        );
+
+        // 2. Canonical /auth/factors list & /auth/users/{user_id}/factors/{factor_id} delete.
+        state.mem.lock().auth_user_factors.insert(
+            (proj.to_owned(), "user-1".to_owned()),
+            vec![serde_json::json!({ "id": "fac-1", "factor_type": "totp", "status": "verified" })],
+        );
+        let list_fac = crate::auth_surfaces::list_project_auth_factors(
+            State(Arc::clone(&state)),
+            Path(proj.to_owned()),
+            Method::GET,
+            format!("/v1/projects/{proj}/auth/factors?page=1&limit=20")
+                .parse()
+                .unwrap(),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(list_fac.status(), StatusCode::OK);
+        let list_fac_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(list_fac.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(list_fac_json["total"], 1);
+        assert_eq!(list_fac_json["items"][0]["user_id"], "user-1");
+
+        // 3. Retired /config/storage & /config/auth fail closed on vertical_domains with 410 Gone.
+        let retired_cfg = crate::vertical_domains::get_vertical_resource_handler(
+            State(Arc::clone(&state)),
+            Path((proj.to_owned(), "config".to_owned(), "storage".to_owned())),
+            Method::GET,
+            format!("/v1/projects/{proj}/config/storage")
+                .parse()
+                .unwrap(),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(retired_cfg.status(), StatusCode::GONE);
+        let retired_cfg_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(retired_cfg.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(retired_cfg_json["code"], "LEGACY_CONFIG_ROUTE_RETIRED");
+        assert_eq!(
+            retired_cfg_json["successor"],
+            format!("/v1/projects/{proj}/storage/config")
+        );
+
+        // 4. Bare /functions/v1/* on Management HTTP fails closed (404 MANAGEMENT_FUNCTIONS_PREFIX_RETIRED).
+        let mut fn_headers = headers;
+        fn_headers.insert(
+            "x-project-ref",
+            HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
+        );
+        let retired_fn = proxy_dataplane_compat(
+            State(state),
+            Method::POST,
+            "/functions/v1/hello".parse().unwrap(),
+            fn_headers,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(retired_fn.status(), StatusCode::NOT_FOUND);
+        let retired_fn_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(retired_fn.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            retired_fn_json["code"],
+            "MANAGEMENT_FUNCTIONS_PREFIX_RETIRED"
+        );
     }
 }

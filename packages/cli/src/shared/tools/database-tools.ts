@@ -986,10 +986,10 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                 }
             }
 
-            const execSql = async (sql: string, mode?: "read" | "migration" | "admin", admin?: boolean) =>
-                managementHttp().post(`/v1/projects/${ref}/database/sql`, {
+            const execSql = async (sql: string, mode: "read" | "migration" | "admin" = "read", admin?: boolean) =>
+                managementHttp().post(`/v1/projects/${ref}/database/query`, {
                     sql,
-                    ...(mode ? { mode } : {}),
+                    mode,
                     ...(admin !== undefined ? { admin } : {}),
                 });
 
@@ -1699,7 +1699,7 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                     const policySql = buildRlsPolicySql(qualifiedTable, policyMode, args.owner_column);
                     const sql = `BEGIN; CREATE TABLE IF NOT EXISTS ${qualifiedTable} (${columns}); ALTER TABLE ${qualifiedTable} ENABLE ROW LEVEL SECURITY; ${policySql} COMMIT;`;
                     const r = await managementHttp().postReleaseMutation(
-                        `/v1/projects/${ref}/database/sql`,
+                        `/v1/projects/${ref}/database/query`,
                         { sql, mode: "migration" },
                     );
                     if (!r.ok) return releaseControlMutationFailure("database.create_table_rls", r);

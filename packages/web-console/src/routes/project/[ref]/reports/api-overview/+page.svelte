@@ -26,7 +26,7 @@
   const statsQuery = createQuery(() => ({
     queryKey: ["api-overview", projectRef],
     queryFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -36,6 +36,7 @@
           FROM pg_stat_activity
           WHERE backend_type = 'client backend'
             AND state IS NOT NULL;`,
+          mode: "read"
         }),
       });
       if (!res.ok) throw new Error("Failed to fetch stats");
@@ -54,7 +55,7 @@
         };
       }
 
-      const res2 = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res2 = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -62,6 +63,7 @@
                 FROM pg_stat_activity
                 WHERE backend_type = 'client backend'
                 ORDER BY backend_start DESC LIMIT 20;`,
+          mode: "read"
         }),
       });
       if (!res2.ok) throw new Error("Failed to fetch active connections");

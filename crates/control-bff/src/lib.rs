@@ -6,6 +6,7 @@ pub mod auth_gateway_broker;
 pub mod auth_surfaces;
 pub mod compat_routes;
 pub mod database_sql;
+pub mod legacy_api_governance;
 pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod project_ai_gateway;
@@ -529,6 +530,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             post(sql_studio::execute_sql_studio_query),
         )
         .route(
+            "/v1/projects/{project_ref}/database/query/{query_id}/cancel",
+            post(sql_studio::cancel_sql_studio_query),
+        )
+        .route(
             "/v1/projects/{project_ref}/database/sql",
             post(database_sql::execute_project_sql),
         )
@@ -592,7 +597,14 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/auth/templates",
-            get(auth_surfaces::get_auth_templates).patch(auth_surfaces::patch_auth_templates),
+            get(auth_surfaces::get_auth_templates)
+                .put(auth_surfaces::put_auth_templates)
+                .patch(auth_surfaces::patch_auth_templates)
+                .delete(auth_surfaces::delete_auth_templates),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/factors",
+            get(auth_surfaces::list_project_auth_factors),
         )
         .route(
             "/v1/projects/{project_ref}/auth/users",
@@ -716,6 +728,92 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/projects/{project_ref}/storage/buckets",
             get(auth_surfaces::list_project_storage_buckets)
                 .post(auth_surfaces::create_project_storage_bucket),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/files",
+            get(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/files/content",
+            get(auth_and_functions::proxy_project_storage_management)
+                .delete(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/files/public-url",
+            get(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/files/preview",
+            post(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/files/{filename}",
+            delete(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets/{bucket}/upload",
+            post(auth_and_functions::proxy_project_storage_management)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/bytes",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/meta",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/page/{page}",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/pages",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/meta",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/frame",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/frames",
+            post(auth_and_functions::proxy_project_storage_transform)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/{operation}/{bucket}/{*key}",
+            get(auth_and_functions::proxy_project_storage_management),
+        )
+        .route(
+            "/v1/platform/storage/status",
+            get(auth_and_functions::proxy_platform_storage_management),
+        )
+        .route(
+            "/v1/platform/storage/default/buckets",
+            get(auth_and_functions::proxy_platform_storage_management),
+        )
+        .route(
+            "/v1/platform/storage/migrate",
+            post(auth_and_functions::proxy_platform_storage_management)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/platform/storage/migrate/{job_id}",
+            get(auth_and_functions::proxy_platform_storage_management),
+        )
+        .route(
+            "/v1/platform/storage/image-transform/health",
+            get(auth_and_functions::proxy_platform_image_transform_health),
         )
         .route(
             "/v1/projects/{project_ref}/storage/s3/credentials",
@@ -1054,18 +1152,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/auth/v1/{*rest}",
             any(auth_gateway_broker::proxy_auth_v1).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
-        )
-        .route(
-            "/functions/v1",
-            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/functions/v1/",
-            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/functions/v1/{*rest}",
-            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
         );
 
     router = router

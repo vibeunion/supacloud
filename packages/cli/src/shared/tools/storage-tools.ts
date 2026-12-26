@@ -1051,7 +1051,7 @@ async function getProjectStorageLimits(
     args: Record<string, unknown>,
 ): Promise<ReleaseControlToolResponse> {
     const ref = requiredProjectRef(args);
-    const response = await http.get(`/v1/projects/${encodeURIComponent(ref)}/config/storage`);
+    const response = await http.get(`/v1/projects/${encodeURIComponent(ref)}/storage/config`);
     if (!response.ok) {
         return releaseControlFailure(
             "storage.limits_get",
@@ -1086,7 +1086,7 @@ async function setProjectStorageLimits(
     if (!isReset && !isFileSizeLimit(desiredLimit)) {
         throw new Error("'file_size_limit' must be a positive safe integer or size string");
     }
-    const path = `/v1/projects/${encodeURIComponent(ref)}/config/storage`;
+    const path = `/v1/projects/${encodeURIComponent(ref)}/storage/config`;
     const mutation = await http.patch(path, { fileSizeLimit: desiredLimit });
     if (!mutation.ok) {
         return releaseControlMutationFailure("storage.limits_set", mutation, { project_ref: ref });
@@ -1200,12 +1200,12 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
             let text: string;
             switch (action) {
                 case "status":
-                    text = JSON.stringify((await http.get("/v1/storage/status")).data, null, 2);
+                    text = JSON.stringify((await http.get("/v1/platform/storage/status")).data, null, 2);
                     break;
                 case "list_files": {
                     const ref = requiredProjectRef(args);
                     const bucket = requiredBucketId(args);
-                    const response = await http.get(`/v1/storage/${ref}/buckets/${bucket}/files`);
+                    const response = await http.get(`/v1/projects/${ref}/storage/buckets/${bucket}/files`);
                     if (!response.ok) { text = `❌ Failed (${response.status})`; break; }
                     const files = response.data;
                     if (!Array.isArray(files) || !files.length) { text = "No files."; break; }
@@ -1226,7 +1226,7 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
                         const blob = new Blob([buffer], { type: typeof args.mime_type === "string" ? args.mime_type : "application/octet-stream" });
                         const formData = new FormData();
                         formData.append("file", blob, filename);
-                        const response = await http.postMultipart(`/v1/storage/${ref}/buckets/${bucket}/upload`, formData);
+                        const response = await http.postMultipart(`/v1/projects/${ref}/storage/buckets/${bucket}/upload`, formData);
                         text = response.ok ? `✅ File ${filename} uploaded to ${bucket}` : `❌ Upload failed (${response.status})`;
                     } catch (error: unknown) {
                         text = `❌ Error: ${error instanceof Error ? error.message : String(error)}`;
@@ -1237,7 +1237,7 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
                     const ref = requiredProjectRef(args);
                     const bucket = requiredBucketId(args);
                     const filename = requiredText(args, "filename");
-                    text = (await http.delete(`/v1/storage/${ref}/buckets/${bucket}/files/${filename}`)).ok
+                    text = (await http.delete(`/v1/projects/${ref}/storage/buckets/${bucket}/files/${filename}`)).ok
                         ? `✅ File ${filename} deleted` : "❌ Failed";
                     break;
                 }
@@ -1281,7 +1281,7 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
                         formData.append("file", blob, filename);
                         formData.append("path", filename);
                         const response = await http.postMultipart(
-                            `/v1/storage/${ref}/buckets/${bucket}/upload`,
+                            `/v1/projects/${ref}/storage/buckets/${bucket}/upload`,
                             formData,
                             { timeoutMs },
                         );

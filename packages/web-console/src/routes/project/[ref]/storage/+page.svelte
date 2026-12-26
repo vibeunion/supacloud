@@ -43,7 +43,7 @@
   const projectRef = $derived(page.params.ref!);
 
   const bucketsQuery = useList<Bucket>({
-    get resource() { return `v1/storage/${projectRef}/buckets`; }
+    get resource() { return `v1/projects/${projectRef}/storage/buckets`; }
   });
   const buckets = $derived(Array.isArray(bucketsQuery.data?.data) ? bucketsQuery.data.data : []);
 
@@ -54,7 +54,7 @@
   });
 
   const filesQuery = useList<StorageFile>({
-    get resource() { return `v1/storage/${projectRef}/buckets/${selectedBucketId ?? "pending"}/files`; },
+    get resource() { return `v1/projects/${projectRef}/storage/buckets/${selectedBucketId ?? "pending"}/files`; },
     get queryOptions() { return { enabled: !!selectedBucketId }; }
   });
   const files = $derived(Array.isArray(filesQuery.data?.data) ? filesQuery.data.data : []);
@@ -76,17 +76,17 @@
 
   function fileContentUrl(fileName: string): string {
     const bucketId = encodeURIComponent(selectedBucketId!);
-    return `/v1/storage/${encodeURIComponent(projectRef)}/buckets/${bucketId}/files/content?path=${encodeURIComponent(fileName)}`;
+    return `/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${bucketId}/files/content?path=${encodeURIComponent(fileName)}`;
   }
 
   function filePublicUrlEndpoint(fileName: string): string {
     const bucketId = encodeURIComponent(selectedBucketId!);
-    return `/v1/storage/${encodeURIComponent(projectRef)}/buckets/${bucketId}/files/public-url?path=${encodeURIComponent(fileName)}`;
+    return `/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${bucketId}/files/public-url?path=${encodeURIComponent(fileName)}`;
   }
 
   function filePreviewUrl(fileName: string): string {
     const bucketId = encodeURIComponent(selectedBucketId!);
-    return `/v1/storage/${encodeURIComponent(projectRef)}/buckets/${bucketId}/files/preview?path=${encodeURIComponent(fileName)}`;
+    return `/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${bucketId}/files/preview?path=${encodeURIComponent(fileName)}`;
   }
 
   const previewFileData = $derived<PreviewFile | null>(previewTarget ? {
@@ -99,7 +99,7 @@
 
   const createBucketMutation = createMutation(() => ({
     mutationFn: async () => {
-      const response = await apiClient(`/v1/storage/${projectRef}/buckets`, {
+      const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -141,7 +141,7 @@
       const formData = new FormData();
       formData.append("file", file);
 
-      const response = await apiClient(`/v1/storage/${projectRef}/buckets/${selectedBucketId}/upload`, {
+      const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets/${encodeURIComponent(selectedBucketId!)}/upload`, {
         method: "POST",
         body: formData,
       });

@@ -861,7 +861,7 @@ async function generateLink(http: HttpTransport, args: Record<string, unknown>) 
     const body: Record<string, unknown> = { type: args.type, email: requiredEmail(args.email) };
     const redirectTo = safeRedirectTo(args.redirect_to);
     if (redirectTo) body.redirect_to = redirectTo;
-    const response = await http.postReleaseMutation(`/v1/projects/${ref}/auth/generate_link`, body);
+    const response = await http.postReleaseMutation(`/v1/projects/${encodeURIComponent(ref)}/auth/users/generate-link`, body);
     if (!response.ok) return generateLinkFailure(response);
     const link = actionLink(response.data);
     if (!link) return generateLinkFailure({ ...response, responseReadError: true });

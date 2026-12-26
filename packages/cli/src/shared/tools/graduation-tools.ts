@@ -169,7 +169,7 @@ async function describeDeployPlan(input: {
 
     if (discovered.storageFileSizeLimitManaged && discovered.storageFileSizeLimit !== null) {
         const storageCfgRes = await http.get<unknown>(
-            `/v1/projects/${encodeURIComponent(projectRef)}/config/storage`,
+            `/v1/projects/${encodeURIComponent(projectRef)}/storage/config`,
             { maxJsonBytes: 128 * 1024 },
         ).catch(() => null);
         const cfgObj = storageCfgRes?.ok ? record(storageCfgRes.data) : null;
@@ -969,7 +969,7 @@ async function runGraduationPipeline(input: {
     let storageConfigStatus: { converged: boolean; file_size_limit: number } | null = null;
     if (input.preflight.discovered.storageFileSizeLimitManaged && input.preflight.discovered.storageFileSizeLimit !== null) {
         const patchRes = await input.http.patch(
-            `/v1/projects/${encodeURIComponent(input.targetRef)}/config/storage`,
+            `/v1/projects/${encodeURIComponent(input.targetRef)}/storage/config`,
             { fileSizeLimit: input.preflight.discovered.storageFileSizeLimit },
         );
         if (!patchRes.ok) {

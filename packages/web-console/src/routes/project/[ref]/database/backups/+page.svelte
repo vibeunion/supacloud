@@ -29,9 +29,9 @@
   const backupInfoQuery = createQuery(() => ({
     queryKey: ["database_backups", projectRef],
     queryFn: async () => {
-      const sizeRes = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const sizeRes = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: "SELECT pg_size_pretty(pg_database_size(current_database())) as size;" })
+        body: JSON.stringify({ sql: "SELECT pg_size_pretty(pg_database_size(current_database())) as size;", mode: "read" })
       });
       const sizeData = await sizeRes.json();
       const rows = sizeData.rows || [];

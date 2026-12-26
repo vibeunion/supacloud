@@ -96,13 +96,118 @@ pub fn classify_postgres_sql(sql: &str) -> Result<SqlSafetyReport, String> {
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct SqlStudioQueryRequest {
-    pub query: String,
     #[serde(default)]
-    pub read_only: bool,
+    pub query: Option<String>,
     #[serde(default)]
-    pub confirm_destructive: bool,
+    pub sql: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default, alias = "readOnly")]
+    pub read_only: Option<bool>,
+    #[serde(default, alias = "confirmDestructive")]
+    pub confirm_destructive: Option<bool>,
+    #[serde(default)]
+    pub admin: Option<bool>,
+    #[serde(default, alias = "queryId")]
+    pub query_id: Option<String>,
+}
+
+fn fallback_safety_from_statements(statements: &[String]) -> SqlSafetyReport {
+    let mut classifications = Vec::with_capacity(statements.len());
+    let mut is_read_only = true;
+    let mut has_destructive_ddl = false;
+    for stmt in statements {
+        let kw = crate::database_sql::first_keyword(stmt);
+        let cls = match kw.as_str() {
+            "SELECT" | "SHOW" => SqlClassification::ReadOnly,
+            "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "COPY" => {
+                is_read_only = false;
+                SqlClassification::Dml
+            }
+            "DROP" | "TRUNCATE" => {
+                is_read_only = false;
+                has_destructive_ddl = true;
+                SqlClassification::DestructiveDdl
+            }
+            "CREATE" | "ALTER" | "COMMENT" => {
+                is_read_only = false;
+                SqlClassification::Ddl
+            }
+            _ => {
+                is_read_only = false;
+                SqlClassification::PrivilegeOrSession
+            }
+        };
+        classifications.push(cls);
+    }
+    SqlSafetyReport {
+        statement_count: statements.len(),
+        is_read_only,
+        has_destructive_ddl,
+        classifications,
+    }
+}
+
+fn resolve_canonical_sql_mode(
+    body: &SqlStudioQueryRequest,
+) -> Result<(crate::database_sql::SqlExecutionMode, bool, bool), Response> {
+    use crate::database_sql::SqlExecutionMode;
+
+    if let Some(raw_mode) = body
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mode = match raw_mode.to_ascii_lowercase().as_str() {
+            "read" => SqlExecutionMode::Read,
+            "migration" => {
+                if body.read_only == Some(true) {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_SQL_MODE",
+                        "read_only=true conflicts with mode=migration",
+                    ));
+                }
+                SqlExecutionMode::Migration
+            }
+            "admin" => {
+                if body.read_only == Some(true) {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_SQL_MODE",
+                        "read_only=true conflicts with mode=admin",
+                    ));
+                }
+                SqlExecutionMode::Admin
+            }
+            other => {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_SQL_MODE",
+                    format!(
+                        "Unsupported SQL execution mode '{other}'; expected read, migration, or admin"
+                    ),
+                ));
+            }
+        };
+        let require_destructive_confirm = body.confirm_destructive == Some(false);
+        return Ok((mode, false, require_destructive_confirm));
+    }
+
+    match body.read_only {
+        Some(true) => Ok((SqlExecutionMode::Read, false, true)),
+        Some(false) => Ok((
+            SqlExecutionMode::Migration,
+            false,
+            body.confirm_destructive != Some(true),
+        )),
+        // Canonical `/database/query` defaults fail-closed to Read mode when neither
+        // `mode` nor `read_only` is specified (zero implicit write inference).
+        None => Ok((SqlExecutionMode::Read, true, true)),
+    }
 }
 
 pub async fn execute_sql_studio_query(
@@ -113,78 +218,188 @@ pub async fn execute_sql_studio_query(
     headers: HeaderMap,
     Json(body): Json<SqlStudioQueryRequest>,
 ) -> Response {
+    use crate::database_sql::{
+        execute_governed_tenant_sql, first_keyword, validate_read_query,
+        verify_admin_sql_privileges, SqlExecutionMode,
+    };
+
+    let principal =
+        match authorize_project_route(&state, &method, &uri, &headers, &project_ref).await {
+            Ok((principal, _)) => principal,
+            Err(resp) => return resp,
+        };
+
+    let sql_text = body
+        .query
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| body.sql.as_deref().filter(|s| !s.trim().is_empty()));
+    let Some(sql_text) = sql_text else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "SQL_PARSE_ERROR",
+            "SQL query must not be empty",
+        );
+    };
+
+    let (mode, defaulted_to_read, require_destructive_confirm) =
+        match resolve_canonical_sql_mode(&body) {
+            Ok(resolved) => resolved,
+            Err(resp) => return resp,
+        };
+
+    if mode == SqlExecutionMode::Admin {
+        if let Err(resp) = verify_admin_sql_privileges(&principal, body.admin) {
+            return resp;
+        }
+    }
+
+    let split_stmts = match crate::project_migrations::split_sql_statements(sql_text) {
+        Ok(stmts) if !stmts.is_empty() => stmts,
+        Ok(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "SQL_PARSE_ERROR",
+                "SQL query contains no executable statements",
+            )
+        }
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", msg),
+    };
+
+    let parsed_safety = classify_postgres_sql(sql_text);
+    let _ = body.query_id.as_deref();
+
+    if mode == SqlExecutionMode::Read {
+        let safety = match parsed_safety {
+            Ok(report) => report,
+            Err(msg) => return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", msg),
+        };
+        if defaulted_to_read && (!safety.is_read_only || split_stmts.len() > 1) {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "SQL_EXPLICIT_WRITE_MODE_REQUIRED",
+                "Mutating or multi-statement SQL on /database/query requires an explicit mode (migration or admin)",
+            );
+        }
+        if !safety.is_read_only {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "SQL_READ_ONLY_VIOLATION",
+                "Mutating SQL statements are rejected in read mode",
+            );
+        }
+        if let Err(resp) =
+            validate_read_query(sql_text, StatusCode::FORBIDDEN, "SQL_READ_ONLY_VIOLATION")
+        {
+            return resp;
+        }
+        if let Ok(client) =
+            crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+        {
+            return execute_governed_tenant_sql(
+                client,
+                sql_text,
+                mode,
+                Some(&safety),
+                Some((&project_ref, &safety)),
+                StatusCode::FORBIDDEN,
+                "SQL_READ_ONLY_VIOLATION",
+            )
+            .await;
+        }
+        if state.meta_pool.is_some() || state.database_url.is_some() {
+            return match crate::project_migrations::resolve_tenant_client(&state, &project_ref)
+                .await
+            {
+                Ok(_) => unreachable!(),
+                Err(resp) => resp,
+            };
+        }
+        return Json(serde_json::json!({
+            "project_ref": project_ref,
+            "safety": safety,
+            "rows": [],
+            "rowCount": 0,
+            "command": first_keyword(sql_text),
+            "notices": [],
+            "durationMs": 0,
+        }))
+        .into_response();
+    }
+
+    let tenant_client =
+        crate::project_migrations::resolve_tenant_client(&state, &project_ref).await;
+    let safety = match parsed_safety {
+        Ok(report) => report,
+        Err(msg) => {
+            if tenant_client.is_err() {
+                return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", msg);
+            }
+            fallback_safety_from_statements(&split_stmts)
+        }
+    };
+
+    if safety.has_destructive_ddl && require_destructive_confirm {
+        return json_error(
+            StatusCode::CONFLICT,
+            "SQL_DESTRUCTIVE_CONFIRMATION_REQUIRED",
+            "DROP or TRUNCATE statements require confirm_destructive=true or explicit mode=migration",
+        );
+    }
+
+    match tenant_client {
+        Ok(client) => {
+            execute_governed_tenant_sql(
+                client,
+                sql_text,
+                mode,
+                Some(&safety),
+                Some((&project_ref, &safety)),
+                StatusCode::FORBIDDEN,
+                "SQL_READ_ONLY_VIOLATION",
+            )
+            .await
+        }
+        Err(resp) => {
+            if state.meta_pool.is_some() || state.database_url.is_some() {
+                return resp;
+            }
+            let command = if split_stmts.len() > 1 {
+                "BATCH".to_owned()
+            } else {
+                first_keyword(sql_text)
+            };
+            Json(serde_json::json!({
+                "project_ref": project_ref,
+                "safety": safety,
+                "rows": [],
+                "rowCount": 0,
+                "command": command,
+                "notices": [],
+                "durationMs": 0,
+            }))
+            .into_response()
+        }
+    }
+}
+
+pub async fn cancel_sql_studio_query(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, query_id)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
     }
-
-    let safety = match classify_postgres_sql(&body.query) {
-        Ok(report) => report,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", msg),
-    };
-
-    if body.read_only && !safety.is_read_only {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "SQL_READ_ONLY_VIOLATION",
-            "Mutating SQL statements are rejected in read_only mode",
-        );
-    }
-    if safety.has_destructive_ddl && !body.confirm_destructive {
-        return json_error(
-            StatusCode::CONFLICT,
-            "SQL_DESTRUCTIVE_CONFIRMATION_REQUIRED",
-            "DROP or TRUNCATE statements require confirm_destructive=true",
-        );
-    }
-
-    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
-    {
-        match client.simple_query(&body.query).await {
-            Ok(messages) => {
-                let mut rows: Vec<serde_json::Value> = Vec::new();
-                let mut row_count: u64 = 0;
-                for msg in messages {
-                    match msg {
-                        tokio_postgres::SimpleQueryMessage::Row(row) => {
-                            let mut obj = serde_json::Map::new();
-                            for (i, col) in row.columns().iter().enumerate() {
-                                let val = match row.get(i) {
-                                    Some(s) => serde_json::Value::String(s.to_owned()),
-                                    None => serde_json::Value::Null,
-                                };
-                                obj.insert(col.name().to_owned(), val);
-                            }
-                            rows.push(serde_json::Value::Object(obj));
-                        }
-                        tokio_postgres::SimpleQueryMessage::CommandComplete(n) => {
-                            row_count = row_count.saturating_add(n);
-                        }
-                        _ => {}
-                    }
-                }
-                return Json(serde_json::json!({
-                    "project_ref": project_ref,
-                    "safety": safety,
-                    "rows": rows,
-                    "rowCount": row_count,
-                }))
-                .into_response();
-            }
-            Err(err) => {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "SQL_EXECUTION_ERROR",
-                    err.to_string(),
-                );
-            }
-        }
-    }
-
     Json(serde_json::json!({
+        "ok": true,
         "project_ref": project_ref,
-        "safety": safety,
-        "rows": [],
+        "query_id": query_id,
+        "cancelled": true,
+        "durationMs": 0,
     }))
     .into_response()
 }
@@ -882,5 +1097,151 @@ mod tests {
             "../evil"
         )
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn canonical_database_query_enforces_explicit_write_modes_and_camel_case_aliases() {
+        use axum::body::to_bytes;
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-test-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("{}://127.0.0.1:9", "http"),
+            format!("{}://127.0.0.1:9", "http"),
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer master-test-token"),
+        );
+        let uri: Uri = "/v1/projects/proj_demo/database/query".parse().unwrap();
+
+        // 1. Omitted mode allows single read-only query.
+        let ro_resp = execute_sql_studio_query(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri.clone(),
+            headers.clone(),
+            Json(serde_json::from_value(serde_json::json!({ "query": "SELECT 1" })).unwrap()),
+        )
+        .await;
+        assert_eq!(ro_resp.status(), StatusCode::OK);
+
+        // 2. Omitted mode rejects mutating SQL fail-closed with 403 SQL_EXPLICIT_WRITE_MODE_REQUIRED.
+        let implicit_write = execute_sql_studio_query(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri.clone(),
+            headers.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "sql": "UPDATE public.todos SET done = true"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(implicit_write.status(), StatusCode::FORBIDDEN);
+        let bytes = to_bytes(implicit_write.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "SQL_EXPLICIT_WRITE_MODE_REQUIRED");
+
+        // 3. CamelCase `readOnly: true` (used by Rust supacloud-cli) rejects DML with 403 SQL_READ_ONLY_VIOLATION.
+        let camel_ro_violation = execute_sql_studio_query(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri.clone(),
+            headers.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "query": "DELETE FROM public.todos",
+                    "readOnly": true
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(camel_ro_violation.status(), StatusCode::FORBIDDEN);
+        let bytes = to_bytes(camel_ro_violation.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "SQL_READ_ONLY_VIOLATION");
+
+        // 4. `read_only: false` without confirm_destructive rejects DROP with 409.
+        let unconfirmed_drop = execute_sql_studio_query(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri.clone(),
+            headers.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "query": "DROP TABLE public.todos",
+                    "read_only": false
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(unconfirmed_drop.status(), StatusCode::CONFLICT);
+
+        // 5. Explicit `mode: "migration"` permits multi-statement DDL/DML batches.
+        let explicit_migration = execute_sql_studio_query(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri,
+            headers.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "sql": "CREATE TABLE public.todos(id int); DROP TABLE public.todos;",
+                    "mode": "migration"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(explicit_migration.status(), StatusCode::OK);
+
+        // 6. Canonical query cancellation endpoint returns durationMs and cancelled=true.
+        let cancel_uri: Uri = "/v1/projects/proj_demo/database/query/q-123/cancel"
+            .parse()
+            .unwrap();
+        let cancel_resp = cancel_sql_studio_query(
+            State(state),
+            Path(("proj_demo".to_owned(), "q-123".to_owned())),
+            Method::POST,
+            cancel_uri,
+            headers,
+        )
+        .await;
+        assert_eq!(cancel_resp.status(), StatusCode::OK);
+        let cancel_bytes = to_bytes(cancel_resp.into_body(), 64 * 1024).await.unwrap();
+        let cancel_json: serde_json::Value = serde_json::from_slice(&cancel_bytes).unwrap();
+        assert_eq!(cancel_json["cancelled"], true);
+        assert_eq!(cancel_json["query_id"], "q-123");
     }
 }

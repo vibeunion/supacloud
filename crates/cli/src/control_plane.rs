@@ -606,7 +606,7 @@ async fn handle_storage(
 ) -> Result<Value, (i32, String)> {
     let action = sub_args.first().map(String::as_str).unwrap_or("status");
     if action == "status" {
-        return outcome_to_result(http.get("/v1/storage/status").await);
+        return outcome_to_result(http.get("/v1/platform/storage/status").await);
     }
     let r = require_project_ref(ctx, sub_args, 1)?;
     let enc_r = encode_path_segment(&r);
@@ -697,7 +697,7 @@ async fn handle_storage(
             )
         }
         "limits_get" => outcome_to_result(
-            http.get(&format!("/v1/projects/{enc_r}/config/storage"))
+            http.get(&format!("/v1/projects/{enc_r}/storage/config"))
                 .await,
         ),
         "limits_set" => {
@@ -709,7 +709,7 @@ async fn handle_storage(
                 .map_err(|_| (2, "invalid --file-size-limit integer".to_owned()))?;
             outcome_to_result(
                 http.patch(
-                    &format!("/v1/projects/{enc_r}/config/storage"),
+                    &format!("/v1/projects/{enc_r}/storage/config"),
                     Some(&json!({ "fileSizeLimit": parsed_limit })),
                 )
                 .await,
@@ -720,7 +720,7 @@ async fn handle_storage(
                 .ok_or_else(|| (2, "missing --bucket <name>".to_owned()))?;
             outcome_to_result(
                 http.get(&format!(
-                    "/v1/storage/{enc_r}/buckets/{}/files",
+                    "/v1/projects/{enc_r}/storage/buckets/{}/files",
                     encode_path_segment(&bucket)
                 ))
                 .await,
@@ -734,7 +734,7 @@ async fn handle_storage(
                 .ok_or_else(|| (2, "missing --file <filename>".to_owned()))?;
             outcome_to_result(
                 http.delete(&format!(
-                    "/v1/storage/{enc_r}/buckets/{}/files/{}",
+                    "/v1/projects/{enc_r}/storage/buckets/{}/files/{}",
                     encode_path_segment(&bucket),
                     encode_path_segment(&file)
                 ))
@@ -1061,7 +1061,7 @@ async fn handle_oauth_clients(
     let action = sub_args.first().map(String::as_str).unwrap_or("list");
     let r = require_project_ref(ctx, sub_args, 1)?;
     let root = format!(
-        "/v1/projects/{}/auth/oauth/clients",
+        "/v1/projects/{}/auth/oauth-clients",
         encode_path_segment(&r)
     );
     match action {

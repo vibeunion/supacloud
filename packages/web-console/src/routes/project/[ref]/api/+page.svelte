@@ -61,7 +61,7 @@ ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;`;
   const endpointsQuery = createQuery(() => ({
     queryKey: ["api-endpoints", projectRef],
     queryFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -76,7 +76,8 @@ ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;`;
           JOIN information_schema.columns c ON c.table_schema = t.table_schema AND c.table_name = t.table_name
           WHERE t.table_schema = 'public' AND t.table_type = 'BASE TABLE'
           GROUP BY t.table_name, t.table_schema
-          ORDER BY t.table_name`
+          ORDER BY t.table_name`,
+          mode: "read"
         })
       });
       if (!res.ok) throw new Error("Failed to fetch endpoints");

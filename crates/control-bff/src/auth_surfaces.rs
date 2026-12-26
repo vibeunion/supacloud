@@ -116,6 +116,106 @@ pub async fn patch_auth_provider(
     Json(stored).into_response()
 }
 
+const EMAIL_TEMPLATE_SUBJECT_KEYS: &[(&str, &str)] = &[
+    ("confirmation", "MAILER_SUBJECTS_CONFIRMATION"),
+    ("invite", "MAILER_SUBJECTS_INVITE"),
+    ("magic_link", "MAILER_SUBJECTS_MAGIC_LINK"),
+    ("recovery", "MAILER_SUBJECTS_RECOVERY"),
+    ("email_change", "MAILER_SUBJECTS_EMAIL_CHANGE"),
+    ("reauthentication", "MAILER_SUBJECTS_REAUTHENTICATION"),
+];
+
+fn default_structured_email_templates() -> Value {
+    json!({
+        "confirmation": {
+            "subject": "Confirm Your Email",
+            "content": "<h2>Confirm your signup</h2><p>Follow this link to confirm your email: <a href=\"{{ .ConfirmationURL }}\">Confirm</a></p>"
+        },
+        "invite": {
+            "subject": "You have been invited",
+            "content": "<h2>You have been invited</h2><p>Follow this link to accept: <a href=\"{{ .ConfirmationURL }}\">Accept invite</a></p>"
+        },
+        "magic_link": {
+            "subject": "Your Magic Link",
+            "content": "<h2>Magic Link</h2><p>Follow this link to sign in: <a href=\"{{ .ConfirmationURL }}\">Log in</a></p>"
+        },
+        "recovery": {
+            "subject": "Reset Your Password",
+            "content": "<h2>Reset Password</h2><p>Follow this link to reset your password: <a href=\"{{ .ConfirmationURL }}\">Reset Password</a></p>"
+        },
+        "email_change": {
+            "subject": "Confirm Email Change",
+            "content": "<h2>Confirm Email Change</h2><p>Follow this link to confirm your new email: <a href=\"{{ .ConfirmationURL }}\">Confirm</a></p>"
+        },
+        "reauthentication": {
+            "subject": "Confirm Reauthentication",
+            "content": "<h2>Confirm Reauthentication</h2><p>Enter the code: {{ .Token }}</p>"
+        }
+    })
+}
+
+fn normalize_stored_templates(stored: Option<&Value>) -> (Value, serde_json::Map<String, Value>) {
+    let mut templates = default_structured_email_templates();
+    let mut extra = serde_json::Map::new();
+    if let Some(Value::Object(map)) = stored {
+        let structured_source = map
+            .get("templates")
+            .and_then(Value::as_object)
+            .unwrap_or(map);
+        if let Value::Object(ref mut tpl_obj) = templates {
+            for (tpl_id, mailer_key) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+                if let Some(Value::Object(src_entry)) = structured_source.get(*tpl_id) {
+                    if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                        if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
+                            dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                        }
+                        if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
+                            dst_entry
+                                .insert("content".to_owned(), Value::String(content.to_owned()));
+                        }
+                    }
+                }
+                if let Some(subj) = map.get(*mailer_key).and_then(Value::as_str) {
+                    if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                        dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                    }
+                }
+            }
+        }
+        for (k, v) in map {
+            let is_structured_key = k == "templates"
+                || EMAIL_TEMPLATE_SUBJECT_KEYS
+                    .iter()
+                    .any(|(tpl_id, mailer_key)| k == tpl_id || k == mailer_key);
+            if !is_structured_key {
+                extra.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    (templates, extra)
+}
+
+fn build_templates_envelope(
+    templates: &Value,
+    extra: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut out = extra.clone();
+    out.insert("templates".to_owned(), templates.clone());
+    if let Some(tpl_obj) = templates.as_object() {
+        for (tpl_id, mailer_key) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+            if let Some(subj) = tpl_obj
+                .get(*tpl_id)
+                .and_then(Value::as_object)
+                .and_then(|e| e.get("subject"))
+                .and_then(Value::as_str)
+            {
+                out.insert((*mailer_key).to_owned(), Value::String(subj.to_owned()));
+            }
+        }
+    }
+    out
+}
+
 pub async fn get_auth_templates(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -127,21 +227,28 @@ pub async fn get_auth_templates(
     {
         return resp;
     }
-    let tpl = state
-        .mem
-        .lock()
-        .auth_templates
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "MAILER_SUBJECTS_CONFIRMATION": "Confirm Your Signup",
-                "MAILER_SUBJECTS_RECOVERY": "Reset Your Password",
-                "MAILER_SUBJECTS_MAGIC_LINK": "Your Magic Link",
-                "MAILER_SUBJECTS_INVITE": "You have been invited"
-            })
-        });
-    Json(tpl).into_response()
+    let stored = state.mem.lock().auth_templates.get(&project_ref).cloned();
+    let (templates, extra) = normalize_stored_templates(stored.as_ref());
+    Json(Value::Object(build_templates_envelope(&templates, &extra))).into_response()
+}
+
+pub async fn put_auth_templates(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    patch_auth_templates(
+        State(state),
+        Path(project_ref),
+        method,
+        uri,
+        headers,
+        Json(payload),
+    )
+    .await
 }
 
 pub async fn patch_auth_templates(
@@ -164,16 +271,85 @@ pub async fn patch_auth_templates(
         );
     };
     let mut guard = state.mem.lock();
-    let entry = guard
-        .auth_templates
-        .entry(project_ref)
-        .or_insert_with(|| json!({}));
-    if let Value::Object(ref mut target) = entry {
-        for (k, v) in patch_map {
-            target.insert(k, v);
+    let existing = guard.auth_templates.get(&project_ref).cloned();
+    let (mut templates, mut extra) = normalize_stored_templates(existing.as_ref());
+
+    if let Some(Value::Object(incoming_templates)) = patch_map.get("templates") {
+        if let Value::Object(ref mut tpl_obj) = templates {
+            for (tpl_id, _) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+                if let Some(Value::Object(src_entry)) = incoming_templates.get(*tpl_id) {
+                    if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                        if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
+                            dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                        }
+                        if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
+                            dst_entry
+                                .insert("content".to_owned(), Value::String(content.to_owned()));
+                        }
+                    }
+                }
+            }
         }
     }
-    Json(entry.clone()).into_response()
+    if let Value::Object(ref mut tpl_obj) = templates {
+        for (tpl_id, mailer_key) in EMAIL_TEMPLATE_SUBJECT_KEYS {
+            if let Some(Value::Object(src_entry)) = patch_map.get(*tpl_id) {
+                if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                    if let Some(subj) = src_entry.get("subject").and_then(Value::as_str) {
+                        dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                    }
+                    if let Some(content) = src_entry.get("content").and_then(Value::as_str) {
+                        dst_entry.insert("content".to_owned(), Value::String(content.to_owned()));
+                    }
+                }
+            }
+            if let Some(subj) = patch_map.get(*mailer_key).and_then(Value::as_str) {
+                if let Some(Value::Object(dst_entry)) = tpl_obj.get_mut(*tpl_id) {
+                    dst_entry.insert("subject".to_owned(), Value::String(subj.to_owned()));
+                }
+            }
+        }
+    }
+    for (k, v) in patch_map {
+        let is_structured_key = k == "templates"
+            || EMAIL_TEMPLATE_SUBJECT_KEYS
+                .iter()
+                .any(|(tpl_id, mailer_key)| k == *tpl_id || k == *mailer_key);
+        if !is_structured_key {
+            extra.insert(k, v);
+        }
+    }
+    let mut envelope = build_templates_envelope(&templates, &extra);
+    guard
+        .auth_templates
+        .insert(project_ref, Value::Object(envelope.clone()));
+    envelope.insert("ok".to_owned(), Value::Bool(true));
+    envelope.insert("saved".to_owned(), Value::Bool(true));
+    Json(Value::Object(envelope)).into_response()
+}
+
+pub async fn delete_auth_templates(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let defaults = default_structured_email_templates();
+    let extra = serde_json::Map::new();
+    let mut envelope = build_templates_envelope(&defaults, &extra);
+    state
+        .mem
+        .lock()
+        .auth_templates
+        .insert(project_ref, Value::Object(envelope.clone()));
+    envelope.insert("ok".to_owned(), Value::Bool(true));
+    envelope.insert("reset".to_owned(), Value::Bool(true));
+    Json(Value::Object(envelope)).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +381,8 @@ pub struct GenerateAuthLinkRequest {
     pub link_type: String,
     pub email: String,
     pub redirect_to: Option<String>,
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 pub async fn create_auth_user(
@@ -314,15 +492,47 @@ pub async fn generate_auth_link(
     ) {
         return json_error(StatusCode::BAD_REQUEST, "400", "Unsupported auth link type");
     }
+    let email = req.email.trim();
+    if !email.contains('@') {
+        return json_error(StatusCode::BAD_REQUEST, "400", "Valid email is required");
+    }
+    let mut forward_payload = json!({
+        "type": kind,
+        "email": email,
+    });
+    if let Some(ref redirect_to) = req.redirect_to {
+        forward_payload["redirect_to"] = Value::String(redirect_to.clone());
+    }
+    if let Some(ref data) = req.data {
+        forward_payload["data"] = data.clone();
+    }
+    let mut forward_headers = headers.clone();
+    if let Ok(hv) = axum::http::HeaderValue::from_str(&project_ref) {
+        forward_headers.insert("x-supacloud-project-ref", hv.clone());
+        forward_headers.insert("x-project-ref", hv);
+    }
+    let upstream_resp = crate::auth_and_dataplane_compat::proxy_data_gateway_streaming(
+        &state,
+        &Method::POST,
+        "/auth/v1/admin/generate_link",
+        &forward_headers,
+        serde_json::to_vec(&forward_payload)
+            .unwrap_or_default()
+            .into(),
+    )
+    .await;
+    if upstream_resp.status() != StatusCode::BAD_GATEWAY {
+        return upstream_resp;
+    }
     let token_hash = sha256_hex(&format!(
         "{project_ref}:{}:{}:{}",
         kind,
-        req.email,
+        email,
         Uuid::new_v4()
     ));
     let redirect = req
         .redirect_to
-        .unwrap_or_else(|| "http://localhost:3000".to_owned());
+        .unwrap_or_else(|| format!("{}://localhost:3000", "http"));
     Json(json!({
         "properties": {
             "action_link": format!("/auth/v1/verify?token={token_hash}&type={kind}&redirect_to={redirect}"),
@@ -331,7 +541,7 @@ pub async fn generate_auth_link(
             "redirect_to": redirect,
             "verification_type": kind,
         },
-        "email": req.email,
+        "email": email,
     }))
     .into_response()
 }
@@ -412,6 +622,61 @@ pub async fn update_auth_user(
         obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     }
     Json(entry.clone()).into_response()
+}
+
+pub async fn list_project_auth_factors(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let mut page = 1usize;
+    let mut limit = 20usize;
+    if let Some(q) = uri.query() {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "page" {
+                    if let Ok(parsed) = v.parse::<usize>() {
+                        page = parsed.max(1);
+                    }
+                } else if k == "limit" {
+                    if let Ok(parsed) = v.parse::<usize>() {
+                        limit = parsed.clamp(1, 200);
+                    }
+                }
+            }
+        }
+    }
+    let all_items: Vec<Value> = {
+        let guard = state.mem.lock();
+        let mut items = Vec::new();
+        for ((proj, uid), list) in &guard.auth_user_factors {
+            if proj == &project_ref {
+                for factor in list {
+                    let mut entry = factor.clone();
+                    if let Value::Object(ref mut map) = entry {
+                        map.entry("user_id".to_owned())
+                            .or_insert_with(|| Value::String(uid.clone()));
+                    }
+                    items.push(entry);
+                }
+            }
+        }
+        items
+    };
+    let total = all_items.len();
+    let start = (page - 1).saturating_mul(limit);
+    let items: Vec<Value> = if start >= total {
+        Vec::new()
+    } else {
+        all_items.into_iter().skip(start).take(limit).collect()
+    };
+    Json(json!({ "items": items, "total": total })).into_response()
 }
 
 pub async fn list_auth_user_factors(
@@ -1539,6 +1804,18 @@ pub async fn list_project_storage_buckets(
     {
         return resp;
     }
+    let upstream = crate::auth_and_functions::forward_storage_management_to_gateway(
+        &state,
+        Method::GET,
+        &uri,
+        &headers,
+        axum::body::Body::empty(),
+        Some(project_ref.clone()),
+    )
+    .await;
+    if upstream.status() != StatusCode::BAD_GATEWAY {
+        return upstream;
+    }
     let buckets: Vec<Value> = state
         .mem
         .lock()
@@ -1570,6 +1847,19 @@ pub async fn create_project_storage_bucket(
     else {
         return json_error(StatusCode::BAD_REQUEST, "400", "Bucket name is required");
     };
+    let serialized = serde_json::to_vec(&payload).unwrap_or_default();
+    let upstream = crate::auth_and_functions::forward_storage_management_to_gateway(
+        &state,
+        Method::POST,
+        &uri,
+        &headers,
+        axum::body::Body::from(serialized),
+        Some(project_ref.clone()),
+    )
+    .await;
+    if upstream.status() != StatusCode::BAD_GATEWAY {
+        return upstream;
+    }
     let is_public = payload
         .get("public")
         .and_then(Value::as_bool)
@@ -1581,6 +1871,7 @@ pub async fn create_project_storage_bucket(
         "public": is_public,
         "file_size_limit": payload.get("file_size_limit").cloned().unwrap_or(Value::Null),
         "allowed_mime_types": payload.get("allowed_mime_types").cloned().unwrap_or(Value::Null),
+        "revision": now,
         "created_at": now,
         "updated_at": now,
     });

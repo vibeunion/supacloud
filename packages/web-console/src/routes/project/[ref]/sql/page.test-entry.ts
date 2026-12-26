@@ -77,15 +77,15 @@ try {
   command("SqlEditor.run_query").click();
   edit("edited after send");
   await eventually(() => assert.equal(calls.length, 1));
-  assert.ok(calls[0]?.url.includes("/a/database/sql"));
+  assert.ok(calls[0]?.url.includes("/a/database/query"));
   const submitted = record(calls[0]?.body);
-  if (submitted.sql !== "select 'a'" || typeof submitted.query_id !== "string") {
+  if (submitted.sql !== "select 'a'" || submitted.mode !== "migration" || typeof submitted.query_id !== "string") {
     throw new Error("Invalid SQL request body");
   }
   const queryId = submitted.query_id;
   command("SqlEditor.cancel_query").click();
   await eventually(() => assert.equal(calls.length, 2));
-  assert.ok(calls[1]?.url.includes(`/a/database/sql/${queryId}/cancel`));
+  assert.ok(calls[1]?.url.includes(`/a/database/query/${queryId}/cancel`));
 
   page.params.ref = "b";
   await eventually(() => assert.equal(editor().value, "select 'b'"));
@@ -219,7 +219,7 @@ try {
   await eventually(() => assert.equal(editor().value, 'SELECT * FROM "public"."quoted""table" LIMIT 100;'));
   assert.equal(explorerCalls.length, 1);
   assert.ok(explorerCalls[0]?.includes("/notebooks/database/tables?"));
-  assert.equal(explorerCalls.some(url => url.endsWith("/sql")), false);
+  assert.equal(explorerCalls.some(url => url.endsWith("/sql") || url.endsWith("/query")), false);
 
   const late = Promise.withResolvers<Response>();
   setNotebookHandler(async (url, options) => options.method === "POST" ? late.promise

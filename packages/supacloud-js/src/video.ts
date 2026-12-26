@@ -299,7 +299,7 @@ export class SupaCloudVideoClient {
     headers["content-type"] = options.contentType ?? "video/mp4";
 
     const response = await transport(
-      `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/video/meta`,
+      `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/video/meta`,
       {
         method: "POST",
         headers,
@@ -322,7 +322,7 @@ export class SupaCloudVideoClient {
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = options.contentType ?? "video/mp4";
     const qs = buildVideoFrameQuery(options).toString();
-    const base = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/video/frame`;
+    const base = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/video/frame`;
     const url = qs ? `${base}?${qs}` : base;
 
     const response = await transport(url, {
@@ -359,7 +359,7 @@ export class SupaCloudVideoClient {
     headers["content-type"] = options.contentType ?? "video/mp4";
     const params = buildVideoFrameQuery({ ...options, second: undefined });
     params.set("seconds", Array.isArray(seconds) ? seconds.join(",") : String(seconds));
-    const url = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/video/frames?${params.toString()}`;
+    const url = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/video/frames?${params.toString()}`;
 
     const response = await transport(url, {
       method: "POST",

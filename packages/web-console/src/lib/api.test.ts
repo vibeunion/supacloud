@@ -126,7 +126,7 @@ describe("apiClient", () => {
       }, { once: true });
     });
 
-    const response = await apiClient("/v1/projects/proj/database/sql", { timeoutMs: 0 });
+    const response = await apiClient("/v1/projects/proj/database/query", { timeoutMs: 0 });
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });

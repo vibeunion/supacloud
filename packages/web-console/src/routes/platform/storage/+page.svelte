@@ -69,7 +69,7 @@
     isLoading = true;
     statusError = null;
     try {
-      const res = await apiClient("/v1/storage/status");
+      const res = await apiClient("/v1/platform/storage/status");
       if (res.ok) {
         const data = await res.json();
         const reason = ["storage_mount_unavailable", "object_storage_http_error", "object_storage_unreachable"].includes(data.reason)
@@ -92,7 +92,7 @@
     }
 
     try {
-      const res = await apiClient("/v1/storage/default/buckets");
+      const res = await apiClient("/v1/platform/storage/default/buckets");
       if (res.ok) {
         const data = await res.json();
         buckets = Array.isArray(data) ? data : [];
@@ -112,7 +112,7 @@
     isMigrating = true;
     actionMsg = null;
     try {
-      const res = await apiClient("/v1/storage/migrate", {
+      const res = await apiClient("/v1/platform/storage/migrate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

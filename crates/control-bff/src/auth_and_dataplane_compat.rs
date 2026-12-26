@@ -8,7 +8,7 @@ use crate::state::{
 };
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bytes::Bytes;
@@ -63,7 +63,7 @@ fn copy_forward_headers(src: &HeaderMap, dst_hop: u8) -> HeaderMap {
     out
 }
 
-async fn proxy_data_gateway_streaming(
+pub(crate) async fn proxy_data_gateway_streaming(
     state: &ControlBffState,
     method: &Method,
     target_path_and_query: &str,
@@ -117,121 +117,6 @@ async fn proxy_data_gateway_streaming(
             "SupaCloud data-gateway upstream is unavailable",
         ),
     }
-}
-
-fn default_email_templates() -> Value {
-    json!({
-        "confirmation": {
-            "subject": "Confirm Your Email",
-            "content": "<h2>Confirm your signup</h2><p>Follow this link to confirm your email: <a href=\"{{ .ConfirmationURL }}\">Confirm</a></p>"
-        },
-        "invite": {
-            "subject": "You have been invited",
-            "content": "<h2>You have been invited</h2><p>Follow this link to accept: <a href=\"{{ .ConfirmationURL }}\">Accept invite</a></p>"
-        },
-        "magic_link": {
-            "subject": "Your Magic Link",
-            "content": "<h2>Magic Link</h2><p>Follow this link to sign in: <a href=\"{{ .ConfirmationURL }}\">Log in</a></p>"
-        },
-        "recovery": {
-            "subject": "Reset Your Password",
-            "content": "<h2>Reset Password</h2><p>Follow this link to reset your password: <a href=\"{{ .ConfirmationURL }}\">Reset Password</a></p>"
-        },
-        "email_change": {
-            "subject": "Confirm Email Change",
-            "content": "<h2>Confirm Email Change</h2><p>Follow this link to confirm your new email: <a href=\"{{ .ConfirmationURL }}\">Confirm</a></p>"
-        },
-        "reauthentication": {
-            "subject": "Confirm Reauthentication",
-            "content": "<h2>Confirm Reauthentication</h2><p>Enter the code: {{ .Token }}</p>"
-        },
-    })
-}
-
-pub async fn get_auth_template_alias(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let templates = state
-        .mem
-        .lock()
-        .auth_templates
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(default_email_templates);
-    Json(json!({ "templates": templates })).into_response()
-}
-
-pub async fn put_auth_template_alias(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let next = body
-        .get("templates")
-        .cloned()
-        .unwrap_or_else(|| body.clone());
-    state
-        .mem
-        .lock()
-        .auth_templates
-        .insert(project_ref.clone(), next.clone());
-    Json(json!({ "ok": true, "saved": true, "templates": next })).into_response()
-}
-
-pub async fn delete_auth_template_alias(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let defaults = default_email_templates();
-    state
-        .mem
-        .lock()
-        .auth_templates
-        .insert(project_ref.clone(), defaults.clone());
-    Json(json!({ "ok": true, "reset": true, "templates": defaults })).into_response()
-}
-
-pub async fn get_auth_root_compat(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    Json(json!({ "project_ref": project_ref, "config": cfg })).into_response()
 }
 
 pub async fn get_auth_studio_providers(
@@ -441,43 +326,6 @@ pub async fn put_auth_jwt_settings(
         .auth_configs
         .insert(format!("{project_ref}:jwt"), body);
     get_auth_jwt_settings(State(state), Path(project_ref), Method::GET, uri, headers).await
-}
-
-pub async fn delete_auth_factor_compat(
-    State(state): State<Arc<ControlBffState>>,
-    Path((project_ref, factor_id)): Path<(String, String)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    Json(json!({ "ok": true, "project_ref": project_ref, "id": factor_id, "deleted": true }))
-        .into_response()
-}
-
-pub async fn post_auth_generate_link_compat(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    proxy_data_gateway_streaming(
-        &state,
-        &Method::POST,
-        "/auth/v1/admin/generate_link",
-        &headers,
-        serde_json::to_vec(&body).unwrap_or_default().into(),
-    )
-    .await
 }
 
 pub async fn post_auth_oauth_migrate(
@@ -784,6 +632,18 @@ pub async fn storage_bucket_item_handler(
     {
         return resp;
     }
+    let upstream = crate::auth_and_functions::forward_storage_management_to_gateway(
+        &state,
+        method.clone(),
+        &uri,
+        &headers,
+        Body::from(body.clone()),
+        Some(project_ref.clone()),
+    )
+    .await;
+    if upstream.status() != StatusCode::BAD_GATEWAY {
+        return upstream;
+    }
     if method == Method::DELETE {
         state
             .mem
@@ -976,21 +836,4 @@ pub async fn proxy_project_cache_subpath_bridge(
     body: Bytes,
 ) -> Response {
     proxy_project_cache_bridge(State(state), Path(project_ref), method, uri, headers, body).await
-}
-
-pub async fn storage_vector_compat_stub(
-    State(state): State<Arc<ControlBffState>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
-        return resp;
-    }
-    let _ = header::CONTENT_TYPE;
-    json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        "STORAGE_VECTOR_RETIRED",
-        "Use /v1/storage/{project_ref}/vector/{operation} instead",
-    )
 }

@@ -28,7 +28,41 @@ const MAX_BATCH_VIDEO_FRAMES: usize = 20;
 pub fn legacy_storage_transform_routes(
     router: Router<Arc<DataGatewayState>>,
 ) -> Router<Arc<DataGatewayState>> {
-    router
+    let canonical = Router::new()
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/bytes",
+            post(transform_bytes).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/meta",
+            post(transform_pdf_meta).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/page/{page}",
+            post(transform_pdf_page).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/pdf/pages",
+            post(transform_pdf_pages).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/meta",
+            post(transform_video_meta).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/frame",
+            post(transform_video_frame).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/transform/video/frames",
+            post(transform_video_frames).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/platform/storage/image-transform/health",
+            get(image_transform_health),
+        );
+
+    let legacy_governed = Router::new()
         .route(
             "/v1/storage/{project_ref}/transform/bytes",
             post(transform_bytes).layer(DefaultBodyLimit::disable()),
@@ -61,6 +95,11 @@ pub fn legacy_storage_transform_routes(
             "/v1/storage/image-transform/health",
             get(image_transform_health),
         )
+        .layer(axum::middleware::from_fn(
+            crate::legacy_storage_compat_routes::enforce_legacy_v1_storage_governance,
+        ));
+
+    router.merge(canonical).merge(legacy_governed)
 }
 
 fn api_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {

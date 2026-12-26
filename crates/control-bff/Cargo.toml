@@ -35,5 +35,6 @@ url.workspace = true
 jiff.workspace = true
 croner.workspace = true
 uuid.workspace = true
+metrics.workspace = true
 tracing.workspace = true
 tempfile.workspace = true
