@@ -255,6 +255,17 @@ export async function buildDeliveryProject(
         await writeArtifact(stage, "bundle/execution-context.json", rendered.executionSnapshot);
         await writeArtifact(stage, "bundle/application-development.json", rendered.applicationDevelopment);
       }
+      const effectiveHostTarget = options.hostTarget ?? "bun-native";
+      const aotFallbackCount = rendered?.aotFallbackCount ?? 0;
+      await writeArtifact(stage, "bundle/aot.json", canonical({
+        schemaVersion: 1,
+        hostTarget: effectiveHostTarget,
+        aotProfile: options.aotProfile ?? null,
+        pureAot: effectivePureAot,
+        pureAotCompatible: aotFallbackCount === 0 && effectiveHostTarget === "bun-native",
+        aotFallbackCount,
+        hasAotTsEntrypoint: bundled.files.has("bundle/index.aot.ts"),
+      }));
       for (const [path, bytes] of migrations.files) await writeArtifact(stage, path, bytes);
       await writeArtifact(stage, "bundle/target.json", canonical({
         target, entryKind, deploymentReady: false,

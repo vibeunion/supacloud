@@ -1295,6 +1295,9 @@ function validateGovernanceConfig(config: {
         throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
       }
     }
+    if (config.aotProfile === "balanced" && config.pureAot === true && config.requireStaticAot !== true) {
+      throw new Error('aotProfile "balanced" with "pureAot: true" requires "requireStaticAot: true" (or use aotProfile: "strict").');
+    }
   }
   if (config.permissions !== undefined) {
     if (!isRecord(config.permissions)

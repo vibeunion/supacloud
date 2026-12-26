@@ -25,22 +25,16 @@ import {
   type TUnsafe,
 } from "typebox";
 import { HasCodec, Value } from "typebox/value";
-import type {
-  ResponseMapSelector as AppResponseMapSelector,
-  RouteContractSchemas as AppRouteContractSchemas,
-} from "@supacloud/app";
+import type { ResponseMapSelector, RouteContractSchemas } from "@supacloud/app";
 import { ApplicationError } from "./runtime-core.js";
 
 export { Type };
-export type { Static, StaticDecode as UnwrapSchema, TProperties, TSchema, TSchemaOptions };
+export type { ResponseMapSelector, RouteContractSchemas, Static, StaticDecode as UnwrapSchema, TProperties, TSchema, TSchemaOptions };
 
 /** Metadata key recognized by `@supacloud/compiler` (`http-decoder-aot.ts` & `route-schema-aot.ts`). */
 export const HTTP_COERCE_META_KEY = "x-supacloud-http-coerce" as const;
 
 export type HttpCoerceKind = "numeric" | "integer" | "boolean" | "array" | "json-object";
-
-export type ResponseMapSelector = AppResponseMapSelector;
-export type RouteContractSchemas = AppRouteContractSchemas;
 
 export interface HostNumberSchemaOptions extends TSchemaOptions {
   readonly minimum?: number;

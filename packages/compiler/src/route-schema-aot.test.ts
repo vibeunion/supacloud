@@ -1293,4 +1293,75 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  test("resolves <Schema>.properties.<field> and <Schema>.properties['<field>'] statically without SC4102 fallback", async () => {
+    const project = await mkdtemp(join(tmpdir(), "supacloud-props-aot-"));
+    try {
+      await mkdir(join(project, "node_modules"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        [
+          "export function Module(_meta: unknown): ClassDecorator { return () => {}; }",
+          "export function Injectable(_meta?: unknown): ClassDecorator { return () => {}; }",
+          "export function Controller(_path?: string): ClassDecorator { return () => {}; }",
+          "export function Post(_path?: string, _meta?: unknown): MethodDecorator { return () => {}; }",
+          "export function Body(): ParameterDecorator { return () => {}; }",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          'import { Type } from "typebox";',
+          "export const OrderModelSchema = Type.Object({",
+          "  title: Type.String({ minLength: 1 }),",
+          "  orderId: Type.String({ minLength: 1 }),",
+          "});",
+          "export const CheckoutInput = Type.Object({",
+          "  title: OrderModelSchema.properties.title,",
+          '  altTitle: OrderModelSchema.properties["title"],',
+          "  orderId: Type.Optional(OrderModelSchema.properties.orderId),",
+          "}, { additionalProperties: false });",
+          "export const CheckoutOutput = Type.Object({ ok: Type.Boolean() });",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/checkout.module.ts"),
+        [
+          'import { Body, Controller, Injectable, Module, Post } from "./runtime";',
+          'import { CheckoutInput, CheckoutOutput } from "./contracts";',
+          "@Injectable()",
+          '@Controller("/checkout")',
+          "export class CheckoutController {",
+          '  @Post("/", { body: CheckoutInput, responses: { 200: CheckoutOutput } })',
+          "  execute(@Body() _body: { title: string; altTitle: string; orderId?: string }) { return { ok: true }; }",
+          "}",
+          '@Module({ name: "checkout", controllers: [CheckoutController] })',
+          "export class CheckoutModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const compiled = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        hostTarget: "bun-native",
+        aotProfile: "strict",
+        requireStaticAot: true,
+        warnOnAotFallback: true,
+        strict: false,
+      });
+      const fallbackDiags = compiled.diagnostics.filter((d) => d.errorCode === "SC4102" || d.errorCode === "SC4101");
+      expect(fallbackDiags).toEqual([]);
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      const coverage = inspectAotCoverage(compiled.graph);
+      expect(coverage.summary.fallbackRoutes).toBe(0);
+      expect(coverage.summary.fullyStaticRoutes).toBe(1);
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  });
 });

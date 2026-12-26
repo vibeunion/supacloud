@@ -1358,14 +1358,31 @@ async function evaluateSchemaExpression(
     && ts.isPropertyAccessExpression(expr.expression)
     && expr.expression.name.text === "properties"
   ) {
-    const baseSchema = await evaluateSchemaExpression(expr.expression.expression, resolveIdentifier, seen);
-    if (baseSchema.kind !== "resolved") return baseSchema;
-    if (!isTSchemaRecord(baseSchema.schema)) return { kind: "skipped", reason: "dynamic-expression" };
-    const rawProps = baseSchema.schema["properties"];
-    if (!isPlainRecord(rawProps)) return { kind: "skipped", reason: "dynamic-expression" };
-    const propSchema = rawProps[expr.name.text];
-    if (!isTSchemaRecord(propSchema)) return { kind: "skipped", reason: "dynamic-expression" };
-    return { kind: "resolved", schema: propSchema };
+    const props = await resolveStaticObjectProperties(expr.expression, resolveIdentifier, seen);
+    if (props.kind !== "resolved") return props;
+    const fieldName = expr.name.text;
+    const propSchema = Object.hasOwn(props.properties, fieldName) ? props.properties[fieldName] : undefined;
+    return isTSchemaRecord(propSchema)
+      ? { kind: "resolved", schema: propSchema }
+      : { kind: "skipped", reason: "dynamic-expression" };
+  }
+
+  if (
+    ts.isElementAccessExpression(expr)
+    && ts.isPropertyAccessExpression(expr.expression)
+    && expr.expression.name.text === "properties"
+    && expr.argumentExpression
+  ) {
+    const keyVal = await evaluateStaticJsonValue(expr.argumentExpression, resolveIdentifier, seen);
+    if (!keyVal.ok || typeof keyVal.value !== "string") {
+      return { kind: "skipped", reason: "dynamic-expression" };
+    }
+    const props = await resolveStaticObjectProperties(expr.expression, resolveIdentifier, seen);
+    if (props.kind !== "resolved") return props;
+    const propSchema = Object.hasOwn(props.properties, keyVal.value) ? props.properties[keyVal.value] : undefined;
+    return isTSchemaRecord(propSchema)
+      ? { kind: "resolved", schema: propSchema }
+      : { kind: "skipped", reason: "dynamic-expression" };
   }
 
   if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {

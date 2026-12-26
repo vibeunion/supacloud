@@ -324,8 +324,12 @@ async function run(): Promise<void> {
         expectedSha256 = args[++idx];
       } else if (flag === "--object-id" && next && !next.startsWith("-")) {
         objectId = args[++idx];
-      } else if (flag === "--tier" && (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot")) {
-        tier = args[++idx] as AotDeliveryTier;
+      } else if (flag === "--tier") {
+        if (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot") {
+          tier = args[++idx] as AotDeliveryTier;
+        } else {
+          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "l1-balanced" | "l2-strict" | "l3-native-aot".`);
+        }
       } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
         mode = args[++idx] as StandaloneBunCompileMode;
       } else if (flag === "--pure-aot") {

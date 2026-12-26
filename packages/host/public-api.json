@@ -1451,7 +1451,7 @@
     {
       "name": "ResponseMapSelector",
       "kind": "type",
-      "signature": "export type ResponseMapSelector = AppResponseMapSelector;"
+      "signature": "export type ResponseMapSelector = number | `${number}` | \"default\" | `${StatusFamily}${\"xx\" | \"XX\"}`;"
     },
     {
       "name": "responseSchemaForStatus",
@@ -1471,7 +1471,7 @@
     {
       "name": "RouteContractSchemas",
       "kind": "type",
-      "signature": "export type RouteContractSchemas = AppRouteContractSchemas;"
+      "signature": "export interface RouteContractSchemas {\n    body?: unknown | undefined;\n    params?: unknown | undefined;\n    query?: unknown | undefined;\n    headers?: unknown | undefined;\n    cookie?: unknown | undefined;\n    response?: unknown | undefined;\n    responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;\n    sse?: unknown | undefined;\n    ndjson?: unknown | undefined;\n}"
     },
     {
       "name": "runCompiledEffect",

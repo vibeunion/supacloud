@@ -169,6 +169,21 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     const balancedObj = requireValue(balanced.manifest.objects[0]);
     expect(balancedObj.entrypoint).toBe("bundle/index.js");
     expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(false);
+    const balancedAotMeta = JSON.parse(
+      await readFile(
+        join(project, "generated-balanced/delivery/objects", balancedObj.objectId, "bundle/aot.json"),
+        "utf8",
+      ),
+    ) as { schemaVersion: number; hostTarget: string; aotProfile: string; pureAot: boolean; pureAotCompatible: boolean; aotFallbackCount: number; hasAotTsEntrypoint: boolean };
+    expect(balancedAotMeta).toEqual({
+      schemaVersion: 1,
+      hostTarget: "bun-native",
+      aotProfile: "balanced",
+      pureAot: false,
+      pureAotCompatible: true,
+      aotFallbackCount: 0,
+      hasAotTsEntrypoint: false,
+    });
 
     // 2. Strict / pureAot build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
     const strictFirst = await buildDeliveryProject(
@@ -188,6 +203,21 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     expect(strictObj.entrypoint).toBe("bundle/index.js");
     const aotTsEntry = strictObj.files.find((f) => f.path === "bundle/index.aot.ts");
     expect(aotTsEntry).toBeDefined();
+    const strictAotMeta = JSON.parse(
+      await readFile(
+        join(project, "generated-strict/delivery/objects", strictObj.objectId, "bundle/aot.json"),
+        "utf8",
+      ),
+    ) as { schemaVersion: number; hostTarget: string; aotProfile: string; pureAot: boolean; pureAotCompatible: boolean; aotFallbackCount: number; hasAotTsEntrypoint: boolean };
+    expect(strictAotMeta).toEqual({
+      schemaVersion: 1,
+      hostTarget: "bun-native",
+      aotProfile: "strict",
+      pureAot: true,
+      pureAotCompatible: true,
+      aotFallbackCount: 0,
+      hasAotTsEntrypoint: true,
+    });
     const aotTsDiskPath = join(
       project,
       "generated-strict/delivery/objects",
@@ -195,8 +225,9 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
       "bundle/index.aot.ts",
     );
     const aotTsSource = await readFile(aotTsDiskPath, "utf8");
-    // Verify TypeScript type annotations survived inside bundle/index.aot.ts!
+    // Verify TypeScript type annotations survived inside bundle/index.aot.ts without explicit any in prelude!
     expect(aotTsSource).toContain("CompiledApplicationModule[]");
+    expect(aotTsSource).not.toContain("desc?: PropertyDescriptor | null): any;");
 
     // 3. Rebuilding unchanged sources preserves exact objectId and unchangedTargets determinism
     const strictSecond = await buildDeliveryProject(
@@ -232,3 +263,42 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     await rm(project, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("pureAot delivery bundle preserves custom class decorator replacement constructors", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  const project = await mkdtemp(join(tmpdir(), "delivery-custom-decorator-"));
+  try {
+    const code = [
+      "class ServiceBase { readonly replaced: boolean = false; }",
+      "function ReplaceCtor(Base: typeof ServiceBase): typeof ServiceBase {",
+      "  return class extends Base { override readonly replaced = true; };",
+      "}",
+      "@ReplaceCtor",
+      "class Service extends ServiceBase {}",
+      "export default { fetch() { return new Response(String(new Service().replaced)); } };",
+    ].join("\n");
+    const bundled = await bundleDeliveryTargetInProcess(
+      "api",
+      code,
+      project,
+      project,
+      { version: 1 },
+      { pureAot: true },
+    );
+    const jsBytes = bundled.files.get("bundle/index.js");
+    expect(jsBytes).toBeDefined();
+    const outMjs = join(project, "run-bundle.mjs");
+    await writeFile(outMjs, jsBytes!);
+    const mod = (await import(pathToFileURL(outMjs).href)) as {
+      default: { fetch(): Response };
+    };
+    expect(await mod.default.fetch().text()).toBe("true");
+    // Preserving unknown class decorators prevents silently rewriting them into void calls
+    // that drop replacement constructors; Bun 1.5 --dts rejects constructor-reassigning
+    // class decorators with TS2629, so tryEmitPureAotTsBundle safely omits .aot.ts.
+    expect(bundled.files.get("bundle/index.aot.ts")).toBeUndefined();
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
