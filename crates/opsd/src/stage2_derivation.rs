@@ -1404,8 +1404,7 @@ export async function initializeApplication() {}
     }
 
     #[test]
-    fn native_aot_requires_verified_index_aot_ts_and_uses_shared_runtime_without_trim(
-    ) {
+    fn native_aot_requires_verified_index_aot_ts_and_uses_shared_runtime_without_trim() {
         let typed_aot_ts = r#"
 interface OrderDto {
   readonly id: string;
