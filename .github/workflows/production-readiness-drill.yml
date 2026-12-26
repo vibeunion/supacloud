@@ -123,6 +123,9 @@ jobs:
           workspaces: crates -> target
           shared-key: rust-production-readiness-drill
 
+      - name: Install protobuf compiler for platformd build
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
       - name: Build gate runner and soak binaries
         run: |
           cargo build --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked
