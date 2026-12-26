@@ -191,7 +191,7 @@ fn build_service_control_state_value(state: &ControlBffState, project_ref: &str)
     })
 }
 
-async fn load_project_config_json(state: &ControlBffState, project_ref: &str) -> Value {
+pub(crate) async fn load_project_config_json(state: &ControlBffState, project_ref: &str) -> Value {
     if let Some(pool) = state.meta_pool.as_ref() {
         if let Ok(client) = pool.inner().get().await {
             if let Ok(Some(row)) = client
@@ -214,7 +214,7 @@ async fn load_project_config_json(state: &ControlBffState, project_ref: &str) ->
         .unwrap_or_else(|| json!({}))
 }
 
-async fn save_project_config_patch(
+pub(crate) async fn save_project_config_patch(
     state: &ControlBffState,
     project_ref: &str,
     patch: &Value,

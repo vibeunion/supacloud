@@ -2,8 +2,8 @@
 
 use crate::{
     auth_and_dataplane_compat as adp, project_database_compat as dbp,
-    project_lifecycle_compat as plc, project_tasks_queues as ptq, system_and_platform as sap,
-    ControlBffState,
+    project_lifecycle_compat as plc, project_rbac as rbac, project_tasks_queues as ptq,
+    system_and_platform as sap, ControlBffState,
 };
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, delete, get, post, put};
@@ -115,6 +115,53 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
                 .patch(plc::rbac_catalog_handler),
         )
         .route(
+            "/v1/projects/{project_ref}/rbac/roles",
+            get(rbac::list_rbac_roles).post(rbac::create_rbac_role),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/roles/{role_id}",
+            get(rbac::get_rbac_role)
+                .put(rbac::update_rbac_role)
+                .patch(rbac::update_rbac_role)
+                .delete(rbac::delete_rbac_role),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/roles/{role_id}/permissions",
+            get(rbac::list_rbac_role_permissions).post(rbac::create_rbac_role_permission),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/roles/{role_id}/permissions/{permission_id}",
+            delete(rbac::delete_rbac_role_permission),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/roles/{role_id}/assign",
+            get(rbac::list_rbac_role_assignments).post(rbac::assign_rbac_role),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/roles/{role_id}/assign/{assignment_id}",
+            delete(rbac::revoke_rbac_role),
+        )
+        .route(
+            "/v1/projects/{project_ref}/rbac/applications/{application_id}/roles",
+            get(rbac::list_application_rbac_roles),
+        )
+        .route(
+            "/v1/projects/{project_ref}/organizations/{org_id}/roles",
+            get(rbac::list_organization_rbac_roles),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/roles",
+            get(rbac::list_user_rbac_roles),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/permissions",
+            get(rbac::resolve_user_rbac_permissions),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/organizations",
+            get(rbac::list_user_organizations),
+        )
+        .route(
             "/v1/projects/{project_ref}/workspace-approvals/{approval_id}",
             get(plc::get_workspace_approval),
         )
@@ -159,6 +206,30 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         .route(
             "/v1/projects/{project_ref}/auth/oauth-clients/{client_id}/rotate-secret",
             post(crate::auth_surfaces::rotate_oauth_client_secret),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/oauth-clients/{client_id}/regenerate-secret",
+            post(crate::auth_surfaces::rotate_oauth_client_secret),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/suspend",
+            post(crate::auth_surfaces::suspend_auth_user),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/unsuspend",
+            post(crate::auth_surfaces::unsuspend_auth_user),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/mfa/{factor_id}/reset",
+            post(crate::auth_surfaces::reset_auth_user_mfa_factor),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/action-link",
+            post(crate::auth_surfaces::generate_auth_user_action_link),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/grants",
+            get(crate::auth_surfaces::list_auth_user_grants),
         )
         .route(
             "/v1/projects/{project_ref}/auth/oauth-server/migrate",

@@ -514,6 +514,250 @@ pub async fn list_auth_user_audit_logs(
     .into_response()
 }
 
+pub async fn suspend_auth_user(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, user_id)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if Uuid::parse_str(&user_id).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "user_id must be a valid UUID",
+        );
+    }
+    let mut guard = state.mem.lock();
+    let Some(user) = guard
+        .auth_users
+        .get_mut(&project_ref)
+        .and_then(|m| m.get_mut(&user_id))
+    else {
+        return json_error(StatusCode::NOT_FOUND, "404", "Auth user not found");
+    };
+    if let Value::Object(ref mut obj) = user {
+        obj.insert(
+            "banned_until".to_owned(),
+            Value::String("2126-01-01T00:00:00Z".to_owned()),
+        );
+        obj.insert(
+            "ban_duration".to_owned(),
+            Value::String("876000h".to_owned()),
+        );
+        obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+    }
+    Json(user.clone()).into_response()
+}
+
+pub async fn unsuspend_auth_user(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, user_id)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if Uuid::parse_str(&user_id).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "user_id must be a valid UUID",
+        );
+    }
+    let mut guard = state.mem.lock();
+    let Some(user) = guard
+        .auth_users
+        .get_mut(&project_ref)
+        .and_then(|m| m.get_mut(&user_id))
+    else {
+        return json_error(StatusCode::NOT_FOUND, "404", "Auth user not found");
+    };
+    if let Value::Object(ref mut obj) = user {
+        obj.insert("banned_until".to_owned(), Value::Null);
+        obj.remove("ban_duration");
+        obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+    }
+    Json(user.clone()).into_response()
+}
+
+pub async fn reset_auth_user_mfa_factor(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, user_id, factor_id)): Path<(String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if Uuid::parse_str(&user_id).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "user_id must be a valid UUID",
+        );
+    }
+    let mut guard = state.mem.lock();
+    if let Some(list) = guard.auth_user_factors.get_mut(&(project_ref, user_id)) {
+        list.retain(|f| f.get("id").and_then(Value::as_str) != Some(factor_id.as_str()));
+    }
+    Json(json!({
+        "reset": true,
+        "factor_id": factor_id,
+        "result": {
+            "deleted": true,
+            "factor_id": factor_id,
+        }
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct GenerateUserActionLinkRequest {
+    #[serde(rename = "type")]
+    pub link_type: Option<String>,
+    pub email: Option<String>,
+    pub redirect_to: Option<String>,
+}
+
+pub async fn generate_auth_user_action_link(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, user_id)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if Uuid::parse_str(&user_id).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "user_id must be a valid UUID",
+        );
+    }
+    let req: GenerateUserActionLinkRequest = if body.is_empty() {
+        GenerateUserActionLinkRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "400",
+                    "Invalid JSON payload for action-link",
+                )
+            }
+        }
+    };
+    let kind = req.link_type.as_deref().unwrap_or("magiclink").trim();
+    if !matches!(
+        kind,
+        "signup"
+            | "invite"
+            | "magiclink"
+            | "recovery"
+            | "email_change_current"
+            | "email_change_new"
+    ) {
+        return json_error(StatusCode::BAD_REQUEST, "400", "Unsupported auth link type");
+    }
+    let resolved_email = match req
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        Some(email) => email.to_owned(),
+        None => {
+            let found_email = state
+                .mem
+                .lock()
+                .auth_users
+                .get(&project_ref)
+                .and_then(|m| m.get(&user_id))
+                .and_then(|u| u.get("email"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let Some(email) = found_email.filter(|e| !e.trim().is_empty()) else {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "404",
+                    "Auth user email not found for action-link generation",
+                );
+            };
+            email
+        }
+    };
+    let token_hash = sha256_hex(&format!(
+        "{project_ref}:{kind}:{resolved_email}:{user_id}:{}",
+        Uuid::new_v4()
+    ));
+    let redirect = req
+        .redirect_to
+        .unwrap_or_else(|| "http://localhost:3000".to_owned());
+    Json(json!({
+        "user_id": user_id,
+        "email": resolved_email,
+        "properties": {
+            "action_link": format!("/auth/v1/verify?token={token_hash}&type={kind}&redirect_to={redirect}"),
+            "email_otp": &token_hash[..6],
+            "hashed_token": token_hash,
+            "redirect_to": redirect,
+            "verification_type": kind,
+        },
+    }))
+    .into_response()
+}
+
+pub async fn list_auth_user_grants(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, user_id)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if Uuid::parse_str(&user_id).is_err() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "user_id must be a valid UUID",
+        );
+    }
+    let items = state
+        .mem
+        .lock()
+        .auth_users
+        .get(&project_ref)
+        .and_then(|m| m.get(&user_id))
+        .and_then(|u| u.get("oauth_grants"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let total = items.len();
+    Json(json!({
+        "items": items,
+        "total": total,
+    }))
+    .into_response()
+}
+
 // ---------------------------------------------------------------------------
 // 3. Auth SSO Providers & SCIM 501 Parity
 // ---------------------------------------------------------------------------

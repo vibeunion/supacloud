@@ -265,6 +265,19 @@ pub async fn upsert_vertical_collection_handler(
     }
 }
 
+fn reject_retired_vertical_item(project_ref: &str, domain: &str, id: &str) -> Option<Response> {
+    if domain == "config" && id.eq_ignore_ascii_case("auth") {
+        return Some(json_error(
+            StatusCode::NOT_FOUND,
+            "RETIRED_AUTH_CONFIG_ENDPOINT",
+            format!(
+                "Endpoint /v1/projects/{project_ref}/config/auth has been retired; use /v1/projects/{project_ref}/auth/config"
+            ),
+        ));
+    }
+    None
+}
+
 pub async fn vertical_action_handler(
     State(state): State<Arc<ControlBffState>>,
     Path((project_ref, domain, id, subpath)): Path<(String, String, String, String)>,
@@ -281,6 +294,9 @@ pub async fn vertical_action_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_retired_vertical_item(&project_ref, domain, &id) {
+        return resp;
+    }
     let parsed_body: Value = if body.is_empty() {
         json!({})
     } else {
@@ -393,6 +409,9 @@ pub async fn get_vertical_resource_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_retired_vertical_item(&project_ref, domain, &id) {
+        return resp;
+    }
     if let Some(pool) = state.meta_pool.as_ref() {
         if let Ok(Some(item)) = get_vertical_resource(pool.inner(), &project_ref, domain, &id).await
         {
@@ -427,6 +446,9 @@ pub async fn update_vertical_resource_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_retired_vertical_item(&project_ref, domain, &id) {
+        return resp;
+    }
     let (name, payload) = parse_vertical_input(body);
     let name_opt = (!name.is_empty()).then_some(name);
     let payload_opt = payload.is_object().then_some(payload);
@@ -482,6 +504,9 @@ pub async fn delete_vertical_resource_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_retired_vertical_item(&project_ref, domain, &id) {
+        return resp;
+    }
     let mut removed = false;
     if let Some(pool) = state.meta_pool.as_ref() {
         if let Ok(deleted) = delete_vertical_resource(pool.inner(), &project_ref, domain, &id).await
