@@ -383,10 +383,10 @@ describe("database migration helpers", () => {
     });
 
     test("preserves the SQL-backed, human-readable list_migrations behavior", async () => {
-        const posts: Array<{ path: string; body: { sql: string } }> = [];
+        const posts: Array<{ path: string; body: { sql: string; mode: string } }> = [];
         const callback = captureDatabaseTool({
             get: async () => { throw new Error("list_migrations must not use the inventory endpoint"); },
-            post: async (path: string, body: { sql: string }) => {
+            post: async (path: string, body: { sql: string; mode: string }) => {
                 posts.push({ path, body });
                 return {
                     ok: true,
