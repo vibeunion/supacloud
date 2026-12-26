@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.77.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.6...web-console-v0.77.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Bug Fixes
+
+* **delivery,cli,web-console,docs:** align release AOT capability and delivery_tier schemas with two-mode PublishAot ([#3576](https://github.com/vibeunion/supacloud/issues/3576)) ([082877b](https://github.com/vibeunion/supacloud/commit/082877b89a66e4543594a04e62d110374f99e8ee))
+
+
+### Elegance & Refactoring
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Miscellaneous Chores
+
+* release main ([#3567](https://github.com/vibeunion/supacloud/issues/3567)) ([212b728](https://github.com/vibeunion/supacloud/commit/212b728d4401f19af50dce2092b15ba36f0fc946))
+
 ## [0.76.6](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.5...web-console-v0.76.6) (2026-12-26)
 
 

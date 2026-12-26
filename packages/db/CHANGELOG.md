@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/db-v0.45.2...db-v0.46.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Bug Fixes
+
+* **db,compiler,opsd,model-tooling:** pool tsgo syntax sessions, close global/indirect zero-eval gaps, and align db-zenstack range ([#3586](https://github.com/vibeunion/supacloud/issues/3586)) ([69d9295](https://github.com/vibeunion/supacloud/commit/69d9295028df89740b52cc79a1f4ead63d37a57b))
+* **db,model-tooling,cli:** admit db-zenstack 0.12 in peer and starter dependency ranges ([#3588](https://github.com/vibeunion/supacloud/issues/3588)) ([59e538c](https://github.com/vibeunion/supacloud/commit/59e538ccbf24a2be9bf5cc7265c94a9ebf23b570))
+
+
+### Elegance & Refactoring
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
 ## [0.45.2](https://github.com/vibeunion/supacloud/compare/db-v0.45.1...db-v0.45.2) (2026-12-25)
 
 

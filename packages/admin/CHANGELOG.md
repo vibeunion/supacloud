@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.45.0](https://github.com/vibeunion/supacloud/compare/admin-v0.44.5...admin-v0.45.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **cli,admin:** converge CLIs on pure Rust by default with @supacloud/compiler bridge ([#3580](https://github.com/vibeunion/supacloud/issues/3580)) ([787c5dd](https://github.com/vibeunion/supacloud/commit/787c5dd2c0a61fe2f684b037fe7d8229d6443d23))
+
+
+### Elegance & Refactoring
+
+* **compiler,cli,admin,docs:** retire hostTarget, balanced aotProfile, queue delayMs, and bare .env fallback ([#3583](https://github.com/vibeunion/supacloud/issues/3583)) ([246818b](https://github.com/vibeunion/supacloud/commit/246818bc91a745d5da3bf085899c8d21d161a7c0))
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
 ## [0.44.5](https://github.com/vibeunion/supacloud/compare/admin-v0.44.4...admin-v0.44.5) (2026-12-25)
 
 
