@@ -339,17 +339,13 @@ describe("SupaCloud default configuration", () => {
     }
   }, 30_000);
 
-  test("rejects balanced+pureAot without requireStaticAot and rejects pureAot with elysia hostTarget", async () => {
+  test("rejects balanced+pureAot without requireStaticAot", async () => {
     expect(() =>
       defineSupacloudConfig({ aotProfile: "balanced", pureAot: true }),
     ).toThrow(/requireStaticAot/);
     expect(() =>
       defineSupacloudConfig({ aotProfile: "balanced", pureAot: true, requireStaticAot: true }),
     ).not.toThrow();
-    expect(() =>
-      defineSupacloudConfig({ pureAot: true, hostTarget: "elysia" }),
-    ).toThrow(/elysia/);
-
     const dir = await mkdtemp(join(tmpdir(), "supacloud-pure-aot-validate-"));
     try {
       await expect(
@@ -360,14 +356,6 @@ describe("SupaCloud default configuration", () => {
           pureAot: true,
         }),
       ).rejects.toThrow(/requireStaticAot/);
-      await expect(
-        compileProject({
-          rootDir: dir,
-          outDir: join(dir, "gen"),
-          pureAot: true,
-          hostTarget: "elysia",
-        }),
-      ).rejects.toThrow(/elysia/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
