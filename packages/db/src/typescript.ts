@@ -15,7 +15,7 @@ import {
   type RequestFileEntries,
 } from "typescript/fs";
 import { isDecorator, type SourceFile, type Node, type Declaration } from "typescript/ast";
-import { forEachChild } from "./typescript-source.ts";
+import { forEachChild, withSharedSyntaxApi } from "./typescript-source.ts";
 export * from "typescript/ast";
 export * from "typescript/async";
 export * as factory from "typescript/ast/factory";
@@ -231,18 +231,15 @@ export async function getParsedCommandLineOfConfigFile(path: string, options: Ra
   return { ...parsed, options: { ...parsed.options, ...options }, errors: diagnostics(parsed.errors) };
 }
 export async function transpileModule(source: string, options: TranspileOptions) {
-  await using api = new API();
-  const result = await api.transpileModule(source, options);
+  const result = await withSharedSyntaxApi((api) => api.transpileModule(source, options));
   return { ...result, diagnostics: result.diagnostics ? diagnostics(result.diagnostics) : undefined };
 }
 export async function transpileDeclaration(source: string, options: TranspileOptions) {
-  await using api = new API();
-  const result = await api.transpileDeclaration(source, options);
+  const result = await withSharedSyntaxApi((api) => api.transpileDeclaration(source, options));
   return { ...result, diagnostics: result.diagnostics ? diagnostics(result.diagnostics) : undefined };
 }
 export async function printNode(node: Node): Promise<string> {
-  await using api = new API();
-  return await api.printer.printNode(node);
+  return await withSharedSyntaxApi((api) => api.printer.printNode(node));
 }
 
 export { forEachChild } from "./typescript-source.ts";

@@ -150,10 +150,17 @@ pub struct Stage2DerivedArtifact {
 static ELYSIA_MARKER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bElysiaAdapter\b").expect("elysia marker regex"));
 static DYNAMIC_FN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[^.\w$])(?:new\s+)?Function\s*\(").expect("dynamic fn regex")
+    Regex::new(
+        r"(?:(?:^|[^.\w$])(?:new\s+)?Function|\b(?:globalThis|global|window|self)\s*\.\s*Function|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\s*\))\s*\(",
+    )
+    .expect("dynamic fn regex")
 });
-static DIRECT_EVAL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])eval\s*\(").expect("eval regex"));
+static DIRECT_EVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:(?:^|[^.\w$])eval|\b(?:globalThis|global|window|self)\s*\.\s*eval|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?eval\s*\))\s*\(",
+    )
+    .expect("eval regex")
+});
 static DYNAMIC_IMPORT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])import\s*\(").expect("dynamic import regex"));
 static DYNAMIC_REQUIRE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1292,9 +1299,25 @@ mod tests {
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
         );
         assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const f = new globalThis.Function('return 1');"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
             verify_zero_eval_and_zero_elysia_js("const s = `${eval('1+1')}`;"),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
         );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const v = (0, eval)('1+1');"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert_eq!(
+            verify_zero_eval_and_zero_elysia_js("const v = globalThis.eval('1+1');"),
+            Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
+        );
+        assert!(verify_zero_eval_and_zero_elysia_js(
+            "export const ok = client.eval('1') + client.Function('2');"
+        )
+        .is_ok());
         assert_eq!(
             verify_zero_eval_and_zero_elysia_js("import { dlopen } from 'bun:ffi';"),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())

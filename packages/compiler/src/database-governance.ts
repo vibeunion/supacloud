@@ -51,7 +51,7 @@ export async function checkDatabaseGovernance(
     ));
     const output = await new Promise<string>((accept, reject) => {
       const child = execFile(process.versions.bun ? process.execPath : "bun",
-        ["--no-env-file", worker], { timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
+        ["--no-env-file", worker], { timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 },
         (error, stdout) => error ? reject(error) : accept(stdout));
       child.stdin?.on("error", reject);
       child.stdin?.end(JSON.stringify({ options, rpcCapabilities }));

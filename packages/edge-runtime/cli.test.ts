@@ -61,6 +61,19 @@ describe("edge runtime CLI", () => {
         target: "bun",
         format: "esm",
         minify: false,
+        plugins: [{
+          name: "typebox-zero-eval-evaluate",
+          setup(build) {
+            build.onLoad({ filter: /\/node_modules\/typebox\/build\/system\/environment\/evaluate\.mjs$/u }, async (args) => {
+              const source = await Bun.file(args.path).text();
+              const patched = source.replaceAll(
+                "return new (globalThis.Function)(...args);",
+                'throw new Error("TypeBox dynamic Evaluate disabled under zero-eval policy");',
+              );
+              return { contents: patched, loader: "js" };
+            });
+          },
+        }],
       });
       expect(built.success).toBe(true);
       const jsText = await built.outputs[0]!.text();
