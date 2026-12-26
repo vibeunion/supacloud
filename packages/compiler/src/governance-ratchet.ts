@@ -427,7 +427,13 @@ function compareVerifyObjectAst(
   if (baseSev === "error" && currSev === "warn") {
     pushErr(`severity downgraded from "error" to "warn"`);
   }
-  for (const boolKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia"] as const) {
+  for (const boolKey of [
+    "forbidControllerWriteSql",
+    "forbidUnguardedMutationRoute",
+    "forbidSyncHeavyMedia",
+    "forbidLegacyAotPackages",
+    "requireMonomorphicAotShapes",
+  ] as const) {
     if (astBooleanOf(baseVerify.get(boolKey)) === true && astBooleanOf(currVerify.get(boolKey)) !== true) {
       pushErr(`${boolKey} disabled or removed`);
     }
@@ -1231,6 +1237,57 @@ export function checkAotCoverageRatchet(
     }
   }
 
+  let baseNonWaivedFallbacks = 0;
+  for (const baseRoute of baseCoverage.routes) {
+    if (!waivedOwners.has(`${baseRoute.method} ${baseRoute.path}`)) {
+      baseNonWaivedFallbacks += baseRoute.fallbacks.length;
+    }
+  }
+  for (const baseJob of baseCoverage.jobs) {
+    if (!waivedOwners.has(`job:${baseJob.module}.${baseJob.job}`)) {
+      baseNonWaivedFallbacks += baseJob.fallbacks.length;
+    }
+  }
+
+  let currNonWaivedFallbacks = 0;
+  for (const currRoute of currentCoverage.routes) {
+    if (!waivedOwners.has(`${currRoute.method} ${currRoute.path}`)) {
+      currNonWaivedFallbacks += currRoute.fallbacks.length;
+    }
+  }
+  for (const currJob of currentCoverage.jobs) {
+    if (!waivedOwners.has(`job:${currJob.module}.${currJob.job}`)) {
+      currNonWaivedFallbacks += currJob.fallbacks.length;
+    }
+  }
+
+  if (currNonWaivedFallbacks > baseNonWaivedFallbacks) {
+    for (const currRoute of currentCoverage.routes) {
+      const owner = `${currRoute.method} ${currRoute.path}`;
+      if (waivedOwners.has(owner) || baseRoutes.has(owner) || currRoute.fallbacks.length === 0) continue;
+      const reasons = currRoute.fallbacks.map((f) => `${f.boundary}:${f.reason}`).join(", ");
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-aot-coverage-regressed",
+        errorCode: "SC4235",
+        message: `AOT ratchet rejected newly added route ${owner} introducing runtime fallback(s) (${reasons}); total non-waived fallbacks rose from ${String(baseNonWaivedFallbacks)} to ${String(currNonWaivedFallbacks)}.`,
+        suggestion: "Use statically compilable TypeBox constructs on new routes so net AOT fallback count never increases (preserving publishAot: true / native-aot eligibility).",
+      });
+    }
+    for (const currJob of currentCoverage.jobs) {
+      const owner = `job:${currJob.module}.${currJob.job}`;
+      if (waivedOwners.has(owner) || baseJobs.has(owner) || currJob.fallbacks.length === 0) continue;
+      const reasons = currJob.fallbacks.map((f) => `${f.boundary}:${f.reason}`).join(", ");
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-aot-coverage-regressed",
+        errorCode: "SC4235",
+        message: `AOT ratchet rejected newly added job ${owner} introducing runtime fallback(s) (${reasons}); total non-waived fallbacks rose from ${String(baseNonWaivedFallbacks)} to ${String(currNonWaivedFallbacks)}.`,
+        suggestion: "Use statically compilable TypeBox schemas on new jobs so net AOT fallback count never increases.",
+      });
+    }
+  }
+
   return diagnostics;
 }
 
@@ -1311,6 +1368,43 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected disabling strictExplicitAspectOrder.",
         suggestion: "Keep strictExplicitAspectOrder enabled instead of downgrading SC4038 to warnings.",
       });
+    }
+
+    const basePublishAot = parseBooleanSetting(base, "publishAot");
+    const currPublishAot = parseBooleanSetting(curr, "publishAot");
+    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|balanced|strict)["']/.exec(base)?.[1];
+    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|balanced|strict)["']/.exec(curr)?.[1];
+    if (basePublishAot === true && currPublishAot !== true && currAotProfile !== "strict") {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: `Governance ratchet rejected disabling publishAot (from true to ${currPublishAot === undefined ? "(removed)" : String(currPublishAot)}).`,
+        suggestion: "Keep publishAot: true (or aotProfile: \"strict\") and resolve AOT compatibility diagnostics instead of lowering the mode.",
+      });
+    }
+    if (baseAotProfile === "strict" && currAotProfile !== "strict" && currPublishAot !== true) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: `Governance ratchet rejected downgrade of aotProfile from "strict" to "${currAotProfile ?? "(removed)"}".`,
+        suggestion: "Keep aotProfile: \"strict\" (or publishAot: true) and resolve AOT fallback diagnostics instead of lowering the profile.",
+      });
+    }
+    for (const aotFlag of ["pureAot", "requireStaticAot", "warnOnAotFallback"] as const) {
+      if (parseBooleanSetting(base, aotFlag) === true && parseBooleanSetting(curr, aotFlag) !== true) {
+        diagnostics.push({
+          severity: "error",
+          code: "ratchet-governance-downgrade",
+          errorCode: "SC4230",
+          file: "supacloud.config.ts",
+          message: `Governance ratchet rejected disabling ${aotFlag}.`,
+          suggestion: `Keep ${aotFlag}: true and fix static AOT compatibility issues at their source.`,
+        });
+      }
     }
 
     const baseDbMode = parseDbGovernanceField(base, "mode");
@@ -1626,6 +1720,48 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                     suggestion: "Preserve required interfaces and base classes in implement-contract rules.",
                   });
                 }
+              }
+            }
+          }
+          if (astStringOf(obj.get("kind")) === "forbid-legacy-aot-packages") {
+            if (astBooleanOf(obj.get("forbidCjsSyntax")) !== false && astBooleanOf(currObj.get("forbidCjsSyntax")) === false) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected setting forbidCjsSyntax: false on forbid-legacy-aot-packages rule "${id}".`,
+                suggestion: "Keep forbidCjsSyntax enabled and migrate files to Pure ESM.",
+              });
+            }
+            for (const allowKey of ["allowPackages", "allowModules"] as const) {
+              const bSet = astStringSetOf(obj.get(allowKey)) ?? new Set<string>();
+              const cSet = astStringSetOf(currObj.get(allowKey)) ?? new Set<string>();
+              for (const added of cSet) {
+                if (!bSet.has(added)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected adding "${added}" to ${allowKey} on forbid-legacy-aot-packages rule "${id}".`,
+                    suggestion: "Migrate away from legacy packages instead of widening AOT exemptions.",
+                  });
+                }
+              }
+            }
+          }
+          if (astStringOf(obj.get("kind")) === "require-monomorphic-aot-shapes") {
+            for (const shapeKey of ["checkDeleteOperator", "checkReturnFieldOrder"] as const) {
+              if (astBooleanOf(obj.get(shapeKey)) !== false && astBooleanOf(currObj.get(shapeKey)) === false) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected setting ${shapeKey}: false on require-monomorphic-aot-shapes rule "${id}".`,
+                  suggestion: `Keep ${shapeKey} enabled and preserve monomorphic object shapes.`,
+                });
               }
             }
           }
@@ -2290,7 +2426,13 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         if ((bv.severity ?? "error") === "error" && cv.severity === "warn") {
           droppedSections.push("verify.severity");
         }
-        for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia"] as const) {
+        for (const bKey of [
+          "forbidControllerWriteSql",
+          "forbidUnguardedMutationRoute",
+          "forbidSyncHeavyMedia",
+          "forbidLegacyAotPackages",
+          "requireMonomorphicAotShapes",
+        ] as const) {
           if (bv[bKey] === true && cv[bKey] !== true) {
             droppedSections.push(`verify.${bKey}`);
           }
@@ -2503,7 +2645,14 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           const bv = baseCtrl.fabric.verify;
           const cv = currCtrl.fabric.verify;
           if ((bv.severity ?? "error") === "error" && cv.severity === "warn") droppedCtrl.push("verify.severity");
-          for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia", "requireRouteAuthzAspect"] as const) {
+          for (const bKey of [
+            "forbidControllerWriteSql",
+            "forbidUnguardedMutationRoute",
+            "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages",
+            "requireMonomorphicAotShapes",
+            "requireRouteAuthzAspect",
+          ] as const) {
             if (bv[bKey] === true && cv[bKey] !== true) droppedCtrl.push(`verify.${bKey}`);
           }
           if (bv.codeMetrics) {

@@ -474,6 +474,24 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      if (fabric.verify.forbidLegacyAotPackages) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:forbid-legacy-aot-packages`,
+          kind: "forbid-legacy-aot-packages",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
+      if (fabric.verify.requireMonomorphicAotShapes) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:require-monomorphic-aot-shapes`,
+          kind: "require-monomorphic-aot-shapes",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
       if (fabric.verify.codeMetrics) {
         architectureRules.push({
           id: `fabric:${fabricId}:code-metrics`,
@@ -779,6 +797,22 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             severity,
           });
         }
+        if (fabric.verify.forbidLegacyAotPackages) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:forbid-legacy-aot-packages`,
+            kind: "forbid-legacy-aot-packages",
+            modules: targetModules,
+            severity,
+          });
+        }
+        if (fabric.verify.requireMonomorphicAotShapes) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:require-monomorphic-aot-shapes`,
+            kind: "require-monomorphic-aot-shapes",
+            modules: targetModules,
+            severity,
+          });
+        }
         if (fabric.verify.codeMetrics) {
           architectureRules.push({
             id: `module-fabric:${mod.name}:code-metrics`,
@@ -989,6 +1023,26 @@ export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
           architectureRules.push({
             id: `${fabricId}:forbid-sync-heavy-media`,
             kind: "forbid-sync-heavy-media",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.forbidLegacyAotPackages) {
+          architectureRules.push({
+            id: `${fabricId}:forbid-legacy-aot-packages`,
+            kind: "forbid-legacy-aot-packages",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.requireMonomorphicAotShapes) {
+          architectureRules.push({
+            id: `${fabricId}:require-monomorphic-aot-shapes`,
+            kind: "require-monomorphic-aot-shapes",
             modules: [mod.name],
             controllers: [ctrl.className],
             severity,
@@ -1434,12 +1488,42 @@ function validateGovernanceConfig(config: {
         "experimental-api",
         "naming-convention",
         "forbid-sync-heavy-media",
+        "forbid-legacy-aot-packages",
+        "require-monomorphic-aot-shapes",
         "require-queue-governance",
         "code-metrics",
         "layer-architecture",
         "implement-contract",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
+      }
+      if (rule["kind"] === "forbid-legacy-aot-packages") {
+        for (const listKey of ["allowModules", "allowPackages", "controllers"] as const) {
+          if (rule[listKey] !== undefined && !isStrings(rule[listKey])) {
+            throw new Error(`architectureRules "${rule["id"]}" ${listKey} must be an array of non-empty strings.`);
+          }
+        }
+        if (rule["forbidCjsSyntax"] !== undefined && typeof rule["forbidCjsSyntax"] !== "boolean") {
+          throw new Error(`architectureRules "${rule["id"]}" forbidCjsSyntax must be boolean.`);
+        }
+        if (rule["extraPackages"] !== undefined) {
+          if (
+            !isRecord(rule["extraPackages"])
+            || Object.values(rule["extraPackages"]).some((v) => typeof v !== "string" || !v.trim())
+          ) {
+            throw new Error(`architectureRules "${rule["id"]}" extraPackages must map package names to non-empty replacement strings.`);
+          }
+        }
+      }
+      if (rule["kind"] === "require-monomorphic-aot-shapes") {
+        if (rule["controllers"] !== undefined && !isStrings(rule["controllers"])) {
+          throw new Error(`architectureRules "${rule["id"]}" controllers must be an array of non-empty strings.`);
+        }
+        for (const bKey of ["checkDeleteOperator", "checkReturnFieldOrder"] as const) {
+          if (rule[bKey] !== undefined && typeof rule[bKey] !== "boolean") {
+            throw new Error(`architectureRules "${rule["id"]}" ${bKey} must be boolean.`);
+          }
+        }
       }
       if (rule["kind"] === "implement-contract") {
         if (!["controller", "command", "job", "provider"].includes(String(rule["target"] ?? ""))) {
@@ -1949,6 +2033,8 @@ function validateGovernanceConfig(config: {
             "requireCacheGovernance",
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages",
+            "requireMonomorphicAotShapes",
             "codeMetrics",
             "requireImplementContracts",
             "namingConventions",
@@ -1988,6 +2074,12 @@ function validateGovernanceConfig(config: {
         }
         if (verify["forbidSyncHeavyMedia"] !== undefined && typeof verify["forbidSyncHeavyMedia"] !== "boolean") {
           throw new Error(`fabrics "${fabricId}" verify.forbidSyncHeavyMedia must be boolean.`);
+        }
+        if (verify["forbidLegacyAotPackages"] !== undefined && typeof verify["forbidLegacyAotPackages"] !== "boolean") {
+          throw new Error(`fabrics "${fabricId}" verify.forbidLegacyAotPackages must be boolean.`);
+        }
+        if (verify["requireMonomorphicAotShapes"] !== undefined && typeof verify["requireMonomorphicAotShapes"] !== "boolean") {
+          throw new Error(`fabrics "${fabricId}" verify.requireMonomorphicAotShapes must be boolean.`);
         }
         if (verify["codeMetrics"] !== undefined) {
           const cm = verify["codeMetrics"];

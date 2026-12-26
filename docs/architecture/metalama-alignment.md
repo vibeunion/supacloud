@@ -156,3 +156,9 @@ SupaCloud has reached the **theoretical and architectural ceiling** of compile-t
    - Violates frozen `Object.is(result, value)` command data integrity (`ASPECT_RESULT_REPLACED` / `ASPECT_CONTINUATION_REQUIRED`), ensuring durable idempotency receipts and audit trails always record the exact committed domain payload.
 5. **Dynamic Runtime Pointcuts, `Proxy`, `reflect-metadata`, or `eval` / `new Function`**:
    - Violates the frozen zero-eval Edge/Bun-native AOT bundle gate (`verifySelfContainedZeroEvalBundle`) and monomorphic direct call dispatch.
+
+## Backend AOT Ecosystem & Monomorphic Fabric Extensions
+
+- `fabric.verify.forbidLegacyAotPackages` / `ArchitectureRule` `kind: "forbid-legacy-aot-packages"` (**`SC4253`**, complementing `SC4108`, suppressible via `SC4052`, ratcheted via `SC4230`): blocks CommonJS syntax and legacy backend dependencies (`bcrypt`, `jsonwebtoken`, `uuid`, `node-fetch`, `dotenv`, `ajv`, `ioredis`, `depd`, etc.) with `allowModules` DI-Port isolation and `replace_legacy_aot_import` AST quickfixes.
+- `fabric.verify.requireMonomorphicAotShapes` / `ArchitectureRule` `kind: "require-monomorphic-aot-shapes"` (**`SC4254`**, suppressible via `SC4052`, ratcheted via `SC4230`): guards JSC Hidden Class / Structure ID stability against `delete` mutations and divergent `return { ... }` key ordering with pure-value `canonicalize_object_shape` quickfixes and `compileCanonicalObjectMaterializer` at I/O boundaries (never silent method-body rewrites).
+- Stage-1 and standalone bundling apply `AotCompatRegistry` (`packages/compiler/src/aot-compat-registry.ts`) for ESM-first conditions (`["aot", "bun", "import", "module"]`) and transitive ES3/ES5 polyfill virtual-module shims, while strictly delegating any file-level zero-eval source patching to the closed platform allowlist (`KNOWN_ZERO_EVAL_PACKAGE_SHIMS` in `packages/compiler/src/zero-eval-package-shims.ts`); see [tiered-aot-governance.md](tiered-aot-governance.md).

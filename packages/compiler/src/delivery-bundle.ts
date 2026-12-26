@@ -18,6 +18,12 @@ import {
   ZeroEvalBundleVerificationError,
 } from "./zero-eval-bundle";
 import { applyKnownZeroEvalBundledOutputShims } from "./zero-eval-package-shims";
+import {
+  AOT_ESM_FIRST_CONDITIONS,
+  AOT_SHIM_NAMESPACE,
+  AOT_WEBCRYPTO_NAMESPACE,
+  createAotCompatBundlerPlugin,
+} from "./aot-compat-registry";
 
 const AOT_DTS_REFLECT_PRELUDE = `declare global {
   namespace Reflect {
@@ -344,11 +350,15 @@ async function tryEmitPureAotTsBundle(params: {
       splitting: false,
       sourcemap: "none",
       env: "disable",
-      conditions: ["aot"],
+      conditions: [...AOT_ESM_FIRST_CONDITIONS],
       dts: true,
       tsconfig: join(stageProject, "tsconfig.json"),
       define: { __SUPACLOUD_PURE_AOT__: "true" },
-      plugins: [createAotPackageDedupePlugin({ cwd: realProject }), createAotDtsJsOptionalParamsPlugin()],
+      plugins: [
+        createAotCompatBundlerPlugin({ baseDir: realProject, handleFileTransforms: false }),
+        createAotPackageDedupePlugin({ cwd: realProject }),
+        createAotDtsJsOptionalParamsPlugin(),
+      ],
       metafile: true,
       throw: false,
     });
@@ -542,26 +552,32 @@ export async function bundleDeliveryTargetInProcess(
     naming: { entry: "index.js", asset: "assets/[name]-[hash].[ext]", chunk: "chunks/[name]-[hash].[ext]" },
     metafile: true,
     throw: false,
-    plugins: [{
-      name: "supacloud-delivery-inputs",
-      setup(build) {
-        // A stable file-namespace entry lets Bun own normal package resolution.
-        // Broad resolver callbacks can interfere with dependency re-exports.
-        build.onResolve({ filter: entryPattern }, () => ({ path: entry, namespace: "file" }));
-        build.onLoad({ filter: /.*/, namespace: "file" }, async (args) => {
-          if (args.path === entry) return { contents: code, loader: "ts" };
-          const bytes = await readFile(args.path);
-          inputs.set(resolve(args.path), digest(bytes));
-          return { contents: (await staticDeliveryImports(args.path, bytes)), loader: args.loader };
-        });
+    plugins: [
+      createAotCompatBundlerPlugin({ baseDir: project, handleFileTransforms: false }),
+      {
+        name: "supacloud-delivery-inputs",
+        setup(build) {
+          // A stable file-namespace entry lets Bun own normal package resolution.
+          // Broad resolver callbacks can interfere with dependency re-exports.
+          build.onResolve({ filter: entryPattern }, () => ({ path: entry, namespace: "file" }));
+          build.onLoad({ filter: /.*/, namespace: "file" }, async (args) => {
+            if (args.path === entry) return { contents: code, loader: "ts" };
+            const bytes = await readFile(args.path);
+            inputs.set(resolve(args.path), digest(bytes));
+            return { contents: (await staticDeliveryImports(args.path, bytes)), loader: args.loader };
+          });
+        },
       },
-    }],
+    ],
   });
   if (!result.success || !result.metafile) throw new Error("Independent bundle failed or has no dependency metadata.");
   const runtimeImports = new Set<string>();
   for (const [path, metadata] of Object.entries(result.metafile.inputs)) {
+    const isVirtualAotShim =
+      path.startsWith(`${AOT_SHIM_NAMESPACE}:`)
+      || path.startsWith(`${AOT_WEBCRYPTO_NAMESPACE}:`);
     // Metafile paths are relative to the invoking process, not BuildConfig.root.
-    if (resolve(workingDirectory, path) !== entry && !inputs.has(resolve(workingDirectory, path))) {
+    if (!isVirtualAotShim && resolve(workingDirectory, path) !== entry && !inputs.has(resolve(workingDirectory, path))) {
       throw new Error("Bundler reported an input that was not captured by the delivery snapshot.");
     }
     // Bun's input metadata can label tree-shaken re-exports and optional missing

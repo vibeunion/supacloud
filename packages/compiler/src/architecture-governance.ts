@@ -1,4 +1,5 @@
 import { basename, posix } from "node:path";
+import { scanLegacyAotPackageAndCjsViolations, scanMonomorphicShapeViolations } from "./aot-compat-registry";
 import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import { checkClientEnvConsistency } from "./client-web-governance";
 import { lintCodeMetricsThresholds, type ApplicationCodeMetricsReport } from "./code-metrics";
@@ -245,6 +246,30 @@ export type ArchitectureRule =
       readonly classNamePattern?: string;
       readonly requireImplements?: readonly string[];
       readonly requireExtends?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-legacy-aot-packages";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
+      readonly allowModules?: readonly string[];
+      readonly allowPackages?: readonly string[];
+      readonly extraPackages?: Readonly<Record<string, string>>;
+      readonly forbidCjsSyntax?: boolean;
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "require-monomorphic-aot-shapes";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
+      readonly checkDeleteOperator?: boolean;
+      readonly checkReturnFieldOrder?: boolean;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -2050,6 +2075,146 @@ export function lintArchitectureRules(input: {
             const clsName = p.useClass ?? p.token;
             if (cmdAndJobClasses.has(clsName)) continue;
             verifyClassHeritage("provider", clsName, mod.name, p.implements, p.extendsClasses, p.file, p.line);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-legacy-aot-packages") {
+      const legacyMeta = COMPILER_DIAGNOSTIC_CODES["arch-forbid-legacy-aot-package"];
+      const allowModules = new Set(rule.allowModules ?? []);
+      const allowPackages = new Set(rule.allowPackages ?? []);
+      const resolveSource = (filePath: string): string | undefined => {
+        const normalized = filePath.replaceAll("\\", "/");
+        return sourceByFile.get(normalized)
+          ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${normalized}`) || normalized.endsWith(`/${k}`))?.[1];
+      };
+      const seenFiles = new Set<string>();
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        if (allowModules.has(mod.name)) continue;
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+
+        const candidateFiles = new Set<string>();
+        if (rule.controllers && rule.controllers.length > 0) {
+          for (const ctrl of mod.controllers) {
+            if (rule.controllers.includes(ctrl.className)) candidateFiles.add(ctrl.file);
+          }
+        } else {
+          candidateFiles.add(mod.file);
+          for (const p of mod.providers) candidateFiles.add(p.file);
+          for (const ctrl of mod.controllers) candidateFiles.add(ctrl.file);
+          for (const cmd of mod.commands) candidateFiles.add(cmd.file ?? mod.file);
+          for (const job of mod.jobs ?? []) candidateFiles.add(job.file ?? mod.file);
+        }
+
+        for (const file of candidateFiles) {
+          const normalized = file.replaceAll("\\", "/");
+          if (seenFiles.has(normalized)) continue;
+          const content = resolveSource(normalized);
+          if (content === undefined) continue;
+          seenFiles.add(normalized);
+          const violations = scanLegacyAotPackageAndCjsViolations({
+            file,
+            content,
+            allowPackages,
+            ...(rule.extraPackages !== undefined ? { extraPackages: rule.extraPackages } : {}),
+            ...(rule.forbidCjsSyntax !== undefined ? { forbidCjsSyntax: rule.forbidCjsSyntax } : {}),
+          });
+          for (const violation of violations) {
+            diagnostics.push({
+              severity,
+              code: "arch-forbid-legacy-aot-package",
+              errorCode: legacyMeta?.code ?? "SC4253",
+              ...(legacyMeta ? { docsUrl: legacyMeta.docsUrl } : {}),
+              file: violation.file,
+              line: violation.line,
+              message: rule.message ?? `Architecture rule "${rule.id}": ${violation.message}`,
+              suggestion: violation.suggestion,
+              ...(violation.autofix
+                ? {
+                    fix: {
+                      type: "replace_legacy_aot_import" as const,
+                      targetFile: violation.file,
+                      line: violation.line,
+                      specifier: violation.autofix.specifier,
+                      autofixKind: violation.autofix.kind,
+                      ...(violation.autofix.localIdentifier !== undefined
+                        ? { localIdentifier: violation.autofix.localIdentifier }
+                        : {}),
+                    },
+                  }
+                : {}),
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "require-monomorphic-aot-shapes") {
+      const shapeMeta = COMPILER_DIAGNOSTIC_CODES["aot-polymorphic-object-shape"];
+      const resolveSource = (filePath: string): string | undefined => {
+        const normalized = filePath.replaceAll("\\", "/");
+        return sourceByFile.get(normalized)
+          ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${normalized}`) || normalized.endsWith(`/${k}`))?.[1];
+      };
+      const seenFiles = new Set<string>();
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+
+        const candidateFiles = new Set<string>();
+        if (rule.controllers && rule.controllers.length > 0) {
+          for (const ctrl of mod.controllers) {
+            if (rule.controllers.includes(ctrl.className)) candidateFiles.add(ctrl.file);
+          }
+        } else {
+          candidateFiles.add(mod.file);
+          for (const p of mod.providers) candidateFiles.add(p.file);
+          for (const ctrl of mod.controllers) candidateFiles.add(ctrl.file);
+          for (const cmd of mod.commands) candidateFiles.add(cmd.file ?? mod.file);
+          for (const job of mod.jobs ?? []) candidateFiles.add(job.file ?? mod.file);
+        }
+
+        for (const file of candidateFiles) {
+          const normalized = file.replaceAll("\\", "/");
+          if (seenFiles.has(normalized)) continue;
+          const content = resolveSource(normalized);
+          if (content === undefined) continue;
+          seenFiles.add(normalized);
+          const violations = scanMonomorphicShapeViolations({
+            file,
+            content,
+            ...(rule.checkDeleteOperator !== undefined ? { checkDeleteOperator: rule.checkDeleteOperator } : {}),
+            ...(rule.checkReturnFieldOrder !== undefined ? { checkReturnFieldOrder: rule.checkReturnFieldOrder } : {}),
+          });
+          for (const violation of violations) {
+            diagnostics.push({
+              severity,
+              code: "aot-polymorphic-object-shape",
+              errorCode: shapeMeta?.code ?? "SC4254",
+              ...(shapeMeta ? { docsUrl: shapeMeta.docsUrl } : {}),
+              file: violation.file,
+              line: violation.line,
+              message: rule.message ?? `Architecture rule "${rule.id}": ${violation.message}`,
+              suggestion: violation.suggestion,
+              ...(violation.kind === "divergent-return-shape"
+                && violation.pureValues === true
+                && violation.canonicalKeys
+                ? {
+                    fix: {
+                      type: "canonicalize_object_shape" as const,
+                      targetFile: violation.file,
+                      line: violation.line,
+                      canonicalKeys: [...violation.canonicalKeys],
+                    },
+                  }
+                : {}),
+            });
           }
         }
       }
