@@ -3352,39 +3352,26 @@ ensure_management_privilege_tools_available() {
     return 0
 }
 
-install_storage_data_plane() {
-    log_step "Enabling the storage data plane outside the Management API cgroup..."
-    local unit_src="${SCRIPT_DIR}/infrastructure/systemd/supacloud-storage-data-plane.service"
-    local unit_dst="/etc/systemd/system/supacloud-storage-data-plane.service"
-    local binary="/usr/local/bin/supacloud"
+retire_legacy_systemd_units() {
+    log_step "Cleaning up retired pre-single-track systemd units..."
     local port="${STORAGE_DATA_PLANE_PORT:-9108}"
-    local effective_storage_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
-    if [[ "$effective_storage_engine" != "legacy-bun" ]]; then
-        systemctl disable --now supacloud-storage-data-plane >/dev/null 2>&1 || true
-        log_info "Rust supacloud-data-gateway owns storage data-plane (:9112 + :${port}); standalone Bun supacloud-storage-data-plane.service disabled"
-        return 0
-    fi
-    if [[ ! -f "$unit_src" ]]; then
-        log_error "Missing storage data-plane unit: $unit_src"
+    if [[ "${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}" == "legacy-bun" || "${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-rust}" == "legacy-bun" ]]; then
+        log_error "SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun and SUPACLOUD_PG_WAKE_PROXY_ENGINE=legacy-bun have been retired; Rust supacloud-data-gateway (:9112 + :${port}) is the single-track data plane."
         return 1
     fi
-    if [[ ! -x "$binary" ]]; then
-        log_error "Storage data plane requires the installed binary at $binary"
-        return 1
+    local retired_unit
+    local removed_any=false
+    for retired_unit in supacloud-storage-data-plane.service supacloud-api.service supacloud-worker.service; do
+        systemctl disable --now "$retired_unit" >/dev/null 2>&1 || true
+        if [[ -f "/etc/systemd/system/${retired_unit}" ]]; then
+            rm -f "/etc/systemd/system/${retired_unit}"
+            removed_any=true
+        fi
+    done
+    if [[ "$removed_any" == "true" ]]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
     fi
-    sed \
-        -e "s|^ExecStart=.*|ExecStart=${binary} --storage-data-plane|" \
-        -e "s|^Environment=STORAGE_DATA_PLANE_PORT=.*|Environment=STORAGE_DATA_PLANE_PORT=${port}|" \
-        "$unit_src" > "$unit_dst"
-    if grep -E '^(Requires|BindsTo|PartOf|JoinsNamespaceOf)=.*supacloud\.service' "$unit_dst"; then
-        log_error "Storage data-plane unit must not join supacloud.service"
-        return 1
-    fi
-    systemctl daemon-reload || return 1
-    systemctl enable supacloud-storage-data-plane || return 1
-    systemctl restart supacloud-storage-data-plane || return 1
-    supacloud_wait_http_health "http://127.0.0.1:${port}/health" || return 1
-    log_info "Storage data plane is listening on 127.0.0.1:${port} as supacloud-storage-data-plane.service"
+    log_info "Rust supacloud-data-gateway (:9112 + :${port}), supacloud.service, and supacloud-worker-supervisor.service own single-track serving; retired legacy systemd units removed"
 }
 
 install_management_api() {
@@ -3519,14 +3506,15 @@ install_management_api() {
     # registration with "Bad key size". Generate a literal 16-char secret instead.
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
-    local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
-    local effective_pg_wake_proxy_engine="${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-${JIT_DATABASE_GATEWAY_ENGINE:-rust}}"
+    if [[ "${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}" == "legacy-bun" || "${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-rust}" == "legacy-bun" ]]; then
+        log_error "SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun and SUPACLOUD_PG_WAKE_PROXY_ENGINE=legacy-bun have been retired; use 'rust'."
+        return 1
+    fi
+    local effective_data_gateway_engine="rust"
+    local effective_pg_wake_proxy_engine="rust"
     local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
     local default_pgredis_owner="root:root"
     local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
-    if [[ "$effective_data_gateway_engine" == "legacy-bun" ]]; then
-        default_locks_gateway_url=""
-    fi
     pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
     pgbackrest_config="${SUPACLOUD_PGBACKREST_CONFIG:-}"
     if [[ -z "$pgbackrest_config" && -f "$PGBACKREST_CONFIG_FILE" ]]; then
@@ -5450,14 +5438,12 @@ deploy_service_containers() {
         log_info "Native Rust Realtime gateway is active on port 4000"
     fi
 
-    # --- 3. Deploy native Rust Autonomous Ops & Data-Plane services (single-track default) ---
-    if [[ "${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}" != "legacy-bun" ]]; then
-        if ! deploy_rust_ops_services; then
-            log_error "Rust Autonomous Ops / Data-Plane services failed to start. Set SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun only for emergency rollback."
-            return 1
-        fi
-        log_info "Native Rust opsd (:9110), data-gateway (:9112), and worker-supervisor (:9114) are active"
+    # --- 3. Deploy native Rust Autonomous Ops & Data-Plane services (single-track) ---
+    if ! deploy_rust_ops_services; then
+        log_error "Rust Autonomous Ops / Data-Plane services (opsd, data-gateway, worker-supervisor) failed to start."
+        return 1
     fi
+    log_info "Native Rust opsd (:9110), data-gateway (:9112), and worker-supervisor (:9114) are active"
 
     # --- 4. Atomically merge management API container references ---
     log_info "Container endpoints merged into $MANAGEMENT_ENV_FILE"
@@ -6017,7 +6003,7 @@ main() {
     trap 'abort_pgredis_install_transaction 143' TERM
     install_pgredis_runtime
     install_management_api
-    install_storage_data_plane
+    retire_legacy_systemd_units
     install_web_console
 
     # Deploy native image service + Realtime containers

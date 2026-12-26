@@ -43,34 +43,23 @@ printf '=== SupaCloud Live Host Verification (%s) ===\n' "$(date -u +%Y-%m-%dT%H
 printf 'API_BASE_URL=%s OPSD=%s DATA_GATEWAY=%s WORKER_SUPERVISOR=%s REALTIME=%s PROJECT_REF=%s\n\n' \
   "$API_BASE_URL" "$OPSD_HEALTH_URL" "$DATA_GATEWAY_HEALTH_URL" "$WORKER_SUPERVISOR_HEALTH_URL" "$REALTIME_GATEWAY_URL" "$PROJECT_REF"
 
-# 1. Systemd units (primary pure-Rust single-track topology, with split-role fallback)
+# 1. Systemd units (single-track pure-Rust topology)
 if [[ "$CHECK_SYSTEMD" == "true" ]]; then
   if command -v systemctl >/dev/null 2>&1; then
-    if systemctl list-unit-files supacloud-opsd.service >/dev/null 2>&1 \
-      && systemctl is-active --quiet supacloud-opsd.service; then
-      for unit in \
-        supacloud.service \
-        supacloud-opsd.service \
-        supacloud-data-gateway.service \
-        supacloud-worker-supervisor.service \
-        supacloud-edge-gateway.service \
-        supacloud-realtime-gateway.service \
-        supacloud-victorialogs.service; do
-        if systemctl is-active --quiet "$unit"; then
-          log_pass "systemd unit active: $unit"
-        else
-          log_fail "systemd unit not active: $unit"
-        fi
-      done
-    else
-      for unit in supacloud-api.service supacloud-worker.service; do
-        if systemctl is-active --quiet "$unit"; then
-          log_pass "systemd unit active (split-role fallback): $unit"
-        else
-          log_fail "systemd unit not active: $unit"
-        fi
-      done
-    fi
+    for unit in \
+      supacloud.service \
+      supacloud-opsd.service \
+      supacloud-data-gateway.service \
+      supacloud-worker-supervisor.service \
+      supacloud-edge-gateway.service \
+      supacloud-realtime-gateway.service \
+      supacloud-victorialogs.service; do
+      if systemctl is-active --quiet "$unit"; then
+        log_pass "systemd unit active: $unit"
+      else
+        log_fail "systemd unit not active: $unit"
+      fi
+    done
   else
     log_warn "systemctl not installed on this host; skipping systemd unit checks"
   fi

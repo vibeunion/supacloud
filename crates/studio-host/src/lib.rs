@@ -893,7 +893,8 @@ mod tests {
                             .unwrap_or("")
                             .to_owned();
                         let project_ref = headers
-                            .get("x-project-ref")
+                            .get("x-supacloud-project-ref")
+                            .or_else(|| headers.get("x-project-ref"))
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("")
                             .to_owned();
@@ -955,7 +956,8 @@ mod tests {
                         Json(serde_json::json!({
                             "data": [{"external_id": "abcdefghijklmnopqrst"}],
                             "injected_project_ref": headers
-                                .get("x-project-ref")
+                                .get("x-supacloud-project-ref")
+                                .or_else(|| headers.get("x-project-ref"))
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("")
                         })),

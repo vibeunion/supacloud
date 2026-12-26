@@ -38,6 +38,23 @@ pub(super) fn short_sha256(input: &str) -> String {
     hex_str[..8].to_owned()
 }
 
+pub(super) fn standard_proxy_headers(
+    host_header: &str,
+    project_ref: &str,
+    forwarded_host: &str,
+    emit_legacy_x_project_ref: bool,
+) -> Vec<String> {
+    let mut headers = Vec::with_capacity(if emit_legacy_x_project_ref { 5 } else { 4 });
+    headers.push(format!("Host: {host_header}"));
+    headers.push(format!("x-supacloud-project-ref: {project_ref}"));
+    if emit_legacy_x_project_ref {
+        headers.push(format!("X-Project-Ref: {project_ref}"));
+    }
+    headers.push(format!("X-Forwarded-Host: {forwarded_host}"));
+    headers.push("X-Forwarded-Proto: $scheme".to_owned());
+    headers
+}
+
 /// Legacy Caddy Syntax placeholders that may still be present in persisted
 /// custom gateway route headers are normalized to the exact Pingap dynamic
 /// header tags (`$host`, `$scheme`). Pingap only substitutes a header value
@@ -157,12 +174,12 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                 host: Some(master_hosts.join(",")),
                 path: Some("/api".to_owned()),
                 upstream: Some(mgmt_upstream.clone()),
-                proxy_set_headers: Some(vec![
-                    "Host: $host".to_owned(),
-                    "X-Project-Ref: _management".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]),
+                proxy_set_headers: Some(standard_proxy_headers(
+                    "$host",
+                    "_management",
+                    "$host",
+                    world.env.legacy_x_project_ref_enabled,
+                )),
                 enable_reverse_proxy_headers: Some(true),
                 plugins: Some(vec![
                     cors_plug.clone(),
@@ -182,12 +199,12 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                 host: Some(master_hosts.join(",")),
                 path: Some("/".to_owned()),
                 upstream: Some(mgmt_upstream.clone()),
-                proxy_set_headers: Some(vec![
-                    "Host: $host".to_owned(),
-                    "X-Project-Ref: _system".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]),
+                proxy_set_headers: Some(standard_proxy_headers(
+                    "$host",
+                    "_system",
+                    "$host",
+                    world.env.legacy_x_project_ref_enabled,
+                )),
                 enable_reverse_proxy_headers: Some(true),
                 plugins: Some(vec![cors_plug, mig_compress]),
                 weight: Some(10_000),
@@ -243,12 +260,12 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                     host: Some(host),
                     path: Some("/".to_owned()),
                     upstream: Some(studio_up),
-                    proxy_set_headers: Some(vec![
-                        "Host: $host".to_owned(),
-                        "X-Project-Ref: _global".to_owned(),
-                        "X-Forwarded-Host: $host".to_owned(),
-                        "X-Forwarded-Proto: $scheme".to_owned(),
-                    ]),
+                    proxy_set_headers: Some(standard_proxy_headers(
+                        "$host",
+                        "_global",
+                        "$host",
+                        world.env.legacy_x_project_ref_enabled,
+                    )),
                     enable_reverse_proxy_headers: Some(true),
                     plugins: Some(vec![mig_compress]),
                     weight: Some(17_000),
@@ -348,7 +365,7 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
 
     // 5. Frontend Deployments
     for site in &world.frontends {
-        compile_frontend_site(&mut b, site);
+        compile_frontend_site(&mut b, site, world.env.legacy_x_project_ref_enabled);
     }
 
     // 6. Application Blue-Green Activations

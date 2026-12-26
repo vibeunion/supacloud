@@ -155,6 +155,8 @@ pub struct GatewayEnvironmentSpec {
         alias = "ai_gateway_proxy_timeout_sec"
     )]
     pub streaming_proxy_timeout_sec: u64,
+    #[serde(default = "default_true_bool")]
+    pub legacy_x_project_ref_enabled: bool,
 }
 
 const fn default_streaming_proxy_timeout_sec() -> u64 {
@@ -215,6 +217,7 @@ impl Default for GatewayEnvironmentSpec {
             security_limits: SecurityRateLimitsSpec::default(),
             rest_proxy_timeout_sec: 300,
             streaming_proxy_timeout_sec: default_streaming_proxy_timeout_sec(),
+            legacy_x_project_ref_enabled: true,
         }
     }
 }

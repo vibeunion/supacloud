@@ -231,3 +231,57 @@ fn managed_application_upstream_resolves_blue_green_ports_and_fails_closed_when_
     verify_application_activation_absent(&compiled_green, &blue)
         .expect("blue port must be completely absent after green rotation");
 }
+
+#[test]
+fn canonical_x_supacloud_project_ref_is_emitted_everywhere_and_legacy_header_honors_toggle() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec {
+        id: "custom-api".to_owned(),
+        hosts: vec!["demo.api.supacloud.internal".to_owned()],
+        paths: vec!["/custom/*".to_owned()],
+        upstream_dial: Some("127.0.0.1:19001".to_owned()),
+        enabled: true,
+        ..Default::default()
+    });
+    let compiled_dual = compile_world_to_pingap(&world).expect("compile dual headers");
+    for (loc_name, loc) in &compiled_dual.locations {
+        let Some(ref hdrs) = loc.proxy_set_headers else {
+            continue;
+        };
+        if hdrs
+            .iter()
+            .any(|h| h.to_ascii_lowercase().starts_with("x-project-ref:"))
+        {
+            assert!(
+                hdrs.iter()
+                    .any(|h| h.starts_with("x-supacloud-project-ref: ")),
+                "location {loc_name} emitted legacy X-Project-Ref without canonical x-supacloud-project-ref: {hdrs:?}"
+            );
+        }
+    }
+
+    world.env.legacy_x_project_ref_enabled = false;
+    let compiled_canonical_only =
+        compile_world_to_pingap(&world).expect("compile canonical-only headers");
+    let mut saw_canonical = false;
+    for (loc_name, loc) in &compiled_canonical_only.locations {
+        let Some(ref hdrs) = loc.proxy_set_headers else {
+            continue;
+        };
+        if hdrs
+            .iter()
+            .any(|h| h.starts_with("x-supacloud-project-ref: "))
+        {
+            saw_canonical = true;
+        }
+        assert!(
+            !hdrs
+                .iter()
+                .any(|h| h.to_ascii_lowercase().starts_with("x-project-ref:")),
+            "location {loc_name} still emitted legacy X-Project-Ref when legacy_x_project_ref_enabled=false: {hdrs:?}"
+        );
+    }
+    assert!(
+        saw_canonical,
+        "expected canonical x-supacloud-project-ref headers"
+    );
+}

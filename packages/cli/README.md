@@ -982,7 +982,7 @@ again before deciding whether to issue a new write.
 Use `--body_file ./payload.json` for a JSON-object request body. Header values
 must come from environment variables: pass a JSON name mapping such as
 `--header_env '{"x-schedule-token":"SCHEDULE_TOKEN"}'`. Platform-owned
-`authorization`, `apikey`, and `x-project-ref` headers cannot be overridden. Receipts never
+`authorization`, `apikey`, `x-supacloud-project-ref`, and `x-project-ref` headers cannot be overridden. Receipts never
 include header values or body content; list and mutation receipts report only
 whether the body is empty and the configured header names. Update receipts bind
 `previous_updated_at` to the requested revision and return a newer `updated_at`;

@@ -222,12 +222,12 @@ pub(super) fn compile_custom_gateway_route(
         explicit_host.map(String::as_str),
         300,
     );
-    let mut proxy_headers = vec![
-        format!("Host: {}", explicit_host.map_or("$host", String::as_str)),
-        format!("X-Project-Ref: {project_ref}"),
-        "X-Forwarded-Host: $host".to_owned(),
-        "X-Forwarded-Proto: $scheme".to_owned(),
-    ];
+    let mut proxy_headers = super::standard_proxy_headers(
+        explicit_host.map_or("$host", String::as_str),
+        project_ref,
+        "$host",
+        world.env.legacy_x_project_ref_enabled,
+    );
     for (k, v) in &normalized_headers {
         if !k.eq_ignore_ascii_case("host") {
             proxy_headers.push(format!("{k}: {v}"));
@@ -295,7 +295,11 @@ pub(super) fn compile_custom_gateway_route(
     }
 }
 
-pub(super) fn compile_frontend_site(b: &mut ConfigBuilder, site: &FrontendSiteSpec) {
+pub(super) fn compile_frontend_site(
+    b: &mut ConfigBuilder,
+    site: &FrontendSiteSpec,
+    legacy_x_project_ref_enabled: bool,
+) {
     let hosts = b.record_hosts(&site.hosts);
     if hosts.is_empty() {
         return;
@@ -346,12 +350,12 @@ pub(super) fn compile_frontend_site(b: &mut ConfigBuilder, site: &FrontendSiteSp
                 host: Some(hosts.join(",")),
                 path: Some("/".to_owned()),
                 upstream: Some(up_name),
-                proxy_set_headers: Some(vec![
-                    "Host: $host".to_owned(),
-                    format!("X-Project-Ref: {}", site.project_ref),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]),
+                proxy_set_headers: Some(super::standard_proxy_headers(
+                    "$host",
+                    &site.project_ref,
+                    "$host",
+                    legacy_x_project_ref_enabled,
+                )),
                 enable_reverse_proxy_headers: Some(true),
                 weight: Some(20_000),
                 remark: Some(format!("@id:{route_id}")),

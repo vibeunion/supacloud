@@ -136,7 +136,7 @@ async function resetActivationBaseline(slug: string): Promise<void> {
 
 async function invokeAnonymous(slug: string): Promise<Response> {
   return fetch(`${edgeBaseUrl}/functions/v1/${slug}`, {
-    headers: { "x-project-ref": PROJECT_REF },
+    headers: { "x-supacloud-project-ref": PROJECT_REF },
   });
 }
 
