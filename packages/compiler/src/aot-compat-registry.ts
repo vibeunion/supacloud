@@ -290,7 +290,7 @@ export function createAotCompatBundlerPlugin(
             target: args.path,
           });
           return {
-            path: shim.id,
+            path: args.kind === "require-call" ? `${shim.id}:cjs` : shim.id,
             namespace: AOT_SHIM_NAMESPACE,
           };
         }
@@ -320,15 +320,17 @@ export function createAotCompatBundlerPlugin(
       });
 
       build.onLoad({ filter: /.*/u, namespace: AOT_SHIM_NAMESPACE }, (args) => {
-        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === args.path);
+        const isCjs = args.path.endsWith(":cjs");
+        const shimId = isCjs ? args.path.slice(0, -4) : args.path;
+        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === shimId);
         if (!spec) {
           return {
-            contents: "export default undefined;\n",
+            contents: isCjs ? "module.exports = undefined;\n" : "export default undefined;\n",
             loader: "js",
           };
         }
         return {
-          contents: spec.esmSource,
+          contents: isCjs ? spec.cjsSource : spec.esmSource,
           loader: "js",
         };
       });

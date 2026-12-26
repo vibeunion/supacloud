@@ -136,14 +136,18 @@ export function createEdgeRuntimePlugins(options: {
         const shim = resolveAotNativeShimBySpecifier(args.path);
         if (!shim) return undefined;
         return {
-          path: shim.id,
+          path: args.kind === "require-call" ? `${shim.id}:cjs` : shim.id,
           namespace: AOT_SHIM_NAMESPACE,
         };
       });
       build.onLoad({ filter: /.*/u, namespace: AOT_SHIM_NAMESPACE }, (args) => {
-        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === args.path);
+        const isCjs = args.path.endsWith(":cjs");
+        const shimId = isCjs ? args.path.slice(0, -4) : args.path;
+        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === shimId);
         return {
-          contents: spec ? spec.esmSource : "export default undefined;\n",
+          contents: spec
+            ? (isCjs ? spec.cjsSource : spec.esmSource)
+            : (isCjs ? "module.exports = undefined;\n" : "export default undefined;\n"),
           loader: "js",
         };
       });
