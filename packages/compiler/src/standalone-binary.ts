@@ -11,6 +11,7 @@ import { arch as hostArch, platform as hostPlatform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   createAotDtsJsOptionalParamsPlugin,
+  createAotPackageDedupePlugin,
   synthesizeSelfContainedAotTsTypeStubs,
 } from "./aot-dts-helpers";
 import {
@@ -1271,7 +1272,7 @@ export async function bundleStage1AotArtifact(
       dts: true,
       ...(existsSync(cwdTsconfig) ? { tsconfig: cwdTsconfig } : {}),
       define: effectiveDefines,
-      plugins: [createAotDtsJsOptionalParamsPlugin()],
+      plugins: [createAotPackageDedupePlugin({ cwd }), createAotDtsJsOptionalParamsPlugin()],
       metafile: true,
       throw: false,
     });

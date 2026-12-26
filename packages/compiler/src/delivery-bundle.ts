@@ -9,6 +9,7 @@ import { parseDeliveryBundleResponse, type DeliveryBundleRequest } from "./deliv
 import type { DeliveryOptions } from "./delivery-schema";
 import {
   createAotDtsJsOptionalParamsPlugin,
+  createAotPackageDedupePlugin,
   synthesizeSelfContainedAotTsTypeStubs,
 } from "./aot-dts-helpers";
 import {
@@ -346,7 +347,7 @@ async function tryEmitPureAotTsBundle(params: {
       dts: true,
       tsconfig: join(stageProject, "tsconfig.json"),
       define: { __SUPACLOUD_PURE_AOT__: "true" },
-      plugins: [createAotDtsJsOptionalParamsPlugin()],
+      plugins: [createAotPackageDedupePlugin({ cwd: realProject }), createAotDtsJsOptionalParamsPlugin()],
       metafile: true,
       throw: false,
     });
