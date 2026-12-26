@@ -374,7 +374,6 @@ test("enforce reconciles through the platform Management API when no database UR
     const databaseGovernance = {
       ...options.databaseGovernance!,
       databaseUrl: undefined,
-      databaseUrlEnv: "SUPACLOUD_TEST_ABSENT_DATABASE_URL",
     };
     const original = {
       apiUrl: process.env.SUPACLOUD_API_URL,

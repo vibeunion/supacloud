@@ -247,7 +247,7 @@ test("HTTP artifacts run detached, retain compiled routes, reuse identity and cl
         });
         const response = await fetch(new URL("/health", url), { signal: AbortSignal.timeout(5_000) });
         expect(response.status).toBe(200);
-        expect(await response.text()).toBe("ready");
+        expect(await response.text()).toBe("\"ready\"");
         expect((await fetch(new URL("/missing", url))).status).toBe(404);
         child.kill(signal);
         const timeout = setTimeout(() => child.kill("SIGKILL"), 5_000);
@@ -394,7 +394,7 @@ test("HTTP lifecycle cancels initialization, bounds streaming and cleanup, and s
             expect(new TextDecoder().decode((await reader?.read())?.value)).toBe("open\n");
             reader?.releaseLock();
           } else {
-            expect(await response.text()).toBe("ready");
+            expect(await response.text()).toBe("\"ready\"");
           }
           child.kill("SIGTERM");
           expect(await child.exited).toBe(mode === "fetch-error" ? 0 : 1);

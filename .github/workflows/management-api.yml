@@ -418,6 +418,7 @@ jobs:
               bun run ../../scripts/build-command-dependencies.ts host
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
+              (cd ../testing && bun install --frozen-lockfile)
               bun run build
               bun run typecheck
               bun run typecheck:test
