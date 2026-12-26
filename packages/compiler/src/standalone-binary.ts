@@ -1043,6 +1043,13 @@ export async function derivePgoOptimizedDeliveryBinary(
     verifyZeroEval: true,
   });
   const mode: StandaloneBunCompileMode = resolvedTier.mode;
+  const {
+    aotOrder: _ignoredAotOrder,
+    bytecodeOrder: _ignoredBytecodeOrder,
+    ...baseOptions
+  } = options;
+  void _ignoredAotOrder;
+  void _ignoredBytecodeOrder;
   const sourceBundlePath = resolve(options.bundlePath);
   const sandboxEntryFilename = /\.aot\.ts$/iu.test(sourceBundlePath)
     ? "index.aot.ts"
@@ -1063,11 +1070,9 @@ export async function derivePgoOptimizedDeliveryBinary(
   try {
     // Pass 1: derive instrumented Stage-2 executable
     await compileDerivedDeliveryBinary({
-      ...options,
+      ...baseOptions,
       outfile: instrumentedBinaryPath,
       aotRecordOrder: mode === "aot",
-      aotOrder: undefined,
-      bytecodeOrder: undefined,
     });
 
     // Pass 2: execute bounded warmup probe to record hot execution order
@@ -1160,11 +1165,11 @@ export async function derivePgoOptimizedDeliveryBinary(
 
     // Pass 3: derive final PGO-optimized Stage-2 executable using normalized portable order
     const finalDerived = await compileDerivedDeliveryBinary({
-      ...options,
+      ...baseOptions,
       aotRecordOrder: false,
       ...(mode === "aot"
-        ? { aotOrder: normalizedOrderPath, bytecodeOrder: undefined }
-        : { bytecodeOrder: normalizedOrderPath, aotOrder: undefined }),
+        ? { aotOrder: normalizedOrderPath }
+        : { bytecodeOrder: normalizedOrderPath }),
     });
 
     return {

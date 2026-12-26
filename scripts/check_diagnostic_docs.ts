@@ -952,6 +952,13 @@ class ItemController {
   @Post("/", { body: DynamicBody })
   create(@Body() body: unknown) { return body; }
 }`,
+  SC4108: `// aotProfile: "strict" or requireStaticAot: true
+import "reflect-metadata";
+@Controller("/items")
+class ItemController {
+  @Get("/")
+  list() { return []; }
+}`,
   SC3051: `@Command({ name: "orders.stream", permission: "orders:write", transaction: "required", idempotency: "required" })
 class StreamOrderCommand {}
 @Controller("/orders")

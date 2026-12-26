@@ -148,6 +148,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4054](SC4054.md) | `unused-static-aspect` | compiler |
 | [SC4101](SC4101.md) | `aot-codec-unsupported` | compiler |
 | [SC4102](SC4102.md) | `aot-schema-fallback` | compiler |
+| [SC4108](SC4108.md) | `aot-incompatible-dependency` | compiler |
 | [SC4216](SC4216.md) | `arch-require-naming-convention` | compiler |
 | [SC4217](SC4217.md) | `arch-module-dependency` | compiler |
 | [SC4240](SC4240.md) | `arch-can-only-be-used-from` | compiler |
