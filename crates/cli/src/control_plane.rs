@@ -34,8 +34,21 @@ impl ControlPlaneHttp {
                     .to_owned(),
             ));
         };
+        let tls_verify_raw = std::env::var("SUPACLOUD_TLS_VERIFY")
+            .ok()
+            .or_else(|| ctx.resolved_env_vars.get("SUPACLOUD_TLS_VERIFY").cloned());
+        let explicit_insecure_tls = tls_verify_raw
+            .as_deref()
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(false);
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
+            .danger_accept_invalid_certs(explicit_insecure_tls)
             .build()
             .map_err(|e| (1, format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
@@ -45,7 +58,26 @@ impl ControlPlaneHttp {
         })
     }
 
+    pub fn deploy_timeout() -> Duration {
+        let secs = std::env::var("SUPACLOUD_CLI_DEPLOY_TIMEOUT_SECS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|v| (10..=3600).contains(v))
+            .unwrap_or(300);
+        Duration::from_secs(secs)
+    }
+
     pub async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> HttpOutcome {
+        self.request_with_timeout(method, path, body, None).await
+    }
+
+    pub async fn request_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> HttpOutcome {
         let url = format!("{}{path}", self.base_url);
         let mut req = match method {
             "GET" => self.client.get(&url),
@@ -63,10 +95,61 @@ impl ControlPlaneHttp {
                 };
             }
         };
+        if let Some(dur) = timeout {
+            req = req.timeout(dur);
+        }
         if let Some(payload) = body {
             req = req.json(payload);
         }
         let resp = match req.bearer_auth(&self.token).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return HttpOutcome {
+                    ok: false,
+                    status: 0,
+                    data: Value::Null,
+                    transport_error: true,
+                    error_message: Some(e.to_string()),
+                };
+            }
+        };
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let data: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| json!({ "http_status": status, "raw": text }));
+        let ok = (200..300).contains(&status);
+        HttpOutcome {
+            ok,
+            status,
+            data,
+            transport_error: false,
+            error_message: if ok {
+                None
+            } else {
+                Some(format!("HTTP {status}"))
+            },
+        }
+    }
+
+    pub async fn put_bytes(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> HttpOutcome {
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self
+            .client
+            .put(&url)
+            .timeout(timeout)
+            .header("content-type", content_type)
+            .header("content-length", bytes.len().to_string());
+        for (hk, hv) in extra_headers {
+            req = req.header(*hk, *hv);
+        }
+        let resp = match req.bearer_auth(&self.token).body(bytes).send().await {
             Ok(r) => r,
             Err(e) => {
                 return HttpOutcome {
@@ -102,6 +185,16 @@ impl ControlPlaneHttp {
 
     pub async fn post(&self, path: &str, body: Option<&Value>) -> HttpOutcome {
         self.request("POST", path, body).await
+    }
+
+    pub async fn post_with_timeout(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> HttpOutcome {
+        self.request_with_timeout("POST", path, body, Some(timeout))
+            .await
     }
 
     pub async fn put(&self, path: &str, body: Option<&Value>) -> HttpOutcome {
