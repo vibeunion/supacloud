@@ -59,19 +59,9 @@ fn read_fallback_env_var(key: &str) -> Option<String> {
         "/etc/supabase/supacloud-credentials.env",
     ] {
         if let Ok(content) = std::fs::read_to_string(path) {
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                if let Some((k, v)) = line.split_once('=') {
-                    if k.trim() == key {
-                        let clean = v.trim().trim_matches('"').trim_matches('\'');
-                        if !clean.is_empty() {
-                            return Some(clean.to_owned());
-                        }
-                    }
-                }
+            let parsed = supacloud_fs_authority::tenant_env::parse_env_content(&content);
+            if let Some(val) = parsed.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                return Some(val.to_owned());
             }
         }
     }
@@ -208,11 +198,12 @@ pub fn validate_bucket_and_key(
 }
 
 mod download;
-mod physical;
+pub(crate) mod physical;
 mod routes;
 mod upload;
 
 pub use download::serve_native_object_download;
+pub use physical::checkout_tenant_pool_opt;
 pub use routes::handle_native_storage_request;
 pub use upload::{
     authorize_object_operation, store_uploaded_file_from_disk, store_uploaded_stream,

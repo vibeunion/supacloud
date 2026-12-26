@@ -3,13 +3,15 @@
 //! for cross-topology cutovers, and historical release/runtime garbage collection.
 
 use crate::application_release::{
-    is_valid_application_id, is_valid_lower_project_ref, ApplicationReleaseStorage,
+    is_valid_application_id, is_valid_lower_project_ref, ApplicationReleaseRecord,
+    ApplicationReleaseStorage,
 };
 use crate::application_runtime::{
     application_runtime_plan_with_root, require_stopped_application_systemd_units,
     ApplicationRuntimeInput, APPLICATION_RUNTIME_ROOT,
 };
 use crate::frontend_release::{canonical_json, is_uuid_v4, sha256_hex};
+use crate::stage2_derivation::prune_stage2_derived_cache;
 use crate::systemd_broker::{remove_managed_systemd_unit, run_systemctl_async};
 use crate::tar_zst::is_lower_hex_sha256;
 use serde::{Deserialize, Serialize};
@@ -83,6 +85,8 @@ pub struct ApplicationReleasePruneReceipt {
     pub kept_release_ids: Vec<String>,
     pub pruned_release_ids: Vec<String>,
     pub pruned_runtime_activation_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pruned_derived_cache_keys: Vec<String>,
 }
 
 fn sync_dir(path: &Path) {
@@ -568,10 +572,97 @@ pub fn restore_archived_frontend_deployment(
     Ok(true)
 }
 
+fn collect_surviving_object_ids_across_storage(
+    base_dir: &Path,
+    target_project: &str,
+    target_app: &str,
+    pruned_in_target_scope: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut surviving = BTreeSet::new();
+    let Ok(projects) = fs::read_dir(base_dir) else {
+        return surviving;
+    };
+    for proj_ent in projects.flatten() {
+        let Ok(p_ft) = proj_ent.file_type() else {
+            continue;
+        };
+        if p_ft.is_symlink() || !p_ft.is_dir() {
+            continue;
+        }
+        let proj_name = proj_ent.file_name().to_string_lossy().into_owned();
+        let Ok(apps) = fs::read_dir(proj_ent.path()) else {
+            continue;
+        };
+        for app_ent in apps.flatten() {
+            let Ok(a_ft) = app_ent.file_type() else {
+                continue;
+            };
+            if a_ft.is_symlink() || !a_ft.is_dir() {
+                continue;
+            }
+            let app_name = app_ent.file_name().to_string_lossy().into_owned();
+            let rels_dir = app_ent.path().join("releases");
+            let Ok(rels) = fs::read_dir(&rels_dir) else {
+                continue;
+            };
+            for rel_ent in rels.flatten() {
+                let Ok(r_ft) = rel_ent.file_type() else {
+                    continue;
+                };
+                if r_ft.is_symlink() || !r_ft.is_dir() {
+                    continue;
+                }
+                let rel_id = rel_ent.file_name().to_string_lossy().into_owned();
+                if proj_name == target_project
+                    && app_name == target_app
+                    && pruned_in_target_scope.contains(&rel_id)
+                {
+                    continue;
+                }
+                let rec_path = rel_ent.path().join("release.json");
+                let Ok(bytes) = fs::read(&rec_path) else {
+                    continue;
+                };
+                if let Ok(rec) = serde_json::from_slice::<ApplicationReleaseRecord>(&bytes) {
+                    for t in rec.targets {
+                        surviving.insert(t.object_id);
+                    }
+                }
+            }
+        }
+    }
+    surviving
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn prune_application_releases(
     storage: &ApplicationReleaseStorage,
     runtime_root: &Path,
+    project_ref: &str,
+    application_id: &str,
+    retain_release_ids: &[String],
+    retain_activation_ids: Option<&[String]>,
+    keep: usize,
+    dry_run: bool,
+) -> Result<ApplicationReleasePruneReceipt, String> {
+    prune_application_releases_with_cache(
+        storage,
+        runtime_root,
+        None,
+        project_ref,
+        application_id,
+        retain_release_ids,
+        retain_activation_ids,
+        keep,
+        dry_run,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prune_application_releases_with_cache(
+    storage: &ApplicationReleaseStorage,
+    runtime_root: &Path,
+    derived_cache_root: Option<&Path>,
     project_ref: &str,
     application_id: &str,
     retain_release_ids: &[String],
@@ -690,6 +781,19 @@ pub fn prune_application_releases(
         pruned_runtime_activation_ids.sort();
     }
 
+    let pruned_derived_cache_keys = if let Some(cache_root) = derived_cache_root {
+        let pruned_set: BTreeSet<String> = pruned_release_ids.iter().cloned().collect();
+        let surviving_objects = collect_surviving_object_ids_across_storage(
+            storage.base_dir(),
+            project_ref,
+            application_id,
+            &pruned_set,
+        );
+        prune_stage2_derived_cache(cache_root, &surviving_objects, dry_run)?
+    } else {
+        Vec::new()
+    };
+
     kept_release_ids.sort();
     pruned_release_ids.sort();
 
@@ -700,6 +804,7 @@ pub fn prune_application_releases(
         kept_release_ids,
         pruned_release_ids,
         pruned_runtime_activation_ids,
+        pruned_derived_cache_keys,
     })
 }
 
@@ -733,6 +838,7 @@ mod tests {
             environment_id: "staging".to_owned(),
             bun_version: Some("1.5.0".to_owned()),
             ports: BTreeMap::from([("api".to_owned(), 23488)]),
+            delivery_tiers: BTreeMap::new(),
         }
     }
 

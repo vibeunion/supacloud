@@ -17,6 +17,8 @@ pub mod c2pa;
 #[cfg(feature = "icc")]
 pub mod icc;
 #[cfg(feature = "onnx")]
+mod candle_models;
+#[cfg(feature = "onnx")]
 pub mod onnx;
 #[cfg(feature = "pdf")]
 pub mod pdf;
@@ -153,12 +155,16 @@ pub fn optional_feature_status() -> Vec<serde_json::Value> {
         OptionalFeatureStatus {
             name: "pdf",
             enabled: cfg!(feature = "pdf"),
-            owner: "pdfium dynamic FFI adapter",
+            owner: if cfg!(feature = "pdfium") {
+                "hayro + pdfium adapter"
+            } else {
+                "hayro pure-Rust adapter"
+            },
         },
         OptionalFeatureStatus {
             name: "onnx",
             enabled: cfg!(feature = "onnx"),
-            owner: "ort adapter",
+            owner: "candle pure-Rust safetensors adapter",
         },
         OptionalFeatureStatus {
             name: "c2pa",

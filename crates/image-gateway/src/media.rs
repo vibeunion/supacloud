@@ -1644,7 +1644,16 @@ fn detect_cjk_fonts() -> bool {
 pub fn probe_media_environment(config: &ImgproxyConfig) -> serde_json::Value {
     let lib_path =
         (!config.pdfium_library_path.is_empty()).then_some(config.pdfium_library_path.as_str());
+    let pdfium_compiled = supacloud_image_core::pdf::is_pdfium_compiled();
+    let pdf_engine = if pdfium_compiled && lib_path.is_some() {
+        "pdfium"
+    } else {
+        "hayro"
+    };
     serde_json::json!({
+        "hayro_available": true,
+        "pdfium_compiled": pdfium_compiled,
+        "pdf_engine": pdf_engine,
         "pdfium_available": supacloud_image_core::pdf::is_pdfium_available(lib_path),
         "pdftocairo_available": command_in_path(&config.pdf_renderer_path),
         "pdfinfo_available": command_in_path(&config.pdf_info_path),
@@ -1915,5 +1924,38 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.status.as_u16(), 503);
         assert_eq!(err.retry_after_secs, Some(2));
+    }
+
+    #[cfg(not(feature = "pdfium"))]
+    #[tokio::test]
+    async fn pdf_uses_hayro_when_legacy_pdfium_path_is_configured_without_pdfium_feature() {
+        let minimal_pdf = b"%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >> endobj\n\
+4 0 obj << /Length 26 >> stream\n0.9 0.1 0.1 rg 0 0 72 72 re f\nendstream endobj\n\
+xref\n0 5\n\
+0000000000 65535 f \n\
+0000000009 00000 n \n\
+0000000058 00000 n \n\
+0000000115 00000 n \n\
+0000000196 00000 n \n\
+trailer << /Size 5 /Root 1 0 R >>\n\
+startxref\n271\n%%EOF\n";
+        let config = ImgproxyConfig {
+            pdfium_library_path: "/opt/supacloud/media-tools/lib/libpdfium.so".to_string(),
+            ..ImgproxyConfig::default()
+        };
+        let sem = Arc::new(Semaphore::new(2));
+
+        let meta = inspect_pdf(minimal_pdf.to_vec(), &config, &sem)
+            .await
+            .expect("hayro inspect_pdf with legacy IMGPROXY_PDFIUM_LIBRARY_PATH");
+        assert_eq!(meta.pages, 1);
+
+        let png = render_pdf_page(minimal_pdf.to_vec(), 1, 72, &config, &sem)
+            .await
+            .expect("hayro render_pdf_page with legacy IMGPROXY_PDFIUM_LIBRARY_PATH");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

@@ -22,6 +22,7 @@ pub mod release_routes;
 pub mod runtime_routes;
 pub mod saga_engine;
 pub mod server;
+pub mod stage2_derivation;
 pub mod sveltekit_runtime;
 pub mod systemd_broker;
 pub mod systemd_templates;

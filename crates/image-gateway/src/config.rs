@@ -105,6 +105,7 @@ pub struct ImgproxyConfig {
     pub object_detection_classes_path: String,
     pub object_class_names: Vec<String>,
     pub object_class_weights: Vec<f64>,
+    pub classification_net_type: String,
     pub classification_net_size: u32,
     pub classification_threshold: f32,
     pub classification_normalization: String,
@@ -217,7 +218,7 @@ impl Default for ImgproxyConfig {
             enforce_avif: false,
             preserve_hdr: false,
             enable_onnx: false,
-            object_detection_net_type: "yolox".to_string(),
+            object_detection_net_type: "yolov8".to_string(),
             object_detection_net_size: 416,
             object_detection_nms_threshold: 0.4,
             object_detection_swap_rb: false,
@@ -229,10 +230,11 @@ impl Default for ImgproxyConfig {
             object_detection_classes_path: String::new(),
             object_class_names: Vec::new(),
             object_class_weights: Vec::new(),
+            classification_net_type: "auto".to_string(),
             classification_net_size: 224,
             classification_threshold: 0.5,
-            classification_normalization: "none".to_string(),
-            classification_layout: "nhwc".to_string(),
+            classification_normalization: "imagenet".to_string(),
+            classification_layout: "nchw".to_string(),
             classification_output_type: "auto".to_string(),
             classification_classes_path: String::new(),
             classification_class_names: Vec::new(),
@@ -715,7 +717,7 @@ impl ImgproxyConfig {
             enforce_avif: bool_env("IMGPROXY_ENFORCE_AVIF", false),
             preserve_hdr: bool_env("IMGPROXY_PRESERVE_HDR", false),
             enable_onnx,
-            object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolox")
+            object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolov8")
                 .to_ascii_lowercase(),
             object_detection_net_size: int_env(
                 "IMGPROXY_OBJECT_DETECTION_NET_SIZE",
@@ -748,13 +750,18 @@ impl ImgproxyConfig {
             object_detection_classes_path,
             object_class_names,
             object_class_weights,
+            classification_net_type: env_str("IMGPROXY_CLASSIFICATION_NET_TYPE", "auto")
+                .to_ascii_lowercase(),
             classification_net_size: int_env("IMGPROXY_CLASSIFICATION_NET_SIZE", 224)
                 .clamp(16, 4096) as u32,
             classification_threshold: (float_env("IMGPROXY_CLASSIFICATION_THRESHOLD", 0.5) as f32)
                 .clamp(0.0, 1.0),
-            classification_normalization: env_str("IMGPROXY_CLASSIFICATION_NORMALIZATION", "none")
-                .to_ascii_lowercase(),
-            classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nhwc")
+            classification_normalization: env_str(
+                "IMGPROXY_CLASSIFICATION_NORMALIZATION",
+                "imagenet",
+            )
+            .to_ascii_lowercase(),
+            classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nchw")
                 .to_ascii_lowercase(),
             classification_output_type: env_str("IMGPROXY_CLASSIFICATION_OUTPUT_TYPE", "auto")
                 .to_ascii_lowercase(),
@@ -846,20 +853,37 @@ impl ImgproxyConfig {
         }
         if !matches!(
             config.object_detection_net_type.as_str(),
-            "yolox"
-                | "yolov4"
-                | "yolov5"
-                | "yolov6"
-                | "yolov7"
-                | "yolov8"
-                | "yolov9"
-                | "yolov10"
-                | "yolov11"
-                | "yolo-nas"
+            "auto" | "yolov8" | "yolov8n" | "yolov8s" | "yolov8m" | "yolov8l" | "yolov8x"
         ) {
             return Err(ImgproxyConfigError(format!(
-                "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {}",
+                "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {} (expected auto, yolov8, yolov8n, yolov8s, yolov8m, yolov8l, or yolov8x)",
                 config.object_detection_net_type
+            )));
+        }
+        if !matches!(
+            config.classification_net_type.as_str(),
+            "auto"
+                | "resnet"
+                | "resnet18"
+                | "resnet34"
+                | "resnet50"
+                | "resnet101"
+                | "resnet152"
+                | "convnext"
+                | "convnext-atto"
+                | "convnext-femto"
+                | "convnext-pico"
+                | "convnext-nano"
+                | "convnext-tiny"
+                | "convnext-small"
+                | "convnext-base"
+                | "convnext-large"
+                | "convnext-xlarge"
+                | "convnext-huge"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_NET_TYPE: {}",
+                config.classification_net_type
             )));
         }
         if !matches!(
@@ -958,11 +982,15 @@ mod tests {
     #[test]
     fn default_onnx_preprocess_and_confidence_match_env_defaults() {
         let default = ImgproxyConfig::default();
+        assert_eq!(default.object_detection_net_type, "yolov8");
         assert_eq!(default.object_detection_confidence, 0.2);
         assert_eq!(default.object_detection_normalization, "half");
         assert_eq!(default.object_detection_layout, "nchw");
         assert!(!default.object_detection_letterbox);
         assert_eq!(default.object_detection_output_schema, "auto");
+        assert_eq!(default.classification_net_type, "auto");
+        assert_eq!(default.classification_normalization, "imagenet");
+        assert_eq!(default.classification_layout, "nchw");
         assert_eq!(default.classification_output_type, "auto");
         assert_eq!(default.autoquality_dssim_max_dimension, 1024);
     }

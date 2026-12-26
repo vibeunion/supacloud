@@ -293,7 +293,10 @@ pub async fn get_legacy_auth_config(
         return resp;
     }
     match load_project_auth_settings(&state, &project_ref).await {
-        Ok(auth) => Json(legacy_auth_config_response(&auth)).into_response(),
+        Ok(auth) => crate::vertical_domains::with_deprecation_headers(
+            Json(legacy_auth_config_response(&auth)).into_response(),
+            &format!("/v1/projects/{project_ref}/auth/config"),
+        ),
         Err(resp) => resp,
     }
 }
@@ -362,7 +365,10 @@ pub async fn patch_legacy_auth_config(
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
     }
-    Json(legacy_auth_config_response(&merged_value)).into_response()
+    crate::vertical_domains::with_deprecation_headers(
+        Json(legacy_auth_config_response(&merged_value)).into_response(),
+        &format!("/v1/projects/{project_ref}/auth/config"),
+    )
 }
 
 pub async fn list_auth_providers(

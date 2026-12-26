@@ -1,3 +1,7 @@
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::process::ExitCode;
 
 use supacloud_image_gateway::config::ImgproxyConfig;
@@ -25,6 +29,13 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if !config.pdfium_library_path.is_empty() && !supacloud_image_core::pdf::is_pdfium_compiled() {
+        tracing::warn!(
+            pdfium_library_path = %config.pdfium_library_path,
+            "IMGPROXY_PDFIUM_LIBRARY_PATH is set, but this binary was built without the optional `pdfium` feature; built-in pure-Rust hayro will be used for PDF rendering and the unused variable can be removed from /etc/supabase/image-service.env"
+        );
+    }
 
     let router = match build_router(config) {
         Ok(r) => r,

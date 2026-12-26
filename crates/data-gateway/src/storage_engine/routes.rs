@@ -324,6 +324,8 @@ pub(super) async fn handle_bucket_routes(
                         None,
                     ));
                     let _ = tokio::fs::create_dir_all(dir).await;
+                } else {
+                    ensure_tenant_s3_bucket(state, project_ref).await;
                 }
                 Json(json!({ "name": name })).into_response()
             }
@@ -475,26 +477,46 @@ pub(super) async fn handle_list_objects(
                     Err(resp) => return resp,
                 }
             };
-            let target_dir = state.storage_cfg.mount_point.join(tenant_fs_rel_path(
-                project_ref,
-                bucket,
-                sub.as_deref(),
-            ));
+            let mut seen = std::collections::BTreeSet::new();
             let mut items = Vec::new();
-            if let Ok(mut rd) = tokio::fs::read_dir(&target_dir).await {
-                while let Ok(Some(entry)) = rd.next_entry().await {
-                    if let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) {
-                        if let Some(ref s) = input.search {
-                            if !name.contains(s) {
+            for tenant_dir in crate::storage_plane::tenant_storage_dir_candidates(project_ref) {
+                let mut target_dir = state.storage_cfg.mount_point.join(tenant_dir).join(bucket);
+                if let Some(ref s) = sub {
+                    target_dir.push(s);
+                }
+                let Ok(dir_meta) = tokio::fs::symlink_metadata(&target_dir).await else {
+                    continue;
+                };
+                if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+                    continue;
+                }
+                if let Ok(mut rd) = tokio::fs::read_dir(&target_dir).await {
+                    while let Ok(Some(entry)) = rd.next_entry().await {
+                        let Ok(ft) = entry.file_type().await else {
+                            continue;
+                        };
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        if let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) {
+                            if name.starts_with(".tmp-") {
                                 continue;
                             }
+                            if let Some(ref s) = input.search {
+                                if !name.contains(s) {
+                                    continue;
+                                }
+                            }
+                            if !seen.insert(name.clone()) {
+                                continue;
+                            }
+                            let len = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+                            items.push(json!({
+                                "id": Uuid::new_v4().to_string(),
+                                "name": name,
+                                "metadata": { "size": len },
+                            }));
                         }
-                        let len = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
-                        items.push(json!({
-                            "id": Uuid::new_v4().to_string(),
-                            "name": name,
-                            "metadata": { "size": len },
-                        }));
                     }
                 }
             }

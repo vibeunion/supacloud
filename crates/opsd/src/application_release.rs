@@ -2,6 +2,7 @@
 //! and deployment evidence storage in Rust.
 
 use crate::frontend_release::{canonical_json, is_uuid_v4, now_iso_millis, sha256_hex};
+use crate::stage2_derivation::ApplicationDeliveryTier;
 use crate::tar_zst::is_lower_hex_sha256;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1425,6 +1426,34 @@ fn validate_active_record_value(
     let (p, a, e, act) = extract_active_scope(val)?;
     if p != expected_project || a != expected_app || e != expected_env || !is_uuid_v4(&act) {
         return Err("APPLICATION_ACTIVE_INVALID".to_owned());
+    }
+    if let Some(dt_val) = val.pointer("/runtime/deliveryTiers") {
+        let Some(dt_obj) = dt_val.as_object() else {
+            return Err("APPLICATION_ACTIVE_INVALID".to_owned());
+        };
+        let declared_targets: Option<BTreeSet<&str>> = val
+            .pointer("/runtime/release/targets")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.get("name").and_then(Value::as_str))
+                    .collect()
+            });
+        for (target_name, tier_val) in dt_obj {
+            if !is_valid_target_name(target_name)
+                || tier_val
+                    .as_str()
+                    .and_then(ApplicationDeliveryTier::parse)
+                    .is_none()
+            {
+                return Err("APPLICATION_ACTIVE_INVALID".to_owned());
+            }
+            if let Some(ref targets_set) = declared_targets {
+                if !targets_set.contains(target_name.as_str()) {
+                    return Err("APPLICATION_ACTIVE_INVALID".to_owned());
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -26,3 +26,6 @@ pdfium-render = { workspace = true, optional = true }
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc.workspace = true

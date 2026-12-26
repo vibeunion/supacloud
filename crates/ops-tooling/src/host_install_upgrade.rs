@@ -24,6 +24,14 @@ use supacloud_opsd::privileged_helpers::{
 use uuid::Uuid;
 
 pub const DEFAULT_INSTALL_CONFIG_FILE: &str = "/etc/supabase/install.env";
+pub const PLATFORMD_CANONICAL_BINARY: &str = "supacloud-platformd";
+pub const MULTICALL_OPTIONAL_ALIASES: &[&str] = &[
+    "supacloud-opsd",
+    "supacloud-data-gateway",
+    "supacloud-worker-supervisor",
+    "supacloud-jit-gateway",
+];
+pub const DEFAULT_WEB_CONSOLE_ROOT: &str = "/opt/supacloud/web-console";
 
 pub const INSTALL_INPUT_KEYS: &[&str] = &[
     "SUPACLOUD_DEPLOYMENT_PROFILE",
@@ -49,18 +57,23 @@ pub const INSTALL_INPUT_KEYS: &[&str] = &[
     "PIGSTY_CONFIG_TEMPLATE",
     "SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK",
     "SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE",
+    "STORAGE_TYPE",
+    "STORAGE_MOUNT_POINT",
+    "JUICEFS_BACKEND_MODE",
     "S3_STORAGE_TYPE",
     "JUICEFS_BACKEND",
     "S3_ENDPOINT",
     "S3_PROTOCOL",
     "S3_REGION",
     "S3_BUCKET",
+    "S3_PREFIX",
     "S3_ACCESS_KEY",
     "S3_SECRET_KEY",
     "S3_FORCE_PATH_STYLE",
     "EXTERNAL_S3_ENDPOINT",
     "EXTERNAL_S3_REGION",
     "EXTERNAL_S3_BUCKET",
+    "EXTERNAL_S3_PREFIX",
     "EXTERNAL_S3_ACCESS_KEY",
     "EXTERNAL_S3_SECRET_KEY",
     "EDGE_RUNTIME",
@@ -309,7 +322,7 @@ fn host_arch_suffix() -> &'static str {
     if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
-        "x64"
+        "amd64"
     }
 }
 
@@ -344,6 +357,202 @@ pub fn verify_backup_privilege_drop_preflight() -> Result<(), String> {
         return Err("40-management-privilege.conf must be a regular file".to_owned());
     }
     Ok(())
+}
+
+fn atomic_install_file(source: &Path, target: &Path, run_id: &str) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Target path has no parent directory: {}", target.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("Target path has invalid file name: {}", target.display()))?;
+    let staged = parent.join(format!(".{name}.new-{run_id}"));
+    let _ = fs::remove_file(&staged);
+    let res = (|| -> Result<(), String> {
+        fs::copy(source, &staged).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        fs::rename(&staged, target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    res
+}
+
+fn atomic_hardlink_or_copy(source: &Path, target: &Path, run_id: &str) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Target path has no parent directory: {}", target.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("Target path has invalid file name: {}", target.display()))?;
+    let staged = parent.join(format!(".{name}.new-{run_id}"));
+    let _ = fs::remove_file(&staged);
+    let res = (|| -> Result<(), String> {
+        if fs::hard_link(source, &staged).is_err() {
+            fs::copy(source, &staged).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        fs::rename(&staged, target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    res
+}
+
+pub fn activate_platformd_multicall_binaries(
+    bin_dir: &Path,
+    source_mgmt_bin: &Path,
+    extra_aliases: &[&str],
+    run_id: &str,
+) -> Result<Vec<String>, String> {
+    validate_elf_binary_artifact(source_mgmt_bin)?;
+    let platformd_target = bin_dir.join(PLATFORMD_CANONICAL_BINARY);
+    atomic_install_file(source_mgmt_bin, &platformd_target, run_id)?;
+    let mut updated = vec![PLATFORMD_CANONICAL_BINARY.to_owned()];
+
+    let supacloud_target = bin_dir.join("supacloud");
+    atomic_hardlink_or_copy(&platformd_target, &supacloud_target, run_id)?;
+    updated.push("supacloud".to_owned());
+
+    for &alias in MULTICALL_OPTIONAL_ALIASES {
+        let alias_target = bin_dir.join(alias);
+        if alias_target.exists() || extra_aliases.contains(&alias) {
+            atomic_hardlink_or_copy(&platformd_target, &alias_target, run_id)?;
+            updated.push(alias.to_owned());
+        }
+    }
+    Ok(updated)
+}
+
+pub fn activate_edge_runtime_binary(
+    bin_dir: &Path,
+    source_edge_bin: &Path,
+    run_id: &str,
+) -> Result<(), String> {
+    validate_elf_binary_artifact(source_edge_bin)?;
+    atomic_install_file(
+        source_edge_bin,
+        &bin_dir.join("supacloud-edge-runtime"),
+        run_id,
+    )
+}
+
+fn validate_web_console_archive_entries(archive_path: &Path) -> Result<(), String> {
+    let list_out = Command::new("tar")
+        .args(["-tzf"])
+        .arg(archive_path)
+        .output()
+        .map_err(|e| format!("Failed to inspect Web Console archive: {e}"))?;
+    if !list_out.status.success() {
+        return Err("Web Console archive is not a readable gzip tarball".to_owned());
+    }
+    let entries_raw = String::from_utf8_lossy(&list_out.stdout);
+    let mut has_any = false;
+    let mut has_index_html = false;
+    for line in entries_raw.lines() {
+        let entry = line.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        has_any = true;
+        if entry.starts_with('/') || entry.split('/').any(|seg| seg == "..") {
+            return Err(format!(
+                "Web Console archive contains an unsafe path: {entry}"
+            ));
+        }
+        if entry == "index.html" || entry == "./index.html" || entry.ends_with("/index.html") {
+            has_index_html = true;
+        }
+    }
+    if !has_any || !has_index_html {
+        return Err("Web Console archive is invalid or does not contain index.html".to_owned());
+    }
+
+    let verbose_out = Command::new("tar")
+        .args(["-tvzf"])
+        .arg(archive_path)
+        .output()
+        .map_err(|e| format!("Failed to inspect Web Console archive entry types: {e}"))?;
+    if !verbose_out.status.success() {
+        return Err("Failed to inspect Web Console archive entry types".to_owned());
+    }
+    for line in String::from_utf8_lossy(&verbose_out.stdout).lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let kind = line.chars().next().unwrap_or('?');
+        if kind != '-' && kind != 'd' {
+            return Err("Web Console archive contains links or special files".to_owned());
+        }
+    }
+    Ok(())
+}
+
+pub fn activate_web_console_archive(
+    web_console_root: &Path,
+    archive_path: &Path,
+    run_id: &str,
+) -> Result<PathBuf, String> {
+    validate_web_console_archive_entries(archive_path)?;
+    let releases_dir = web_console_root.join("releases");
+    fs::create_dir_all(&releases_dir).map_err(|e| e.to_string())?;
+    let release_dir = releases_dir.join(format!("upgrade-{run_id}"));
+    fs::create_dir_all(&release_dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    fs::set_permissions(&release_dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+
+    let extract_res = Command::new("tar")
+        .args(["--no-same-owner", "--no-same-permissions", "-xzf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(&release_dir)
+        .status()
+        .map_err(|e| e.to_string());
+    if !matches!(extract_res, Ok(status) if status.success()) {
+        let _ = fs::remove_dir_all(&release_dir);
+        return Err("Failed to extract Web Console archive".to_owned());
+    }
+
+    let index_path = release_dir.join("index.html");
+    let index_meta = fs::symlink_metadata(&index_path)
+        .map_err(|_| "Extracted Web Console release is missing index.html".to_owned())?;
+    if !index_meta.file_type().is_file() || index_meta.file_type().is_symlink() {
+        let _ = fs::remove_dir_all(&release_dir);
+        return Err("Extracted Web Console index.html must be a regular file".to_owned());
+    }
+
+    let current_path = web_console_root.join("current");
+    if let Ok(meta) = fs::symlink_metadata(&current_path) {
+        if !meta.file_type().is_symlink() {
+            let legacy_dir = releases_dir.join(format!("legacy-{run_id}"));
+            fs::rename(&current_path, &legacy_dir).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let next_link = web_console_root.join(format!(".current.next-{run_id}"));
+    let _ = fs::remove_file(&next_link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&release_dir, &next_link).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    return Err("Atomic Web Console symlink activation requires a Unix platform".to_owned());
+    if let Err(err) = fs::rename(&next_link, &current_path) {
+        let _ = fs::remove_file(&next_link);
+        return Err(err.to_string());
+    }
+    Ok(release_dir)
 }
 
 pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
@@ -462,22 +671,43 @@ pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
         .asset_paths
         .get(&mgmt_bin_name)
         .ok_or_else(|| "Verified management binary missing from asset map".to_owned())?;
-    let target_bin = Path::new("/usr/local/bin/supacloud");
-    let staged_bin = PathBuf::from(format!("/usr/local/bin/.supacloud.new-{run_id}"));
-    let _ = fs::remove_file(&staged_bin);
-    let platformd_host_bin = Path::new("/usr/local/bin/supacloud-platformd");
-    let hardlinked = if platformd_host_bin.is_file() && mgmt_asset.contains("supacloud-platformd") {
-        fs::hard_link(platformd_host_bin, &staged_bin).is_ok()
-    } else {
-        fs::hard_link(mgmt_asset, &staged_bin).is_ok()
+    let bin_dir = Path::new("/usr/local/bin");
+    let extra_aliases: Vec<&str> = MULTICALL_OPTIONAL_ALIASES
+        .iter()
+        .copied()
+        .filter(|alias| Path::new(&format!("/etc/systemd/system/{alias}.service")).exists())
+        .collect();
+    let updated_binaries = activate_platformd_multicall_binaries(
+        bin_dir,
+        Path::new(mgmt_asset),
+        &extra_aliases,
+        &run_id,
+    )?;
+
+    let web_console_release = match verified
+        .management
+        .asset_paths
+        .get("web-console-build.tar.gz")
+    {
+        Some(web_tar) => Some(
+            activate_web_console_archive(
+                Path::new(DEFAULT_WEB_CONSOLE_ROOT),
+                Path::new(web_tar),
+                &run_id,
+            )?
+            .to_string_lossy()
+            .into_owned(),
+        ),
+        None => None,
     };
-    if !hardlinked {
-        fs::copy(mgmt_asset, &staged_bin).map_err(|e| e.to_string())?;
+
+    if let Some(ref edge_rel) = verified.edge_runtime {
+        let edge_bin_name = format!("supacloud-edge-runtime-linux-{arch}");
+        let edge_asset = edge_rel.asset_paths.get(&edge_bin_name).ok_or_else(|| {
+            format!("Verified Edge Runtime binary {edge_bin_name} missing from asset map")
+        })?;
+        activate_edge_runtime_binary(bin_dir, Path::new(edge_asset), &run_id)?;
     }
-    #[cfg(unix)]
-    fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
-    fs::rename(&staged_bin, target_bin).map_err(|e| e.to_string())?;
 
     let _ = cleanup_embedded_privileged_helper_backup(&broker_spec, &mut broker_state, owner);
     let _ = cleanup_embedded_privileged_helper_backup(&launcher_spec, &mut launcher_state, owner);
@@ -490,6 +720,48 @@ pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
     if !restart.success() {
         return Err("Failed to restart supacloud.service after binary activation".to_owned());
     }
+    let mut restarted_services = vec!["supacloud".to_owned()];
+
+    for &svc in MULTICALL_OPTIONAL_ALIASES {
+        let is_active = Command::new("systemctl")
+            .args(["is-active", "--quiet", svc])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if is_active {
+            let status = Command::new("systemctl")
+                .args(["restart", svc])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!(
+                    "Failed to restart {svc}.service after binary activation"
+                ));
+            }
+            restarted_services.push(svc.to_owned());
+        }
+    }
+
+    if verified.edge_runtime.is_some() {
+        let edge_active = Command::new("systemctl")
+            .args(["is-active", "--quiet", "supacloud-edge-runtime"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if edge_active {
+            let status = Command::new("systemctl")
+                .args(["restart", "supacloud-edge-runtime"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(
+                    "Failed to restart supacloud-edge-runtime.service after binary activation"
+                        .to_owned(),
+                );
+            }
+            restarted_services.push("supacloud-edge-runtime".to_owned());
+        }
+    }
 
     println!(
         "{}",
@@ -497,6 +769,9 @@ pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
             "ok": true,
             "targetVersion": target_version,
             "backupId": safety_evidence.backup_id,
+            "updatedBinaries": updated_binaries,
+            "restartedServices": restarted_services,
+            "webConsoleRelease": web_console_release,
         }))
         .unwrap()
     );
@@ -538,5 +813,206 @@ mod tests {
         let mut bad = BTreeMap::new();
         bad.insert("PG_VERSION".to_owned(), "18\nINJECTED=1".to_owned());
         assert!(write_install_input_atomic(&env_path, &bad).is_err());
+    }
+
+    #[test]
+    fn host_arch_suffix_matches_release_asset_naming() {
+        let suffix = host_arch_suffix();
+        assert!(suffix == "amd64" || suffix == "arm64");
+        assert_ne!(suffix, "x64");
+    }
+
+    #[test]
+    fn activates_platformd_and_hardlinks_multicall_aliases_atomically() {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let source_elf = dir.path().join("supacloud-linux-amd64");
+        let new_payload = b"\x7fELF-new-platformd";
+        fs::write(&source_elf, new_payload).unwrap();
+
+        let opsd_existing = bin_dir.join("supacloud-opsd");
+        fs::write(&opsd_existing, b"\x7fELF-old-opsd").unwrap();
+
+        let edge_gw = bin_dir.join("supacloud-edge-gateway");
+        let edge_gw_old = b"\x7fELF-pingap-keep";
+        fs::write(&edge_gw, edge_gw_old).unwrap();
+
+        let updated = activate_platformd_multicall_binaries(
+            &bin_dir,
+            &source_elf,
+            &["supacloud-jit-gateway"],
+            "run1",
+        )
+        .expect("activation should succeed");
+
+        assert_eq!(
+            updated,
+            vec![
+                "supacloud-platformd",
+                "supacloud",
+                "supacloud-opsd",
+                "supacloud-jit-gateway",
+            ]
+        );
+        assert!(!bin_dir.join("supacloud-data-gateway").exists());
+        assert!(!bin_dir.join("supacloud-worker-supervisor").exists());
+        assert_eq!(fs::read(&edge_gw).unwrap(), edge_gw_old);
+
+        let platformd_path = bin_dir.join("supacloud-platformd");
+        assert_eq!(fs::read(&platformd_path).unwrap(), new_payload);
+        #[cfg(unix)]
+        {
+            let base_ino = fs::metadata(&platformd_path).unwrap().ino();
+            for name in ["supacloud", "supacloud-opsd", "supacloud-jit-gateway"] {
+                let p = bin_dir.join(name);
+                assert_eq!(fs::metadata(&p).unwrap().ino(), base_ino);
+                assert_eq!(fs::read(&p).unwrap(), new_payload);
+            }
+        }
+
+        let bad_file = dir.path().join("not-elf");
+        fs::write(&bad_file, b"plain-text").unwrap();
+        assert!(activate_platformd_multicall_binaries(&bin_dir, &bad_file, &[], "run2").is_err());
+        assert_eq!(fs::read(&platformd_path).unwrap(), new_payload);
+    }
+
+    #[test]
+    fn activates_edge_runtime_binary_atomically() {
+        let dir = tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let good_elf = dir.path().join("supacloud-edge-runtime-linux-amd64");
+        fs::write(&good_elf, b"\x7fELF-edge-runtime").unwrap();
+        activate_edge_runtime_binary(&bin_dir, &good_elf, "edge1").unwrap();
+        assert_eq!(
+            fs::read(bin_dir.join("supacloud-edge-runtime")).unwrap(),
+            b"\x7fELF-edge-runtime"
+        );
+
+        let bad_file = dir.path().join("bad-edge");
+        fs::write(&bad_file, b"not-elf").unwrap();
+        assert!(activate_edge_runtime_binary(&bin_dir, &bad_file, "edge2").is_err());
+        assert_eq!(
+            fs::read(bin_dir.join("supacloud-edge-runtime")).unwrap(),
+            b"\x7fELF-edge-runtime"
+        );
+    }
+
+    #[test]
+    fn activates_web_console_archive_and_rejects_unsafe_tarballs() {
+        let dir = tempdir().unwrap();
+        let web_root = dir.path().join("web-console");
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("index.html"), b"<html>v1</html>").unwrap();
+
+        let good_tar = dir.path().join("web-console-build.tar.gz");
+        let status = Command::new("tar")
+            .args(["-czf"])
+            .arg(&good_tar)
+            .args(["-C"])
+            .arg(&src_dir)
+            .arg("index.html")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // Fresh install.
+        let r1 = activate_web_console_archive(&web_root, &good_tar, "r1").unwrap();
+        assert_eq!(fs::read_link(web_root.join("current")).unwrap(), r1);
+        assert_eq!(
+            fs::read(web_root.join("current/index.html")).unwrap(),
+            b"<html>v1</html>"
+        );
+
+        // Existing symlink switch.
+        fs::write(src_dir.join("index.html"), b"<html>v2</html>").unwrap();
+        let good_tar_v2 = dir.path().join("web-console-v2.tar.gz");
+        assert!(Command::new("tar")
+            .args(["-czf"])
+            .arg(&good_tar_v2)
+            .args(["-C"])
+            .arg(&src_dir)
+            .arg("index.html")
+            .status()
+            .unwrap()
+            .success());
+        let r2 = activate_web_console_archive(&web_root, &good_tar_v2, "r2").unwrap();
+        assert_eq!(fs::read_link(web_root.join("current")).unwrap(), r2);
+        assert_eq!(
+            fs::read(web_root.join("current/index.html")).unwrap(),
+            b"<html>v2</html>"
+        );
+
+        // Legacy non-symlink current directory gets preserved under releases/.
+        let legacy_root = dir.path().join("web-console-legacy");
+        fs::create_dir_all(legacy_root.join("current")).unwrap();
+        fs::write(
+            legacy_root.join("current/index.html"),
+            b"<html>legacy</html>",
+        )
+        .unwrap();
+        let r3 = activate_web_console_archive(&legacy_root, &good_tar, "r3").unwrap();
+        assert_eq!(fs::read_link(legacy_root.join("current")).unwrap(), r3);
+        assert!(legacy_root.join("releases/legacy-r3/index.html").is_file());
+
+        // Missing index.html rejected.
+        let missing_dir = dir.path().join("missing-index");
+        fs::create_dir_all(&missing_dir).unwrap();
+        fs::write(missing_dir.join("other.html"), b"nope").unwrap();
+        let missing_tar = dir.path().join("missing.tar.gz");
+        assert!(Command::new("tar")
+            .args(["-czf"])
+            .arg(&missing_tar)
+            .args(["-C"])
+            .arg(&missing_dir)
+            .arg("other.html")
+            .status()
+            .unwrap()
+            .success());
+        assert!(activate_web_console_archive(&web_root, &missing_tar, "bad1").is_err());
+
+        // Symlink inside tarball rejected.
+        #[cfg(unix)]
+        {
+            let link_dir = dir.path().join("link-src");
+            fs::create_dir_all(&link_dir).unwrap();
+            fs::write(link_dir.join("index.html"), b"ok").unwrap();
+            std::os::unix::fs::symlink("/etc/passwd", link_dir.join("evil")).unwrap();
+            let link_tar = dir.path().join("link.tar.gz");
+            assert!(Command::new("tar")
+                .args(["-czf"])
+                .arg(&link_tar)
+                .args(["-C"])
+                .arg(&link_dir)
+                .args(["index.html", "evil"])
+                .status()
+                .unwrap()
+                .success());
+            assert!(activate_web_console_archive(&web_root, &link_tar, "bad2").is_err());
+        }
+
+        // Path traversal entry rejected.
+        let trav_tar = dir.path().join("trav.tar.gz");
+        let trav_root = dir.path().join("trav-root");
+        let trav_sub = trav_root.join("sub");
+        fs::create_dir_all(&trav_sub).unwrap();
+        fs::write(trav_root.join("index.html"), b"ok").unwrap();
+        assert!(Command::new("tar")
+            .args(["-P", "-czf"])
+            .arg(&trav_tar)
+            .args(["-C"])
+            .arg(&trav_sub)
+            .arg("../index.html")
+            .status()
+            .unwrap()
+            .success());
+        assert!(activate_web_console_archive(&web_root, &trav_tar, "bad3").is_err());
     }
 }

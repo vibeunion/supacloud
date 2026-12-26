@@ -79,3 +79,6 @@ percent-encoding.workspace = true
 libc.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc.workspace = true

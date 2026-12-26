@@ -15,21 +15,22 @@ use crate::storage_local::{
     stream_body_to_storage, validate_bucket_and_object, verify_storage_principal,
     with_storage_cors, LocalStorageState,
 };
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, head, options, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_dataplane_core::storage_helpers::{parse_tus_upload_metadata, ImageTransformSpec};
 use supacloud_dataplane_core::storage_protocol::{build_signed_upload_path, StorageSignedClaims};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 use uuid::Uuid;
 
 const TUS_VERSION: &str = "1.0.0";
@@ -97,10 +98,281 @@ async fn tus_options(State(state): State<Arc<LocalStorageState>>) -> Response {
     with_storage_cors(resp)
 }
 
+const TUS_STREAM_BUFFER_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedStandaloneTusMeta {
+    id: String,
+    raw_uuid: String,
+    role: String,
+    sub: Option<String>,
+    claims_json: String,
+    is_service_role: bool,
+    bucket: String,
+    object_name: String,
+    content_type: String,
+    cache_control: String,
+    upsert: bool,
+    total_size: u64,
+    offset: u64,
+    updated_at: u64,
+}
+
+fn is_safe_uuid_stem(raw_uuid: &str) -> bool {
+    !raw_uuid.is_empty()
+        && raw_uuid.len() <= 96
+        && raw_uuid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn standalone_meta_path(spool_path: &StdPath) -> PathBuf {
+    spool_path.with_extension("meta.json")
+}
+
+async fn persist_standalone_tus_meta(record: &StandaloneTusUpload) -> std::io::Result<()> {
+    let Some((raw_uuid, _)) = record.id.split_once('.') else {
+        return Ok(());
+    };
+    let meta_path = standalone_meta_path(&record.spool_path);
+    let Some(parent) = meta_path.parent() else {
+        return Ok(());
+    };
+    tokio::fs::create_dir_all(parent).await?;
+    let payload = serde_json::to_vec(&PersistedStandaloneTusMeta {
+        id: record.id.clone(),
+        raw_uuid: raw_uuid.to_owned(),
+        role: record.cred.role.clone(),
+        sub: record.cred.sub.clone(),
+        claims_json: record.cred.claims_json.clone(),
+        is_service_role: record.cred.is_service_role,
+        bucket: record.bucket.clone(),
+        object_name: record.object_name.clone(),
+        content_type: record.content_type.clone(),
+        cache_control: record.cache_control.clone(),
+        upsert: record.upsert,
+        total_size: record.total_size,
+        offset: record.offset,
+        updated_at: record.updated_at,
+    })
+    .map_err(std::io::Error::other)?;
+    let tmp_path = parent.join(format!(".{raw_uuid}.meta.tmp-{}", Uuid::new_v4()));
+    #[cfg(unix)]
+    let mut file = {
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true).mode(0o600);
+        opts.open(&tmp_path).await?
+    };
+    #[cfg(not(unix))]
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+    if let Err(e) = async {
+        file.write_all(&payload).await?;
+        file.sync_data().await?;
+        Ok::<(), std::io::Error>(())
+    }
+    .await
+    {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+    drop(file);
+    if let Err(e) = tokio::fs::rename(&tmp_path, &meta_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn remove_standalone_spool_and_meta(spool_path: &StdPath) {
+    let _ = tokio::fs::remove_file(spool_path).await;
+    let _ = tokio::fs::remove_file(standalone_meta_path(spool_path)).await;
+}
+
+pub fn hydrate_standalone_tus_uploads_sync(state: &LocalStorageState) {
+    let Ok(rd) = std::fs::read_dir(&state.tus_spool_dir) else {
+        return;
+    };
+    let now = now_epoch_secs();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(raw_uuid) = name_str.strip_suffix(".meta.json") else {
+            continue;
+        };
+        if !is_safe_uuid_stem(raw_uuid) {
+            continue;
+        }
+        let meta_path = state.tus_spool_dir.join(name_str);
+        let part_path = state.tus_spool_dir.join(format!("{raw_uuid}.part"));
+        let Ok(meta_stat) = std::fs::symlink_metadata(&meta_path) else {
+            continue;
+        };
+        let Ok(part_stat) = std::fs::symlink_metadata(&part_path) else {
+            continue;
+        };
+        if meta_stat.file_type().is_symlink()
+            || !meta_stat.is_file()
+            || part_stat.file_type().is_symlink()
+            || !part_stat.is_file()
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&meta_path) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<PersistedStandaloneTusMeta>(&bytes) else {
+            continue;
+        };
+        if meta.raw_uuid != raw_uuid || state.tus_uploads.contains_key(&meta.id) {
+            continue;
+        }
+        let Some((id_uuid, sig)) = meta.id.split_once('.') else {
+            continue;
+        };
+        if id_uuid != raw_uuid
+            || !state
+                .token_codec
+                .verify_signature(&format!("tus:{raw_uuid}"), sig)
+        {
+            continue;
+        }
+        if now.saturating_sub(meta.updated_at) >= TUS_UPLOAD_TTL_SECS {
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+            continue;
+        }
+        let mut part_len = part_stat.len();
+        if part_len > meta.total_size {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&part_path) {
+                let _ = f.set_len(meta.total_size);
+                part_len = meta.total_size;
+            }
+        }
+        let record = StandaloneTusUpload {
+            id: meta.id.clone(),
+            cred: ResolvedStandaloneCredential {
+                role: meta.role,
+                sub: meta.sub,
+                claims_json: meta.claims_json,
+                translated_jwt: String::new(),
+                is_service_role: meta.is_service_role,
+                apikey_kind: "persisted",
+            },
+            bucket: meta.bucket,
+            object_name: meta.object_name,
+            content_type: meta.content_type,
+            cache_control: meta.cache_control,
+            upsert: meta.upsert,
+            total_size: meta.total_size,
+            offset: part_len.min(meta.total_size),
+            spool_path: part_path,
+            updated_at: meta.updated_at,
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        state.tus_uploads.entry(meta.id).or_insert(record);
+    }
+}
+
+async fn stream_body_into_spool_at(
+    spool_path: &StdPath,
+    start_offset: u64,
+    total_size: u64,
+    max_chunk_bytes: u64,
+    body: Body,
+) -> Result<u64, Response> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(spool_path)
+        .await
+        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
+    file.set_len(start_offset)
+        .await
+        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
+    file.seek(std::io::SeekFrom::Start(start_offset))
+        .await
+        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "SpoolError", e.to_string()))?;
+
+    let mut writer = BufWriter::with_capacity(TUS_STREAM_BUFFER_BYTES, file);
+    let mut chunk_written = 0u64;
+    let mut stream = body.into_data_stream();
+    while let Some(next) = stream.next().await {
+        let chunk = match next {
+            Ok(c) => c,
+            Err(err) => {
+                let raw = writer.into_inner();
+                let _ = raw.set_len(start_offset).await;
+                let msg = err.to_string();
+                let status = if msg.to_ascii_lowercase().contains("length limit") {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return Err(storage_err(status, "StreamReadError", msg));
+            }
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        chunk_written = chunk_written.saturating_add(chunk.len() as u64);
+        if chunk_written > max_chunk_bytes {
+            let raw = writer.into_inner();
+            let _ = raw.set_len(start_offset).await;
+            return Err(storage_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "EntityTooLarge",
+                "TUS chunk exceeds maximum allowed chunk size",
+            ));
+        }
+        if start_offset.saturating_add(chunk_written) > total_size {
+            let raw = writer.into_inner();
+            let _ = raw.set_len(start_offset).await;
+            return Err(storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidInput",
+                "Chunk exceeds declared Upload-Length",
+            ));
+        }
+        if let Err(e) = writer.write_all(&chunk).await {
+            let raw = writer.into_inner();
+            let _ = raw.set_len(start_offset).await;
+            return Err(storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolWriteError",
+                e.to_string(),
+            ));
+        }
+    }
+    if let Err(e) = writer.flush().await {
+        let raw = writer.into_inner();
+        let _ = raw.set_len(start_offset).await;
+        return Err(storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolWriteError",
+            e.to_string(),
+        ));
+    }
+    let raw = writer.into_inner();
+    if let Err(e) = raw.sync_data().await {
+        let _ = raw.set_len(start_offset).await;
+        return Err(storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolWriteError",
+            e.to_string(),
+        ));
+    }
+    Ok(start_offset.saturating_add(chunk_written))
+}
+
 async fn tus_create(
     State(state): State<Arc<LocalStorageState>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     reclaim_expired_tus_uploads(&state, now_epoch_secs()).await;
 
@@ -192,39 +464,29 @@ async fn tus_create(
     let upload_id = format!("{raw_uuid}.{sig}");
     let spool_path = state.tus_spool_dir.join(format!("{raw_uuid}.part"));
 
-    let mut file = match tokio::fs::File::create(&spool_path).await {
-        Ok(f) => f,
-        Err(e) => {
-            return storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolError",
-                e.to_string(),
-            )
+    if let Err(e) = tokio::fs::File::create(&spool_path).await {
+        return storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolError",
+            e.to_string(),
+        );
+    }
+
+    let initial_offset = match stream_body_into_spool_at(
+        &spool_path,
+        0,
+        total_size,
+        TUS_PATCH_BODY_LIMIT_BYTES as u64,
+        body,
+    )
+    .await
+    {
+        Ok(off) => off,
+        Err(err_resp) => {
+            let _ = tokio::fs::remove_file(&spool_path).await;
+            return err_resp;
         }
     };
-
-    let mut initial_offset = 0u64;
-    if !body.is_empty() {
-        if body.len() as u64 > total_size {
-            let _ = tokio::fs::remove_file(&spool_path).await;
-            return storage_err(
-                StatusCode::BAD_REQUEST,
-                "InvalidInput",
-                "Initial TUS body exceeds Upload-Length",
-            );
-        }
-        if let Err(e) = file.write_all(&body).await {
-            let _ = tokio::fs::remove_file(&spool_path).await;
-            return storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolWriteError",
-                e.to_string(),
-            );
-        }
-        let _ = file.flush().await;
-        initial_offset = body.len() as u64;
-    }
-    drop(file);
 
     let record = StandaloneTusUpload {
         id: upload_id.clone(),
@@ -258,6 +520,14 @@ async fn tus_create(
             return resp;
         }
     } else {
+        if let Err(e) = persist_standalone_tus_meta(&record).await {
+            let _ = tokio::fs::remove_file(&spool_path).await;
+            return storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolWriteError",
+                e.to_string(),
+            );
+        }
         state.tus_uploads.insert(upload_id.clone(), record);
     }
 
@@ -315,6 +585,9 @@ fn verify_tus_capability_and_caller(
             "Invalid TUS upload capability signature",
         ));
     }
+    if !state.tus_uploads.contains_key(upload_id) {
+        hydrate_standalone_tus_uploads_sync(state);
+    }
     if extract_raw_token_from_headers_or_query(headers, None).is_some() {
         let caller = verify_storage_principal(headers, None, &state.secrets)?;
         if let Some(entry) = state.tus_uploads.get(upload_id) {
@@ -363,7 +636,7 @@ async fn tus_patch(
     State(state): State<Arc<LocalStorageState>>,
     Path(upload_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if let Err(resp) = verify_tus_capability_and_caller(&state, &upload_id, &headers) {
         return resp;
@@ -408,43 +681,39 @@ async fn tus_patch(
         );
     }
 
-    let new_offset = snapshot.offset.saturating_add(body.len() as u64);
-    if new_offset > snapshot.total_size {
-        return storage_err(
-            StatusCode::BAD_REQUEST,
-            "InvalidInput",
-            "Chunk exceeds declared Upload-Length",
-        );
+    if let Some(cl) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        if cl > TUS_PATCH_BODY_LIMIT_BYTES as u64 {
+            return storage_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "EntityTooLarge",
+                "TUS chunk exceeds maximum allowed chunk size",
+            );
+        }
+        if snapshot.offset.saturating_add(cl) > snapshot.total_size {
+            return storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidInput",
+                "Chunk exceeds declared Upload-Length",
+            );
+        }
     }
 
-    let mut file = match tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(&snapshot.spool_path)
-        .await
+    let new_offset = match stream_body_into_spool_at(
+        &snapshot.spool_path,
+        snapshot.offset,
+        snapshot.total_size,
+        TUS_PATCH_BODY_LIMIT_BYTES as u64,
+        body,
+    )
+    .await
     {
-        Ok(f) => f,
-        Err(e) => {
-            return storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolError",
-                e.to_string(),
-            )
-        }
+        Ok(off) => off,
+        Err(err_resp) => return err_resp,
     };
-    if file
-        .seek(std::io::SeekFrom::Start(snapshot.offset))
-        .await
-        .is_err()
-        || file.write_all(&body).await.is_err()
-        || file.flush().await.is_err()
-    {
-        return storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SpoolWriteError",
-            "Failed to append TUS chunk",
-        );
-    }
-    drop(file);
 
     if new_offset == snapshot.total_size {
         let commit_res = commit_staged_file_to_storage(
@@ -462,10 +731,13 @@ async fn tus_patch(
             return resp;
         }
         state.tus_uploads.remove(&upload_id);
-        let _ = tokio::fs::remove_file(&snapshot.spool_path).await;
+        remove_standalone_spool_and_meta(&snapshot.spool_path).await;
     } else if let Some(mut entry) = state.tus_uploads.get_mut(&upload_id) {
         entry.offset = new_offset;
         entry.updated_at = now_epoch_secs();
+        let updated = entry.clone();
+        drop(entry);
+        let _ = persist_standalone_tus_meta(&updated).await;
     }
 
     let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -485,7 +757,7 @@ async fn tus_delete(
         return resp;
     }
     if let Some((_, removed)) = state.tus_uploads.remove(&upload_id) {
-        let _ = tokio::fs::remove_file(&removed.spool_path).await;
+        remove_standalone_spool_and_meta(&removed.spool_path).await;
     }
     let mut resp = StatusCode::NO_CONTENT.into_response();
     tus_base_headers(&mut resp, state.max_object_bytes);
@@ -493,6 +765,7 @@ async fn tus_delete(
 }
 
 pub async fn reclaim_expired_tus_uploads(state: &LocalStorageState, now: u64) {
+    hydrate_standalone_tus_uploads_sync(state);
     let mut stale_paths = Vec::new();
     state.tus_uploads.retain(|_, item| {
         if now.saturating_sub(item.updated_at) >= TUS_UPLOAD_TTL_SECS {
@@ -503,7 +776,7 @@ pub async fn reclaim_expired_tus_uploads(state: &LocalStorageState, now: u64) {
         }
     });
     for p in stale_paths {
-        let _ = tokio::fs::remove_file(p).await;
+        remove_standalone_spool_and_meta(&p).await;
     }
 }
 

@@ -225,3 +225,72 @@ fn signed_transform_url_rejects_parameter_tampering_and_raw_object_downgrade() {
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn persisted_tus_upload_survives_restart_reconciles_offset_and_omits_plaintext_secrets() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let spool_dir = tmp.path().join("tus-spool");
+    tokio::fs::create_dir_all(&spool_dir).await.unwrap();
+
+    let upload_id = "proj1234567890abcdef_550e8400-e29b-41d4-a716-446655440000";
+    let spool_path = spool_dir.join(format!("{upload_id}.part"));
+    // Write 6 bytes to disk while metadata crashed at offset=4 in "writing" state.
+    tokio::fs::write(&spool_path, b"hello ").await.unwrap();
+
+    let now = now_epoch_secs();
+    let mut upload = test_tus_upload(upload_id, spool_path.clone(), now);
+    upload.total_size = 11;
+    upload.offset = 4;
+    upload.state = "writing".to_owned();
+    upload.authorization = Some("Bearer top-secret-user-jwt".to_owned());
+    upload.apikey = Some("sb_secret_do_not_persist".to_owned());
+
+    persist_tus_upload_meta(&upload).await.unwrap();
+    let meta_path = meta_path_for_spool_path(&spool_path);
+    let raw_meta = tokio::fs::read_to_string(&meta_path).await.unwrap();
+    assert!(!raw_meta.contains("top-secret-user-jwt"));
+    assert!(!raw_meta.contains("sb_secret_do_not_persist"));
+
+    // Simulate process restart with a fresh empty DashMap pointing to the durable spool dir.
+    let mut restarted = StorageCompatState::new(b"restart-tus-secret".to_vec(), 1024);
+    restarted.tus_spool_dir = spool_dir;
+    let count = restarted.hydrate_persisted_uploads_sync(false, now + 5);
+    assert_eq!(count, 1);
+
+    let recovered = restarted
+        .tus_uploads
+        .get(upload_id)
+        .expect("persisted TUS session must hydrate across restart");
+    assert_eq!(recovered.offset, 6, "offset must reconcile to actual .part byte length");
+    assert_eq!(recovered.total_size, 11);
+    assert_eq!(recovered.state, "pending", "crashed writing state must reset to pending");
+    assert!(recovered.authorization.is_none());
+    assert!(recovered.apikey.is_none());
+}
+
+#[tokio::test]
+async fn cleanup_reclaims_persisted_expired_tus_meta_and_part_after_restart() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let spool_dir = tmp.path().join("tus-spool");
+    tokio::fs::create_dir_all(&spool_dir).await.unwrap();
+
+    let now = now_epoch_secs();
+    let stale_id = "proj1234567890abcdef_11111111-2222-3333-4444-555555555555";
+    let stale_part = spool_dir.join(format!("{stale_id}.part"));
+    tokio::fs::write(&stale_part, b"partial").await.unwrap();
+    let stale_upload = test_tus_upload(stale_id, stale_part.clone(), now.saturating_sub(300));
+    persist_tus_upload_meta(&stale_upload).await.unwrap();
+    let stale_meta = meta_path_for_spool_path(&stale_part);
+    assert!(stale_meta.exists());
+
+    // Restart with empty DashMap; cleanup must hydrate .meta.json and remove both .part and .meta.json.
+    let mut restarted = StorageCompatState::new(b"cleanup-restart-secret".to_vec(), 1024);
+    restarted.tus_spool_dir = spool_dir;
+    restarted.tus_upload_ttl_secs = 60;
+
+    let report = restarted.cleanup_expired_storage_state(now).await;
+    assert_eq!(report.expired_uploads, 1);
+    assert_eq!(report.removed_spool_files, 1);
+    assert!(!stale_part.exists());
+    assert!(!stale_meta.exists());
+}

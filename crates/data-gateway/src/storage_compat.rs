@@ -4,14 +4,13 @@
 //! (with disk-spilled chunks + upstream flush on completion), stateless HMAC signed
 //! download/upload URLs, and S3 compatible streaming routing.
 
-use crate::gateway::enforce_storage_object_quota;
 use crate::sdk_proxy::read_tenant_jwt_for_role;
 use crate::server::{
     map_gateway_err, resolve_project_ref_header, storage_principal, DataGatewayState,
 };
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use dashmap::DashMap;
@@ -29,8 +28,14 @@ use supacloud_dataplane_core::storage_protocol::{
 use supacloud_runtime_core::proxy_stream::{
     append_upstream_response_headers, sanitize_proxy_request_headers,
 };
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-use uuid::Uuid;
+
+#[path = "storage_compat_tus.rs"]
+mod tus;
+pub use tus::{tus_create, tus_delete, tus_head, tus_options, tus_patch};
+#[cfg(test)]
+use tus::{
+    meta_path_for_spool_path, parse_tus_metadata, persist_tus_upload_meta, TusWriteLeaseGuard,
+};
 
 const TUS_VERSION: &str = "1.0.0";
 /// Maximum bytes accepted by a single TUS `PATCH` request (64 MiB).
@@ -143,18 +148,16 @@ impl StorageCompatState {
             "SUPACLOUD_TUS_CLEANUP_INTERVAL_SECS",
             DEFAULT_TUS_CLEANUP_INTERVAL_SECS,
         );
-        if let Some(dir) =
-            std::env::var_os("SUPACLOUD_TUS_SPOOL_DIR").filter(|value| !value.is_empty())
-        {
-            state.tus_spool_dir = PathBuf::from(dir);
-        }
+        state.tus_spool_dir = tus::resolve_default_tus_spool_dir();
+        state.hydrate_persisted_uploads_sync(false, now_epoch_secs());
         state
     }
 
     /// Reclaims idle TUS spool files/uploads and expired signed URL records.
-    /// Orphan `.part` files left by a previous process are removed once older
-    /// than the configured TTL.
+    /// Hydrates any persisted `.meta.json` sessions first so valid sessions across
+    /// restarts are never misclassified as orphan `.part` files.
     pub async fn cleanup_expired_storage_state(&self, now: u64) -> StorageCleanupReport {
+        self.hydrate_persisted_uploads_sync(true, now);
         let ttl = self.tus_upload_ttl_secs;
         let mut report = StorageCleanupReport::default();
         let mut expired_paths = Vec::new();
@@ -168,12 +171,8 @@ impl StorageCompatState {
             }
         });
         for path in expired_paths {
-            match tokio::fs::remove_file(&path).await {
-                Ok(()) => report.removed_spool_files += 1,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    tracing::warn!(path = %path.display(), error = %err, "failed to remove expired TUS spool file");
-                }
+            if tus::remove_tus_spool_and_meta(&path).await {
+                report.removed_spool_files += 1;
             }
         }
         self.signed_urls.retain(|_, record| {
@@ -193,18 +192,29 @@ impl StorageCompatState {
             }
         });
 
-        let active: HashSet<PathBuf> = self
+        let active_parts: HashSet<PathBuf> = self
             .tus_uploads
             .iter()
             .map(|entry| entry.spool_path.clone())
+            .collect();
+        let active_metas: HashSet<PathBuf> = active_parts
+            .iter()
+            .map(|p| tus::meta_path_for_spool_path(p))
             .collect();
         let Ok(mut entries) = tokio::fs::read_dir(&self.tus_spool_dir).await else {
             return report;
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("part")
-                || active.contains(&path)
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let is_part = path.extension().and_then(|ext| ext.to_str()) == Some("part");
+            let is_meta = name_str.ends_with(".meta.json") || name_str.contains(".meta.tmp-");
+            if (!is_part && !is_meta)
+                || active_parts.contains(&path)
+                || active_metas.contains(&path)
             {
                 continue;
             }
@@ -220,7 +230,11 @@ impl StorageCompatState {
                 continue;
             }
             match tokio::fs::remove_file(&path).await {
-                Ok(()) => report.removed_spool_files += 1,
+                Ok(()) => {
+                    if is_part {
+                        report.removed_spool_files += 1;
+                    }
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
                     tracing::warn!(path = %path.display(), error = %err, "failed to remove orphan TUS spool file");
@@ -333,461 +347,7 @@ fn apply_upstream_storage_auth(
     req
 }
 
-fn parse_tus_metadata(raw: &str) -> HashMap<String, String> {
-    supacloud_dataplane_core::storage_helpers::parse_tus_upload_metadata(raw)
-        .into_iter()
-        .collect()
-}
-
-struct TusWriteLeaseGuard<'a> {
-    compat: &'a StorageCompatState,
-    upload_id: String,
-    defused: bool,
-}
-
-impl<'a> TusWriteLeaseGuard<'a> {
-    fn new(compat: &'a StorageCompatState, upload_id: String) -> Self {
-        Self {
-            compat,
-            upload_id,
-            defused: false,
-        }
-    }
-
-    fn defuse(&mut self) {
-        self.defused = true;
-    }
-}
-
-impl Drop for TusWriteLeaseGuard<'_> {
-    fn drop(&mut self) {
-        if self.defused {
-            return;
-        }
-        if let Some(mut upload) = self.compat.tus_uploads.get_mut(&self.upload_id) {
-            if upload.state == "writing" || upload.state == "finalizing" {
-                upload.state = "pending".to_owned();
-            }
-        }
-    }
-}
-
-pub async fn tus_options(
-    State(state): State<Arc<DataGatewayState>>,
-    headers: HeaderMap,
-) -> Response {
-    let mut resp = Response::new(Body::empty());
-    *resp.status_mut() = StatusCode::NO_CONTENT;
-    let h = resp.headers_mut();
-    h.insert("Tus-Resumable", HeaderValue::from_static(TUS_VERSION));
-    h.insert("Tus-Version", HeaderValue::from_static(TUS_VERSION));
-    h.insert(
-        "Tus-Extension",
-        HeaderValue::from_static("creation,termination"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&state.storage_compat.max_tus_bytes.to_string()) {
-        h.insert("Tus-Max-Size", v);
-    }
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
-        if let Ok(v) = HeaderValue::from_str(origin) {
-            h.insert("access-control-allow-origin", v);
-        }
-        h.insert(
-            "access-control-allow-methods",
-            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"),
-        );
-        h.insert(
-            "access-control-allow-headers",
-            HeaderValue::from_static(
-                "tus-resumable, upload-length, upload-metadata, upload-offset, content-type, authorization, apikey, x-project-ref, x-supacloud-project-ref, x-supabase-project, x-upsert",
-            ),
-        );
-    }
-    resp
-}
-
-pub async fn tus_create(
-    State(state): State<Arc<DataGatewayState>>,
-    headers: HeaderMap,
-) -> Response {
-    let (project_ref, tenant, role) = match authenticate_storage_compat_request(&state, &headers) {
-        Ok(res) => res,
-        Err(resp) => return resp,
-    };
-
-    let upload_length = headers
-        .get("upload-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-    if upload_length == 0 {
-        return storage_error(
-            StatusCode::BAD_REQUEST,
-            "Upload-Length must be greater than 0",
-        );
-    }
-    if upload_length > state.storage_compat.max_tus_bytes {
-        return storage_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "TUS upload exceeds platform limit",
-        );
-    }
-    if let Err(err) = enforce_storage_object_quota(&tenant, Some(upload_length)) {
-        return map_gateway_err(err);
-    }
-
-    let metadata = headers
-        .get("upload-metadata")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let meta = parse_tus_metadata(metadata);
-    let bucket = meta
-        .get("bucketName")
-        .cloned()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "default".to_owned());
-    let object_name = meta
-        .get("objectName")
-        .cloned()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("upload-{}", now_epoch_secs()));
-    let content_type = meta
-        .get("contentType")
-        .cloned()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "application/octet-stream".to_owned());
-    let cache_control = meta
-        .get("cacheControl")
-        .cloned()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "3600".to_owned());
-    let upsert = headers
-        .get("x-upsert")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-
-    let object_name =
-        match crate::storage_engine::validate_bucket_and_key(&bucket, Some(&object_name)) {
-            Ok(Some(clean)) => clean,
-            Ok(None) => return storage_error(StatusCode::BAD_REQUEST, "Missing objectName"),
-            Err(resp) => return resp,
-        };
-    if state.storage_upstream_url.trim().is_empty() {
-        if let Err(resp) = crate::storage_engine::authorize_object_operation(
-            &state,
-            &project_ref,
-            role,
-            &headers,
-            &bucket,
-            &object_name,
-            true,
-            Some(upload_length),
-            Some(&content_type),
-        )
-        .await
-        {
-            return resp;
-        }
-    }
-
-    let upload_id = format!("{project_ref}_{}", Uuid::new_v4());
-    let spool_dir = &state.storage_compat.tus_spool_dir;
-    if let Err(err) = tokio::fs::create_dir_all(spool_dir).await {
-        return storage_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("Failed to prepare TUS spool directory: {err}"),
-        );
-    }
-    let spool_path = spool_dir.join(format!("{upload_id}.part"));
-    if let Err(err) = tokio::fs::File::create(&spool_path).await {
-        return storage_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("Failed to initialize TUS spool file: {err}"),
-        );
-    }
-
-    let now = now_epoch_secs();
-    state.storage_compat.tus_uploads.insert(
-        upload_id.clone(),
-        TusUpload {
-            id: upload_id.clone(),
-            project_ref,
-            role,
-            bucket,
-            object_name,
-            content_type,
-            cache_control,
-            upsert,
-            total_size: upload_length,
-            offset: 0,
-            spool_path,
-            authorization: headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned),
-            apikey: headers
-                .get("apikey")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned),
-            state: "pending".to_owned(),
-            created_at: now,
-            updated_at: now,
-        },
-    );
-    let mut resp = Response::new(Body::empty());
-    *resp.status_mut() = StatusCode::CREATED;
-    let h = resp.headers_mut();
-    h.insert("Tus-Resumable", HeaderValue::from_static(TUS_VERSION));
-    if let Ok(loc) = HeaderValue::from_str(&format!("/storage/v1/upload/resumable/{upload_id}")) {
-        h.insert("Location", loc);
-    }
-    resp
-}
-
-pub async fn tus_head(
-    State(state): State<Arc<DataGatewayState>>,
-    Path(upload_id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let (project_ref, _, _) = match authenticate_storage_compat_request(&state, &headers) {
-        Ok(res) => res,
-        Err(resp) => return resp,
-    };
-    let Some(upload) = state.storage_compat.tus_uploads.get(&upload_id) else {
-        return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-    };
-    if project_ref != upload.project_ref {
-        return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-    }
-    let mut resp = Response::new(Body::empty());
-    let h = resp.headers_mut();
-    h.insert("Tus-Resumable", HeaderValue::from_static(TUS_VERSION));
-    h.insert("Cache-Control", HeaderValue::from_static("no-store"));
-    if let Ok(v) = HeaderValue::from_str(&upload.offset.to_string()) {
-        h.insert("Upload-Offset", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&upload.total_size.to_string()) {
-        h.insert("Upload-Length", v);
-    }
-    resp
-}
-
-pub async fn tus_patch(
-    State(state): State<Arc<DataGatewayState>>,
-    Path(upload_id): Path<String>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let (project_ref, _, _) = match authenticate_storage_compat_request(&state, &headers) {
-        Ok(res) => res,
-        Err(resp) => return resp,
-    };
-    let (spool_path, current_offset, total_size) = {
-        let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) else {
-            return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-        };
-        if project_ref != upload.project_ref {
-            return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-        }
-        if upload.state == "writing" || upload.state == "finalizing" {
-            return storage_error(StatusCode::LOCKED, "Upload is busy");
-        }
-        if upload.state == "complete" {
-            return storage_error(StatusCode::CONFLICT, "Upload already completed");
-        }
-        let requested_offset = headers
-            .get("upload-offset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(upload.offset);
-        if requested_offset != upload.offset {
-            return storage_error(StatusCode::CONFLICT, "Upload-Offset mismatch");
-        }
-        let new_offset = upload.offset + body.len() as u64;
-        if new_offset > upload.total_size {
-            return storage_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Upload exceeded Upload-Length",
-            );
-        }
-        upload.state = "writing".to_owned();
-        upload.updated_at = now_epoch_secs();
-        (upload.spool_path.clone(), upload.offset, upload.total_size)
-    };
-
-    let mut lease_guard = TusWriteLeaseGuard::new(&state.storage_compat, upload_id.clone());
-
-    // Spill chunk to disk instead of buffering in process RAM.
-    let write_res: Result<(), std::io::Error> = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .open(&spool_path)
-            .await?;
-        file.seek(std::io::SeekFrom::Start(current_offset)).await?;
-        file.write_all(&body).await?;
-        file.flush().await?;
-        Ok(())
-    }
-    .await;
-
-    if let Err(err) = write_res {
-        return storage_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("Failed to write TUS chunk: {err}"),
-        );
-    }
-
-    let new_offset = current_offset + body.len() as u64;
-    let is_final = new_offset == total_size;
-
-    let finalize_meta =
-        if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-            upload.offset = new_offset;
-            if is_final {
-                upload.state = "finalizing".to_owned();
-                Some(upload.clone())
-            } else {
-                upload.state = "pending".to_owned();
-                None
-            }
-        } else {
-            None
-        };
-
-    if let Some(meta) = finalize_meta {
-        if state.storage_upstream_url.trim().is_empty() {
-            let mut saved_headers = HeaderMap::new();
-            if let Some(ref authz) = meta.authorization {
-                if let Ok(hv) = HeaderValue::from_str(authz) {
-                    saved_headers.insert(axum::http::header::AUTHORIZATION, hv);
-                }
-            }
-            if let Some(ref key) = meta.apikey {
-                if let Ok(hv) = HeaderValue::from_str(key) {
-                    saved_headers.insert(HeaderName::from_static("apikey"), hv);
-                }
-            }
-            match crate::storage_engine::store_uploaded_file_from_disk(
-                &state,
-                &meta.project_ref,
-                meta.role,
-                &saved_headers,
-                &meta.bucket,
-                &meta.object_name,
-                &meta.spool_path,
-                &meta.content_type,
-                &meta.cache_control,
-                meta.upsert,
-            )
-            .await
-            {
-                Ok(_) => {
-                    lease_guard.defuse();
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "complete".to_owned();
-                        upload.updated_at = now_epoch_secs();
-                    }
-                    let _ = tokio::fs::remove_file(&meta.spool_path).await;
-                }
-                Err(err_resp) => {
-                    return err_resp;
-                }
-            }
-        } else {
-            let upstream = state.storage_upstream_url.trim_end_matches('/');
-            let target = format!(
-                "{upstream}/storage/v1/object/{}/{}",
-                meta.bucket,
-                meta.object_name.trim_start_matches('/')
-            );
-            let file = match tokio::fs::File::open(&meta.spool_path).await {
-                Ok(f) => f,
-                Err(err) => {
-                    return storage_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &format!("Failed to open spooled TUS object: {err}"),
-                    );
-                }
-            };
-            let mut req = apply_upstream_storage_auth(
-                state.auth_admin.tenants_dir(),
-                state.http.post(&target),
-                &meta.project_ref,
-                meta.role,
-                meta.authorization.as_deref(),
-                meta.apikey.as_deref(),
-            )
-            .header("content-type", meta.content_type.as_str())
-            .body(reqwest::Body::from(file));
-            if meta.upsert {
-                req = req.header("x-upsert", "true");
-            }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    lease_guard.defuse();
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "complete".to_owned();
-                        upload.updated_at = now_epoch_secs();
-                    }
-                    let _ = tokio::fs::remove_file(&meta.spool_path).await;
-                }
-                Ok(resp) => {
-                    let code = StatusCode::from_u16(resp.status().as_u16())
-                        .unwrap_or(StatusCode::BAD_GATEWAY);
-                    let msg = resp
-                        .text()
-                        .await
-                        .unwrap_or_else(|_| "Upstream object persist failed".to_owned());
-                    return storage_error(code, &msg);
-                }
-                Err(_) => {
-                    return storage_error(
-                        StatusCode::BAD_GATEWAY,
-                        "Object storage upstream unavailable while finalizing TUS upload",
-                    );
-                }
-            }
-        }
-    } else {
-        lease_guard.defuse();
-    }
-
-    let mut resp = Response::new(Body::empty());
-    *resp.status_mut() = StatusCode::NO_CONTENT;
-    let h = resp.headers_mut();
-    h.insert("Tus-Resumable", HeaderValue::from_static(TUS_VERSION));
-    if let Ok(v) = HeaderValue::from_str(&new_offset.to_string()) {
-        h.insert("Upload-Offset", v);
-    }
-    resp
-}
-
-pub async fn tus_delete(
-    State(state): State<Arc<DataGatewayState>>,
-    Path(upload_id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let (project_ref, _, _) = match authenticate_storage_compat_request(&state, &headers) {
-        Ok(res) => res,
-        Err(resp) => return resp,
-    };
-    let spool_path = {
-        let Some(upload) = state.storage_compat.tus_uploads.get(&upload_id) else {
-            return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-        };
-        if project_ref != upload.project_ref {
-            return storage_error(StatusCode::NOT_FOUND, "Upload not found");
-        }
-        upload.spool_path.clone()
-    };
-    state.storage_compat.tus_uploads.remove(&upload_id);
-    let _ = tokio::fs::remove_file(spool_path).await;
-    let mut resp = Response::new(Body::empty());
-    *resp.status_mut() = StatusCode::NO_CONTENT;
-    resp.headers_mut()
-        .insert("Tus-Resumable", HeaderValue::from_static(TUS_VERSION));
-    resp
-}
+// TUS 1.0.0 persistence & constant-memory streaming handlers live in `storage_compat_tus.rs`.
 
 #[derive(Debug, Deserialize)]
 pub struct SignUrlBody {

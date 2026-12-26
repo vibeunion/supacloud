@@ -58,10 +58,13 @@ const EDGE_RUNTIME_ASSETS: &[&str] = &[
     "supacloud-edge-runtime-macos-arm64",
 ];
 
+const WEB_CONSOLE_ASSETS: &[&str] = &["SHA256SUMS", "web-console-build.tar.gz"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseComponent {
     ManagementApi,
     EdgeRuntime,
+    WebConsole,
 }
 
 impl ReleaseComponent {
@@ -69,6 +72,7 @@ impl ReleaseComponent {
         match self {
             Self::ManagementApi => "management-api",
             Self::EdgeRuntime => "edge-runtime",
+            Self::WebConsole => "web-console",
         }
     }
 
@@ -76,7 +80,10 @@ impl ReleaseComponent {
         match raw {
             "management-api" => Ok(Self::ManagementApi),
             "edge-runtime" => Ok(Self::EdgeRuntime),
-            _ => Err("--component must be management-api or edge-runtime".to_owned()),
+            "web-console" => Ok(Self::WebConsole),
+            _ => Err(
+                "--component must be management-api, edge-runtime, or web-console".to_owned(),
+            ),
         }
     }
 
@@ -84,6 +91,7 @@ impl ReleaseComponent {
         match self {
             Self::ManagementApi => MANAGEMENT_API_ASSETS,
             Self::EdgeRuntime => EDGE_RUNTIME_ASSETS,
+            Self::WebConsole => WEB_CONSOLE_ASSETS,
         }
     }
 
@@ -100,6 +108,7 @@ impl ReleaseComponent {
         match self {
             Self::ManagementApi => MANAGEMENT_BINARY_LIMIT,
             Self::EdgeRuntime => EDGE_RUNTIME_BINARY_LIMIT,
+            Self::WebConsole => WEB_CONSOLE_LIMIT,
         }
     }
 }
@@ -474,10 +483,31 @@ mod tests {
             package_json: git_dir.join("package.json"),
             assets_dir: assets,
             tag: "edge-runtime-v1.2.3".to_owned(),
-            source_commit: head,
-            git_workdir: Some(git_dir),
+            source_commit: head.clone(),
+            git_workdir: Some(git_dir.clone()),
         })
         .unwrap_err();
         assert!(err.contains("SHA256SUMS is not strict or sorted"));
+
+        let wc_assets = tmp.path().join("wc-assets");
+        fs::create_dir_all(&wc_assets).unwrap();
+        let wc_payload = b"web-console-tarball";
+        fs::write(wc_assets.join("web-console-build.tar.gz"), wc_payload).unwrap();
+        let wc_sha = hex::encode(Sha256::digest(wc_payload));
+        fs::write(
+            wc_assets.join("SHA256SUMS"),
+            format!("{wc_sha}  web-console-build.tar.gz\n"),
+        )
+        .unwrap();
+        let wc_out = write_release_manifest(&ReleaseManifestGeneratorOptions {
+            component: ReleaseComponent::parse("web-console").unwrap(),
+            package_json: git_dir.join("package.json"),
+            assets_dir: wc_assets,
+            tag: "web-console-v1.2.3".to_owned(),
+            source_commit: head,
+            git_workdir: Some(git_dir),
+        })
+        .unwrap();
+        assert!(wc_out.is_file());
     }
 }
