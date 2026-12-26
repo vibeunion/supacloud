@@ -155,8 +155,11 @@ EOF
     [[ "$(cat "$download_calls_file")" == "supacloud-data-gateway-linux-amd64" ]]
 
     missing_dst="$tmp/dist/supacloud-missing-linux-amd64"
-    ! supacloud_stage_release_asset_or_multicall_alias \
-        "$alias_release_json" "supacloud-missing-linux-amd64" "$missing_dst" "$canonical_bin" 2>/dev/null
+    if supacloud_stage_release_asset_or_multicall_alias \
+        "$alias_release_json" "supacloud-missing-linux-amd64" "$missing_dst" "$canonical_bin" 2>/dev/null; then
+        echo "expected missing release asset staging to fail" >&2
+        exit 1
+    fi
     [[ ! -e "$missing_dst" ]]
 )
 
