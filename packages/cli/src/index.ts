@@ -360,7 +360,7 @@ DEFAULT CONTEXT
   Run \`${preferredCommand} login\` once to store credentials in ~/.config/supacloud/credentials.json,
   and \`${preferredCommand} link\` inside a project directory to save non-secret defaults in supacloud.json.
   Without a selector, the CLI automatically walks up to find supacloud.json and merges
-  your saved login session, named environment, or legacy .env.
+  your saved login session or named environment.
   In CI, set SUPACLOUD_API_TOKEN (plus supacloud.json, or SUPACLOUD_API_URL + SUPACLOUD_PROJECT_REF).
   Application status accepts SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
 

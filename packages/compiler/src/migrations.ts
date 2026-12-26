@@ -443,7 +443,18 @@ export async function migrateDeprecatedCompilerConfig(source: string, fileName: 
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node) && isConfigContext(node, fileName)) {
       const name = propertyName(node.name);
-      if (name === "typeSafety") {
+      if (name === "aotProfile") {
+        const init = unwrapExpression(node.initializer);
+        if (ts.isStringLiteral(init) && init.text === "balanced") {
+          const raw = init.getText(sourceFile);
+          const quote = raw.startsWith("'") ? "'" : '"';
+          replacements.push({
+            start: init.getStart(sourceFile),
+            end: init.getEnd(),
+            text: `${quote}compatible${quote}`,
+          });
+        }
+      } else if (name === "typeSafety") {
         const obj = unwrapExpression(node.initializer);
         if (ts.isObjectLiteralExpression(obj)) {
           for (const prop of obj.properties) {
@@ -597,16 +608,8 @@ export async function migrateElysiaHostTarget(source: string, fileName: string):
 
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node) && propertyName(node.name) === "hostTarget" && isConfigContext(node, fileName)) {
-      const init = unwrapExpression(node.initializer);
-      if (ts.isStringLiteral(init) && init.text === "elysia") {
-        const raw = init.getText(sourceFile);
-        const quote = raw.startsWith("'") ? "'" : '"';
-        replacements.push({
-          start: init.getStart(sourceFile),
-          end: init.getEnd(),
-          text: `${quote}bun-native${quote}`,
-        });
-      }
+      const range = propertyRemovalRange(source, sourceFile, node);
+      replacements.push({ start: range.start, end: range.end, text: "" });
     } else if (ts.isImportDeclaration(node)) {
       visitModuleSpecifier(node, node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
@@ -650,7 +653,7 @@ export const SUPACLOUD_MIGRATIONS: SupaCloudMigration[] = [
     id: "migrate-elysia-host-target",
     from: "0.14.0",
     to: "0.15.0",
-    description: "Migrate deprecated hostTarget: \"elysia\" (SC9004) to \"bun-native\" in SupaCloud config.",
+    description: "Remove retired hostTarget option (SC9004) and rewrite legacy Elysia imports to @supacloud/host.",
     apply: migrateElysiaHostTarget,
   },
 ];

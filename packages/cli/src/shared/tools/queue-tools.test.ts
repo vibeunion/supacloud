@@ -32,7 +32,7 @@ describe("queue CLI tool", () => {
         expect(calls).toEqual(["/v1/projects/override-ref/tasks/queues/emails/messages"]);
     });
 
-    test("sends queue messages with PGMQ delay", async () => {
+    test("sends and releases queue messages with PGMQ sleepSeconds", async () => {
         const calls: Array<{ method: string; path: string; body: unknown }> = [];
         const { callback } = captureQueueTool({
             post: async <T = unknown>(path: string, body?: unknown) => {
@@ -46,7 +46,15 @@ describe("queue CLI tool", () => {
             ref: "proj",
             queue: "emails",
             payload: { to: "user@example.com" },
-            delay_ms: 5000,
+            sleep_seconds: 5,
+        });
+        const released = await callback({
+            action: "release",
+            ref: "proj",
+            queue: "emails",
+            message_id: "msg_1",
+            sleep_seconds: 15,
+            error: "transient failure",
         });
 
         expect(calls).toEqual([
@@ -55,11 +63,20 @@ describe("queue CLI tool", () => {
                 path: "/v1/projects/proj/tasks/queues/emails/messages",
                 body: {
                     payload: { to: "user@example.com" },
-                    delayMs: 5000,
+                    sleepSeconds: 5,
+                },
+            },
+            {
+                method: "post",
+                path: "/v1/projects/proj/tasks/queues/emails/messages/msg_1/release",
+                body: {
+                    sleepSeconds: 15,
+                    error: "transient failure",
                 },
             },
         ]);
         expect(result.content[0]?.text).toContain("Message sent");
+        expect(released.content[0]?.text).toContain("released back to queue");
     });
 
     test("retrieves queue settings and stats", async () => {
@@ -97,6 +114,20 @@ describe("queue CLI tool", () => {
             queue: "emails",
             payload: { ok: true },
             correlation_id: "legacy-field",
+        })).rejects.toThrow("Invalid arguments");
+        await expect(callback({
+            action: "send",
+            ref: "proj",
+            queue: "emails",
+            payload: { ok: true },
+            delay_ms: 5000,
+        })).rejects.toThrow("Invalid arguments");
+        await expect(callback({
+            action: "release",
+            ref: "proj",
+            queue: "emails",
+            message_id: "msg_1",
+            delay_ms_release: 5000,
         })).rejects.toThrow("Invalid arguments");
     });
 });

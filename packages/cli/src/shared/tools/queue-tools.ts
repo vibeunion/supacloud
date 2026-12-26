@@ -89,7 +89,7 @@ Actions: list, stats, list_messages, dlq, send, receive, ack, release, delete_me
             message_id: optional(Type.String(), "[ack/release/delete_message] Message ID"),
             // send
             payload: optional(Type.Record(Type.String(), Type.Unknown()), "[send] Message payload"),
-            delay_ms: optional(Type.Number(), "[send] Delay in ms before message becomes visible"),
+            sleep_seconds: optional(Type.Integer({ minimum: 0 }), "[send/release] Delay in seconds before message becomes visible (PGMQ sleepSeconds)"),
             // receive
             visibility_timeout_sec: optional(Type.Number(), "[receive] Visibility timeout in seconds"),
             // list_messages / dlq
@@ -98,7 +98,6 @@ Actions: list, stats, list_messages, dlq, send, receive, ack, release, delete_me
             // ack / release
             result: optional(Type.Record(Type.String(), Type.Unknown()), "[ack] Ack result payload"),
             error: optional(Type.String(), "[release] Error description"),
-            delay_ms_release: optional(Type.Number(), "[release] Delay before message becomes visible again"),
             // update_settings
             max_in_flight: optional(Type.Number(), "[update_settings] Max concurrent in-flight messages"),
             default_visibility_timeout: optional(Type.Number(), "[update_settings] Default visibility timeout (sec)"),
@@ -151,7 +150,7 @@ Actions: list, stats, list_messages, dlq, send, receive, ack, release, delete_me
                     need(["queue", "payload"]);
                     const body: Record<string, unknown> = {
                         payload: args.payload,
-                        ...(args.delay_ms ? { delayMs: args.delay_ms } : {}),
+                        ...(args.sleep_seconds !== undefined ? { sleepSeconds: args.sleep_seconds } : {}),
                     };
                     const res = await http.post(`${qBase}/messages`, body);
                     text = res.ok
@@ -182,7 +181,7 @@ Actions: list, stats, list_messages, dlq, send, receive, ack, release, delete_me
                 case "release": {
                     need(["queue", "message_id"]);
                     const body: Record<string, unknown> = {};
-                    if (args.delay_ms_release) body.delayMs = args.delay_ms_release;
+                    if (args.sleep_seconds !== undefined) body.sleepSeconds = args.sleep_seconds;
                     if (args.error) body.error = args.error;
                     const res = await http.post(`${qBase}/messages/${args.message_id}/release`, body);
                     text = res.ok

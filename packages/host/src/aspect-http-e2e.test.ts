@@ -216,7 +216,6 @@ describe("@supacloud/host + @supacloud/compiler + @supacloud/app live static AOP
         defineSupacloudConfig({
           root: "src",
           outDir: "generated",
-          hostTarget: "bun-native",
           governance: "starter",
           strict: false,
           requireRouteContracts: false,

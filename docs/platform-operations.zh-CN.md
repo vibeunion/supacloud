@@ -46,7 +46,7 @@ sudo env SUPACLOUD_SETUP_ARTIFACT_MODE=local \
 
 ## CLI 连接与 AI Skill 安装
 
-项目 CLI（`supacloud`）通过 `SUPABASE_URL`（或 `SUPACLOUD_API_URL`）配合 `SUPABASE_SERVICE_ROLE_KEY`（或 `SUPACLOUD_API_TOKEN`）鉴权，支持自动读取工作区 `.env`。严禁将密钥提交至代码库或打入前端包。
+项目 CLI（`supacloud`）通过 `SUPABASE_URL`（或 `SUPACLOUD_API_URL`）配合 `SUPABASE_SERVICE_ROLE_KEY`（或 `SUPACLOUD_API_TOKEN`）鉴权，按显式 `--env <name>`（`.env.supacloud.<name>`）、`supacloud.json` 或本地 `auth_store` 凭据解析（不再隐式自动加载工作区裸 `.env`）。严禁将密钥提交至代码库或打入前端包。
 
 ```bash
 supacloud status

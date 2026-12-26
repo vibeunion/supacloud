@@ -278,7 +278,6 @@ export type {
   CommandExecutionCapabilities,
   CommandNode,
   CompileOptions,
-  CompilerHostTarget,
   CompilerIncrementalStage,
   CompilerStageCache,
   DatabaseGovernanceOptions,

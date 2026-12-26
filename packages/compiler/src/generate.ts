@@ -71,7 +71,6 @@ import {
   type CollectedCompiledRouteValidators,
 } from "./route-schema-aot";
 import type {
-  CompilerHostTarget,
   CompilerIncrementalStage,
   CompilerStageCache,
 } from "./types";
@@ -639,7 +638,6 @@ export function renderApplication(
     else regeneratedStages.push(stage);
   };
 
-  const hostTarget: CompilerHostTarget = "bun-native";
   const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? true;
   const effectiveGenerateRouteValidators =
     options.staticRouteValidators !== undefined
@@ -1022,7 +1020,7 @@ export function renderApplication(
     zmodelSourceHash,
     rootDir: options.rootDir,
     outDir: options.outDir,
-    hostTarget,
+    hostTarget: "bun-native",
     omitRuntimeSchemas,
     treeShakeUnusedProviders: Boolean(options.treeShakeUnusedProviders),
     staticRouteValidators: options.staticRouteValidators ?? null,
@@ -1076,7 +1074,6 @@ export function renderApplication(
         imports,
         routeValidators,
         options.staticRouteValidators,
-        hostTarget,
         omitRuntimeSchemas,
       );
       factorySections.push(...gen.renderFactories());

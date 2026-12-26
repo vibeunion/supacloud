@@ -224,14 +224,17 @@ describe("resolveSupaCloudContext", () => {
             .toThrow("must match");
     });
 
-    test("does not combine partial process context with legacy dotenv", () => {
+    test("ignores retired bare .env files both with and without partial process context", () => {
         const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
         writeEnvironment(workspace, ".env", {
+            SUPACLOUD_API_URL: "https://dotenv.example.com",
             SUPACLOUD_API_TOKEN: "dotenv-token",
             SUPACLOUD_PROJECT_REF: "dotenv-ref",
         });
 
         const context = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
             SUPACLOUD_API_URL: "https://process.example.com",
         }, workspace);
 
@@ -239,6 +242,17 @@ describe("resolveSupaCloudContext", () => {
         expect(context.apiUrl).toBe("https://process.example.com");
         expect(context.apiToken).toBe("");
         expect(context.projectRef).toBe("");
+
+        const emptyContext = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
+        }, workspace);
+        expect(emptyContext).toMatchObject({
+            source: "none",
+            sourcePath: null,
+            apiUrl: "",
+            apiToken: "",
+            projectRef: "",
+        });
     });
 
     test("rejects ambiguous SSH ports and unsafe management URL components", () => {

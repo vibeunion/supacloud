@@ -915,7 +915,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const compiled = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         generateClient: true,
         generateOpenApi: true,
         requireStaticAot: true,
@@ -1059,7 +1058,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const failedAot = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         requireStaticAot: true,
         requireRouteContracts: false,
         strict: false,
@@ -1348,7 +1346,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const compiled = await compileProject({
         rootDir: join(project, "src"),
         outDir: join(project, "generated"),
-        hostTarget: "bun-native",
         aotProfile: "strict",
         requireStaticAot: true,
         warnOnAotFallback: true,

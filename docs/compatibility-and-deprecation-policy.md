@@ -29,7 +29,7 @@ The first compiler deprecation wave (`SC9001`–`SC9009`, plus the transitional 
 | `SC9001` | Single-schema route `response: Schema` | Status-mapped `responses: { 200: Schema }` (`SC3026`) | `route-response-to-responses` |
 | `SC9002` | `typeSafety.noAnyInGenerated` / `scanProductionSource` | Always enabled in strict type-safety gate (`SC6001`–`SC6010`) | `remove-deprecated-compiler-config` |
 | `SC9003` | `databaseGovernance.databaseUrlEnv` | Control-plane `db plan`/`db apply` or explicit local `databaseUrl` | `remove-deprecated-compiler-config` |
-| `SC9004` | `hostTarget: "elysia"` & `@supacloud/elysia` | Pure `hostTarget: "bun-native"` (`@supacloud/host`) | `migrate-elysia-host-target` |
+| `SC9004` | `hostTarget` option & `@supacloud/elysia` | Pure `@supacloud/host` (`bun-native`; `hostTarget` retired) | `migrate-elysia-host-target` |
 | `SC9005` | `bundle-edge --legacy-allow-eval` | Unconditional `verifyZeroEval` zero-eval bundle gate | Remove flag and patch eval-emitting dependencies |
 | `SC9006` | `delivery.build.legacyAllowRuntimeEval` | Unconditional zero-eval Stage-1 `DeliveryObject` bundles | `remove-deprecated-compiler-config` |
 | `SC9007` | `openApi.snapshots: true` eager snapshots | On-demand `createOpenApiDocument()` | `remove-deprecated-compiler-config` |
@@ -68,8 +68,11 @@ supacloud-compiler check --strict-deprecations
 
 ## Retired & Transitional Package Replacements
 
-- Former `@supacloud/elysia` / `@supacloud/elysia/bun-native` -> `@supacloud/host` and `@supacloud/host/router` (rewritten automatically by `supacloud-compiler migrate --write`).
+- Former `@supacloud/elysia` / `@supacloud/elysia/bun-native` & `SupaCloudConfig.hostTarget` / `CompilerHostTarget` -> `@supacloud/host` and `@supacloud/host/router` (`hostTarget` property removed automatically by `supacloud-compiler migrate --write`).
+- Former `aotProfile: "balanced"` alias -> `aotProfile: "compatible"` / `publishAot: false` (rewritten automatically by `supacloud-compiler migrate --write`).
 - Former `@supacloud/devtools-contract` -> `@vibeunion/devtools-protocol` (rewritten automatically by `supacloud-compiler migrate --write`).
+- Former `@supacloud/cli` `queue` tool `delay_ms` / `delay_ms_release` (`delayMs`) -> `sleep_seconds` (`sleepSeconds`, integer seconds matching PGMQ).
+- Former `@supacloud/cli` & `@supacloud/admin` implicit bare `.env` (`legacy_dotenv`) fallback -> explicit `--env <name>` (`.env.supacloud.<name>`), `--env-file <path>`, `supacloud.json`, or `auth_store` (`supacloud env migrate --include_dotenv` imports legacy `.env` files explicitly).
 - Former `@supacloud/approval/example` -> declarative `schema.zmodel` `@@meta("supacloud:approval", ...)` + `@supacloud/approval/compiler`.
 - Former `@supacloud/worker` `QueueWorkerOptions.retryLimit` -> `policy.maxRetries`.
 - Former `/v1/projects/{ref}/egress-policy` and `/v1/projects/{ref}/config/auth` routes -> `/v1/projects/{ref}/egress-policies` and `/v1/projects/{ref}/auth/config`.

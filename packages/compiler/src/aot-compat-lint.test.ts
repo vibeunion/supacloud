@@ -192,7 +192,7 @@ describe("SC4108 third-party AOT dependency compatibility gate", () => {
       const warned = await compileProject({
         rootDir: join(warnRoot, "src"),
         outDir: join(warnRoot, "generated"),
-        aotProfile: "balanced",
+        aotProfile: "compatible",
         strict: false,
         generateClient: false,
         generateOpenApi: false,
