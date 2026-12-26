@@ -68,10 +68,10 @@
           "Durable Command receipt and audit"
         ],
         [
-          "Stage-2 binary tiers",
+          "Two-mode Stage-2 AOT",
           "derive-binary --tier",
-          "l1-balanced / l2-strict bytecode",
-          "l3-native-aot via index.aot.ts"
+          "compatible bytecode + FTL JIT",
+          "native-aot via index.aot.ts"
         ]
       ],
       "note": "Passing compilation proves static contract alignment, not business correctness or production deployment."
@@ -202,10 +202,10 @@
           "持久化 Command 回执与审计"
         ],
         [
-          "Stage-2 派生二进制",
+          "Stage-2 双模式派生",
           "derive-binary --tier",
-          "l1-balanced / l2-strict 字节码",
-          "基于 index.aot.ts 的 l3 原生 AOT"
+          "compatible 字节码 + FTL JIT",
+          "基于 index.aot.ts 的 native-aot"
         ]
       ],
       "note": "编译通过仅证明静态契约一致，不代表业务逻辑正确或已完成生产部署验收。"
@@ -336,10 +336,10 @@
           "Recibo y auditoría durable de Command"
         ],
         [
-          "Binarios Stage-2 AOT",
+          "Stage-2 AOT de dos modos",
           "derive-binary --tier",
-          "Bytecode l1-balanced / l2-strict",
-          "l3-native-aot con index.aot.ts"
+          "Bytecode compatible + FTL JIT",
+          "native-aot con index.aot.ts"
         ]
       ],
       "note": "Compilar demuestra alineación de contratos estáticos, no corrección funcional ni despliegue en producción."

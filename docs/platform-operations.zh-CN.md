@@ -136,7 +136,7 @@ npx @supacloud/admin ssh upgrade \
 
 ## 数据面路由、备份恢复与可观测性
 
-- **Stage-2 应用二进制派生缓存**：当应用配置非默认 `delivery_tier`（`l1-balanced`、`l2-strict` 或同宿主机 ABI 的 `l3-native-aot`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）派生独立可执行文件，并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[三层 AOT 治理规范](architecture/tiered-aot-governance.md)）。
+- **Stage-2 应用二进制派生缓存**：当应用配置 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对已核验 `pureAotCompatible` 产物自动晋升的 `auto`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）以 `--compile --aot --no-compile-runtime` 派生共享运行时 `.aot` 产物（通过 `bun --aot-program-file` 启动），并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[双模式 PublishAot 治理规范](architecture/tiered-aot-governance.md)）。
 - **单轨纯 Rust 数据面**：Pingap 将 REST/GraphQL 直连每租户 Postrust（`:310x`），Auth 直连 GoTrue（`:410x`），Realtime WebSocket 路由至 `supacloud-realtime-gateway`（`:4000`，详见 [Edge Runtime 手册](edge-runtime-guide.md#realtime-gateway-model)），并将 `/functions/v1*` 与 `/storage/v1*` 直接交由 `supacloud-data-gateway`（`127.0.0.1:9112`）与 `supacloud-worker-supervisor`（`127.0.0.1:9114`）承载。
 - **私有缓存与队列隔离**：`pgredis` 缓存与限流数据面内聚于 `supacloud-data-gateway`（见[私有缓存数据面手册](pgredis-runtime.md)），Edge Worker 仅注入短期请求作用域能力而不接触数据库凭据；PGMQ 为唯一平台队列。
 - **项目级 S3 零回退**：绑定外部 S3 的项目严格按 `projectRef` 隔离路由，后端故障直接报错，绝不静默回退共享存储（见[存储与 Candle 媒体服务手册](image-service-imgproxy-compatibility.zh-CN.md)）。

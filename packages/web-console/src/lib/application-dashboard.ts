@@ -18,11 +18,21 @@ export interface RuntimeResponse {
     release_id: string; activation_id: string; ready: boolean; targets: RuntimeTarget[];
   };
 }
+export interface ReleaseTargetAot {
+  pureAotCompatible: boolean;
+  hasAotTsEntrypoint: boolean;
+  pureAot: boolean;
+  aotFallbackCount: number;
+  recommendedDeliveryTier: "js-bundle" | "native-aot";
+}
 export interface Release {
   schema: "supacloud.application-release.v1";
   project_ref: string; application_id: string; release_id: string;
   manifest_sha256: string; created_at: string;
-  targets: { name: string; object_id: string; kind: "http" | "worker"; entrypoint: "bundle/index.js" }[];
+  targets: {
+    name: string; object_id: string; kind: "http" | "worker"; entrypoint: "bundle/index.js";
+    aot?: ReleaseTargetAot;
+  }[];
 }
 export interface ReleasePage {
   project_ref: string; application_id: string; releases: Release[]; next_cursor: string | null;
@@ -81,6 +91,20 @@ export function parseApplicationRuntime(value: unknown, scope: ApplicationScope)
   }
   return row as unknown as RuntimeResponse;
 }
+const AOT_CAPABILITY_KEYS = new Set([
+  "pureAotCompatible", "hasAotTsEntrypoint", "pureAot", "aotFallbackCount", "recommendedDeliveryTier",
+]);
+function validTargetAot(value: unknown): boolean {
+  if (value === undefined) return true;
+  const aot = record(value);
+  return Object.keys(aot).every(key => AOT_CAPABILITY_KEYS.has(key))
+    && typeof aot.pureAotCompatible === "boolean"
+    && typeof aot.hasAotTsEntrypoint === "boolean"
+    && typeof aot.pureAot === "boolean"
+    && Number.isSafeInteger(aot.aotFallbackCount) && Number(aot.aotFallbackCount) >= 0
+    && (aot.recommendedDeliveryTier === "js-bundle" || aot.recommendedDeliveryTier === "native-aot")
+    && (aot.pureAotCompatible || aot.recommendedDeliveryTier !== "native-aot");
+}
 export function parseApplicationReleases(value: unknown, scope: ApplicationScope, cursor?: string): ReleasePage {
   const row = record(value);
   identity(row, scope);
@@ -96,7 +120,7 @@ export function parseApplicationReleases(value: unknown, scope: ApplicationScope
       && new Date(release.created_at).toISOString() === release.created_at);
     previous = release.release_id;
     requireValue(targets(release.targets, "name").every(target =>
-      matches(target.object_id, hash) && target.entrypoint === "bundle/index.js"));
+      matches(target.object_id, hash) && target.entrypoint === "bundle/index.js" && validTargetAot(target.aot)));
   }
   requireValue(row.next_cursor === null || (matches(row.next_cursor, hash)
     && row.releases.length > 0 && row.next_cursor === previous));

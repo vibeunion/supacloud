@@ -50,9 +50,33 @@ test("runtime decoder preserves null active state and validates ready identities
 });
 
 test("release decoder validates immutable records and cursor ordering", () => {
+  const validAot = {
+    pureAotCompatible: true,
+    hasAotTsEntrypoint: true,
+    pureAot: true,
+    aotFallbackCount: 0,
+    recommendedDeliveryTier: "native-aot" as const,
+  };
   expect(parseApplicationReleases({
     project_ref: scope.ref, application_id: scope.application, releases: [release], next_cursor: null,
   }, scope).releases[0]?.release_id).toBe(releaseId);
+  expect(parseApplicationReleases({
+    project_ref: scope.ref, application_id: scope.application,
+    releases: [{ ...release, targets: [{ ...target("api"), aot: validAot }] }],
+    next_cursor: null,
+  }, scope).releases[0]?.targets[0]?.aot).toEqual(validAot);
+  for (const badAot of [
+    { ...validAot, pureAotCompatible: false },
+    { ...validAot, recommendedDeliveryTier: "l3-native-aot" },
+    { ...validAot, aotFallbackCount: -1 },
+    { ...validAot, extra: true },
+  ]) {
+    expect(() => parseApplicationReleases({
+      project_ref: scope.ref, application_id: scope.application,
+      releases: [{ ...release, targets: [{ ...target("api"), aot: badAot }] }],
+      next_cursor: null,
+    }, scope)).toThrow();
+  }
   expect(() => parseApplicationReleases({
     project_ref: scope.ref, application_id: scope.application, releases: [{ ...release, release_id: "0".repeat(64) }],
     next_cursor: null,

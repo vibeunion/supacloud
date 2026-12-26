@@ -84,10 +84,14 @@ export {
 } from "./application-history";
 export type { ApplicationActivationHistory, ApplicationActivationHistoryPosition } from "./application-history";
 export {
-  ApplicationIdSchema, ApplicationReleaseIdSchema, ApplicationReleaseRecordSchema,
+  ApplicationIdSchema, ApplicationReleaseIdSchema, HostedApplicationDeliveryTierSchema,
+  ReleaseTargetAotCapabilitySchema, ApplicationReleaseRecordSchema,
   applicationReleaseId, parseApplicationReleaseRecord,
 } from "./application-release";
-export type { ApplicationReleaseRecord, ApplicationReleaseInventory } from "./application-release";
+export type {
+  HostedApplicationDeliveryTier, ReleaseTargetAotCapability,
+  ApplicationReleaseRecord, ApplicationReleaseInventory,
+} from "./application-release";
 export { ApplicationPreviewReceiptSchema, applicationPreviewBranchRef, parseApplicationPreviewReceipt } from "./application-preview";
 export type { ApplicationPreviewReceipt } from "./application-preview";
 export {
@@ -96,12 +100,14 @@ export {
   type ApplicationReleaseTransferPlan, type ApplicationReleaseTransferResult,
 } from "./application-release-transfer";
 export {
-  APPLICATION_RESERVED_ENVIRONMENT_NAMES, ApplicationConfigurationIdSchema, ApplicationConfigurationSchema,
+  APPLICATION_RESERVED_ENVIRONMENT_NAMES, ApplicationConfigurationIdSchema,
+  ApplicationConfigurationDeliveryTierSchema, ApplicationConfigurationSchema,
   ApplicationConfigurationWriteSchema, ApplicationConfigurationViewSchema, assertApplicationConfigurationScope,
   parseApplicationConfigurationWrite, parseApplicationConfigurationView,
 } from "./application-configuration";
 export type {
-  ApplicationConfiguration, ApplicationConfigurationWrite, ApplicationConfigurationView, ApplicationConfigurationScope,
+  ApplicationConfigurationDeliveryTier, ApplicationConfiguration,
+  ApplicationConfigurationWrite, ApplicationConfigurationView, ApplicationConfigurationScope,
 } from "./application-configuration";
 export {
   DEPLOYMENT_EVIDENCE_SCHEMA, DatabaseProviderSchema, DeploymentComponentEvidenceSchema,

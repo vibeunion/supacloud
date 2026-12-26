@@ -139,7 +139,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持分层 `aotProfile`（`balanced` | `strict`）与 Stage-2 二进制派生（`l1-balanced`、`l2-strict`、`l3-native-aot`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.md)。
+常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持双模式 `publishAot` 治理（`aotProfile`: `"compatible"` | `"strict"`）与 Stage-2 派生交付（`compatible` / `native-aot`，以及托管态 `js-bundle` / `native-aot` / `auto`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.md)。
 
 ### 从请求到项目级隔离存储
 

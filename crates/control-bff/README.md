@@ -5,7 +5,7 @@ Native Rust Axum control-plane BFF router managing organizations, multi-tenant p
 ## Responsibilities & Invariants
 
 - Owns project provisioning (`supa_<ref>` database isolation), 2-phase GoTrue user deletion fences, `sqlparser`-guarded SQL Studio execution (`database_sql.rs`), and Edge Function / Application release orchestration (`project_functions`, `project_applications`).
-- Exposes Stage-2 application `delivery_tier` (`js-bundle`, `l1-balanced`, `l2-strict`, `l3-native-aot`) selection and delegates fenced mutations to `supacloud-opsd`.
+- Exposes Stage-2 application `delivery_tier` (`js-bundle`, `native-aot`, `auto`) selection and delegates fenced mutations to `supacloud-opsd`.
 
 ## Crate Metadata
 
