@@ -7,8 +7,8 @@ use crate::application_release::{
     ApplicationReleaseStorage,
 };
 use crate::application_runtime::{
-    application_runtime_plan_with_root, require_stopped_application_systemd_units,
-    ApplicationRuntimeInput, APPLICATION_RUNTIME_ROOT,
+    application_runtime_plan, application_runtime_plan_with_root,
+    require_stopped_application_systemd_units, ApplicationRuntimeInput,
 };
 use crate::frontend_release::{canonical_json, is_uuid_v4, sha256_hex};
 use crate::stage2_derivation::prune_stage2_derived_cache;
@@ -287,7 +287,7 @@ pub async fn verify_application_compatibility(
     let runtime_input: ApplicationRuntimeInput = serde_json::from_value(runtime_val)
         .map_err(|_| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
     let plan =
-        application_runtime_plan_with_root(&runtime_input, Path::new(APPLICATION_RUNTIME_ROOT))
+        application_runtime_plan(&runtime_input)
             .map_err(|_| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
 
     let executable = resolve_application_verifier_executable(
@@ -396,7 +396,7 @@ pub async fn enable_application_systemd_units(
     input: &ApplicationRuntimeInput,
     previous: Option<&ApplicationRuntimeInput>,
 ) -> Result<ApplicationSystemdEnableReceipt, String> {
-    let plan = application_runtime_plan_with_root(input, Path::new(APPLICATION_RUNTIME_ROOT))?;
+    let plan = application_runtime_plan(input)?;
     let enabled_units: Vec<String> = plan.targets.iter().map(|t| t.unit.clone()).collect();
     if !enabled_units.is_empty() {
         let mut args = vec!["enable".to_owned()];
@@ -411,7 +411,7 @@ pub async fn enable_application_systemd_units(
     if let Some(prev) = previous {
         if prev.activation_id != input.activation_id {
             let prev_plan =
-                application_runtime_plan_with_root(prev, Path::new(APPLICATION_RUNTIME_ROOT))?;
+                application_runtime_plan(prev)?;
             disabled_units = prev_plan.targets.iter().map(|t| t.unit.clone()).collect();
             if !disabled_units.is_empty() {
                 let mut args = vec!["disable".to_owned()];

@@ -17,7 +17,7 @@ use crate::application_runtime::{
     prepare_application_runtime_files_with_options, require_application_ready,
     require_stopped_application_systemd_units, start_application_systemd_units,
     stop_application_systemd_units, ApplicationRuntimeInput, Stage2DeriveOptions,
-    APPLICATION_DERIVED_CACHE_ROOT, APPLICATION_RUNTIME_ROOT,
+    APPLICATION_DERIVED_CACHE_ROOT,
 };
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
@@ -76,12 +76,21 @@ fn decode_b64_field(payload: &Value, key: &str) -> Result<Vec<u8>, (u16, Value)>
         .map_err(|_| app_err("INVALID_BASE64_PAYLOAD", 400))
 }
 
+fn clean_env_dir(var_name: &str, default_dir: &str) -> String {
+    std::env::var(var_name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && v.starts_with('/') && !v.split('/').any(|seg| seg == ".."))
+        .unwrap_or_else(|| default_dir.to_owned())
+}
+
 fn app_storage(payload: &Value) -> ApplicationReleaseStorage {
     let base = payload
         .get("baseDir")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or(APPLICATION_RELEASES_BASE_DIR);
+        .map(str::to_owned)
+        .unwrap_or_else(|| clean_env_dir("SUPACLOUD_APPLICATIONS_DIR", APPLICATION_RELEASES_BASE_DIR));
     ApplicationReleaseStorage::new(base)
 }
 
@@ -90,8 +99,18 @@ fn app_state_storage(payload: &Value) -> ApplicationStateStorage {
         .get("root")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or(APPLICATION_STATE_BASE_DIR);
+        .map(str::to_owned)
+        .unwrap_or_else(|| clean_env_dir("SUPACLOUD_APPLICATION_STATE_DIR", APPLICATION_STATE_BASE_DIR));
     ApplicationStateStorage::new(root)
+}
+
+fn app_runtime_root(payload: &Value) -> PathBuf {
+    payload
+        .get("runtimeRoot")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::application_runtime::resolved_application_runtime_root)
 }
 
 pub async fn dispatch_release_rpc(
@@ -474,24 +493,14 @@ async fn dispatch_inner(
                     .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
-            let root = payload
-                .get("runtimeRoot")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(APPLICATION_RUNTIME_ROOT);
-            let plan = application_runtime_plan_with_root(&input, FsPath::new(root))
+            let root = app_runtime_root(&payload);
+            let plan = application_runtime_plan_with_root(&input, &root)
                 .map_err(|e| app_err(e, 400))?;
             serde_json::to_value(plan).map_err(|e| app_err(e.to_string(), 500))
         }
         "application.prepare_runtime_files" => {
             let storage = app_storage(&payload);
-            let runtime_root = PathBuf::from(
-                payload
-                    .get("runtimeRoot")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
-            );
+            let runtime_root = app_runtime_root(&payload);
             let mut stage2_opts = Stage2DeriveOptions::default();
             if let Some(cache_dir) = payload
                 .get("derivedCacheRoot")
@@ -729,13 +738,7 @@ async fn dispatch_inner(
                     .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
-            let runtime_root = PathBuf::from(
-                payload
-                    .get("runtimeRoot")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
-            );
+            let runtime_root = app_runtime_root(&payload);
             let receipt = retire_application_systemd_units(&input, &runtime_root)
                 .await
                 .map_err(|e| app_err(e, 500))?;
@@ -786,13 +789,7 @@ async fn dispatch_inner(
         }
         "application.prune_releases" => {
             let storage = app_storage(&payload);
-            let runtime_root = PathBuf::from(
-                payload
-                    .get("runtimeRoot")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
-            );
+            let runtime_root = app_runtime_root(&payload);
             let derived_cache_root: Option<PathBuf> = match payload
                 .get("derivedCacheRoot")
                 .and_then(Value::as_str)
