@@ -48,7 +48,7 @@ assert.deepEqual(normalizedReceived, {
   maxPollSeconds: 2,
   queueName: "scw_reports",
   visibilityTimeout: 60,
-  retry: { strategy: "exponential", limit: 1, baseDelay: 5, maxDelay: 300 },
+  retry: { strategy: "exponential", limit: 5, baseDelay: 5, maxDelay: 300 },
 });
 await worker.stop();
 assert.equal(worker.state, "stopped");
