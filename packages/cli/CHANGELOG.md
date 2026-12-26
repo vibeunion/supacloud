@@ -2140,7 +2140,7 @@
 
 Generated application starters now expect incomplete Command governance to fail at startup, rather than returning an error on the first request. Update existing composition roots and their startup assertions when upgrading the compiler and host adapter.
 
-Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/command-governance-defaults.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
+Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/approval-durable.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
 
 ### Features
 

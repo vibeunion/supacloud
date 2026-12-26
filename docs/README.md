@@ -6,7 +6,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 
 ## 1. Product Overview & Positioning
 
-- [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 29 Rust crates and 24 TypeScript packages, core workflows, deployment shapes, and explicit non-goals
+- [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 29 Rust crates and 22 TypeScript packages, core workflows, deployment shapes, and explicit non-goals
 - [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) — Primary supported profile (Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19), four acceptance gates, evidence states, and security isolation checklist ([简体中文](./self-hosted-stable-baseline.zh-CN.md))
 - [SupaCloud vs Supabase](./supacloud-vs-supabase.md) — Capability and operational boundary comparison across SupaCloud Full Platform, SupaCloud Standalone, Supabase Cloud, and official self-hosted Supabase
 
@@ -16,6 +16,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [Multi-Tenant Control & Data Plane Architecture](./architecture-multi-tenant.md) — `platformd` / `control-bff`, `opsd` (`:9110`), `data-gateway` (`:9112`), `worker-supervisor` (`:9114`), Rust AI & JIT Gateways, Pingap Edge Gateway Admin API, per-project Postrust (`:310x`) & GoTrue (`:410x`), and `pg_hba.conf` `samerole` isolation
 - [Rust Autonomous Operations & Release Saga (`supacloud.release-control.v2`)](./rust-ops-cutover.md) — Unified Release Saga state machine, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, static musl CI delivery, and planned-downtime cutover runbook
 - [Static DI, Two-Layer AOT Codegen & Boundary AOP](./architecture/static-aop.md) — Frozen runtime execution contract, Angular-style static constructor DI semantics, monomorphic AOT codegen rules, and single durable Command boundary
+- [Tiered AOT Governance & Stage-2 Binary Derivation](./architecture/tiered-aot-governance.md) — Three-layer pure `bun-native` AOT contract (`aotProfile: "balanced" | "strict"`), type-preserving `.aot.ts` package exports (`bundle/index.aot.ts`), `derive-binary --tier`, and `opsd` Stage-2 node-local derivation sandbox
 - [Compile-Time Metalama Fabrics & Ceiling Governance](./architecture/metalama-alignment.md) — Project/Module/Transitive Fabrics, 7-tier specificity cascade, DI-backed built-in aspects, schema-grounded contracts, LSP preview/`divorce`, and the 5 hard architectural ceiling proofs
 - [PostgreSQL Database Contract & Two-Ledger Boundary](./architecture/database-contract.md) — Backend-neutral Database Contract, four data-access lanes (`model-command`, `postrust-read`, `governed-sql`, `legacy-rpc`), and separation of platform vs. application command ledgers
 - [ZenStack v3 ZModel & Bun SQL Adapter](./architecture/zenstack-upgrade.md) — `@supacloud/db-zenstack` architecture, identity-bound read/transaction facades, `pg_proc`-verified SQL function bridges, and ZModel policy-to-RLS projection
@@ -42,11 +43,11 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 
 ## 5. Application Engineering, Vibecoding & Database Governance
 
-- [Application Framework & Native Host Guide](./application-framework.md) — `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host` (`Bun.serve`), Effect error contracts, `app init` templates (`minimal`, `client`, `command`, `model-command`), governance tiers, `@supacloud/testing`, and `@supacloud/elysia` compatibility
+- [Application Framework & Native Host Guide](./application-framework.md) — `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host` (`Bun.serve`), Effect error contracts, `app init` templates (`minimal`, `client`, `command`, `model-command`), governance tiers, tiered AOT profiles, and `@supacloud/testing`
 - [Vibecoding Golden Paths & Agent Workflow](./vibecoding-golden-paths.md) — `< 4 KB` `.supacloud/ai-digest.md`, `app context` / `verify --changed` / `doctor` / `fix` / `explain`, ZModel full-stack codegen, and per-worktree Standalone agent loops ([简体中文](./vibecoding-golden-paths.zh-CN.md))
 - [Database Governance, ZModel RLS & Environment Promotion](./database-governance.md) — `@supacloud/db` runtime/governance split, declarative `db/modules.ts`, `.supacloud/db-governance.lock.json`, `FORCE ROW LEVEL SECURITY` catalog reconciliation, and local-to-production migration promotion
-- [Compatibility, Deprecation & Auto-Retirement Policy](./compatibility-and-deprecation-policy.md) — Layer-specific retirement rules, `SC9001`–`SC9009` compiler deprecations (`removeIn: 1.0.0`), Edge Runtime 2-epoch window, and `supacloud-compiler migrate --write` codemods
-- [Compiler Diagnostic Codes (`SC1xxx`–`SC9xxx`)](./errors/README.md) — Complete generated reference of all 200+ compiler and type-safety diagnostics with failing counterexamples and fixes
+- [Compatibility, Deprecation & Auto-Retirement Policy](./compatibility-and-deprecation-policy.md) — Layer-specific retirement rules, physically retired `SC9001`–`SC9009` shims and permanent `supacloud-compiler migrate --write` codemods, Edge Runtime 2-epoch window, and zero-usage gateway switches
+- [Compiler Diagnostic Codes (`SC1xxx`–`SC8xxx`)](./errors/README.md) — Complete generated reference of all 236 compiler, governance, database, and type-safety diagnostics with failing counterexamples and fixes
 
 ## 6. Security, Private Cache, Media & Client SDKs
 

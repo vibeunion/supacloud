@@ -1,12 +1,23 @@
 # @supacloud/delivery
 
-Shared delivery manifests, Release Saga v2 wire contracts (`supacloud.release-control.v2`), runtime compatibility epochs, immutable object inventories, verified artifact readers, and deployment evidence schemas shared across `@supacloud/compiler`, `@supacloud/cli`, and the pure-Rust control/data plane (`crates/contracts`, `crates/opsd`, `crates/data-gateway`).
+Canonical TypeScript delivery manifests, Release Saga v2 wire contracts (`supacloud.release-control.v2`), runtime compatibility epochs, immutable object inventories, verified frontend/application archive readers, and deployment evidence schemas shared between `@supacloud/compiler`, `@supacloud/cli`, `@supacloud/admin`, and the pure-Rust control/data plane (`crates/contracts`, `crates/opsd`, `crates/fs-authority`).
 
-## Key Modules & Subpaths
+See [Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md), [Local Delivery Builds](../compiler/DELIVERY.md), and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
-- **Release Saga & Snapshot Wire Contracts (`./release-saga-contract`, `./release-contract`, `./release-manifest`)**: Byte-identical TypeScript validators, dollar-quote-aware SQL rollback safety classifier (`Expand` vs. destructive DDL), and HMAC-SHA256 `supacloud.data-plane-snapshot.v1` signer cross-tested against `crates/contracts/contracts/wire.schema.json`.
-- **Immutable Artifact Readers (`./artifact`, `./frontend-archive`, `./frontend-archive-reader`, `./offline-bundle`)**: `readDeliveryExecutableArchive(manifestPath)` and `readDeliveryMigrationArchive(manifestPath, target)` validate HTTP/Worker bundle digests and archived forward SQL bytes without importing application code or executing SQL.
-- **Runtime Compatibility & Tenant Capacity (`./runtime-compat`, `./worker-execution`, `./tenant-capacity`)**: Enforces the 2-epoch Edge Runtime compatibility sliding window (`[N-1, N]`) and worker resource envelopes.
-- **Deployment Evidence & Host State (`./deployment-evidence`, `./platform-deployment`)**: Fail-closed parsers for `supacloud.deployment-evidence.v1` and `supacloud.platform-deployment-state.v1` (`unknown` observations never coerce to `confirmed`, and interrupted mutations reconcile by original mutation identity rather than spawning duplicate mutations).
+## Key Subpath Exports
 
-See [Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md) and [Self-Hosted Stable Baseline](../../docs/self-hosted-stable-baseline.md) for operational boundaries.
+| Subpath | Responsibility |
+| --- | --- |
+| `@supacloud/delivery` / `./schema` / `./build-schema` | Stage-1 `DeliveryOptions`, `DeliveryPlan`, `DeliveryBuildManifest`, immutable `DeliveryObject` (`bundle/index.js` + optional `bundle/index.aot.ts`), and Stage-2 `AotDeliveryTier` (`js-bundle`, `l1-balanced`, `l2-strict`, `l3-native-aot`) |
+| `./release-contract` & `./release-saga-contract` | Byte-identical TypeScript validators, dollar-quote-aware SQL rollback safety classifier, and HMAC-SHA256 data-plane snapshot signer verified against `crates/contracts/contracts/wire.schema.json` |
+| `./release-manifest` & `./offline-bundle` | Platform component release manifest (`SUPACLOUD-RELEASE.json`) allowlists, SHA-256 asset verification, and Ed25519 air-gap bundle schemas |
+| `./runtime-compat` & `./worker-execution` & `./tenant-capacity` | Edge Runtime 2-epoch sliding compatibility window (`supacloud.edge-runtime-compat.v1`), worker pool contracts, and per-tenant capacity bounds |
+| `./frontend-archive` & `./frontend-archive-reader` | SupaCloud Pages immutable static release tar/zip archive verification and CAS activation metadata |
+| `./deployment-evidence` & `./platform-deployment` | Structured Gate 1–4 release acceptance receipts and rollback lineage summaries |
+
+## Verification
+
+```bash
+cd packages/delivery
+bun test
+```

@@ -1340,7 +1340,7 @@
 
 Omitting `commandCapabilities` now selects strict persistent Command governance in both `compileProject` and `checkProject`. Incomplete metadata is rejected; normal compilation preserves the previous executable factory and manifest. An explicit capability object remains a complete override, not a partial merge. Inspect error diagnostics as well as `checkProject.upToDate`.
 
-Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/command-governance-defaults.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
+Upgrade the compiler and host adapter together, regenerate application artifacts, and run startup, authorization, replay and rollback tests before deployment. See [the default Command governance migration guide](../../docs/approval-durable.md). Do not use no-op adapters or deploy artifacts produced with `writeOnError: true` to bypass these checks.
 
 ### Features
 

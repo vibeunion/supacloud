@@ -85,13 +85,13 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 | 实时与媒体处理 | `realtime-gateway`、`realtime-core`、`image-gateway`、`image-core`、`pdf-helper`、`office-converter` | 默认端口 `:4000` 的 Rust 逻辑复制 CDC 与 WebSocket Realtime 网关、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型推理（零 ONNX Runtime / glibc 耦合）以及可选 `pdfium` / Office 文档转换 |
 | 命令行与单文件版 | `cli`、`admin-cli`、`db-governance`、`standalone`、`contracts`、`runtime-core` | 原生 CLI 支撑、SQL 影响分析与数据库治理 CLI、纯 Rust 单文件单项目运行时（`supacloud-standalone`）与跨语言 Wire Schema 契约 |
 
-### 3.2 TypeScript 应用工程、控制台与运行时（24 个 Packages）
+### 3.2 TypeScript 应用工程、控制台与运行时（22 个 Packages）
 
 `packages/` 工作区覆盖可选应用工程栈、Edge Worker 宿主、Web Console 与客户端 SDK：
 
 | 分组 | 核心 Packages | 职责边界 |
 | --- | --- | --- |
-| 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/elysia`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器与静态切面原语；双层静态 AOT 代码生成、Metalama 7 层级联 Fabric 治理与 LSP；默认零 Elysia 的 `Bun.serve` 原生宿主（`@supacloud/host`）及可选 Elysia 2 兼容适配器；交付契约与测试工具 |
+| 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器与静态切面原语；双层静态 AOT 代码生成、分层 `aotProfile` 与 `.aot.ts` 类型保留导出、Metalama 7 层级联 Fabric 治理与 LSP；零 Elysia 的 `Bun.serve` 原生宿主（`@supacloud/host`）；交付契约、Stage-2 `delivery_tier` 与测试工具 |
 | 数据库治理与持久化编排 | `@supacloud/db`、`@supacloud/db-zenstack`、`@supacloud/model-tooling`、`@supacloud/commands`、`@supacloud/contracts`、`@supacloud/approval`、`@supacloud/worker` | 运行期零 `eval` 数据库原语与延迟加载 `libpg-query` 的离线治理拆分；ZenStack v3 ZModelIR 与 `FORCE ROW LEVEL SECURITY` 策略编译；四态持久化事务 Command 与审计账本；Maker-Checker 持久化审批状态机与项目队列 Worker |
 | 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；项目与运维 CLI（含内置 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 语言服务扩展 |
 

@@ -9,7 +9,7 @@
 | Figure Set | Meaning | Do not imply |
 | --- | --- | --- |
 | `overview.{en,zh-CN,es-ES}.svg` | Full Platform as the primary multi-project product, optional static application engineering, and single-file Standalone runtime | Three interchangeable editions or automatic deployment parity |
-| `build-runtime.{en,zh-CN,es-ES}.svg` | Compile-time static AOT artifacts vs. `@supacloud/host` (`Bun.serve`) execution and optional `@supacloud/elysia` adapter | Arbitrary HTTP framework support or business correctness from compilation alone |
+| `build-runtime.{en,zh-CN,es-ES}.svg` | Compile-time static AOT artifacts vs. `@supacloud/host` (`Bun.serve`) execution and Stage-2 `derive-binary` tiers | Arbitrary HTTP framework support or business correctness from compilation alone |
 | `project-storage.{en,zh-CN,es-ES}.svg` | Project-scoped authorization and one dedicated S3 binding per project | Bucket-level backend mixing, cross-region replication, or silent global fallback |
 | `framework-benchmark.{en,zh-CN,es-ES}.svg` | Same-contract loopback HTTP validation throughput and P95 latency on a 4-vCPU Cloud CI runner | Production SLA, database/TLS/auth capacity, or cross-runner hardware equivalence |
 

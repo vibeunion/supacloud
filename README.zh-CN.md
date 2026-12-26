@@ -139,7 +139,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物（`@supacloud/elysia` 保留为可选的 Elysia 2 兼容适配层）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.md)。
+常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持分层 `aotProfile`（`balanced` | `strict`）与 Stage-2 二进制派生（`l1-balanced`、`l2-strict`、`l3-native-aot`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.md)。
 
 ### 从请求到项目级隔离存储
 
@@ -177,7 +177,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 | --- | --- |
 | 仓库合码与正式发版 | 代码合入 `main` 不等于 npm 包或二进制已发布，更不等于生产已上线（合码≠上线）。`docker/self-host` 仅运行单实例 GoTrue 与 Postrust，不能证明多项目 Pigsty 隔离。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，见[自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md)。 |
 | Pigsty 与 PostgreSQL 基线 | 新装默认锁定 Pigsty `v4.7.0` 与 PostgreSQL 19（`PG_VERSION=19`）。存量升级与跨大版本演练请按 [PostgreSQL 与 Pigsty 升级手册](docs/postgres-major-upgrade.md)执行。 |
-| 兼容窗口与自动退役 | 静态工具链弃用诊断（`SC9001`–`SC9009`）、Edge Runtime 兼容纪元与网关零流量切换开关统一遵循[兼容性与自动退役策略](docs/compatibility-and-deprecation-policy.md)。 |
+| 兼容窗口与自动退役 | 版本门控编译器自动退役（通过 `supacloud-compiler migrate --write` 自动迁移已退役的 `SC9001`–`SC9009`）、Edge Runtime 兼容纪元与网关零流量切换开关统一遵循[兼容性与自动退役策略](docs/compatibility-and-deprecation-policy.md)。 |
 | 生成契约协同升级 | `@supacloud/compiler`、`@supacloud/app`、`@supacloud/host`、`@supacloud/db` 与 `generated/` 产物须同步升级，并通过 `supacloud-compiler check` 校验零漂移。 |
 | Supabase 客户端与协议 | 兼容范围限定在已文档化并纳入测试的 REST、Auth、Storage、Realtime、Functions 与 PGMQ 工作流，不承诺复刻全部 Supabase Cloud 托管商业特性。 |
 | 单文件版（Standalone） | 进程内 Auth 面向本地开发与单项目轻量部署；需要完整独立 GoTrue 能力时请使用完整平台。 |

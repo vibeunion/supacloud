@@ -7,8 +7,55 @@ interface DiagnosticEntry {
   code: string;
   names: string[];
   docsUrl: string;
-  registry: "compiler" | "type-safety";
+  registry: "compiler" | "type-safety" | "governance";
 }
+
+const DOCS_URL_BASE = COMPILER_DIAGNOSTIC_CODES["circular-dependency"].docsUrl.replace(/SC\d{4}$/, "");
+const govCode = (code: string) => ({ code, docsUrl: `${DOCS_URL_BASE}${code}` });
+
+const GOVERNANCE_DIAGNOSTIC_CODES: Record<string, { readonly code: string; readonly docsUrl: string }> = {
+  "invalid-route-tags": govCode("SC3029"),
+  "invalid-route-invalidate-tags": govCode("SC3029"),
+  "sql-unknown-column": govCode("SC4103"),
+  "sql-param-count-mismatch": govCode("SC4104"),
+  "aspect-read-cache-on-write": govCode("SC4105"),
+  "aspect-telemetry-order": govCode("SC4106"),
+  "effect-error-governance": govCode("SC4107"),
+  "arch-forbid-import": govCode("SC4201"),
+  "arch-require-command-governance": govCode("SC4202"),
+  "arch-forbid-controller-write-sql": govCode("SC4203"),
+  "arch-forbid-shared-business-io": govCode("SC4204"),
+  "arch-forbid-unowned-src-files": govCode("SC4205"),
+  "arch-forbid-client-write-bypass": govCode("SC4206"),
+  "arch-forbid-cross-feature-table-write": govCode("SC4207"),
+  "arch-forbid-cross-feature-deep-import": govCode("SC4208"),
+  "arch-forbid-unguarded-mutation-route": govCode("SC4209"),
+  "env-undeclared-variable": govCode("SC4210"),
+  "env-missing-required": govCode("SC4211"),
+  "env-invalid-enum": govCode("SC4212"),
+  "env-invalid-pattern": govCode("SC4212"),
+  "env-secret-in-client": govCode("SC4213"),
+  "client-unprotected-table-access": govCode("SC4214"),
+  "client-sensitive-column-exposure": govCode("SC4215"),
+  "hygiene-file-too-large": govCode("SC4220"),
+  "hygiene-method-too-large": govCode("SC4221"),
+  "hygiene-dead-command": govCode("SC4222"),
+  "ratchet-governance-downgrade": govCode("SC4230"),
+  "ratchet-tsconfig-downgrade": govCode("SC4231"),
+  "ratchet-historical-migration-edited": govCode("SC4232"),
+  "ratchet-escape-hatch-added": govCode("SC4233"),
+  "database-unindexed-foreign-key": govCode("SC4234"),
+  "ratchet-schema-contract-weakened": govCode("SC4234"),
+  "database-rls-auth-initplan": govCode("SC4235"),
+  "ratchet-aot-coverage-regressed": govCode("SC4235"),
+  "database-rls-multiple-permissive-policies": govCode("SC4236"),
+  "ratchet-test-assertions-weakened": govCode("SC4236"),
+  "database-rls-policy-always-true": govCode("SC4237"),
+  "env-scattered-client-access": govCode("SC4246"),
+  "client-cjs-default-import": govCode("SC4247"),
+  "vite-env-dts-drift": govCode("SC4248"),
+  "pii-invalid-path": govCode("SC6013"),
+};
 
 const COUNTEREXAMPLES: Record<string, string> = {
   SC1001: `@Module({ name: "a", imports: [BModule] }) class AModule {}
@@ -978,6 +1025,103 @@ class ItemController {
   @Post("/:id", { params: ItemParams, body: ItemBody, data: { webmcp: true } })
   update() {}
 }`,
+  SC3029: `const dynamicTag = getTagName();
+@Controller("/orders")
+class OrdersController {
+  @Get("/", { tags: [dynamicTag] })
+  list() { return []; }
+}`,
+  SC4103: `// DataCatalog declares public.orders(id, status, tenant_id)
+await db.query("SELECT missing_column FROM public.orders WHERE id = $1", [orderId]);`,
+  SC4104: `await db.query("SELECT id FROM public.orders WHERE tenant_id = $1 AND status = $2", [tenantId]);`,
+  SC4105: `@Command({
+  name: "orders.approve",
+  permission: "orders:approve",
+  aspects: [readCacheAspect({ ttlSeconds: 60 })],
+})
+export class ApproveOrderCommand {}`,
+  SC4106: `@Command({
+  name: "orders.approve",
+  permission: "orders:approve",
+  aspects: [rateLimitAspect({ max: 10 }), telemetryAspect()],
+})
+export class ApproveOrderCommand {}`,
+  SC4107: `@Controller("/orders")
+class OrdersController {
+  @Post("/:id/capture", {
+    effect: {
+      required: true,
+      dependencies: ["PaymentGateway"],
+      timeoutMs: 5000,
+      errors: [{ tag: "GatewayTimeout", status: 504, code: "GATEWAY_TIMEOUT", outcomeUnknown: true, retryable: true }],
+    },
+  })
+  capture() {}
+}`,
+  SC4201: `// architectureRules forbids importing "node:child_process" in feature modules
+import { execSync } from "node:child_process";
+@Module({ name: "orders" })
+export class OrdersModule {}`,
+  SC4202: `// architectureRules requires command audit & idempotency in module "billing"
+@Command({ name: "billing.charge", permission: "billing:charge", idempotency: "none" })
+export class ChargeBillingCommand {}`,
+  SC4203: `@Controller("/orders")
+export class OrdersController {
+  async cancel(db: { query: (sql: string) => Promise<unknown> }) {
+    return db.query("UPDATE public.orders SET status = 'cancelled'");
+  }
+}`,
+  SC4204: `// src/shared/format.ts (shared utility importing database/command runtime)
+import { createBunSqlHost } from "@supacloud/db/bun";
+export const sharedPool = createBunSqlHost();`,
+  SC4205: `// src/rogue-helper.ts is not imported by any declared @Module slice or allowed host entry
+export function unownedBusinessLogic() { return true; }`,
+  SC4206: `// Browser client directly mutating a Command-governed table instead of calling the Command API
+await supabase.from("orders").update({ status: "approved" }).eq("id", orderId);`,
+  SC4207: `// src/features/shipping/ship.command.ts writing directly to public.invoices owned by "billing"
+await tx.query("UPDATE public.invoices SET paid = true WHERE id = $1", [invoiceId]);`,
+  SC4208: `// src/features/shipping/shipping.module.ts deep-importing internal file of another feature
+import { BillingInternalRepo } from "../billing/internal/repo";`,
+  SC4209: `@Controller("/orders")
+export class OrdersController {
+  @Post("/:id/force-close", { auth: "public", responses: { 200: OkSchema } })
+  forceClose() { return { ok: true }; }
+}`,
+  SC4210: `// supacloud.config.ts defines envSchema without UNDECLARED_CHANNEL_KEY
+const channel = process.env.UNDECLARED_CHANNEL_KEY;`,
+  SC4211: `// envSchema marks STRIPE_WEBHOOK_SECRET as { required: true, secret: true }, but target bindings omit it`,
+  SC4212: `// envSchema declares LOG_LEVEL: { enum: ["info", "warn", "error"] }, but target env sets LOG_LEVEL="verbose"`,
+  SC4213: `// src/web/routes/+page.ts (client/browser bundle reading secret: true variable)
+const key = import.meta.env.SUPABASE_SERVICE_ROLE_KEY;`,
+  SC4214: `// Client query against a table lacking FORCE ROW LEVEL SECURITY / authenticated RLS policy in DataCatalog
+await supabase.from("unprotected_audit_dump").select("*");`,
+  SC4215: `// Client query selecting a @pii / @deny column from browser code
+await supabase.from("users").select("id, password_hash, tax_ssn");`,
+  SC4220: `// Single feature file exceeds hygiene.maxFileLines (e.g. > 400 lines in standard governance)`,
+  SC4221: `// Single controller/command method exceeds hygiene.maxMethodLines (e.g. > 100 lines in standard governance)`,
+  SC4222: `@Command({ name: "orders.legacyArchive", permission: "orders:archive" })
+export class LegacyArchiveCommand {}
+// Registered in module providers, but never bound to any HTTP route, Job, or durable facade.`,
+  SC4230: `// Baseline config had governance: "enterprise"; candidate config downgrades to governance: "starter"`,
+  SC4231: `// tsconfig.json weakens "strict": true -> false or enables "skipLibCheck" regression against baseline`,
+  SC4232: `// Modifying an already-committed historical SQL file migrations/0001_init.sql instead of appending 0002_*.sql`,
+  SC4233: `// Adding a new @ts-expect-error, as unknown as T, or suppressDiagnostics escape hatch above the baseline count`,
+  SC4234: `// SQL foreign key orders.customer_id REFERENCES customers(id) without a covering btree index on (customer_id),
+// or widening a route response contract from Type.Object(...) to Type.Unknown() against the ratchet baseline.`,
+  SC4235: `// RLS policy calls auth.uid() per-row instead of (SELECT auth.uid()) initPlan wrapping,
+// or a previously static AOT route regresses to runtime schema fallback against the ratchet baseline.`,
+  SC4236: `// Table public.orders defines two overlapping PERMISSIVE SELECT policies for role authenticated,
+// or a test file deletes expect(...) assertions / adds test.skip(...) against the ratchet baseline.`,
+  SC4237: `CREATE POLICY "unsafe_all_write" ON public.orders FOR UPDATE TO authenticated USING (true) WITH CHECK (true);`,
+  SC4246: `// src/web/components/Header.svelte reading import.meta.env directly instead of generated/client-env.ts
+const appChannel = import.meta.env.VITE_RELEASE_CHANNEL;`,
+  SC4247: `// Client/Svelte module using a bare CJS default import that breaks ESM/Vite bundling
+import qrcode from "qrcode";`,
+  SC4248: `// generated/vite-env.d.ts is out of sync with supacloud.config.ts envSchema; run supacloud-compiler compile`,
+  SC6013: `compilePiiRedactor({
+  name: "redactOrder",
+  fields: [{ path: "customer..email", strategy: "mask_email" }],
+});`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -988,6 +1132,7 @@ function collectEntries(): DiagnosticEntry[] {
   const registries = [
     ["compiler", COMPILER_DIAGNOSTIC_CODES] as const,
     ["type-safety", TYPE_SAFETY_DIAGNOSTIC_CODES] as const,
+    ["governance", GOVERNANCE_DIAGNOSTIC_CODES] as const,
   ];
   for (const [registry, values] of registries) {
     for (const [name, rawMetadata] of Object.entries(values)) {
@@ -1071,6 +1216,42 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4241") return "Bind the required static aspect or semantic role explicitly, via defaultAspects/aspectPolicies, or via a fabric.";
   if (entry.code === "SC4242") return "Replace the experimental module/token/import with a stable API or explicitly opt in via allowModules/allowTags.";
   if (entry.code === "SC4243") return "Rename the module, controller, command, job, query, provider token, or permission to satisfy the declared naming-convention rule.";
+  if (entry.code === "SC3029") return "Declare route tags and invalidateTags as static arrays of non-empty string literals so cache invalidation and OpenAPI metadata remain deterministically analyzable.";
+  if (entry.code === "SC4103") return "Reference only columns declared on the target schema.table in DataCatalog, or regenerate DataCatalog after adding the column via a reviewed forward migration.";
+  if (entry.code === "SC4104") return "Match the highest $N SQL placeholder index to the exact number of elements in the static parameter array passed to .query(sql, params).";
+  if (entry.code === "SC4105") return "Remove readCacheAspect from mutating HTTP routes and @Command boundaries; use invalidateTags on writes and bind readCacheAspect only to idempotent read operations.";
+  if (entry.code === "SC4106") return "Order telemetry/observability aspects outside rate-limit, bulkhead, and circuit-breaker aspects so rejected requests are still observed in metrics and traces.";
+  if (entry.code === "SC4107") return "Never mark an Effect error mapping with both outcomeUnknown: true and retryable: true, and declare explicit tagged error mappings on Effect-governed @Command routes.";
+  if (entry.code === "SC4201") return "Remove the forbidden package/module import flagged by architectureRules (forbid-import) and use an approved platform port or adapter.";
+  if (entry.code === "SC4202") return "Declare explicit permission, audit action, idempotency, and required aspects on every @Command covered by require-command-governance.";
+  if (entry.code === "SC4203") return "Move mutating SQL statements out of @Controller classes into a governed durable @Command transaction.";
+  if (entry.code === "SC4204") return "Keep src/shared utilities pure and domain-agnostic; move database clients, command ledgers, and feature I/O into owning feature modules or trusted host adapters.";
+  if (entry.code === "SC4205") return "Register or import the unowned source file inside its owning @Module feature slice (or an explicitly allowed host entrypoint), or delete dead files.";
+  if (entry.code === "SC4206") return "Route mutations on Command-governed tables through the generated typed Command HTTP client rather than direct browser supabase.from(...).insert/update/delete calls.";
+  if (entry.code === "SC4207") return "Do not write directly to tables owned by another feature module in db/modules.ts; invoke that feature's exported application port or durable @Command.";
+  if (entry.code === "SC4208") return "Import only from another feature's public @Module exports / index contract instead of deep-importing its internal files.";
+  if (entry.code === "SC4209") return "Require authenticated/permission access or bind a governed @Command on mutating POST/PUT/PATCH/DELETE routes (or explicitly document a verified webhook signature guard).";
+  if (entry.code === "SC4210") return "Declare every accessed environment variable in supacloud.config.ts under envSchema with its required, secret, and validation rules.";
+  if (entry.code === "SC4211") return "Supply every envSchema variable marked required: true in the target environment bindings or deployment secret store.";
+  if (entry.code === "SC4212") return "Update the environment variable value so it satisfies the enum allowlist and regex pattern declared in envSchema.";
+  if (entry.code === "SC4213") return "Never reference envSchema variables marked secret: true in browser/client modules; move secret access to a trusted server @Command, host adapter, or Edge Function.";
+  if (entry.code === "SC4214") return "Enable FORCE ROW LEVEL SECURITY and add explicit authenticated RLS policies before querying the table from client/browser code.";
+  if (entry.code === "SC4215") return "Exclude @pii and @deny sensitive columns from client select() projections, or expose a sanitized read view/DTO.";
+  if (entry.code === "SC4220") return "Split oversized source files into focused contracts, pure domain rules, commands, and controllers below hygiene.maxFileLines.";
+  if (entry.code === "SC4221") return "Extract focused pure helper functions so every handler and command method stays below hygiene.maxMethodLines.";
+  if (entry.code === "SC4222") return "Bind the @Command to a route, worker @Job, or durable facade, or remove the dead @Command class.";
+  if (entry.code === "SC4230") return "Restore the stricter governance tier, Fabric verification rule, or contract declaration instead of weakening baseline governance settings.";
+  if (entry.code === "SC4231") return "Restore strict TypeScript compilerOptions in tsconfig.json; do not weaken strictness flags below the committed baseline.";
+  if (entry.code === "SC4232") return "Revert edits to already-committed historical SQL migration files and append a new forward migration file instead.";
+  if (entry.code === "SC4233") return "Remove newly introduced type/lint/diagnostic suppression escape hatches and fix the underlying static contract violation.";
+  if (entry.code === "SC4234") return "Add a covering btree index on foreign-key columns referenced by RLS/joins (Splinter 0001), and do not widen existing route/job TypeBox schemas against the governance ratchet baseline.";
+  if (entry.code === "SC4235") return "Wrap auth.uid() / auth.jwt() / current_setting() calls in (SELECT ...) inside RLS USING/WITH CHECK expressions (Splinter 0003), and preserve static AOT schema coverage without adding manual trusted-json axioms.";
+  if (entry.code === "SC4236") return "Consolidate multiple permissive RLS policies for the same table/role/command into a single combined policy (Splinter 0006), and do not delete or skip existing test assertions against the ratchet baseline.";
+  if (entry.code === "SC4237") return "Replace unconditional USING (true) / WITH CHECK (true) RLS policies on mutating or private tables with tenant/principal predicates (Splinter 0024).";
+  if (entry.code === "SC4246") return "Read public client configuration exclusively through generated/client-env.ts (readClientEnv / loadSupacloudRuntimeConfig) rather than scattered import.meta.env accesses.";
+  if (entry.code === "SC4247") return "Use a named ESM import or namespace import (import * as pkg from \"...\") instead of a bare CommonJS default import in client/Svelte code.";
+  if (entry.code === "SC4248") return "Regenerate generated/client-env.ts and generated/vite-env.d.ts via supacloud-compiler compile and commit the updated files.";
+  if (entry.code === "SC6013") return "Use valid dot-separated identifier paths (with optional [] array suffixes, e.g. \"customer.email\" or \"items[].phone\") in compilePiiRedactor rules.";
   if (entry.code === "SC6014") return "Use only field paths declared in knownPaths / the contract schema when configuring compile-time contract rules.";
   if (entry.code === "SC6015") return "Use valid dot-separated field paths (with optional [] array segments) and consistent min/max/minLength/maxLength bounds.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";

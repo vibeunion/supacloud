@@ -27,7 +27,7 @@
 4. **`readFunctionByRow(name, row)`**：校验目标表唯一单列主键与行类型签名后，在当前事务与 RLS 上下文内读取单行并传入 `STABLE`/`IMMUTABLE` 行投影函数（零行或多行均失败关闭）。
 5. **`callFunction(name, args, options)`**：受控写链桥接；强制核验目标函数具备 `SECURITY DEFINER`、不含 `$user` 的显式 `search_path`、当前角色 `EXECUTE` 授权及白名单 schema，与模型写入、回执和审计共享同一事务原子提交或回滚。
 
-对于需要挂载通用只读管理资源的 Elysia 2 兼容宿主，`@supacloud/elysia` 提供 `createZenStackReadPlugin`，仅暴露显式声明 TypeBox 契约的 `GET`/`HEAD` 查询端点，不开放任何自动生成的 CRUD 写入路由。
+对于需要挂载通用只读管理资源的原生宿主，应用通过 `@supacloud/host` 结合可信身份绑定的只读 `models` 门面仅暴露显式声明 TypeBox 契约的 `GET`/`HEAD` 查询端点，不开放任何自动生成的 CRUD 写入路由。
 
 ## 3. 标准模型演进与迁移交付流
 

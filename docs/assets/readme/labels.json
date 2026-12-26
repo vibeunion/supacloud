@@ -32,7 +32,7 @@
     },
     "build-runtime": {
       "title": "From application declarations to AOT execution",
-      "description": "Application declarations pass through the static compiler to monomorphic TypeScript artifacts. At runtime @supacloud/host serves compiled modules directly on Bun.serve with zero Elysia dependency, while @supacloud/elysia remains an optional compatibility adapter.",
+      "description": "Application declarations pass through the static compiler to monomorphic TypeScript artifacts. At runtime @supacloud/host serves compiled modules directly on Bun.serve with zero Elysia dependency, and Stage-2 derive-binary compiles verified bundles into bytecode or native AOT executables.",
       "subtitle": "Compile-time analysis, static code generation and HTTP hosting stay cleanly separated.",
       "compileLane": "COMPILE TIME",
       "runtimeLane": "RUNTIME",
@@ -68,10 +68,10 @@
           "Durable Command receipt and audit"
         ],
         [
-          "Compatibility adapter",
-          "@supacloud/elysia",
-          "Optional Elysia 2 plugin bridge",
-          "Strangler migration support"
+          "Stage-2 binary tiers",
+          "derive-binary --tier",
+          "l1-balanced / l2-strict bytecode",
+          "l3-native-aot via index.aot.ts"
         ]
       ],
       "note": "Passing compilation proves static contract alignment, not business correctness or production deployment."
@@ -166,7 +166,7 @@
     },
     "build-runtime": {
       "title": "从应用声明到静态 AOT 执行",
-      "description": "应用声明经过静态编译器产出单态 TypeScript 代码。运行时默认由 @supacloud/host 直接基于 Bun.serve 托管（零 Elysia 依赖），@supacloud/elysia 保留为可选兼容适配器。",
+      "description": "应用声明经过静态编译器产出单态 TypeScript 代码。运行时由 @supacloud/host 直接基于 Bun.serve 托管（零 Elysia 依赖），并支持 Stage-2 derive-binary 按档位派生字节码或原生 AOT 可执行文件。",
       "subtitle": "编译期分析、静态代码生成与 HTTP 宿主边界清晰解耦。",
       "compileLane": "编译期",
       "runtimeLane": "运行期",
@@ -202,10 +202,10 @@
           "持久化 Command 回执与审计"
         ],
         [
-          "兼容适配器",
-          "@supacloud/elysia",
-          "可选的 Elysia 2 插件桥接层",
-          "支持存量路由渐进迁移"
+          "Stage-2 派生二进制",
+          "derive-binary --tier",
+          "l1-balanced / l2-strict 字节码",
+          "基于 index.aot.ts 的 l3 原生 AOT"
         ]
       ],
       "note": "编译通过仅证明静态契约一致，不代表业务逻辑正确或已完成生产部署验收。"
@@ -300,7 +300,7 @@
     },
     "build-runtime": {
       "title": "De las declaraciones de aplicación a la ejecución AOT",
-      "description": "Las declaraciones pasan por el compilador estático hacia artefactos TypeScript monomórficos. En ejecución @supacloud/host sirve los módulos directamente sobre Bun.serve sin depender de Elysia, dejando @supacloud/elysia como adaptador opcional.",
+      "description": "Las declaraciones pasan por el compilador estático hacia artefactos TypeScript monomórficos. En ejecución @supacloud/host sirve los módulos directamente sobre Bun.serve sin depender de Elysia, y Stage-2 derive-binary genera ejecutables bytecode o AOT nativos verificados.",
       "subtitle": "El análisis en compilación, la generación estática y el host HTTP mantienen responsabilidades separadas.",
       "compileLane": "TIEMPO DE COMPILACIÓN",
       "runtimeLane": "EJECUCIÓN",
@@ -336,10 +336,10 @@
           "Recibo y auditoría durable de Command"
         ],
         [
-          "Adaptador compatible",
-          "@supacloud/elysia",
-          "Puente opcional para plugins Elysia 2",
-          "Soporte de migración gradual"
+          "Binarios Stage-2 AOT",
+          "derive-binary --tier",
+          "Bytecode l1-balanced / l2-strict",
+          "l3-native-aot con index.aot.ts"
         ]
       ],
       "note": "Compilar demuestra alineación de contratos estáticos, no corrección funcional ni despliegue en producción."

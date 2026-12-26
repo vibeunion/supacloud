@@ -196,7 +196,7 @@ aspectos estáticos; `@supacloud/compiler` aplica Fabrics de arquitectura
 (`SC1xxx`–`SC9xxx`) y emite fábricas monomórficas zero-eval, decodificadores
 TypeBox AOT, serializadores JSON de una pasada y clientes tipados;
 `@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`
-(`@supacloud/elysia` se conserva como adaptador opcional para Elysia 2). Ver
+con perfiles `aotProfile` (`balanced` | `strict`) y derivación binaria Stage-2 (`l1-balanced`, `l2-strict`, `l3-native-aot`). Ver
 [static-aop.md](docs/architecture/static-aop.md) y
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
 
@@ -248,7 +248,7 @@ sin base de datos, TLS, autenticación ni I/O de disco.
 | --- | --- |
 | Repositorio frente a releases | Fusionar en `main` no implica publicación de paquetes ni despliegue en producción (`合码≠上线`). `docker/self-host` ejecuta un único GoTrue y Postrust y no demuestra aislamiento multi-proyecto en Pigsty. Las puertas 2–4 y HA exigen evidencia fechada en un host real; consulta el [baseline estable](docs/self-hosted-stable-baseline.md). |
 | Baseline Pigsty y PostgreSQL | Las instalaciones nuevas fijan Pigsty `v4.7.0` con PostgreSQL 19 (`PG_VERSION=19`). Sigue la [guía de actualización de PostgreSQL y Pigsty](docs/postgres-major-upgrade.md). |
-| Compatibilidad y retirada | Las deprecaciones del compilador (`SC9001`–`SC9009`), épocas de Edge Runtime e interruptores de tráfico cero siguen la [política de compatibilidad y deprecación](docs/compatibility-and-deprecation-policy.md). |
+| Compatibilidad y retirada | Las retiradas automáticas por versión del compilador (codemods `supacloud-compiler migrate --write` para `SC9001`–`SC9009`), épocas de Edge Runtime e interruptores de tráfico cero siguen la [política de compatibilidad y deprecación](docs/compatibility-and-deprecation-policy.md). |
 | Contratos generados | Actualiza juntos `@supacloud/compiler`, `@supacloud/app`, `@supacloud/host`, `@supacloud/db` y `generated/`, verificando ausencia de deriva con `supacloud-compiler check`. |
 | Clientes y CLI de Supabase | La compatibilidad cubre los protocolos REST, Auth, Storage, Realtime, Functions y PGMQ documentados y probados, no todos los servicios comerciales de Supabase Cloud. |
 | Standalone | Auth en proceso de Standalone está orientado a desarrollo local y despliegues de un proyecto; usa Full Platform cuando requieras un runtime GoTrue independiente. |
