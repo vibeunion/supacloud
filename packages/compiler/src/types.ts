@@ -1414,11 +1414,7 @@ export interface CompileOptions {
   requireRouteContracts?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
-  /**
-   * Explicit permission syntax governance; omitted preserves legacy mixed projects.
-   *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
-   */
+  /** Explicit permission syntax governance (`syntax: "colon"`, enforcing `resource:action` via `SC4032`). */
   permissions?: PermissionGovernanceOptions;
   /** Project root directory (containing tsconfig). */
   rootDir: string;
@@ -1743,11 +1739,7 @@ export interface ValidateOptions {
   contracts?: readonly ContractValidatorSpec[];
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
-  /**
-   * Explicit permission syntax governance; omitted preserves legacy mixed projects.
-   *
-   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
-   */
+  /** Explicit permission syntax governance (`syntax: "colon"`, enforcing `resource:action` via `SC4032`). */
   permissions?: PermissionGovernanceOptions;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   moduleBoundaries?: readonly ModuleBoundaryRule[];

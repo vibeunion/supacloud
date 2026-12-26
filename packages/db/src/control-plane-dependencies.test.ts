@@ -72,3 +72,34 @@ test("the main export graph does not import the ZenStack adapter", () => {
   }
   expect(seen.size).toBeGreaterThan(3);
 });
+
+test("runtime and Bun SQL entries remain free of JSONL file sinks and legacy tenant/org GUCs", async () => {
+  const runtimeEntryFiles = [
+    "src/runtime.ts",
+    "src/command-bun.ts",
+    "src/query.ts",
+    "src/access.ts",
+    "src/command-adapter.ts",
+    "src/workflow-store.ts",
+  ];
+  const forbiddenFsModules = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+  for (const rel of runtimeEntryFiles) {
+    const source = readFileSync(join(root, rel), "utf8");
+    const specifiers = moduleSpecifiers(source);
+    for (const spec of specifiers) {
+      expect(forbiddenFsModules.has(spec)).toBe(false);
+    }
+    expect(source).not.toContain("SlowQueryLogOptions");
+    expect(source).not.toContain("app.current_tenant_id");
+    expect(source).not.toContain("app.current_org_id");
+  }
+
+  const { BUN_SESSION_SQL } = await import("./command-bun");
+  for (const template of Object.values(BUN_SESSION_SQL)) {
+    expect(template).not.toContain("app.current_tenant_id");
+    expect(template).not.toContain("app.current_org_id");
+    if (template.includes("set_config(")) {
+      expect(template).toContain(", true)");
+    }
+  }
+});
