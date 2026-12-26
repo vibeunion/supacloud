@@ -63,7 +63,7 @@ fn canonical_auth_config_response(auth: &serde_json::Value) -> serde_json::Value
     let disable_signup = normalized
         .get("disable_signup")
         .cloned()
-        .unwrap_or_else(|| serde_json::json!(false));
+        .unwrap_or(serde_json::Value::Bool(false));
     normalized
         .entry("DISABLE_SIGNUP".to_owned())
         .or_insert(disable_signup);
