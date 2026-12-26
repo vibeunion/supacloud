@@ -425,7 +425,7 @@ export class OrdersModule {}
       },
       generateClient: true,
       generateOpenApi: true,
-      openApi: { snapshots: false, title: "Orders Ceiling API", version: "1.0.0" },
+      openApi: { title: "Orders Ceiling API", version: "1.0.0" },
       generateWebMcp: true,
       webMcp: { expose: "all-governed" },
     });

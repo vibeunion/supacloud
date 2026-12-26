@@ -32,13 +32,14 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
   test("escalates active-warning to error under strictDeprecations and auto-retires at removeIn", () => {
     const syntheticEntry: DeprecationEntry = {
       id: "synthetic-option",
-      code: "deprecated-synthetic-option",
+      diagnosticCode: "deprecated-synthetic-option",
       errorCode: "SC9099",
       docsUrl: "/errors/SC9099",
-      since: "0.105.0",
+      introducedIn: "0.105.0",
       removeIn: "2.0.0",
-      replacement: "Use canonicalOption instead.",
+      migrationId: "remove-deprecated-compiler-config",
       summary: "Synthetic test deprecation.",
+      remediation: "Use canonicalOption instead.",
     };
 
     const active = evaluateDeprecationLifecycle(syntheticEntry, { compilerVersion: "0.105.0" });
@@ -157,8 +158,8 @@ export default defineSupacloudConfig({
     expect(step1.content).not.toContain("scanProductionSource");
     expect(step1.content).toContain("snapshots: false");
     expect(step1.issues.map((item) => item.code)).toEqual([
-      "deprecated-database-url-env-manual",
       "deprecated-dot-permission-syntax-manual",
+      "deprecated-database-url-env-manual",
       "deprecated-legacy-rpc-boundary-manual",
       "deprecated-delivery-legacy-allow-runtime-eval-manual",
     ]);

@@ -125,7 +125,6 @@ test("incremental type gates remain mandatory with empty source change hints and
     const compiler = createIncrementalCompiler();
     const options = {
       rootDir: join(rootDir, "src"), outDir: join(rootDir, "generated"),
-      typeSafety: { scanProductionSource: true },
     };
     expect((await compiler.compile(options)).diagnostics).toContainEqual(
       expect.objectContaining({ code: "source-typescript", errorCode: "TS2322" }),

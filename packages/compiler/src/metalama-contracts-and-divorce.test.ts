@@ -181,7 +181,6 @@ export class OrdersModule {}
       rootDir: src,
       outDir: out,
       strict: false,
-      typeSafety: { scanProductionSource: false, noAnyInGenerated: true },
       contracts: [
         {
           name: "createOrder",

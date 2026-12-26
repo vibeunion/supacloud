@@ -1146,7 +1146,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         outDir: join(project, "generated"),
         requireStaticAot: true,
         requireRouteContracts: false,
-        typeSafety: { scanProductionSource: false, noAnyInGenerated: false },
         strict: false,
       });
       expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
