@@ -16,6 +16,7 @@ pub mod project_functions;
 pub mod project_gateway;
 pub mod project_lifecycle_compat;
 pub mod project_migrations;
+pub mod project_rbac;
 pub mod project_schedules;
 pub mod project_tasks_queues;
 pub mod runtime_material;
