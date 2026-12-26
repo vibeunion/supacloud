@@ -19,7 +19,8 @@ import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
 import { compileOptionsFromConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph, type SupaCloudConfig } from "./config";
 import type { DataCatalogDocument } from "./data-catalog";
-import { canonical } from "./delivery-files";
+import { canonical, digest } from "./delivery-files";
+import { verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
 import { inspectRouteContracts } from "./route-contracts";
 import {
   inspectAotCoverage,
@@ -161,6 +162,14 @@ export interface DoctorResult {
   checks: DoctorCheck[];
   diagnostics: ApplicationGraph["diagnostics"];
   errors: number;
+}
+
+export interface DoctorProjectOptions {
+  readonly catalog?: DataCatalogDocument;
+  readonly production?: boolean;
+  readonly strict?: boolean;
+  readonly governance?: "starter" | "standard" | "enterprise";
+  readonly aotProfile?: "compatible" | "balanced" | "aot-compatible" | "strict";
 }
 
 /** Shared text line for `supacloud-compiler doctor` and `supacloud app doctor`. */
@@ -553,13 +562,117 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
   ]);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function checkDeliveryZeroEvalArtifact(outDir: string): DoctorCheck | null {
+  const manifestPath = join(outDir, "delivery", "delivery.manifest.json");
+  if (!existsSync(manifestPath)) return null;
+  const deliveryRoot = join(outDir, "delivery");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (!isPlainObject(parsed) || !Array.isArray(parsed["objects"])) {
+      return {
+        name: "delivery-zero-eval",
+        ok: false,
+        detail: "delivery.manifest.json is malformed or missing objects array",
+        layer: "artifact",
+      };
+    }
+    let verifiedObjects = 0;
+    let verifiedBundles = 0;
+    for (const rawObject of parsed["objects"]) {
+      if (
+        !isPlainObject(rawObject)
+        || typeof rawObject["objectId"] !== "string"
+        || !/^[a-f0-9]{64}$/u.test(rawObject["objectId"])
+        || typeof rawObject["name"] !== "string"
+        || !Array.isArray(rawObject["files"])
+      ) {
+        return {
+          name: "delivery-zero-eval",
+          ok: false,
+          detail: "delivery.manifest.json contains an invalid delivery object entry",
+          layer: "artifact",
+        };
+      }
+      const objectDir = join(deliveryRoot, "objects", rawObject["objectId"]);
+      for (const rawFile of rawObject["files"]) {
+        if (
+          !isPlainObject(rawFile)
+          || typeof rawFile["path"] !== "string"
+          || typeof rawFile["sha256"] !== "string"
+          || !/^[a-f0-9]{64}$/u.test(rawFile["sha256"])
+        ) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" contains an invalid file entry`,
+            layer: "artifact",
+          };
+        }
+        const relPath = rawFile["path"];
+        if (relPath.startsWith("/") || relPath.includes("..")) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" contains an unsafe file path "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        const filePath = join(objectDir, relPath);
+        if (!existsSync(filePath)) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" is missing "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        const bytes = readFileSync(filePath);
+        const actualSha256 = digest(bytes);
+        if (actualSha256 !== rawFile["sha256"]) {
+          return {
+            name: "delivery-zero-eval",
+            ok: false,
+            detail: `delivery object "${rawObject["name"]}" digest mismatch for "${relPath}"`,
+            layer: "artifact",
+          };
+        }
+        if (relPath === "bundle/index.js" || relPath === "bundle/index.aot.ts") {
+          verifySelfContainedZeroEvalBundle(decoder.decode(bytes), {
+            label: `doctor:${rawObject["name"]}:${relPath}`,
+          });
+          verifiedBundles += 1;
+        }
+      }
+      verifiedObjects += 1;
+    }
+    return {
+      name: "delivery-zero-eval",
+      ok: true,
+      detail: `verified ${verifiedObjects} delivery object(s) and ${verifiedBundles} zero-eval bundle(s)`,
+      layer: "artifact",
+    };
+  } catch (error) {
+    return {
+      name: "delivery-zero-eval",
+      ok: false,
+      detail: error instanceof Error ? error.message : "delivery bundle verification failed",
+      layer: "artifact",
+    };
+  }
+}
+
 export function doctorProject(
   rootDir: string,
   outDir: string,
   graph: ApplicationGraph,
   upToDate: boolean,
   diagnostics: Diagnostic[] = [],
-  options?: { readonly catalog?: DataCatalogDocument },
+  options?: DoctorProjectOptions,
 ): DoctorResult {
   const checks: DoctorCheck[] = [
     {
@@ -609,6 +722,83 @@ export function doctorProject(
     });
   }
   const allDiagnostics = [...(graph.diagnostics ?? []), ...diagnostics];
+  if (options?.production === true) {
+    const errorCount = allDiagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
+    const warningCount = allDiagnostics.filter((diagnostic) => diagnostic.severity !== "error").length;
+    const strictOk = options.strict !== false && allDiagnostics.length === 0;
+    checks.push({
+      name: "strict-diagnostics",
+      ok: strictOk,
+      detail: strictOk
+        ? `strict mode active with 0 errors and 0 warnings${options.aotProfile ? ` (aotProfile=${options.aotProfile})` : ""}`
+        : `strict=${String(options.strict !== false)}, errors=${errorCount}, warnings=${warningCount}`,
+      layer: "source",
+    });
+
+    const tier = options.governance ?? "standard";
+    const tierOk = tier !== "starter";
+    checks.push({
+      name: "governance-tier",
+      ok: tierOk,
+      detail: tierOk
+        ? `governance tier "${tier}" meets production baseline`
+        : 'governance tier "starter" is not allowed for production readiness',
+      layer: "source",
+    });
+
+    const colonPermission = /^[a-z][a-z0-9_-]*:[a-z][a-z0-9_:*-]*$/u;
+    const nonCompliantCommands: string[] = [];
+    let totalCommands = 0;
+    for (const mod of graph.modules) {
+      for (const cmd of mod.commands) {
+        totalCommands += 1;
+        const missing: string[] = [];
+        if (!colonPermission.test(cmd.permission ?? "")) missing.push("permission");
+        if (!(cmd.transaction === "required" || cmd.transaction === "none" || Boolean(cmd.rpc))) missing.push("transaction");
+        if (!(cmd.idempotency === "required" || cmd.idempotency === "none")) missing.push("idempotency");
+        const hasBranchAudits = Array.isArray(cmd.branches) && cmd.branches.length > 0 && cmd.branches.every((branch) => Boolean(branch.audit));
+        if (!(Boolean(cmd.audit) || Boolean(cmd.rpc) || hasBranchAudits)) missing.push("audit");
+        if (missing.length > 0) nonCompliantCommands.push(`${mod.name}:${cmd.name} (${missing.join(",")})`);
+      }
+    }
+    checks.push({
+      name: "command-governance-contracts",
+      ok: nonCompliantCommands.length === 0,
+      detail: nonCompliantCommands.length === 0
+        ? `${totalCommands} command(s) satisfy colon permission, transaction, idempotency, and audit contracts`
+        : `non-compliant command(s): ${nonCompliantCommands.join("; ")}`,
+      layer: "source",
+    });
+
+    const untypedRoutes: string[] = [];
+    let totalRoutes = 0;
+    for (const mod of graph.modules) {
+      for (const controller of mod.controllers) {
+        for (const route of controller.routes) {
+          totalRoutes += 1;
+          const hasResponseContract =
+            Boolean(route.responses && Object.keys(route.responses).length > 0)
+            || Boolean(route.sse)
+            || Boolean(route.ndjson)
+            || route.nativeResponse === true;
+          if (!hasResponseContract) {
+            untypedRoutes.push(`${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+          }
+        }
+      }
+    }
+    checks.push({
+      name: "route-response-contracts",
+      ok: untypedRoutes.length === 0,
+      detail: untypedRoutes.length === 0
+        ? `${totalRoutes} route(s) declare explicit response contracts`
+        : `untyped route(s): ${untypedRoutes.join("; ")}`,
+      layer: "source",
+    });
+
+    const deliveryCheck = checkDeliveryZeroEvalArtifact(outDir);
+    if (deliveryCheck) checks.push(deliveryCheck);
+  }
   return {
     checks,
     diagnostics: allDiagnostics,

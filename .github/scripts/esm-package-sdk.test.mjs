@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkEsmManifest, checkEsmPack } from './esm-package-policy.mjs';
 import {
-  SDK_NODE_RANGE, SDK_ENTRYPOINTS, checkSdkModuleContract,
+  SDK_NODE_RANGE, SDK_ENTRYPOINTS, CONTRACTS_ENTRYPOINTS, AOT_RUNTIME_PACKAGES, checkSdkModuleContract,
   sdkRuntimeConsumer, sdkTypeConsumer, writeSdkConsumers, checkConsumerTypes,
 } from './esm-package-sdk.mjs';
 
@@ -72,7 +72,7 @@ test('SDK main/module/types fallbacks and missing exports cannot bypass the cont
     delete candidate[field];
     assert.notDeepEqual(checkSdkModuleContract(candidate), []);
   }
-  assert.deepEqual(checkSdkModuleContract({ name: '@supacloud/app' }), []);
+  assert.deepEqual(checkSdkModuleContract({ name: '@supacloud/untracked' }), []);
 });
 
 test('acceptance invokes the real compiler for bundler and NodeNext consumers', () => {
@@ -215,4 +215,62 @@ import type { SupabaseClient } from '@supabase/supabase-js' with { "resolution-m
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('all 21 core .aot.ts runtime entrypoints are enforced across contracts, commands, app, and host', async () => {
+  const packages = [
+    ['contracts', CONTRACTS_ENTRYPOINTS],
+    ['commands', AOT_RUNTIME_PACKAGES['@supacloud/commands']],
+    ['app', AOT_RUNTIME_PACKAGES['@supacloud/app']],
+    ['host', AOT_RUNTIME_PACKAGES['@supacloud/host']],
+  ];
+  let totalAotEntrypoints = 0;
+  for (const [dir, entrypoints] of packages) {
+    const manifestPath = fileURLToPath(new URL(`../../packages/${dir}/package.json`, import.meta.url));
+    const parsed = JSON.parse(await readFile(manifestPath, 'utf8'));
+    assert.deepEqual(checkEsmManifest(parsed), [], `${dir}/package.json must satisfy strict AOT export contract`);
+    for (const subpath of Object.keys(entrypoints)) {
+      const entry = parsed.exports[subpath];
+      assert.equal(Object.keys(entry)[0], 'aot', `${parsed.name}${subpath}: aot must be the leading export condition`);
+      assert.ok(entry.aot.endsWith('.aot.ts'), `${parsed.name}${subpath}: aot target must end with .aot.ts`);
+      totalAotEntrypoints += 1;
+    }
+  }
+  assert.equal(totalAotEntrypoints, 21);
+});
+
+test('missing, misplaced, mismatched, or extra AOT runtime exports fail closed', async () => {
+  const contractsPath = fileURLToPath(new URL('../../packages/contracts/package.json', import.meta.url));
+  const contracts = JSON.parse(await readFile(contractsPath, 'utf8'));
+  const contractsWithoutAot = structuredClone(contracts);
+  delete contractsWithoutAot.exports['.'].aot;
+  assert.match(checkSdkModuleContract(contractsWithoutAot).join('\n'), /leading aot entrypoint/);
+
+  const hostPath = fileURLToPath(new URL('../../packages/host/package.json', import.meta.url));
+  const host = JSON.parse(await readFile(hostPath, 'utf8'));
+
+  const missingAot = structuredClone(host);
+  delete missingAot.exports['.'].aot;
+  assert.match(checkSdkModuleContract(missingAot).join('\n'), /leading aot condition/);
+
+  const reorderedAot = structuredClone(host);
+  reorderedAot.exports['.'] = {
+    types: host.exports['.'].types,
+    aot: host.exports['.'].aot,
+    import: host.exports['.'].import,
+    default: host.exports['.'].default,
+  };
+  assert.match(checkSdkModuleContract(reorderedAot).join('\n'), /leading aot condition/);
+
+  const wrongTarget = structuredClone(host);
+  wrongTarget.exports['./router'].aot = './dist/wrong.aot.ts';
+  assert.match(checkSdkModuleContract(wrongTarget).join('\n'), /leading aot condition/);
+
+  const extraSubpath = structuredClone(host);
+  extraSubpath.exports['./unreviewed'] = {
+    aot: './dist/unreviewed.aot.ts',
+    types: './dist/unreviewed.d.ts',
+    import: './dist/unreviewed.js',
+  };
+  assert.match(checkSdkModuleContract(extraSubpath).join('\n'), /AOT acceptance inventory/);
 });

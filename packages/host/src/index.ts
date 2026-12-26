@@ -127,6 +127,9 @@ export {
   executeBunNativeJob as executeJob,
 } from "./bun-native.js";
 export {
+  assertNativeCommandGovernanceReady,
+  assertNativeProductionReady,
+  assertNativeProductionReady as assertProductionApplicationReady,
   createBunNativeApplication,
   createBunNativeApplication as createApplication,
   createBunNativeApplication as createTestApp,
