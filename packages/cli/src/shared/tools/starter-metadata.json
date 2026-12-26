@@ -42,7 +42,7 @@
     "modelTooling": {
       "version": "0.4.1",
       "dependencies": {
-        "@supacloud/db-zenstack": "^0.9.1"
+        "@supacloud/db-zenstack": "^0.9.1 || ^0.10.0 || ^0.11.0"
       }
     },
     "sdk": {
