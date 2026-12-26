@@ -1593,5 +1593,4 @@ mod tests {
         assert_eq!(name, "");
         assert_eq!(payload, json!({"foo": "bar"}));
     }
-
 }

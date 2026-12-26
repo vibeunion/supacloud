@@ -10,7 +10,6 @@ use supacloud_opsd::application_release::{
     application_release_id, delivery_object_digest, ApplicationReleaseStorage,
     ApplicationStateStorage,
 };
-use supacloud_opsd::application_lifecycle::prune_application_releases_with_cache;
 use supacloud_opsd::application_runtime::{
     application_runtime_plan, prepare_application_runtime_files,
     prepare_application_runtime_files_with_options, ApplicationDeliveryTier,

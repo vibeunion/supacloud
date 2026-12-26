@@ -416,7 +416,12 @@ pub async fn create_project(
         created_at_iso: now.clone(),
         updated_at_iso: Some(now.clone()),
     };
-    let jwt_secret = format!("jwt_{}_{}{}", project_ref, Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let jwt_secret = format!(
+        "jwt_{}_{}{}",
+        project_ref,
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
     let db_password = format!("pw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let s3_secret = format!("s3_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let anon_key =
@@ -438,7 +443,10 @@ pub async fn create_project(
             }
         };
         if client
-            .query_opt("SELECT 1 FROM public.projects WHERE ref = $1 LIMIT 1", &[&project_ref])
+            .query_opt(
+                "SELECT 1 FROM public.projects WHERE ref = $1 LIMIT 1",
+                &[&project_ref],
+            )
             .await
             .ok()
             .flatten()

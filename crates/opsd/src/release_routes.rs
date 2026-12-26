@@ -90,7 +90,9 @@ fn app_storage(payload: &Value) -> ApplicationReleaseStorage {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| clean_env_dir("SUPACLOUD_APPLICATIONS_DIR", APPLICATION_RELEASES_BASE_DIR));
+        .unwrap_or_else(|| {
+            clean_env_dir("SUPACLOUD_APPLICATIONS_DIR", APPLICATION_RELEASES_BASE_DIR)
+        });
     ApplicationReleaseStorage::new(base)
 }
 
@@ -100,7 +102,12 @@ fn app_state_storage(payload: &Value) -> ApplicationStateStorage {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| clean_env_dir("SUPACLOUD_APPLICATION_STATE_DIR", APPLICATION_STATE_BASE_DIR));
+        .unwrap_or_else(|| {
+            clean_env_dir(
+                "SUPACLOUD_APPLICATION_STATE_DIR",
+                APPLICATION_STATE_BASE_DIR,
+            )
+        });
     ApplicationStateStorage::new(root)
 }
 
@@ -494,8 +501,8 @@ async fn dispatch_inner(
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let root = app_runtime_root(&payload);
-            let plan = application_runtime_plan_with_root(&input, &root)
-                .map_err(|e| app_err(e, 400))?;
+            let plan =
+                application_runtime_plan_with_root(&input, &root).map_err(|e| app_err(e, 400))?;
             serde_json::to_value(plan).map_err(|e| app_err(e.to_string(), 500))
         }
         "application.prepare_runtime_files" => {

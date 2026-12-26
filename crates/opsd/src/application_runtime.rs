@@ -496,11 +496,7 @@ pub fn resolved_application_runtime_root() -> PathBuf {
     std::env::var("SUPACLOUD_APPLICATION_RUNTIME_DIR")
         .ok()
         .map(|v| v.trim().to_owned())
-        .filter(|v| {
-            !v.is_empty()
-                && v.starts_with('/')
-                && !v.split('/').any(|seg| seg == "..")
-        })
+        .filter(|v| !v.is_empty() && v.starts_with('/') && !v.split('/').any(|seg| seg == ".."))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(APPLICATION_RUNTIME_ROOT))
 }

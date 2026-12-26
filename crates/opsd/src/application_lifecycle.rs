@@ -286,9 +286,8 @@ pub async fn verify_application_compatibility(
         .ok_or_else(|| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
     let runtime_input: ApplicationRuntimeInput = serde_json::from_value(runtime_val)
         .map_err(|_| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
-    let plan =
-        application_runtime_plan(&runtime_input)
-            .map_err(|_| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
+    let plan = application_runtime_plan(&runtime_input)
+        .map_err(|_| "APPLICATION_COMPATIBILITY_NOT_VERIFIED".to_owned())?;
 
     let executable = resolve_application_verifier_executable(
         &plan.project_ref,
@@ -410,8 +409,7 @@ pub async fn enable_application_systemd_units(
     let mut disabled_units = Vec::new();
     if let Some(prev) = previous {
         if prev.activation_id != input.activation_id {
-            let prev_plan =
-                application_runtime_plan(prev)?;
+            let prev_plan = application_runtime_plan(prev)?;
             disabled_units = prev_plan.targets.iter().map(|t| t.unit.clone()).collect();
             if !disabled_units.is_empty() {
                 let mut args = vec!["disable".to_owned()];

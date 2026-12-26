@@ -118,7 +118,12 @@ mod tests {
         let (cleaned, warnings) = strip_legacy_role_flags_with_warnings(&args);
         assert_eq!(
             cleaned,
-            vec!["--listen", "127.0.0.1:9000", "--config", "/etc/supacloud.toml"]
+            vec![
+                "--listen",
+                "127.0.0.1:9000",
+                "--config",
+                "/etc/supacloud.toml"
+            ]
         );
         assert_eq!(warnings.len(), 4);
         assert!(warnings[0].contains("--server"));

@@ -424,7 +424,10 @@ pub async fn database_backups_handler(
         )
             .into_response();
     }
-    Json(crate::orgs_and_projects::load_project_backup_entries(&project_ref)).into_response()
+    Json(crate::orgs_and_projects::load_project_backup_entries(
+        &project_ref,
+    ))
+    .into_response()
 }
 
 pub async fn database_backup_item_handler(

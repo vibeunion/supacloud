@@ -224,7 +224,10 @@ fn is_allowed_environment_file(unit_name: &str, value: &str) -> bool {
             return unit_name == expected;
         }
         let configured_root = crate::application_runtime::resolved_application_runtime_root();
-        let root_prefix = format!("{}/", configured_root.to_string_lossy().trim_end_matches('/'));
+        let root_prefix = format!(
+            "{}/",
+            configured_root.to_string_lossy().trim_end_matches('/')
+        );
         if let Some(rel) = value.strip_prefix(&root_prefix) {
             let normalized = format!("/var/supacloud/application-runtime/{rel}");
             if let Some(caps) = APP_ENV_FILE_RE.captures(&normalized) {

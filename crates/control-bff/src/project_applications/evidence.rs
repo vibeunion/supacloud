@@ -496,7 +496,8 @@ pub(crate) async fn observe_deployment_evidence(
     application_id: &str,
     environment_id: &str,
 ) -> Result<Option<Value>, Response> {
-    let Some(current) = read_active_record(state, project_ref, application_id, environment_id).await?
+    let Some(current) =
+        read_active_record(state, project_ref, application_id, environment_id).await?
     else {
         return Ok(None);
     };
@@ -591,53 +592,50 @@ pub(crate) async fn observe_deployment_evidence(
         ));
     };
 
-    let migration_evidence = match inspect_migrations(
-        state,
-        project_ref,
-        application_id,
-        &release_id,
-    )
-    .await
-    {
-        Ok(mig) => {
-            let applied = mig
-                .get("project_migrations_applied")
-                .and_then(Value::as_bool)
-                == Some(true);
-            let compatible = mig.get("ledger_compatible").and_then(Value::as_bool) == Some(true);
-            let inventory_sha = match mig.get("ledger_digest") {
-                Some(Value::String(digest)) if valid_sha256(digest) => Value::String(digest.clone()),
-                _ => Value::Null,
-            };
-            json!({
-                "status": if applied { "confirmed" } else { "failed" },
-                "inventory_sha256": inventory_sha,
-                "compatibility": if compatible { "verified" } else { "failed" },
-            })
-        }
-        Err(resp) => {
-            if matches!(
-                resp.status(),
-                StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::BAD_REQUEST
-            ) {
-                return Err(resp);
+    let migration_evidence =
+        match inspect_migrations(state, project_ref, application_id, &release_id).await {
+            Ok(mig) => {
+                let applied = mig
+                    .get("project_migrations_applied")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                let compatible =
+                    mig.get("ledger_compatible").and_then(Value::as_bool) == Some(true);
+                let inventory_sha = match mig.get("ledger_digest") {
+                    Some(Value::String(digest)) if valid_sha256(digest) => {
+                        Value::String(digest.clone())
+                    }
+                    _ => Value::Null,
+                };
+                json!({
+                    "status": if applied { "confirmed" } else { "failed" },
+                    "inventory_sha256": inventory_sha,
+                    "compatibility": if compatible { "verified" } else { "failed" },
+                })
             }
-            // Verify release migration archives via opsd still pass integrity checks;
-            // only degrade to unknown when the tenant database ledger itself is unreachable.
-            let _ = state::read_verified_migration_archives(
-                state,
-                project_ref,
-                application_id,
-                &release_id,
-            )
-            .await?;
-            json!({
-                "status": "unknown",
-                "inventory_sha256": Value::Null,
-                "compatibility": "not-proven",
-            })
-        }
-    };
+            Err(resp) => {
+                if matches!(
+                    resp.status(),
+                    StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::BAD_REQUEST
+                ) {
+                    return Err(resp);
+                }
+                // Verify release migration archives via opsd still pass integrity checks;
+                // only degrade to unknown when the tenant database ledger itself is unreachable.
+                let _ = state::read_verified_migration_archives(
+                    state,
+                    project_ref,
+                    application_id,
+                    &release_id,
+                )
+                .await?;
+                json!({
+                    "status": "unknown",
+                    "inventory_sha256": Value::Null,
+                    "compatibility": "not-proven",
+                })
+            }
+        };
 
     let readiness = opsd_rpc(
         state,
@@ -845,24 +843,20 @@ pub(super) async fn refresh_evidence_handler(
             return invalid_application_request();
         }
     }
-    let observed = match observe_deployment_evidence(
-        state,
-        &project_ref,
-        &application_id,
-        &environment_id,
-    )
-    .await
-    {
-        Ok(Some(evidence)) => evidence,
-        Ok(None) => {
-            return app_error(
-                StatusCode::CONFLICT,
-                "APPLICATION_DEPLOYMENT_EVIDENCE_RUNTIME_NOT_ACTIVE",
-                "No active application runtime is available for evidence observation",
-            )
-        }
-        Err(resp) => return resp,
-    };
+    let observed =
+        match observe_deployment_evidence(state, &project_ref, &application_id, &environment_id)
+            .await
+        {
+            Ok(Some(evidence)) => evidence,
+            Ok(None) => {
+                return app_error(
+                    StatusCode::CONFLICT,
+                    "APPLICATION_DEPLOYMENT_EVIDENCE_RUNTIME_NOT_ACTIVE",
+                    "No active application runtime is available for evidence observation",
+                )
+            }
+            Err(resp) => return resp,
+        };
     let written = match opsd_rpc(
         state,
         "application.evidence_write",
