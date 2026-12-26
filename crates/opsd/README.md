@@ -5,7 +5,7 @@ Autonomous Rust control-plane Release Saga v2 orchestrator (`127.0.0.1:9110`), 3
 ## Responsibilities & Invariants
 
 - Executes fenced `supacloud.release-control.v2` Sagas (`project_mutations` monotonic leases), 3-Tier Postrust Schema Reload verification, Canary 5xx SLO checks, and reverse-topological Auto-CAS Rollback (`Schedules -> Frontend -> Functions`).
-- Owns Stage-2 node-local application binary derivation (`stage2_derivation.rs`, `application_release.rs`, `application_runtime.rs`) across `js-bundle`, `l1-balanced`, `l2-strict`, and same-ABI `l3-native-aot` (`bundle/index.aot.ts`), caching verified executables in `/var/supacloud/application-derived-cache`.
+- Owns Stage-2 node-local application binary derivation (`stage2_derivation.rs`, `application_release.rs`, `application_runtime.rs`) for `js-bundle` and shared-runtime `native-aot` (`bundle/index.aot.ts` via `--no-compile-runtime` + `--aot-program-file`), cross-verifying `bundle/aot.json` on release import and caching verified artifacts in `/var/supacloud/application-derived-cache`.
 
 ## Crate Metadata
 

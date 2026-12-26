@@ -698,24 +698,23 @@ the bundle. HTTP modules require the generated `registerRoutes` callback; old
 route-array fallback has been removed. See [static route registration migration](../host/README.md#static-route-registration-migration)
 and [command boundary migration](../app/EXECUTION.md#command-boundary-migration-sc4029).
 
-## Tiered AOT Artifacts & Stage-2 Binary Derivation (`derive-binary --tier`)
+## Two-Mode AOT Artifacts & Stage-2 Binary Derivation (`derive-binary --tier`)
 
-Stage-1 `build-delivery` produces portable zero-eval JavaScript objects (`bundle/index.js`), and under `aotProfile: "strict"` (or `pureAot: true`) additionally emits type-preserving `bundle/index.aot.ts` after lowering class and constructor-parameter decorators and pruning `__SUPACLOUD_PURE_AOT__` fallback branches.
+Stage-1 `build-delivery` produces portable zero-eval JavaScript objects (`bundle/index.js`) plus `bundle/aot.json`, and under `publishAot: true` (`aotProfile: "strict"`, or `pureAot: true`) additionally emits type-preserving `bundle/index.aot.ts` after lowering class and constructor-parameter decorators and pruning `__SUPACLOUD_PURE_AOT__` fallback branches.
 
-To derive a host-local standalone executable from an attested Stage-1 bundle without re-reading project sources or `.env` files:
+To derive a host-local standalone executable (`--tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) from an attested Stage-1 bundle without re-reading project sources or `.env` files:
 
 ```sh
 supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.js \
   --expected-sha256 <64-hex-sha256> \
   --out ./dist/orders-api \
-  --tier l2-strict \
+  --tier native-aot \
   --json
 ```
 
 | Stage-2 Tier | Bun Compile Flags | Characteristics |
 | --- | --- | --- |
-| `l1-balanced` | `--compile --bytecode --trim --format=esm` | Preserves JSC FTL JIT and zero-eval per-route TypeBox fallbacks |
-| `l2-strict` | `--compile --bytecode --trim --format=esm --define __SUPACLOUD_PURE_AOT__=true` | Tree-shakes runtime TypeBox fallbacks while retaining JSC FTL JIT |
-| `l3-native-aot` | `--compile --aot --trim --define __SUPACLOUD_PURE_AOT__=true` | Same-ABI host only; prefers verified `bundle/index.aot.ts` with SHA-256 fallback to `bundle/index.js` |
+| `compatible` (`--no-publish-aot`) | `--compile --bytecode --trim --format=esm` | Preserves JSC FTL JIT and zero-eval per-route TypeBox fallbacks |
+| `native-aot` (`--publish-aot`) | `--compile --aot --trim --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (or `--no-compile-runtime` without `--trim` on shared-runtime hosts) | Same-ABI host only; prefers verified `bundle/index.aot.ts` with SHA-256 fallback to `bundle/index.js` |
 
-See [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md) for full Stage-1/Stage-2 contracts and `supacloud-opsd` node-local caching (`/var/supacloud/application-derived-cache`).
+See [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md) for full Stage-1/Stage-2 contracts, hosted `delivery_tier: "auto"` promotion, and `supacloud-opsd` node-local caching (`/var/supacloud/application-derived-cache`).

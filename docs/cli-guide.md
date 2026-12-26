@@ -54,40 +54,40 @@ supacloud edge_functions deploy --ref <project-ref> --slug orders-api --path ./s
 
 ### Stage-2 Application Binary Derivation (`delivery_tier` & `derive-binary`)
 
-Compiled application HTTP/Worker releases default to `delivery_tier: "js-bundle"` (running the zero-eval Stage-1 `bundle/index.js` directly on `Bun.serve`). Projects can opt into node-local Stage-2 standalone binary derivation globally or per target in application runtime configuration:
+Compiled application HTTP/Worker releases default to `delivery_tier: "js-bundle"` (running the zero-eval Stage-1 `bundle/index.js` directly on `Bun.serve` with JSC FTL JIT). Projects can opt into node-local Stage-2 shared-runtime `native-aot` derivation or `auto` promotion globally or per target in application runtime configuration:
 
 ```json
 {
-  "delivery_tier": "l1-balanced",
+  "bun_version": "1.5.0",
+  "delivery_tier": "auto",
   "targets": [
     {
       "name": "api",
-      "kind": "api",
+      "kind": "http",
       "hosts": ["orders-api.internal"],
-      "delivery_tier": "l2-strict"
+      "delivery_tier": "native-aot"
     }
   ]
 }
 ```
 
-| `delivery_tier` | Stage-2 `opsd` / `derive-binary` Behavior |
+| `delivery_tier` | Hosted `opsd` / `control-bff` Behavior |
 | --- | --- |
-| `js-bundle` (default) | Executes Stage-1 `bundle/index.js` directly without binary compilation |
-| `l1-balanced` | Compiles `--compile --bytecode --trim --format=esm` (JSC bytecode cache + FTL JIT) |
-| `l2-strict` | Compiles `--compile --bytecode --trim --format=esm --define __SUPACLOUD_PURE_AOT__=true` (zero TypeBox fallback runtime) |
-| `l3-native-aot` | Same-ABI host only: compiles `--compile --aot --trim --define __SUPACLOUD_PURE_AOT__=true`, preferring verified `bundle/index.aot.ts` (emitted under `aotProfile: "strict"`) with SHA-256 fallback to `bundle/index.js` |
+| `js-bundle` (default) | Executes Stage-1 `bundle/index.js` directly on the shared host Bun runtime with JSC FTL JIT |
+| `native-aot` | Same-ABI host only: compiles `--compile --aot --no-compile-runtime --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (omitting `--trim`), preferring verified `bundle/index.aot.ts` with SHA-256 fallback to `bundle/index.js`, and runs via `bun --aot-program-file <artifact>` |
+| `auto` | Control-plane config only: `control-bff` promotes a target to `native-aot` only when `opsd` cross-verifies `bundle/aot.json` (`pureAotCompatible == true`, `recommendedDeliveryTier == "native-aot"`) and `bun_version >= 1.5.0`; otherwise falls back to `js-bundle` |
 
-For local or CI verification of an immutable Stage-1 bundle before upload:
+For local or CI verification of a standalone self-contained binary (`--tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) from an immutable Stage-1 bundle before upload:
 
 ```bash
 bunx supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.js \
   --expected-sha256 <64-hex-sha256> \
   --out ./dist/orders-api \
-  --tier l2-strict \
+  --tier native-aot \
   --json
 ```
 
-See [Tiered AOT Governance](architecture/tiered-aot-governance.md).
+See [Two-Mode PublishAot Governance](architecture/tiered-aot-governance.md).
 
 ## 5. Multi-Application Monorepo Map (`supacloud.workspace.json`)
 

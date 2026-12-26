@@ -4,7 +4,7 @@
 app:
   name: my-app                # Application name (required)
   tenant: my-tenant-id        # Tenant ID / project ref (required)
-  delivery_tier: l1-balanced  # Stage-2 runtime tier: js-bundle (default) | l1-balanced | l2-strict | l3-native-aot (same-ABI host)
+  delivery_tier: auto         # Hosted runtime tier: js-bundle (default) | native-aot | auto (promotes verified pureAot bundles on Bun >= 1.5.0)
 
 deploy:
   # Static site configurations

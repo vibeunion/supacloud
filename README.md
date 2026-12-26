@@ -192,7 +192,7 @@ declares modules, controllers, durable commands, jobs and static aspects;
 `@supacloud/compiler` enforces architecture fabrics (`SC1xxx`–`SC9xxx`) and
 emits zero-eval monomorphic factories, TypeBox AOT decoders, single-pass JSON
 serializers and typed clients; `@supacloud/host` runs compiled modules directly
-on native `Bun.serve` with tiered `aotProfile` (`balanced` | `strict`) and optional Stage-2 binary derivation (`l1-balanced`, `l2-strict`, `l3-native-aot`). Details live in
+on native `Bun.serve` with two-mode `publishAot` governance (`aotProfile`: `"compatible"` | `"strict"`) and Stage-2 delivery (`compatible` / `native-aot`, or hosted `js-bundle` / `native-aot` / `auto`). Details live in
 [static-aop.md](docs/architecture/static-aop.md) and
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
 

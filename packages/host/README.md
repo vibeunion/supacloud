@@ -12,7 +12,7 @@ See the [Application Framework & Native Host Guide](../../docs/application-frame
 | `@supacloud/host/router` | `dist/router.aot.ts` | Standalone zero-allocation segment/pattern router (`createBunNativeRouter`, `matchNativeRouteSegments`, `parseCookieHeader`, `parseLowercaseHeaders`) |
 | `@supacloud/host/schema` | `dist/schema.aot.ts` | TypeBox-backed static HTTP coercion builders (`t.*`, `Type`, `Static`, `UnwrapSchema`, `defineRouteContract`, `defineJsonContract`, `HostStatus`) |
 
-Under `__SUPACLOUD_PURE_AOT__=true` (`aotProfile: "strict"` or Stage-2 `l2-strict` / `l3-native-aot`), `@supacloud/host` dead-code-eliminates runtime TypeBox `Value.Check` / `Value.Clean` fallback branches while preserving 100% zero-eval execution (`verifyZeroEval`).
+Under `__SUPACLOUD_PURE_AOT__=true` (`publishAot: true` / `aotProfile: "strict"` or Stage-2 `native-aot`), `@supacloud/host` dead-code-eliminates runtime TypeBox `Value.Check` / `Value.Clean` fallback branches while preserving 100% zero-eval execution (`verifyZeroEval`).
 
 ## 1. Quick Start (`createApplication`)
 

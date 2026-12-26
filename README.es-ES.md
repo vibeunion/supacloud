@@ -196,7 +196,7 @@ aspectos estáticos; `@supacloud/compiler` aplica Fabrics de arquitectura
 (`SC1xxx`–`SC9xxx`) y emite fábricas monomórficas zero-eval, decodificadores
 TypeBox AOT, serializadores JSON de una pasada y clientes tipados;
 `@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`
-con perfiles `aotProfile` (`balanced` | `strict`) y derivación binaria Stage-2 (`l1-balanced`, `l2-strict`, `l3-native-aot`). Ver
+con gobernanza `publishAot` de dos modos (`aotProfile`: `"compatible"` | `"strict"`) y derivación Stage-2 (`compatible` / `native-aot`, o `js-bundle` / `native-aot` / `auto` en plataforma). Ver
 [static-aop.md](docs/architecture/static-aop.md) y
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
 

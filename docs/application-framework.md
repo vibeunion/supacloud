@@ -11,13 +11,13 @@ TypeScript Declarations (@supacloud/app) + ZModel (zenstack/schema.zmodel)
   -> @supacloud/compiler (DI graph, Fabrics, SC1xxx–SC8xxx diagnostics, zero-eval AOT codegen)
     -> generated/* (monomorphic factories, TypeBox decoders, single-pass serializers, typed client)
       -> @supacloud/host (zero-Elysia native Bun.serve host; bytecode & native AOT ready)
-        -> Stage-2 derive-binary (optional l1-balanced / l2-strict / l3-native-aot executable)
+        -> Stage-2 derive-binary / opsd delivery_tier (compatible bytecode or native-aot)
 ```
 
 | Package | Responsibility |
 | --- | --- |
 | `@supacloud/app` | Decorators (`@Module`, `@Injectable`, `@Inject`, `@Controller`, `@Get`/`@Post`/..., `@Command`, `@Query`, `@Job`, `@Schedule`, `@InfraResource`, `@RequirePermission`), static AOP primitives (`defineStaticAspect`, `defineInjectableAspect`, `defineModuleFabric`, `defineTransitiveModuleFabric`), DI-backed built-in aspects, and built-in tokens (`DB_CLIENT`, `REQUEST_CONTEXT`, `JOB_CONTEXT`, `READ_CACHE_STORE`, `RATE_LIMIT_STORE`, `METRICS_COLLECTOR`). `@supacloud/app` and `@supacloud/app/core` stay Angular-free (`@supacloud/app/runtime` isolates optional Angular `inject()` bridging). |
-| `@supacloud/compiler` | Static dependency/scope/boundary verifier, 7-tier Metalama Fabric weaver, monomorphic TypeBox AOT validator & JSON serializer emitter, tiered `aotProfile` (`balanced` \| `strict`) & `bundle/index.aot.ts` bundler, Stage-2 `derive-binary` builder, OpenAPI 3.1 generator, `.supacloud/ai-digest.md` emitter, automated `migrate` codemods, and `SupaCloudLanguageServer` LSP. |
+| `@supacloud/compiler` | Static dependency/scope/boundary verifier, 7-tier Metalama Fabric weaver, monomorphic TypeBox AOT validator & JSON serializer emitter, two-mode `publishAot` / `aotProfile` (`compatible` \| `balanced` \| `strict`) & `bundle/index.aot.ts` bundler, Stage-2 `derive-binary` builder, OpenAPI 3.1 generator, `.supacloud/ai-digest.md` emitter, automated `migrate` codemods, and `SupaCloudLanguageServer` LSP. |
 | `@supacloud/host` | Zero-Elysia HTTP and Worker application host (`hostTarget: "bun-native"`) built directly on `Bun.serve` and Web Standard `Request`/`Response`, providing `t.*` static HTTP coercion schemas, `createHttpPolicySuite`, `commandGovernance`, zero-Fiber Effect fast paths, and structured request/job lifetimes. |
 | `@supacloud/testing` | `createTestModule` provider overrides, `testRequest` / `testJson` / `testJsonError` HTTP assertions, `runAspectTestScenario` AOP snapshot runner, and PostgreSQL RLS policy assertion helpers. |
 
@@ -120,11 +120,11 @@ export const app = createApplication({
 
 Bind persistent PostgreSQL adapters (`createDeliveryApplication` / `createPostgresCommandStore`) before deploying to production, and run `bunx supacloud-compiler check --strict` in CI to reject uncommitted drift across `generated/**` and `.supacloud/ai-digest.md`.
 
-## 5. Tiered AOT Profiles (`aotProfile`) & Stage-2 `delivery_tier`
+## 5. Two-Mode AOT Profiles (`publishAot` / `aotProfile`) & Stage-2 `delivery_tier`
 
-Projects select between two pure `bun-native` compile-time AOT profiles in `supacloud.config.ts`:
+Projects select between two pure `bun-native` compile-time AOT modes in `supacloud.config.ts`:
 
-- **`aotProfile: "balanced"` (L1 default)**: Compiles static TypeBox validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`), while emitting a `warn` (`SC4102`) for routes that fall back to zero-eval `typebox/value`.
-- **`aotProfile: "strict"` (L2 Pure-AOT)**: Requires 100% static AOT coverage (`requireStaticAot: true`), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox fallback branches, and emits a type-preserving `bundle/index.aot.ts` alongside `bundle/index.js`.
+- **`publishAot: false` (`aotProfile: "compatible"`, alias `"balanced"`, default)**: Compiles static TypeBox validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`), while emitting a `warn` (`SC4102` / `SC4108`) for routes or third-party dependencies that fall back to zero-eval `typebox/value` on JSC FTL JIT.
+- **`publishAot: true` (`aotProfile: "strict"`)**: Requires 100% static AOT coverage (`requireStaticAot: true`, `SC4101` / `SC4102` / `SC4108` become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox fallback branches, and emits a type-preserving `bundle/index.aot.ts` alongside `bundle/aot.json` and `bundle/index.js`.
 
-At deployment time, the platform derives host-local binaries from the immutable Stage-1 `DeliveryObject` according to the application's selected `delivery_tier` (`js-bundle` default, `l1-balanced`, `l2-strict`, or same-ABI `l3-native-aot`) without re-bundling application sources. See [Tiered AOT Governance](architecture/tiered-aot-governance.md) and [Local Delivery Builds](../packages/compiler/DELIVERY.md).
+For standalone binaries, run `supacloud-compiler derive-binary --tier <compatible|native-aot>` (or `--publish-aot` / `--no-publish-aot`). On hosted multi-tenant deployments, `opsd` and `control-bff` derive host-local shared-runtime `.aot` artifacts (`--compile --aot --no-compile-runtime`, launched via `bun --aot-program-file`) according to `delivery_tier` (`js-bundle` default, `native-aot`, or `auto` promoted only for verified `pureAotCompatible` targets on Bun >= `1.5.0`) without re-bundling application sources. See [Two-Mode PublishAot Governance](architecture/tiered-aot-governance.md) and [Local Delivery Builds](../packages/compiler/DELIVERY.md).
