@@ -12,6 +12,7 @@ import {
     buildAndPublishFrontendDirectory,
     createBuildEnvironment,
     readDeployConfig,
+    synthesizeFrontendRuntimeConfig,
 } from "./deploy-tools";
 import { registerGraduationTools } from "./graduation-tools";
 import { runHostedCompatPreflight } from "./hosted-compat-preflight";
@@ -552,5 +553,209 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
             file_size_limit: 1_073_741_824,
             custom_file_size_limit: null,
         });
+    });
+
+    test("runtimeConfig injects /_supacloud/runtime-config.json on skipBuild and blocks placeholder/service_role leaks", async () => {
+        expect(() =>
+            synthesizeFrontendRuntimeConfig({
+                VITE_FA_SUPAUTH_CLIENT_ID: "ci-placeholder-client",
+            }),
+        ).toThrow("Refusing to publish placeholder value");
+
+        const fakeServiceJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role: "service_role" })).toString("base64url")}.sig`;
+        expect(() =>
+            synthesizeFrontendRuntimeConfig({
+                VITE_SUPABASE_ANON_KEY: fakeServiceJwt,
+            }),
+        ).toThrow("service_role");
+
+        const dir = await makeTempProject();
+        await mkdir(join(dir, "dist"), { recursive: true });
+        await writeFile(join(dir, "dist", "index.html"), "<!doctype html><html><body>app</body></html>\n");
+        await writeFile(
+            join(dir, "package.json"),
+            JSON.stringify({ name: "fa-web", private: true }),
+        );
+        await writeFile(
+            join(dir, "supacloud.json"),
+            JSON.stringify({
+                context: {
+                    default_environment: "production",
+                    environments: {
+                        production: {
+                            public: {
+                                VITE_FA_SUPAUTH_CLIENT_ID: "a8098c1a-f86e-11da-bd1a-00112444be1e",
+                                VITE_FA_IM_WEB_URL: "https://im.prod.example.com",
+                            },
+                        },
+                    },
+                },
+                frontend: {
+                    outputDirectory: "dist",
+                    runtimeConfig: true,
+                },
+            }),
+        );
+
+        let createdDeploymentBody: Record<string, unknown> | undefined;
+        const fakeHttp = {
+            get: async (path: string) => {
+                if (path === "/v1/projects/proj_fa/frontend/deployments") {
+                    return okResult([]);
+                }
+                if (path === "/v1/projects/proj_fa/endpoint/projection") {
+                    return okResult({ endpoints: { api: { origin: "https://api.prod.example.com" } } });
+                }
+                if (path === "/v1/projects/proj_fa/api-keys") {
+                    return okResult([{ name: "anon", api_key: "anon-prod-key" }]);
+                }
+                if (path === "/v1/projects/proj_fa/frontend/deployments/dep_fa/releases/rel_fa") {
+                    return okResult({
+                        release: {
+                            id: "rel_fa",
+                            deployment_id: "dep_fa",
+                            status: "ready",
+                            file_count: 2,
+                            total_bytes: 256,
+                            tree_sha256: "b".repeat(64),
+                        },
+                    });
+                }
+                if (path === "/v1/projects/proj_fa/frontend/deployments/dep_fa/active-release") {
+                    return okResult({
+                        deployment_id: "dep_fa",
+                        active_release_id: "rel_fa",
+                        deployment_url: "https://fa.prod.example.com",
+                    });
+                }
+                return { ok: false, status: 404, data: {} };
+            },
+            post: async (path: string, body: Record<string, unknown>) => {
+                if (path === "/v1/projects/proj_fa/frontend/deployments") {
+                    createdDeploymentBody = body;
+                    return okResult({
+                        id: "dep_fa",
+                        name: "fa-web",
+                        framework: "svelte",
+                        build_command: "",
+                        output_dir: "dist",
+                        deployment_url: "https://fa.prod.example.com",
+                    });
+                }
+                return okResult({});
+            },
+            postForm: async () => okResult({}),
+            postReleaseMutation: async (path: string) => {
+                if (path.endsWith("/releases")) {
+                    return okResult({
+                        release: { id: "rel_fa", deployment_id: "dep_fa", status: "ready", file_count: 2, total_bytes: 256 },
+                    });
+                }
+                if (path.endsWith("/activate")) {
+                    return okResult({
+                        activation_id: "act_fa",
+                        deployment_id: "dep_fa",
+                        active_release_id: "rel_fa",
+                        deployment_url: "https://fa.prod.example.com",
+                    });
+                }
+                return { ok: false, status: 404, data: {} };
+            },
+        } as unknown as HttpTransport;
+
+        await buildAndPublishFrontendDirectory(fakeHttp, {
+            projectRef: "proj_fa",
+            projectDirectory: dir,
+            configRoot: dir,
+            framework: "svelte",
+            environmentName: "production",
+            skipBuild: true,
+            defaultBuildEnv: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+            environmentVariables: {},
+        });
+
+        expect(createdDeploymentBody?.cache_rules).toEqual([
+            { path: "/_supacloud/runtime-config.json", cache_control: "no-store" },
+        ]);
+        const runtimeCfgRaw = await readFile(join(dir, "dist", "_supacloud", "runtime-config.json"), "utf8");
+        expect(JSON.parse(runtimeCfgRaw)).toEqual({
+            VITE_FA_IM_WEB_URL: "https://im.prod.example.com",
+            VITE_FA_SUPAUTH_CLIENT_ID: "a8098c1a-f86e-11da-bd1a-00112444be1e",
+            VITE_SUPABASE_ANON_KEY: "anon-prod-key",
+            VITE_SUPABASE_URL: "https://api.prod.example.com",
+        });
+    });
+
+    test("preflight detects CI Bun runtime drift (.cnb.yml), placeholder SUPAUTH_CLIENT_ID, and unregistered OAuth client_id", async () => {
+        const dir = await makeTempProject();
+        await writeFile(
+            join(dir, "package.json"),
+            JSON.stringify({ name: "xigu-fa", packageManager: "bun@1.5.0" }),
+        );
+        await writeFile(
+            join(dir, ".cnb.yml"),
+            "main:\n  push:\n    - docker:\n        image: oven/bun:1.4.5\n",
+        );
+
+        // 1. Offline with ci-placeholder-client -> warning for both CI drift and placeholder client_id
+        const offlineReport = await runHostedCompatPreflight({
+            projectDir: dir,
+            env: { VITE_FA_SUPAUTH_CLIENT_ID: "ci-placeholder-client" },
+        });
+        expect(offlineReport.ok).toBe(true);
+        expect(offlineReport.discovered.packageManager).toBe("bun@1.5.0");
+        expect(offlineReport.warnings.some((w) => w.code === "ci_runtime_version_drift" && w.file === ".cnb.yml")).toBe(true);
+        expect(offlineReport.warnings.some((w) => w.code === "placeholder_oauth_client_id")).toBe(true);
+
+        // 2. Hosted target with ci-placeholder-client -> blocker
+        const placeholderHosted = await runHostedCompatPreflight({
+            projectDir: dir,
+            projectRef: "proj_fa",
+            env: { VITE_FA_SUPAUTH_CLIENT_ID: "ci-placeholder-client" },
+        });
+        expect(placeholderHosted.ok).toBe(false);
+        expect(placeholderHosted.blockers.some((b) => b.code === "placeholder_oauth_client_id")).toBe(true);
+
+        // 3. Fix .cnb.yml to bun 1.5.0, pass real UUID not yet registered on remote project -> unregistered_oauth_client_id blocker
+        await writeFile(
+            join(dir, ".cnb.yml"),
+            "main:\n  push:\n    - docker:\n        image: oven/bun:1.5.0\n",
+        );
+        const unregisteredHosted = await runHostedCompatPreflight({
+            projectDir: dir,
+            projectRef: "proj_fa",
+            env: { VITE_FA_SUPAUTH_CLIENT_ID: "a8098c1a-f86e-11da-bd1a-00112444be1e" },
+            http: {
+                get: async <T>(path: string) => {
+                    if (path.endsWith("/auth/oauth-clients")) {
+                        return okResult({
+                            clients: [{ client_id: "other-registered-client", redirect_uris: ["https://fa.example.com/callback"] }],
+                        } as unknown as T);
+                    }
+                    return { ok: false, status: 404, data: null as unknown as T };
+                },
+            },
+        });
+        expect(unregisteredHosted.ok).toBe(false);
+        expect(unregisteredHosted.warnings.some((w) => w.code === "ci_runtime_version_drift")).toBe(false);
+        expect(unregisteredHosted.blockers.some((b) => b.code === "unregistered_oauth_client_id")).toBe(true);
+
+        // 4. Registered client_id passes cleanly
+        const registeredHosted = await runHostedCompatPreflight({
+            projectDir: dir,
+            projectRef: "proj_fa",
+            env: { VITE_FA_SUPAUTH_CLIENT_ID: "a8098c1a-f86e-11da-bd1a-00112444be1e" },
+            http: {
+                get: async <T>(path: string) => {
+                    if (path.endsWith("/auth/oauth-clients")) {
+                        return okResult({
+                            clients: [{ client_id: "a8098c1a-f86e-11da-bd1a-00112444be1e", redirect_uris: ["https://fa.example.com/callback"] }],
+                        } as unknown as T);
+                    }
+                    return { ok: false, status: 404, data: null as unknown as T };
+                },
+            },
+        });
+        expect(registeredHosted.ok).toBe(true);
     });
 });

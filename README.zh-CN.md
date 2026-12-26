@@ -123,7 +123,7 @@ bun run check
 <a id="supacloud-lite"></a>
 ### 运行 SupaCloud 单文件版（Standalone）
 
-在项目目录中构建并启动统一单文件二进制（`supacloud` / `supacloud-standalone`）：
+从 [GitHub Releases](https://github.com/vibeunion/supacloud/releases)（`standalone-v<version>`）下载预编译单文件二进制（`supacloud-standalone-{linux,macos}-{amd64,arm64}` 及 `SHA256SUMS`），或在项目目录中从源码构建并启动：
 
 ```bash
 bun run scripts/build-standalone-single-file.ts --out dist/supacloud

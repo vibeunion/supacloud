@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -480,5 +481,165 @@ describe("app heal and app smoke", () => {
         expect(blocked.regressed).toBe(true);
         expect(blocked.pixelDiffPercentage).toBe(25);
         expect(blocked.reasons.some((r) => r.includes("25% exceeded tolerance"))).toBe(true);
+    });
+
+    test("runTargetSmokeGate enforces chunk budget, placeholder scan, Agent discovery byte-parity, OIDC PKCE login, and built browser smoke", async () => {
+        const root = await makeTempDir("supacloud-built-web-smoke-");
+        await mkdir(join(root, "generated/.well-known"), { recursive: true });
+        await mkdir(join(root, "app/fa-web/dist/.well-known"), { recursive: true });
+        await mkdir(join(root, "app/fa-web/dist/assets"), { recursive: true });
+
+        const llms = "# FA Web\n\n> Agent manifest\n";
+        const mcJson = JSON.stringify({ schemaVersion: "2026-11", name: "fa-web", tools: [] }, null, 2) + "\n";
+        await writeFile(join(root, "generated/llms.txt"), llms);
+        await writeFile(join(root, "generated/.well-known/model-context.json"), mcJson);
+        await writeFile(join(root, "app/fa-web/dist/llms.txt"), llms);
+        await writeFile(join(root, "app/fa-web/dist/.well-known/model-context.json"), mcJson);
+        await writeFile(
+            join(root, "app/fa-web/dist/index.html"),
+            '<!doctype html><html><head><title>FA Built Prod</title></head><body><div id="app" data-testid="login-ready">Ready</div></body></html>\n',
+        );
+        await writeFile(join(root, "app/fa-web/dist/assets/index.js"), "console.log('ok');\n".repeat(100));
+
+        // Mock Lite/OIDC loopback server verifying real S256 PKCE code_challenge!
+        const issuedChallenges = new Map<string, string>();
+        const oidcServer = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: async (req) => {
+                const u = new URL(req.url);
+                if (u.pathname === "/health" || u.pathname === "/auth/v1/health") {
+                    return Response.json({ ok: true });
+                }
+                if (u.pathname === "/_supacloud/debug/schema") {
+                    return Response.json({ missingRlsTables: [] });
+                }
+                if (u.pathname === "/auth/v1/.well-known/openid-configuration") {
+                    const origin = u.origin;
+                    return Response.json({
+                        issuer: `${origin}/auth/v1`,
+                        authorization_endpoint: `${origin}/auth/v1/oauth/authorize`,
+                        token_endpoint: `${origin}/auth/v1/oauth/token`,
+                        userinfo_endpoint: `${origin}/auth/v1/oauth/userinfo`,
+                    });
+                }
+                if (u.pathname === "/auth/v1/oauth/authorize") {
+                    const redirectUri = u.searchParams.get("redirect_uri")!;
+                    const state = u.searchParams.get("state")!;
+                    const challenge = u.searchParams.get("code_challenge")!;
+                    expect(u.searchParams.get("code_challenge_method")).toBe("S256");
+                    const code = "pkce_test_code_1";
+                    issuedChallenges.set(code, challenge);
+                    const loc = new URL(redirectUri);
+                    loc.searchParams.set("code", code);
+                    loc.searchParams.set("state", state);
+                    return new Response(null, { status: 302, headers: { location: loc.toString() } });
+                }
+                if (u.pathname === "/auth/v1/oauth/token" && req.method === "POST") {
+                    const form = new URLSearchParams(await req.text());
+                    const code = form.get("code") ?? "";
+                    const verifier = form.get("code_verifier") ?? "";
+                    const expectedChallenge = issuedChallenges.get(code);
+                    issuedChallenges.delete(code);
+                    const actualChallenge = createHash("sha256").update(verifier).digest("base64url");
+                    if (!expectedChallenge || actualChallenge !== expectedChallenge) {
+                        return Response.json({ error: "invalid_grant" }, { status: 400 });
+                    }
+                    return Response.json({
+                        access_token: "lite_access_jwt",
+                        refresh_token: "lite_refresh_jwt",
+                        id_token: "lite_es256_id_jwt",
+                        token_type: "Bearer",
+                    });
+                }
+                if (u.pathname === "/auth/v1/oauth/userinfo") {
+                    if (req.headers.get("authorization") !== "Bearer lite_access_jwt") {
+                        return new Response("Unauthorized", { status: 401 });
+                    }
+                    return Response.json({ sub: "u_1", email: "smoke@xigu.test", email_verified: true });
+                }
+                return new Response("Not Found", { status: 404 });
+            },
+        });
+
+        try {
+            const liteOrigin = `http://127.0.0.1:${oidcServer.port}`;
+            let observedRuntimeConfig: Record<string, string> | undefined;
+            let observedHtml = "";
+            let observedProxiedHealth = 0;
+
+            const passing = await runTargetSmokeGate({
+                root,
+                liteUrl: liteOrigin,
+                distDir: "app/fa-web/dist",
+                maxJsChunkBytes: 600 * 1024,
+                rejectDistPlaceholders: true,
+                verifyAgentDiscovery: true,
+                oidcClientId: "a8098c1a-f86e-11da-bd1a-00112444be1e",
+                browserSmoke: true,
+                smokeSelector: "[data-testid='login-ready']",
+                runtimeConfig: {
+                    VITE_FA_IM_WEB_URL: "http://127.0.0.1:4173/im",
+                },
+                browserSmokeRunner: async ({ url }) => {
+                    const htmlRes = await fetch(url);
+                    observedHtml = await htmlRes.text();
+                    const base = new URL(url).origin;
+                    const cfgRes = await fetch(`${base}/_supacloud/runtime-config.json`);
+                    expect(cfgRes.headers.get("cache-control")).toBe("no-store");
+                    observedRuntimeConfig = (await cfgRes.json()) as Record<string, string>;
+                    const authHealth = await fetch(`${base}/auth/v1/health`);
+                    observedProxiedHealth = authHealth.status;
+                    return {
+                        ok: true,
+                        available: true,
+                        title: "FA Built Prod",
+                        bodyTextSnippet: observedHtml,
+                        consoleErrors: [],
+                        pageErrors: [],
+                    };
+                },
+            });
+
+            expect(passing.ok).toBe(true);
+            expect(observedHtml).toContain("FA Built Prod");
+            expect(observedProxiedHealth).toBe(200);
+            expect(observedRuntimeConfig).toEqual({
+                VITE_FA_IM_WEB_URL: "http://127.0.0.1:4173/im",
+                VITE_SUPABASE_URL: liteOrigin,
+                VITE_SUPAUTH_CLIENT_ID: "a8098c1a-f86e-11da-bd1a-00112444be1e",
+            });
+            for (const checkName of [
+                "web_dist_secret_scan",
+                "web_dist_placeholder_scan",
+                "web_dist_chunk_budget",
+                "web_dist_agent_discovery",
+                "oidc_pkce_loopback_login",
+                "built_web_browser_smoke",
+            ]) {
+                expect(passing.checks.find((c) => c.name === checkName)?.ok).toBe(true);
+            }
+
+            // Now introduce oversized chunk + baked ci-placeholder-client + drifted llms.txt -> all 3 gates fail closed
+            await writeFile(
+                join(root, "app/fa-web/dist/assets/BusinessResourcePage.js"),
+                `const cid = "ci-placeholder-client";\n${"x".repeat(605 * 1024)}`,
+            );
+            await writeFile(join(root, "app/fa-web/dist/llms.txt"), "# Drifted\n");
+
+            const failing = await runTargetSmokeGate({
+                root,
+                distDir: "app/fa-web/dist",
+                maxJsChunkBytes: 600 * 1024,
+                rejectDistPlaceholders: true,
+                verifyAgentDiscovery: true,
+            });
+            expect(failing.ok).toBe(false);
+            expect(failing.checks.find((c) => c.name === "web_dist_placeholder_scan")?.ok).toBe(false);
+            expect(failing.checks.find((c) => c.name === "web_dist_chunk_budget")?.ok).toBe(false);
+            expect(failing.checks.find((c) => c.name === "web_dist_agent_discovery")?.ok).toBe(false);
+        } finally {
+            oidcServer.stop(true);
+        }
     });
 });

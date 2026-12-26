@@ -77,7 +77,7 @@ export function registerQueueTools(
     registerTool(server,
         "queue",
         `Message queue operations for task-based messaging.
-Actions: list, stats, list_messages, dlq, get_message, send, receive, ack, release, fail, retry, delete_message, get_settings, update_settings`,
+Actions: list, stats, list_messages, dlq, get_message [DEPRECATED], send, receive, ack, release, fail [DEPRECATED], retry [DEPRECATED], delete_message, get_settings, update_settings`,
         {
             action: withDescription(stringEnum([
                 "list", "stats", "list_messages", "dlq", "get_message",
@@ -90,11 +90,11 @@ Actions: list, stats, list_messages, dlq, get_message, send, receive, ack, relea
             // send
             payload: optional(Type.Record(Type.String(), Type.Unknown()), "[send] Message payload"),
             delay_ms: optional(Type.Number(), "[send] Delay in ms before message becomes visible"),
-            max_attempts: optional(Type.Number(), "[send] Max delivery attempts"),
-            idempotency_key: optional(Type.String(), "[send] Idempotency key for dedup"),
-            correlation_id: optional(Type.String(), "[send] Correlation ID for tracing"),
-            business_task_id: optional(Type.String(), "[send] Business task ID for cross-system mapping"),
-            metadata: optional(Type.Record(Type.String(), Type.Unknown()), "[send] Arbitrary metadata attached to the message"),
+            max_attempts: optional(Type.Number(), "[DEPRECATED] [send] Max delivery attempts (ignored by PGMQ)"),
+            idempotency_key: optional(Type.String(), "[DEPRECATED] [send] Idempotency key for dedup (ignored by PGMQ)"),
+            correlation_id: optional(Type.String(), "[DEPRECATED] [send] Correlation ID for tracing (ignored by PGMQ)"),
+            business_task_id: optional(Type.String(), "[DEPRECATED] [send] Business task ID for cross-system mapping (ignored by PGMQ)"),
+            metadata: optional(Type.Record(Type.String(), Type.Unknown()), "[DEPRECATED] [send] Arbitrary metadata attached to the message (ignored by PGMQ)"),
             // receive
             visibility_timeout_sec: optional(Type.Number(), "[receive] Visibility timeout in seconds"),
             // list_messages / dlq
@@ -155,7 +155,8 @@ Actions: list, stats, list_messages, dlq, get_message, send, receive, ack, relea
                 case "get_message": {
                     need(["queue", "message_id"]);
                     const res = await http.get(`${qBase}/messages/${args.message_id}`);
-                    text = res.ok ? JSON.stringify(res.data, null, 2) : `❌ Failed (${res.status})`;
+                    const body = res.ok ? JSON.stringify(res.data, null, 2) : `❌ Failed (${res.status})`;
+                    text = `⚠️ [DEPRECATED] Queue action 'get_message' is not part of official PGMQ / Supabase Queues and will be removed; prefer list/read/archive/SQL workflow replay.\n${body}`;
                     break;
                 }
                 case "send": {
@@ -210,17 +211,19 @@ Actions: list, stats, list_messages, dlq, get_message, send, receive, ack, relea
                     need(["queue", "message_id"]);
                     const body = args.error ? { error: args.error } : {};
                     const res = await http.post(`${qBase}/messages/${args.message_id}/fail`, body);
-                    text = res.ok
+                    const resultText = res.ok
                         ? `✅ Message ${args.message_id} marked as failed`
                         : `❌ Failed (${res.status})`;
+                    text = `⚠️ [DEPRECATED] Queue action 'fail' is not part of official PGMQ / Supabase Queues and will be removed; prefer list/read/archive/SQL workflow replay.\n${resultText}`;
                     break;
                 }
                 case "retry": {
                     need(["queue", "message_id"]);
                     const res = await http.post(`${qBase}/messages/${args.message_id}/retry`);
-                    text = res.ok
+                    const resultText = res.ok
                         ? `✅ Message ${args.message_id} queued for retry`
                         : `❌ Failed (${res.status})`;
+                    text = `⚠️ [DEPRECATED] Queue action 'retry' is not part of official PGMQ / Supabase Queues and will be removed; prefer list/read/archive/SQL workflow replay.\n${resultText}`;
                     break;
                 }
                 case "delete_message": {
