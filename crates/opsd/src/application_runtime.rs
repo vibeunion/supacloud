@@ -1439,6 +1439,7 @@ mod tests {
             "runtimeStatus": "declared-compatible",
         });
         let idx_js = "export const ok = 1;\n";
+        let idx_aot_ts = "export const ok: number = 1;\n";
         let trust_json = r#"{"summary":{"aotFallbackCount":0},"aotFallbacks":[]}"#;
         let app_manifest = r#"{"executionPlan":{"host":{"adapter":"bun-native"}}}"#;
         let target_json = canonical_json(&json!({
@@ -1457,6 +1458,11 @@ mod tests {
                 "bytes": idx_js.len(),
                 "path": "bundle/index.js",
                 "sha256": sha256_hex(idx_js.as_bytes()),
+            },
+            {
+                "bytes": idx_aot_ts.len(),
+                "path": "bundle/index.aot.ts",
+                "sha256": sha256_hex(idx_aot_ts.as_bytes()),
             },
             {
                 "bytes": target_json.len(),
@@ -1483,6 +1489,7 @@ mod tests {
         fs::create_dir_all(&obj_generated).expect("mkdir generated");
         fs::write(obj_bundle.join("app.manifest.json"), app_manifest).expect("write app manifest");
         fs::write(obj_bundle.join("index.js"), idx_js).expect("write index.js");
+        fs::write(obj_bundle.join("index.aot.ts"), idx_aot_ts).expect("write index.aot.ts");
         fs::write(obj_bundle.join("target.json"), &target_json).expect("write target.json");
         fs::write(obj_bundle.join("trust-axioms.manifest.json"), trust_json).expect("write trust");
         fs::write(obj_generated.join("application.ts"), app_ts).expect("write application.ts");

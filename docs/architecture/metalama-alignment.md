@@ -1,9 +1,12 @@
 # Metalama Alignment Under SupaCloud's Static Architecture
 
-Status: **Implemented production compile-time layer** on top of the frozen static
+Status: **Metalama-first, implemented production compile-time layer** on top of the frozen static
 AOP and Angular-style DI contracts described in [static-aop.md](static-aop.md).
 
-SupaCloud aligns with **Metalama** at **compile time** (AST analysis, static
+Metalama is the primary design reference for compile-time policy weaving,
+architecture governance, and materialization. Micronaut, NestJS, and Angular
+remain auxiliary references for direct code generation, module organization,
+and constructor-DI semantics. SupaCloud aligns with **Metalama** at **compile time** (AST analysis, static
 weaving, wildcard selectors, `role:*` / `*` topological ordering, eligibility,
 contracts, metrics, tag-based caching, architecture-as-code, governance ratchet,
 live LSP transparency, production-faithful diff preview, and source

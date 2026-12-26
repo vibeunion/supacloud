@@ -1003,6 +1003,7 @@ fn release_import_verifies_bundle_aot_json_and_downgrades_spoofed_compatibility(
             "runtimeStatus": "declared-compatible"
         });
         let idx_js = "export const ok = 1;\n";
+        let idx_aot_ts = "export const ok: number = 1;\n";
         let app_manifest = canonical_json(&json!({
             "executionPlan": { "host": { "adapter": "bun-native" } }
         }));
@@ -1017,7 +1018,7 @@ fn release_import_verifies_bundle_aot_json_and_downgrades_spoofed_compatibility(
             "pureAot": true,
             "pureAotCompatible": declared_compat,
             "aotFallbackCount": 0,
-            "hasAotTsEntrypoint": false
+            "hasAotTsEntrypoint": true
         }));
         let target_json = canonical_json(&json!({
             "deploymentReady": false,
@@ -1028,6 +1029,7 @@ fn release_import_verifies_bundle_aot_json_and_downgrades_spoofed_compatibility(
             { "bytes": aot_json.len(), "path": "bundle/aot.json", "sha256": sha256_hex(aot_json.as_bytes()) },
             { "bytes": app_manifest.len(), "path": "bundle/app.manifest.json", "sha256": sha256_hex(app_manifest.as_bytes()) },
             { "bytes": idx_js.len(), "path": "bundle/index.js", "sha256": sha256_hex(idx_js.as_bytes()) },
+            { "bytes": idx_aot_ts.len(), "path": "bundle/index.aot.ts", "sha256": sha256_hex(idx_aot_ts.as_bytes()) },
             { "bytes": target_json.len(), "path": "bundle/target.json", "sha256": sha256_hex(target_json.as_bytes()) },
             { "bytes": trust_manifest.len(), "path": "bundle/trust-axioms.manifest.json", "sha256": sha256_hex(trust_manifest.as_bytes()) },
             { "bytes": app_ts.len(), "path": "generated/application.ts", "sha256": sha256_hex(app_ts.as_bytes()) },
@@ -1044,6 +1046,7 @@ fn release_import_verifies_bundle_aot_json_and_downgrades_spoofed_compatibility(
         )
         .unwrap();
         fs::write(obj_root.join("bundle/index.js"), idx_js.as_bytes()).unwrap();
+        fs::write(obj_root.join("bundle/index.aot.ts"), idx_aot_ts.as_bytes()).unwrap();
         fs::write(obj_root.join("bundle/target.json"), target_json.as_bytes()).unwrap();
         fs::write(
             obj_root.join("bundle/trust-axioms.manifest.json"),

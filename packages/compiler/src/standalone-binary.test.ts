@@ -687,11 +687,20 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       ].join("\n");
       await writeFile(bundlePath, bundleSource, "utf8");
       const digestHex = sha256Hex(bundleSource);
+      const aotBundlePath = join(dir, "index.aot.ts");
+      const aotBundleSource = [
+        "declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;",
+        "const pure: boolean = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' && __SUPACLOUD_PURE_AOT__ === true;",
+        "console.log(JSON.stringify({ ok: true, pure }));",
+        "",
+      ].join("\n");
+      await writeFile(aotBundlePath, aotBundleSource, "utf8");
+      const aotDigestHex = sha256Hex(aotBundleSource);
 
       await expect(
         compileDerivedDeliveryBinary({
-          bundlePath,
-          expectedSha256: digestHex,
+          bundlePath: aotBundlePath,
+          expectedSha256: aotDigestHex,
           outfile: join(dir, "bad-mode"),
           tier: "compatible",
           mode: "aot",
@@ -720,14 +729,23 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
 
       await expect(
         compileDerivedDeliveryBinary({
-          bundlePath,
-          expectedSha256: digestHex,
+          bundlePath: aotBundlePath,
+          expectedSha256: aotDigestHex,
           outfile: join(dir, "bad-shared-locales"),
           tier: "native-aot",
           compileRuntime: false,
           invariantGlobalization: true,
         }),
       ).rejects.toThrow(/trimLocales \/ invariantGlobalization cannot be used with compileRuntime=false/);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-missing-aot-ts"),
+          publishAot: true,
+        }),
+      ).rejects.toThrow(/requires the type-preserving '.aot.ts' bundle entrypoint/);
 
       // 1. Standalone compatible (bytecode + FTL JIT)
       const compatBin = await compileDerivedDeliveryBinary({
@@ -751,9 +769,9 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
         [
           join(import.meta.dir, "cli.ts"),
           "derive-binary",
-          bundlePath,
+          aotBundlePath,
           "--expected-sha256",
-          digestHex,
+          aotDigestHex,
           "--publish-aot",
           "--invariant-globalization",
           "--external-sourcemap",
@@ -791,8 +809,8 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       // 3. Shared-runtime Native AOT (`compileRuntime: false` -> `--no-compile-runtime`, omits `--trim`)
       const sharedOutPath = join(dir, "out/app-shared.aot");
       const sharedArtifact = await compileDerivedDeliveryBinary({
-        bundlePath,
-        expectedSha256: digestHex,
+        bundlePath: aotBundlePath,
+        expectedSha256: aotDigestHex,
         outfile: sharedOutPath,
         publishAot: true,
         compileRuntime: false,

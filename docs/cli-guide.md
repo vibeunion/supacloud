@@ -74,7 +74,7 @@ Compiled application HTTP/Worker releases default to `delivery_tier: "js-bundle"
 | `delivery_tier` | Hosted `opsd` / `control-bff` Behavior |
 | --- | --- |
 | `js-bundle` (default) | Executes Stage-1 `bundle/index.js` directly on the shared host Bun runtime with JSC FTL JIT |
-| `native-aot` | Same-ABI host only: compiles `--compile --aot --no-compile-runtime --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (omitting `--trim`), preferring verified `bundle/index.aot.ts` with SHA-256 fallback to `bundle/index.js`, and runs via `bun --aot-program-file <artifact>` |
+| `native-aot` | Same-ABI host only: requires and compiles the verified type-preserving `bundle/index.aot.ts` with `--compile --aot --no-compile-runtime --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (omitting `--trim`); missing or invalid `.aot.ts` fails closed, and the result runs via `bun --aot-program-file <artifact>` |
 | `auto` | Control-plane config only: `control-bff` promotes a target to `native-aot` only when `opsd` cross-verifies `bundle/aot.json` (`pureAotCompatible == true`, `recommendedDeliveryTier == "native-aot"`) and `bun_version >= 1.5.0`; otherwise falls back to `js-bundle` |
 
 For local or CI verification of a standalone self-contained binary (`--tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) from an immutable Stage-1 bundle before upload:

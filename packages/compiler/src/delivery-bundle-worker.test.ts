@@ -152,7 +152,7 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     });
     const commandCapabilities = { permission: true, audit: true, transaction: true, idempotency: true };
 
-    // 1. Default balanced build omits bundle/index.aot.ts (zero overhead)
+    // 1. Compatible builds keep the typed sidecar while the runtime entrypoint remains index.js.
     const balanced = await buildDeliveryProject(
       {
         rootDir: project,
@@ -168,7 +168,7 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     if (!balanced.ok) throw new Error(JSON.stringify(balanced.diagnostics));
     const balancedObj = requireValue(balanced.manifest.objects[0]);
     expect(balancedObj.entrypoint).toBe("bundle/index.js");
-    expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(false);
+    expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(true);
     const balancedAotMeta = JSON.parse(
       await readFile(
         join(project, "generated-balanced/delivery/objects", balancedObj.objectId, "bundle/aot.json"),
@@ -182,10 +182,10 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
       pureAot: false,
       pureAotCompatible: true,
       aotFallbackCount: 0,
-      hasAotTsEntrypoint: false,
+      hasAotTsEntrypoint: true,
     });
 
-    // 2. Strict / publishAot: true build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
+    // 2. Strict / publishAot: true keeps the same typed sidecar and enables pure-AOT tree shaking.
     const strictFirst = await buildDeliveryProject(
       {
         rootDir: project,
@@ -299,7 +299,7 @@ test("pureAot delivery bundle preserves custom class decorator replacement const
     expect(await mod.default.fetch().text()).toBe("true");
     // Preserving unknown class decorators prevents silently rewriting them into void calls
     // that drop replacement constructors; Bun 1.5 --dts rejects constructor-reassigning
-    // class decorators with TS2629, so tryEmitPureAotTsBundle safely omits .aot.ts.
+    // class decorators with TS2629, so tryEmitAotTsBundle safely omits .aot.ts.
     expect(bundled.files.get("bundle/index.aot.ts")).toBeUndefined();
   } finally {
     await rm(project, { recursive: true, force: true });

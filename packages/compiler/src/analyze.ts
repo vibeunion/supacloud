@@ -41,6 +41,7 @@ import type {
   StaticAspectRefSpec,
 } from "./types";
 import { camelName } from "./util";
+import { isDeliveryArtifactPath } from "./delivery-files";
 import { scanCommandBoundaries } from "./command-boundary";
 import { scanRuntimeDi } from "./static-di";
 import {
@@ -290,7 +291,7 @@ async function analyzeProjectNow(
     [".ts", ".tsx"],
     dirExcludes,
     include ?? DEFAULT_INCLUDE,
-  )).filter((filePath) => !isExcludedOutPath(filePath));
+  )).filter((filePath) => !isExcludedOutPath(filePath) && !isDeliveryArtifactPath(resolvedRootDir, filePath));
   const virtualRootNames: string[] = [];
   if (virtualFiles && virtualFiles.size > 0) {
     for (const rawPath of virtualFiles.keys()) {
@@ -319,6 +320,7 @@ async function analyzeProjectNow(
       !sf.fileName.includes("/node_modules/") &&
       !sf.fileName.includes("/dist/") &&
       !isExcludedOutPath(sf.fileName) &&
+      !isDeliveryArtifactPath(resolvedRootDir, sf.fileName) &&
       isProjectSourceFile(sf, rootDir),
     )
     .sort((a, b) => a.fileName.localeCompare(b.fileName));

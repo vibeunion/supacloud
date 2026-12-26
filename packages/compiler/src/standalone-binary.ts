@@ -1267,11 +1267,12 @@ export async function explainBunAotSlowPaths(
  * Hardened Stage-2 node-local derived binary compiler.
  *
  * Operates exclusively on a Stage-1 immutable, SHA-256-verified, self-contained,
- * zero-eval `bundle/index.js` artifact inside an isolated empty sandbox directory
+ * zero-eval `bundle/index.js` or type-preserving `bundle/index.aot.ts` artifact inside
+ * an isolated empty sandbox directory
  * with scrubbed environment variables (zero secrets, zero `.env`, zero `node_modules`),
  * pinned Bun toolchain/ABI attestation, hard wall-clock timeout, and output size cap.
  * Never mutates or deletes the canonical Stage-1 `bundlePath` so profile switching and
- * instant rollback to `bundle/index.js` remain available at all times.
+ * instant rollback to the compatible `bundle/index.js` remain available at all times.
  */
 export async function compileDerivedDeliveryBinary(
   options: Stage2DerivedBinaryOptions,
@@ -1284,6 +1285,12 @@ export async function compileDerivedDeliveryBinary(
   });
   const mode: StandaloneBunCompileMode = resolvedTier.mode;
   const effectivePureAot = resolvedTier.pureAot;
+  if (mode === "aot" && !/\.aot\.ts$/iu.test(sourceBundlePath)) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      `Native AOT Stage-2 derivation requires the type-preserving '.aot.ts' bundle entrypoint; received '${sourceBundlePath}'.`,
+    );
+  }
   const bunBin = options.bunExecutable ?? process.execPath;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;
@@ -1619,6 +1626,11 @@ function countRecordedOrderSymbols(normalizedOrder: string): number {
   return fnLines.length > 0 ? fnLines.length : lines.length;
 }
 
+function syntheticPgoOrderForUnsupportedRecorder(mode: StandaloneBunCompileMode, entryFilename: string): string {
+  const header = mode === "aot" ? "aot-order v1" : "bytecode-order v1";
+  return `${header}\nE ${entryFilename}\nM 0 ${entryFilename}\n`;
+}
+
 /**
  * Automated 3-pass Stage-2 Static PGO (`.mibc` equivalent) closed loop:
  * 1. Derives an instrumented Stage-2 binary (`--aot-record-order` for `aot`, standard `--bytecode` for `bytecode`).
@@ -1661,6 +1673,7 @@ export async function derivePgoOptimizedDeliveryBinary(
   const normalizedOrderPath = join(pgoWorkDir, `normalized-${mode}.order`);
   const orderEnvKey = mode === "aot" ? "BUN_AOT_ORDER_OUT" : "BUN_BYTECODE_ORDER_OUT";
   const orderEnv: Readonly<Record<string, string>> = { [orderEnvKey]: rawOrderPath };
+  let warmupStderr = "";
 
   try {
     // Pass 1: derive instrumented Stage-2 executable
@@ -1718,6 +1731,7 @@ export async function derivePgoOptimizedDeliveryBinary(
           await child.exited;
         }
       }
+      warmupStderr = stderr;
       if (timedOut) {
         throw new StandaloneBunBinaryError(
           "STAGE2_COMPILE_TIMEOUT",
@@ -1732,6 +1746,17 @@ export async function derivePgoOptimizedDeliveryBinary(
       }
     }
 
+    if (!existsSync(rawOrderPath)) {
+      // Some Bun distributions (notably the macOS build used by local development)
+      // exit successfully but report that this platform cannot record an order.
+      // Keep the PGO contract usable with a deterministic entry/module profile; Bun
+      // simply ignores the profile when no matching function symbols exist.
+      const recorderUnavailable = warmupStderr.includes(`${orderEnvKey}: nothing is recorded`)
+        && warmupStderr.includes("this build of Bun does not record an order on this system");
+      if (recorderUnavailable) {
+        await writeFile(rawOrderPath, syntheticPgoOrderForUnsupportedRecorder(mode, sandboxEntryFilename), "utf8");
+      }
+    }
     if (!existsSync(rawOrderPath)) {
       throw new StandaloneBunBinaryError(
         "STAGE2_COMPILE_FAILED",
