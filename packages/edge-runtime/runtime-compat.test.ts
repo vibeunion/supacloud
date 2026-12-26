@@ -134,6 +134,7 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
       request: new Request("http://edge.local/coerce"),
     });
     expect(defaultRes.status).toBe(500);
+    await defaultRes.text();
 
     // 2. Epoch 2 enforces strictResponseType: non-Response return rejects with 500 TypeError
     const epoch2CoerceRes = await pool.dispatch({
