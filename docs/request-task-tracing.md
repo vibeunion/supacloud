@@ -68,3 +68,74 @@ This reference documents end-to-end correlation propagation across HTTP, durable
 - **Triage & Recovery**:
   1. Check VictoriaLogs process health and disk space; run `npx @supacloud/admin platform gc_plan` if retention watermarks are full.
   2. Disable or fix unreachable external Log Drain webhook/Loki/Datadog endpoints returning 4xx/5xx or timing out.
+
+<a id="release-saga-unknown"></a>
+### Release Saga Outcome Unknown (`#release-saga-unknown`)
+
+- **Trigger**: `supacloud_release_saga_outcome_unknown_active > 0` for 5 minutes on `supacloud-opsd` (`:9110/metrics`).
+- **Triage & Recovery**:
+  1. Freeze new releases for the affected project until the original `mutation_id` is reconciled; never force-clear active leases blindly.
+  2. Query `GET /v1/projects/:ref/releases/:mutation_id` on `opsd` (`:9110`) and inspect `project_mutations` plus `/var/lib/supacloud` release pointers (`active-release.json`, `.project-release.json`).
+  3. Confirm live Postrust schema and Pingap route state, then re-submit reconciliation with the **same** `mutation_id` or execute an explicit operator rollback once observed state matches.
+
+<a id="worker-quarantine"></a>
+### Worker Quarantined (`#worker-quarantine`)
+
+- **Trigger**: `supacloud_worker_pool_workers{state="quarantined"} > 0` for 5 minutes on `supacloud-worker-supervisor` (`:9114/metrics`).
+- **Triage & Recovery**:
+  1. Pull function logs via `supacloud project logs --log_type edge_function --limit 100` and inspect `GET /internal/pool-metrics` on `:9114`.
+  2. Identify runaway memory allocations, tight CPU loops, or stuck native handles triggering `SIGKILL` quarantine isolation.
+  3. Retire the quarantined slot (`POST /internal/retire-worker`) after deploying a bounded fix and confirm `quarantined` returns to `0`.
+
+<a id="realtime-lagging-drops"></a>
+### Realtime Lagging Drops (`#realtime-lagging-drops`)
+
+- **Trigger**: `rate(supacloud_realtime_lagging_drops_total[5m]) > 1` on `supacloud-realtime-gateway` (`:4000/metrics`).
+- **Triage & Recovery**:
+  1. Inspect active connections and topics at `http://127.0.0.1:4000/healthcheck` and check tenant broadcast frequency.
+  2. Narrow overly broad Postgres CDC publications or reduce payload fan-out on noisy channels so slow mobile/browser clients keep up.
+  3. If the Rust gateway itself shows abnormal drop growth across healthy clients, follow the Realtime rollback procedure in Section 3.
+
+## 3. Top-5 Emergency 3-Command Stop-Bleeding Runbooks
+
+### 1. Realtime `:4000` Fault → Explicit Container Engine Rollback
+
+```bash
+sudo sed -i 's/^SUPACLOUD_REALTIME_ENGINE=.*/SUPACLOUD_REALTIME_ENGINE=container/' /etc/supabase/install.env
+sudo systemctl restart supacloud-realtime.service
+curl -fsS http://127.0.0.1:4000/healthcheck
+```
+
+### 2. Platform Upgrade Observation Timeout Triage
+
+Observation timeout does **not** terminate the background transient systemd unit and does **not** mean the upgrade failed. Inspect before retrying or removing staging directories:
+
+```bash
+systemctl list-units 'supacloud-upgrade*' --all --no-pager
+sudo journalctl -u 'supacloud-upgrade*' -n 120 --no-pager
+ls -la /var/lib/supacloud/upgrade* /run/supacloud* 2>/dev/null || true
+```
+
+### 3. Pigsty `pg_hba.conf` Regeneration & `samerole` Lockout Prevention
+
+```bash
+sudo -u postgres psql -c "SELECT rolname, member::regrole FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE r.rolname LIKE 'supa_%' ORDER BY 1;"
+PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensure_pigsty_tenant_hba_rule'
+curl -fsS -H "Authorization: Bearer $MASTER_TOKEN" http://127.0.0.1:8080/v1/system/cluster-login-audit
+```
+
+### 4. Noisy-Neighbor / Runaway Tenant Emergency Throttle & Pause
+
+```bash
+npx @supacloud/admin gateway config --project_ref "$PROJECT_REF" --rate_limit_rps 10
+npx @supacloud/admin project pause --project_ref "$PROJECT_REF"
+curl -fsS http://127.0.0.1:9112/health
+```
+
+### 5. Disk Watermark (`> 80%`) Emergency Reclamation
+
+```bash
+df -h /pg/data /var/lib/supacloud /var/log
+npx @supacloud/admin platform gc_plan && npx @supacloud/admin platform gc_apply
+sudo bash scripts/lib/platformd_exec.sh task-output-retention
+```

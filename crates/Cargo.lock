@@ -8642,6 +8642,7 @@ dependencies = [
 name = "supacloud-ops-tooling"
 version = "0.2.2"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "hex",
  "hmac 0.12.1",
@@ -8659,6 +8660,7 @@ dependencies = [
  "supacloud-contracts",
  "supacloud-fs-authority",
  "supacloud-opsd",
+ "supacloud-runtime-core",
  "tempfile",
  "tokio",
  "url",

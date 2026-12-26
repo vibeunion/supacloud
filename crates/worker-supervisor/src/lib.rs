@@ -606,6 +606,15 @@ mod tests {
             .unwrap();
         assert_eq!(snap["engine"], "supacloud-worker-supervisor/rust");
 
+        let prom_resp = client.get(format!("{base}/metrics")).send().await.unwrap();
+        assert_eq!(prom_resp.status(), reqwest::StatusCode::OK);
+        let prom_text = prom_resp.text().await.unwrap();
+        assert!(prom_text.contains("supacloud_background_attempts_total"));
+        assert!(prom_text.contains("supacloud_background_failures_total"));
+        assert!(prom_text.contains("supacloud_background_queue_wait_seconds_bucket"));
+        assert!(prom_text.contains("supacloud_worker_pool_workers{state=\"quarantined\"}"));
+        assert!(prom_text.contains("supacloud_log_ingestion_delay_seconds"));
+
         let unauth = client
             .post(format!(
                 "{base}/internal/tasks/11111111-2222-3333-4444-555555555555/cancel"

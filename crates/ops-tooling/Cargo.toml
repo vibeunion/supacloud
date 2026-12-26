@@ -13,6 +13,7 @@ path = "src/lib.rs"
 supacloud-contracts.workspace = true
 supacloud-fs-authority.workspace = true
 supacloud-opsd.workspace = true
+supacloud-runtime-core.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,3 +32,6 @@ percent-encoding.workspace = true
 libc.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

@@ -10,7 +10,11 @@
 set -euo pipefail
 
 API_BASE_URL="${API_BASE_URL:-http://127.0.0.1:8080}"
-WORKER_HEALTH_URL="${WORKER_HEALTH_URL:-http://127.0.0.1:9099}"
+OPSD_HEALTH_URL="${OPSD_HEALTH_URL:-http://127.0.0.1:9110/health}"
+DATA_GATEWAY_HEALTH_URL="${DATA_GATEWAY_HEALTH_URL:-http://127.0.0.1:9112/health}"
+WORKER_SUPERVISOR_HEALTH_URL="${WORKER_SUPERVISOR_HEALTH_URL:-http://127.0.0.1:9114/health}"
+WORKER_SUPERVISOR_UDS_PATH="${WORKER_SUPERVISOR_UDS_PATH:-/run/supacloud/worker-supervisor.sock}"
+WORKER_HEALTH_URL="${WORKER_HEALTH_URL:-}"
 REALTIME_GATEWAY_URL="${REALTIME_GATEWAY_URL:-http://127.0.0.1:4000}"
 PROJECT_REF="${PROJECT_REF:-default}"
 MASTER_TOKEN="${MASTER_TOKEN:-}"
@@ -35,20 +39,38 @@ log_fail() {
   printf '[FAIL] %s\n' "$1" >&2
 }
 
-printf '=== SupaCloud Multi-Role Host Verification (%s) ===\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printf 'API_BASE_URL=%s WORKER_HEALTH_URL=%s REALTIME_GATEWAY_URL=%s PROJECT_REF=%s\n\n' \
-  "$API_BASE_URL" "$WORKER_HEALTH_URL" "$REALTIME_GATEWAY_URL" "$PROJECT_REF"
+printf '=== SupaCloud Live Host Verification (%s) ===\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf 'API_BASE_URL=%s OPSD=%s DATA_GATEWAY=%s WORKER_SUPERVISOR=%s REALTIME=%s PROJECT_REF=%s\n\n' \
+  "$API_BASE_URL" "$OPSD_HEALTH_URL" "$DATA_GATEWAY_HEALTH_URL" "$WORKER_SUPERVISOR_HEALTH_URL" "$REALTIME_GATEWAY_URL" "$PROJECT_REF"
 
-# 1. Systemd dual-role units
+# 1. Systemd units (primary pure-Rust single-track topology, with split-role fallback)
 if [[ "$CHECK_SYSTEMD" == "true" ]]; then
   if command -v systemctl >/dev/null 2>&1; then
-    for unit in supacloud-api.service supacloud-worker.service; do
-      if systemctl is-active --quiet "$unit"; then
-        log_pass "systemd unit active: $unit"
-      else
-        log_fail "systemd unit not active: $unit"
-      fi
-    done
+    if systemctl list-unit-files supacloud-opsd.service >/dev/null 2>&1 \
+      && systemctl is-active --quiet supacloud-opsd.service; then
+      for unit in \
+        supacloud.service \
+        supacloud-opsd.service \
+        supacloud-data-gateway.service \
+        supacloud-worker-supervisor.service \
+        supacloud-edge-gateway.service \
+        supacloud-realtime-gateway.service \
+        supacloud-victorialogs.service; do
+        if systemctl is-active --quiet "$unit"; then
+          log_pass "systemd unit active: $unit"
+        else
+          log_fail "systemd unit not active: $unit"
+        fi
+      done
+    else
+      for unit in supacloud-api.service supacloud-worker.service; do
+        if systemctl is-active --quiet "$unit"; then
+          log_pass "systemd unit active (split-role fallback): $unit"
+        else
+          log_fail "systemd unit not active: $unit"
+        fi
+      done
+    fi
   else
     log_warn "systemctl not installed on this host; skipping systemd unit checks"
   fi
@@ -56,21 +78,54 @@ else
   log_warn "CHECK_SYSTEMD=$CHECK_SYSTEMD; skipping systemd unit checks"
 fi
 
-# 2. Worker standalone readiness & role probe
-if worker_health="$(curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/health" 2>/dev/null)"; then
-  if echo "$worker_health" | grep -q '"role":"worker"'; then
-    log_pass "Worker probe healthy and reporting role=worker (${WORKER_HEALTH_URL%/}/health)"
+# 2. Control-plane /version PG 19 baseline & pure-Rust daemon health probes
+if version_json="$(curl -fsS --max-time 5 "${API_BASE_URL%/}/version" 2>/dev/null)"; then
+  if echo "$version_json" | grep -q '"postgres_baseline"[[:space:]]*:[[:space:]]*"19"'; then
+    log_pass "platformd /version reports postgres_baseline=19 (${API_BASE_URL%/}/version)"
   else
-    log_warn "Worker probe reachable but unexpected payload: $worker_health"
+    log_fail "platformd /version unexpected postgres_baseline: $version_json"
   fi
 else
-  log_fail "Worker health endpoint unreachable: ${WORKER_HEALTH_URL%/}/health"
+  log_fail "platformd /version unreachable: ${API_BASE_URL%/}/version"
 fi
 
-if curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/ready" >/dev/null 2>&1; then
-  log_pass "Worker readiness endpoint returned 200 (${WORKER_HEALTH_URL%/}/ready)"
+if curl -fsS --max-time 5 "$OPSD_HEALTH_URL" >/dev/null 2>&1; then
+  log_pass "supacloud-opsd healthy ($OPSD_HEALTH_URL)"
 else
-  log_fail "Worker readiness endpoint failed: ${WORKER_HEALTH_URL%/}/ready"
+  log_fail "supacloud-opsd health failed ($OPSD_HEALTH_URL)"
+fi
+
+if curl -fsS --max-time 5 "$DATA_GATEWAY_HEALTH_URL" >/dev/null 2>&1; then
+  log_pass "supacloud-data-gateway healthy ($DATA_GATEWAY_HEALTH_URL)"
+else
+  log_fail "supacloud-data-gateway health failed ($DATA_GATEWAY_HEALTH_URL)"
+fi
+
+if [[ -S "$WORKER_SUPERVISOR_UDS_PATH" ]] \
+  && curl -fsS --max-time 5 --unix-socket "$WORKER_SUPERVISOR_UDS_PATH" "http://localhost/health" >/dev/null 2>&1; then
+  log_pass "supacloud-worker-supervisor healthy via UDS ($WORKER_SUPERVISOR_UDS_PATH)"
+elif curl -fsS --max-time 5 "$WORKER_SUPERVISOR_HEALTH_URL" >/dev/null 2>&1; then
+  log_pass "supacloud-worker-supervisor healthy ($WORKER_SUPERVISOR_HEALTH_URL)"
+else
+  log_fail "supacloud-worker-supervisor unreachable via UDS ($WORKER_SUPERVISOR_UDS_PATH) or HTTP ($WORKER_SUPERVISOR_HEALTH_URL)"
+fi
+
+# Optional legacy split-role worker probe when WORKER_HEALTH_URL is explicitly supplied
+if [[ -n "$WORKER_HEALTH_URL" ]]; then
+  if worker_health="$(curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/health" 2>/dev/null)"; then
+    if echo "$worker_health" | grep -q '"role":"worker"'; then
+      log_pass "Worker probe healthy and reporting role=worker (${WORKER_HEALTH_URL%/}/health)"
+    else
+      log_warn "Worker probe reachable but unexpected payload: $worker_health"
+    fi
+  else
+    log_fail "Worker health endpoint unreachable: ${WORKER_HEALTH_URL%/}/health"
+  fi
+  if curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/ready" >/dev/null 2>&1; then
+    log_pass "Worker readiness endpoint returned 200 (${WORKER_HEALTH_URL%/}/ready)"
+  else
+    log_fail "Worker readiness endpoint failed: ${WORKER_HEALTH_URL%/}/ready"
+  fi
 fi
 
 # 3. Management API overview & distributed governance convergence

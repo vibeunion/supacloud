@@ -30,6 +30,7 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "GET /health",
     "GET /healthcheck",
     "GET /manifest",
+    "GET /metrics",
     "GET /internal/runtime-compat",
     "GET /internal/pool-metrics",
     "GET /internal/scheduler-metrics",
@@ -96,6 +97,7 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
         .route("/health", get(health))
         .route("/healthcheck", get(health))
         .route("/manifest", get(manifest))
+        .route("/metrics", get(prometheus_metrics))
         .route("/internal/runtime-compat", get(runtime_compat))
         .route("/internal/pool-metrics", get(pool_metrics))
         .route("/internal/scheduler-metrics", get(scheduler_metrics))
@@ -227,6 +229,135 @@ async fn scheduler_metrics(
         obj.insert("log_pipeline".to_owned(), lp.snapshot());
     }
     (StatusCode::OK, Json(val)).into_response()
+}
+
+async fn prometheus_metrics(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(expected) = std::env::var("SUPACLOUD_METRICS_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        if !supacloud_runtime_core::security::verify_required_bearer_token(
+            &headers,
+            Some(&expected),
+        ) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized metrics scrape" })),
+            )
+                .into_response();
+        }
+    }
+
+    use std::sync::atomic::Ordering;
+    let claimed = state
+        .scheduler_metrics
+        .bg_tasks_claimed
+        .load(Ordering::Relaxed);
+    let retried = state
+        .scheduler_metrics
+        .bg_tasks_retried
+        .load(Ordering::Relaxed);
+    let dead_lettered = state
+        .scheduler_metrics
+        .bg_tasks_dead_lettered
+        .load(Ordering::Relaxed);
+    let failures = retried.saturating_add(dead_lettered);
+    let wait_sum_ms = state
+        .scheduler_metrics
+        .bg_queue_wait_sum_ms
+        .load(Ordering::Relaxed);
+    let wait_count = state
+        .scheduler_metrics
+        .bg_queue_wait_count
+        .load(Ordering::Relaxed);
+    let pool = state.pool.metrics();
+    let (log_delay_secs, drain_errors) = match state.log_pipeline_metrics.as_ref() {
+        Some(lp) => (
+            lp.last_ingestion_delay_ms.load(Ordering::Relaxed) as f64 / 1_000.0,
+            lp.drain_errors.load(Ordering::Relaxed),
+        ),
+        None => (0.0, 0),
+    };
+
+    let mut out = String::with_capacity(2048);
+    out.push_str(
+        "# HELP supacloud_background_attempts_total Total claimed background function attempts.\n",
+    );
+    out.push_str("# TYPE supacloud_background_attempts_total counter\n");
+    out.push_str(&format!("supacloud_background_attempts_total {claimed}\n"));
+    out.push_str("# HELP supacloud_background_failures_total Total retried or dead-lettered background function attempts.\n");
+    out.push_str("# TYPE supacloud_background_failures_total counter\n");
+    out.push_str(&format!("supacloud_background_failures_total {failures}\n"));
+    out.push_str("# HELP supacloud_background_dead_lettered_total Total dead-lettered background function tasks.\n");
+    out.push_str("# TYPE supacloud_background_dead_lettered_total counter\n");
+    out.push_str(&format!(
+        "supacloud_background_dead_lettered_total {dead_lettered}\n"
+    ));
+    out.push_str("# HELP supacloud_background_queue_wait_seconds Queue wait time before background task claim in seconds.\n");
+    out.push_str("# TYPE supacloud_background_queue_wait_seconds histogram\n");
+    for (idx, bound) in crate::async_scheduler::BG_QUEUE_WAIT_BUCKETS_SECS
+        .iter()
+        .enumerate()
+    {
+        let count = state.scheduler_metrics.bg_queue_wait_buckets[idx].load(Ordering::Relaxed);
+        out.push_str(&format!(
+            "supacloud_background_queue_wait_seconds_bucket{{le=\"{bound}\"}} {count}\n"
+        ));
+    }
+    out.push_str(&format!(
+        "supacloud_background_queue_wait_seconds_bucket{{le=\"+Inf\"}} {wait_count}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_background_queue_wait_seconds_sum {:.3}\n",
+        wait_sum_ms as f64 / 1_000.0
+    ));
+    out.push_str(&format!(
+        "supacloud_background_queue_wait_seconds_count {wait_count}\n"
+    ));
+    out.push_str("# HELP supacloud_worker_pool_workers Edge worker pool slot counts by state.\n");
+    out.push_str("# TYPE supacloud_worker_pool_workers gauge\n");
+    out.push_str(&format!(
+        "supacloud_worker_pool_workers{{state=\"ready\"}} {}\n",
+        pool.ready_workers
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_pool_workers{{state=\"draining\"}} {}\n",
+        pool.draining_workers
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_pool_workers{{state=\"quarantined\"}} {}\n",
+        pool.quarantined_workers
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_pool_workers{{state=\"closed\"}} {}\n",
+        pool.closed_workers
+    ));
+    out.push_str("# HELP supacloud_log_ingestion_delay_seconds Latest observed log ingestion lag in seconds.\n");
+    out.push_str("# TYPE supacloud_log_ingestion_delay_seconds gauge\n");
+    out.push_str(&format!(
+        "supacloud_log_ingestion_delay_seconds {log_delay_secs:.3}\n"
+    ));
+    out.push_str(
+        "# HELP supacloud_log_drain_errors_total Total outbound log drain forwarding errors.\n",
+    );
+    out.push_str("# TYPE supacloud_log_drain_errors_total counter\n");
+    out.push_str(&format!(
+        "supacloud_log_drain_errors_total {drain_errors}\n"
+    ));
+
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        out,
+    )
+        .into_response()
 }
 
 fn verify_internal_request(state: &SupervisorHttpState, headers: &HeaderMap) -> bool {
