@@ -555,4 +555,41 @@ mod tests {
             .expect("tenant projection present");
         assert_eq!(tenant.opaque_keys.len(), 2);
     }
+
+    #[test]
+    fn renders_backup_restore_drill_and_saga_prometheus_metrics() {
+        let dir = tempdir().unwrap();
+        let backup_root = dir.path().join("backups");
+        let snap_ts_ms: i64 = 1_766_700_000_000;
+        let snap_id = crate::platform_backup::snapshot_id_for_ms(snap_ts_ms).unwrap();
+        std::fs::create_dir_all(backup_root.join(&snap_id)).unwrap();
+        std::fs::write(
+            backup_root.join(&snap_id).join("manifest.json"),
+            r#"{"schema":"supacloud.platform-backup.v1"}"#,
+        )
+        .unwrap();
+
+        let receipt_path = dir.path().join("latest-restore-drill-receipt.json");
+        std::fs::write(
+            &receipt_path,
+            r#"{"status":"confirmed","completed_at_epoch_seconds":1766700010}"#,
+        )
+        .unwrap();
+
+        let rendered = crate::server::render_opsd_prometheus_metrics(
+            &backup_root,
+            &receipt_path,
+            snap_ts_ms + 120_000,
+        );
+        assert!(rendered.contains("supacloud_backup_inventory_available 1"));
+        assert!(rendered.contains("supacloud_backup_latest_success_age_seconds 120"));
+        assert!(rendered.contains("supacloud_restore_drill_last_status{status=\"succeeded\"} 1"));
+        assert!(rendered.contains("supacloud_restore_drill_last_status{status=\"failed\"} 0"));
+        assert!(rendered
+            .contains("supacloud_restore_drill_last_completed_timestamp_seconds 1766700010"));
+        assert!(
+            rendered.contains("supacloud_release_saga_executions_total{outcome=\"reconciled\"}")
+        );
+        assert!(rendered.contains("supacloud_release_saga_outcome_unknown_active"));
+    }
 }

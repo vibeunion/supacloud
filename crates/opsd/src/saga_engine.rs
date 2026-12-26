@@ -130,8 +130,64 @@ pub struct ReleaseSagaOrchestrator {
     pub heartbeat_interval: Duration,
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SAGA_RECONCILED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SAGA_AUTO_ROLLED_BACK_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SAGA_ABORTED_PRE_CUTOVER_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SAGA_OUTCOME_UNKNOWN_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SAGA_OUTCOME_UNKNOWN_ACTIVE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpsdSagaMetricsSnapshot {
+    pub reconciled: u64,
+    pub auto_rolled_back: u64,
+    pub aborted_pre_cutover: u64,
+    pub outcome_unknown_total: u64,
+    pub outcome_unknown_active: u64,
+}
+
+pub fn saga_metrics_snapshot() -> OpsdSagaMetricsSnapshot {
+    OpsdSagaMetricsSnapshot {
+        reconciled: SAGA_RECONCILED_TOTAL.load(Ordering::Relaxed),
+        auto_rolled_back: SAGA_AUTO_ROLLED_BACK_TOTAL.load(Ordering::Relaxed),
+        aborted_pre_cutover: SAGA_ABORTED_PRE_CUTOVER_TOTAL.load(Ordering::Relaxed),
+        outcome_unknown_total: SAGA_OUTCOME_UNKNOWN_TOTAL.load(Ordering::Relaxed),
+        outcome_unknown_active: SAGA_OUTCOME_UNKNOWN_ACTIVE.load(Ordering::Relaxed),
+    }
+}
+
+pub fn set_outcome_unknown_active_for_metrics(val: u64) {
+    SAGA_OUTCOME_UNKNOWN_ACTIVE.store(val, Ordering::Relaxed);
+}
+
 impl ReleaseSagaOrchestrator {
     pub async fn execute(
+        &self,
+        input: SubmitProjectReleaseInput,
+        principal: MutationPrincipal,
+    ) -> Result<SagaExecutionResult, SagaError> {
+        let outcome = self.execute_inner(input, principal).await;
+        match &outcome {
+            Ok(res) if !res.replayed => {
+                SAGA_RECONCILED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(SagaError::AutoRolledBack { .. }) => {
+                SAGA_AUTO_ROLLED_BACK_TOTAL.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(SagaError::AbortedPreCutover { .. }) => {
+                SAGA_ABORTED_PRE_CUTOVER_TOTAL.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(SagaError::OutcomeUnknown { .. }) => {
+                SAGA_OUTCOME_UNKNOWN_TOTAL.fetch_add(1, Ordering::Relaxed);
+                SAGA_OUTCOME_UNKNOWN_ACTIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        outcome
+    }
+
+    async fn execute_inner(
         &self,
         input: SubmitProjectReleaseInput,
         principal: MutationPrincipal,

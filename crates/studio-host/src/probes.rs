@@ -40,7 +40,7 @@ pub async fn get_version() -> Json<serde_json::Value> {
         "personality": "api",
         "version": PLATFORM_VERSION,
         "runtime": "rust-axum",
-        "postgres_baseline": "18+",
+        "postgres_baseline": "19",
     }))
 }
 

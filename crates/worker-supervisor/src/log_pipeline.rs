@@ -71,6 +71,7 @@ pub struct LogPipelineMetrics {
     pub function_events_ingested: AtomicU64,
     pub drain_events_forwarded: AtomicU64,
     pub drain_errors: AtomicU64,
+    pub last_ingestion_delay_ms: AtomicU64,
 }
 
 impl LogPipelineMetrics {
@@ -80,6 +81,7 @@ impl LogPipelineMetrics {
             "function_events_ingested": self.function_events_ingested.load(Ordering::Relaxed),
             "drain_events_forwarded": self.drain_events_forwarded.load(Ordering::Relaxed),
             "drain_errors": self.drain_errors.load(Ordering::Relaxed),
+            "last_ingestion_delay_ms": self.last_ingestion_delay_ms.load(Ordering::Relaxed),
         })
     }
 }

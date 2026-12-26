@@ -8,11 +8,11 @@ SupaCloud builds log persistence, Prometheus metrics, real-time SSE log tailing,
 | --- | --- | --- |
 | **Persistent Logs** | **VictoriaLogs** + in-process & systemd journal collector | Stores structured platform and per-project logs (`database`, `auth`, `rest`, `storage`, `edge_function`, `gateway`); queried via Web Console or `supacloud project logs` |
 | **Live Log Tail (SSE)** | `GET /v1/projects/:ref/logs/stream` & `data-gateway` `GET /v1/projects/:ref/tail` | Real-time `text/event-stream` tailing with per-tenant concurrency caps and automatic Bearer/secret redaction |
-| **Control & Saga Metrics** | `supacloud-platformd` (`:8080`/`:9090`) & `supacloud-opsd` (`:9110`) | Control-plane HTTP histograms, active `project_mutations` leases, Release Saga completion/rollback counters, and backup freshness timestamps |
-| **Data & Worker Metrics** | `supacloud-data-gateway` (`:9112`), `worker-supervisor` (`:9114`), `image-gateway` (`/metrics`) | Request RPS/latency, `pgredis` L1 hit/miss/evictions, rate-limit drops, PGMQ lag, async task attempts/DLQ, worker quarantines, and media render durations |
+| **Control & Saga Metrics** | `supacloud-platformd` (`:8080/metrics`) & `supacloud-opsd` (`:9110/metrics`) | `supacloud_management_http_*` RPS/5xx/duration histograms, active `project_mutations` leases, `supacloud_release_saga_*` outcomes, `supacloud_backup_*` freshness, and `supacloud_restore_drill_*` status |
+| **Data & Worker Metrics** | `supacloud-data-gateway` (`:9112`), `worker-supervisor` (`:9114/metrics`), `realtime-gateway` (`:4000/metrics`), `image-gateway` (`/metrics`) | `pgredis` L1 hit/miss/evictions, `supacloud_background_*` attempts/failures/queue-wait histograms, `supacloud_worker_pool_workers` quarantine gauges, `supacloud_log_ingestion_delay_seconds`, `supacloud_realtime_lagging_drops_total`, and media render durations |
 | **Database & Gateway Metrics** | Pigsty PostgreSQL / Patroni exporters & Pingap metrics | Connection saturation, replication lag, WAL archive freshness, TLS handshakes, and upstream 5xx ratios |
 
-Note: Docker Compose (`docker/self-host`) captures Edge Function and container stdout streams rather than host-level per-tenant `supacloud-postrust@<ref>` systemd unit journals; Grafana is an optional read-only dashboard consumer over VictoriaLogs and Prometheus.
+Note: Docker Compose (`docker/self-host`) captures Edge Function and container stdout streams rather than host-level per-tenant `supacloud-postrust@<ref>` systemd unit journals; Grafana is an optional read-only dashboard consumer over VictoriaLogs and Prometheus. Set `SUPACLOUD_METRICS_TOKEN` to require Bearer authentication on `/metrics`, and adapt `infrastructure/monitoring/alertmanager.supacloud.yml.example` for critical/warning webhook routing.
 
 ## 2. CLI Log Inspection & Retention Governance
 

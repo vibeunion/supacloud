@@ -184,7 +184,7 @@ impl AsyncSchedulerRuntime {
         let rows = client
             .query(
                 "WITH candidate AS (
-                   SELECT pt.id
+                   SELECT pt.id, COALESCE(pt.next_run_at, pt.created_at, NOW()) AS due_at
                    FROM public.project_tasks pt
                    JOIN public.projects p ON p.ref = pt.project_ref
                    WHERE pt.task_type = 'edge_function'
@@ -225,7 +225,8 @@ impl AsyncSchedulerRuntime {
                  RETURNING pt.id, pt.project_ref, pt.function_slug, pt.function_version,
                            COALESCE(pt.payload, '{}'::jsonb), COALESCE(pt.attempt, 1),
                            COALESCE(pt.max_attempts, 3), pt.timeout_sec, pt.trace_id,
-                           pt.invoker_user_id, pt.auth_authority_ref",
+                           pt.invoker_user_id, pt.auth_authority_ref,
+                           GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - candidate.due_at)))::float8",
                 &[&default_concurrency, &lease_seconds],
             )
             .await
@@ -234,6 +235,8 @@ impl AsyncSchedulerRuntime {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
+        let wait_secs: f64 = row.get(11);
+        self.metrics.record_queue_wait_seconds(wait_secs);
         let id: Uuid = row.get(0);
         Ok(Some(ClaimedBgTask {
             id,

@@ -72,3 +72,30 @@ groups:
         annotations:
           summary: Log ingestion delay exceeds five minutes
           runbook: docs/request-task-tracing.md#log-ingestion-delay
+      - alert: SupaCloudReleaseSagaOutcomeUnknown
+        expr: supacloud_release_saga_outcome_unknown_active > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: opsd
+        annotations:
+          summary: Release Saga entered outcome_unknown and requires operator reconciliation
+          runbook: docs/request-task-tracing.md#release-saga-unknown
+      - alert: SupaCloudWorkerQuarantined
+        expr: supacloud_worker_pool_workers{state="quarantined"} > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: background-worker
+        annotations:
+          summary: One or more Edge Worker slots remain quarantined after SIGKILL isolation
+          runbook: docs/request-task-tracing.md#worker-quarantine
+      - alert: SupaCloudRealtimeLaggingDrops
+        expr: rate(supacloud_realtime_lagging_drops_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: realtime-gateway
+        annotations:
+          summary: Realtime Gateway is dropping messages for slow WebSocket consumers
+          runbook: docs/request-task-tracing.md#realtime-lagging-drops

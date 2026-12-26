@@ -31,9 +31,9 @@ use support::{ensure_default_ssl_cert_file, unsupported_role};
 use supacloud_ops_tooling::{
     backup_acceptance, branch_clone, control_plane_safety, doctor_health, fault_drill,
     host_install_upgrade, host_maintenance_cli, infra_cli, linux_acceptance, offline_bundle,
-    offline_bundle_verify, pg_major_upgrade, pigsty_hba, realtime_slot_isolation, release_manifest,
-    self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl, upgrade_lock,
-    worker_acceptance,
+    offline_bundle_verify, pg_major_upgrade, pigsty_hba, production_gates, realtime_slot_isolation,
+    release_manifest, self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl,
+    upgrade_lock, worker_acceptance,
 };
 
 fn role_for(personality: DaemonPersonality) -> &'static str {
@@ -394,6 +394,12 @@ fn main() {
             DaemonPersonality::SingleNodeAcceptance => {
                 exit_on_err(
                     single_node_acceptance::run_single_node_acceptance_cli(&forwarded_args).await,
+                );
+            }
+            #[cfg(feature = "role-ops-tooling")]
+            DaemonPersonality::ProductionGateRunner => {
+                exit_on_err(
+                    production_gates::run_production_gate_runner_cli(&forwarded_args).await,
                 );
             }
             #[cfg(feature = "role-ops-tooling")]
