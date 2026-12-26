@@ -863,7 +863,11 @@ pub fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
     let (Some(maj_s), Some(min_s), Some(pat_s)) = (it.next(), it.next(), it.next()) else {
         return false;
     };
-    let (Ok(maj), Ok(minor), Ok(pat)) = (maj_s.parse::<u64>(), min_s.parse::<u64>(), pat_s.parse::<u64>()) else {
+    let (Ok(maj), Ok(minor), Ok(pat)) = (
+        maj_s.parse::<u64>(),
+        min_s.parse::<u64>(),
+        pat_s.parse::<u64>(),
+    ) else {
         return false;
     };
     (maj, minor, pat) >= min
@@ -919,7 +923,12 @@ fn read_nofollow_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>
     Ok(buf)
 }
 
-fn write_atomic_cache_file(dir: &Path, final_name: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+fn write_atomic_cache_file(
+    dir: &Path,
+    final_name: &str,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), String> {
     let tmp_path = dir.join(format!(".tmp-{final_name}-{}", Uuid::new_v4()));
     let mut f = OpenOptions::new()
         .write(true)
@@ -1029,8 +1038,8 @@ pub fn derive_or_load_cached_stage2_binary(
     }
 
     fs::create_dir_all(&cache_root).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
-    let cache_meta =
-        fs::symlink_metadata(&cache_root).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
+    let cache_meta = fs::symlink_metadata(&cache_root)
+        .map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
     if cache_meta.file_type().is_symlink() || !cache_meta.is_dir() {
         return Err("APPLICATION_STAGE2_CACHE_INVALID".to_owned());
     }
@@ -1168,8 +1177,8 @@ pub fn derive_or_load_cached_stage2_binary(
         bytes: bytes_len,
         toolchain,
     };
-    let cache_record_val =
-        serde_json::to_value(&cache_record).map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
+    let cache_record_val = serde_json::to_value(&cache_record)
+        .map_err(|_| "APPLICATION_STAGE2_CACHE_INVALID".to_owned())?;
     let cache_record_canon = canonical_json(&cache_record_val);
 
     // Commit `.bin` BEFORE `.json` so readers never observe metadata without its verified binary
@@ -1303,7 +1312,8 @@ mod tests {
     }
 
     #[test]
-    fn zero_eval_and_zero_elysia_scanner_ignores_comments_and_strings_but_blocks_executable_violations() {
+    fn zero_eval_and_zero_elysia_scanner_ignores_comments_and_strings_but_blocks_executable_violations(
+    ) {
         let clean = r#"
             // new Function("ignored") and eval("ignored") and ElysiaAdapter
             const msg = "Never use eval(x) or new Function(x) or ElysiaAdapter";
@@ -1375,9 +1385,15 @@ export async function initializeApplication() {}
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
         );
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L1Balanced).is_ok());
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L2Strict).is_ok());
-        assert!(verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L3NativeAot).is_ok());
+        assert!(
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L1Balanced).is_ok()
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L2Strict).is_ok()
+        );
+        assert!(
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L3NativeAot).is_ok()
+        );
 
         // Fallback route schema retained in generated/application.ts -> allowed in L1Balanced, rejected in L2Strict / L3NativeAot!
         let fallback_app_ts = static_app_ts.replace(
@@ -1418,7 +1434,8 @@ export async function initializeApplication() {}
     }
 
     #[test]
-    fn l3_native_aot_prefers_verified_index_aot_ts_stages_typed_sandbox_entry_and_falls_back_to_index_js() {
+    fn l3_native_aot_prefers_verified_index_aot_ts_stages_typed_sandbox_entry_and_falls_back_to_index_js(
+    ) {
         let typed_aot_ts = r#"
 interface OrderDto {
   readonly id: string;

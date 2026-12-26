@@ -848,7 +848,8 @@ async fn gateway_admin_proxy_strips_caller_bearer_and_maps_rebuild_all_to_reconc
 }
 
 #[test]
-fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_stage1_compat_and_block_elysia() {
+fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_stage1_compat_and_block_elysia(
+) {
     // 1. Omitting `delivery_tier` produces byte-for-byte legacy `public_configuration` summary
     let legacy_req = json!({
         "configuration_id": "33333333-3333-4333-8333-333333333333",
@@ -982,9 +983,8 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
             {"target": "jobs", "tier": "l1-balanced"}
         ])
     );
-    let decoded =
-        decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
-            .expect("decode tiered active");
+    let decoded = decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
+        .expect("decode tiered active");
     assert_eq!(canonical_json(&decoded), canonical_json(&active_tiered));
 
     // Non-canonical `js-bundle` or `elysia` inside checkpoint `deliveryTiers` must fail closed

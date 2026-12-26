@@ -1138,7 +1138,8 @@ async fn verify_active_state(
         .get("bunVersion")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let active_delivery_tiers: BTreeMap<String, String> = match active_runtime.get("deliveryTiers") {
+    let active_delivery_tiers: BTreeMap<String, String> = match active_runtime.get("deliveryTiers")
+    {
         None => BTreeMap::new(),
         Some(Value::Object(map)) if !map.is_empty() => {
             let mut out = BTreeMap::new();

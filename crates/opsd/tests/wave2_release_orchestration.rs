@@ -5,11 +5,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
+use supacloud_opsd::application_lifecycle::prune_application_releases_with_cache;
 use supacloud_opsd::application_release::{
     application_release_id, delivery_object_digest, ApplicationReleaseStorage,
     ApplicationStateStorage,
 };
-use supacloud_opsd::application_lifecycle::prune_application_releases_with_cache;
 use supacloud_opsd::application_runtime::{
     application_runtime_plan, prepare_application_runtime_files,
     prepare_application_runtime_files_with_options, ApplicationDeliveryTier,
@@ -443,7 +443,8 @@ async fn application_release_intake_runtime_files_active_cas_and_rpc_roundtrip()
 }
 
 #[tokio::test]
-async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cache_and_enforces_tier_gates() {
+async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cache_and_enforces_tier_gates(
+) {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::Command;
@@ -476,7 +477,10 @@ async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cach
     let cache_root = tmp.path().join("derived-cache");
     let state_root = tmp.path().join("app-state");
 
-    let import_fixture = |sub_name: &str, app_ts: &str, trust_fb_count: u64, include_aot_ts: bool| {
+    let import_fixture = |sub_name: &str,
+                          app_ts: &str,
+                          trust_fb_count: u64,
+                          include_aot_ts: bool| {
         let upload = tmp.path().join(format!("upload-{sub_name}"));
         fs::create_dir_all(&upload).expect("mkdir upload");
         let api_target = json!({
@@ -550,7 +554,11 @@ async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cach
         let obj_root = upload.join("objects").join(&object_id);
         fs::create_dir_all(obj_root.join("bundle")).expect("mkdir bundle");
         fs::create_dir_all(obj_root.join("generated")).expect("mkdir generated");
-        fs::write(obj_root.join("bundle/app.manifest.json"), app_manifest.as_bytes()).unwrap();
+        fs::write(
+            obj_root.join("bundle/app.manifest.json"),
+            app_manifest.as_bytes(),
+        )
+        .unwrap();
         if include_aot_ts {
             fs::write(obj_root.join("bundle/index.aot.ts"), idx_aot_ts.as_bytes()).unwrap();
         }
@@ -625,10 +633,14 @@ async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cach
         delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L2Strict)]),
     };
     let broker_plan = application_runtime_plan(&rt_v1).expect("broker plan");
-    assert_eq!(broker_plan.targets[0].delivery_tier, ApplicationDeliveryTier::L2Strict);
-    assert!(broker_plan.targets[0]
-        .unit_content
-        .contains(&format!("/derived/{}/api\n", pure_release.targets[0].object_id)));
+    assert_eq!(
+        broker_plan.targets[0].delivery_tier,
+        ApplicationDeliveryTier::L2Strict
+    );
+    assert!(broker_plan.targets[0].unit_content.contains(&format!(
+        "/derived/{}/api\n",
+        pure_release.targets[0].object_id
+    )));
     assert_managed_systemd_unit_content(
         &broker_plan.targets[0].unit,
         &broker_plan.targets[0].unit_content,
@@ -678,7 +690,11 @@ async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cach
 
     // Run the derived standalone binary directly with WorkingDirectory = objects/<object_id>
     let run_out = Command::new(&derived_bin_path)
-        .current_dir(PathBuf::from(&receipt_v1.directory).join("objects").join(obj_id))
+        .current_dir(
+            PathBuf::from(&receipt_v1.directory)
+                .join("objects")
+                .join(obj_id),
+        )
         .env("SUPACLOUD_TARGET", "api")
         .output()
         .expect("execute derived binary");
@@ -794,7 +810,8 @@ chmod 755 "$outfile"
 "#,
     )
     .expect("write fake bun 1.5");
-    fs::set_permissions(&fake_bun_1_5, fs::Permissions::from_mode(0o755)).expect("chmod fake bun 1.5");
+    fs::set_permissions(&fake_bun_1_5, fs::Permissions::from_mode(0o755))
+        .expect("chmod fake bun 1.5");
 
     let l3_opts = Stage2DeriveOptions {
         derived_cache_root: cache_root.clone(),
@@ -851,7 +868,13 @@ chmod 755 "$outfile"
         false,
     )
     .expect("prune releases and derived cache");
-    assert_eq!(prune_receipt.kept_release_ids, vec![pure_release.release_id]);
-    assert_eq!(prune_receipt.pruned_release_ids, vec![fallback_release.release_id]);
+    assert_eq!(
+        prune_receipt.kept_release_ids,
+        vec![pure_release.release_id]
+    );
+    assert_eq!(
+        prune_receipt.pruned_release_ids,
+        vec![fallback_release.release_id]
+    );
     assert_eq!(prune_receipt.pruned_derived_cache_keys.len(), 1);
 }
