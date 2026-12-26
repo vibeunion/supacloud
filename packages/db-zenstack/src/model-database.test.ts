@@ -47,3 +47,14 @@ test("createPostgresModelDatabase respects bindJwtClaims: false", async () => {
   expect(pool.queries.some((q) => q.text.includes("set_config('request.jwt.claims'"))).toBe(false);
   await db.dispose();
 });
+
+test("ZENSTACK_SESSION_SQL binds only canonical transaction-local GUCs without legacy tenant/org keys", async () => {
+  const { ZENSTACK_SESSION_SQL } = await import("./zenstack");
+  for (const template of Object.values(ZENSTACK_SESSION_SQL)) {
+    expect(template).not.toContain("app.current_tenant_id");
+    expect(template).not.toContain("app.current_org_id");
+    if (template.includes("set_config(")) {
+      expect(template).toContain(", true)");
+    }
+  }
+});
