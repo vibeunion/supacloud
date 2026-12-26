@@ -37,11 +37,11 @@ function emitSpanSafely(
   }
 }
 
-type TransactionOf<Store extends CommandStore<unknown>> = Store extends CommandStore<infer Transaction> ? Transaction : never;
-type TransactionalCommandDefinition<Input, Result, Store extends CommandStore<unknown>> =
+export type TransactionOf<Store extends CommandStore<unknown>> = Store extends CommandStore<infer Transaction> ? Transaction : never;
+export type TransactionalCommandDefinition<Input, Result, Store extends CommandStore<unknown>> =
   Omit<PersistentCommandDefinition<Input, Result, TransactionOf<Store>>, "store"> & {
-    executionPolicy?: Omit<ExecutionPolicyOptions, "kind">;
-    telemetry?: CommandTelemetryOptions;
+    executionPolicy?: Omit<ExecutionPolicyOptions, "kind"> | undefined;
+    telemetry?: CommandTelemetryOptions | undefined;
     store: Store;
     execute(
       transaction: TransactionOf<Store>,

@@ -56,47 +56,46 @@ export function getPipeMetadata(target: Function | null | undefined): PipeMetada
 /**
  * Transforms text to uppercase.
  */
-@Pipe({ name: "uppercase", pure: true })
 export class UpperCasePipe implements PipeTransform<string | null | undefined, string> {
   transform(value: string | null | undefined): string {
     return value != null ? String(value).toUpperCase() : "";
   }
 }
+Pipe({ name: "uppercase", pure: true })(UpperCasePipe);
 
 /**
  * Transforms text to lowercase.
  */
-@Pipe({ name: "lowercase", pure: true })
 export class LowerCasePipe implements PipeTransform<string | null | undefined, string> {
   transform(value: string | null | undefined): string {
     return value != null ? String(value).toLowerCase() : "";
   }
 }
+Pipe({ name: "lowercase", pure: true })(LowerCasePipe);
 
 /**
  * Trims leading and trailing whitespace.
  */
-@Pipe({ name: "trim", pure: true })
 export class TrimPipe implements PipeTransform<string | null | undefined, string> {
   transform(value: string | null | undefined): string {
     return value != null ? String(value).trim() : "";
   }
 }
+Pipe({ name: "trim", pure: true })(TrimPipe);
 
 /**
  * Serializes value into a formatted JSON string.
  */
-@Pipe({ name: "json", pure: true })
 export class JsonPipe implements PipeTransform<unknown, string> {
   transform(value: unknown, space = 2): string {
     return JSON.stringify(value, null, space);
   }
 }
+Pipe({ name: "json", pure: true })(JsonPipe);
 
 /**
  * Formats a Date or timestamp into an ISO string or localized string.
  */
-@Pipe({ name: "date", pure: true })
 export class DatePipe implements PipeTransform<Date | string | number | null | undefined, string> {
   transform(
     value: Date | string | number | null | undefined,
@@ -108,3 +107,4 @@ export class DatePipe implements PipeTransform<Date | string | number | null | u
     return format === "iso" ? d.toISOString() : d.toLocaleString();
   }
 }
+Pipe({ name: "date", pure: true })(DatePipe);

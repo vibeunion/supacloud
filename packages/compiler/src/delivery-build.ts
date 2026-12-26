@@ -35,6 +35,13 @@ export async function buildDeliveryProject(
   const temporary: string[] = [];
   try {
     const settings = parseDeliveryOptions(delivery);
+    const effectivePureAot = options.pureAot === true || options.aotProfile === "strict";
+    if (options.aotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
+      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget.`);
+    }
+    if ((options.aotProfile !== undefined || effectivePureAot) && settings.build?.legacyAllowRuntimeEval === true) {
+      throw new Error("Tiered pure bun-native AOT governance forbids delivery.build.legacyAllowRuntimeEval.");
+    }
     if (typeof Bun === "undefined") throw new Error("Independent delivery builds require Bun.");
     const configPath = ts.findConfigFile(resolve(options.rootDir), ts.sys.fileExists);
     if (!configPath) throw new Error("Independent delivery builds require a project tsconfig.json.");
@@ -222,7 +229,14 @@ export async function buildDeliveryProject(
       }
 
       phase = `target:${target.name}:bundle`;
-      const bundled = await bundleDeliveryTarget(target.name, applicationCode, project, generatedDirectory, settings);
+      const bundled = await bundleDeliveryTarget(
+        target.name,
+        applicationCode,
+        project,
+        generatedDirectory,
+        settings,
+        effectivePureAot ? { pureAot: true } : undefined,
+      );
       phase = `target:${target.name}:host-resolution`;
       if (host && bundled.inputs.get(host.path) !== host.hash) {
         throw new Error("Delivery host resolution did not match its declared source.");
@@ -262,6 +276,7 @@ export async function buildDeliveryProject(
       const inputDigest = digest(canonical({
         target, generated, toolchain, configuration,
         build: { minify: settings.build?.minify ?? true,
+          ...(effectivePureAot ? { pureAot: true } : {}),
           ...(settings.build?.legacyAllowRuntimeEval === true ? { legacyAllowRuntimeEval: true } : {}),
           environmentContract: settings.build?.environmentContract,
           migrations: settings.build?.migrations,

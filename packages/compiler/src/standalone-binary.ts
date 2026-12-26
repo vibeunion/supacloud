@@ -20,6 +20,48 @@ import {
 
 export type StandaloneBunCompileMode = "bytecode" | "aot";
 
+/** Platform-controlled Stage-2 derived binary execution tiers (pure `bun-native`, zero Elysia). */
+export type AotDeliveryTier = "l1-balanced" | "l2-strict" | "l3-native-aot";
+
+export interface AotDeliveryTierDefaults {
+  readonly tier: AotDeliveryTier;
+  readonly mode: StandaloneBunCompileMode;
+  readonly pureAot: boolean;
+  readonly disallowElysiaAdapter: true;
+  readonly verifyZeroEval: true;
+}
+
+export const AOT_DELIVERY_TIERS: Readonly<Record<AotDeliveryTier, AotDeliveryTierDefaults>> = Object.freeze({
+  "l1-balanced": Object.freeze({
+    tier: "l1-balanced",
+    mode: "bytecode",
+    pureAot: false,
+    disallowElysiaAdapter: true,
+    verifyZeroEval: true,
+  }),
+  "l2-strict": Object.freeze({
+    tier: "l2-strict",
+    mode: "bytecode",
+    pureAot: true,
+    disallowElysiaAdapter: true,
+    verifyZeroEval: true,
+  }),
+  "l3-native-aot": Object.freeze({
+    tier: "l3-native-aot",
+    mode: "aot",
+    pureAot: true,
+    disallowElysiaAdapter: true,
+    verifyZeroEval: true,
+  }),
+});
+
+export function resolveAotDeliveryTier(tier: AotDeliveryTier): AotDeliveryTierDefaults {
+  if (tier !== "l1-balanced" && tier !== "l2-strict" && tier !== "l3-native-aot") {
+    throw new Error(`Unsupported AotDeliveryTier: ${String(tier)}. Expected "l1-balanced" | "l2-strict" | "l3-native-aot".`);
+  }
+  return { ...AOT_DELIVERY_TIERS[tier] };
+}
+
 export type BunRuntimeLibc = "glibc" | "musl" | "darwin" | "win32" | "unknown";
 
 export type StandaloneBunBinaryErrorCode =
@@ -63,6 +105,11 @@ export interface StandaloneBunBinaryOptions {
   readonly outfile: string;
   /** Working directory for `bun build` package resolution (defaults to `process.cwd()`). */
   readonly cwd?: string;
+  /**
+   * Optional platform-governed execution tier (`"l1-balanced"` | `"l2-strict"` | `"l3-native-aot"`).
+   * Locks pure `bun-native` zero-eval & zero-Elysia invariants and selects `mode` + `pureAot`.
+   */
+  readonly tier?: AotDeliveryTier;
   /**
    * Compilation profile:
    * - `"bytecode"` (default): `--compile --bytecode --trim --format=esm` (JSC bytecode + runtime FTL JIT, supports `--target` cross-compilation).
@@ -113,6 +160,8 @@ export interface StandaloneBunBinaryArtifact {
   readonly bytes: number;
   readonly sha256: string;
   readonly mode: StandaloneBunCompileMode;
+  readonly tier?: AotDeliveryTier;
+  readonly pureAot: boolean;
   readonly args: readonly string[];
   readonly stdout: string;
   readonly stderr: string;
@@ -159,6 +208,8 @@ export interface Stage2DerivedBinaryOptions {
   readonly outfile: string;
   /** Optional Stage-1 `DeliveryObject` identifier recorded onto the attestation metadata. */
   readonly objectId?: string;
+  /** Optional platform-governed execution tier (`"l1-balanced"` | `"l2-strict"` | `"l3-native-aot"`). */
+  readonly tier?: AotDeliveryTier;
   /** Compilation profile (`"bytecode"` default preserving JSC FTL JIT; `"aot"` opt-in). */
   readonly mode?: StandaloneBunCompileMode;
   /** Enable `--trim` dead-code trimming (default: `true`). */
@@ -206,6 +257,8 @@ export interface DerivedDeliveryBinaryArtifact {
   readonly bytes: number;
   readonly sha256: string;
   readonly mode: StandaloneBunCompileMode;
+  readonly tier?: AotDeliveryTier;
+  readonly pureAot: boolean;
   readonly objectId?: string;
   readonly sourceBundlePath: string;
   readonly sourceBundleSha256: string;
@@ -441,18 +494,64 @@ function assertValidTargetForMode(
  * Defaults to `mode: "bytecode"` (`--compile --bytecode --trim --format=esm`),
  * preserving JSC's runtime FTL JIT for steady-state server and worker throughput.
  */
+function resolveEffectiveTierSettings(options: {
+  readonly tier?: AotDeliveryTier;
+  readonly mode?: StandaloneBunCompileMode;
+  readonly pureAot?: boolean;
+  readonly verifyZeroEval?: boolean;
+  readonly disallowElysiaAdapter?: boolean;
+}): {
+  readonly tier?: AotDeliveryTier;
+  readonly mode: StandaloneBunCompileMode;
+  readonly pureAot: boolean;
+  readonly verifyZeroEval: boolean;
+  readonly disallowElysiaAdapter: boolean;
+} {
+  if (options.tier === undefined) {
+    const mode = options.mode ?? "bytecode";
+    return {
+      mode,
+      pureAot: options.pureAot === true,
+      verifyZeroEval: options.verifyZeroEval ?? (mode === "aot"),
+      disallowElysiaAdapter: options.disallowElysiaAdapter !== false,
+    };
+  }
+  const tierDefaults = resolveAotDeliveryTier(options.tier);
+  if (options.mode !== undefined && options.mode !== tierDefaults.mode) {
+    throw new Error(`Tier "${options.tier}" enforces mode="${tierDefaults.mode}"; conflicting mode="${options.mode}" is forbidden.`);
+  }
+  if (tierDefaults.pureAot && options.pureAot === false) {
+    throw new Error(`Tier "${options.tier}" enforces pureAot=true; pureAot=false is forbidden.`);
+  }
+  if (options.verifyZeroEval === false) {
+    throw new Error(`Tier "${options.tier}" enforces verifyZeroEval=true.`);
+  }
+  if (options.disallowElysiaAdapter === false) {
+    throw new Error(`Tier "${options.tier}" enforces zero-Elysia pure bun-native bundles (disallowElysiaAdapter=true).`);
+  }
+  return {
+    tier: options.tier,
+    mode: tierDefaults.mode,
+    pureAot: options.pureAot ?? tierDefaults.pureAot,
+    verifyZeroEval: true,
+    disallowElysiaAdapter: true,
+  };
+}
+
 export async function compileStandaloneBunBinary(
   options: StandaloneBunBinaryOptions,
 ): Promise<StandaloneBunBinaryArtifact> {
   const cwd: string = options.cwd ? resolve(options.cwd) : process.cwd();
   const entrypoint: string = resolve(cwd, options.entrypoint);
   const outfile: string = resolve(cwd, options.outfile);
-  const mode: StandaloneBunCompileMode = options.mode ?? "bytecode";
+  const resolvedTier = resolveEffectiveTierSettings(options);
+  const mode: StandaloneBunCompileMode = resolvedTier.mode;
+  const effectivePureAot: boolean = resolvedTier.pureAot;
   const bunBin: string = options.bunExecutable ?? process.execPath;
 
   assertValidTargetForMode(mode, options.target);
 
-  const verifyZeroEval = options.verifyZeroEval ?? (mode === "aot");
+  const verifyZeroEval = resolvedTier.verifyZeroEval;
   if (verifyZeroEval) {
     const preBundle = await Bun.build({
       entrypoints: [entrypoint],
@@ -521,7 +620,7 @@ export async function compileStandaloneBunBinary(
   ];
 
   const effectiveDefines: Record<string, string> = {
-    ...(options.pureAot === true ? { __SUPACLOUD_PURE_AOT__: "true" } : {}),
+    ...(effectivePureAot ? { __SUPACLOUD_PURE_AOT__: "true" } : {}),
     ...(options.define ?? {}),
   };
   for (const [key, value] of Object.entries(effectiveDefines)) {
@@ -571,6 +670,8 @@ export async function compileStandaloneBunBinary(
     bytes: fileStat.size,
     sha256,
     mode,
+    ...(resolvedTier.tier === undefined ? {} : { tier: resolvedTier.tier }),
+    pureAot: effectivePureAot,
     args,
     stdout,
     stderr,
@@ -592,7 +693,12 @@ export async function compileDerivedDeliveryBinary(
 ): Promise<DerivedDeliveryBinaryArtifact> {
   const sourceBundlePath = resolve(options.bundlePath);
   const outfile = resolve(options.outfile);
-  const mode: StandaloneBunCompileMode = options.mode ?? "bytecode";
+  const resolvedTier = resolveEffectiveTierSettings({
+    ...options,
+    verifyZeroEval: true,
+  });
+  const mode: StandaloneBunCompileMode = resolvedTier.mode;
+  const effectivePureAot = resolvedTier.pureAot;
   const bunBin = options.bunExecutable ?? process.execPath;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;
@@ -613,12 +719,12 @@ export async function compileDerivedDeliveryBinary(
   let verifiedSummary: ReturnType<typeof verifySelfContainedZeroEvalBundle>;
   try {
     verifiedSummary = verifySelfContainedZeroEvalBundle(bundleSource, {
-      label: options.objectId ?? sourceBundlePath,
+      label: options.objectId ? `${options.objectId}:${basename(sourceBundlePath)}` : sourceBundlePath,
       disallowEval: true,
       disallowDynamicImport: true,
       disallowNativeAddons: true,
       requireSelfContained: true,
-      disallowElysiaAdapter: options.disallowElysiaAdapter !== false,
+      disallowElysiaAdapter: resolvedTier.disallowElysiaAdapter,
     });
     assertPortableBundle(bundleSource, {
       label: options.objectId ?? sourceBundlePath,
@@ -707,7 +813,7 @@ export async function compileDerivedDeliveryBinary(
       ...(options.minify !== false
         ? (mode === "aot" ? ["--minify"] : ["--minify-whitespace", "--minify-syntax"])
         : []),
-      ...(options.pureAot === true ? ["--define", "__SUPACLOUD_PURE_AOT__=true"] : []),
+      ...(effectivePureAot ? ["--define", "__SUPACLOUD_PURE_AOT__=true"] : []),
       "--outfile",
       sandboxOutBin,
     ];
@@ -799,6 +905,8 @@ export async function compileDerivedDeliveryBinary(
       bytes: outStat.size,
       sha256: outSha256,
       mode,
+      ...(resolvedTier.tier === undefined ? {} : { tier: resolvedTier.tier }),
+      pureAot: effectivePureAot,
       ...(options.objectId === undefined ? {} : { objectId: options.objectId }),
       sourceBundlePath,
       sourceBundleSha256: actualBundleSha256,

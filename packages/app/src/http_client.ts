@@ -61,7 +61,6 @@ export function provideHttpClient(...features: HttpClientFeature[]): Environment
   return makeEnvironmentProviders(providers);
 }
 
-@Injectable({ providedIn: "root" })
 export class HttpClient extends HttpClientCore {
   constructor(config?: HttpClientConfig, interceptors?: HttpInterceptorFn[]) {
     super(
@@ -82,3 +81,4 @@ export class HttpClient extends HttpClientCore {
     );
   }
 }
+Injectable({ providedIn: "root" })(HttpClient);

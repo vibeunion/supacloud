@@ -17,6 +17,7 @@ import { runDatabaseContractsFile } from "./database-contracts";
 import { bundleEdgeFunctionArtifact } from "./edge-bundle";
 import {
   compileDerivedDeliveryBinary,
+  type AotDeliveryTier,
   type StandaloneBunCompileMode,
 } from "./standalone-binary";
 import { pullGraphqlSchema } from "./graphql-schema";
@@ -123,7 +124,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -301,8 +302,9 @@ async function run(): Promise<void> {
     let expectedSha256: string | undefined;
     let outfile: string | undefined;
     let objectId: string | undefined;
-    let mode: StandaloneBunCompileMode = "bytecode";
-    let pureAot = false;
+    let tier: AotDeliveryTier | undefined;
+    let mode: StandaloneBunCompileMode | undefined;
+    let pureAot: boolean | undefined;
     let trim = true;
     let minify = true;
     let aotRecordOrder = false;
@@ -322,6 +324,8 @@ async function run(): Promise<void> {
         expectedSha256 = args[++idx];
       } else if (flag === "--object-id" && next && !next.startsWith("-")) {
         objectId = args[++idx];
+      } else if (flag === "--tier" && (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot")) {
+        tier = args[++idx] as AotDeliveryTier;
       } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
         mode = args[++idx] as StandaloneBunCompileMode;
       } else if (flag === "--pure-aot") {
@@ -365,8 +369,9 @@ async function run(): Promise<void> {
       bundlePath,
       expectedSha256,
       outfile,
-      mode,
-      pureAot,
+      ...(tier === undefined ? {} : { tier }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(pureAot === undefined ? {} : { pureAot }),
       trim,
       minify,
       aotRecordOrder,

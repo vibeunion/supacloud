@@ -241,6 +241,7 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
         errors: [],
       };
   const include = options.include ?? ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"];
+  const normalizedOutDir = options.outDir ? normalizeRelative(rootDir, options.outDir) : undefined;
   const rootNames = (await ts.sys.readDirectory(
     rootDir,
     [".ts", ".tsx", ".mts", ".cts"],
@@ -250,6 +251,7 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
     rootDir,
     file,
     [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])],
+    normalizedOutDir,
   ));
   // Project settings retain resolution and emit metadata, but cannot weaken application typing.
   const compilerOptions: ts.CompilerOptions = {
@@ -553,8 +555,14 @@ function isProductionSource(
   return !excludes.some((pattern) => globMatches(relativePath, pattern));
 }
 
-function isProductionSourcePath(rootDir: string, filePath: string, excludes: string[]): boolean {
+function isProductionSourcePath(
+  rootDir: string,
+  filePath: string,
+  excludes: string[],
+  outDir?: string,
+): boolean {
   const relativePath = normalizeRelative(rootDir, filePath);
+  if (outDir && (relativePath === outDir || relativePath.startsWith(`${outDir}/`))) return false;
   return !relativePath.startsWith("../")
     && !relativePath.includes("node_modules/")
     && !excludes.some((pattern) => globMatches(relativePath, pattern));

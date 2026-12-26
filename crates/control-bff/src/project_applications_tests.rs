@@ -1,3 +1,4 @@
+use super::allocation::allocation_request_fingerprint;
 use super::evidence::*;
 use super::release::parse_multipart_upload;
 use super::state::{
@@ -844,4 +845,195 @@ async fn gateway_admin_proxy_strips_caller_bearer_and_maps_rebuild_all_to_reconc
 
     gw_handle.abort();
     mock.handle.abort();
+}
+
+#[test]
+fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_stage1_compat_and_block_elysia() {
+    // 1. Omitting `delivery_tier` produces byte-for-byte legacy `public_configuration` summary
+    let legacy_req = json!({
+        "configuration_id": "33333333-3333-4333-8333-333333333333",
+        "expected_configuration_id": null,
+        "configuration": {
+            "bun_version": "1.5.0",
+            "targets": [{
+                "name": "api",
+                "kind": "http",
+                "hosts": ["api.demo.test"],
+                "environment": { "MODE": "prod" }
+            }]
+        }
+    });
+    let parsed_legacy =
+        parse_configuration_write("demo", "qualification", "production", &legacy_req)
+            .expect("parse legacy configuration");
+    assert!(parsed_legacy.summary.get("delivery_tier").is_none());
+    assert!(parsed_legacy.summary["targets"][0]
+        .get("delivery_tier")
+        .is_none());
+    assert!(valid_configuration_public(
+        parsed_legacy.summary.as_object().expect("summary obj")
+    ));
+
+    // 2. Top-level + per-target `delivery_tier` parse, summarize, and pass public validation
+    let tiered_req = json!({
+        "configuration_id": "44444444-4444-4444-8444-444444444444",
+        "expected_configuration_id": "33333333-3333-4333-8333-333333333333",
+        "configuration": {
+            "bun_version": "1.5.0",
+            "delivery_tier": "l1-balanced",
+            "targets": [
+                {
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "delivery_tier": "l2-strict",
+                    "environment": { "MODE": "prod" }
+                },
+                {
+                    "name": "jobs",
+                    "kind": "worker",
+                    "hosts": [],
+                    "environment": {}
+                }
+            ]
+        }
+    });
+    let parsed_tiered =
+        parse_configuration_write("demo", "qualification", "production", &tiered_req)
+            .expect("parse tiered configuration");
+    assert_eq!(parsed_tiered.summary["delivery_tier"], "l1-balanced");
+    assert_eq!(
+        parsed_tiered.summary["targets"][0]["delivery_tier"],
+        "l2-strict"
+    );
+    assert!(parsed_tiered.summary["targets"][1]
+        .get("delivery_tier")
+        .is_none());
+    assert!(valid_configuration_public(
+        parsed_tiered.summary.as_object().expect("summary obj")
+    ));
+
+    // 3. Invalid or forbidden (`elysia`) delivery_tier values fail closed
+    for forbidden_tier in ["elysia", "elysia-aot", "aot", "jit", ""] {
+        let bad_top = json!({
+            "configuration_id": "55555555-5555-4555-8555-555555555555",
+            "expected_configuration_id": null,
+            "configuration": {
+                "bun_version": "1.5.0",
+                "delivery_tier": forbidden_tier,
+                "targets": [{
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "environment": {}
+                }]
+            }
+        });
+        assert!(
+            parse_configuration_write("demo", "qualification", "production", &bad_top).is_err()
+        );
+
+        let bad_target = json!({
+            "configuration_id": "55555555-5555-4555-8555-555555555555",
+            "expected_configuration_id": null,
+            "configuration": {
+                "bun_version": "1.5.0",
+                "targets": [{
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "delivery_tier": forbidden_tier,
+                    "environment": {}
+                }]
+            }
+        });
+        assert!(
+            parse_configuration_write("demo", "qualification", "production", &bad_target).is_err()
+        );
+    }
+
+    // 4. Checkpoint encode/decode round-trip with `deliveryTiers`
+    let active_tiered = json!({
+        "schema": "supacloud.application-active.v1",
+        "configurationId": "44444444-4444-4444-8444-444444444444",
+        "configurationDigest": "a".repeat(64),
+        "hosts": {"api": ["api.demo.test"]},
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.5.0",
+            "deliveryTiers": {
+                "api": "l3-native-aot",
+                "jobs": "l1-balanced"
+            },
+            "environmentId": "production",
+            "ports": {"api": 24964},
+            "release": {
+                "project_ref": "demo",
+                "application_id": "qualification",
+                "release_id": "c".repeat(64)
+            }
+        }
+    });
+    let encoded = encode_active_for_checkpoint(&active_tiered).expect("encode tiered active");
+    assert_eq!(
+        encoded["runtime"]["deliveryTiers"],
+        json!([
+            {"target": "api", "tier": "l3-native-aot"},
+            {"target": "jobs", "tier": "l1-balanced"}
+        ])
+    );
+    let decoded =
+        decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
+            .expect("decode tiered active");
+    assert_eq!(canonical_json(&decoded), canonical_json(&active_tiered));
+
+    // Non-canonical `js-bundle` or `elysia` inside checkpoint `deliveryTiers` must fail closed
+    let mut bad_cp = encoded.clone();
+    bad_cp["runtime"]["deliveryTiers"] = json!([{"target": "api", "tier": "js-bundle"}]);
+    assert!(
+        decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
+    );
+
+    // 5. Allocation fingerprint preserves exact Stage-1 digest when empty and differentiates tiers
+    let rel = json!({ "project_ref": "demo", "release_id": "c".repeat(64) });
+    let empty_tiers = BTreeMap::new();
+    let fp_stage1 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &empty_tiers,
+    );
+    let expected_legacy_fp = stable_sha256(&json!({
+        "configurationId": "33333333-3333-4333-8333-333333333333",
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.5.0",
+            "environmentId": "production",
+            "release": rel,
+        }
+    }));
+    assert_eq!(fp_stage1, expected_legacy_fp);
+
+    let l1_tiers = BTreeMap::from([("api".to_owned(), "l1-balanced".to_owned())]);
+    let l2_tiers = BTreeMap::from([("api".to_owned(), "l2-strict".to_owned())]);
+    let fp_l1 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &l1_tiers,
+    );
+    let fp_l2 = allocation_request_fingerprint(
+        "33333333-3333-4333-8333-333333333333",
+        "11111111-1111-4111-8111-111111111111",
+        "production",
+        "1.5.0",
+        &rel,
+        &l2_tiers,
+    );
+    assert_ne!(fp_stage1, fp_l1);
+    assert_ne!(fp_l1, fp_l2);
 }

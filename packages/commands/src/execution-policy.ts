@@ -94,7 +94,7 @@ export function createExecutionPolicy(options: ExecutionPolicyOptions) {
             return result;
           } catch (error) {
             const unknownOutcome = kind === "command" && error !== null && typeof error === "object"
-              && "code" in error && error.code === "COMMAND_OUTCOME_UNKNOWN";
+              && "code" in error && (error as { readonly code?: unknown }).code === "COMMAND_OUTCOME_UNKNOWN";
             emit({
               attempt, phase: "failed",
               ...(controller.signal.aborted ? { reason: cancelled().code }

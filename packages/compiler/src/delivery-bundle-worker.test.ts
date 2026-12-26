@@ -149,3 +149,99 @@ test("delivery bundle rejects embedded build-host node_modules paths and non-por
     await rm(project, { recursive: true, force: true });
   }
 });
+test("pureAot delivery builds emit deterministic type-preserving bundle/index.aot.ts for decorated modules and derive Stage-2 l3-native-aot binaries", async () => {
+  const { buildDeliveryProject } = await import("./delivery-build");
+  const { compileDerivedDeliveryBinary } = await import("./standalone-binary");
+  const { GOOD_PROJECT_FILES } = await import("./fixtures/good-project");
+  const { writeFixtureProject, requireValue } = await import("./fixtures/helpers");
+  const { readFile } = await import("node:fs/promises");
+
+  const project = await mkdtemp(join(tmpdir(), "delivery-pure-aot-ts-"));
+  try {
+    await writeFixtureProject(project, {
+      ...GOOD_PROJECT_FILES,
+      "tsconfig.json": GOOD_PROJECT_FILES["tsconfig.json"].replace('"strict": true', '"strict": true, "rootDir": "src"'),
+      "src/runtime.ts": GOOD_PROJECT_FILES["src/runtime.ts"].replaceAll("() => {}", "(..._args: unknown[]) => {}"),
+    });
+    const commandCapabilities = { permission: true, audit: true, transaction: true, idempotency: true };
+
+    // 1. Default balanced build omits bundle/index.aot.ts (zero overhead)
+    const balanced = await buildDeliveryProject(
+      {
+        rootDir: project,
+        outDir: join(project, "generated-balanced"),
+        strict: false,
+        aotProfile: "balanced",
+        commandCapabilities,
+        generateClient: false,
+        generatePermissions: false,
+      },
+      { version: 1 },
+    );
+    if (!balanced.ok) throw new Error(JSON.stringify(balanced.diagnostics));
+    const balancedObj = requireValue(balanced.manifest.objects[0]);
+    expect(balancedObj.entrypoint).toBe("bundle/index.js");
+    expect(balancedObj.files.some((f) => f.path === "bundle/index.aot.ts")).toBe(false);
+
+    // 2. Strict / pureAot build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
+    const strictFirst = await buildDeliveryProject(
+      {
+        rootDir: project,
+        outDir: join(project, "generated-strict"),
+        strict: false,
+        aotProfile: "strict",
+        commandCapabilities,
+        generateClient: false,
+        generatePermissions: false,
+      },
+      { version: 1 },
+    );
+    if (!strictFirst.ok) throw new Error(JSON.stringify(strictFirst.diagnostics));
+    const strictObj = requireValue(strictFirst.manifest.objects[0]);
+    expect(strictObj.entrypoint).toBe("bundle/index.js");
+    const aotTsEntry = strictObj.files.find((f) => f.path === "bundle/index.aot.ts");
+    expect(aotTsEntry).toBeDefined();
+    const aotTsDiskPath = join(
+      project,
+      "generated-strict/delivery/objects",
+      strictObj.objectId,
+      "bundle/index.aot.ts",
+    );
+    const aotTsSource = await readFile(aotTsDiskPath, "utf8");
+    // Verify TypeScript type annotations survived inside bundle/index.aot.ts!
+    expect(aotTsSource).toContain("CompiledApplicationModule[]");
+
+    // 3. Rebuilding unchanged sources preserves exact objectId and unchangedTargets determinism
+    const strictSecond = await buildDeliveryProject(
+      {
+        rootDir: project,
+        outDir: join(project, "generated-strict"),
+        strict: false,
+        aotProfile: "strict",
+        commandCapabilities,
+        generateClient: false,
+        generatePermissions: false,
+      },
+      { version: 1 },
+    );
+    if (!strictSecond.ok) throw new Error(JSON.stringify(strictSecond.diagnostics));
+    expect(strictSecond.unchangedTargets).toEqual(["api"]);
+    expect(requireValue(strictSecond.manifest.objects[0]).objectId).toBe(strictObj.objectId);
+
+    // 4. Stage-2 l3-native-aot sandboxed derivation compiles bundle/index.aot.ts cleanly
+    const derivedBinPath = join(project, "derived-l3-bin");
+    const derived = await compileDerivedDeliveryBinary({
+      bundlePath: aotTsDiskPath,
+      expectedSha256: aotTsEntry!.sha256,
+      outfile: derivedBinPath,
+      objectId: strictObj.objectId,
+      tier: "l3-native-aot",
+    });
+    expect(derived.mode).toBe("aot");
+    expect(derived.pureAot).toBe(true);
+    expect(derived.args.some((arg) => arg.endsWith("index.aot.ts"))).toBe(true);
+    expect(derived.bytes).toBeGreaterThan(0);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+}, 120_000);

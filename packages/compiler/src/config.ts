@@ -19,6 +19,7 @@ import type {
 import type {
   ApplicationGraph,
   AspectEligibilityConfig,
+  AotGovernanceProfile,
   AspectPolicyConfig,
   AspectPolicyMatchConfig,
   AspectRulesMap,
@@ -97,6 +98,9 @@ export interface SupaCloudConfig {
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
+  aotProfile?: AotGovernanceProfile;
+  pureAot?: boolean;
   hostTarget?: CompilerHostTarget;
   omitRuntimeSchemas?: boolean;
   generateRouteValidators?: boolean;
@@ -137,7 +141,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
-  | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
+  | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
   | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
@@ -237,6 +241,47 @@ export const GOVERNANCE_PROFILES: Readonly<Record<GovernanceProfileName, Governa
     },
   },
 };
+
+export interface AotGovernanceProfileDefaults {
+  readonly profile: AotGovernanceProfile;
+  readonly hostTarget: "bun-native";
+  readonly warnOnAotFallback: boolean;
+  readonly requireStaticAot: boolean;
+  readonly omitRuntimeSchemas: boolean;
+  readonly pureAot: boolean;
+  readonly generateRouteValidators?: true;
+  readonly generateRouteDecoders?: true;
+  readonly generateResponseSerializers?: true;
+}
+
+export const AOT_GOVERNANCE_PROFILES: Readonly<Record<AotGovernanceProfile, AotGovernanceProfileDefaults>> = Object.freeze({
+  balanced: Object.freeze({
+    profile: "balanced",
+    hostTarget: "bun-native",
+    warnOnAotFallback: true,
+    requireStaticAot: false,
+    omitRuntimeSchemas: true,
+    pureAot: false,
+  }),
+  strict: Object.freeze({
+    profile: "strict",
+    hostTarget: "bun-native",
+    warnOnAotFallback: true,
+    requireStaticAot: true,
+    omitRuntimeSchemas: true,
+    pureAot: true,
+    generateRouteValidators: true,
+    generateRouteDecoders: true,
+    generateResponseSerializers: true,
+  }),
+});
+
+export function resolveAotGovernanceProfile(profile: AotGovernanceProfile): AotGovernanceProfileDefaults {
+  if (profile !== "balanced" && profile !== "strict") {
+    throw new Error(`Unsupported aotProfile: ${String(profile)}. Expected "balanced" | "strict".`);
+  }
+  return { ...AOT_GOVERNANCE_PROFILES[profile] };
+}
 
 export function resolveGovernanceProfile(profile: GovernanceProfileName): GovernanceProfileDefaults {
   const entry = GOVERNANCE_PROFILES[profile];
@@ -1049,9 +1094,18 @@ export function mergeLoweredFabricsIntoOptions<T extends {
 
 export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudConfig {
   if (config.databaseGovernance !== undefined) assertDatabaseGovernance(config.databaseGovernance);
-  if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
+  const parsedDelivery = config.delivery !== undefined ? parseDeliveryOptions(config.delivery) : undefined;
   if (config.graphql !== undefined && config.graphql !== false) assertGraphqlOptions(config.graphql);
   validateGovernanceConfig(config);
+  if (config.aotProfile !== undefined && parsedDelivery?.build?.legacyAllowRuntimeEval === true) {
+    throw new Error(`aotProfile ("${config.aotProfile}") enforces strict zero-eval bundles; delivery.build.legacyAllowRuntimeEval is forbidden.`);
+  }
+  if (config.pureAot === true && parsedDelivery?.build?.legacyAllowRuntimeEval === true) {
+    throw new Error("pureAot forbids delivery.build.legacyAllowRuntimeEval.");
+  }
+  const aotDefaults = config.aotProfile === undefined
+    ? undefined
+    : resolveAotGovernanceProfile(config.aotProfile);
   const profileDefaults = config.governance === undefined
     ? undefined
     : resolveGovernanceProfile(config.governance);
@@ -1071,7 +1125,18 @@ export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudCo
       strict: profileDefaults.strict,
       moduleBoundaryPreset: profileDefaults.moduleBoundaryPreset,
     } : {}),
+    ...(aotDefaults ? {
+      hostTarget: aotDefaults.hostTarget,
+      warnOnAotFallback: aotDefaults.warnOnAotFallback,
+      requireStaticAot: aotDefaults.requireStaticAot,
+      omitRuntimeSchemas: aotDefaults.omitRuntimeSchemas,
+      pureAot: aotDefaults.pureAot,
+      ...(aotDefaults.generateRouteValidators ? { generateRouteValidators: true } : {}),
+      ...(aotDefaults.generateRouteDecoders ? { generateRouteDecoders: true } : {}),
+      ...(aotDefaults.generateResponseSerializers ? { generateResponseSerializers: true } : {}),
+    } : {}),
     ...config,
+    ...(aotDefaults ? { hostTarget: "bun-native" as const } : {}),
     databaseGovernance: mergedDbGov,
     include: config.include ?? [...DEFAULT_SUPACLOUD_CONFIG.include],
     graphql: config.graphql ?? DEFAULT_SUPACLOUD_CONFIG.graphql,
@@ -1126,6 +1191,8 @@ function validateGovernanceConfig(config: {
   generateApiSmoke?: unknown;
   generateI18n?: unknown;
   generateOfficeContracts?: unknown;
+  aotProfile?: unknown;
+  pureAot?: unknown;
   hostTarget?: unknown;
   omitRuntimeSchemas?: unknown;
   generateRouteValidators?: unknown;
@@ -1194,7 +1261,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.webMcp !== undefined) {
@@ -1211,6 +1278,34 @@ function validateGovernanceConfig(config: {
   }
   if (config.hostTarget !== undefined && config.hostTarget !== "elysia" && config.hostTarget !== "bun-native") {
     throw new Error("hostTarget must be \"elysia\" or \"bun-native\".");
+  }
+  if (config.aotProfile !== undefined) {
+    if (config.aotProfile !== "balanced" && config.aotProfile !== "strict") {
+      throw new Error(`Unsupported aotProfile: ${String(config.aotProfile)}. Expected "balanced" | "strict".`);
+    }
+    if (config.hostTarget !== undefined && config.hostTarget !== "bun-native") {
+      throw new Error(`aotProfile ("${config.aotProfile}") enforces pure "bun-native" hostTarget; "${String(config.hostTarget)}" is forbidden.`);
+    }
+    if (config.aotProfile === "strict") {
+      for (const invariantKey of [
+        "requireStaticAot",
+        "warnOnAotFallback",
+        "omitRuntimeSchemas",
+        "generateRouteValidators",
+        "generateRouteDecoders",
+        "generateResponseSerializers",
+      ] as const) {
+        if (config[invariantKey] === false) {
+          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+        }
+      }
+      if (config.pureAot === false) {
+        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+      }
+    }
+  }
+  if (config.pureAot === true && config.hostTarget === "elysia") {
+    throw new Error("pureAot supports only pure \"bun-native\" hostTarget; \"elysia\" is forbidden.");
   }
   if (config.permissions !== undefined) {
     if (!isRecord(config.permissions)
@@ -2139,6 +2234,8 @@ export function resolveSupacloudConfig(
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  aotProfile?: AotGovernanceProfile;
+  pureAot?: boolean;
   hostTarget?: CompilerHostTarget;
   omitRuntimeSchemas?: boolean;
   generateRouteValidators?: boolean;
@@ -2213,6 +2310,8 @@ export function resolveSupacloudConfig(
     ...(resolved.generateApiSmoke === undefined ? {} : { generateApiSmoke: resolved.generateApiSmoke }),
     ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
     ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
+    ...(resolved.aotProfile === undefined ? {} : { aotProfile: resolved.aotProfile }),
+    ...(resolved.pureAot === undefined ? {} : { pureAot: resolved.pureAot }),
     ...(resolved.hostTarget === undefined ? {} : { hostTarget: resolved.hostTarget }),
     ...(resolved.omitRuntimeSchemas === undefined ? {} : { omitRuntimeSchemas: resolved.omitRuntimeSchemas }),
     ...(resolved.generateRouteValidators === undefined ? {} : { generateRouteValidators: resolved.generateRouteValidators }),

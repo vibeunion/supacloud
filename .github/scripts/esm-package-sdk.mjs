@@ -41,8 +41,17 @@ export function checkSdkModuleContract(manifest) {
       import: { types: `./dist/${file}.d.mts`, default: `./dist/${file}.mjs` },
       require: { types: `./dist/${file}.d.cts`, default: `./dist/${file}.cjs` },
     };
-    // Exact order prevents a default condition from shadowing either loader.
-    if (!isRecord(exports[path]) || JSON.stringify(exports[path]) !== JSON.stringify(expected)) {
+    const expectedWithAot = {
+      aot: `./dist/${file}.aot.ts`,
+      ...expected,
+    };
+    // Exact order prevents a default condition from shadowing either loader,
+    // while an optional leading Bun `aot` condition matches only `--aot`.
+    const serialized = JSON.stringify(exports[path]);
+    if (
+      !isRecord(exports[path])
+      || (serialized !== JSON.stringify(expected) && serialized !== JSON.stringify(expectedWithAot))
+    ) {
       errors.push(`${name}${path}: import/require must point to matching MJS/CJS runtime and declarations`);
     }
   }
