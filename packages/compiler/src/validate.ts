@@ -337,6 +337,14 @@ COMPILER_DIAGNOSTIC_CODES["arch-implement-contract"] = {
   code: "SC4252",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4252`,
 };
+COMPILER_DIAGNOSTIC_CODES["arch-forbid-legacy-aot-package"] = {
+  code: "SC4253",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4253`,
+};
+COMPILER_DIAGNOSTIC_CODES["aot-polymorphic-object-shape"] = {
+  code: "SC4254",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4254`,
+};
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014`,

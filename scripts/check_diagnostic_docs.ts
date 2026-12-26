@@ -311,6 +311,14 @@ export class OrdersController {
   ],
 });
 // @Command({ name: "billing.capture" }) export class CapturePaymentCommand {} violates implement-contract.`,
+  SC4253: `// fabric.verify.forbidLegacyAotPackages: true
+import jwt from "jsonwebtoken";
+import { v4 as uuid } from "uuid";`,
+  SC4254: `// fabric.verify.requireMonomorphicAotShapes: true
+export function formatOrder(flag: boolean, id: string, status: string) {
+  if (flag) return { id, status };
+  return { status, id };
+}`,
   SC4249: `@Controller({
   path: "/orders",
   fabric: defineControllerFabric({
@@ -1207,6 +1215,8 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4251") return "Remove the forbidden module/token/import dependency from the excluded consumer module or tag (or apply the remove_module_import quickfix).";
   if (entry.code === "SC4252") return "Implement the required TypeScript interface(s) and/or extend the required base class on the matching @Controller, @Command, @Job, or @Injectable class.";
+  if (entry.code === "SC4253") return "Replace legacy non-AOT packages (`bcrypt`, `jsonwebtoken`, `uuid`, `axios`, `dotenv`, `ajv`, `ioredis`, etc.) with native Bun/WebCrypto or Pure-ESM AOT equivalents, migrate CommonJS syntax to Pure ESM, or apply the replace_legacy_aot_import quickfix.";
+  if (entry.code === "SC4254") return "Return object literal properties in a consistent canonical order across branches (or apply the canonicalize_object_shape quickfix / compileCanonicalObjectMaterializer) and avoid mutating objects with `delete` so JSC Hidden Classes stay monomorphic.";
   if (entry.code === "SC4249") return "Decompose complex modules, controllers, handlers, commands, or jobs so LOC, statement count, cyclomatic complexity, parameter count, and constructor dependency count stay within configured codeMetrics thresholds.";
   if (entry.code === "SC4244") return "Remove synchronous heavy media imports, process_immediately: true, and unbounded inline base64 JSON payloads from controllers; use Rust image-gateway signed URLs or async Media Pipeline / Storage uploads.";
   if (entry.code === "SC4245") return "Declare idempotency: \"required\", explicit timeoutSec, and any required static aspect roles on queue-consuming @Job handlers.";

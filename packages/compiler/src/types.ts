@@ -258,6 +258,10 @@ export interface FabricVerifyConfig {
       };
   /** Forbid synchronous heavy media libraries or unbounded inline base64 payloads on routes (`SC4244`). */
   readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
   /** Compile-time AST code metrics & complexity thresholds across matched modules (`SC4249`). */
   readonly codeMetrics?: CodeMetricsThresholdsConfig;
   /** Require matched classes to implement TypeScript interfaces and/or extend base classes (`SC4252`). */
@@ -636,6 +640,20 @@ export type DiagnosticFix =
       ownerName?: string;
       routeHandler?: string;
       code: string;
+    }
+  | {
+      type: "replace_legacy_aot_import";
+      targetFile: string;
+      line: number;
+      specifier: string;
+      autofixKind: "uuid-v4-to-webcrypto" | "strip-dotenv-config" | "fetch-polyfill-to-globalthis";
+      localIdentifier?: string;
+    }
+  | {
+      type: "canonicalize_object_shape";
+      targetFile: string;
+      line: number;
+      canonicalKeys: string[];
     };
 
 export interface DependencyOptions {
@@ -898,6 +916,10 @@ export interface ControllerFabricVerifyNode {
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
   readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
   readonly requireRouteAuthzAspect?: boolean;
   readonly routeMethods?: readonly RouteNode["method"][];
   readonly requireOperationAspects?: readonly {

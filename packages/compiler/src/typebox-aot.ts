@@ -1407,3 +1407,179 @@ export function renderInlineTypeBoxValidatorsBlock(
     includeHeader: false,
   }).code.trimEnd();
 }
+
+export interface CanonicalObjectMaterializerOptions {
+  /** Exported materializer function name (default: `"materializeCanonicalObject"`). */
+  readonly exportName?: string;
+  /** Optional imported TypeScript type used for both parameter and return annotations. */
+  readonly typeImport?: TypeBoxStaticTypeImport;
+  /** Include the generated-file header comment (default: `true`). */
+  readonly includeHeader?: boolean;
+}
+
+export interface CompiledCanonicalObjectMaterializer {
+  readonly exportName: string;
+  readonly fields: readonly string[];
+  readonly code: string;
+}
+
+const SAFE_JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
+
+function isPlainSchemaRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function formatMaterializerPropKey(key: string): string {
+  return SAFE_JS_IDENT_RE.test(key) ? key : JSON.stringify(key);
+}
+
+function formatMaterializerPropAccess(baseExpr: string, key: string): string {
+  return SAFE_JS_IDENT_RE.test(key) ? `${baseExpr}.${key}` : `${baseExpr}[${JSON.stringify(key)}]`;
+}
+
+function getObjectSchemaProperties(raw: unknown): {
+  readonly properties: Record<string, unknown>;
+  readonly required: ReadonlySet<string>;
+} | undefined {
+  if (!isPlainSchemaRecord(raw)) return undefined;
+  if (raw["type"] !== "object") return undefined;
+  const props = raw["properties"];
+  if (!isPlainSchemaRecord(props)) return undefined;
+  const reqRaw = raw["required"];
+  const required = new Set<string>(
+    Array.isArray(reqRaw) ? reqRaw.filter((item): item is string => typeof item === "string") : [],
+  );
+  return { properties: props, required };
+}
+
+function renderMaterializerType(raw: unknown, indent: string): string {
+  if (!isPlainSchemaRecord(raw)) return "unknown";
+  const obj = getObjectSchemaProperties(raw);
+  if (obj) {
+    const keys = Object.keys(obj.properties);
+    if (keys.length === 0) return "Record<string, never>";
+    const innerIndent = `${indent}  `;
+    const lines = keys.map((key) => {
+      const propSchema = obj.properties[key];
+      const propType = renderMaterializerType(propSchema, innerIndent);
+      const optSuffix = obj.required.has(key) ? "" : "?";
+      const nullUndef = obj.required.has(key) ? propType : `${propType} | undefined`;
+      return `${innerIndent}readonly ${formatMaterializerPropKey(key)}${optSuffix}: ${nullUndef};`;
+    });
+    return `{\n${lines.join("\n")}\n${indent}}`;
+  }
+  if (raw["type"] === "array" && raw["items"] !== undefined) {
+    return `readonly (${renderMaterializerType(raw["items"], indent)})[]`;
+  }
+  if (raw["type"] === "string") return "string";
+  if (raw["type"] === "number" || raw["type"] === "integer") return "number";
+  if (raw["type"] === "boolean") return "boolean";
+  if (raw["type"] === "null") return "null";
+  if ("const" in raw) {
+    const c = raw["const"];
+    if (typeof c === "string" || typeof c === "number" || typeof c === "boolean" || c === null) {
+      return JSON.stringify(c);
+    }
+  }
+  if (Array.isArray(raw["enum"])) {
+    const parts = raw["enum"].filter(
+      (v): v is string | number | boolean | null =>
+        typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null,
+    );
+    if (parts.length === raw["enum"].length && parts.length > 0) {
+      return parts.map((v) => JSON.stringify(v)).join(" | ");
+    }
+  }
+  const unionRaw = raw["anyOf"] ?? raw["oneOf"];
+  if (Array.isArray(unionRaw) && unionRaw.length > 0) {
+    return unionRaw.map((branch) => renderMaterializerType(branch, indent)).join(" | ");
+  }
+  return "unknown";
+}
+
+function renderMaterializerExpr(
+  raw: unknown,
+  valueExpr: string,
+  indent: string,
+  depth: number,
+): string {
+  const obj = getObjectSchemaProperties(raw);
+  if (obj) {
+    const keys = Object.keys(obj.properties);
+    if (keys.length === 0) return "{}";
+    const innerIndent = `${indent}  `;
+    const entries = keys.map((key) => {
+      const propSchema = obj.properties[key];
+      const access = formatMaterializerPropAccess(valueExpr, key);
+      const renderedValue = renderMaterializerExpr(propSchema, access, innerIndent, depth + 1);
+      if (obj.required.has(key)) {
+        return `${innerIndent}${formatMaterializerPropKey(key)}: ${renderedValue},`;
+      }
+      return `${innerIndent}${formatMaterializerPropKey(key)}: ${access} !== undefined ? ${renderedValue} : undefined,`;
+    });
+    return `{\n${entries.join("\n")}\n${indent}}`;
+  }
+  if (isPlainSchemaRecord(raw) && raw["type"] === "array" && getObjectSchemaProperties(raw["items"])) {
+    const itemVar = `item_${depth}`;
+    const mapped = renderMaterializerExpr(raw["items"], itemVar, `${indent}  `, depth + 1);
+    return `${valueExpr}.map((${itemVar}) => (${mapped}))`;
+  }
+  if (isPlainSchemaRecord(raw)) {
+    const unionRaw = raw["anyOf"] ?? raw["oneOf"];
+    if (Array.isArray(unionRaw) && unionRaw.length === 2) {
+      const nullIdx = unionRaw.findIndex((b) => isPlainSchemaRecord(b) && b["type"] === "null");
+      if (nullIdx !== -1) {
+        const other = unionRaw[nullIdx === 0 ? 1 : 0];
+        if (getObjectSchemaProperties(other)) {
+          const nonNullExpr = renderMaterializerExpr(other, valueExpr, indent, depth);
+          return `${valueExpr} === null ? null : ${nonNullExpr}`;
+        }
+      }
+    }
+  }
+  return valueExpr;
+}
+
+/**
+ * Emit a zero-eval, zero-`any` TypeScript function that materializes a fresh object
+ * literal with every property emitted in deterministic TypeBox declaration order,
+ * preserving a single monomorphic JSC Hidden Class / Structure ID across all branches
+ * without mutating objects via `delete` or conditional property attachment.
+ */
+export function compileCanonicalObjectMaterializer(
+  schema: TSchema,
+  options: CanonicalObjectMaterializerOptions = {},
+): CompiledCanonicalObjectMaterializer {
+  const exportName = options.exportName ?? "materializeCanonicalObject";
+  if (!SAFE_JS_IDENT_RE.test(exportName)) {
+    throw new TypeError(`Invalid materializer exportName "${exportName}"`);
+  }
+  const rootObj = getObjectSchemaProperties(schema);
+  if (!rootObj) {
+    throw new TypeError("compileCanonicalObjectMaterializer requires a static Type.Object(...) root schema.");
+  }
+  const fields = Object.keys(rootObj.properties);
+  const typeName = options.typeImport ? options.typeImport.symbol : `${exportName}Shape`;
+  const sections: string[] = [];
+  if (options.includeHeader !== false) {
+    sections.push(HEADER);
+  }
+  if (options.typeImport) {
+    sections.push(`import type { ${options.typeImport.symbol} } from ${JSON.stringify(options.typeImport.from)};`);
+  } else {
+    sections.push(`export type ${typeName} = ${renderMaterializerType(schema, "")};`);
+  }
+  const bodyExpr = renderMaterializerExpr(schema, "input", "  ", 0);
+  sections.push(
+    [
+      `export function ${exportName}(input: ${typeName}): ${typeName} {`,
+      `  return ${bodyExpr};`,
+      "}",
+    ].join("\n"),
+  );
+  return {
+    exportName,
+    fields,
+    code: `${sections.join("\n\n")}\n`,
+  };
+}

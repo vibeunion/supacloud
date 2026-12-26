@@ -2240,6 +2240,8 @@ export async function parseControllerFabric(
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
             "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages",
+            "requireMonomorphicAotShapes",
             "requireRouteAuthzAspect",
             "routeMethods",
             "requireOperationAspects",
@@ -2257,7 +2259,14 @@ export async function parseControllerFabric(
     if (getProp(verifyExpr, "severity") && severityRaw !== "error" && severityRaw !== "warn") {
       return reportInvalid(getProp(verifyExpr, "severity")!, `controller ${controllerClassName} 的 fabric.verify.severity 必须是 "error" 或 "warn"`);
     }
-    for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia", "requireRouteAuthzAspect"] as const) {
+    for (const bKey of [
+      "forbidControllerWriteSql",
+      "forbidUnguardedMutationRoute",
+      "forbidSyncHeavyMedia",
+      "forbidLegacyAotPackages",
+      "requireMonomorphicAotShapes",
+      "requireRouteAuthzAspect",
+    ] as const) {
       if (getProp(verifyExpr, bKey) !== undefined && booleanProp(verifyExpr, bKey) === undefined) {
         return reportInvalid(getProp(verifyExpr, bKey)!, `controller ${controllerClassName} 的 fabric.verify.${bKey} 必须是布尔字面量`);
       }
@@ -2332,11 +2341,15 @@ export async function parseControllerFabric(
     const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
     const forbidUnguardedMutationRoute = booleanProp(verifyExpr, "forbidUnguardedMutationRoute");
     const forbidSyncHeavyMedia = booleanProp(verifyExpr, "forbidSyncHeavyMedia");
+    const forbidLegacyAotPackages = booleanProp(verifyExpr, "forbidLegacyAotPackages");
+    const requireMonomorphicAotShapes = booleanProp(verifyExpr, "requireMonomorphicAotShapes");
     const requireRouteAuthzAspect = booleanProp(verifyExpr, "requireRouteAuthzAspect");
     verify = {
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
       ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
+      ...(forbidLegacyAotPackages !== undefined ? { forbidLegacyAotPackages } : {}),
+      ...(requireMonomorphicAotShapes !== undefined ? { requireMonomorphicAotShapes } : {}),
       ...(requireRouteAuthzAspect !== undefined ? { requireRouteAuthzAspect } : {}),
       ...(rawRouteMethods ? { routeMethods: rawRouteMethods as RouteNode["method"][] } : {}),
       ...(requireOperationAspects ? { requireOperationAspects } : {}),
