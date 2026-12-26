@@ -10,7 +10,7 @@ interface DiagnosticEntry {
   registry: "compiler" | "type-safety" | "governance";
 }
 
-const DOCS_URL_BASE = COMPILER_DIAGNOSTIC_CODES["circular-dependency"].docsUrl.replace(/SC\d{4}$/, "");
+const DOCS_URL_BASE = (COMPILER_DIAGNOSTIC_CODES["circular-dependency"]?.docsUrl ?? "https://supacloud.dev/errors/SC0000").replace(/SC\d{4}$/, "");
 const govCode = (code: string) => ({ code, docsUrl: `${DOCS_URL_BASE}${code}` });
 
 const GOVERNANCE_DIAGNOSTIC_CODES: Record<string, { readonly code: string; readonly docsUrl: string }> = {
