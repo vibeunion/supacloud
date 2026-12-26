@@ -52,8 +52,10 @@ export interface VerifiedZeroEvalBundleSummary {
   readonly runtimeImports: readonly string[];
 }
 
-const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN = /(?:^|[^.\w$])(?:new\s+)?Function\s*\(/u;
-const DIRECT_EVAL_CALL_PATTERN = /(?:^|[^.\w$])eval\s*\(/u;
+const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN =
+  /(?:(?:^|[^.\w$])(?:new\s+)?Function|\b(?:globalThis|global|window|self)\s*\.\s*Function|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\s*\))\s*\(/u;
+const DIRECT_EVAL_CALL_PATTERN =
+  /(?:(?:^|[^.\w$])eval|\b(?:globalThis|global|window|self)\s*\.\s*eval|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?eval\s*\))\s*\(/u;
 const DYNAMIC_IMPORT_CALL_PATTERN = /(?:^|[^.\w$])import\s*\(/u;
 const DYNAMIC_REQUIRE_CALL_PATTERN = /(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]/u;
 const IMPORT_META_REQUIRE_DYNAMIC_PATTERN = /\bimport\.meta\.require\s*\(\s*[^"'\s)]/u;

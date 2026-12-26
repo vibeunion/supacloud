@@ -101,18 +101,23 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       ).runtimeImports,
     ).toEqual(["node:crypto"]);
 
-    // Strings mentioning new Function or eval inside error messages must not false-positive
+    // Strings mentioning new Function or eval inside error messages, as well as ordinary object methods (.eval / .Function), must not false-positive
     expect(() =>
       verifySelfContainedZeroEvalBundle(
-        'export const msg = "new Function(\\"x\\") and eval(\\"y\\") are forbidden";\n',
-        { label: "string-literal-safe", disallowElysiaAdapter: true },
+        'export const msg = "new Function(\\"x\\") and eval(\\"y\\") are forbidden";\nexport const run = (redis) => redis.eval("RETURN 1") + redis.Function("noop");\n',
+        { label: "string-and-method-safe", disallowElysiaAdapter: true },
       ),
     ).not.toThrow();
 
     const cases: Array<{ code: string; expectedCode: ZeroEvalBundleVerificationError["code"] }> = [
       { code: 'export const fn = new Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
       { code: 'export const fn = Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const fn = new globalThis.Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const fn = globalThis.Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const fn = (0, Function)("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
       { code: 'export const v = eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
+      { code: 'export const v = (0, eval)("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
+      { code: 'export const v = globalThis.eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
       { code: 'import vm from "node:vm";\nexport { vm };', expectedCode: "VM_CODEGEN_IMPORT" },
       { code: 'export const lazy = () => import("./chunk.js");', expectedCode: "DYNAMIC_IMPORT" },
       { code: 'import { dlopen } from "bun:ffi";\nexport { dlopen };', expectedCode: "NATIVE_ADDON_LOAD" },
