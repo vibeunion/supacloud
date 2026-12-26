@@ -19,8 +19,8 @@ import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
-/** Controlled pure `bun-native` AOT governance profile (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
-export type AotGovernanceProfile = "balanced" | "strict";
+/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
+export type AotGovernanceProfile = "compatible" | "balanced" | "strict";
 
 export type CompilerHostTarget = "bun-native";
 
@@ -1521,9 +1521,15 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 per-route zero-eval fallback vs `"strict"` L2 100% static Pure-AOT). */
+  /**
+   * .NET `<PublishAot>`-style project contract toggle:
+   * - `false` (default): `"compatible"` profile — runs Stage-1 monomorphic AOT codegen while permitting per-route zero-eval `Value.Check` fallback warnings (`SC4102`) for JSC FTL JIT execution.
+   * - `true`: `"strict"` Native AOT profile — enforces `requireStaticAot: true`, `omitRuntimeSchemas: true`, and `pureAot: true` (`__SUPACLOUD_PURE_AOT__=true` Feature Switch + `bundle/index.aot.ts` emission) at build/check time while keeping local `dev` on fast Bun JIT.
+   */
+  publishAot?: boolean;
+  /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
   aotProfile?: AotGovernanceProfile;
-  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `aotProfile === "strict"`). */
+  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `publishAot === true` or `aotProfile === "strict"`). */
   pureAot?: boolean;
   /** Target HTTP runtime host ("bun-native"). */
   hostTarget?: CompilerHostTarget;

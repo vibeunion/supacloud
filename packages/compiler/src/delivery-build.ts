@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import { checkProject } from "./compile";
+import { resolveEffectiveAotGovernanceProfile } from "./config";
 import { createDeliveryPlan } from "./delivery-plan";
 import { parseDeliveryOptions, type DeliveryDiagnostic } from "./delivery-schema";
 import { deliveryObjectDigest, parseDeliveryBuildManifest, parseDeliveryBuildResult, type DeliveryBuildResult, type DeliveryObject } from "./delivery-build-schema";
@@ -36,9 +37,10 @@ export async function buildDeliveryProject(
   const temporary: string[] = [];
   try {
     const settings = parseDeliveryOptions(delivery);
-    const effectivePureAot = options.pureAot === true || options.aotProfile === "strict";
-    if (options.aotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget.`);
+    const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
+    const effectivePureAot = options.pureAot === true || effectiveAotProfile === "strict";
+    if (effectiveAotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
+      throw new Error(`AOT governance ("${options.aotProfile ?? `publishAot=${String(options.publishAot)}`}") enforces pure "bun-native" hostTarget.`);
     }
     if (typeof Bun === "undefined") throw new Error("Independent delivery builds require Bun.");
     const configPath = ts.findConfigFile(resolve(options.rootDir), ts.sys.fileExists);
@@ -267,7 +269,7 @@ export async function buildDeliveryProject(
       await writeArtifact(stage, "bundle/aot.json", canonical({
         schemaVersion: 1,
         hostTarget: effectiveHostTarget,
-        aotProfile: options.aotProfile ?? null,
+        aotProfile: effectiveAotProfile ?? null,
         pureAot: effectivePureAot,
         pureAotCompatible: aotFallbackCount === 0 && effectiveHostTarget === "bun-native",
         aotFallbackCount,

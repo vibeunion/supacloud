@@ -22,44 +22,46 @@ import {
 
 export type StandaloneBunCompileMode = "bytecode" | "aot";
 
-/** Platform-controlled Stage-2 derived binary execution tiers (pure `bun-native`, zero Elysia). */
-export type AotDeliveryTier = "l1-balanced" | "l2-strict" | "l3-native-aot";
+/** Platform-controlled Stage-2 derived execution modes (pure `bun-native`, zero Elysia). */
+export type AotDeliveryTier = "compatible" | "native-aot";
 
 export interface AotDeliveryTierDefaults {
   readonly tier: AotDeliveryTier;
+  readonly publishAot: boolean;
   readonly mode: StandaloneBunCompileMode;
   readonly pureAot: boolean;
+  readonly disallowCodeGenerationFromStrings: boolean | "strict";
+  readonly stripFunctionSource: boolean;
   readonly disallowElysiaAdapter: true;
   readonly verifyZeroEval: true;
 }
 
 export const AOT_DELIVERY_TIERS: Readonly<Record<AotDeliveryTier, AotDeliveryTierDefaults>> = Object.freeze({
-  "l1-balanced": Object.freeze({
-    tier: "l1-balanced",
+  compatible: Object.freeze({
+    tier: "compatible",
+    publishAot: false,
     mode: "bytecode",
     pureAot: false,
+    disallowCodeGenerationFromStrings: false,
+    stripFunctionSource: false,
     disallowElysiaAdapter: true,
     verifyZeroEval: true,
   }),
-  "l2-strict": Object.freeze({
-    tier: "l2-strict",
-    mode: "bytecode",
-    pureAot: true,
-    disallowElysiaAdapter: true,
-    verifyZeroEval: true,
-  }),
-  "l3-native-aot": Object.freeze({
-    tier: "l3-native-aot",
+  "native-aot": Object.freeze({
+    tier: "native-aot",
+    publishAot: true,
     mode: "aot",
     pureAot: true,
+    disallowCodeGenerationFromStrings: "strict",
+    stripFunctionSource: true,
     disallowElysiaAdapter: true,
     verifyZeroEval: true,
   }),
 });
 
 export function resolveAotDeliveryTier(tier: AotDeliveryTier): AotDeliveryTierDefaults {
-  if (tier !== "l1-balanced" && tier !== "l2-strict" && tier !== "l3-native-aot") {
-    throw new Error(`Unsupported AotDeliveryTier: ${String(tier)}. Expected "l1-balanced" | "l2-strict" | "l3-native-aot".`);
+  if (tier !== "compatible" && tier !== "native-aot") {
+    throw new Error(`Unsupported AotDeliveryTier: ${String(tier)}. Expected "compatible" | "native-aot".`);
   }
   return { ...AOT_DELIVERY_TIERS[tier] };
 }
@@ -103,13 +105,17 @@ export interface BunToolchainAttestation extends BunRuntimeAbiDescriptor {
 export interface StandaloneBunBinaryOptions {
   /** Absolute or project-relative TypeScript/JavaScript entrypoint path. */
   readonly entrypoint: string;
-  /** Output executable path. */
+  /** Output executable (or shared-runtime `.aot` program file when `compileRuntime: false`). */
   readonly outfile: string;
   /** Working directory for `bun build` package resolution (defaults to `process.cwd()`). */
   readonly cwd?: string;
   /**
-   * Optional platform-governed execution tier (`"l1-balanced"` | `"l2-strict"` | `"l3-native-aot"`).
-   * Locks pure `bun-native` zero-eval & zero-Elysia invariants and selects `mode` + `pureAot`.
+   * .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"` and `false -> tier: "compatible"` when `tier` is omitted.
+   */
+  readonly publishAot?: boolean;
+  /**
+   * Optional platform-governed execution tier (`"compatible"` | `"native-aot"`).
+   * Locks pure `bun-native` zero-eval & zero-Elysia invariants and selects `mode`, `pureAot`, and default Feature Switches.
    */
   readonly tier?: AotDeliveryTier;
   /**
@@ -118,7 +124,13 @@ export interface StandaloneBunBinaryOptions {
    * - `"aot"` (opt-in): `--compile --aot --trim` (same-ABI native compilation only; cannot cross-compile via `--target`).
    */
   readonly mode?: StandaloneBunCompileMode;
-  /** Enable dead-code and unused runtime symbol trimming (`--trim`, default: `true`). */
+  /**
+   * Embed a copy of the Bun runtime into the output executable (default: `true`).
+   * When `false` (requires `mode === "aot"`), passes `--no-compile-runtime` and omits `--trim` / `--trim-locales`
+   * so multiple processes on the same host share one runtime via `bun --aot-program-file <outfile>`.
+   */
+  readonly compileRuntime?: boolean;
+  /** Enable dead-code and unused runtime symbol trimming (`--trim`, default: `true` when `compileRuntime !== false`). */
   readonly trim?: boolean;
   /** Enable bundle minification (`--minify`, default: `true`). */
   readonly minify?: boolean;
@@ -128,9 +140,33 @@ export interface StandaloneBunBinaryOptions {
   readonly define?: Readonly<Record<string, string>>;
   /**
    * Inject `--define __SUPACLOUD_PURE_AOT__=true` so `@supacloud/host` dead-code-eliminates
-   * runtime TypeBox `Value.Check` / `Value.Clean` fallback branches (default: `false`).
+   * runtime TypeBox `Value.Check` / `Value.Clean` fallback branches (default: `false`; `true` under `"native-aot"`).
    */
   readonly pureAot?: boolean;
+  /**
+   * `.NET RuntimeFeature.IsDynamicCodeSupported = false` equivalent for `mode === "aot"`:
+   * blocks runtime string code generation (`eval`, `new Function`, and `node:vm` when `"strict"`)
+   * and lets `--trim` strip the JS parser/interpreter. Defaults to `"strict"` under `"native-aot"`.
+   */
+  readonly disallowCodeGenerationFromStrings?: boolean | "strict";
+  /**
+   * `.NET <InvariantGlobalization>true</InvariantGlobalization>` equivalent for `mode === "aot"`
+   * when `compileRuntime !== false`: passes `--trim-locales=en` unless `trimLocales` is specified.
+   */
+  readonly invariantGlobalization?: boolean;
+  /**
+   * Explicit locale allow-list (`--trim-locales=<csv>`) for `mode === "aot"` when `compileRuntime !== false`.
+   */
+  readonly trimLocales?: string | readonly string[];
+  /**
+   * `.NET <StripSymbols>` equivalent for `mode === "aot"`: omits embedded function source text
+   * (`--no-compile-function-source`). Defaults to `true` under `"native-aot"`.
+   */
+  readonly stripFunctionSource?: boolean;
+  /**
+   * Emit external source maps (`--sourcemap=external`) for `mode === "aot"`.
+   */
+  readonly externalSourcemap?: boolean;
   /**
    * Optional profile-guided bytecode layout order file(s) (`--bytecode-order=<file>[,<file>...]`)
    * recorded by running a `--bytecode` executable with `BUN_BYTECODE_ORDER_OUT`.
@@ -164,6 +200,7 @@ export interface StandaloneBunBinaryArtifact {
   readonly mode: StandaloneBunCompileMode;
   readonly tier?: AotDeliveryTier;
   readonly pureAot: boolean;
+  readonly compileRuntime: boolean;
   readonly args: readonly string[];
   readonly stdout: string;
   readonly stderr: string;
@@ -206,20 +243,34 @@ export interface Stage2DerivedBinaryOptions {
   readonly bundlePath: string;
   /** Required expected SHA-256 hex digest from the Stage-1 `DeliveryObject` manifest. */
   readonly expectedSha256: string;
-  /** Destination path for the derived standalone executable. */
+  /** Destination path for the derived standalone executable (or `.aot` program file when `compileRuntime: false`). */
   readonly outfile: string;
   /** Optional Stage-1 `DeliveryObject` identifier recorded onto the attestation metadata. */
   readonly objectId?: string;
-  /** Optional platform-governed execution tier (`"l1-balanced"` | `"l2-strict"` | `"l3-native-aot"`). */
+  /** .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"`, `false -> tier: "compatible"` when `tier` is omitted. */
+  readonly publishAot?: boolean;
+  /** Optional platform-governed execution tier (`"compatible"` | `"native-aot"`). */
   readonly tier?: AotDeliveryTier;
   /** Compilation profile (`"bytecode"` default preserving JSC FTL JIT; `"aot"` opt-in). */
   readonly mode?: StandaloneBunCompileMode;
-  /** Enable `--trim` dead-code trimming (default: `true`). */
+  /** Embed Bun runtime (default: `true`). When `false` (requires `mode === "aot"`), passes `--no-compile-runtime` and omits `--trim` / `--trim-locales`. */
+  readonly compileRuntime?: boolean;
+  /** Enable `--trim` dead-code trimming (default: `true` when `compileRuntime !== false`). */
   readonly trim?: boolean;
   /** Enable `--minify` (default: `true`). */
   readonly minify?: boolean;
-  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` to strip runtime TypeBox fallback code (default: `false`). */
+  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` to strip runtime TypeBox fallback code (default: `false`; `true` under `"native-aot"`). */
   readonly pureAot?: boolean;
+  /** Block runtime string code generation (`eval`, `new Function`, and `node:vm` when `"strict"`) in `mode === "aot"`. */
+  readonly disallowCodeGenerationFromStrings?: boolean | "strict";
+  /** `.NET <InvariantGlobalization>` equivalent (`--trim-locales=en`) in `mode === "aot"` when `compileRuntime !== false`. */
+  readonly invariantGlobalization?: boolean;
+  /** Explicit locale allow-list (`--trim-locales=<csv>`) in `mode === "aot"` when `compileRuntime !== false`. */
+  readonly trimLocales?: string | readonly string[];
+  /** Omit embedded function source text (`--no-compile-function-source`) in `mode === "aot"`. */
+  readonly stripFunctionSource?: boolean;
+  /** Emit external source map (`--sourcemap=external`) in `mode === "aot"`. */
+  readonly externalSourcemap?: boolean;
   /**
    * Optional profile-guided bytecode layout order file(s) (`--bytecode-order`) staged safely
    * into the isolated Stage-2 sandbox when `mode === "bytecode"`.
@@ -261,6 +312,7 @@ export interface DerivedDeliveryBinaryArtifact {
   readonly mode: StandaloneBunCompileMode;
   readonly tier?: AotDeliveryTier;
   readonly pureAot: boolean;
+  readonly compileRuntime: boolean;
   readonly objectId?: string;
   readonly sourceBundlePath: string;
   readonly sourceBundleSha256: string;
@@ -496,48 +548,131 @@ function assertValidTargetForMode(
  * Defaults to `mode: "bytecode"` (`--compile --bytecode --trim --format=esm`),
  * preserving JSC's runtime FTL JIT for steady-state server and worker throughput.
  */
-function resolveEffectiveTierSettings(options: {
-  readonly tier?: AotDeliveryTier;
-  readonly mode?: StandaloneBunCompileMode;
-  readonly pureAot?: boolean;
-  readonly verifyZeroEval?: boolean;
-  readonly disallowElysiaAdapter?: boolean;
-}): {
+function normalizeTrimLocales(input: string | readonly string[] | undefined): string[] {
+  if (input === undefined) return [];
+  const raw = typeof input === "string" ? input.split(",") : [...input];
+  return raw.map((item) => item.trim()).filter((item) => item.length > 0);
+}
+
+interface EffectiveTierSettings {
   readonly tier?: AotDeliveryTier;
   readonly mode: StandaloneBunCompileMode;
   readonly pureAot: boolean;
+  readonly compileRuntime: boolean;
+  readonly disallowCodeGenerationFromStrings: boolean | "strict";
+  readonly trimLocales: readonly string[];
+  readonly stripFunctionSource: boolean;
+  readonly externalSourcemap: boolean;
   readonly verifyZeroEval: boolean;
   readonly disallowElysiaAdapter: boolean;
-} {
-  if (options.tier === undefined) {
+}
+
+function resolveEffectiveTierSettings(options: {
+  readonly publishAot?: boolean;
+  readonly tier?: AotDeliveryTier;
+  readonly mode?: StandaloneBunCompileMode;
+  readonly pureAot?: boolean;
+  readonly compileRuntime?: boolean;
+  readonly disallowCodeGenerationFromStrings?: boolean | "strict";
+  readonly invariantGlobalization?: boolean;
+  readonly trimLocales?: string | readonly string[];
+  readonly stripFunctionSource?: boolean;
+  readonly externalSourcemap?: boolean;
+  readonly verifyZeroEval?: boolean;
+  readonly disallowElysiaAdapter?: boolean;
+}): EffectiveTierSettings {
+  if (options.publishAot === true && options.tier === "compatible") {
+    throw new Error('publishAot: true conflicts with tier="compatible"; expected tier="native-aot" or omit tier.');
+  }
+  if (options.publishAot === false && options.tier === "native-aot") {
+    throw new Error('publishAot: false conflicts with tier="native-aot"; expected tier="compatible" or omit tier.');
+  }
+  const effectiveTier: AotDeliveryTier | undefined = options.tier
+    ?? (options.publishAot === true ? "native-aot" : options.publishAot === false ? "compatible" : undefined);
+  const explicitLocales = normalizeTrimLocales(options.trimLocales);
+  const compileRuntime = options.compileRuntime ?? true;
+
+  if (effectiveTier === undefined) {
     const mode = options.mode ?? "bytecode";
+    if (!compileRuntime && mode !== "aot") {
+      throw new Error('compileRuntime: false (--no-compile-runtime) requires mode="aot".');
+    }
+    if (!compileRuntime && (options.invariantGlobalization === true || explicitLocales.length > 0)) {
+      throw new Error("trimLocales / invariantGlobalization cannot be used with compileRuntime=false (--no-compile-runtime).");
+    }
+    const trimLocales = explicitLocales.length > 0
+      ? explicitLocales
+      : (mode === "aot" && compileRuntime && options.invariantGlobalization === true ? ["en"] : []);
     return {
       mode,
       pureAot: options.pureAot === true,
+      compileRuntime,
+      disallowCodeGenerationFromStrings: options.disallowCodeGenerationFromStrings ?? false,
+      trimLocales,
+      stripFunctionSource: options.stripFunctionSource ?? false,
+      externalSourcemap: options.externalSourcemap === true,
       verifyZeroEval: options.verifyZeroEval ?? (mode === "aot"),
       disallowElysiaAdapter: options.disallowElysiaAdapter !== false,
     };
   }
-  const tierDefaults = resolveAotDeliveryTier(options.tier);
+
+  const tierDefaults = resolveAotDeliveryTier(effectiveTier);
   if (options.mode !== undefined && options.mode !== tierDefaults.mode) {
-    throw new Error(`Tier "${options.tier}" enforces mode="${tierDefaults.mode}"; conflicting mode="${options.mode}" is forbidden.`);
+    throw new Error(`Tier "${effectiveTier}" enforces mode="${tierDefaults.mode}"; conflicting mode="${options.mode}" is forbidden.`);
+  }
+  if (!compileRuntime && tierDefaults.mode !== "aot") {
+    throw new Error(`compileRuntime: false (--no-compile-runtime) requires mode="aot" / tier="native-aot" (got tier="${effectiveTier}").`);
+  }
+  if (!compileRuntime && (options.invariantGlobalization === true || explicitLocales.length > 0)) {
+    throw new Error("trimLocales / invariantGlobalization cannot be used with compileRuntime=false (--no-compile-runtime).");
   }
   if (tierDefaults.pureAot && options.pureAot === false) {
-    throw new Error(`Tier "${options.tier}" enforces pureAot=true; pureAot=false is forbidden.`);
+    throw new Error(`Tier "${effectiveTier}" enforces pureAot=true; pureAot=false is forbidden.`);
   }
   if (options.verifyZeroEval === false) {
-    throw new Error(`Tier "${options.tier}" enforces verifyZeroEval=true.`);
+    throw new Error(`Tier "${effectiveTier}" enforces verifyZeroEval=true.`);
   }
   if (options.disallowElysiaAdapter === false) {
-    throw new Error(`Tier "${options.tier}" enforces zero-Elysia pure bun-native bundles (disallowElysiaAdapter=true).`);
+    throw new Error(`Tier "${effectiveTier}" enforces zero-Elysia pure bun-native bundles (disallowElysiaAdapter=true).`);
   }
+  const trimLocales = explicitLocales.length > 0
+    ? explicitLocales
+    : (tierDefaults.mode === "aot" && compileRuntime && options.invariantGlobalization === true ? ["en"] : []);
   return {
-    tier: options.tier,
+    tier: effectiveTier,
     mode: tierDefaults.mode,
     pureAot: options.pureAot ?? tierDefaults.pureAot,
+    compileRuntime,
+    disallowCodeGenerationFromStrings: options.disallowCodeGenerationFromStrings ?? tierDefaults.disallowCodeGenerationFromStrings,
+    trimLocales,
+    stripFunctionSource: options.stripFunctionSource ?? tierDefaults.stripFunctionSource,
+    externalSourcemap: options.externalSourcemap === true,
     verifyZeroEval: true,
     disallowElysiaAdapter: true,
   };
+}
+
+function renderAotFeatureSwitchArgs(settings: EffectiveTierSettings): string[] {
+  if (settings.mode !== "aot") return [];
+  const args: string[] = [];
+  if (!settings.compileRuntime) {
+    args.push("--no-compile-runtime");
+  }
+  if (settings.disallowCodeGenerationFromStrings === "strict") {
+    args.push("--disallow-code-generation-from-strings=strict");
+  } else if (settings.disallowCodeGenerationFromStrings === true) {
+    args.push("--disallow-code-generation-from-strings");
+  }
+  if (settings.stripFunctionSource) {
+    args.push("--no-compile-function-source");
+  }
+  if (settings.externalSourcemap) {
+    args.push("--sourcemap=external");
+  }
+  if (settings.compileRuntime && settings.trimLocales.length > 0) {
+    args.push(`--trim-locales=${settings.trimLocales.join(",")}`);
+  }
+  return args;
 }
 
 export async function compileStandaloneBunBinary(
@@ -611,10 +746,11 @@ export async function compileStandaloneBunBinary(
     "--compile",
     mode === "aot" ? "--aot" : "--bytecode",
     ...(mode === "aot" ? ["--conditions=aot"] : ["--format=esm"]),
+    ...renderAotFeatureSwitchArgs(resolvedTier),
     ...(resolvedBytecodeOrders.length > 0 ? [`--bytecode-order=${resolvedBytecodeOrders.join(",")}`] : []),
     ...(mode === "aot" && options.aotRecordOrder === true ? ["--aot-record-order"] : []),
     ...(resolvedAotOrders.length > 0 ? [`--aot-order=${resolvedAotOrders.join(",")}`] : []),
-    ...(options.trim !== false ? ["--trim"] : []),
+    ...(resolvedTier.compileRuntime && options.trim !== false ? ["--trim"] : []),
     ...(options.minify !== false
       ? (mode === "aot" ? ["--minify"] : ["--minify-whitespace", "--minify-syntax"])
       : []),
@@ -674,6 +810,120 @@ export async function compileStandaloneBunBinary(
     mode,
     ...(resolvedTier.tier === undefined ? {} : { tier: resolvedTier.tier }),
     pureAot: effectivePureAot,
+    compileRuntime: resolvedTier.compileRuntime,
+    args,
+    stdout,
+    stderr,
+  };
+}
+
+export interface BunAotCheckOptions {
+  /** Absolute or project-relative TypeScript entrypoint path. */
+  readonly entrypoint: string;
+  /** Working directory for `bun check --aot` (defaults to `process.cwd()`). */
+  readonly cwd?: string;
+  /** Report diagnostics inside packages as well (`--all`). */
+  readonly all?: boolean;
+  /** Emit trim reachability explanation (`--explain=trim`). */
+  readonly explainTrim?: boolean;
+  /** Optional `bun` executable path (defaults to `process.execPath`). */
+  readonly bunExecutable?: string;
+  /** Hard wall-clock timeout in milliseconds (default: `30_000`). */
+  readonly timeoutMs?: number;
+}
+
+export interface BunAotCheckResult {
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly args: readonly string[];
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/**
+ * `.NET`-style build-time AOT analyzer wrapper invoking `bun check --aot` with a scrubbed
+ * environment and bounded timeout so type/compatibility errors surface before publish.
+ */
+export async function checkBunAotCompatibility(
+  options: BunAotCheckOptions,
+): Promise<BunAotCheckResult> {
+  const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
+  const resolvedEntrypoint = resolve(cwd, options.entrypoint);
+  const bunBin = options.bunExecutable ?? process.execPath;
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const args: string[] = [
+    "--no-env-file",
+    "check",
+    "--aot",
+    ...(options.all === true ? ["--all"] : []),
+    ...(options.explainTrim === true ? ["--explain=trim"] : []),
+    resolvedEntrypoint,
+  ];
+  const env: Record<string, string> = {
+    DO_NOT_TRACK: "1",
+    BUN_CONFIG_NO_CLEAR_TERMINAL: "1",
+  };
+  for (const key of ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SystemRoot"]) {
+    const val = process.env[key];
+    if (val !== undefined) env[key] = val;
+  }
+
+  let child: ReturnType<typeof Bun.spawn>;
+  try {
+    child = Bun.spawn([bunBin, ...args], {
+      cwd,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch (error) {
+    throw new StandaloneBunBinaryError(
+      "TOOLCHAIN_PROBE_FAILED",
+      `Failed to spawn Bun AOT analyzer '${bunBin}': ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
+
+  let stdout = "";
+  let stderr = "";
+  let exitCode: number;
+  try {
+    const stdoutPromise = typeof child.stdout === "number" || !child.stdout
+      ? Promise.resolve("")
+      : new Response(child.stdout).text();
+    const stderrPromise = typeof child.stderr === "number" || !child.stderr
+      ? Promise.resolve("")
+      : new Response(child.stderr).text();
+    [stdout, stderr, exitCode] = await Promise.all([
+      stdoutPromise,
+      stderrPromise,
+      child.exited,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null) {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+  }
+
+  if (timedOut) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_TIMEOUT",
+      `Bun AOT compatibility check exceeded ${String(timeoutMs)}ms timeout and was terminated.`,
+    );
+  }
+
+  return {
+    ok: exitCode === 0,
+    exitCode,
     args,
     stdout,
     stderr,
@@ -769,7 +1019,12 @@ export async function compileDerivedDeliveryBinary(
         ? "index.ts"
         : "index.js";
     const sandboxEntry = join(sandboxWorkDir, sandboxEntryFilename);
-    const sandboxOutBin = join(sandboxOutDir, process.platform === "win32" ? "derived.exe" : "derived-bin");
+    const sandboxOutBin = join(
+      sandboxOutDir,
+      !resolvedTier.compileRuntime
+        ? "derived.aot"
+        : (process.platform === "win32" ? "derived.exe" : "derived-bin"),
+    );
     await writeFile(sandboxEntry, bundleBytes);
 
     const stageOrderFiles = async (
@@ -811,10 +1066,11 @@ export async function compileDerivedDeliveryBinary(
       "--no-compile-autoload-package-json",
       mode === "aot" ? "--aot" : "--bytecode",
       ...(mode === "bytecode" ? ["--format=esm"] : []),
+      ...renderAotFeatureSwitchArgs(resolvedTier),
       ...(stagedBytecodeOrders.length > 0 ? [`--bytecode-order=${stagedBytecodeOrders.join(",")}`] : []),
       ...(mode === "aot" && options.aotRecordOrder === true ? ["--aot-record-order"] : []),
       ...(stagedAotOrders.length > 0 ? [`--aot-order=${stagedAotOrders.join(",")}`] : []),
-      ...(options.trim !== false ? ["--trim"] : []),
+      ...(resolvedTier.compileRuntime && options.trim !== false ? ["--trim"] : []),
       ...(options.minify !== false
         ? (mode === "aot" ? ["--minify"] : ["--minify-whitespace", "--minify-syntax"])
         : []),
@@ -912,6 +1168,7 @@ export async function compileDerivedDeliveryBinary(
       mode,
       ...(resolvedTier.tier === undefined ? {} : { tier: resolvedTier.tier }),
       pureAot: effectivePureAot,
+      compileRuntime: resolvedTier.compileRuntime,
       ...(options.objectId === undefined ? {} : { objectId: options.objectId }),
       sourceBundlePath,
       sourceBundleSha256: actualBundleSha256,
@@ -1061,7 +1318,11 @@ export async function derivePgoOptimizedDeliveryBinary(
   const pgoWorkDir = await mkdtemp(join(tmpdir(), "supacloud-stage2-pgo-"));
   const instrumentedBinaryPath = join(
     pgoWorkDir,
-    process.platform === "win32" ? "instrumented.exe" : "instrumented-bin",
+    !resolvedTier.compileRuntime
+      ? "instrumented.aot"
+      : process.platform === "win32"
+        ? "instrumented.exe"
+        : "instrumented-bin",
   );
   const rawOrderPath = join(pgoWorkDir, `raw-${mode}.order`);
   const normalizedOrderPath = join(pgoWorkDir, `normalized-${mode}.order`);
@@ -1093,7 +1354,10 @@ export async function derivePgoOptimizedDeliveryBinary(
         ...(options.probeEnv ?? {}),
         ...orderEnv,
       };
-      const child = Bun.spawn([instrumentedBinaryPath, ...(options.probeArgs ?? [])], {
+      const probeCommand = !resolvedTier.compileRuntime
+        ? [options.bunExecutable ?? process.execPath, "--aot-program-file", instrumentedBinaryPath, ...(options.probeArgs ?? [])]
+        : [instrumentedBinaryPath, ...(options.probeArgs ?? [])];
+      const child = Bun.spawn(probeCommand, {
         cwd: pgoWorkDir,
         env: probeEnv,
         stdin: "ignore",

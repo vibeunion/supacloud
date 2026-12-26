@@ -136,7 +136,7 @@ test("delivery bundle rejects embedded build-host node_modules paths and non-por
     await rm(project, { recursive: true, force: true });
   }
 });
-test("pureAot delivery builds emit deterministic type-preserving bundle/index.aot.ts for decorated modules and derive Stage-2 l3-native-aot binaries", async () => {
+test("pureAot delivery builds emit deterministic type-preserving bundle/index.aot.ts for decorated modules and derive Stage-2 native-aot binaries", async () => {
   const { buildDeliveryProject } = await import("./delivery-build");
   const { compileDerivedDeliveryBinary } = await import("./standalone-binary");
   const { GOOD_PROJECT_FILES } = await import("./fixtures/good-project");
@@ -185,13 +185,13 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
       hasAotTsEntrypoint: false,
     });
 
-    // 2. Strict / pureAot build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
+    // 2. Strict / publishAot: true build emits deterministic bundle/index.aot.ts while keeping entrypoint === "bundle/index.js"
     const strictFirst = await buildDeliveryProject(
       {
         rootDir: project,
         outDir: join(project, "generated-strict"),
         strict: false,
-        aotProfile: "strict",
+        publishAot: true,
         commandCapabilities,
         generateClient: false,
         generatePermissions: false,
@@ -246,17 +246,20 @@ test("pureAot delivery builds emit deterministic type-preserving bundle/index.ao
     expect(strictSecond.unchangedTargets).toEqual(["api"]);
     expect(requireValue(strictSecond.manifest.objects[0]).objectId).toBe(strictObj.objectId);
 
-    // 4. Stage-2 l3-native-aot sandboxed derivation compiles bundle/index.aot.ts cleanly
-    const derivedBinPath = join(project, "derived-l3-bin");
+    // 4. Stage-2 native-aot sandboxed derivation compiles bundle/index.aot.ts cleanly with Feature Switches
+    const derivedBinPath = join(project, "derived-native-aot-bin");
     const derived = await compileDerivedDeliveryBinary({
       bundlePath: aotTsDiskPath,
       expectedSha256: aotTsEntry!.sha256,
       outfile: derivedBinPath,
       objectId: strictObj.objectId,
-      tier: "l3-native-aot",
+      tier: "native-aot",
     });
     expect(derived.mode).toBe("aot");
     expect(derived.pureAot).toBe(true);
+    expect(derived.compileRuntime).toBe(true);
+    expect(derived.args).toContain("--disallow-code-generation-from-strings=strict");
+    expect(derived.args).toContain("--no-compile-function-source");
     expect(derived.args.some((arg) => arg.endsWith("index.aot.ts"))).toBe(true);
     expect(derived.bytes).toBeGreaterThan(0);
   } finally {

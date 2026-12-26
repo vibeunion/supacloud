@@ -8,6 +8,7 @@ import {
   compileOptionsFromConfig,
   defineSupacloudConfig,
   resolveAotGovernanceProfile,
+  resolveEffectiveAotGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
 import { bundleDeliveryTargetInProcess } from "./delivery-bundle";
@@ -238,12 +239,27 @@ describe("SupaCloud default configuration", () => {
     expect(() => defineSupacloudConfig({ requireStaticAot: 1 as unknown as boolean })).toThrow("requireStaticAot must be a boolean.");
   });
 
-  test("enforces pure bun-native tiered AOT governance (aotProfile balanced vs strict)", () => {
+  test("enforces pure bun-native two-mode AOT governance (publishAot toggle, compatible/balanced alias vs strict) and forbids elysia or legacyAllowRuntimeEval", () => {
+    expect(resolveAotGovernanceProfile("compatible")).toEqual(AOT_GOVERNANCE_PROFILES.compatible);
     expect(resolveAotGovernanceProfile("balanced")).toEqual(AOT_GOVERNANCE_PROFILES.balanced);
     expect(resolveAotGovernanceProfile("strict")).toEqual(AOT_GOVERNANCE_PROFILES.strict);
+    expect(resolveEffectiveAotGovernanceProfile({ publishAot: false })).toBe("compatible");
+    expect(resolveEffectiveAotGovernanceProfile({ publishAot: true })).toBe("strict");
+    expect(resolveEffectiveAotGovernanceProfile({ aotProfile: "balanced" })).toBe("balanced");
+    expect(resolveEffectiveAotGovernanceProfile({})).toBeUndefined();
 
-    const l1 = resolveSupacloudConfig({ aotProfile: "balanced" }, "/workspace");
-    expect(l1).toMatchObject({
+    const compat = resolveSupacloudConfig({ publishAot: false }, "/workspace");
+    expect(compat).toMatchObject({
+      publishAot: false,
+      hostTarget: "bun-native",
+      warnOnAotFallback: true,
+      requireStaticAot: false,
+      omitRuntimeSchemas: true,
+      pureAot: false,
+    });
+
+    const balancedAlias = resolveSupacloudConfig({ aotProfile: "balanced" }, "/workspace");
+    expect(balancedAlias).toMatchObject({
       aotProfile: "balanced",
       hostTarget: "bun-native",
       warnOnAotFallback: true,
@@ -252,9 +268,9 @@ describe("SupaCloud default configuration", () => {
       pureAot: false,
     });
 
-    const l2 = resolveSupacloudConfig({ aotProfile: "strict" }, "/workspace");
-    expect(l2).toMatchObject({
-      aotProfile: "strict",
+    const strict = resolveSupacloudConfig({ publishAot: true }, "/workspace");
+    expect(strict).toMatchObject({
+      publishAot: true,
       hostTarget: "bun-native",
       warnOnAotFallback: true,
       requireStaticAot: true,
@@ -266,15 +282,26 @@ describe("SupaCloud default configuration", () => {
     });
 
     expect(() => defineSupacloudConfig({ aotProfile: "legacy" as never })).toThrow(/Unsupported aotProfile/);
+    expect(() => defineSupacloudConfig({ publishAot: "yes" as unknown as boolean })).toThrow("publishAot must be a boolean.");
+    expect(() => defineSupacloudConfig({ publishAot: true, aotProfile: "compatible" })).toThrow(/conflicts with aotProfile/);
+    expect(() => defineSupacloudConfig({ publishAot: true, aotProfile: "balanced" })).toThrow(/conflicts with aotProfile/);
+    expect(() => defineSupacloudConfig({ publishAot: false, aotProfile: "strict" })).toThrow(/conflicts with aotProfile/);
+    expect(() => defineSupacloudConfig({ publishAot: false, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
+    expect(() => defineSupacloudConfig({ publishAot: true, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
     expect(() => defineSupacloudConfig({ aotProfile: "balanced", hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
     expect(() => defineSupacloudConfig({ aotProfile: "strict", hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
     expect(() => defineSupacloudConfig({ pureAot: true, hostTarget: "elysia" as never })).toThrow(/hostTarget must be "bun-native"/);
+    expect(() => defineSupacloudConfig({
+      publishAot: false,
+      delivery: { version: 1, build: { legacyAllowRuntimeEval: true } } as never,
+    })).toThrow();
+    expect(() => defineSupacloudConfig({ publishAot: true, requireStaticAot: false })).toThrow(/forbids weakening static AOT invariant/);
     expect(() => defineSupacloudConfig({ aotProfile: "strict", requireStaticAot: false })).toThrow(/forbids weakening static AOT invariant/);
     expect(() => defineSupacloudConfig({ aotProfile: "strict", omitRuntimeSchemas: false })).toThrow(/forbids weakening static AOT invariant/);
-    expect(() => defineSupacloudConfig({ aotProfile: "strict", pureAot: false })).toThrow(/forbids disabling "pureAot: false"/);
+    expect(() => defineSupacloudConfig({ publishAot: true, pureAot: false })).toThrow(/forbids disabling "pureAot: false"/);
   });
 
-  test("L1 balanced warns per-route fallback without blocking compilation while L2 strict rejects fallback and Stage-1 pureAot tree-shakes dead fallback branches", async () => {
+  test("publishAot: false warns per-route fallback without blocking compilation while publishAot: true rejects fallback and Stage-1 pureAot tree-shakes dead fallback branches", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "supacloud-aot-profile-"));
     const outDir = join(rootDir, "generated");
     try {
@@ -287,26 +314,26 @@ describe("SupaCloud default configuration", () => {
         "src/features/case/contracts.ts": dynamicContracts,
       });
 
-      const balancedResult = await compileProject({
+      const compatibleResult = await compileProject({
         rootDir,
         outDir,
         strict: true,
-        aotProfile: "balanced",
+        publishAot: false,
         generateClient: false,
         generateOpenApi: false,
         generatePermissions: false,
       });
-      const balancedFallbacks = balancedResult.diagnostics.filter((d) => d.code === "aot-schema-fallback");
-      expect(balancedFallbacks.length).toBeGreaterThan(0);
-      expect(balancedFallbacks.every((d) => d.severity === "warn")).toBe(true);
-      expect(balancedFallbacks.every((d) => !(d.suggestion ?? "").includes("elysia"))).toBe(true);
-      expect(balancedResult.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
+      const compatibleFallbacks = compatibleResult.diagnostics.filter((d) => d.code === "aot-schema-fallback");
+      expect(compatibleFallbacks.length).toBeGreaterThan(0);
+      expect(compatibleFallbacks.every((d) => d.severity === "warn")).toBe(true);
+      expect(compatibleFallbacks.every((d) => !(d.suggestion ?? "").includes("elysia"))).toBe(true);
+      expect(compatibleResult.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
 
       const strictResult = await compileProject({
         rootDir,
         outDir,
         strict: true,
-        aotProfile: "strict",
+        publishAot: true,
         generateClient: false,
         generateOpenApi: false,
         generatePermissions: false,

@@ -247,4 +247,104 @@ describe("SC4108 third-party AOT dependency compatibility gate", () => {
       }),
     ).toThrow();
   });
+
+  test("publishAot: true enforces SC4108 errors while publishAot: false warns and accepts @supabase/supabase-js", async () => {
+    const root = await makeTempProject({
+      "src/runtime.ts": RUNTIME_STUB,
+      "node_modules/@supabase/supabase-js/package.json": JSON.stringify({
+        name: "@supabase/supabase-js",
+        main: "./index.js",
+      }),
+      "src/app.module.ts": BASE_MODULE(
+        [
+          'import { createClient } from "@supabase/supabase-js";',
+          'import Ajv from "ajv";',
+          'import "reflect-metadata";',
+          "void createClient; void Ajv;",
+        ].join("\n"),
+      ),
+    });
+    try {
+      const compat = await compileProject({
+        rootDir: join(root, "src"),
+        outDir: join(root, "generated-compat"),
+        publishAot: false,
+        aotDependencies: { requireExplicitCompat: true },
+        strict: false,
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+        typeSafety: { exclude: ["runtime.ts"] },
+      });
+      const compatSc4108 = compat.diagnostics.filter((d) => d.errorCode === "SC4108");
+      expect(compatSc4108.length).toBeGreaterThanOrEqual(2);
+      expect(compatSc4108.some((d) => d.message.includes("@supabase/supabase-js"))).toBe(false);
+      expect(compatSc4108.every((d) => d.suggestion?.includes("publishAot: false"))).toBe(true);
+
+      const compatWarnOnly = await compileProject({
+        rootDir: join(root, "src"),
+        outDir: join(root, "generated-warn"),
+        publishAot: false,
+        strict: false,
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+        typeSafety: { exclude: ["runtime.ts"] },
+      });
+      const warnSc4108 = compatWarnOnly.diagnostics.filter((d) => d.errorCode === "SC4108");
+      expect(warnSc4108).toHaveLength(2);
+      expect(warnSc4108.every((d) => d.severity === "warn")).toBe(true);
+
+      const strict = await compileProject({
+        rootDir: join(root, "src"),
+        outDir: join(root, "generated-strict"),
+        publishAot: true,
+        aotDependencies: { requireExplicitCompat: true },
+        strict: false,
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+        typeSafety: { exclude: ["runtime.ts"] },
+      });
+      const strictSc4108 = strict.diagnostics.filter((d) => d.errorCode === "SC4108");
+      expect(strictSc4108).toHaveLength(2);
+      expect(strictSc4108.every((d) => d.severity === "error")).toBe(true);
+      expect(strictSc4108.some((d) => d.message.includes("@supabase/supabase-js"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("KNOWN_ZERO_EVAL_PACKAGE_SHIMS stays scoped to platform transitive deps and never rewrites user code", async () => {
+    const {
+      KNOWN_ZERO_EVAL_PACKAGE_SHIMS,
+      applyKnownZeroEvalBundledOutputShims,
+      applyKnownZeroEvalSourceShim,
+    } = await import("./zero-eval-package-shims");
+    expect(KNOWN_ZERO_EVAL_PACKAGE_SHIMS.map((s) => s.id)).toEqual([
+      "pg-transitive-function-bind",
+      "zenstack-transitive-zod-v4-jitless",
+    ]);
+
+    const fb = applyKnownZeroEvalSourceShim(
+      "/app/node_modules/function-bind/implementation.js",
+      new TextEncoder().encode("module.exports = Function('binder', 'return 1');"),
+    );
+    expect(fb).toBeDefined();
+    expect(new TextDecoder().decode(fb!)).toContain("Function.prototype.bind");
+
+    const userSource = "const F = Function; export const bad = new F('return 1');\n";
+    expect(
+      applyKnownZeroEvalSourceShim("/app/src/user-dynamic.ts", new TextEncoder().encode(userSource)),
+    ).toBeUndefined();
+    expect(
+      applyKnownZeroEvalBundledOutputShims(userSource, ["/app/src/user-dynamic.ts"]),
+    ).toBe(userSource);
+    expect(
+      applyKnownZeroEvalBundledOutputShims(userSource, [
+        "/app/src/app.ts",
+        "/app/node_modules/zod/v4/core/util.js",
+      ]),
+    ).toContain("Zod JIT disabled under zero-eval policy");
+  });
 });

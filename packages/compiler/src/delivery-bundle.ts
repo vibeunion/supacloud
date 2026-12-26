@@ -17,6 +17,7 @@ import {
   verifySelfContainedZeroEvalBundle,
   ZeroEvalBundleVerificationError,
 } from "./zero-eval-bundle";
+import { applyKnownZeroEvalBundledOutputShims } from "./zero-eval-package-shims";
 
 const AOT_DTS_REFLECT_PRELUDE = `declare global {
   namespace Reflect {
@@ -392,13 +393,7 @@ async function tryEmitPureAotTsBundle(params: {
       return undefined;
     }
 
-    let rawAotText = await readFile(resolvedAotTs, "utf8");
-    if (rawAotText.includes("const F = Function;")) {
-      rawAotText = rawAotText.replaceAll(
-        "const F = Function;",
-        'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
-      );
-    }
+    const rawAotText = await readFile(resolvedAotTs, "utf8");
     const dtsDirName = basename(dtsRoot).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
     const dtsStagePrefixRe = new RegExp(`(?:(?:\\.\\.\\/)+|\\/[^\\s]*\\/)${dtsDirName}\\/project\\/`, "gu");
     const dtsRootPrefixRe = new RegExp(`(?:(?:\\.\\.\\/)+|\\/[^\\s]*\\/)${dtsDirName}\\/`, "gu");
@@ -420,7 +415,8 @@ async function tryEmitPureAotTsBundle(params: {
     const dtsInputPaths = Object.keys(dtsBuild.metafile?.inputs ?? {}).map((inputPath) =>
       resolve(process.cwd(), inputPath),
     );
-    const finalAotText = await synthesizeSelfContainedAotTsTypeStubs(normalizedText, dtsInputPaths);
+    const shimmedText = applyKnownZeroEvalBundledOutputShims(normalizedText, dtsInputPaths);
+    const finalAotText = await synthesizeSelfContainedAotTsTypeStubs(shimmedText, dtsInputPaths);
     const verified = verifySelfContainedZeroEvalBundle(finalAotText, {
       label: `${params.name}:index.aot.ts`,
       requireSelfContained: true,

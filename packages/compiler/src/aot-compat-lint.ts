@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
+import { resolveEffectiveAotGovernanceProfile } from "./config";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
 
 export interface AotDependencyPolicyConfig {
@@ -69,6 +70,7 @@ const KNOWN_INCOMPATIBLE_PACKAGES: Readonly<Record<string, string>> = Object.fre
 });
 
 const FIRST_PARTY_KNOWN_COMPATIBLE: ReadonlySet<string> = new Set([
+  "@supabase/supabase-js",
   "effect",
   "typebox",
   "@sinclair/typebox",
@@ -502,8 +504,9 @@ export async function lintAotDependencyCompatibility(input: {
   readonly options: CompileOptions;
 }): Promise<Diagnostic[]> {
   const { options } = input;
+  const effectiveProfile = resolveEffectiveAotGovernanceProfile(options);
   const active =
-    options.aotProfile === "strict"
+    effectiveProfile !== undefined
     || options.pureAot === true
     || options.requireStaticAot === true
     || options.warnOnAotFallback === true
@@ -512,7 +515,7 @@ export async function lintAotDependencyCompatibility(input: {
 
   const entries = await inspectProjectAotDependencies(input);
   const strictMode =
-    options.aotProfile === "strict"
+    effectiveProfile === "strict"
     || options.pureAot === true
     || options.requireStaticAot === true
     || options.aotDependencies?.requireExplicitCompat === true;
@@ -532,8 +535,8 @@ export async function lintAotDependencyCompatibility(input: {
       message: `Dependency "${entry.specifier}" (${entry.packageName}) is not AOT-compatible: ${entry.reason}`,
       suggestion:
         entry.classification === "unverified-third-party"
-          ? `Add an "aot" .aot.ts export condition or "supacloud": { "aotCompatible": true } to "${entry.packageName}", or explicitly allow it in aotDependencies.allow (or scope-suppress SC4108 with an audit reason).`
-          : `Replace "${entry.packageName}" with a static zero-eval alternative (or convert to "import type" if type-only). If transitional, suppress SC4108 with an explicit audit reason.`,
+          ? `Add an "aot" .aot.ts export condition or "supacloud": { "aotCompatible": true } to "${entry.packageName}", explicitly allow it in aotDependencies.allow, keep publishAot: false (compatible JSC FTL JIT mode), or scope-suppress SC4108 with an audit reason.`
+          : `Replace "${entry.packageName}" with a static zero-eval alternative (or convert to "import type" if type-only). If intentionally relying on dynamic third-party behavior, keep publishAot: false (compatible JSC FTL JIT mode) or suppress SC4108 with an explicit audit reason.`,
     });
   }
   return diagnostics;

@@ -1,6 +1,6 @@
-//! Hardened Stage-2 node-local sandboxed Bun binary derivation (`l1-balanced`, `l2-strict`,
-//! `l3-native-aot`), zero-eval & zero-Elysia bundle verification, `pureAot` fallback
-//! compatibility gating, toolchain/ABI attestation, and content-addressed binary caching.
+//! Hardened Stage-2 node-local sandboxed Bun shared-runtime Native AOT derivation (`native-aot`
+//! via `--compile --aot --no-compile-runtime`), zero-eval & zero-Elysia bundle verification,
+//! `pureAot` fallback compatibility gating, toolchain/ABI attestation, and content-addressed caching.
 
 use crate::application_release::VerifiedExecutableObject;
 use crate::frontend_release::{canonical_json, sha256_hex};
@@ -28,36 +28,29 @@ pub const STAGE2_TOOLCHAIN_PROBE_TIMEOUT_MS: u64 = 5_000;
 pub const STAGE2_MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 const CACHE_METADATA_MAX_BYTES: u64 = 16_384;
 const STAGE2_MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+const STAGE2_CACHE_SCHEMA_V2: &str = "supacloud.stage2-derived-binary.v2";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ApplicationDeliveryTier {
     #[default]
     #[serde(rename = "js-bundle")]
     JsBundle,
-    #[serde(rename = "l1-balanced")]
-    L1Balanced,
-    #[serde(rename = "l2-strict")]
-    L2Strict,
-    #[serde(rename = "l3-native-aot")]
-    L3NativeAot,
+    #[serde(rename = "native-aot")]
+    NativeAot,
 }
 
 impl ApplicationDeliveryTier {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::JsBundle => "js-bundle",
-            Self::L1Balanced => "l1-balanced",
-            Self::L2Strict => "l2-strict",
-            Self::L3NativeAot => "l3-native-aot",
+            Self::NativeAot => "native-aot",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "js-bundle" => Some(Self::JsBundle),
-            "l1-balanced" => Some(Self::L1Balanced),
-            "l2-strict" => Some(Self::L2Strict),
-            "l3-native-aot" => Some(Self::L3NativeAot),
+            "native-aot" => Some(Self::NativeAot),
             _ => None,
         }
     }
@@ -67,19 +60,18 @@ impl ApplicationDeliveryTier {
     }
 
     pub fn is_derived_binary(self) -> bool {
-        !self.is_default()
+        matches!(self, Self::NativeAot)
     }
 
     pub fn compile_mode_flag(self) -> Option<&'static str> {
         match self {
             Self::JsBundle => None,
-            Self::L1Balanced | Self::L2Strict => Some("--bytecode"),
-            Self::L3NativeAot => Some("--aot"),
+            Self::NativeAot => Some("--aot"),
         }
     }
 
     pub fn pure_aot(self) -> bool {
-        matches!(self, Self::L2Strict | Self::L3NativeAot)
+        matches!(self, Self::NativeAot)
     }
 }
 
@@ -130,6 +122,7 @@ struct CachedDerivedBinaryMeta {
     pure_aot: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pgo_order_sha256: Option<String>,
+    compile_runtime: bool,
     binary_sha256: String,
     bytes: u64,
     toolchain: BunToolchainAbi,
@@ -375,9 +368,9 @@ fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
-/// and (for `l2-strict` / `l3-native-aot`) 100% static `pureAot` invariants before Stage-2 derivation,
+/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation,
 /// and selects the optimal verified Stage-1 compilation source (`bundle/index.aot.ts` when
-/// `tier == L3NativeAot` and present, falling back to `obj.entrypoint` = `bundle/index.js`).
+/// `tier == NativeAot` and present, falling back to `obj.entrypoint` = `bundle/index.js`).
 pub fn select_stage2_bundle_source_for_tier(
     obj: &VerifiedExecutableObject,
     tier: ApplicationDeliveryTier,
@@ -461,7 +454,7 @@ pub fn select_stage2_bundle_source_for_tier(
         }
     }
 
-    if matches!(tier, ApplicationDeliveryTier::L3NativeAot) {
+    if matches!(tier, ApplicationDeliveryTier::NativeAot) {
         if let Some(aot_ts_bytes) = obj.files.get(OPTIONAL_AOT_TS_ENTRYPOINT) {
             let aot_ts_source = std::str::from_utf8(aot_ts_bytes)
                 .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
@@ -480,7 +473,7 @@ pub fn select_stage2_bundle_source_for_tier(
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
-/// and (for `l2-strict` / `l3-native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
+/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
 /// Returns the verified selected Stage-1 source SHA-256 hex digest.
 pub fn verify_stage2_bundle_for_tier(
     obj: &VerifiedExecutableObject,
@@ -719,8 +712,8 @@ pub fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
 
 fn stage2_minify_mode(tier: ApplicationDeliveryTier) -> &'static str {
     match tier {
-        ApplicationDeliveryTier::L3NativeAot => "aot-full",
-        _ => "bytecode-preserve-identifiers",
+        ApplicationDeliveryTier::NativeAot => "aot-full",
+        ApplicationDeliveryTier::JsBundle => "js-bundle",
     }
 }
 
@@ -806,12 +799,12 @@ pub fn stage2_derived_cache_key_with_pgo(
     toolchain: &BunToolchainAbi,
     pgo_order_sha256: Option<&str>,
 ) -> String {
-    let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
     let mut payload = serde_json::Map::new();
     payload.insert("arch".to_owned(), json!(toolchain.arch));
     payload.insert("bunRevision".to_owned(), json!(toolchain.bun_revision));
     payload.insert("bunVersion".to_owned(), json!(toolchain.bun_version));
     payload.insert("bundleSha256".to_owned(), json!(bundle_sha256));
+    payload.insert("compileRuntime".to_owned(), json!(false));
     payload.insert("entrypoint".to_owned(), json!(entrypoint));
     payload.insert("libc".to_owned(), json!(toolchain.libc));
     payload.insert("minifyMode".to_owned(), json!(stage2_minify_mode(tier)));
@@ -825,12 +818,9 @@ pub fn stage2_derived_cache_key_with_pgo(
         payload.insert("pgoOrderSha256".to_owned(), json!(pgo_sha));
     }
     payload.insert("pureAot".to_owned(), json!(tier.pure_aot()));
-    payload.insert(
-        "schema".to_owned(),
-        json!("supacloud.stage2-derived-binary.v1"),
-    );
+    payload.insert("schema".to_owned(), json!(STAGE2_CACHE_SCHEMA_V2));
     payload.insert("tier".to_owned(), json!(tier.as_str()));
-    payload.insert("trim".to_owned(), json!(supports_bun_1_5));
+    payload.insert("trim".to_owned(), json!(false));
     sha256_hex(canonical_json(&serde_json::Value::Object(payload)).as_bytes())
 }
 
@@ -916,7 +906,7 @@ fn try_load_cached_binary(
     let bin_path = cache_dir.join(format!("{cache_key}.bin"));
     let meta_bytes = read_nofollow_bounded(&meta_path, CACHE_METADATA_MAX_BYTES).ok()?;
     let meta: CachedDerivedBinaryMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    if meta.schema != "supacloud.stage2-derived-binary.v1"
+    if meta.schema != STAGE2_CACHE_SCHEMA_V2
         || meta.cache_key != cache_key
         || meta.object_id != object_id
         || meta.entrypoint != expected_entrypoint
@@ -924,6 +914,7 @@ fn try_load_cached_binary(
         || meta.tier != tier
         || meta.pure_aot != tier.pure_aot()
         || meta.pgo_order_sha256.as_deref() != expected_pgo_order_sha256
+        || meta.compile_runtime
         || meta.bytes == 0
         || meta.bytes > max_output_bytes
         || !is_lower_hex_sha256(&meta.binary_sha256)
@@ -937,8 +928,8 @@ fn try_load_cached_binary(
     Some((bin_bytes, meta.binary_sha256))
 }
 
-/// Derives a hardened Stage-2 standalone Bun executable for `obj` under `tier` (or loads a
-/// cryptographically verified hit from the node-local content-addressed cache).
+/// Derives a hardened Stage-2 shared-runtime Native AOT program artifact for `obj` under `tier`
+/// (or loads a cryptographically verified hit from the node-local content-addressed cache).
 pub fn derive_or_load_cached_stage2_binary(
     obj: &VerifiedExecutableObject,
     target_name: &str,
@@ -951,7 +942,7 @@ pub fn derive_or_load_cached_stage2_binary(
         resolve_controlled_stage2_paths(expected_bun_version, options)?;
     let toolchain = probe_bun_toolchain_abi(&bun_executable, expected_bun_version)?;
     let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
-    if matches!(tier, ApplicationDeliveryTier::L3NativeAot) && !supports_bun_1_5 {
+    if matches!(tier, ApplicationDeliveryTier::NativeAot) && !supports_bun_1_5 {
         return Err("APPLICATION_DELIVERY_TIER_TOOLCHAIN_UNSUPPORTED".to_owned());
     }
     let sandbox_entry_name = if selected.source_entrypoint.ends_with(".aot.ts") {
@@ -966,13 +957,9 @@ pub fn derive_or_load_cached_stage2_binary(
             .pgo_order_override
             .as_deref()
             .or_else(|| match tier {
-                ApplicationDeliveryTier::L3NativeAot => obj
+                ApplicationDeliveryTier::NativeAot => obj
                     .files
                     .get(OPTIONAL_PGO_AOT_ORDER_PATH)
-                    .map(|v| v.as_slice()),
-                ApplicationDeliveryTier::L1Balanced | ApplicationDeliveryTier::L2Strict => obj
-                    .files
-                    .get(OPTIONAL_PGO_BYTECODE_ORDER_PATH)
                     .map(|v| v.as_slice()),
                 ApplicationDeliveryTier::JsBundle => None,
             });
@@ -1059,7 +1046,7 @@ pub fn derive_or_load_cached_stage2_binary(
         fs::write(work_dir.join("pgo.order"), pgo_bytes)
             .map_err(|_| "APPLICATION_STAGE2_SANDBOX_UNAVAILABLE".to_owned())?;
     }
-    let sandbox_out_bin = out_dir.join("derived-bin");
+    let sandbox_out_bin = out_dir.join("derived.aot");
 
     let mut args = vec![
         "--no-env-file".to_owned(),
@@ -1075,44 +1062,19 @@ pub fn derive_or_load_cached_stage2_binary(
         ApplicationDeliveryTier::JsBundle => {
             return Err("APPLICATION_DELIVERY_TIER_INVALID".to_owned());
         }
-        ApplicationDeliveryTier::L1Balanced => {
-            args.push("--bytecode".to_owned());
-            args.push("--format=esm".to_owned());
-            if normalized_pgo_order.is_some() {
-                args.push("--bytecode-order=pgo.order".to_owned());
-            }
-        }
-        ApplicationDeliveryTier::L2Strict => {
-            args.push("--bytecode".to_owned());
-            args.push("--format=esm".to_owned());
-            if normalized_pgo_order.is_some() {
-                args.push("--bytecode-order=pgo.order".to_owned());
-            }
-            args.push("--define".to_owned());
-            args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
-        }
-        ApplicationDeliveryTier::L3NativeAot => {
+        ApplicationDeliveryTier::NativeAot => {
             args.push("--aot".to_owned());
+            args.push("--no-compile-runtime".to_owned());
             if normalized_pgo_order.is_some() {
                 args.push("--aot-order=pgo.order".to_owned());
             }
+            args.push("--disallow-code-generation-from-strings=strict".to_owned());
+            args.push("--no-compile-function-source".to_owned());
             args.push("--define".to_owned());
             args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
         }
     }
-    if supports_bun_1_5 {
-        args.push("--trim".to_owned());
-    }
-    match tier {
-        ApplicationDeliveryTier::L3NativeAot => {
-            args.push("--minify".to_owned());
-        }
-        ApplicationDeliveryTier::L1Balanced | ApplicationDeliveryTier::L2Strict => {
-            args.push("--minify-whitespace".to_owned());
-            args.push("--minify-syntax".to_owned());
-        }
-        ApplicationDeliveryTier::JsBundle => {}
-    }
+    args.push("--minify".to_owned());
     args.push("--outfile".to_owned());
     args.push(sandbox_out_bin.to_string_lossy().into_owned());
 
@@ -1164,7 +1126,7 @@ pub fn derive_or_load_cached_stage2_binary(
     let binary_sha256 = sha256_hex(&binary_bytes);
 
     let cache_record = CachedDerivedBinaryMeta {
-        schema: "supacloud.stage2-derived-binary.v1".to_owned(),
+        schema: STAGE2_CACHE_SCHEMA_V2.to_owned(),
         cache_key: cache_key.clone(),
         object_id: obj.object_id.clone(),
         entrypoint: selected.source_entrypoint.clone(),
@@ -1172,6 +1134,7 @@ pub fn derive_or_load_cached_stage2_binary(
         tier,
         pure_aot: tier.pure_aot(),
         pgo_order_sha256,
+        compile_runtime: false,
         binary_sha256: binary_sha256.clone(),
         bytes: bytes_len,
         toolchain,
@@ -1342,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn pure_aot_tier_gate_allows_fully_static_bundles_and_rejects_l1_fallback_or_elysia_bundles() {
+    fn pure_aot_tier_gate_allows_fully_static_bundles_and_rejects_fallback_or_elysia_bundles() {
         let static_app_ts = r#"
 export function createCompiledModules(): CompiledApplicationModule[] {
   return [{
@@ -1383,41 +1346,46 @@ export async function initializeApplication() {}
             Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
         );
         assert!(
-            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L1Balanced).is_ok()
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::JsBundle).is_ok()
         );
         assert!(
-            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L2Strict).is_ok()
-        );
-        assert!(
-            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::L3NativeAot).is_ok()
+            verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::NativeAot).is_ok()
         );
 
-        // Fallback route schema retained in generated/application.ts -> allowed in L1Balanced, rejected in L2Strict / L3NativeAot!
+        // Legacy tier names fail closed in parser
+        for legacy in ["l1-balanced", "l2-strict", "l3-native-aot", "elysia"] {
+            assert_eq!(ApplicationDeliveryTier::parse(legacy), None);
+        }
+        assert_eq!(
+            ApplicationDeliveryTier::parse("js-bundle"),
+            Some(ApplicationDeliveryTier::JsBundle)
+        );
+        assert_eq!(
+            ApplicationDeliveryTier::parse("native-aot"),
+            Some(ApplicationDeliveryTier::NativeAot)
+        );
+
+        // Fallback route schema retained in generated/application.ts -> allowed on JsBundle, rejected on NativeAot
         let fallback_app_ts = static_app_ts.replace(
             "handler: \"create\",",
             "handler: \"create\", query: DynamicFilterSchema,",
         );
         let fallback_obj = sample_object(
-            "console.log('l1 balanced with fallback');\n",
+            "console.log('compatible with fallback');\n",
             Some(&fallback_app_ts),
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             None,
         );
         assert!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L1Balanced)
-                .is_ok(),
-            "L1 balanced must permit zero-eval typebox/value fallback routes"
+            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::JsBundle).is_ok(),
+            "JsBundle must permit zero-eval typebox/value fallback routes"
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L2Strict),
-            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
-        );
-        assert_eq!(
-            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::L3NativeAot),
+            verify_stage2_bundle_for_tier(&fallback_obj, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
         );
 
-        // Elysia host adapter in app.manifest.json -> unconditionally forbidden across ALL Stage-2 tiers
+        // Elysia host adapter in app.manifest.json -> unconditionally forbidden under NativeAot
         let elysia_obj = sample_object(
             "console.log('legacy');\n",
             None,
@@ -1425,13 +1393,13 @@ export async function initializeApplication() {}
             None,
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&elysia_obj, ApplicationDeliveryTier::L1Balanced),
+            verify_stage2_bundle_for_tier(&elysia_obj, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN".to_owned())
         );
     }
 
     #[test]
-    fn l3_native_aot_prefers_verified_index_aot_ts_stages_typed_sandbox_entry_and_falls_back_to_index_js(
+    fn native_aot_prefers_verified_index_aot_ts_uses_shared_runtime_without_trim_and_falls_back_to_index_js(
     ) {
         let typed_aot_ts = r#"
 interface OrderDto {
@@ -1454,26 +1422,16 @@ console.log(JSON.stringify(computeOrder("ord_1", 3)));
             typed_aot_ts.as_bytes().to_vec(),
         );
 
-        // L1 and L2 continue selecting canonical `bundle/index.js`, while L3 selects `bundle/index.aot.ts`
-        let sel_l1 =
-            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::L1Balanced)
-                .expect("l1 source");
-        assert_eq!(sel_l1.source_entrypoint, "bundle/index.js");
+        let sel_native =
+            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::NativeAot)
+                .expect("native-aot source");
+        assert_eq!(sel_native.source_entrypoint, "bundle/index.aot.ts");
+        assert_eq!(
+            sel_native.source_sha256,
+            sha256_hex(typed_aot_ts.as_bytes())
+        );
 
-        let sel_l2 =
-            select_stage2_bundle_source_for_tier(&with_aot_ts, ApplicationDeliveryTier::L2Strict)
-                .expect("l2 source");
-        assert_eq!(sel_l2.source_entrypoint, "bundle/index.js");
-
-        let sel_l3 = select_stage2_bundle_source_for_tier(
-            &with_aot_ts,
-            ApplicationDeliveryTier::L3NativeAot,
-        )
-        .expect("l3 source");
-        assert_eq!(sel_l3.source_entrypoint, "bundle/index.aot.ts");
-        assert_eq!(sel_l3.source_sha256, sha256_hex(typed_aot_ts.as_bytes()));
-
-        // Unsafe `bundle/index.aot.ts` (eval / ElysiaAdapter) fails closed under L3 even if `bundle/index.js` is clean
+        // Unsafe `bundle/index.aot.ts` (eval / ElysiaAdapter) fails closed even if `bundle/index.js` is clean
         let mut unsafe_aot_ts = with_aot_ts.clone();
         unsafe_aot_ts.files.insert(
             OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
@@ -1482,7 +1440,7 @@ console.log(JSON.stringify(computeOrder("ord_1", 3)));
         assert_eq!(
             select_stage2_bundle_source_for_tier(
                 &unsafe_aot_ts,
-                ApplicationDeliveryTier::L3NativeAot
+                ApplicationDeliveryTier::NativeAot
             ),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
         );
@@ -1500,6 +1458,9 @@ fi
 entry=""
 outfile=""
 saw_aot="false"
+saw_no_runtime="false"
+saw_disallow_codegen="false"
+saw_no_fn_source="false"
 saw_trim="false"
 prev=""
 for arg in "$@"; do
@@ -1511,6 +1472,15 @@ for arg in "$@"; do
   fi
   if [ "$arg" = "--aot" ]; then
     saw_aot="true"
+  fi
+  if [ "$arg" = "--no-compile-runtime" ]; then
+    saw_no_runtime="true"
+  fi
+  if [ "$arg" = "--disallow-code-generation-from-strings=strict" ]; then
+    saw_disallow_codegen="true"
+  fi
+  if [ "$arg" = "--no-compile-function-source" ]; then
+    saw_no_fn_source="true"
   fi
   if [ "$arg" = "--trim" ]; then
     saw_trim="true"
@@ -1524,7 +1494,7 @@ if grep -q "interface OrderDto" "$entry"; then
 fi
 cat > "$outfile" <<EOF
 #!/bin/sh
-echo "{\"entry\":\"$entry_base\",\"aot\":$saw_aot,\"trim\":$saw_trim,\"typed\":$has_ts_interface}"
+echo "{\"entry\":\"$entry_base\",\"aot\":$saw_aot,\"noRuntime\":$saw_no_runtime,\"disallowCodegen\":$saw_disallow_codegen,\"noFnSource\":$saw_no_fn_source,\"trim\":$saw_trim,\"typed\":$has_ts_interface}"
 EOF
 chmod 755 "$outfile"
 "#;
@@ -1539,32 +1509,35 @@ chmod 755 "$outfile"
             ..Stage2DeriveOptions::default()
         };
 
-        // 1. Derive L3 from object with `bundle/index.aot.ts` -> stages `work/index.aot.ts` preserving `interface OrderDto`
+        // 1. Derive NativeAot from object with `bundle/index.aot.ts` -> stages `work/index.aot.ts` preserving `interface OrderDto`
         let derived_typed = derive_or_load_cached_stage2_binary(
             &with_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("derive l3 with index.aot.ts");
+        .expect("derive native-aot with index.aot.ts");
         assert!(!derived_typed.cache_hit);
         assert_eq!(derived_typed.source_entrypoint, "bundle/index.aot.ts");
         let bin_text = String::from_utf8(derived_typed.binary_bytes.clone()).expect("utf8 script");
         assert!(bin_text.contains("\\\"entry\\\":\\\"index.aot.ts\\\""));
         assert!(bin_text.contains("\\\"aot\\\":true"));
-        assert!(bin_text.contains("\\\"trim\\\":true"));
+        assert!(bin_text.contains("\\\"noRuntime\\\":true"));
+        assert!(bin_text.contains("\\\"disallowCodegen\\\":true"));
+        assert!(bin_text.contains("\\\"noFnSource\\\":true"));
+        assert!(bin_text.contains("\\\"trim\\\":false"));
         assert!(bin_text.contains("\\\"typed\\\":true"));
 
-        // 2. Second L3 derivation hits cache (`cache_hit == true`) and preserves `source_entrypoint`
+        // 2. Second NativeAot derivation hits cache (`cache_hit == true`) and preserves `source_entrypoint`
         let cached_typed = derive_or_load_cached_stage2_binary(
             &with_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("cached l3 with index.aot.ts");
+        .expect("cached native-aot with index.aot.ts");
         assert!(cached_typed.cache_hit);
         assert_eq!(cached_typed.source_entrypoint, "bundle/index.aot.ts");
         assert_eq!(cached_typed.cache_key, derived_typed.cache_key);
@@ -1575,11 +1548,11 @@ chmod 755 "$outfile"
         let derived_fallback_js = derive_or_load_cached_stage2_binary(
             &without_aot_ts,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("derive l3 fallback to index.js");
+        .expect("derive native-aot fallback to index.js");
         assert!(!derived_fallback_js.cache_hit);
         assert_eq!(derived_fallback_js.source_entrypoint, "bundle/index.js");
         assert_ne!(derived_fallback_js.cache_key, derived_typed.cache_key);
@@ -1654,7 +1627,7 @@ export async function initializeApplication() {}
             None,
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&obj, ApplicationDeliveryTier::L2Strict),
+            verify_stage2_bundle_for_tier(&obj, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
         );
 
@@ -1665,15 +1638,10 @@ export async function initializeApplication() {}
             None,
         );
         assert!(
-            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L1Balanced)
-                .is_ok()
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::JsBundle).is_ok()
         );
         assert_eq!(
-            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L2Strict),
-            Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
-        );
-        assert_eq!(
-            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::L3NativeAot),
+            verify_stage2_bundle_for_tier(&no_evidence, ApplicationDeliveryTier::NativeAot),
             Err("APPLICATION_DELIVERY_TIER_INCOMPATIBLE".to_owned())
         );
     }
@@ -1695,7 +1663,7 @@ export async function initializeApplication() {}
     }
 
     #[test]
-    fn bytecode_tiers_preserve_identifiers_and_differentiate_cache_key_from_l3_aot() {
+    fn native_aot_uses_full_minify_shared_runtime_and_feature_switches() {
         let abi = BunToolchainAbi {
             bun_version: "1.5.0".to_owned(),
             bun_revision: "9749a871a".to_owned(),
@@ -1704,37 +1672,32 @@ export async function initializeApplication() {}
             libc: "glibc".to_owned(),
         };
         assert_eq!(
-            stage2_minify_mode(ApplicationDeliveryTier::L1Balanced),
-            "bytecode-preserve-identifiers"
+            stage2_minify_mode(ApplicationDeliveryTier::JsBundle),
+            "js-bundle"
         );
         assert_eq!(
-            stage2_minify_mode(ApplicationDeliveryTier::L2Strict),
-            "bytecode-preserve-identifiers"
-        );
-        assert_eq!(
-            stage2_minify_mode(ApplicationDeliveryTier::L3NativeAot),
+            stage2_minify_mode(ApplicationDeliveryTier::NativeAot),
             "aot-full"
         );
 
         let obj_id = "d".repeat(64);
         let bundle_sha = "e".repeat(64);
-        let k_l2 = stage2_derived_cache_key(
+        let k_js = stage2_derived_cache_key(
             &obj_id,
             "bundle/index.js",
             &bundle_sha,
-            ApplicationDeliveryTier::L2Strict,
+            ApplicationDeliveryTier::JsBundle,
             &abi,
         );
-        let k_l3 = stage2_derived_cache_key(
+        let k_native = stage2_derived_cache_key(
             &obj_id,
             "bundle/index.js",
             &bundle_sha,
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             &abi,
         );
-        assert_ne!(k_l2, k_l3);
+        assert_ne!(k_js, k_native);
 
-        // Verify actual CLI args emitted for L2Strict use --minify-whitespace --minify-syntax (not --minify)
         let tmp = tempfile::tempdir().expect("tempdir");
         let fake_bun = tmp.path().join("fake-bun-args");
         fs::write(
@@ -1769,32 +1732,27 @@ printf "%s\n" "$@" > "$outfile"
             max_output_bytes: 16 * 1024 * 1024,
             ..Stage2DeriveOptions::default()
         };
-        let l2 = derive_or_load_cached_stage2_binary(
+        let native = derive_or_load_cached_stage2_binary(
             &obj,
             "api",
-            ApplicationDeliveryTier::L2Strict,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("l2 derive");
-        let l2_args = String::from_utf8(l2.binary_bytes).expect("utf8 args");
-        assert!(l2_args.lines().any(|l| l == "--minify-whitespace"));
-        assert!(l2_args.lines().any(|l| l == "--minify-syntax"));
-        assert!(!l2_args.lines().any(|l| l == "--minify"));
-        assert!(l2_args.lines().any(|l| l == "index.js"));
-
-        let l3 = derive_or_load_cached_stage2_binary(
-            &obj,
-            "api",
-            ApplicationDeliveryTier::L3NativeAot,
-            "1.5.0",
-            &opts,
-        )
-        .expect("l3 derive");
-        let l3_args = String::from_utf8(l3.binary_bytes).expect("utf8 args");
-        assert!(l3_args.lines().any(|l| l == "--minify"));
-        assert!(!l3_args.lines().any(|l| l == "--minify-whitespace"));
-        assert!(l3_args.lines().any(|l| l == "index.js"));
+        .expect("native-aot derive");
+        let native_args = String::from_utf8(native.binary_bytes).expect("utf8 args");
+        assert!(native_args.lines().any(|l| l == "--aot"));
+        assert!(native_args.lines().any(|l| l == "--no-compile-runtime"));
+        assert!(native_args
+            .lines()
+            .any(|l| l == "--disallow-code-generation-from-strings=strict"));
+        assert!(native_args
+            .lines()
+            .any(|l| l == "--no-compile-function-source"));
+        assert!(native_args.lines().any(|l| l == "--minify"));
+        assert!(!native_args.lines().any(|l| l == "--trim"));
+        assert!(!native_args.lines().any(|l| l == "--minify-whitespace"));
+        assert!(native_args.lines().any(|l| l == "index.js"));
     }
 
     #[test]
@@ -1826,14 +1784,14 @@ printf "%s\n" "$@" > "$outfile"
             &obj_id,
             "bundle/index.aot.ts",
             &bundle_sha,
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             &abi,
         );
         let k_pgo = stage2_derived_cache_key_with_pgo(
             &obj_id,
             "bundle/index.aot.ts",
             &bundle_sha,
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             &abi,
             Some(&pgo_sha),
         );
@@ -1890,7 +1848,7 @@ done
         let derived = derive_or_load_cached_stage2_binary(
             &obj,
             "api",
-            ApplicationDeliveryTier::L3NativeAot,
+            ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
@@ -1898,6 +1856,8 @@ done
         let out_text = String::from_utf8(derived.binary_bytes).expect("utf8 out");
         assert!(out_text.lines().any(|l| l == "index.aot.ts"));
         assert!(out_text.lines().any(|l| l == "--aot-order=pgo.order"));
+        assert!(out_text.lines().any(|l| l == "--no-compile-runtime"));
+        assert!(!out_text.lines().any(|l| l == "--trim"));
         assert!(out_text.contains("E index.aot.ts\nM 0 index.aot.ts\n"));
     }
 }

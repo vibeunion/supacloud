@@ -6,6 +6,16 @@ import type { BunPlugin } from "bun";
 import * as ts from "@supacloud/db/typescript";
 
 /**
+ * Architectural boundary for `aot-dts-helpers.ts`:
+ * - Performs strictly zero-runtime type-boundary erasure and package deduplication so
+ *   `Bun.build({ conditions: ["aot"], dts: true })` can emit self-contained `index.aot.ts`
+ *   inside an isolated zero-`node_modules` sandbox.
+ * - Never mutates runtime semantics or masks `eval` / `Function` calls; mandatory platform
+ *   zero-eval shims live in `zero-eval-package-shims.ts`, and incompatible third-party
+ *   dependencies are gated by `SC4108` in `aot-compat-lint.ts`.
+ * - First-party packages should ship exact monomorphic types via `"aot": "./dist/index.aot.ts"`
+ *   exports rather than relying on erased external stubs.
+ *
  * Normalize untyped `.js`/`.mjs`/`.cjs` dependency parameters as optional (`= globalThis.__scAotUndef`)
  * when bundling type-preserving Stage-1 `index.aot.ts` (`Bun.build({ dts: true })`), preventing
  * TypeScript `TS2554` arity mismatches at TS -> JS dependency boundaries while preserving

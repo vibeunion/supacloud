@@ -125,7 +125,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <compatible|native-aot>] [--publish-aot|--no-publish-aot] [--mode <bytecode|aot>] [--pure-aot] [--no-compile-runtime] [--disallow-code-generation-from-strings [strict|true|false]] [--invariant-globalization] [--trim-locales <csv>] [--no-compile-function-source|--keep-function-source] [--external-sourcemap] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -303,9 +303,16 @@ async function run(): Promise<void> {
     let expectedSha256: string | undefined;
     let outfile: string | undefined;
     let objectId: string | undefined;
+    let publishAot: boolean | undefined;
     let tier: AotDeliveryTier | undefined;
     let mode: StandaloneBunCompileMode | undefined;
     let pureAot: boolean | undefined;
+    let compileRuntime: boolean | undefined;
+    let disallowCodeGenerationFromStrings: boolean | "strict" | undefined;
+    let invariantGlobalization: boolean | undefined;
+    let trimLocales: string | undefined;
+    let stripFunctionSource: boolean | undefined;
+    let externalSourcemap: boolean | undefined;
     let trim = true;
     let minify = true;
     let aotRecordOrder = false;
@@ -330,15 +337,38 @@ async function run(): Promise<void> {
       } else if (flag === "--object-id" && next && !next.startsWith("-")) {
         objectId = args[++idx];
       } else if (flag === "--tier") {
-        if (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot") {
+        if (next === "compatible" || next === "native-aot") {
           tier = args[++idx] as AotDeliveryTier;
         } else {
-          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "l1-balanced" | "l2-strict" | "l3-native-aot".`);
+          throw new Error(`Invalid --tier value: ${String(next ?? "")}. Expected "compatible" | "native-aot".`);
         }
+      } else if (flag === "--publish-aot") {
+        publishAot = true;
+      } else if (flag === "--no-publish-aot") {
+        publishAot = false;
       } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
         mode = args[++idx] as StandaloneBunCompileMode;
       } else if (flag === "--pure-aot") {
         pureAot = true;
+      } else if (flag === "--no-compile-runtime") {
+        compileRuntime = false;
+      } else if (flag === "--disallow-code-generation-from-strings") {
+        if (next === "strict" || next === "true" || next === "false") {
+          const rawVal = args[++idx]!;
+          disallowCodeGenerationFromStrings = rawVal === "strict" ? "strict" : rawVal === "true";
+        } else {
+          disallowCodeGenerationFromStrings = "strict";
+        }
+      } else if (flag === "--invariant-globalization") {
+        invariantGlobalization = true;
+      } else if (flag === "--trim-locales" && next && !next.startsWith("-")) {
+        trimLocales = args[++idx];
+      } else if (flag === "--no-compile-function-source") {
+        stripFunctionSource = true;
+      } else if (flag === "--keep-function-source") {
+        stripFunctionSource = false;
+      } else if (flag === "--external-sourcemap") {
+        externalSourcemap = true;
       } else if (flag === "--no-trim") {
         trim = false;
       } else if (flag === "--trim") {
@@ -390,9 +420,16 @@ async function run(): Promise<void> {
       bundlePath,
       expectedSha256,
       outfile,
+      ...(publishAot === undefined ? {} : { publishAot }),
       ...(tier === undefined ? {} : { tier }),
       ...(mode === undefined ? {} : { mode }),
       ...(pureAot === undefined ? {} : { pureAot }),
+      ...(compileRuntime === undefined ? {} : { compileRuntime }),
+      ...(disallowCodeGenerationFromStrings === undefined ? {} : { disallowCodeGenerationFromStrings }),
+      ...(invariantGlobalization === undefined ? {} : { invariantGlobalization }),
+      ...(trimLocales === undefined ? {} : { trimLocales }),
+      ...(stripFunctionSource === undefined ? {} : { stripFunctionSource }),
+      ...(externalSourcemap === undefined ? {} : { externalSourcemap }),
       trim,
       minify,
       ...(objectId === undefined ? {} : { objectId }),
@@ -429,7 +466,7 @@ async function run(): Promise<void> {
       console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
     } else {
       console.log(
-        `Stage-2 ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
+        `Stage-2 ${derived.mode.toUpperCase()} artifact derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
       );
     }
     return;

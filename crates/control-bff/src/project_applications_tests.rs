@@ -881,13 +881,13 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
         "expected_configuration_id": "33333333-3333-4333-8333-333333333333",
         "configuration": {
             "bun_version": "1.5.0",
-            "delivery_tier": "l1-balanced",
+            "delivery_tier": "native-aot",
             "targets": [
                 {
                     "name": "api",
                     "kind": "http",
                     "hosts": ["api.demo.test"],
-                    "delivery_tier": "l2-strict",
+                    "delivery_tier": "js-bundle",
                     "environment": { "MODE": "prod" }
                 },
                 {
@@ -902,10 +902,10 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
     let parsed_tiered =
         parse_configuration_write("demo", "qualification", "production", &tiered_req)
             .expect("parse tiered configuration");
-    assert_eq!(parsed_tiered.summary["delivery_tier"], "l1-balanced");
+    assert_eq!(parsed_tiered.summary["delivery_tier"], "native-aot");
     assert_eq!(
         parsed_tiered.summary["targets"][0]["delivery_tier"],
-        "l2-strict"
+        "js-bundle"
     );
     assert!(parsed_tiered.summary["targets"][1]
         .get("delivery_tier")
@@ -914,8 +914,17 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
         parsed_tiered.summary.as_object().expect("summary obj")
     ));
 
-    // 3. Invalid or forbidden (`elysia`) delivery_tier values fail closed
-    for forbidden_tier in ["elysia", "elysia-aot", "aot", "jit", ""] {
+    // 3. Invalid, legacy, or forbidden (`elysia`) delivery_tier values fail closed
+    for forbidden_tier in [
+        "elysia",
+        "elysia-aot",
+        "l1-balanced",
+        "l2-strict",
+        "l3-native-aot",
+        "aot",
+        "jit",
+        "",
+    ] {
         let bad_top = json!({
             "configuration_id": "55555555-5555-4555-8555-555555555555",
             "expected_configuration_id": null,
@@ -963,8 +972,7 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
             "activationId": "11111111-1111-4111-8111-111111111111",
             "bunVersion": "1.5.0",
             "deliveryTiers": {
-                "api": "l3-native-aot",
-                "jobs": "l1-balanced"
+                "api": "native-aot"
             },
             "environmentId": "production",
             "ports": {"api": 24964},
@@ -979,22 +987,23 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
     assert_eq!(
         encoded["runtime"]["deliveryTiers"],
         json!([
-            {"target": "api", "tier": "l3-native-aot"},
-            {"target": "jobs", "tier": "l1-balanced"}
+            {"target": "api", "tier": "native-aot"}
         ])
     );
     let decoded = decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
         .expect("decode tiered active");
     assert_eq!(canonical_json(&decoded), canonical_json(&active_tiered));
 
-    // Non-canonical `js-bundle` or `elysia` inside checkpoint `deliveryTiers` must fail closed
-    let mut bad_cp = encoded.clone();
-    bad_cp["runtime"]["deliveryTiers"] = json!([{"target": "api", "tier": "js-bundle"}]);
-    assert!(
-        decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
-    );
+    // Non-canonical `js-bundle` or legacy `l1-balanced` inside checkpoint `deliveryTiers` must fail closed
+    for non_canonical in ["js-bundle", "l1-balanced", "l2-strict", "l3-native-aot"] {
+        let mut bad_cp = encoded.clone();
+        bad_cp["runtime"]["deliveryTiers"] = json!([{"target": "api", "tier": non_canonical}]);
+        assert!(
+            decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
+        );
+    }
 
-    // 5. Allocation fingerprint preserves exact Stage-1 digest when empty and differentiates tiers
+    // 5. Allocation fingerprint preserves exact Stage-1 digest when empty and differentiates `native-aot`
     let rel = json!({ "project_ref": "demo", "release_id": "c".repeat(64) });
     let empty_tiers = BTreeMap::new();
     let fp_stage1 = allocation_request_fingerprint(
@@ -1016,24 +1025,121 @@ fn delivery_tier_configuration_checkpoint_and_allocation_fingerprint_preserve_st
     }));
     assert_eq!(fp_stage1, expected_legacy_fp);
 
-    let l1_tiers = BTreeMap::from([("api".to_owned(), "l1-balanced".to_owned())]);
-    let l2_tiers = BTreeMap::from([("api".to_owned(), "l2-strict".to_owned())]);
-    let fp_l1 = allocation_request_fingerprint(
+    let native_tiers = BTreeMap::from([("api".to_owned(), "native-aot".to_owned())]);
+    let jobs_native_tiers = BTreeMap::from([("jobs".to_owned(), "native-aot".to_owned())]);
+    let fp_native = allocation_request_fingerprint(
         "33333333-3333-4333-8333-333333333333",
         "11111111-1111-4111-8111-111111111111",
         "production",
         "1.5.0",
         &rel,
-        &l1_tiers,
+        &native_tiers,
     );
-    let fp_l2 = allocation_request_fingerprint(
+    let fp_jobs_native = allocation_request_fingerprint(
         "33333333-3333-4333-8333-333333333333",
         "11111111-1111-4111-8111-111111111111",
         "production",
         "1.5.0",
         &rel,
-        &l2_tiers,
+        &jobs_native_tiers,
     );
-    assert_ne!(fp_stage1, fp_l1);
-    assert_ne!(fp_l1, fp_l2);
+    assert_ne!(fp_stage1, fp_native);
+    assert_ne!(fp_native, fp_jobs_native);
+}
+
+#[test]
+fn auto_delivery_tier_promotes_verified_native_aot_and_falls_back_safely() {
+    let raw_auto = json!({
+        "configuration_id": "44444444-4444-4444-8444-444444444444",
+        "expected_configuration_id": null,
+        "configuration": {
+            "bun_version": "1.5.0",
+            "startup_timeout_seconds": 30,
+            "delivery_tier": "auto",
+            "targets": [
+                {
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.demo.test"],
+                    "environment": {}
+                },
+                {
+                    "name": "legacy",
+                    "kind": "http",
+                    "hosts": ["legacy.demo.test"],
+                    "environment": {}
+                }
+            ]
+        }
+    });
+    let parsed_auto = parse_configuration_write("demo", "qualification", "production", &raw_auto)
+        .expect("parse auto delivery_tier");
+    assert_eq!(parsed_auto.summary["delivery_tier"], "auto");
+    assert!(valid_configuration_public(
+        parsed_auto.summary.as_object().expect("summary obj")
+    ));
+
+    let release_mixed = json!({
+        "targets": [
+            {
+                "name": "api",
+                "aot": {
+                    "pureAotCompatible": true,
+                    "hasAotTsEntrypoint": true,
+                    "pureAot": true,
+                    "aotFallbackCount": 0,
+                    "recommendedDeliveryTier": "native-aot"
+                }
+            },
+            {
+                "name": "legacy",
+                "aot": {
+                    "pureAotCompatible": false,
+                    "hasAotTsEntrypoint": false,
+                    "pureAot": false,
+                    "aotFallbackCount": 2,
+                    "recommendedDeliveryTier": "js-bundle"
+                }
+            }
+        ]
+    });
+    let resolved =
+        resolve_effective_target_delivery_tiers(&parsed_auto.configuration, &release_mixed);
+    assert_eq!(resolved.get("api").map(String::as_str), Some("native-aot"));
+    assert!(!resolved.contains_key("legacy"));
+
+    // Older Bun (< 1.5.0) must keep auto on js-bundle
+    let mut old_bun_cfg = parsed_auto.configuration.clone();
+    old_bun_cfg["bun_version"] = json!("1.3.2");
+    assert!(resolve_effective_target_delivery_tiers(&old_bun_cfg, &release_mixed).is_empty());
+
+    // Missing `aot` metadata must keep auto on js-bundle
+    assert!(resolve_effective_target_delivery_tiers(
+        &parsed_auto.configuration,
+        &json!({"targets": [{"name": "api"}]})
+    )
+    .is_empty());
+
+    // Raw checkpoint `deliveryTiers` must reject unresolved `"auto"`
+    let bad_cp = json!({
+        "schema": "supacloud.application-active.v1",
+        "configurationDigest": "b".repeat(64),
+        "configurationId": "44444444-4444-4444-8444-444444444444",
+        "hosts": {"api": ["api.demo.test"]},
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.5.0",
+            "deliveryTiers": [{"target": "api", "tier": "auto"}],
+            "environmentId": "production",
+            "ports": {"api": 24964},
+            "release": {
+                "project_ref": "demo",
+                "application_id": "qualification",
+                "release_id": "c".repeat(64)
+            }
+        }
+    });
+    assert!(
+        decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
+    );
 }
