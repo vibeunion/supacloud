@@ -41,11 +41,16 @@ function moduleSpecifiers(source: string): string[] {
   return [...specifiers];
 }
 
-test("the control-plane entry omits all ZenStack adapter dependencies and compatibility peers", () => {
+test("the control-plane entry keeps ZenStack behind the optional adapter peer", () => {
   for (const name of adapterPackages) {
     expect(manifest.dependencies?.[name]).toBeUndefined();
     expect(manifest.devDependencies?.[name]).toBeUndefined();
-    expect(manifest.peerDependencies?.[name]).toBeUndefined();
+    if (name === "@supacloud/db-zenstack") {
+      expect(manifest.peerDependencies?.[name]).toBeDefined();
+      expect(manifest.peerDependenciesMeta?.[name]?.optional).toBe(true);
+    } else {
+      expect(manifest.peerDependencies?.[name]).toBeUndefined();
+    }
   }
 });
 
