@@ -18,7 +18,7 @@ See the [Edge Runtime, Background Functions, Schedules & Realtime Guide](../../d
 
 - **Linux `/proc/self/fd` Inode Attestation**: Canonical activations open immutable `index.<digest-prefix>.js` artifacts via `O_NOFOLLOW | O_CLOEXEC`, verify full SHA-256 digests against activation authority, and evaluate through `/proc/self/fd/<fd>` so post-check file swaps fail closed.
 - **Zero-Eval Tenant Bundles**: `bundle-function` enforces `verifyZeroEval` by default, rejecting `eval`, `new Function`, `node:vm`, and arbitrary runtime code generation at bundle time.
-- **2-Epoch Sliding Compatibility (`[N-1, N]`)**: Enforces `compat_epoch` floors (`EDGE_RUNTIME_MIN_COMPAT_EPOCH`) in coordination with `crates/worker-supervisor`.
+- **2-Epoch Sliding Compatibility (`[N-1, N]`, `compat_epoch >= 2`)**: Enforces `compat_epoch >= 2` floors (`EDGE_RUNTIME_MIN_COMPAT_EPOCH`) in coordination with `crates/worker-supervisor` and `crates/control-bff` (Epoch 1 and legacy JSON coercion / redirect-error shims are retired).
 - **cgroup v2 Memory Pressure Recovery**: Samples `/proc/self/cgroup` `memory.current` and `memory.high` every second, triggering bounded 30-second graceful drain and `Restart=on-failure` recycle after three consecutive samples at `>= 90%` of `memory.high`.
 
 ## Environment Controls (`/etc/supabase/edge-runtime.env`)

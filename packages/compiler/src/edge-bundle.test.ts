@@ -54,19 +54,19 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
       expect(artifact.code).not.toContain("import.meta.require");
       expect(await readFile(outfile, "utf8")).toBe(artifact.code);
 
-      const legacyCompatArtifact = await bundleEdgeFunctionArtifact({
+      const cacheOptOutArtifact = await bundleEdgeFunctionArtifact({
         entrypoint: "index.ts",
         cwd: dir,
-        slug: "test-edge-fn-legacy",
-        compatEpoch: 1,
-        compatFlags: ["strict_response_type"],
+        slug: "test-edge-fn-shared-cache",
+        compatEpoch: 2,
+        compatFlags: ["allow_shared_fetch_cache"],
       });
-      expect(legacyCompatArtifact.runtimeCompat).toEqual({
-        compat_epoch: 1,
-        compat_flags: ["strict_response_type"],
+      expect(cacheOptOutArtifact.runtimeCompat).toEqual({
+        compat_epoch: 2,
+        compat_flags: ["allow_shared_fetch_cache"],
       });
-      expect(legacyCompatArtifact.resolvedCompatFlags).toEqual({
-        strictFetchRedirectError: false,
+      expect(cacheOptOutArtifact.resolvedCompatFlags).toEqual({
+        strictFetchRedirectError: true,
         strictFetchCacheMode: false,
         strictResponseType: true,
       });
@@ -75,9 +75,18 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
         bundleEdgeFunctionArtifact({
           entrypoint: "index.ts",
           cwd: dir,
+          slug: "retired-epoch1-fn",
+          compatEpoch: 1,
+        }),
+      ).rejects.toThrow(/retired epoch floor/);
+
+      await expect(
+        bundleEdgeFunctionArtifact({
+          entrypoint: "index.ts",
+          cwd: dir,
           slug: "conflict-fn",
           compatEpoch: 2,
-          compatFlags: ["strict_response_type", "legacy_json_response_coercion"],
+          compatFlags: ["strict_fetch_cache_mode", "allow_shared_fetch_cache"],
         }),
       ).rejects.toThrow(/mutually exclusive/);
     } finally {

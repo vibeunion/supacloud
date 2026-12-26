@@ -82,14 +82,20 @@ pub(super) fn validate_config_patch(patch: &Value) -> Result<Map<String, Value>,
                 }
             }
             "compat_epoch" => {
-                if !value.as_u64().is_some_and(|n| n >= 1) {
+                let Some(epoch) = value.as_u64() else {
+                    return Err("Function config compat_epoch is invalid".to_owned());
+                };
+                if epoch < 2 {
+                    return Err(format!(
+                        "Function config compat_epoch {epoch} has been retired; compat_epoch must be >= 2"
+                    ));
+                }
+                if epoch > 1_000_000 {
                     return Err("Function config compat_epoch is invalid".to_owned());
                 }
             }
             "compat_flags" => {
-                if !value.as_array().is_some() {
-                    return Err("Function config compat_flags is invalid".to_owned());
-                }
+                validate_compat_flags_array(value)?;
             }
             "expected_activation_id" | "entrypoint" | "activation_id" => {}
             other => return Err(format!("Unknown Function config field '{other}'")),
@@ -103,10 +109,61 @@ pub(super) fn validate_config_patch(patch: &Value) -> Result<Map<String, Value>,
         if key == "expected_activation_id" || key == "activation_id" || value.is_null() {
             continue;
         }
+        if key == "compat_flags" {
+            out.insert(
+                key.clone(),
+                Value::Array(validate_compat_flags_array(value)?),
+            );
+            continue;
+        }
         out.insert(key.clone(), value.clone());
     }
     out.remove("entrypoint");
     Ok(out)
+}
+
+const SUPPORTED_EDGE_RUNTIME_COMPAT_FLAGS: &[&str] = &[
+    "allow_shared_fetch_cache",
+    "strict_fetch_cache_mode",
+    "strict_fetch_redirect_error",
+    "strict_response_type",
+];
+
+fn validate_compat_flags_array(value: &Value) -> Result<Vec<Value>, String> {
+    let Some(arr) = value.as_array() else {
+        return Err("Function config compat_flags is invalid".to_owned());
+    };
+    if arr.len() > 32 {
+        return Err("Function config compat_flags exceeds maximum of 32 flags".to_owned());
+    }
+    let mut flags = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(flag) = entry.as_str() else {
+            return Err("Function config compat_flags entries must be strings".to_owned());
+        };
+        if !SUPPORTED_EDGE_RUNTIME_COMPAT_FLAGS.contains(&flag) {
+            return Err(format!(
+                "Function config compat_flags contains unsupported or retired flag '{flag}'"
+            ));
+        }
+        if flags.contains(&flag) {
+            return Err(format!(
+                "Function config compat_flags contains duplicate flag '{flag}'"
+            ));
+        }
+        flags.push(flag);
+    }
+    if flags.contains(&"allow_shared_fetch_cache") && flags.contains(&"strict_fetch_cache_mode") {
+        return Err(
+            "Function config compat_flags cannot combine mutually exclusive flags 'strict_fetch_cache_mode' and 'allow_shared_fetch_cache'"
+                .to_owned(),
+        );
+    }
+    flags.sort_unstable();
+    Ok(flags
+        .into_iter()
+        .map(|f| Value::String(f.to_owned()))
+        .collect())
 }
 
 pub(super) fn next_function_version(

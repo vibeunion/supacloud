@@ -341,7 +341,7 @@ test("preserves runtime compatibility fields from the release manifest when stag
             entrypoint: "alpha.ts",
             verify_jwt: false,
             compat_epoch: 2,
-            compat_flags: ["legacy_json_response_coercion"],
+            compat_flags: ["allow_shared_fetch_cache"],
         }],
     }));
     const stageBodies: Array<Record<string, unknown>> = [];
@@ -385,7 +385,7 @@ test("preserves runtime compatibility fields from the release manifest when stag
         expect(stageBodies).toEqual([{
             verify_jwt: false,
             compat_epoch: 2,
-            compat_flags: ["legacy_json_response_coercion"],
+            compat_flags: ["allow_shared_fetch_cache"],
         }]);
     } finally {
         rmSync(root, { recursive: true, force: true });

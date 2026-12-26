@@ -12,7 +12,10 @@ use crate::outbox_relay::{
 use crate::poller_wakeup::{
     pgmq_wakeup_channel, AdaptivePollerCoordinator, PollEvaluateRequest, WakeupSignalRequest,
 };
-use crate::pool::{SupervisorError, WorkerPoolSupervisor};
+use crate::pool::{
+    SupervisorError, WorkerPoolSupervisor, CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+    EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS, MIN_EDGE_RUNTIME_COMPAT_EPOCH,
+};
 use axum::{
     extract::{Path, RawQuery, State},
     http::{HeaderMap, Method, StatusCode},
@@ -194,13 +197,17 @@ async fn runtime_compat(
         return unauthorized_response();
     }
     let w = &state.pool.compat_window;
+    let effective_min = w.min_supported_epoch.max(MIN_EDGE_RUNTIME_COMPAT_EPOCH);
+    let deprecated_below = (w.deprecated_below_epoch > 0).then_some(w.deprecated_below_epoch);
     (
         StatusCode::OK,
         Json(json!({
             "schema": "supacloud.edge-runtime-compat.v1",
-            "min_supported_epoch": w.min_supported_epoch,
+            "min_supported_epoch": effective_min,
             "max_supported_epoch": w.max_supported_epoch,
-            "deprecated_below_epoch": w.deprecated_below_epoch,
+            "current_epoch": w.current_epoch(),
+            "deprecated_below_epoch": deprecated_below,
+            "supported_flags": EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS,
         })),
     )
         .into_response()
@@ -408,7 +415,7 @@ async fn preheat_batch(
     }
     let mut attestations = Vec::with_capacity(req.members.len());
     for m in &req.members {
-        let epoch = m.compat_epoch.unwrap_or(2);
+        let epoch = m.compat_epoch.unwrap_or(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
         match state.pool.compat_window.check_admission(epoch) {
             Ok(warning) => attestations.push(json!({
                 "slug": m.slug,
@@ -767,7 +774,7 @@ async fn forward_to_bun_worker(
         .get("x-supacloud-compat-epoch")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(2);
+        .unwrap_or(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
 
     let (_permit, warning) = match state.pool.admit_execution(&project_ref, epoch) {
         Ok(res) => res,

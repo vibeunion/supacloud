@@ -77,13 +77,18 @@ pub async fn run_worker_supervisor_from_env() {
         .build()
         .expect("http client");
 
-    let pool = Arc::new(pool::WorkerPoolSupervisor::new(
-        8,
-        32,
-        256 * 1024 * 1024,
-        Duration::from_secs(5),
-        Arc::new(pool::OsSignalWorkerDriver { http: http.clone() }),
-    ));
+    let compat_window = pool::RuntimeCompatWindow::from_env()
+        .expect("invalid EDGE_RUNTIME_*_COMPAT_EPOCH configuration");
+    let pool = Arc::new(
+        pool::WorkerPoolSupervisor::new(
+            8,
+            32,
+            256 * 1024 * 1024,
+            Duration::from_secs(5),
+            Arc::new(pool::OsSignalWorkerDriver { http: http.clone() }),
+        )
+        .with_compat_window(compat_window),
+    );
 
     let bun_worker_url = std::env::var("BUN_EDGE_WORKER_INTERNAL_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
@@ -239,8 +244,8 @@ mod tests {
         sign_webhook_payload, EnvelopeContext, SecretCryptoError, SecretDecryptor,
     };
     use crate::pool::{
-        BoxFuture, SupervisorError, WorkerInstanceState, WorkerLifecycleDriver,
-        WorkerPoolSupervisor,
+        BoxFuture, RuntimeCompatWindow, SupervisorError, WorkerInstanceState,
+        WorkerLifecycleDriver, WorkerPoolSupervisor, EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS,
     };
     use crate::server::{build_supervisor_router, SupervisorHttpState, WORKER_SUPERVISOR_ROUTES};
     use serde_json::{json, Value};
@@ -323,11 +328,64 @@ mod tests {
             })
         );
 
-        // Epoch 1 admitted with deprecation warning; Epoch 2 clean
-        let (p1, warn1) = sup.admit_execution("tenant-a", 1).expect("admit 1");
-        assert!(warn1.is_some());
-        let (_p2, warn2) = sup.admit_execution("tenant-a", 2).expect("admit 2");
+        // Retired Epoch 1 fails closed with CompatEpochRetired
+        assert_eq!(
+            sup.admit_execution("tenant-a", 1).err(),
+            Some(SupervisorError::CompatEpochRetired {
+                requested: 1,
+                min_supported: 2
+            })
+        );
+
+        // Epoch 2 is admitted cleanly without deprecation warning on the default [2, 2] window
+        let (p1, warn1) = sup
+            .admit_execution("tenant-a", 2)
+            .expect("admit epoch 2 #1");
+        assert!(warn1.is_none());
+        let (_p2, warn2) = sup
+            .admit_execution("tenant-a", 2)
+            .expect("admit epoch 2 #2");
         assert!(warn2.is_none());
+
+        // A rolling [2, 3] window admits Epoch 2 with a deprecation warning while still retiring Epoch 1
+        let rolling_window = RuntimeCompatWindow::new(2, 3, 3).expect("rolling [2, 3] window");
+        assert_eq!(
+            rolling_window.check_admission(1),
+            Err(SupervisorError::CompatEpochRetired {
+                requested: 1,
+                min_supported: 2
+            })
+        );
+        assert!(rolling_window
+            .check_admission(2)
+            .expect("epoch 2 in [2, 3]")
+            .is_some());
+        assert_eq!(
+            rolling_window
+                .check_admission(3)
+                .expect("epoch 3 in [2, 3]"),
+            None
+        );
+
+        // RuntimeCompatWindow::from_lookup enforces retired epoch floor >= 2 and supports 'none'
+        assert!(RuntimeCompatWindow::from_lookup(|k| match k {
+            "EDGE_RUNTIME_MIN_COMPAT_EPOCH" => Some("1"),
+            _ => None,
+        })
+        .is_err());
+        assert_eq!(
+            RuntimeCompatWindow::from_lookup(|k| match k {
+                "EDGE_RUNTIME_MIN_COMPAT_EPOCH" => Some("2"),
+                "EDGE_RUNTIME_MAX_COMPAT_EPOCH" => Some("2"),
+                "EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH" => Some("none"),
+                _ => None,
+            }),
+            Ok(RuntimeCompatWindow {
+                min_supported_epoch: 2,
+                max_supported_epoch: 2,
+                deprecated_below_epoch: 0,
+            })
+        );
 
         // Third concurrent request from noisy-neighbor tenant-a is rejected (429),
         // while tenant-b can still admit!
@@ -1257,6 +1315,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unauth_dispatch.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 0b. /internal/runtime-compat advertises floor 2 & active supported_flags, and Epoch 1 dispatch returns 503 COMPAT_EPOCH_RETIRED
+        let compat_desc: Value = client
+            .get(format!("{sup_base}/internal/runtime-compat"))
+            .header("x-supacloud-internal-auth", dispatch_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(compat_desc["schema"], "supacloud.edge-runtime-compat.v1");
+        assert_eq!(compat_desc["min_supported_epoch"], 2);
+        assert_eq!(compat_desc["max_supported_epoch"], 2);
+        assert_eq!(compat_desc["current_epoch"], 2);
+        assert_eq!(
+            compat_desc["supported_flags"],
+            json!(EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS)
+        );
+
+        let retired_dispatch = client
+            .get(format!("{sup_base}/dispatch/pylvwssudhwghrgmdbyn/health"))
+            .header("x-supacloud-internal-auth", dispatch_tok)
+            .header("x-supacloud-compat-epoch", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            retired_dispatch.status(),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let retired_body: Value = retired_dispatch.json().await.unwrap();
+        assert!(retired_body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("COMPAT_EPOCH_RETIRED"));
 
         // 1. Subpath dispatch: /dispatch/<ref>/nocr-lims-auth/login?mode=lims -> /functions/v1/nocr-lims-auth/login?mode=lims
         let sub_http_resp = client
