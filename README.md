@@ -192,8 +192,7 @@ declares modules, controllers, durable commands, jobs and static aspects;
 `@supacloud/compiler` enforces architecture fabrics (`SC1xxx`–`SC9xxx`) and
 emits zero-eval monomorphic factories, TypeBox AOT decoders, single-pass JSON
 serializers and typed clients; `@supacloud/host` runs compiled modules directly
-on native `Bun.serve` (`@supacloud/elysia` remains an optional Elysia 2
-compatibility adapter). Details live in
+on native `Bun.serve` with tiered `aotProfile` (`balanced` | `strict`) and optional Stage-2 binary derivation (`l1-balanced`, `l2-strict`, `l3-native-aot`). Details live in
 [static-aop.md](docs/architecture/static-aop.md) and
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
 
@@ -246,7 +245,7 @@ authentication and disk I/O.
 | --- | --- |
 | Repository vs releases | Merging to `main` is neither package publication nor production deployment (`合码≠上线`). `docker/self-host` runs a single GoTrue and Postrust container and does not prove multi-project Pigsty isolation. Gates 2–4 and HA require dated passes on a real host; see the [stable baseline](docs/self-hosted-stable-baseline.md). |
 | Pigsty & PostgreSQL baseline | Fresh installations pin Pigsty `v4.7.0` with PostgreSQL 19 (`PG_VERSION=19`). Follow the [PostgreSQL & Pigsty upgrade runbook](docs/postgres-major-upgrade.md) for in-place and major-version transitions. |
-| Deprecation & compatibility | Static toolchain deprecations (`SC9001`–`SC9009`), Edge Runtime compatibility epochs and zero-usage gateway switches follow the [compatibility and deprecation policy](docs/compatibility-and-deprecation-policy.md). |
+| Deprecation & compatibility | Version-gated compiler auto-retirements (`supacloud-compiler migrate --write` codemods for retired `SC9001`–`SC9009`), Edge Runtime compatibility epochs and zero-usage gateway switches follow the [compatibility and deprecation policy](docs/compatibility-and-deprecation-policy.md). |
 | Generated contracts | Upgrade `@supacloud/compiler`, `@supacloud/app`, `@supacloud/host`, `@supacloud/db` and generated artifacts together, and verify zero drift via `supacloud-compiler check`. |
 | Supabase clients and CLI | Compatibility covers documented and tested REST, Auth, Storage, Realtime, Functions and PGMQ workflows, not every Supabase Cloud commercial service. |
 | Standalone | In-process Standalone Auth is designed for local development and single-project deployments; use the Full Platform when an independent GoTrue runtime is required. |

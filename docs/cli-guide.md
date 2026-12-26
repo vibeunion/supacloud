@@ -52,6 +52,43 @@ supacloud secrets upsert --ref <project-ref> --from-env ORDER_SIGNING_KEY
 supacloud edge_functions deploy --ref <project-ref> --slug orders-api --path ./supabase/functions/orders-api --expected-active-version 1 --expected-activation-id <uuid>
 ```
 
+### Stage-2 Application Binary Derivation (`delivery_tier` & `derive-binary`)
+
+Compiled application HTTP/Worker releases default to `delivery_tier: "js-bundle"` (running the zero-eval Stage-1 `bundle/index.js` directly on `Bun.serve`). Projects can opt into node-local Stage-2 standalone binary derivation globally or per target in application runtime configuration:
+
+```json
+{
+  "delivery_tier": "l1-balanced",
+  "targets": [
+    {
+      "name": "api",
+      "kind": "api",
+      "hosts": ["orders-api.internal"],
+      "delivery_tier": "l2-strict"
+    }
+  ]
+}
+```
+
+| `delivery_tier` | Stage-2 `opsd` / `derive-binary` Behavior |
+| --- | --- |
+| `js-bundle` (default) | Executes Stage-1 `bundle/index.js` directly without binary compilation |
+| `l1-balanced` | Compiles `--compile --bytecode --trim --format=esm` (JSC bytecode cache + FTL JIT) |
+| `l2-strict` | Compiles `--compile --bytecode --trim --format=esm --define __SUPACLOUD_PURE_AOT__=true` (zero TypeBox fallback runtime) |
+| `l3-native-aot` | Same-ABI host only: compiles `--compile --aot --trim --define __SUPACLOUD_PURE_AOT__=true`, preferring verified `bundle/index.aot.ts` (emitted under `aotProfile: "strict"`) with SHA-256 fallback to `bundle/index.js` |
+
+For local or CI verification of an immutable Stage-1 bundle before upload:
+
+```bash
+bunx supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.js \
+  --expected-sha256 <64-hex-sha256> \
+  --out ./dist/orders-api \
+  --tier l2-strict \
+  --json
+```
+
+See [Tiered AOT Governance](architecture/tiered-aot-governance.md).
+
 ## 5. Multi-Application Monorepo Map (`supacloud.workspace.json`)
 
 Repositories building multiple applications declare a single root `supacloud.workspace.json` (`schema: "supacloud.workspace.v1"`):

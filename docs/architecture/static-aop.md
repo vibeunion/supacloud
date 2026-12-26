@@ -6,7 +6,7 @@
 
 ## 设计基准
 
-SupaCloud 应用工程栈固定采用四项互补参考：**编译期分析与直调代码生成参考 Micronaut，编译期策略织入与架构门禁参考 Metalama，业务模块组织参考 NestJS，构造器依赖注入语义参考 Angular**。HTTP 与 Worker 运行期默认由零 Elysia 依赖的原生 `Bun.serve` 宿主 `@supacloud/host` 承载，`@supacloud/elysia` 仅作为可选 Elysia 2 兼容适配器保留。
+SupaCloud 应用工程栈固定采用四项互补参考：**编译期分析与直调代码生成参考 Micronaut，编译期策略织入与架构门禁参考 Metalama，业务模块组织参考 NestJS，构造器依赖注入语义参考 Angular**。HTTP 与 Worker 运行期统一由零 Elysia 依赖的原生 `Bun.serve` 宿主 `@supacloud/host` 承载（旧 `@supacloud/elysia` 兼容层已物理退役，可通过 `supacloud-compiler migrate --write` 自动迁移）。
 
 ### 双层静态代码生成准则
 
@@ -41,7 +41,7 @@ Bun Standalone 默认字节码模式（`--compile --bytecode --trim --format=esm
 
 ## 单一业务写入与治理边界
 
-HTTP 协议解析、TypeBox 请求/响应契约校验与状态码映射由 `@supacloud/host`（或兼容层 `@supacloud/elysia`）负责；业务权限重验、四态幂等回执、PostgreSQL 单一事务与持久化审计统一归属 `@Command` 持久化适配器。
+HTTP 协议解析、TypeBox 请求/响应契约校验与状态码映射由 `@supacloud/host` 统一负责；业务权限重验、四态幂等回执、PostgreSQL 单一事务与持久化审计统一归属 `@Command` 持久化适配器。
 
 ```text
 HTTP / Worker / 可信 CLI

@@ -952,7 +952,7 @@ silently overwriting OpenAPI operations.
 ### Hidden Route Documentation
 
 Use `data: { openapi: { hide: true } }` to retain an endpoint at runtime while
-excluding it from generated OpenAPI and the Elysia Swagger view. Its compiled
+excluding it from generated OpenAPI and the `@supacloud/host` OpenAPI documentation view. Its compiled
 descriptor, contract manifest and client remain available. This is documentation
 metadata, not an authorization boundary.
 
@@ -960,6 +960,34 @@ metadata, not an authorization boundary.
 
 When `supacloud.config.ts` declares `envSchema`, the compiler emits `generated/client-env.ts` (`loadSupacloudRuntimeConfig()` and `readClientEnv()` with `/_supacloud/runtime-config.json` overlay priority) and `generated/vite-env.d.ts`, enforcing `SC4246` (no scattered `import.meta.env` reads), `SC4247` (no bare CJS default imports in client/Svelte modules), and `SC4248` (`vite-env.d.ts` drift check). Pair frontend builds with `supacloudVitePlugin` from `@supacloud/compiler/vite` to unify `define` bindings, enforce dev/build byte-parity for `/llms.txt` and `/.well-known/model-context.json`, fail on unlisted bundler warnings, and cap per-chunk JS size. See [Frontend Hosting](../../docs/frontend-hosting.md).
 
+
+## Tiered AOT Governance (`aotProfile`) & Stage-2 `derive-binary`
+
+`@supacloud/compiler` targets pure `"bun-native"` (`@supacloud/host`) exclusively and exposes two compile-time AOT governance profiles in `supacloud.config.ts`:
+
+```ts
+import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  aotProfile: "strict", // "balanced" (L1 default) | "strict" (L2 Pure-AOT)
+  governance: "standard",
+});
+```
+
+- **`aotProfile: "balanced"` (L1 default)**: Emits monomorphic TypeBox `Code()` validators, HTTP parameter/query decoders, and single-pass JSON response serializers (`omitRuntimeSchemas: true`, `warnOnAotFallback: true`). Routes with dynamic schemas fall back per-route to zero-eval `typebox/value` with an `SC4102` warning.
+- **`aotProfile: "strict"` (L2 Pure-AOT)**: Enforces `requireStaticAot: true` (`SC4101`/`SC4102` become errors), defines `__SUPACLOUD_PURE_AOT__=true` during Stage-1 bundling to tree-shake runtime TypeBox fallbacks, and emits a type-preserving `bundle/index.aot.ts` artifact inside the `DeliveryObject`.
+
+Derive verified Stage-2 standalone binaries in CI or host-local sandboxes via `derive-binary`:
+
+```sh
+supacloud-compiler derive-binary <bundlePath> \
+  --expected-sha256 <64-hex-sha256> \
+  --out <outfile> \
+  --tier <l1-balanced|l2-strict|l3-native-aot> \
+  [--json]
+```
+
+See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## License
 
