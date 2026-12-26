@@ -94,7 +94,7 @@ test('verification-only dependency targets preserve the old extra build contract
   const find=(alias)=>Object.values(w.projects).find(p=>p.root===`packages/${alias}`);
   assert.deepEqual(verificationTargets(w,find('db')).slice(1).map(x=>x.projects[0]),['@supacloud/commands','@supacloud/compiler','@supacloud/cli','@supacloud/testing']);
   assert.equal(verificationTargets(w,find('compiler'))[1].projects[0],'@supacloud/contracts');
-  assert.equal(verificationTargets(w,find('elysia'))[1].projects[0],'@supacloud/js');
+  assert.equal(verificationTargets(w,find('host'))[1].projects[0],'@supacloud/js');
   assert.ok(!taskPlan(w,find('db'))['repo-build'].dependsOn.some(x=>x.target==='repo-verify-prepare'));
 });
 test('compiler lifecycle rebuilds cannot overlap shared-output consumers', () => {
@@ -115,7 +115,7 @@ test('all legacy consumer preparation closures preserve their previous artifact 
   const original={
     'supacloud-js':['compiler','contracts','db','delivery','query'],
     app:['contracts'],compiler:['contracts','db','delivery','query'],db:['contracts','commands','delivery','compiler','db','app','host'],
-    commands:['contracts'],'app-svelte':['contracts','query'],elysia:['contracts','commands','delivery','compiler','db','app','host','supacloud-js','query'],
+    commands:['contracts'],'app-svelte':['contracts','query'],host:['contracts','commands','delivery','compiler','db','app','supacloud-js','query'],
   };
   const find=alias=>Object.values(w.projects).find(p=>p.root===`packages/${alias}`);
   // @supacloud/db verification builds @supacloud/compiler because db tests import compiler source

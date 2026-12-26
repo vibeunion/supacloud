@@ -227,7 +227,7 @@ mod tests {
             serde_json::to_vec(&json!({
                 "version": "8",
                 "verify_jwt": true,
-                "framework": "elysia",
+                "framework": "hono",
                 "bytecode": "off"
             }))
             .unwrap(),
@@ -278,7 +278,7 @@ mod tests {
         );
         assert_eq!(
             written["members"]["web"]["config"]["framework"],
-            json!("elysia")
+            json!("hono")
         );
         assert_eq!(written["members"]["web"]["config"]["version"], json!("8"));
         assert_eq!(

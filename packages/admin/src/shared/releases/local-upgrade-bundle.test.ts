@@ -22,7 +22,6 @@ import {
     type LocalUpgradeFile,
 } from "./local-upgrade-bundle";
 import {
-    LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_BUNDLE_SIZE_LIMITS,
     releaseAssetNames,
 } from "@supacloud/delivery/release-manifest";
@@ -164,22 +163,7 @@ describe("local upgrade download trust boundary", () => {
             repository: "vibeunion/supacloud",
         } as never, digest)).toBe(`https://api.github.com/repos/vibeunion/supacloud/attestations/sha256:${digest}`);
 
-        const legacyTag = LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.tag;
-        const legacyRelease = parseGithubReleaseMetadata({
-            tag_name: legacyTag,
-            draft: false,
-            prerelease: false,
-            assets: [{
-                name: "SUPACLOUD-RELEASE.attestation.jsonl",
-                browser_download_url: `https://github.com/vibeunion/supacloud/releases/download/${legacyTag}/SUPACLOUD-RELEASE.attestation.jsonl`,
-            }],
-        }, legacyTag);
-        expect(manifestAttestationDownloadUrl(legacyRelease, {
-            repository: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository,
-        } as never, digest)).toBe(
-            `https://github.com/vibeunion/supacloud/releases/download/${legacyTag}/SUPACLOUD-RELEASE.attestation.jsonl`,
-        );
-        expect(() => manifestAttestationDownloadUrl(legacyRelease, {
+        expect(() => manifestAttestationDownloadUrl(currentRelease, {
             repository: "untrusted/supacloud",
         } as never, digest)).toThrow("not supported");
     });
@@ -349,26 +333,6 @@ describe("local upgrade download trust boundary", () => {
         expect(arguments_).toContain("--custom-trusted-root");
         expect(arguments_[arguments_.indexOf("--custom-trusted-root") + 1]).toBe(trustedRootPath);
         expect(arguments_.filter(argument => argument === "--custom-trusted-root")).toHaveLength(1);
-    });
-
-    test("binds the exact legacy Edge Runtime release to its pre-transfer attestation identity", () => {
-        const arguments_ = githubAttestationVerificationArguments({
-            artifactPath: "/bundle/SUPACLOUD-RELEASE.json",
-            bundlePath: "/bundle/SUPACLOUD-RELEASE.attestation.jsonl",
-            trustedRootPath: "/private/trusted_root.jsonl",
-            manifest: {
-                repository: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository,
-                workflow: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow,
-                source: {
-                    ref: "refs/heads/main",
-                    commit: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.sourceCommit,
-                },
-            } as never,
-        });
-
-        expect(arguments_).toContain(LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository);
-        expect(arguments_).toContain(LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow);
-        expect(arguments_).toContain(LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.sourceCommit);
     });
 
     test("fails closed when the pinned local trusted root is missing, altered, linked, or too permissive", () => {

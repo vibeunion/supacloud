@@ -1,6 +1,6 @@
 /**
  * Zero-eval static HTTP `params`, `query`, `headers`, and `cookie` string-coercing
- * decoder codegen for `@supacloud/compiler`, `@supacloud/host`, and `@supacloud/elysia`.
+ * decoder codegen for `@supacloud/compiler` and `@supacloud/host`.
  *
  * Compiles object schemas declared with TypeBox (`Type.*`) or Elysia (`t.Numeric`,
  * `t.IntegerString`, `t.BooleanString`, `t.ArrayString`, `t.ObjectString`,

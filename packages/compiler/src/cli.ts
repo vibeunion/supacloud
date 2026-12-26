@@ -124,7 +124,7 @@ Usage:
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
   supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
-  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
+  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
   supacloud-compiler fix     <fix.json> [options]
@@ -390,15 +390,13 @@ async function run(): Promise<void> {
   if (command === "bundle-edge") {
     const entrypoint = args[1];
     if (!entrypoint || entrypoint.startsWith("-")) {
-      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --legacy-allow-eval, --json");
+      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --json");
     }
     let outfile: string | undefined;
     let slug: string | undefined;
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
-    let verifyZeroEval = true;
-    let usedLegacyAllowEval = false;
-    let bundleStrictDeprecations = false;
+    const verifyZeroEval = true;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -413,34 +411,11 @@ async function run(): Promise<void> {
       } else if (flag === "--minify") {
         minify = true;
       } else if (flag === "--verify-zero-eval") {
-        verifyZeroEval = true;
-      } else if (flag === "--legacy-allow-eval") {
-        verifyZeroEval = false;
-        usedLegacyAllowEval = true;
-      } else if (flag === "--strict-deprecations") {
-        bundleStrictDeprecations = true;
-      } else if (flag === "--no-strict-deprecations") {
-        bundleStrictDeprecations = false;
+        // Always enforced.
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
-      }
-    }
-    if (usedLegacyAllowEval) {
-      const entry = getDeprecationEntry("legacy-allow-eval-flag");
-      if (entry) {
-        const evaluation = evaluateDeprecationLifecycle(entry, {
-          ...(bundleStrictDeprecations ? { strictDeprecations: true } : {}),
-        });
-        const lifecycleNote = evaluation.stage === "auto-retired"
-          ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
-          : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
-        const message = `[${evaluation.severity}] ${entry.diagnosticCode} (${entry.errorCode}): ${entry.summary} ${lifecycleNote} ${entry.remediation}`;
-        if (evaluation.severity === "error") {
-          throw new Error(message);
-        }
-        console.error(message);
       }
     }
     const built = await bundleEdgeFunctionArtifact({

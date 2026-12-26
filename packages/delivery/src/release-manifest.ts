@@ -4,14 +4,6 @@ export const RELEASE_CHECKSUMS_NAME = "SHA256SUMS";
 export const RELEASE_REPOSITORY = "vibeunion/supacloud";
 export const RELEASE_SOURCE_REF = "refs/heads/main";
 export const RELEASE_SIGNER_WORKFLOW = `${RELEASE_REPOSITORY}/.github/workflows/release-please.yml`;
-export const LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY = {
-  repository: "zuohuadong/supacloud",
-  workflow: "zuohuadong/supacloud/.github/workflows/release-please.yml",
-  component: "edge-runtime",
-  version: "0.18.2",
-  tag: "edge-runtime-v0.18.2",
-  sourceCommit: "c6a3a87cf4e41e0f3dafadb018dd0c7d5b99b7d9",
-} as const;
 const MEBIBYTE = 1024 * 1024;
 
 export const RELEASE_BUNDLE_SIZE_LIMITS = {
@@ -73,12 +65,12 @@ export type ReleaseManifestArtifact = {
 
 export type ReleaseManifest = {
   schemaVersion: 1;
-  repository: typeof RELEASE_REPOSITORY | typeof LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository;
+  repository: typeof RELEASE_REPOSITORY;
   source: {
     ref: typeof RELEASE_SOURCE_REF;
     commit: string;
   };
-  workflow: typeof RELEASE_SIGNER_WORKFLOW | typeof LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow;
+  workflow: typeof RELEASE_SIGNER_WORKFLOW;
   release: {
     component: ReleaseComponent;
     version: string;
@@ -205,19 +197,6 @@ function parseIdentity(
     return {
       repository: RELEASE_REPOSITORY,
       workflow: RELEASE_SIGNER_WORKFLOW,
-    };
-  }
-  if (
-    manifest["repository"] === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository
-    && manifest["workflow"] === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow
-    && release.component === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.component
-    && release.version === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.version
-    && release.tag === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.tag
-    && source.commit === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.sourceCommit
-  ) {
-    return {
-      repository: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository,
-      workflow: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow,
     };
   }
   throw new Error("Release manifest identity is invalid");

@@ -338,8 +338,6 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   headers?: Schemas["headers"] extends TSchema ? Schemas["headers"] : unknown;
   /** TypeBox schema for request cookies. */
   cookie?: Schemas["cookie"] extends TSchema ? Schemas["cookie"] : unknown;
-  /** @deprecated Use `responses` with an explicit HTTP status map. */
-  response?: Schemas["response"] extends TSchema ? Schemas["response"] : unknown;
   /** TypeBox schemas keyed by the HTTP response status code. */
   responses?: Schemas["responses"] extends Readonly<Record<string | number, unknown>>
     ? Schemas["responses"] : Readonly<Record<string | number, unknown>>;
@@ -862,13 +860,25 @@ export const Delete = createRouteDecorator("DELETE");
 export const Head = createRouteDecorator("HEAD");
 export const Options = createRouteDecorator("OPTIONS");
 
+export type SseRouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> =
+  RouteOptions<Schemas> & {
+    /** Shorthand alias for `sse` on `@Sse(...)` streaming routes. */
+    response?: RouteOptions<Schemas>["sse"];
+  };
+
+export type NdjsonRouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> =
+  RouteOptions<Schemas> & {
+    /** Shorthand alias for `ndjson` on `@Ndjson(...)` streaming routes. */
+    response?: RouteOptions<Schemas>["ndjson"];
+  };
+
 /**
  * Declares a strongly-typed Server-Sent Events (`GET`, `text/event-stream`) route.
  * Accepts `{ sse: EventChunkSchema | EventSchemaMap }` (or `{ response: EventChunkSchema }` shorthand).
  */
 export function Sse<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
   path = "/",
-  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+  options: SseRouteOptions<Schemas> = {} as SseRouteOptions<Schemas>,
 ): MethodDecorator {
   if (
     options.sse === undefined
@@ -879,7 +889,8 @@ export function Sse<const Schemas extends RouteContractSchemas = RouteContractSc
     const { response, ...rest } = options;
     return Get(path, { ...rest, sse: response } as RouteOptions<Schemas>);
   }
-  return Get(path, options);
+  const { response: _ignored, ...rest } = options;
+  return Get(path, rest as RouteOptions<Schemas>);
 }
 
 /**
@@ -888,7 +899,7 @@ export function Sse<const Schemas extends RouteContractSchemas = RouteContractSc
  */
 export function Ndjson<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
   path = "/",
-  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+  options: NdjsonRouteOptions<Schemas> = {} as NdjsonRouteOptions<Schemas>,
 ): MethodDecorator {
   if (
     options.ndjson === undefined
@@ -899,7 +910,8 @@ export function Ndjson<const Schemas extends RouteContractSchemas = RouteContrac
     const { response, ...rest } = options;
     return Get(path, { ...rest, ndjson: response } as RouteOptions<Schemas>);
   }
-  return Get(path, options);
+  const { response: _ignored, ...rest } = options;
+  return Get(path, rest as RouteOptions<Schemas>);
 }
 
 /**

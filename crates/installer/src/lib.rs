@@ -10,7 +10,7 @@ pub use install_plan::{
     StorageBackendKind, DEFAULT_PIGSTY_PG_MAJOR, MIN_SUPPORTED_PG_MAJOR,
 };
 pub use pg_tune_and_entrypoint::{
-    compute_pg18_autotune_plan, consume_legacy_secret_migration_file,
+    compute_pg18_autotune_plan,
     detect_host_ram_mib_from_meminfo, Pg18AutotunePlan, PgGucSetting,
 };
 pub use switch_and_units::{

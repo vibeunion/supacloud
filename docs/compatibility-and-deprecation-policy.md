@@ -17,7 +17,7 @@ Every compatibility bridge must declare:
 | --- | --- | --- | --- |
 | `@supacloud/app` & `@supacloud/compiler` | JSDoc `@deprecated` + `SC9xxx` compiler diagnostic (`DEPRECATION_REGISTRY`) | **Version-gated auto-retirement**: `warn` during `[introducedIn, removeIn)`; automatically escalates to `error` once `@supacloud/compiler` reaches `removeIn` (or immediately under `--strict-deprecations`). CI gate `findOverdueDeprecations()` fails until overdue shims are physically removed. | At least 1 full minor warning window before `removeIn` |
 | Edge Runtime (`supacloud.edge-runtime-compat.v1`) | `deprecationStatus: "deprecated"` and `deprecation_warning` on `/check`, `/config`, and function list endpoints | **2-Epoch sliding window `[N-1, N]`**: releasing Epoch `N+1` advances the default host floor to `N` (`COMPAT_EPOCH_RETIRED` / HTTP 503 for `< min`), while operators can still override `EDGE_RUNTIME_MIN_COMPAT_EPOCH` during rollout. | At most 1 previous Epoch |
-| Gateway, Secrets, and Storage (`API keys`, `supa-<ref>`, `enc:v1:`) | Prometheus usage counters (e.g. `supacloud_legacy_api_key_uses_total`) + idempotent `--dry-run` scanners | **Zero-usage operator switch**: no wall-clock auto-expiry; retire after observing zero legacy traffic/files across a full client/job cycle via explicit switch (e.g. `SUPACLOUD_LEGACY_API_KEYS_ENABLED=false`) or migration script (`scripts/migrate_storage_tenant_prefix.sh --apply`). | Operator-controlled, zero silent outages |
+| Gateway, Secrets, and Storage (`API keys`, `supa-<ref>`, `enc:v1:`) | Prometheus usage counters (e.g. `supacloud_legacy_api_key_uses_total`) + idempotent `--dry-run` scanners | **Zero-usage operator switch**: no wall-clock auto-expiry; retire after observing zero legacy traffic/files across a full client/job cycle via explicit switch (e.g. `SUPACLOUD_LEGACY_API_KEYS_ENABLED=false`). | Operator-controlled, zero silent outages |
 | External Protocols (`Realtime`, `MCP`, `GraphQL`) | Frozen upstream compatibility anchor | Fail-closed (`400`/`503`) for unsupported protocol versions; no silent downgrade. | No legacy protocol emulation |
 
 ## Compiler Auto-Retirement (`SC9xxx`)
@@ -92,6 +92,5 @@ supacloud-compiler check --strict-deprecations
 - `@supacloud/worker` `QueueWorkerOptions.retryLimit` -> configure `policy.maxRetries`.
 
 ### Control-Plane HTTP & Host CLI
-- `GET`/`PUT /v1/projects/{ref}/egress-policy` return RFC 8594 `Deprecation: true`, `Link: <.../egress-policies>; rel="successor-version"`, and `Warning` headers (`edge-runtime` now calls `/egress-policies` directly).
-- `GET`/`PATCH /v1/projects/{ref}/config/auth` return RFC 8594 `Deprecation: true`, `Link: <.../auth/config>; rel="successor-version"`, and `Warning` headers.
+- Retired `GET`/`PUT /v1/projects/{ref}/egress-policy` and `GET`/`PATCH /v1/projects/{ref}/config/auth` compatibility routes have been physically removed in favor of `/v1/projects/{ref}/egress-policies` and `/v1/projects/{ref}/auth/config`.
 - `supacloud-platformd` legacy flags `--server` and `--role` / `--role=<val>` emit `[deprecated]` warnings on `stderr` when stripped.

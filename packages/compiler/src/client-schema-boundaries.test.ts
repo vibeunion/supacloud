@@ -69,7 +69,7 @@ test("compile and check report the same diagnostic and strict compilation preser
         'import { Type } from "typebox";',
         'export const Result = Type.Object({ id: Type.String() });',
         '@Controller("/items")',
-        'export class ItemsController { @Get("", { response: Result }) list() { return { id: "1" }; } }',
+        'export class ItemsController { @Get("", { responses: { 200: Result } }) list() { return { id: "1" }; } }',
         '@Module({ name: "items", controllers: [ItemsController] })',
         'export class ItemsModule {}',
       ].join("\n"),

@@ -37,7 +37,7 @@ test("lists missing declarations including inherited path and handler bindings",
 test("declared contracts have no missing-schema diagnostic without claiming runtime coverage", () => {
   const declared = structuredClone(graph);
   Object.assign(declared.modules[0]!.controllers[0]!.routes[0]!, {
-    body: "Input", params: "Params", query: "Query", response: "Result",
+    body: "Input", params: "Params", query: "Query", responses: { "200": "Result" },
   });
   expect(validateRouteContracts(declared)).toEqual([]);
   expect(inspectRouteContracts(declared)[0]).not.toHaveProperty("runtimeValidated");
@@ -59,7 +59,7 @@ test("binary/stream declarations require transport evidence, not a JSON schema",
 test("opaque schemas and unclassified native responses cannot satisfy strict contracts", () => {
   const declared = structuredClone(graph);
   Object.assign(declared.modules[0]!.controllers[0]!.routes[0]!, {
-    body: "Input", params: "Params", query: "Query", response: "Result",
+    body: "Input", params: "Params", query: "Query", responses: { "200": "Result" },
     schemaKinds: { body: "opaque", response: "opaque" },
   });
   expect(validateRouteContracts(declared)).toContainEqual(
@@ -77,7 +77,7 @@ test("domain and native transports require evidence without pretending it is ver
   const declared = structuredClone(graph);
   const route = declared.modules[0]!.controllers[0]!.routes[0]!;
   Object.assign(route, {
-    body: "Input", params: "Params", query: "Query", response: "Result",
+    body: "Input", params: "Params", query: "Query", responses: { "200": "Result" },
     contract: { body: "domain", response: "native-json" },
   });
   expect(validateRouteContracts(declared)).toContainEqual(
@@ -94,7 +94,7 @@ test("config policy reaches compile/check and invalidates a prior incremental re
     await writeFixtureProject(rootDir, {
       ...GOOD_PROJECT_FILES,
       "src/features/case/case.controller.ts": GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]!
-        .replace("    response: AcceptResult,\n", ""),
+        .replace("    responses: { 200: AcceptResult },\n", ""),
     });
     const options = compileOptionsFromConfig({
       root: ".", outDir: "generated", strict: false, requireRouteContracts: true,

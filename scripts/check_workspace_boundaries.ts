@@ -264,7 +264,6 @@ export async function checkAgentStructuralGuardrails(
   // 2. createApplication options must never expose an `injector` field
   for (const [relPath, iface] of [
     ["packages/host/src/bun-native.ts", "BunNativeApplicationOptions"],
-    ["packages/elysia/src/index.ts", "ApplicationOptions"],
   ] as const) {
     const fullPath = join(repoRoot, relPath);
     if (!(await fileExists(fullPath))) continue;

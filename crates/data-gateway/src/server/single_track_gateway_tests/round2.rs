@@ -616,7 +616,7 @@ async fn security_regression_s3_sigv4_fail_closed_db_dev_sessions_tail_and_signe
 async fn legacy_supa_prefix_fallback_and_shared_s3_bucket_cross_tenant_isolation_work() {
     use dashmap::DashMap;
 
-    // Part A: Legacy `supa-<ref>` filesystem fallback (list, download, move -> supacloud-<ref>)
+    // Part A: Retired `supa-<ref>` filesystem prefix is ignored; only `supacloud-<ref>` is served
     let tmp_fs = TempDir::new().unwrap();
     let mount = tmp_fs.path().join("fs-storage");
     let legacy_dir = mount.join(format!("supa-{PROJECT}/avatars/legacy"));
@@ -641,44 +641,9 @@ async fn legacy_supa_prefix_fallback_and_shared_s3_bucket_cross_tenant_isolation
         .send()
         .await
         .unwrap();
-    assert_eq!(legacy_dl.status(), StatusCode::OK);
-    assert_eq!(legacy_dl.text().await.unwrap(), "from-legacy-supa");
+    assert_eq!(legacy_dl.status(), StatusCode::NOT_FOUND);
 
-    let listed: Vec<Value> = client
-        .post(format!("{fs_gw}/storage/v1/object/list/avatars"))
-        .header("x-supacloud-project-ref", PROJECT)
-        .header("apikey", "sb_publishable_demo")
-        .json(&json!({ "prefix": "legacy" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(listed.iter().any(|i| i["name"] == "old-avatar.txt"));
-
-    let moved = client
-        .post(format!("{fs_gw}/storage/v1/object/move"))
-        .header("x-supacloud-project-ref", PROJECT)
-        .header("apikey", "sb_publishable_demo")
-        .json(&json!({
-            "bucketId": "avatars",
-            "sourceKey": "legacy/old-avatar.txt",
-            "destinationKey": "legacy/migrated-avatar.txt"
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(moved.status(), StatusCode::OK);
-    assert!(!legacy_dir.join("old-avatar.txt").exists());
-    assert!(mount
-        .join(format!(
-            "supacloud-{PROJECT}/avatars/legacy/migrated-avatar.txt"
-        ))
-        .exists());
-
-    // Part B: Mock S3 server testing (1) shared S3 bucket (`aorist`) cross-tenant isolation
-    // and (2) JuiceFS S3 Gateway per-tenant `supacloud-<ref>` bucket creation + `supa-<ref>` fallback.
+    // and (2) JuiceFS S3 Gateway per-tenant `supacloud-<ref>` bucket creation without `supa-<ref>` fallback.
     let s3_buckets: Arc<DashMap<String, ()>> = Arc::new(DashMap::new());
     let s3_objects: Arc<DashMap<String, axum::body::Bytes>> = Arc::new(DashMap::new());
     s3_buckets.insert("aorist".to_owned(), ());
@@ -880,8 +845,7 @@ async fn legacy_supa_prefix_fallback_and_shared_s3_bucket_cross_tenant_isolation
         .send()
         .await
         .unwrap();
-    assert_eq!(jfs_legacy.status(), StatusCode::OK);
-    assert_eq!(jfs_legacy.text().await.unwrap(), "juicefs-legacy-s3-object");
+    assert_eq!(jfs_legacy.status(), StatusCode::NOT_FOUND);
 
     let jfs_new = client
         .post(format!(

@@ -3,7 +3,6 @@ import {
   compareApprovalOutcome,
   createApprovalModel,
   type ApprovalDefinition,
-  type ApprovalEvaluation,
   type ApprovalSnapshot,
   type ApprovalGuard,
   ApprovalContractError,
@@ -13,19 +12,6 @@ import {
   runApprovalShadow,
   type ApprovalShadowMetric,
 } from '../src/index.js';
-import { observeExampleIntakeReceipt, observeExampleReportReceipt } from '../src/example.js';
-import {
-  createExampleIntakeModel,
-  createExampleReportModel,
-  intakeDefinition,
-  reportDefinition,
-  type IntakeEvent,
-  type IntakeFacts,
-  type IntakeState,
-  type ReportEvent,
-  type ReportFacts,
-  type ReportState,
-} from '../examples/example-models.js';
 
 const definition = {
   key: 'example.approval',
@@ -190,147 +176,6 @@ describe('shadow comparison, not execution', () => {
   });
 });
 
-function facts(event: string): IntakeFacts {
-  return {
-    tenantId: 'tenant-a', entityId: 'entity-1', rowVersion: 7,
-    actor: { kind: 'human', id: 'member-1', tenantId: 'tenant-a', active: true, roles: ['example_admin'] },
-    authorization: {
-      actorId: 'member-1', tenantId: 'tenant-a', entityId: 'entity-1', event, allowed: true,
-    },
-    snapshotMatches: true, policyMode: 'manual', frozenPolicyVersion: 1, authorizedPolicyVersion: 1,
-  };
-}
-
-function reportFacts(event: ReportEvent): ReportFacts {
-  return {
-    ...facts(event), contributors: [], latestTechnical: null, approvedTechnicalReviewerIds: [],
-    qualityApproval: null, reviewRound: 1, signatureReady: true, rejectionReason: 'Needs correction',
-  };
-}
-
-function intake(state: IntakeState, event: IntakeEvent, context: IntakeFacts = facts(event)) {
-  return createExampleIntakeModel().evaluate({
-    snapshot: snapshot(intakeDefinition.key, state),
-    expectedRowVersion: 7, requestId: 'request-1', actorId: context.actor.id, event, context,
-  });
-}
-
-function report(state: ReportState, event: ReportEvent, context: ReportFacts = reportFacts(event)) {
-  return createExampleReportModel().evaluate({
-    snapshot: snapshot(reportDefinition.key, state),
-    expectedRowVersion: 7, requestId: 'request-1', actorId: context.actor.id, event, context,
-  });
-}
-
-function expectNext<S extends string>(result: ApprovalEvaluation<S>, state: S): void {
-  expect(result).toMatchObject({ kind: 'proposal', nextState: state });
-}
-
-describe('Example intake approval reference', () => {
-  test('submits frozen content, rejects to submitted, and can submit again', () => {
-    expectNext(intake('draft', 'submit'), 'pending_approval');
-    expectNext(intake('pending_approval', 'reject'), 'submitted');
-    expectNext(intake('submitted', 'submit'), 'pending_approval');
-    expectNext(intake('pending_approval', 'approve_manual'), 'confirmed');
-  });
-  test('does not invent a completed state for repeated approval or submission', () => {
-    expect(intake('confirmed', 'approve_manual').kind).toBe('blocked');
-    expect(intake('pending_approval', 'submit').kind).toBe('blocked');
-  });
-  test.each([
-    { snapshotMatches: false }, { rowVersion: 6 }, { entityId: 'entity-2' }, { tenantId: 'tenant-b' },
-  ])('rejects changed content or mismatched facts %#', patch => {
-    expect(intake('draft', 'submit', { ...facts('submit'), ...patch }).kind).toBe('blocked');
-  });
-  test('cannot reuse authorization for another event, actor, or tenant', () => {
-    const base = facts('approve_manual');
-    for (const patch of [
-      { event: 'submit' }, { actorId: 'other' }, { tenantId: 'other' },
-      { entityId: 'other' }, { allowed: false },
-    ]) {
-      expect(intake('pending_approval', 'approve_manual', {
-        ...base, authorization: { ...base.authorization, ...patch },
-      }).kind).toBe('blocked');
-    }
-  });
-  test('automatic approval needs a system actor and the frozen policy version', () => {
-    const base = facts('approve_automatic');
-    const system: IntakeFacts = {
-      ...base, policyMode: 'automatic', actor: { ...base.actor, kind: 'system', roles: [] },
-    };
-    expectNext(intake('pending_approval', 'approve_automatic', system), 'confirmed');
-    expect(intake('pending_approval', 'approve_automatic', base).kind).toBe('blocked');
-    expect(intake('pending_approval', 'approve_automatic', {
-      ...system, authorizedPolicyVersion: 2,
-    }).kind).toBe('blocked');
-    expect(intake('pending_approval', 'approve_automatic', {
-      ...system, policyMode: 'manual',
-    }).kind).toBe('blocked');
-    expect(system.actor.kind).toBe('system');
-  });
-});
-
-describe('Example formal report reference', () => {
-  const technical = { decision: 'approve' as const, reviewerId: 'technical-reviewer' };
-  test('technical, quality, and signing are separate stages', () => {
-    expectNext(report('drafting', 'submit'), 'internal_technical');
-    expectNext(report('internal_technical', 'technical_approve'), 'internal_quality');
-    expectNext(report('internal_quality', 'quality_approve', {
-      ...reportFacts('quality_approve'), latestTechnical: technical,
-    }), 'signing');
-    expect(report('internal_quality', 'sign').kind).toBe('blocked');
-  });
-  test('quality return retains technical approval and resubmits directly to quality', () => {
-    expectNext(report('internal_quality', 'quality_reject', {
-      ...reportFacts('quality_reject'), latestTechnical: technical,
-    }), 'drafting');
-    expectNext(report('drafting', 'submit', {
-      ...reportFacts('submit'), latestTechnical: technical, reviewRound: 2,
-    }), 'internal_quality');
-    expectNext(report('drafting', 'submit', {
-      ...reportFacts('submit'), latestTechnical: { ...technical, decision: 'reject' },
-    }), 'internal_technical');
-  });
-  test('quality cannot be reviewed by a current or earlier approving technical reviewer', () => {
-    const base = { ...reportFacts('quality_approve'), latestTechnical: technical };
-    expect(report('internal_quality', 'quality_approve', {
-      ...base, latestTechnical: { ...technical, reviewerId: base.actor.id },
-    }).kind).toBe('blocked');
-    expect(report('internal_quality', 'quality_approve', {
-      ...base, approvedTechnicalReviewerIds: [base.actor.id],
-    }).kind).toBe('blocked');
-  });
-  test('reject requires a reason; contributors and inactive members cannot normally review', () => {
-    expect(report('internal_technical', 'technical_reject', {
-      ...reportFacts('technical_reject'), rejectionReason: ' ',
-    }).kind).toBe('blocked');
-    const base = reportFacts('technical_approve');
-    expect(report('internal_technical', 'technical_approve', {
-      ...base, contributors: [base.actor.id], actor: { ...base.actor, roles: ['technical_reviewer'] },
-    }).kind).toBe('blocked');
-    expect(report('internal_technical', 'technical_approve', {
-      ...base, actor: { ...base.actor, active: false },
-    }).kind).toBe('blocked');
-  });
-  test('signing requires explicit signer qualification, independent quality approval and current round', () => {
-    const base = reportFacts('sign');
-    const eligible: ReportFacts = {
-      ...base, actor: { ...base.actor, roles: ['authorized_signer'] },
-      latestTechnical: technical, qualityApproval: { reviewerId: 'quality-reviewer', round: 1 },
-    };
-    expectNext(report('signing', 'sign', eligible), 'signed');
-    for (const patch of [
-      { actor: { ...base.actor, roles: ['example_admin'] } },
-      { qualityApproval: { reviewerId: base.actor.id, round: 1 } },
-      { qualityApproval: { reviewerId: 'quality-reviewer', round: 0 } },
-      { signatureReady: false },
-      { latestTechnical: null },
-    ]) {
-      expect(report('signing', 'sign', { ...eligible, ...patch }).kind).toBe('blocked');
-    }
-  });
-});
-
 describe('production contract boundaries', () => {
   test('decodes input without coercion and rejects malformed or oversized definition data', () => {
     const decodeFacts = (value: unknown): { eligible: boolean } => {
@@ -476,79 +321,5 @@ describe('isolated shadow execution', () => {
     expect(executed).toBe(100);
     expect(new Set(results).size).toBe(100);
     expect(evaluator.evaluate(input())).toMatchObject({ kind: 'proposal', nextState: 'approved' });
-  });
-});
-
-describe('Example command receipt adapters', () => {
-  const entityId = '10000000-0000-4000-8000-000000000001';
-  const approvalId = '20000000-0000-4000-8000-000000000001';
-  const scope = {
-    tenantId: 'tenant-a', entityId, definitionVersion: '1', actorId: 'member-1',
-    requestId: '30000000-0000-4000-8000-000000000001',
-  };
-  const review = {
-    reportVersionId: entityId, rowVersion: 8, idempotent: false,
-    status: 'reviewing', reviewStage: 'signing', decision: 'approve',
-    signatureKind: null, signatureManifestChecksumSha256: null,
-  };
-
-  test('quality approval projects waiting for signing, never a completed signature', () => {
-    expect(observeExampleReportReceipt({
-      ...scope, command: 'report.internal_quality_decide', decision: 'approve',
-    }, review)).toMatchObject({ kind: 'committed', event: 'quality_approve', snapshot: { state: 'signing' } });
-  });
-
-  test('checks command, decision, entity, state and version together', () => {
-    for (const patch of [
-      { reportVersionId: approvalId }, { decision: 'reject' }, { reviewStage: 'signed' },
-      { rowVersion: '8' }, { rowVersion: Number.MAX_SAFE_INTEGER + 1 }, { idempotent: 'false' },
-      { status: 'signed' },
-    ]) {
-      expect(() => observeExampleReportReceipt({
-        ...scope, command: 'report.internal_quality_decide', decision: 'approve',
-      }, { ...review, ...patch })).toThrow(ApprovalContractError);
-    }
-  });
-
-  test('reject and resubmit preserve the actual report stage vocabulary', () => {
-    expect(observeExampleReportReceipt({
-      ...scope, command: 'report.internal_quality_decide', decision: 'reject',
-    }, { ...review, status: 'returned', reviewStage: 'drafting', decision: 'reject' }))
-      .toMatchObject({ event: 'quality_reject', snapshot: { state: 'drafting' } });
-    expect(observeExampleReportReceipt({ ...scope, command: 'report.submit_internal' }, {
-      reportVersionId: entityId, rowVersion: 9, status: 'internal_reviewing', reviewStage: 'internal_quality',
-    })).toMatchObject({ event: 'submit', snapshot: { state: 'internal_quality' } });
-  });
-
-  test('signed receipts need the expected signature kind and checksum', () => {
-    const signed = { ...review, status: 'signed', reviewStage: 'signed' };
-    expect(() => observeExampleReportReceipt({ ...scope, command: 'report.complete_internal' }, signed)).toThrow();
-    expect(observeExampleReportReceipt({ ...scope, command: 'report.complete_internal' }, {
-      ...signed, signatureKind: 'business_attestation', signatureManifestChecksumSha256: 'a'.repeat(64),
-    })).toMatchObject({ event: 'sign', snapshot: { state: 'signed' } });
-  });
-
-  test('intake rejects to submitted and binds the approval request identity', () => {
-    const receipt = {
-      orderId: entityId, approvalRequestId: approvalId, rowVersion: 8, idempotent: false,
-      status: 'submitted', decisionKind: 'manual',
-    };
-    const invocation = { ...scope, event: 'reject' as const, approvalRequestId: approvalId };
-    expect(observeExampleIntakeReceipt(invocation, receipt)).toMatchObject({
-      event: 'reject', snapshot: { state: 'submitted' },
-    });
-    expect(() => observeExampleIntakeReceipt({ ...invocation, approvalRequestId: entityId }, receipt)).toThrow();
-    expect(() => observeExampleIntakeReceipt({ ...scope, event: 'reject' }, receipt)).toThrow();
-  });
-
-  test('inline submit plus automatic approval is not falsely compared as a single transition', () => {
-    const receipt = {
-      orderId: entityId, approvalRequestId: approvalId, rowVersion: 9, idempotent: false,
-      status: 'confirmed', decisionKind: 'automatic',
-    };
-    expect(observeExampleIntakeReceipt({ ...scope, event: 'submit' }, receipt)).toEqual({ kind: 'unknown' });
-    expect(observeExampleIntakeReceipt({
-      ...scope, event: 'approve_automatic', approvalRequestId: approvalId,
-    }, receipt)).toMatchObject({ event: 'approve_automatic', snapshot: { state: 'confirmed' } });
   });
 });

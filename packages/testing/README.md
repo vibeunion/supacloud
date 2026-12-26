@@ -1,6 +1,6 @@
 # @supacloud/testing
 
-Dependency-free testing utilities for SupaCloud applications. Uses structural typing so it works cleanly with `@supacloud/app` modules, `@supacloud/host` (`Bun.serve` / Web Standard `fetch`), optional `@supacloud/elysia` adapters, and any PostgreSQL executor without coupling test helpers to runtime dependencies.
+Dependency-free testing utilities for SupaCloud applications. Uses structural typing so it works cleanly with `@supacloud/app` modules, `@supacloud/host` (`Bun.serve` / Web Standard `fetch`), and any PostgreSQL executor without coupling test helpers to runtime dependencies.
 
 ## 1. Provider Overrides (`createTestModule`)
 

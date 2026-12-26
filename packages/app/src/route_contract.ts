@@ -48,8 +48,6 @@ export interface RouteContractSchemas {
   query?: unknown | undefined;
   headers?: unknown | undefined;
   cookie?: unknown | undefined;
-  /** @deprecated Use `responses` with an explicit HTTP status map. */
-  response?: unknown | undefined;
   responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;
   /**
    * Static TypeBox schema (or `{ [eventName]: Schema }` discriminated map) for
@@ -111,7 +109,7 @@ export type RouteHandlerOutput<Schemas extends RouteContractSchemas = RouteContr
           | PreFlightEarlyReturn<Schemas>
         : Schemas["responses"] extends Readonly<Record<string | number, unknown>>
           ? RouteResponseMap<Schemas>[keyof RouteResponseMap<Schemas>]
-          : DecodeSchema<Schemas["response"]>;
+          : unknown;
 
 /** Function shape for handlers that consume the complete decoded route envelope. */
 export type RouteHandler<Schemas extends RouteContractSchemas = RouteContractSchemas> = (

@@ -43,7 +43,7 @@ test("immutable targets carry exact declared SQL and reject unsafe changes witho
       "src/features/health/health.module.ts": `import { Module, Controller, Get } from "../../runtime";
         export const HealthStatus = {type: "string"} as const;
         @Controller("/health") export class HealthController {
-          @Get("/", {response: HealthStatus}) status(): string {return "ready";}
+          @Get("/", {responses: { 200: HealthStatus }}) status(): string {return "ready";}
         }
         @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
       "migrations/001-schema.sql": sql,

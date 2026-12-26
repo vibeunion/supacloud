@@ -60,7 +60,6 @@ test("a config-file Command binding rule is enforced by both compile and check",
 test("CLI applies configured type safety instead of requiring a custom compilation script", async () => {
   const root = await fixture({
     root: "src", strict: true,
-    typeSafety: { scanProductionSource: true, noAnyInGenerated: true },
   });
   await writeFixtureProject(root, {
     "src/tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, types: [] } }),

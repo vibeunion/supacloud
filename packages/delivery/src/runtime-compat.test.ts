@@ -22,19 +22,27 @@ import {
 } from "./runtime-compat";
 
 describe("Edge Runtime compatibility epoch & flags contract", () => {
-  test("defaults omitted config to legacy epoch 1 so existing deployed Functions preserve behavior", () => {
+  test("defaults omitted config to current hardened epoch 2 and retires legacy epoch 1", () => {
     const resolved = resolveEdgeRuntimeCompat(undefined);
-    expect(resolved.compatEpoch).toBe(1);
+    expect(resolved.compatEpoch).toBe(2);
     expect(resolved.explicitEpoch).toBe(false);
     expect(resolved.compatFlags).toEqual([]);
     expect(resolved.resolvedFlags).toEqual({
-      strictFetchRedirectError: false,
-      strictFetchCacheMode: false,
-      strictResponseType: false,
+      strictFetchRedirectError: true,
+      strictFetchCacheMode: true,
+      strictResponseType: true,
     });
-    expect(resolved.deprecationStatus).toBe("deprecated");
-    expect(resolved.deprecationWarning).toContain("deprecated compat_epoch 1");
-    expect(resolved.fingerprint).toBe("e1-c0-r0-t0");
+    expect(resolved.deprecationStatus).toBe("current");
+    expect(resolved.deprecationWarning).toBeNull();
+    expect(resolved.fingerprint).toBe("e2-c1-r1-t1");
+
+    const retired = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 1 });
+    expect(retired.status).toBe("blocked-safely");
+    if (retired.status === "blocked-safely") {
+      expect(retired.code).toBe("COMPAT_EPOCH_RETIRED");
+      expect(retired.requestedEpoch).toBe(1);
+      expect(retired.minSupportedEpoch).toBe(2);
+    }
   });
 
   test("resolves epoch 2 hardened defaults and marks current status", () => {
@@ -51,21 +59,13 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
     expect(resolved.fingerprint).toBe("e2-c1-r1-t1");
   });
 
-  test("supports bidirectional flag opt-in on epoch 1 and targeted opt-out on epoch 2", () => {
-    const optInEpoch1 = resolveEdgeRuntimeCompat({
-      compat_epoch: 1,
-      compat_flags: ["strict_response_type", "strict_fetch_redirect_error"],
-    });
-    expect(optInEpoch1.compatFlags).toEqual([
-      "strict_fetch_redirect_error",
-      "strict_response_type",
-    ]);
-    expect(optInEpoch1.resolvedFlags).toEqual({
-      strictFetchRedirectError: true,
-      strictFetchCacheMode: false,
-      strictResponseType: true,
-    });
-    expect(optInEpoch1.fingerprint).toBe("e1-c0-r1-t1");
+  test("supports targeted flag opt-out on epoch 2 while rejecting retired epoch 1", () => {
+    expect(() =>
+      resolveEdgeRuntimeCompat({
+        compat_epoch: 1,
+        compat_flags: ["strict_response_type", "strict_fetch_redirect_error"],
+      }),
+    ).toThrow(EdgeRuntimeCompatError);
 
     const optOutEpoch2 = resolveEdgeRuntimeCompat({
       compat_epoch: 2,
@@ -123,7 +123,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       code: "COMPAT_EPOCH_TOO_NEW",
       message: expect.stringContaining("exceeds this Edge Runtime host maximum (2)"),
       requestedEpoch: 3,
-      minSupportedEpoch: 1,
+      minSupportedEpoch: 2,
       maxSupportedEpoch: 2,
     });
   });
@@ -148,7 +148,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   test("derives [N-1, N] 2-epoch sliding window so advancing currentEpoch auto-retires older epochs", () => {
     expect(EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS).toBe(2);
     expect(deriveEdgeRuntimeCompatSlidingWindow(2)).toEqual({
-      minSupportedEpoch: 1,
+      minSupportedEpoch: 2,
       maxSupportedEpoch: 2,
       currentEpoch: 2,
       deprecatedBelowEpoch: 2,
@@ -178,6 +178,11 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   test("rejects host windows that advertise unimplemented future epochs", () => {
     expect(() => resolveEdgeRuntimeCompatWindow({
       minSupportedEpoch: 1,
+      maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+      currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+    })).toThrow(/retired epoch floor/);
+    expect(() => resolveEdgeRuntimeCompatWindow({
+      minSupportedEpoch: 2,
       maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
       currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
     })).toThrow(/cannot exceed this Edge Runtime implementation/);
@@ -188,12 +193,12 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
 
   test("parses host window from environment and round-trips host descriptor", () => {
     const window = edgeRuntimeCompatWindowFromEnv({
-      EDGE_RUNTIME_MIN_COMPAT_EPOCH: "1",
+      EDGE_RUNTIME_MIN_COMPAT_EPOCH: "2",
       EDGE_RUNTIME_MAX_COMPAT_EPOCH: "2",
       EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH: "none",
     });
     expect(window).toEqual({
-      minSupportedEpoch: 1,
+      minSupportedEpoch: 2,
       maxSupportedEpoch: 2,
       currentEpoch: 2,
       deprecatedBelowEpoch: null,
@@ -201,7 +206,7 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
     const descriptor = buildEdgeRuntimeHostCompatDescriptor(window);
     expect(descriptor).toEqual({
       schema: EDGE_RUNTIME_COMPAT_SCHEMA,
-      min_supported_epoch: 1,
+      min_supported_epoch: 2,
       max_supported_epoch: 2,
       current_epoch: 2,
       deprecated_below_epoch: null,

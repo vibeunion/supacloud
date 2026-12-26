@@ -2383,8 +2383,7 @@ export async function resolveDefaultAspects(
             || (route.query !== undefined && route.schemaKinds?.query !== "opaque")
             || Boolean(boundCommand?.input),
           hasResponseSchema:
-            (route.response !== undefined && route.schemaKinds?.response !== "opaque")
-            || (route.responses !== undefined && Object.keys(route.responses).length > 0)
+            (route.responses !== undefined && Object.keys(route.responses).length > 0 && route.schemaKinds?.response !== "opaque")
             || (route.sse !== undefined && route.schemaKinds?.sse !== "opaque")
             || (route.ndjson !== undefined && route.schemaKinds?.ndjson !== "opaque"),
           hasAudit: Boolean(

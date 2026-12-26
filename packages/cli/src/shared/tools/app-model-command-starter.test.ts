@@ -12,7 +12,7 @@ import {
   createDeliveryPlan, parseDeliveryOptions, renderApplication, type ApplicationGraph,
 } from "@supacloud/compiler";
 import { COMMAND_RECEIPT_SQL as DATABASE_COMMAND_RECEIPT_SQL } from "@supacloud/db";
-import { compileModel } from "@supacloud/db/model";
+import { compileModel } from "@supacloud/db-zenstack/model";
 import { databaseSources } from "@supacloud/db/source-contracts";
 
 const repo = resolve(import.meta.dir, "../../../../..");

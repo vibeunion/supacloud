@@ -51,7 +51,7 @@ try {
   const manifestPath = join(project, "package.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const packages: Record<string, string> = {};
-  for (const name of ["app", "compiler", "elysia"]) {
+  for (const name of ["app", "compiler", "host"]) {
     const directory = join(repo, "packages", name);
     await run(bun("run", "build"), directory);
     await run(bun("pm", "pack", "--destination", root), directory);

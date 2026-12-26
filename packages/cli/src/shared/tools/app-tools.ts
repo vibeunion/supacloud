@@ -246,7 +246,7 @@ export interface AppToolArguments {
     wait?: boolean;
     timeout_seconds?: number;
     kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice" | "members" | "job-slice" | "tx-command" | "delivery-host";
-    template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "enterprise-vibecoding" | "app";
+    template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "enterprise-vibecoding";
     governance?: GovernanceProfileName;
     frontend?: FrontendFramework;
     storage_bucket?: string;
@@ -3583,7 +3583,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
             kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "job-slice", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
-            template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "enterprise-vibecoding", "app"]), "[init] minimal (default) is the compiler/Effect + Vite frontend full-stack starter; client is @supabase/supabase-js only; fullstack is UI + Auth + RLS + AppHost; enterprise-vibecoding is the full Round 1-4 enterprise Vibecoding golden blueprint; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
+            template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "enterprise-vibecoding"]), "[init] minimal (default) is the compiler/Effect + Vite frontend full-stack starter; client is @supabase/supabase-js only; fullstack is UI + Auth + RLS + AppHost; enterprise-vibecoding is the full Round 1-4 enterprise Vibecoding golden blueprint; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands"),
             governance: optional(stringEnum(["starter", "standard", "enterprise"]), "[init/upgrade] Progressive governance profile (starter | standard | enterprise; default standard)"),
             frontend: optional(stringEnum([...FRONTEND_FRAMEWORKS]), "[init/generate slice/members] Frontend framework (react | vue | svelte | none)"),
             name: optional(Type.String(), "[init/generate] Project or object name"),

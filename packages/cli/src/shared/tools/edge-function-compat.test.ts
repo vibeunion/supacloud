@@ -56,37 +56,42 @@ describe("CLI Edge Function runtime compatibility projection & CAS confirmation"
             expected_activation_id: "11111111-1111-4111-8111-111111111111",
             activation_id: "22222222-2222-4222-8222-222222222222",
             verify_jwt: true,
-            compat_epoch: 1,
+            compat_epoch: 2,
             compat_flags: ["strict_fetch_cache_mode", "strict_response_type"],
-            compat_deprecation: "Function uses deprecated compat_epoch 1 (current is 2; deprecated below 2).",
             background_routes: [],
         }, {
             projectRef: "proj_demo",
             slug: "hello",
             expectedActivationId: "11111111-1111-4111-8111-111111111111",
             config: {
-                compat_epoch: 1,
+                compat_epoch: 2,
                 compat_flags: ["strict_response_type", "strict_fetch_cache_mode"],
             },
         });
         expect(confirmed).not.toBeNull();
-        expect(confirmed?.compat_epoch).toBe(1);
+        expect(confirmed?.compat_epoch).toBe(2);
         expect(confirmed?.compat_flags).toEqual(["strict_fetch_cache_mode", "strict_response_type"]);
-        expect(confirmed?.compat_deprecation).toContain("deprecated compat_epoch 1");
     });
 
-    test("validates compat_epoch and compat_flags on projectedFunctionList entries", () => {
+    test("validates compat_epoch, compat_flags, and rejects legacy sentinel activation_id on projectedFunctionList entries", () => {
+        expect(projectedFunctionList([{
+            slug: "fn-legacy",
+            version: 1,
+            activation_id: "legacy",
+            compat_epoch: 2,
+        }])).toBeNull();
+
         const list = projectedFunctionList([{
             slug: "fn-a",
             version: 3,
-            activation_id: "legacy",
+            activation_id: "33333333-3333-4333-8333-333333333333",
             compat_epoch: 2,
             compat_flags: ["strict_response_type"],
         }]);
         expect(list).toEqual([{
             slug: "fn-a",
             version: 3,
-            activation_id: "legacy",
+            activation_id: "33333333-3333-4333-8333-333333333333",
             compat_epoch: 2,
             compat_flags: ["strict_response_type"],
         }]);

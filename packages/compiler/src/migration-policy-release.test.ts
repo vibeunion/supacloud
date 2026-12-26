@@ -6,13 +6,10 @@ import {
   checkMigrationDependencies,
   detectMigrationRuntime,
   migrationDependencies,
-  type MigrationRuntimeTarget,
 } from "./migration-policy";
 
-// A fake installation built from migrationDependencies alone cannot detect a
-// stale tuple after release version bumps. Compare independent workspace files.
-// The real upgrade/HTTP/type acceptance test must still pass for this tuple.
-test("the default host migration tuple matches the app, compiler and host release manifests", async () => {
+// Compare independent workspace files against migrationDependencies().
+test("the host migration tuple matches the app, compiler and host release manifests", async () => {
   const dependencies = migrationDependencies();
   expect(dependencies["@supacloud/elysia"]).toBeUndefined();
   expect(dependencies["elysia"]).toBeUndefined();
@@ -38,38 +35,13 @@ test("the default host migration tuple matches the app, compiler and host releas
   }
 });
 
-test("the legacy Elysia migration tuple matches the app, compiler and Elysia release manifests", async () => {
-  const dependencies = migrationDependencies("elysia");
-  for (const packageName of ["app", "compiler", "elysia"]) {
-    const manifest: unknown = JSON.parse(
-      await readFile(
-        new URL(`../../${packageName}/package.json`, import.meta.url),
-        "utf8",
-      ),
-    );
-    if (
-      !manifest ||
-      typeof manifest !== "object" ||
-      !("name" in manifest) ||
-      typeof manifest.name !== "string" ||
-      !("version" in manifest) ||
-      typeof manifest.version !== "string"
-    ) {
-      throw new Error(`Invalid workspace manifest: ${packageName}`);
-    }
-    expect(manifest.name).toBe(`@supacloud/${packageName}`);
-    expect(dependencies[manifest.name]).toBe(manifest.version);
-  }
-});
-
 async function withInstalledTuple(
   run: (root: string) => Promise<void>,
-  runtime: MigrationRuntimeTarget = "host",
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "supacloud-migration-tuple-"));
   try {
     for (const [name, version] of Object.entries(
-      migrationDependencies(runtime),
+      migrationDependencies("host"),
     )) {
       const directory = join(root, "node_modules", name);
       await mkdir(directory, { recursive: true });
@@ -88,34 +60,24 @@ test("accepts the exact zero-Elysia @supacloud/host release migration tuple", as
   await withInstalledTuple(async (root) => {
     expect(await detectMigrationRuntime(root)).toBe("host");
     expect(await checkMigrationDependencies(root)).toEqual([]);
-  }, "host");
+  });
 });
 
-test("accepts the exact legacy @supacloud/elysia release migration tuple when @supacloud/host is absent", async () => {
-  await withInstalledTuple(async (root) => {
-    expect(await detectMigrationRuntime(root)).toBe("elysia");
-    expect(await checkMigrationDependencies(root)).toEqual([]);
-  }, "elysia");
-});
-
-for (const [runtime, name, staleVersion] of [
-  ["host", "@supacloud/app", "0.15.0"],
-  ["host", "@supacloud/host", "0.5.0"],
-  ["host", "@supacloud/app", "0.22.0"],
-  ["elysia", "@supacloud/elysia", "0.17.0"],
-  ["elysia", "@supacloud/elysia", "0.24.0"],
-  ["elysia", "@supacloud/elysia", "0.23.1"],
+for (const [name, staleVersion] of [
+  ["@supacloud/app", "0.15.0"],
+  ["@supacloud/host", "0.5.0"],
+  ["@supacloud/app", "0.22.0"],
 ] as const) {
-  test(`rejects ${name}@${staleVersion} (${runtime}) rather than widening compatibility`, async () => {
+  test(`rejects ${name}@${staleVersion} rather than widening compatibility`, async () => {
     await withInstalledTuple(async (root) => {
       await writeFile(
         join(root, "node_modules", name, "package.json"),
         JSON.stringify({ name, version: staleVersion }),
       );
       expect(await checkMigrationDependencies(root)).toEqual([
-        `${name}: requires tested installed version ${migrationDependencies(runtime)[name]}`,
+        `${name}: requires tested installed version ${migrationDependencies("host")[name]}`,
       ]);
-    }, runtime);
+    });
   });
 }
 
@@ -138,7 +100,7 @@ test("rejects unverified versions, version ranges, wrong names and malformed man
       }
       await writeFile(path, JSON.stringify({ name, version }));
     }
-  }, "host");
+  });
 });
 
 test("rejects every missing migration dependency", async () => {
@@ -153,13 +115,9 @@ test("rejects every missing migration dependency", async () => {
       ]);
       await writeFile(path, JSON.stringify({ name, version }));
     }
-  }, "host");
+  });
 });
 
-// release-please keeps the tested tuple current through `generic` extra-files.
-// A missing annotation (or a file shared by two packages) makes the next
-// release silently skip the pin bump and breaks the tuple test above, so the
-// wiring itself is asserted here.
 test("each independently versioned migration pin is wired for release-please", async () => {
   const config: unknown = JSON.parse(
     await readFile(
@@ -189,11 +147,6 @@ test("each independently versioned migration pin is wired for release-please", a
       constant: "MIGRATION_HOST_VERSION",
     },
     {
-      component: "elysia",
-      file: "migration-elysia-version.ts",
-      constant: "MIGRATION_ELYSIA_VERSION",
-    },
-    {
       component: "app",
       file: "migration-app-version.ts",
       constant: "MIGRATION_APP_VERSION",
@@ -210,8 +163,6 @@ test("each independently versioned migration pin is wired for release-please", a
     const annotations = source
       .split(/\r?\n/)
       .filter((line) => line.includes("x-release-please-version"));
-    // Exactly one annotation per file: the generic updater rewrites every
-    // annotated version to the same value, so two pins in one file corrupt.
     expect(annotations).toHaveLength(1);
     expect(annotations[0]).toContain(constant);
   }

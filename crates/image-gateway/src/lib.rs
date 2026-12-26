@@ -8,7 +8,6 @@ pub mod error;
 pub mod hdr;
 pub mod imgproxy;
 pub mod info_meta;
-pub mod legacy_query;
 pub mod media;
 pub mod metadata;
 pub mod metrics;

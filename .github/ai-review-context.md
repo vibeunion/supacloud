@@ -15,7 +15,6 @@ These skills should be considered for every PR review in this repository:
 
 Add the following skills when the PR touches the matching area:
 
-- `packages/management-api/**`, `packages/edge-runtime/**` -> `elysiajs`
 - `packages/web-console/**/*.svelte`, `packages/web-console/src/routes/**`, `packages/web-console/src/lib/**` -> `svelte-code-writer`, `svelte-core-bestpractices`
 - `packages/web-console/**` with Tailwind or UI styling changes -> `tailwind-v4`
 - shadcn/ui components or registries -> `shadcn`

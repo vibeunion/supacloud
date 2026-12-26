@@ -118,7 +118,7 @@ export class SettleOrdersJob {
 export class OrdersController {
   @Get("/quote", {
     query: PlaceOrderInput,
-    response: PlaceOrderOutput,
+    responses: { 200: PlaceOrderOutput },
     contracts: [{ path: "qty", min: 1 }],
   })
   async quote() {
@@ -128,7 +128,7 @@ export class OrdersController {
   @Post("/", {
     command: PlaceOrderCommand,
     body: PlaceOrderInput,
-    response: PlaceOrderOutput,
+    responses: { 200: PlaceOrderOutput },
   })
   async place() {
     return { orderId: "ord_1" };
@@ -277,7 +277,7 @@ export class EventsController {
   }
 
   @Get("/items", {
-    response: EventChunk,
+    responses: { 200: EventChunk },
     aspects: [jwtAuthAspect, apiKeyAuthAspect],
   })
   async items() {

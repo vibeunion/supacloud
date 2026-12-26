@@ -1106,7 +1106,6 @@ export function validateContractsAgainstGraph(
       }
 
       const respSymbols: string[] = [];
-      if (route.response) respSymbols.push(route.response);
       if (route.responses) respSymbols.push(...Object.values(route.responses));
       if (route.ndjson) respSymbols.push(route.ndjson);
       if (typeof route.sse === "string") respSymbols.push(route.sse);
@@ -1166,7 +1165,6 @@ export function validateContractsAgainstGraph(
             }
             if (!hasPostSchema) {
               const rSymbols: string[] = [];
-              if (route.response) rSymbols.push(route.response);
               if (route.responses) rSymbols.push(...Object.values(route.responses));
               for (const sym of rSymbols) {
                 const s = resolveExpandedSchema(ctrl.schemaImports, sym, route.schemaKinds?.response === "opaque");

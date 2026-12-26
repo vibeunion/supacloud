@@ -10,7 +10,7 @@ const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function fixture(template?: "minimal" | "client" | "app") {
+async function fixture(template?: "minimal" | "client") {
   const root = await mkdtemp(join(tmpdir(), "minimal-starter-"));
   roots.push(root);
   await initializeAppProject({ root, name: "sample", ...(template ? { template } : {}) });
@@ -39,17 +39,17 @@ test("operator checklist matches the current default app init", async () => {
     expect(row).not.toContain("supabase-js` only");
     expect(row).not.toContain("只生成");
   }
-  expect(enRow).toContain("`app` is an alias of `minimal`");
-  expect(zhRow).toContain("`app` 是 `minimal` 的别名");
+  expect(enRow).not.toContain("`app` is an alias of `minimal`");
+  expect(zhRow).not.toContain("`app` 是 `minimal` 的别名");
   expect(enRow).toContain("supabase-js-only");
   expect(zhRow).toContain("仅含 supabase-js");
 });
 
-test("resolveStarterTemplate forces minimal and accepts the app alias", () => {
+test("resolveStarterTemplate defaults to minimal and rejects removed app alias", () => {
   expect(resolveStarterTemplate(undefined)).toBe("minimal");
   expect(resolveStarterTemplate("minimal")).toBe("minimal");
   expect(resolveStarterTemplate("client")).toBe("client");
-  expect(resolveStarterTemplate("app")).toBe("minimal");
+  expect(() => resolveStarterTemplate("app")).toThrow(/Unknown app init template/);
   expect(resolveStarterTemplate("command")).toBe("command");
   expect(resolveStarterTemplate("model-command")).toBe("model-command");
   expect(() => resolveStarterTemplate("surreal")).toThrow(/Unknown app init template/);
@@ -152,13 +152,6 @@ test("default minimal health feature compiles and executes with the new core ent
   ]);
   expect({ code, errors: code === 0 ? "" : stdout + stderr }).toEqual({ code: 0, errors: "" });
 }, 60_000);
-
-test("the app template alias initializes the same compiler stack as minimal", async () => {
-  const root = await fixture("app");
-  expect(await readFile(join(root, "src/app.module.ts"), "utf8")).toContain("HealthModule");
-  const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  expect(manifest.devDependencies["@supacloud/compiler"]).toBeDefined();
-});
 
 test("the persistent command example remains an explicit compatible recipe", () => {
   const files = appStarterFiles("reference");

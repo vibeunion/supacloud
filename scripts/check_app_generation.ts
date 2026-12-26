@@ -56,7 +56,7 @@ try {
     // version may not be published yet; registry resolution would hang or fail.
     const candidates: [name: string, directory: string][] = [
         ["contracts", "contracts"], ["commands", "commands"], ["delivery", "delivery"],
-        ["compiler", "compiler"], ["db", "db"], ["db-zenstack", "db-zenstack"], ["model-tooling", "model-tooling"], ["app", "app"], ["host", "host"], ["elysia", "elysia"],
+        ["compiler", "compiler"], ["db", "db"], ["db-zenstack", "db-zenstack"], ["model-tooling", "model-tooling"], ["app", "app"], ["host", "host"],
         // @supacloud/js depends on the locally linked @supacloud/query package.
         ["query", "query"], ["js", "supacloud-js"], ["cli", "cli"],
     ];
@@ -75,7 +75,7 @@ try {
     }, null, 2));
     await installStarterConsumer(runner, run);
     const cli = join(runner, "node_modules/@supacloud/cli/dist/index.js");
-    await run([cli, "app", "init", "--root", project, "--name", "generation-acceptance", "--template", "app"], runner);
+    await run([cli, "app", "init", "--root", project, "--name", "generation-acceptance", "--template", "minimal"], runner);
     const generatedManifest = JSON.parse(await readFile(join(project, "package.json"), "utf8"));
     assert.equal(generatedManifest.dependencies.elysia, undefined);
     assert.equal(generatedManifest.dependencies["@supacloud/elysia"], undefined);

@@ -1002,77 +1002,6 @@ pub async fn put_project_egress_policy(
     Json(policy).into_response()
 }
 
-/// Attach RFC 8594 deprecation headers onto legacy compatibility responses.
-pub(crate) fn with_deprecation_headers(mut response: Response, successor_path: &str) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("deprecation"),
-        HeaderValue::from_static("true"),
-    );
-    if let Ok(link_val) =
-        HeaderValue::from_str(&format!("<{successor_path}>; rel=\"successor-version\""))
-    {
-        headers.insert(axum::http::header::LINK, link_val);
-    }
-    if let Ok(warn_val) = HeaderValue::from_str(&format!(
-        "299 - \"Deprecated endpoint: migrate to {successor_path}\""
-    )) {
-        headers.insert(axum::http::header::WARNING, warn_val);
-    }
-    response
-}
-
-/// Legacy `GET /egress-policy` contract consumed by Edge Runtime 0.48.x.
-/// Returns `{ project_ref, policy }` as the retired Management API did.
-pub async fn get_project_egress_policy_legacy(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let policy = load_project_egress_policy(&state, &project_ref).await;
-    let successor = format!("/v1/projects/{project_ref}/egress-policies");
-    with_deprecation_headers(
-        Json(json!({ "project_ref": project_ref, "policy": policy })).into_response(),
-        &successor,
-    )
-}
-
-/// Legacy `PUT /egress-policy` contract consumed by Edge Runtime and older CLI.
-pub async fn put_project_egress_policy_legacy(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(policy): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    if !policy.is_object() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "400",
-            "Egress policy must be a JSON object",
-        );
-    }
-    if let Err(resp) = store_project_egress_policy(&state, &project_ref, &policy).await {
-        return resp;
-    }
-    let successor = format!("/v1/projects/{project_ref}/egress-policies");
-    with_deprecation_headers(
-        Json(json!({ "project_ref": project_ref, "policy": policy })).into_response(),
-        &successor,
-    )
-}
-
 pub async fn list_project_error_groups(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -1663,30 +1592,5 @@ mod tests {
         let (name, payload) = parse_vertical_input(json!({"foo": "bar"}));
         assert_eq!(name, "");
         assert_eq!(payload, json!({"foo": "bar"}));
-    }
-
-    #[test]
-    fn with_deprecation_headers_sets_rfc8594_headers() {
-        let resp = with_deprecation_headers(
-            Json(json!({"ok": true})).into_response(),
-            "/v1/projects/proj_a/egress-policies",
-        );
-        assert_eq!(
-            resp.headers()
-                .get("deprecation")
-                .and_then(|v| v.to_str().ok()),
-            Some("true")
-        );
-        assert_eq!(
-            resp.headers()
-                .get(axum::http::header::LINK)
-                .and_then(|v| v.to_str().ok()),
-            Some("</v1/projects/proj_a/egress-policies>; rel=\"successor-version\"")
-        );
-        assert!(resp
-            .headers()
-            .get(axum::http::header::WARNING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|w| w.contains("/v1/projects/proj_a/egress-policies")));
     }
 }

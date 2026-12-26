@@ -50,7 +50,7 @@ test("real model types, source boundaries and stale contracts fail closed", asyn
     || !tsconfig.compilerOptions || typeof tsconfig.compilerOptions !== "object") throw new Error("Invalid fixture tsconfig");
   Object.assign(tsconfig.compilerOptions, { paths: { "#host": ["./src/host/raw.ts"] } });
   await writeFile(join(root, "tsconfig.json"), JSON.stringify(tsconfig));
-  await writeFile(join(root, "src/host/raw.ts"), 'export { createZenStackDatabase } from "@supacloud/db/zenstack";');
+  await writeFile(join(root, "src/host/raw.ts"), 'export { createZenStackDatabase } from "@supacloud/db-zenstack";');
   await writeFile(join(root, "src/escape.ts"), 'export { createZenStackDatabase } from "#host";');
   expect((await databaseSources(root, "generate")).findings.some(f => f.code === "model-boundary")).toBe(true);
   await rm(join(root, "src/escape.ts"));

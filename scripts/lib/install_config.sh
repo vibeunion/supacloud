@@ -359,8 +359,8 @@ supacloud_consume_protected_install_input() (
         DASHBOARD_USERNAME DASHBOARD_PASSWORD POSTGRES_PASSWORD GRAFANA_PASSWORD
         JWT_SECRET ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY
         SWAP_SIZE_GB PG_VERSION PIGSTY_VERSION
-        TIMEZONE PIGSTY_CONFIG_TEMPLATE SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK
-        SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
+        TIMEZONE PIGSTY_CONFIG_TEMPLATE
+        STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
         S3_STORAGE_TYPE JUICEFS_BACKEND
         S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX S3_ACCESS_KEY S3_SECRET_KEY
         S3_FORCE_PATH_STYLE EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX
@@ -684,8 +684,7 @@ print(base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii"), end="")
 }
 
 supacloud_preserve_pigsty_native_access() {
-    if [[ "${PIGSTY_CONFIG_TEMPLATE:-supabase}" != "supabase" \
-        || "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
+    if [[ "${PIGSTY_CONFIG_TEMPLATE:-supabase}" != "supabase" ]]; then
         return 0
     fi
     "$(dirname "${BASH_SOURCE[0]}")/patch_pigsty_tenant_hba.sh" --preserve-native-access "$@"
@@ -781,8 +780,6 @@ supacloud_write_install_input_config() (
         printf '%s=%q\n' PIGSTY_VERSION "${PIGSTY_VERSION:-v4.7.0}"
         printf '%s=%q\n' TIMEZONE "${TIMEZONE:-Asia/Shanghai}"
         printf '%s=%q\n' PIGSTY_CONFIG_TEMPLATE "${PIGSTY_CONFIG_TEMPLATE:-supabase}"
-        printf '%s=%q\n' SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}"
-        printf '%s=%q\n' SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE "${SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE:-false}"
         printf '%s=%q\n' STORAGE_TYPE "${STORAGE_TYPE:-}"
         printf '%s=%q\n' STORAGE_MOUNT_POINT "${STORAGE_MOUNT_POINT:-}"
         printf '%s=%q\n' JUICEFS_BACKEND_MODE "${JUICEFS_BACKEND_MODE:-}"

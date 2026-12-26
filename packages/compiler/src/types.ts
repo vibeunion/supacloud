@@ -18,7 +18,7 @@ import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
-export type CompilerHostTarget = "elysia" | "bun-native";
+export type CompilerHostTarget = "bun-native";
 
 export interface SliceHygieneOptions {
   readonly enabled?: boolean;
@@ -731,14 +731,10 @@ export interface EffectRouteNode {
 
 export type RouteAuth = "public" | "authenticated" | "permission";
 
-export type PermissionSyntax = "colon" | "dot";
+export type PermissionSyntax = "colon";
 
 export interface PermissionGovernanceOptions {
-  /**
-   * Explicit permission token syntax validated by the compiler.
-   *
-   * @deprecated `"dot"` permission syntax triggers SC9009 (auto-retires in 1.0.0); migrate to `"colon"` (`resource:action`).
-   */
+  /** Explicit permission token syntax validated by the compiler (`"colon"` `resource:action`). */
   readonly syntax?: PermissionSyntax;
 }
 
@@ -837,7 +833,6 @@ export interface RouteNode {
   query?: string;
   headers?: string;
   cookie?: string;
-  response?: string;
   responses?: Record<string, string>;
   /** Typed Server-Sent Events stream schema (single symbol or `{ eventName: SchemaSymbol }` discriminated map). */
   sse?: string | Record<string, string>;
@@ -1213,9 +1208,7 @@ export interface CompiledExecutionManifest {
     hash: string;
     nodeCount: number;
   };
-  host:
-    | { adapter: "elysia"; api: "2.x"; reflection: false; proxy: false }
-    | { adapter: "bun-native"; api: "1.5"; reflection: false; proxy: false };
+  host: { adapter: "bun-native"; api: "1.5"; reflection: false; proxy: false };
   di: { runtime: "angular-compatible"; generation: "static"; scopes: Scope[] };
   boundaries: ModuleBoundaryRule[];
   modules: ExecutionPlanModule[];
@@ -1522,9 +1515,9 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 1.0.0). */
+  /** Target HTTP runtime host ("bun-native"). */
   hostTarget?: CompilerHostTarget;
-  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
+  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (default: true). */
   omitRuntimeSchemas?: boolean;
   /** Emit warn-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
   warnOnAotFallback?: boolean;
@@ -1614,12 +1607,6 @@ export interface WebMcpOptions {
 }
 
 export interface OpenApiOptions {
-  /**
-   * Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true.
-   *
-   * @deprecated Explicit `snapshots: true` triggers SC9007 (auto-retires in 1.0.0); prefer `snapshots: false` and `createOpenApiDocument()`.
-   */
-  snapshots?: boolean;
   /** Attach sanitized compile-time AOT & streaming event trust summaries under `x-supacloud.aot` (default: false). */
   includeAotMetadata?: boolean;
   title?: string;
@@ -1641,10 +1628,6 @@ export interface GraphqlContractSummary {
 }
 
 export interface TypeSafetyOptions {
-  /** @deprecated Generated `any` checks are mandatory; false no longer disables them. */
-  noAnyInGenerated?: boolean;
-  /** @deprecated Production type checks are mandatory; false no longer disables them. */
-  scanProductionSource?: boolean;
   /** Additional relative glob patterns excluded from the production-source scan. */
   exclude?: readonly string[];
   /** Explicitly approved alternatives to the default client/stream libraries. */
@@ -1666,8 +1649,6 @@ export interface DatabaseGovernanceOptions {
   moduleFile?: string;
   /** Explicit URL for platform-internal/local integration callers. */
   databaseUrl?: string;
-  /** @deprecated Use the platform Management API context; retained for local compatibility. */
-  databaseUrlEnv?: string;
   /** Schemas included in the live Catalog query. */
   schemas?: readonly string[];
   /**
@@ -1682,12 +1663,6 @@ export interface DatabaseGovernanceOptions {
     registry?: string;
     /** Generated or exported RPC catalog JSON. */
     catalog?: string;
-    /**
-     * JSON list/object containing explicitly historical RPC capability names.
-     *
-     * @deprecated Triggers SC9008 (auto-retires in 1.0.0); migrate legacy RPC entries into governed `registry` / `catalog` contracts.
-     */
-    legacy?: string;
   };
 }
 

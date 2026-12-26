@@ -406,7 +406,7 @@ export type PostgresModelDatabaseOptions<S extends SchemaDef> = Omit<
 
 /**
  * One-line PostgreSQL model database facade compatible with `@supacloud/host`
- * and `@supacloud/elysia` `createModelHost`. Defaults `bindJwtClaims: true` so
+ * and `@supacloud/host` `createModelHost`. Defaults `bindJwtClaims: true` so
  * every command transaction binds transaction-local `request.jwt.claims` for
  * PostgreSQL RLS enforcement, while optionally enforcing `SET LOCAL ROLE` and
  * transaction-local `statement_timeout`.

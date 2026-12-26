@@ -63,14 +63,13 @@ const graph: ApplicationGraph = {
         params: "OrderParams",
         query: "OrderQuery",
         body: "CreateOrderBody",
-        response: "OrderResponse",
+        responses: { "200": "OrderResponse" },
         command: "CreateOrderCommand",
         idempotency: "required",
         guards: ["requirePrincipal"],
         title: "Create order",
         data: { area: "orders" },
-        contract: {
-          body: "framework",
+        contract: { body: "framework",
           response: "framework",
           evidence: "orders.http.test.ts",
         },
@@ -92,8 +91,7 @@ describe("OpenAPI generator", () => {
           "export const CreateOrderBody = { type: 'object' };",
           "export const OrderResponse = { get type() { schemaReads += 1; return 'object'; }, properties: { id: { type: 'string' } } };",
         ].join("\n"),
-        "generated/openapi.ts": renderOpenApi(graph, { ...options, openApi: { snapshots: false } }),
-        "generated/snapshot.ts": renderOpenApi(graph, options),
+        "generated/openapi.ts": renderOpenApi(graph, options),
         "consumer.ts": [
           'import { createOpenApiDocument, serializeOpenApiDocument, type OpenApiDocument } from "./generated/openapi";',
           "const document: OpenApiDocument = createOpenApiDocument();",
@@ -122,10 +120,8 @@ describe("OpenAPI generator", () => {
 
       const document = generated.createOpenApiDocument();
       expect(schemas.schemaReads).toBeGreaterThan(0);
-      const snapshot = await import(pathToFileURL(join(root, "generated/snapshot.ts")).href);
-      expect(document).toEqual(snapshot.OPENAPI_DOCUMENT);
       expect(generated.createOpenApiDocument()).not.toBe(document);
-      expect(generated.serializeOpenApiDocument()).toBe(snapshot.OPENAPI_JSON);
+      expect(generated.serializeOpenApiDocument()).toBe(`${JSON.stringify(document, null, 2)}\n`);
       expect(generated.serializeOpenApiDocument(document, 0)).toBe(`${JSON.stringify(document)}\n`);
 
       const outputPath = join(root, "static/openapi.json");
@@ -137,7 +133,7 @@ describe("OpenAPI generator", () => {
     }
   });
 
-  test.each(["OPENAPI_DOCUMENT", "createOpenApiDocument"])("bundled %s consumers remove unused snapshots", async (exportName) => {
+  test.each(["createOpenApiDocument"])("bundled %s consumers defer schema conversion without module-load singletons", async (exportName) => {
     const root = await mkdtemp(join(tmpdir(), "supacloud-openapi-tree-shaking-"));
     try {
       await writeFixtureProject(root, {
@@ -168,7 +164,7 @@ describe("OpenAPI generator", () => {
         "JSON.stringify = (...args) => { serializations += 1; return stringify(...args); };",
         `const generated = await import(${JSON.stringify(pathToFileURL(bundlePath).href)});`,
         "const initialSchemaReads = generated.schemaReads;",
-        "const document = generated.OPENAPI_DOCUMENT ?? generated.createOpenApiDocument();",
+        "const document = generated.createOpenApiDocument() ?? generated.createOpenApiDocument();",
         "console.log(stringify({ serializations, initialSchemaReads, version: document.openapi }));",
       ].join("\n")], { stdout: "pipe", stderr: "pipe" });
       const stdout = await new Response(child.stdout).text();
@@ -240,8 +236,8 @@ export const OrderResponse = {
           },
         }),
         "consumer.ts": [
-          'import { OPENAPI_DOCUMENT, type OpenApiDocument } from "./generated/openapi";',
-          "const document: OpenApiDocument = OPENAPI_DOCUMENT;",
+          'import { createOpenApiDocument, type OpenApiDocument } from "./generated/openapi";',
+          "const document: OpenApiDocument = createOpenApiDocument();",
           "void document;",
         ].join("\n"),
       });
@@ -259,7 +255,7 @@ export const OrderResponse = {
         ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))).toEqual([]);
 
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const document = record(generated.OPENAPI_DOCUMENT);
+      const document = record(generated.createOpenApiDocument());
       expect(document.openapi).toBe("3.1.0");
       expect(document.info).toEqual({
         title: "Orders API",
@@ -312,7 +308,7 @@ export const OrderResponse = {
         description: "Idempotency-Key is missing or invalid",
       });
       expect(responses["200"]).toEqual({
-        description: "Successful response",
+        description: "HTTP 200 response",
         content: { "application/json": { schema: { $ref: "#/components/schemas/OrderResponse" } } },
       });
       expect(operation.security).toEqual([{ bearerAuth: [] }]);
@@ -332,7 +328,7 @@ export const OrderResponse = {
       expect(bodyProperties.sku).toEqual({ type: "string" });
       expect(bodyProperties.quantity).toEqual({ type: "integer", minimum: 1 });
       expect(bodyProperties.reserve).toEqual({ type: "integer", minimum: 1 });
-      expect(JSON.parse(generated.OPENAPI_JSON)).toEqual(document);
+      expect(JSON.parse(generated.serializeOpenApiDocument())).toEqual(document);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -349,10 +345,6 @@ export const OrderResponse = {
 
       const matching = await checkProject({ rootDir: root, outDir, generateOpenApi: true });
       expect(matching.upToDate).toBe(true);
-      const factoryOptions = { rootDir: root, outDir, generateOpenApi: true, openApi: { snapshots: false } };
-      const changedMode = await checkProject(factoryOptions);
-      expect(changedMode.upToDate).toBe(false);
-      expect(changedMode.mismatches).toContain("openapi.ts: disk artifact differs from current compiler output");
       const openApiPath = join(outDir, "openapi.ts");
       const original = await readFile(openApiPath, "utf8");
       try {
@@ -363,8 +355,6 @@ export const OrderResponse = {
       } finally {
         await writeFile(openApiPath, original, "utf8");
       }
-      expect((await compileProject(factoryOptions)).diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
-      expect((await checkProject(factoryOptions)).upToDate).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -419,7 +409,7 @@ export const OrderResponse = {
       });
 
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const document = record(generated.OPENAPI_DOCUMENT);
+      const document = record(generated.createOpenApiDocument());
       const paths = record(document.paths);
       expect(record(record(paths["/payloads/optional"]).post).requestBody).toMatchObject({ required: false });
       expect(record(record(paths["/payloads/union"]).post).requestBody).toMatchObject({ required: false });
@@ -486,7 +476,7 @@ export const OrderResponse = {
       });
 
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const document = record(generated.OPENAPI_DOCUMENT);
+      const document = record(generated.createOpenApiDocument());
       const paths = record(document.paths);
       expect(record(record(paths["/refs/local"]).post).requestBody).toMatchObject({ required: false });
       expect(record(record(paths["/refs/registry"]).post).requestBody).toMatchObject({ required: false });
@@ -563,7 +553,7 @@ export const OrderResponse = {
       });
 
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const document = record(generated.OPENAPI_DOCUMENT);
+      const document = record(generated.createOpenApiDocument());
       const paths = record(document.paths);
       const downloadResponses = record(record(record(paths["/media/download"]).get).responses);
       expect(record(downloadResponses["200"]).content).toHaveProperty("application/octet-stream");
@@ -611,7 +601,7 @@ export const OrderResponse = {
         "generated/openapi.ts": renderOpenApi(responseGraph, { rootDir: root, outDir: join(root, "generated") }),
       });
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const paths = record(record(generated.OPENAPI_DOCUMENT).paths);
+      const paths = record(record(generated.createOpenApiDocument()).paths);
       const responsesFor = (path: string) => record(record(record(paths[path]).post).responses);
       const domainContent = { "application/json": { schema: { $ref: "#/components/schemas/DomainError" } } };
       const exact = responsesFor("/idempotency/exact");
@@ -667,7 +657,7 @@ export const OrderResponse = {
         "generated/openapi.ts": renderOpenApi(headerGraph, { rootDir: root, outDir: join(root, "generated") }),
       });
       const generated = await import(pathToFileURL(join(root, "generated/openapi.ts")).href);
-      const paths = record(record(generated.OPENAPI_DOCUMENT).paths);
+      const paths = record(record(generated.createOpenApiDocument()).paths);
       const keySchema = { type: "string", minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9._:-]{1,512}$" };
       const declaredSchema = { type: "string", minLength: 8, maxLength: 32, pattern: "^domain-" };
       for (const path of ["exact", "lowercase", "duplicates", "missing"]) {

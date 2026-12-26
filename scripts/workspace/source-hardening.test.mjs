@@ -83,11 +83,11 @@ test('direct Effect runtime execution is a production source boundary violation'
     entry.code === 'WS_EFFECT_RUNTIME_ESCAPE' && entry.file === 'packages/client/src/index.ts'));
 });
 
-test('the Elysia adapter is the only allowlisted production Effect interpreter', async (t) => {
+test('the native host adapter is the only allowlisted production Effect interpreter', async (t) => {
   const { check, put } = fixture(t, 'export {};');
-  put('packages/elysia/package.json', { name: '@test/elysia', exports: { '.': './src/index.ts' } });
-  put('packages/elysia/project.json', { name: '@test/elysia', tags: ['scope:test', 'type:framework'] });
-  put('packages/elysia/src/effect.ts', `import { Effect } from 'effect';\nexport const run = Effect.runPromise;`);
+  put('packages/host/package.json', { name: '@test/host', exports: { '.': './src/index.ts' } });
+  put('packages/host/project.json', { name: '@test/host', tags: ['scope:test', 'type:framework'] });
+  put('packages/host/src/effect.ts', `import { Effect } from 'effect';\nexport const run = Effect.runPromise;`);
   assert.equal((await check()).diagnostics.some((entry) => entry.code === 'WS_EFFECT_RUNTIME_ESCAPE'), false);
 });
 

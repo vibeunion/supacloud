@@ -41,19 +41,11 @@ function moduleSpecifiers(source: string): string[] {
   return [...specifiers];
 }
 
-test("the control-plane entry keeps ZenStack behind the required adapter peer", () => {
+test("the control-plane entry omits all ZenStack adapter dependencies and compatibility peers", () => {
   for (const name of adapterPackages) {
     expect(manifest.dependencies?.[name]).toBeUndefined();
     expect(manifest.devDependencies?.[name]).toBeUndefined();
-    if (name === "@supacloud/db-zenstack") {
-      // Compatibility entry points require the selected model adapter at runtime.
-      expect(manifest.peerDependencies?.[name]).toBeDefined();
-      // Optional: the main entry never imports the adapter, so requiring it would
-      // make every consumer install a second copy just to import @supacloud/db.
-      expect(manifest.peerDependenciesMeta?.[name]?.optional).toBe(true);
-    } else {
-      expect(manifest.peerDependencies?.[name]).toBeUndefined();
-    }
+    expect(manifest.peerDependencies?.[name]).toBeUndefined();
   }
 });
 

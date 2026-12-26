@@ -79,9 +79,8 @@ fn now_epoch_secs() -> i64 {
     (system_time_to_ms(SystemTime::now()) / 1000) as i64
 }
 
-fn legacy_secrets_key() -> Option<String> {
+fn previous_secrets_key() -> Option<String> {
     std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS")
-        .or_else(|_| std::env::var("LEGACY_SECRETS_ENCRYPTION_KEY"))
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| s.len() >= 32)
@@ -523,7 +522,7 @@ pub(crate) async fn load_project_material(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Option<LoadedProjectMaterial> {
-    let legacy = legacy_secrets_key();
+    let legacy = previous_secrets_key();
     let tenant_env = read_tenant_env(&state.tenants_dir, project_ref).unwrap_or_default();
     let legacy_enabled = legacy_api_keys_enabled(&tenant_env);
     if let Some(ref pool) = state.meta_pool {
@@ -803,7 +802,7 @@ async fn load_custom_project_secrets(
     project_ref: &str,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let legacy = legacy_secrets_key();
+    let legacy = previous_secrets_key();
     if let Some(ref pool) = state.meta_pool {
         if let Ok(client) = pool.inner().get().await {
             if let Ok(rows) = client

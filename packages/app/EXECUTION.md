@@ -2,7 +2,7 @@
 
 `@supacloud/app/execution` is an opt-in, transport-neutral entry point. It does not
 load Elysia, Angular, TypeBox or a reflection container. Existing compiler-emitted
-`aspectPipeline` functions and the `@supacloud/elysia` root API remain supported.
+`aspectPipeline` functions and the `@supacloud/host` root API remain supported.
 This is an additive migration path, not a replacement compiler or a new DI framework.
 
 ## Keep the two boundaries separate
@@ -25,7 +25,7 @@ import {
   createCommandPipeline,
   type CommandPipelineGovernance,
 } from '@supacloud/app/execution'
-import { createApplication } from '@supacloud/elysia'
+import { createHost } from '@supacloud/host'
 
 // Construct these ports at the composition root. The authorizer must verify
 // the principal and project binding for every call, including receipt replays.
@@ -266,7 +266,7 @@ Existing adapter and compiler suites should also pass before merging.
 
 ## Default Host & Standalone Binary Baseline (2026-12)
 
-- **Primary Default Host**: `@supacloud/compiler` defaults `hostTarget` to `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) with `omitRuntimeSchemas: true`; `@supacloud/elysia` remains a first-class compatibility adapter capable of executing the exact same default static AOT artifact.
+- **Primary Default Host**: `@supacloud/compiler` targets `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) exclusively with `omitRuntimeSchemas: true`.
 - **Default Standalone Binary Profile**: `--compile --bytecode --trim --format=esm` (JSC bytecode cache + runtime FTL JIT); `--aot --trim` is strictly opt-in for validated self-hosted workloads and rejected when cross-compiling (`--target`).
 - **Three-Track Data Plane**: (1) frozen constant `Bun.sql` infrastructure templates (`COMMAND_LEDGER_SQL`, `BUN_SESSION_SQL`, `PGMQ_SQL`) inside `@supacloud/db` (`DATABASE_PREPARE=false` supported for PgBouncer transaction pooling); (2) standard `@supabase/supabase-js` CRUD via Rust `data-gateway` / Postrust + PostgreSQL RLS (PG19 baseline with PG18 compatibility); (3) server-side complex `@Command` via `@supacloud/db-zenstack` (`BunPostgresDialect`, sole ZenStack adapter, explicit `BUN_SQL_CURSOR_STREAMING_UNSUPPORTED` boundary).
 - **Optional Stage-2 Derived Binary**: Canonical source of truth remains Stage-1 `DeliveryObject` (`bundle/index.js + objectId + digest`); Stage-2 `compileDerivedDeliveryBinary` pre-verifies SHA-256 + zero-eval + no dynamic `import()` + no native addons before running pinned Bun in an isolated scrubbed temp directory.

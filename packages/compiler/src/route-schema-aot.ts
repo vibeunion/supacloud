@@ -2086,8 +2086,7 @@ export function collectCompiledRouteValidators(
         const serializerProps: string[] = [];
         const covered = new Set<RouteContractBoundary>();
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          if (field === "response" && hasResponseMap) continue;
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
           if (field === "body" && route.parse === "none") {
             covered.add("body");
             continue;
@@ -2105,18 +2104,6 @@ export function collectCompiledRouteValidators(
             const decName = registerHttpDecoder(importPath, symbol, field);
             if (decName) {
               decoderProps.push(`${field}: ${decName}`);
-              fieldCovered = true;
-            }
-          }
-          if (field === "response" && route.nativeResponse !== true) {
-            const serName = registerResponseSerializer(
-              importPath,
-              symbol,
-              isTrustedResponse,
-              unaryProvenance,
-            );
-            if (serName) {
-              serializerProps.push(`response: ${serName}`);
               fieldCovered = true;
             }
           }
@@ -2488,8 +2475,7 @@ export function inspectAotCoverage(
           return plan.size;
         };
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          if (field === "response" && hasResponseMap) continue;
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
           if (field === "body" && route.parse === "none") continue;
           if (route.schemaKinds?.[field] === "opaque") continue;
           const symbol = route[field];
@@ -2513,22 +2499,6 @@ export function inspectAotCoverage(
             }
             if (!decCheck.ok && !valCheck.ok) {
               fallbacks.push({ boundary: field, symbol, reason: decCheck.reason });
-            }
-            continue;
-          }
-
-          if (field === "response") {
-            const valCheck = classifySymbol(importPath, symbol, "validator");
-            if (valCheck.ok) staticValidators.push("response");
-            const serCheck = route.nativeResponse === true
-              ? { ok: false as const, reason: "unsupported-json-schema" as const }
-              : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) {
-              staticSerializers.push("response");
-              collectAutoPromotedPaths(importPath, symbol, unaryProvenance);
-            }
-            if (!valCheck.ok && !serCheck.ok) {
-              fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
             }
             continue;
           }

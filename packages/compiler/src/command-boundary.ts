@@ -98,7 +98,7 @@ export async function scanCommandBoundaries(
         const origin = await apiOrigin(call.expression, checker);
         const selection = property.parent.properties.find((item): item is ts.PropertyAssignment =>
           ts.isPropertyAssignment(item) && propertyName(item.name) === "command");
-        return (origin?.module === "@supacloud/host" || origin?.module === "@supacloud/elysia") && origin.name === "executeCompiledCommand"
+        return origin?.module === "@supacloud/host" && origin.name === "executeCompiledCommand"
           && selection !== undefined && ts.isStringLiteral(selection.initializer)
           && [command.name, command.declaration.name?.text].includes(selection.initializer.text);
       }

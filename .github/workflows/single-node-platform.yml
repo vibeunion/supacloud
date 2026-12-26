@@ -7,9 +7,9 @@ on:
       - "packages/delivery/**"
       - "packages/contracts/**"
       - "packages/edge-runtime/**"
-      - "packages/elysia/src/command-errors.ts"
-      - "packages/elysia/src/index.ts"
-      - "packages/elysia/src/persistent-command.ts"
+      - "packages/host/src/command-errors.ts"
+      - "packages/host/src/index.ts"
+      - "packages/host/src/persistent-command.ts"
       - "packages/cli/**"
       - "packages/web-console/**"
       - "infrastructure/monitoring/**"
@@ -160,8 +160,8 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile --cwd packages/delivery
           bun run --cwd packages/delivery build
-          bun run scripts/build-command-dependencies.ts elysia
-          (cd packages/elysia && bun install --frozen-lockfile && bun run build)
+          bun run scripts/build-command-dependencies.ts host
+          (cd packages/host && bun install --frozen-lockfile && bun run build)
           (cd packages/db && bun install --frozen-lockfile && bun run build)
           (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
           (cd packages/compiler && bun install --frozen-lockfile && bun run build)

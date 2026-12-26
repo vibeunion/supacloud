@@ -201,11 +201,6 @@ services:
       - pingap-managed-state:/var/lib/supacloud/pingap
       - log-collector-state:/var/lib/supacloud/log-collector
       - type: bind
-        source: ${LEGACY_SECRETS_MIGRATION_FILE}
-        target: /run/secrets/supacloud-legacy-secrets-migration
-        bind:
-          create_host_path: false
-      - type: bind
         source: ${REALTIME_CONTAINER_ENV_FILE:-./.realtime-container.env}
         target: /run/secrets/supacloud-realtime-container.env
         read_only: true

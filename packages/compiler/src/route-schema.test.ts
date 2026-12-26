@@ -14,7 +14,7 @@ test("analyzes headers, cookies and status-code response maps", async () => {
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace("import { Controller, Inject, Post, REQUEST_CONTEXT } from \"../../runtime\";", "import { Controller, Inject, Post, REQUEST_CONTEXT } from \"../../runtime\";")
       .replace("import { AcceptParams, AcceptResult, CreateCaseBody } from \"./contracts\";", "import { AcceptParams, AcceptResult, CreateCaseBody, RequestHeaders, RequestCookie, ConflictResult } from \"./contracts\";")
-      .replace("response: AcceptResult,", "headers: RequestHeaders, cookie: RequestCookie, responses: { 201: AcceptResult, 409: ConflictResult },");
+      .replace("responses: { 200: AcceptResult },", "headers: RequestHeaders, cookie: RequestCookie, responses: { 201: AcceptResult, 409: ConflictResult },");
     const contracts = `${GOOD_PROJECT_FILES["src/features/case/contracts.ts"]}
 export const RequestHeaders = { type: "object", properties: { authorization: { type: "string" } }, required: ["authorization"] } as const;
 export const RequestCookie = { type: "object", properties: { session: { type: "string" } }, required: ["session"] } as const;
@@ -104,7 +104,7 @@ const AcceptRoute = defineRouteContract({
         `@Post("/:caseId/accept", {
     body: CreateCaseBody,
     params: AcceptParams,
-    response: AcceptResult,
+    responses: { 200: AcceptResult },
     command: AcceptCaseCommand,
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })`,
@@ -141,7 +141,7 @@ test("generated clients decode declared responses without a caller decoder", asy
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace("import { Controller, Inject, Post, REQUEST_CONTEXT } from \"../../runtime\";", "import { Controller, Inject, Post, REQUEST_CONTEXT } from \"../../runtime\";")
       .replace("import { AcceptParams, AcceptResult, CreateCaseBody } from \"./contracts\";", "import { AcceptParams, AcceptResult, CreateCaseBody, RequestHeaders, RequestCookie, ConflictResult } from \"./contracts\";")
-      .replace("response: AcceptResult,", "headers: RequestHeaders, cookie: RequestCookie, responses: { 201: AcceptResult, 409: ConflictResult },");
+      .replace("responses: { 200: AcceptResult },", "headers: RequestHeaders, cookie: RequestCookie, responses: { 201: AcceptResult, 409: ConflictResult },");
     const contracts = `${GOOD_PROJECT_FILES["src/features/case/contracts.ts"]}
 export const RequestHeaders = { type: "object", properties: { authorization: { type: "string" } }, required: ["authorization"] } as const;
 export const RequestCookie = { type: "object", properties: { session: { type: "string" } }, required: ["session"] } as const;
@@ -157,7 +157,7 @@ export const ConflictResult = { type: "object", properties: { conflict: { type: 
     expect(result.diagnostics).toEqual([]);
     const clientCode = await readFile(join(outDir, "client.ts"), "utf8");
     expect(clientCode).toContain("decodeResponseSchema");
-    expect(clientCode).toContain('responses: { "201": AcceptResult, "409": ConflictResult }');
+    expect(clientCode).toContain('{ "201": AcceptResult, "409": ConflictResult }');
     const module = await import(pathToFileURL(join(outDir, "client.ts")).href);
     const client = module.createApiClient({
       baseUrl: "https://example.test",
@@ -184,7 +184,7 @@ test("rejects response selectors that cannot be represented by the Elysia adapte
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace("import { AcceptParams, AcceptResult, CreateCaseBody } from \"./contracts\";", "import { AcceptParams, AcceptResult, CreateCaseBody } from \"./contracts\";")
       .replace(
-        "response: AcceptResult,",
+        "responses: { 200: AcceptResult },",
         'responses: { "4XX": AcceptResult, fallback: AcceptResult },',
       );
     await writeFixtureProject(root, {
@@ -207,7 +207,7 @@ test("rejects routes that declare both response contract fields", async () => {
   try {
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace(
-        "response: AcceptResult,",
+        "responses: { 200: AcceptResult },",
         "response: AcceptResult, responses: { 200: AcceptResult },",
       );
     await writeFixtureProject(root, {
@@ -229,7 +229,7 @@ test("rejects response-family selector variants that differ only by case", async
   try {
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace(
-        "response: AcceptResult,",
+        "responses: { 200: AcceptResult },",
         'responses: { "4XX": AcceptResult, "4xx": AcceptResult },',
       );
     await writeFixtureProject(root, {
@@ -253,7 +253,7 @@ test("rejects duplicate exact response selectors before generation", async () =>
   try {
     const controller = GOOD_PROJECT_FILES["src/features/case/case.controller.ts"]
       .replace(
-        "response: AcceptResult,",
+        "responses: { 200: AcceptResult },",
         'responses: { "200": AcceptResult, 200: AcceptResult },',
       );
     await writeFixtureProject(root, {

@@ -152,7 +152,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
   const schemaRef = (
     controller: ControllerNode,
     route: ControllerNode["routes"][number],
-    field: "body" | "params" | "query" | "headers" | "cookie" | "response",
+    field: "body" | "params" | "query" | "headers" | "cookie",
   ): ClientSchemaReference | undefined => symbolSchemaRef(controller, route[field]);
 
   const encodeTypeOf = (ref: ClientSchemaReference): string =>
@@ -189,16 +189,11 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
         const bodySchema = schemaRef(controller, route, "body");
         const headersSchema = schemaRef(controller, route, "headers");
         const cookieSchema = schemaRef(controller, route, "cookie");
-        const responseSchema = hasResponseMap || isStreamingRoute ? undefined : schemaRef(controller, route, "response");
         const responseKind = isSseRoute
           ? "sse"
           : isNdjsonRoute
             ? "ndjson"
             : (route.contract?.response ?? (route.nativeResponse ? "native-response" : undefined));
-        if (responseSchema) {
-          usesValue = true;
-          clientResponseSchemaRefs.set(responseSchema.key, responseSchema.local);
-        }
         const responseSchemas = Object.fromEntries(responseEntries.map(([status, symbol]) => {
           const ref = symbolSchemaRef(controller, symbol);
           if (ref) clientResponseSchemaRefs.set(ref.key, ref.local);
@@ -279,10 +274,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
             : "SseReceivedEvent<string, unknown>";
           responseType = `AsyncIterable<${discriminatedUnion}>`;
         } else {
-          const responseTypes = [
-            ...(responseSchema ? [decodeTypeOf(responseSchema)] : []),
-            ...Object.values(responseSchemas).map((ref) => decodeTypeOf(ref)),
-          ];
+          const responseTypes = Object.values(responseSchemas).map((ref) => decodeTypeOf(ref));
           responseType = responseTypes.length > 0 ? responseTypes.join(" | ") : "never";
         }
 
@@ -342,14 +334,13 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
           ["query", querySchema?.local],
           ["headers", headersSchema?.local],
           ["cookie", cookieSchema?.local],
-          ["response", responseSchema?.local],
           ["ndjson", ndjsonRef?.local],
           ["sse", singleSseRef?.local],
         ] as const;
         const contractName = uniqueTypeName(`${baseTypeName}Contract`);
         const contractFields: string[] = [];
         for (const [key, value] of schemaFields) {
-          if (value === undefined || (key === "response" && (hasResponseMap || isStreamingRoute))) continue;
+          if (value === undefined) continue;
           contractFields.push(`${key}: ${value}`);
         }
         if (discriminatedSseRefs.length > 0) {
@@ -411,7 +402,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
 
         const responseSchemaEntries = hasResponseMap
           ? Object.entries(responseSchemas).map(([status, ref]) => [status, ref.local] as const)
-          : (responseSchema ? [["200", responseSchema.local] as const] : []);
+          : [];
         const responseSchemaArgument = responseSchemaEntries.length > 0
           ? `{ ${responseSchemaEntries.map(([status, local]) => `${JSON.stringify(status)}: ${local}`).join(", ")} }`
           : "undefined";

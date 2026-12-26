@@ -10,10 +10,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./example": {
-      "types": "./dist/example.d.ts",
-      "import": "./dist/example.js"
-    },
     "./durable": {
       "types": "./dist/durable.d.ts",
       "import": "./dist/durable.js"

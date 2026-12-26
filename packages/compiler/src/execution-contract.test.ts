@@ -62,7 +62,7 @@ test("bound routes allow only immediate same-command calls, not nested escaped c
 test("durable facades and literal executeCompiledCommand continuations preserve supported calls", async () => {
   await project(declarations + `
 import { createTransactionalCommand as makeCommand } from '@supacloud/commands';
-import { executeCompiledCommand as run } from '@supacloud/elysia';
+import { executeCompiledCommand as run } from '@supacloud/host';
 @Command({name: 'durable', permission: 'items:write'}) class Durable {
   private readonly executor;
   constructor() { this.executor = makeCommand({}); }

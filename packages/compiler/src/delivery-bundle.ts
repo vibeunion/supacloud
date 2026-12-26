@@ -112,7 +112,6 @@ export async function bundleDeliveryTargetInProcess(
       }
     }
   }
-  const legacyAllowRuntimeEval = options.build?.legacyAllowRuntimeEval === true;
   const files = new Map<string, Uint8Array>();
   for (const output of result.outputs) {
     const path = output.path.replace(/^\.\//, "");
@@ -128,8 +127,8 @@ export async function bundleDeliveryTargetInProcess(
         requireSelfContained: true,
         disallowDynamicImport: true,
         disallowNativeAddons: true,
-        disallowEval: !legacyAllowRuntimeEval,
-        disallowElysiaAdapter: !legacyAllowRuntimeEval,
+        disallowEval: true,
+        disallowElysiaAdapter: true,
       });
       assertPortableBundle(decodedText, {
         label: `${name}:${path}`,
@@ -142,14 +141,6 @@ export async function bundleDeliveryTargetInProcess(
     files.set(`bundle/${path}`, bytes);
   }
   if (!files.has("bundle/index.js")) throw new Error("Independent bundle has no index.js entrypoint.");
-  if (legacyAllowRuntimeEval) {
-    files.set(
-      "bundle/legacy-eval-opt-out.json",
-      new TextEncoder().encode(
-        `${JSON.stringify({ zeroEvalVerified: false, legacyAllowRuntimeEval: true })}\n`,
-      ),
-    );
-  }
   // Some native loaders do not appear as normal module imports. Their emitted assets
   // are included above, but deployment still has to attest the destination platform.
   for (const [path, hash] of inputs) {

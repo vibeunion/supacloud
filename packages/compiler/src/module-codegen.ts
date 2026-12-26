@@ -423,19 +423,18 @@ export class ModuleGenerator {
         const responseEntries = normalizedResponseEntries(route.responses);
         const hasResponseMap = responseEntries.length > 0;
         const handlerParams = route.handlerParams ?? [];
-        const elysiaDirect = usesDirectInvoker(controller, route)
+        const legacyDirect = usesDirectInvoker(controller, route)
           && (this.module.aspects?.length ?? 0) === 0;
         const nativeDirect = classifyNativeRoutePipelineReasons(this.module, controller, route).length === 0;
-        const emitDirectInvokers = elysiaDirect || nativeDirect;
-        const executionModeDirect = this.hostTarget === "bun-native" ? nativeDirect : elysiaDirect;
+        const emitDirectInvokers = legacyDirect || nativeDirect;
+        const executionModeDirect = nativeDirect;
         const canOmitSchemas = this.omitRuntimeSchemas && this.staticRouteValidators === undefined;
         const fields: string[] = [
           `method: ${JSON.stringify(route.method)}`,
           `path: ${JSON.stringify(route.path)}`,
           `handler: ${JSON.stringify(route.handler)}`,
         ];
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          if (field === "response" && hasResponseMap) continue;
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
           const symbol = route[field];
           if (symbol) {
             if (canOmitSchemas && this.routeValidators?.isRouteBoundaryStaticallyCovered(controller, route, field)) {
@@ -492,8 +491,7 @@ export class ModuleGenerator {
             this.staticRouteValidators.importPath,
           );
           const validatorFields: string[] = [];
-          for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-            if (field === "response" && hasResponseMap) continue;
+          for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
             const symbol = route[field];
             if (!symbol) continue;
             const key = JSON.stringify(symbol);

@@ -12,7 +12,6 @@ import {
   lintSplinterRules,
   verifySelfContainedZeroEvalBundle,
 } from "@supacloud/compiler";
-import { createApplication as createElysiaApplication } from "../../elysia/src/index";
 import {
   createApplication as createHostApplication,
   createBunNativeRouter,
@@ -378,16 +377,8 @@ export class StreamModule {}
       expect(rawTickText.startsWith(": connected\n\n")).toBe(true);
       expect(rawTickText).not.toContain("MUST_BE_STRIPPED_BY_AOT");
 
-      // Dual-host parity across @supacloud/host and @supacloud/elysia
-      const elysiaApp = createElysiaApplication({
-        modules: appMod.createCompiledModules(),
-        sseHeartbeatMs: 25,
-      });
-      await elysiaApp.initialize();
-
       for (const [hostLabel, fetcher] of [
         ["bun-native", (input: RequestInfo | URL, init?: RequestInit) => Promise.resolve(hostApp.fetch(new Request(input, init), fakeServer))] as const,
-        ["elysia", (input: RequestInfo | URL, init?: RequestInit) => Promise.resolve(elysiaApp.handle(new Request(input, init)))] as const,
       ]) {
         const client = clientMod.createApiClient({
           baseUrl: LOCAL_ORIGIN,
@@ -576,7 +567,6 @@ export class StreamModule {}
       handleWithDelete.dispose();
 
       await hostApp.destroy();
-      await elysiaApp.destroy();
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }

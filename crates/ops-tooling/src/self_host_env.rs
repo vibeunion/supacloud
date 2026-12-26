@@ -126,37 +126,17 @@ fn validate_bff_signing_secret(
     candidate: &str,
     master_token: &str,
     encryption_key: &str,
-    legacy_encryption_key: &str,
 ) -> Result<(), String> {
     if candidate.chars().count() < 32 {
         return Err("SUPAOAUTH_BFF_SIGNING_SECRET must contain at least 32 characters".to_owned());
     }
-    if candidate == master_token
-        || candidate == encryption_key
-        || candidate == legacy_encryption_key
-    {
+    if candidate == master_token || candidate == encryption_key {
         return Err(
             "SUPAOAUTH_BFF_SIGNING_SECRET must be independent from management secrets".to_owned(),
         );
     }
     if contains_control_chars(candidate) {
         return Err("SUPAOAUTH_BFF_SIGNING_SECRET must not contain control characters".to_owned());
-    }
-    Ok(())
-}
-
-fn validate_legacy_encryption_key(candidate: &str, current_key: &str) -> Result<(), String> {
-    if candidate.is_empty() {
-        return Ok(());
-    }
-    if candidate.chars().count() < 32 || candidate == current_key {
-        return Err(
-            "LEGACY_SECRETS_ENCRYPTION_KEY must be a distinct value of at least 32 characters"
-                .to_owned(),
-        );
-    }
-    if contains_control_chars(candidate) {
-        return Err("LEGACY_SECRETS_ENCRYPTION_KEY must not contain control characters".to_owned());
     }
     Ok(())
 }
@@ -211,24 +191,6 @@ pub fn write_private_env(output_path: &Path, env_payload: &str) -> Result<(), St
     Ok(())
 }
 
-pub fn prepare_legacy_migration_file(output_path: &Path, legacy_key: &str) -> Result<(), String> {
-    if !legacy_key.is_empty() {
-        return write_private_env(output_path, &format!("{legacy_key}\n"));
-    }
-    if fs::symlink_metadata(output_path).is_err() {
-        return write_private_env(output_path, "");
-    }
-    let meta = fs::symlink_metadata(output_path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("legacy migration input must be a regular file".to_owned());
-    }
-    #[cfg(unix)]
-    if (meta.permissions().mode() & 0o077) != 0 {
-        return Err("legacy migration input must not be group/world accessible".to_owned());
-    }
-    Ok(())
-}
-
 pub fn prepare_realtime_container_env(output_path: &Path, jwt_secret: &str) -> Result<(), String> {
     if contains_control_chars(jwt_secret) {
         return Err("JWT_SECRET must not contain control characters".to_owned());
@@ -250,8 +212,6 @@ pub struct InitEnvOptions {
     pub master_token: Option<String>,
     pub secrets_encryption_key: Option<String>,
     pub dashboard_password: Option<String>,
-    pub legacy_secrets_encryption_key: String,
-    pub legacy_secrets_output: Option<PathBuf>,
     pub supaoauth_bff_signing_secret: Option<String>,
     pub pgredis_runtime_internal_token: Option<String>,
     pub output: Option<PathBuf>,
@@ -273,8 +233,6 @@ impl Default for InitEnvOptions {
             master_token: None,
             secrets_encryption_key: None,
             dashboard_password: None,
-            legacy_secrets_encryption_key: String::new(),
-            legacy_secrets_output: None,
             supaoauth_bff_signing_secret: None,
             pgredis_runtime_internal_token: None,
             output: None,
@@ -298,16 +256,6 @@ fn sibling_file(output: Option<&Path>, name: &str) -> PathBuf {
 }
 
 pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, String> {
-    if !opts.legacy_secrets_encryption_key.is_empty()
-        && opts.output.is_none()
-        && opts.legacy_secrets_output.is_none()
-    {
-        return Err(
-            "--legacy-secrets-encryption-key requires --output or --legacy-secrets-output"
-                .to_owned(),
-        );
-    }
-
     let is_podman = opts.flavor == SelfHostFlavor::Podman;
     let postgres_password = match &opts.postgres_password {
         Some(v) => v.clone(),
@@ -366,10 +314,6 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         })
         .unwrap_or_else(|| "Asia/Shanghai".to_owned());
 
-    let legacy_migration_path = opts
-        .legacy_secrets_output
-        .clone()
-        .unwrap_or_else(|| sibling_file(opts.output.as_deref(), ".legacy-secrets-migration.env"));
     let realtime_container_env_path =
         sibling_file(opts.output.as_deref(), ".realtime-container.env");
 
@@ -403,17 +347,14 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         .or_else(|| non_empty_env("PGREDIS_RUNTIME_INTERNAL_TOKEN"))
         .map_or_else(|| token_urlsafe(32), Ok)?;
 
-    validate_legacy_encryption_key(&opts.legacy_secrets_encryption_key, &secrets_encryption_key)?;
     validate_bff_signing_secret(
         &bff_signing_secret,
         &master_token,
         &secrets_encryption_key,
-        &opts.legacy_secrets_encryption_key,
     )?;
     let reserved = BTreeSet::from([
         master_token.as_str(),
         secrets_encryption_key.as_str(),
-        opts.legacy_secrets_encryption_key.as_str(),
         bff_signing_secret.as_str(),
     ]);
     validate_pgredis_runtime_token(&pgredis_runtime_token, &reserved)?;
@@ -513,10 +454,6 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         format!("GOTRUE_DB_ENCRYPTION_KEY={gotrue_encryption_key}"),
         format!("GOTRUE_DB_DECRYPTION_KEYS={gotrue_encryption_key_id}:{gotrue_encryption_key}"),
         format!(
-            "LEGACY_SECRETS_MIGRATION_FILE={}",
-            legacy_migration_path.display()
-        ),
-        format!(
             "REALTIME_CONTAINER_ENV_FILE={}",
             realtime_container_env_path.display()
         ),
@@ -553,13 +490,9 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
 
     let env_payload = format!("{}\n", env_lines.join("\n"));
     if let Some(ref output_path) = opts.output {
-        prepare_legacy_migration_file(&legacy_migration_path, &opts.legacy_secrets_encryption_key)?;
         prepare_realtime_container_env(&realtime_container_env_path, &jwt_secret)?;
         write_private_env(output_path, &env_payload)?;
         return Ok(None);
-    }
-    if opts.legacy_secrets_output.is_some() {
-        prepare_legacy_migration_file(&legacy_migration_path, &opts.legacy_secrets_encryption_key)?;
     }
     Ok(Some(env_payload))
 }
@@ -638,10 +571,6 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
     management_api
         .entry("SUPACLOUD_WORKER_SUPERVISOR_ENGINE".to_owned())
         .or_insert_with(|| "rust".to_owned());
-    management_api.insert(
-        "LEGACY_SECRETS_MIGRATION_FILE".to_owned(),
-        "/run/secrets/supacloud-legacy-secrets-migration".to_owned(),
-    );
     for (key, value) in &values {
         let k = key.as_str();
         if matches!(
@@ -800,14 +729,6 @@ pub fn run_init_env_cli(args: &[String]) -> Result<(), (i32, String)> {
             }
             "--dashboard-password" => {
                 opts.dashboard_password = Some(next_val()?);
-                idx += 2;
-            }
-            "--legacy-secrets-encryption-key" => {
-                opts.legacy_secrets_encryption_key = next_val()?;
-                idx += 2;
-            }
-            "--legacy-secrets-output" => {
-                opts.legacy_secrets_output = Some(PathBuf::from(next_val()?));
                 idx += 2;
             }
             "--supaoauth-bff-signing-secret" => {

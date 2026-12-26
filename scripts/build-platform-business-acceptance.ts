@@ -24,7 +24,7 @@ try {
       renderStarterTaskRecoverySchema(`${rolePrefix}_http`, `${rolePrefix}_worker`));
   }
   const dependencies = new Map<string, string>();
-  for (const name of ["app", "host", "elysia", "contracts", "commands", "db", "compiler", "delivery", "js"]) {
+  for (const name of ["app", "host", "contracts", "commands", "db", "compiler", "delivery", "js"]) {
     const directory = join(repo, "packages", name === "js" ? "supacloud-js" : name);
     assert.ok(await Bun.file(join(directory, "dist/" + (name === "contracts" || name === "js" ? "index.mjs" : "index.js"))).exists(), `${name} must be built first`);
     dependencies.set(`@supacloud/${name}`, directory);

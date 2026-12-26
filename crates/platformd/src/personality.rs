@@ -198,10 +198,6 @@ mod tests {
             (DaemonPersonality::Api, false)
         );
         assert_eq!(
-            detect_personality("/usr/local/bin/supacloud", Some("--role=api")).unwrap(),
-            (DaemonPersonality::Api, false)
-        );
-        assert_eq!(
             detect_personality("/usr/local/bin/supacloud", Some("--init-db")).unwrap(),
             (DaemonPersonality::InitDb, true)
         );

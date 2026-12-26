@@ -125,20 +125,12 @@
       "requires": []
     },
     {
-      "name": "Publish elysia adapter to NPM",
-      "packageDir": "packages/elysia",
-      "gate": "elysia_released",
-      "auth": "bootstrap-token",
-      "provenance": true,
-      "requires": ["publish_host"]
-    },
-    {
       "name": "Publish cli to NPM",
       "packageDir": "packages/cli",
       "gate": "cli_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": ["publish_delivery", "publish_compiler", "publish_elysia", "publish_host"]
+      "requires": ["publish_delivery", "publish_compiler", "publish_host"]
     },
     {
       "name": "Publish admin to NPM",

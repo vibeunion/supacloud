@@ -158,7 +158,7 @@ Only `scw_` queues are accepted to avoid taking over existing platform,
 approval or `supacloud_internal_*` queues. Do not run the old queue worker and
 pgflow worker against the same queue.
 
-RabbitMQ is an optional adapter exposed by `@supacloud/elysia`; it is not a
+RabbitMQ is an external optional adapter; it is not a
 package or deployment dependency of this worker. It uses manual acknowledgements
 and the same at-least-once/idempotency contract as PGMQ.
 

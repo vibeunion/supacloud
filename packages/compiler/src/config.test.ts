@@ -63,10 +63,8 @@ describe("SupaCloud default configuration", () => {
     });
   });
 
-  test("passes explicit permission syntax governance through the standard configuration", () => {
-    expect(compileOptionsFromConfig({ permissions: { syntax: "dot" } }, "/workspace")).toMatchObject({
-      permissions: { syntax: "dot" },
-    });
+  test("rejects retired permission syntax override because dot syntax is unconditional", () => {
+    expect(() => defineSupacloudConfig({ permissions: { syntax: "dot" } } as never)).toThrow();
     expect(compileOptionsFromConfig({}, "/workspace")).not.toHaveProperty("permissions");
   });
 
@@ -103,8 +101,6 @@ describe("SupaCloud default configuration", () => {
         bannedDependenciesWithTags: ["type:feature"],
       }],
       typeSafety: {
-        scanProductionSource: true,
-        noAnyInGenerated: true,
         exclude: ["legacy/**"],
         allowAlternativeLibraries: ["graphql-request"],
       },
@@ -219,15 +215,16 @@ describe("SupaCloud default configuration", () => {
     expect(options.databaseGovernance?.schemas).toEqual(["public"]);
   });
 
-  test("resolves warnOnAotFallback, requireStaticAot, and explicit elysia compatibility hostTarget", () => {
+  test("resolves warnOnAotFallback, requireStaticAot, and rejects retired elysia hostTarget", () => {
     const resolved = resolveSupacloudConfig({
-      hostTarget: "elysia",
+      hostTarget: "bun-native",
       warnOnAotFallback: true,
       requireStaticAot: true,
     }, "/workspace");
-    expect(resolved.hostTarget).toBe("elysia");
+    expect(resolved.hostTarget).toBe("bun-native");
     expect(resolved.warnOnAotFallback).toBe(true);
     expect(resolved.requireStaticAot).toBe(true);
+    expect(() => defineSupacloudConfig({ hostTarget: "elysia" as never })).toThrow();
     expect(() => defineSupacloudConfig({ warnOnAotFallback: "yes" as unknown as boolean })).toThrow("warnOnAotFallback must be a boolean.");
     expect(() => defineSupacloudConfig({ requireStaticAot: 1 as unknown as boolean })).toThrow("requireStaticAot must be a boolean.");
   });

@@ -78,7 +78,7 @@ test("isolated bundle children are reaped on cancellation and caller termination
   } finally { await rm(project, { recursive: true, force: true }); }
 }, 30_000);
 
-test("delivery bundle enforces disallowEval by default even on legacy @supacloud/elysia comments and stamps explicit opt-out metadata", async () => {
+test("delivery bundle enforces disallowEval unconditionally even on legacy @supacloud/elysia comments", async () => {
   const project = await mkdtemp(join(tmpdir(), "delivery-zero-eval-"));
   try {
     const cleanCode = `export default { fetch() { return new Response("ok"); } };\n`;
@@ -86,22 +86,10 @@ test("delivery bundle enforces disallowEval by default even on legacy @supacloud
     expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
     expect(cleanBundle.files.has("bundle/legacy-eval-opt-out.json")).toBe(false);
 
-    // Even if code mentions @supacloud/elysia, runtime eval / new Function must fail closed by default.
     const evalCode = `// @supacloud/elysia legacy marker\nconst dyn = new Function("a", "return a + 1");\nexport default { fetch() { return new Response(String(dyn(1))); } };\n`;
     await expect(
       bundleDeliveryTargetInProcess("http", evalCode, project, project, { version: 1 }),
     ).rejects.toThrow(/new Function/);
-
-    // Explicit legacyAllowRuntimeEval opt-out is required and recorded into bundle metadata.
-    const optedOut = await bundleDeliveryTargetInProcess("http", evalCode, project, project, {
-      version: 1,
-      build: { legacyAllowRuntimeEval: true },
-    });
-    expect(optedOut.files.has("bundle/legacy-eval-opt-out.json")).toBe(true);
-    const metadata = JSON.parse(
-      new TextDecoder().decode(optedOut.files.get("bundle/legacy-eval-opt-out.json")!),
-    ) as { zeroEvalVerified: boolean; legacyAllowRuntimeEval: boolean };
-    expect(metadata).toEqual({ zeroEvalVerified: false, legacyAllowRuntimeEval: true });
   } finally {
     await rm(project, { recursive: true, force: true });
   }
@@ -129,7 +117,6 @@ test("delivery bundle rejects embedded build-host node_modules paths and non-por
       bundleDeliveryTargetInProcess("http", leakyCode, project, project, { version: 1 }),
     ).rejects.toThrow(/non-portable build-host node_modules path/);
 
-    // Comments emitted when minify is disabled must not trigger false positives on clean code.
     const cleanModDir = join(project, "node_modules", "clean-esm");
     await Bun.write(
       join(cleanModDir, "package.json"),

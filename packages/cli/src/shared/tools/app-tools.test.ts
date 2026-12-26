@@ -65,7 +65,7 @@ const FIXTURE_FILES: Record<string, string> = {
     "tsconfig.json": FIXTURE_TSCONFIG,
     "package.json": `{
   "name": "fixture",
-  "dependencies": { "@supacloud/app": "0.0.0", "@supacloud/elysia": "0.0.0", "elysia": "1.4.30" },
+  "dependencies": { "@supacloud/app": "0.0.0", "@supacloud/host": "0.0.0" },
   "devDependencies": { "bun-types": "1.3.0" },
   "optionalDependencies": { "sharp": "0.34.0" },
   "peerDependencies": { "react": "19.0.0" }
@@ -156,7 +156,7 @@ import { AcceptCaseBody, AcceptCaseParams, AcceptCaseQuery, DetailParams, CaseRe
 export class CaseController {
   constructor(@Inject(CaseService) readonly cases: unknown) {}
 
-  @Get("/:caseId", { params: DetailParams, response: CaseResponse, effect: { required: true, dependencies: [], errors: [], retry: "none" } })
+  @Get("/:caseId", { params: DetailParams, responses: { 200: CaseResponse }, effect: { required: true, dependencies: [], errors: [], retry: "none" } })
   detail(): Effect<{ ok: boolean }, never, never> {
     return { _effect: { ok: true } };
   }
@@ -166,7 +166,7 @@ export class CaseController {
     body: AcceptCaseBody,
     params: AcceptCaseParams,
     query: AcceptCaseQuery,
-    response: CaseResponse,
+    responses: { 200: CaseResponse },
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })
   accept(@Body() _body: unknown): Effect<{ ok: boolean }, never, never> {
@@ -506,7 +506,7 @@ describe("app tools", () => {
         expect(pack.modules.map((module: { name: string }) => module.name))
             .toEqual(expect.arrayContaining(["audit", "case"]));
         expect(pack.externalTokens).toContain("DB_CLIENT");
-        expect(pack.allowedDependencies.dependencies).toEqual(expect.arrayContaining(["@supacloud/app", "@supacloud/elysia"]));
+        expect(pack.allowedDependencies.dependencies).toEqual(expect.arrayContaining(["@supacloud/app", "@supacloud/host"]));
         expect(pack.allowedDependencies.devDependencies).toEqual(["bun-types"]);
         expect(pack.allowedDependencies.optionalDependencies).toEqual(["sharp"]);
         expect(pack.allowedDependencies.peerDependencies).toEqual(["react"]);
@@ -1211,7 +1211,7 @@ const NoteOk = { type: "object", properties: { ok: { type: "boolean" } }, requir
 @Controller("/notes")
 export class NotesController {
   @Get("/", {
-    response: NoteOk,
+    responses: { 200: NoteOk },
     effect: false,
     skipAspects: [{ name: "obsoleteAspect", reason: "stale skip" }],
   })

@@ -76,21 +76,16 @@ type TaskTransportContract = Assert<Equal<
 >>;
 type WorkerQueuePortShape<TMessage, TReceipt> = {
   receive(options?: {
-    visibilityTimeoutSec?: number;
     sleepSeconds?: number;
     sleep_seconds?: number;
   }): Promise<TMessage | null>;
   ack(messageId: string | number): TReceipt | Promise<TReceipt>;
-  fail(messageId: string | number, options?: {
-    error?: string;
-    deadLetter?: boolean;
-  }): TReceipt | Promise<TReceipt>;
+  archive(messageId: string | number): TReceipt | Promise<TReceipt>;
 };
 type GovernedWorkerQueuePortShape<TMessage, TReceipt> = WorkerQueuePortShape<TMessage, TReceipt> & {
   release(messageId: string | number, options?: {
     sleepSeconds?: number;
     sleep_seconds?: number;
-    delayMs?: number;
     error?: string;
   }): unknown;
   getSettings(): Promise<{

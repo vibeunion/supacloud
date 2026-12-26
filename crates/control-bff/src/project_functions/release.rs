@@ -277,8 +277,7 @@ pub async fn publish_function_release(
     for entry in &inputs {
         if !valid_function_slug(&entry.slug)
             || !valid_positive_version(&entry.version)
-            || (entry.expected_activation_id != LEGACY_ACTIVATION_ID
-                && !is_uuid_v4(&entry.expected_activation_id))
+            || !is_uuid_v4(&entry.expected_activation_id)
         {
             return json_error(StatusCode::BAD_REQUEST, "400", "Release member is invalid");
         }

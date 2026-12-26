@@ -32,8 +32,9 @@ async function fixture() {
     "tsconfig.json": FIXTURE_TSCONFIG.replace('"strict": true', '"strict": true, "skipLibCheck": true, "types": ["bun"]'),
     "src/runtime.ts": RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}"),
     "src/health.ts": `import { Module, Controller, Get } from "./runtime";
+      export const HealthResponse = {type: "string"} as const;
       @Controller("/health") export class HealthController {
-        @Get("/", {response: {type: "string"}}) status(): string {return "ready";}
+        @Get("/", {responses: {200: HealthResponse}}) status(): string {return "ready";}
       }
       @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
     "src/host.ts": hostSource,
@@ -77,8 +78,9 @@ test("detached execution feedback uses its verified build snapshot without curre
   try {
     await writeFixtureProject(project, {
       "src/health.ts": `import { Module, Controller, Get } from "./runtime";
+        export const HealthResponse = {type: "string"} as const;
         @Controller("/health") export class HealthController {
-          @Get("/", {response: {type: "string"}}) status(): string {throw new Error("private-business-value");}
+          @Get("/", {responses: {200: HealthResponse}}) status(): string {throw new Error("private-business-value");}
         }
         @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
       "src/host.ts": `import { createApplication, type CompiledModule, type ExecutionEvent } from "@supacloud/host";

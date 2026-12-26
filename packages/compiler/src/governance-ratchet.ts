@@ -994,18 +994,6 @@ function collectGraphBoundarySchemas(graph: ApplicationGraph): Map<string, Colle
               ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
             });
           }
-        } else if (route.response) {
-          const opaque = route.schemaKinds?.response === "opaque";
-          const schema = opaque ? undefined : resolveExpanded(ctrl.schemaImports, route.response);
-          entries.set(`${owner}::response`, {
-            owner,
-            boundary: "output",
-            slot: "response",
-            symbol: route.response,
-            opaque,
-            ...(schema === undefined ? {} : { schema }),
-            ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
-          });
         }
         if (route.ndjson) {
           const exactKey = routeSchemaGraphKey(ctrl.schemaImports?.[route.ndjson], route.ndjson);

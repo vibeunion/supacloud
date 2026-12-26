@@ -298,7 +298,6 @@ function configuredExternalInputPaths(options: CompileOptions): string[] {
       for (const relPath of [
         options.databaseGovernance.rpcBoundary.registry,
         options.databaseGovernance.rpcBoundary.catalog,
-        options.databaseGovernance.rpcBoundary.legacy,
       ]) {
         if (relPath) out.push(resolve(dbRoot, relPath));
       }

@@ -114,7 +114,7 @@ describe('pg_durable approval boundary', () => {
         '-p',new URL('../tsconfig.json',import.meta.url).pathname,'--outDir',directory]);
       expect(new TextDecoder().decode(result.stdout)+new TextDecoder().decode(result.stderr)).toBe('');
       expect(result.exitCode).toBe(0);
-      for (const entry of ['index','example','durable','workbench-http']) {
+      for (const entry of ['index','durable','workbench-http']) {
         expect(await Bun.file(join(directory,`${entry}.js`)).exists()).toBe(true);
         expect(await Bun.file(join(directory,`${entry}.d.ts`)).exists()).toBe(true);
       }

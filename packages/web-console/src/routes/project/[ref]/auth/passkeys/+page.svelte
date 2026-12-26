@@ -36,7 +36,7 @@
     loading = true;
     errorMessage = "";
     try {
-      const response = await apiClient(`/v1/projects/${projectRef}/config/auth`);
+      const response = await apiClient(`/v1/projects/${projectRef}/auth/config`);
       if (!response.ok) throw new Error(await responseMessage(response, $t("Passkeys.load_failed")));
       const config = record(await response.json());
       enabled = config.passkey_enabled === true;
@@ -65,7 +65,7 @@
     }
     saving = true;
     try {
-      const response = await apiClient(`/v1/projects/${projectRef}/config/auth`, {
+      const response = await apiClient(`/v1/projects/${projectRef}/auth/config`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

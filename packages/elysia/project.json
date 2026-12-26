@@ -1,6 +1,0 @@
-{
-  "name": "@supacloud/elysia",
-  "tags": ["scope:runtime", "type:adapter"],
-  "projectType": "library",
-  "sourceRoot": "packages/elysia/src"
-}

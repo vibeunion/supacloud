@@ -62,7 +62,7 @@ Both adapters return `{ ok: true, result }` on success, with HTTP 200 by default
 They never include exception details. Optional `logError` receives the original
 exception for application-controlled reporting; redact credentials before
 logging it. These adapters do not register cron jobs, start polling loops, or
-replace `createWorker()` / `createSupAuthRequestContext()` in `@supacloud/elysia`.
+replace `createWorker()` / `createSupAuthRequestContext()` in `@supacloud/host`.
 Publishing this package does not migrate existing application entry points.
 
 The adapter returns a default-exportable object with `fetch(request)` and

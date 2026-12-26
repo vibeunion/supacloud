@@ -732,11 +732,11 @@ fn configuration_view(
 }
 
 fn decrypt_configuration(state: &ControlBffState, encrypted: &str) -> Result<Value, Response> {
-    let legacy = std::env::var("LEGACY_SECRETS_ENCRYPTION_KEY").ok();
+    let previous = std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS").ok();
     let plain = supacloud_meta_db::crypto::decrypt_secret_if_needed(
         encrypted,
         &state.secrets_encryption_key,
-        legacy.as_deref(),
+        previous.as_deref(),
     )
     .map_err(|err| {
         app_error(

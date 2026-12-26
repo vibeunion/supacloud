@@ -93,8 +93,8 @@ SUPACLOUD_INSTALL_KEYS=(
     DASHBOARD_USERNAME DASHBOARD_PASSWORD POSTGRES_PASSWORD GRAFANA_PASSWORD
     JWT_SECRET ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY
     SWAP_SIZE_GB PG_VERSION PIGSTY_VERSION
-    TIMEZONE PIGSTY_CONFIG_TEMPLATE SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK
-    SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
+    TIMEZONE PIGSTY_CONFIG_TEMPLATE
+    STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
     S3_STORAGE_TYPE JUICEFS_BACKEND
     S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX S3_ACCESS_KEY S3_SECRET_KEY
     S3_FORCE_PATH_STYLE
@@ -137,10 +137,6 @@ while [[ $# -gt 0 ]]; do
             DASHBOARD_PASSWORD="$2"; 
             GRAFANA_PASSWORD="$2"; 
             shift 2 ;;
-        --migrate-legacy-supabase-compose)
-            SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE="true"
-            shift
-            ;;
         -h|--help)
             echo "Usage: sudo bash install.sh [options]"
             echo "Options:"
@@ -652,10 +648,6 @@ check_config() {
     fi
     validate_install_network_inputs
     validate_victorialogs_data_dir
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_error "SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK=true is not supported: the legacy stack installs Supabase Analytics (Logflare)."
-        return 1
-    fi
     
     # 1. Validate/Get INTERNAL_IP
     if [[ -z "$INTERNAL_IP" || "$INTERNAL_IP" == "10.6.0.9" ]]; then
@@ -2094,14 +2086,6 @@ cleanup_legacy_supabase_compose_stack() {
     fi
 }
 
-run_legacy_supabase_compose_migration_if_requested() {
-    if [[ "${SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE:-false}" != "true" ]]; then
-        log_info "Skipping legacy Supabase compose migration; set SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE=true or pass --migrate-legacy-supabase-compose to clean old Pigsty compose residues."
-        return
-    fi
-
-    cleanup_legacy_supabase_compose_stack
-}
 
 
 
@@ -2217,13 +2201,8 @@ install_pigsty() {
     # orchestration is owned by SupaCloud multi-project services.
     log_info "Configuring Supabase templates (PostgreSQL ${target_pg_version})..."
     if ! ./configure -i "$INTERNAL_IP" -c "${PIGSTY_CONFIG_TEMPLATE:-supabase}" -v "$target_pg_version"; then
-        if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-            log_warn "Primary Supabase template failed, trying legacy app/supa template..."
-            ./configure -i "$INTERNAL_IP" -c app/supa -v "$target_pg_version"
-        else
-            log_warn "Primary Supabase template failed, falling back to Pigsty default template."
-            ./configure -i "$INTERNAL_IP" -v "$target_pg_version"
-        fi
+        log_warn "Primary Supabase template failed, falling back to Pigsty default template."
+        ./configure -i "$INTERNAL_IP" -v "$target_pg_version"
     fi
     
     # OpenCloudOS Special Handling: Disable Pigsty repo features, use system packages
@@ -2305,13 +2284,7 @@ install_pigsty() {
 
     log_info "Skipping legacy container runtime playbook; Podman Quadlet owns SupaCloud services."
  
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_error "The legacy Supabase container stack has been removed; use the Podman single-node provider."
-        return 1
-    else
-        log_info "Skipping Pigsty legacy Supabase compose stack; SupaCloud uses multi-project runtime services."
-        run_legacy_supabase_compose_migration_if_requested
-    fi
+    log_info "Skipping Pigsty legacy Supabase compose stack; SupaCloud uses multi-project runtime services."
 
     configure_grafana_subpath
 }
@@ -2370,28 +2343,7 @@ update_pigsty_config() {
         sed -i "s|10.2.0.14|${INTERNAL_IP}|g" "$PIGSTY_YML"
     fi
  
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
-        log_info "Patching Pigsty legacy Supabase app domains"
-        # SITE_URL -> Studio (Dashboard)
-        sed -i "s|SITE_URL: https://supa.pigsty|SITE_URL: https://${SUPABASE_STUDIO_DOMAIN}|g" "$PIGSTY_YML"
-
-        # API URL -> Public Domain (API Gateway)
-        sed -i "s|API_EXTERNAL_URL: https://supa.pigsty|API_EXTERNAL_URL: https://${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-        sed -i "s|SUPABASE_PUBLIC_URL: https://supa.pigsty|SUPABASE_PUBLIC_URL: https://${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-
-        # Nginx/certbot belongs only to the legacy Pigsty Supabase app stack.
-        sed -i "s|domain: supa.pigsty|domain: ${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-
-        if [[ "$SUPABASE_PUBLIC_DOMAIN" != "$SUPABASE_STUDIO_DOMAIN" ]]; then
-            sed -i "s|certbot: supa.pigsty|certbot: ${SUPABASE_PUBLIC_DOMAIN},${SUPABASE_STUDIO_DOMAIN}|g" "$PIGSTY_YML"
-        else
-            sed -i "s|certbot: supa.pigsty|certbot: ${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-        fi
-
-        sed -i "s|supa.pigsty|${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
-    else
-        log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S)."
-    fi
+    log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S)."
     
     # Patch secret YAML scalars from a protected temporary input. Secret values
     # never become sed/Python process arguments and are JSON-quoted as valid YAML.
@@ -2499,18 +2451,7 @@ configure_s3_in_pigsty() {
         sed -i '/minio:/,/vars:/ { s/^#     hosts:/      hosts:/ }' "$PIGSTY_YML"
     fi
     
-    # Update Pigsty's legacy Supabase compose .env only when explicitly enabled.
-    if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" && -f "$SUPABASE_ENV" ]]; then
-        log_info "Updating Supabase S3 configuration..."
-        local desired_s3_pairs=(S3_ENDPOINT "$S3_ENDPOINT")
-        [[ -z "$S3_ACCESS_KEY" ]] || desired_s3_pairs+=(S3_ACCESS_KEY "$S3_ACCESS_KEY")
-        [[ -z "$S3_SECRET_KEY" ]] || desired_s3_pairs+=(S3_SECRET_KEY "$S3_SECRET_KEY")
-        [[ -z "$S3_REGION" ]] || desired_s3_pairs+=(S3_REGION "$S3_REGION")
-        [[ "$S3_STORAGE_TYPE" != "minio" ]] || desired_s3_pairs+=(S3_FORCE_PATH_STYLE true)
-        supacloud_write_raw_env_pairs "$SUPABASE_ENV" "${desired_s3_pairs[@]}"
-    else
-        log_info "Skipping Pigsty Supabase .env S3 patch; legacy compose stack is disabled."
-    fi
+    log_info "Skipping Pigsty Supabase .env S3 patch; legacy compose stack is disabled."
     
     
     log_info "S3 storage configuration complete"
@@ -3551,8 +3492,6 @@ install_management_api() {
         existing_runtime_state="true"
     fi
     local explicit_runtime_encryption_key="${SECRETS_ENCRYPTION_KEY:-}"
-    local migration_legacy_encryption_key="${LEGACY_SECRETS_ENCRYPTION_KEY:-}"
-    unset LEGACY_SECRETS_ENCRYPTION_KEY
 
     # 3. Generate management credentials
     MASTER_TOKEN=$(supacloud_stable_secret "$MASTER_TOKEN_FILE" MASTER_TOKEN "$(openssl rand -hex 32)")
@@ -3781,17 +3720,7 @@ install_management_api() {
     log_info "Initializing metadata database schema..."
     export DATABASE_URL="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta"
     local init_db_status=0
-    if [[ -z "$migration_legacy_encryption_key" \
-        && "$existing_runtime_state" == "true" \
-        && -z "$existing_runtime_encryption_key" \
-        && -z "$explicit_runtime_encryption_key" ]]; then
-        migration_legacy_encryption_key="$MASTER_TOKEN"
-    fi
-    if [[ -n "$migration_legacy_encryption_key" ]]; then
-        LEGACY_SECRETS_ENCRYPTION_KEY="$migration_legacy_encryption_key" "$staged_management_binary" --init-db || init_db_status=$?
-    else
-        "$staged_management_binary" --init-db || init_db_status=$?
-    fi
+    "$staged_management_binary" --init-db || init_db_status=$?
     unset DATABASE_URL
     local rotation_checkpoint_status checkpoint_read_status=0
     rotation_checkpoint_status=$( \
@@ -3807,7 +3736,7 @@ install_management_api() {
     if [[ "$rotation_checkpoint_status" == "complete" ]]; then
         management_keep_current_env_on_abort="true"
     fi
-    if (( init_db_status != 0 )) || { [[ "$rotation_checkpoint_status" != "complete" ]] && [[ "$existing_runtime_state" != "false" || -n "$migration_legacy_encryption_key" ]]; }; then
+    if (( init_db_status != 0 )) || { [[ "$rotation_checkpoint_status" != "complete" ]] && [[ "$existing_runtime_state" != "false" ]]; }; then
         local keep_current_env="false"
         local migration_failure_status="$init_db_status"
         [[ "$rotation_checkpoint_status" == "complete" ]] && keep_current_env="true"
@@ -6025,15 +5954,6 @@ main() {
     install_pgredis_runtime
     install_management_api
     install_storage_data_plane
-    if [[ -f "${SCRIPT_DIR}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
-        # Pigsty exports PGUSER=dbuser_dba globally; ${PGUSER:-postgres} would inherit the
-        # wrong DBA role and make the compat script authenticate as dbuser_dba (auth fail
-        # on 127.0.0.1), aborting before install_web_console ever runs. Pin the superuser
-        # explicitly so role/password checks use postgres regardless of the shell env.
-        PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres \
-            PGPASSWORD="${PGPASSWORD:-$POSTGRES_PASSWORD}" \
-            bash "${SCRIPT_DIR}/scripts/upgrade_pigsty_4_4_compat.sh" --apply --skip-analytics
-    fi
     install_web_console
 
     # Deploy native image service + Realtime containers

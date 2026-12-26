@@ -97,7 +97,7 @@ export class ItemsController {
   @Get("/list", {
     permission: "items:read",
     tags: ["items:list"],
-    response: ItemListResponse,
+    responses: { 200: ItemListResponse },
     aspects: [rateLimitAspect({ limit: 5, windowMs: 60_000, varyBy: "tenant" })],
   })
   list() {
@@ -110,7 +110,7 @@ export class ItemsWriteController {
   @Post("/create", {
     permission: "items:write",
     invalidateTags: ["items:list"],
-    response: OkResponse,
+    responses: { 200: OkResponse },
     aspects: [cacheInvalidationAspect({ tags: ["items:list"] })],
   })
   create() {

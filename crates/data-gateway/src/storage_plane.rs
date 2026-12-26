@@ -288,21 +288,10 @@ fn sanitize_bucket_and_rel_key<'a>(bucket: &str, object_key: &'a str) -> Option<
     Some(rel)
 }
 
-/// Returns candidate per-tenant storage directory names in priority order:
-/// 1. `supacloud-<ref_hyphen>` (current native Rust layout)
-/// 2. `supa-<ref_hyphen>` (legacy layout from Bun Management API & `s3_manager.sh`)
-/// 3. `supa-<ref>` (if `project_ref` contained `_`)
+/// Returns the canonical per-tenant storage directory name (`supacloud-<ref_hyphen>`).
 pub fn tenant_storage_dir_candidates(project_ref: &str) -> Vec<String> {
     let hyphenated = project_ref.replace('_', "-");
-    let mut out = vec![
-        format!("supacloud-{hyphenated}"),
-        format!("supa-{hyphenated}"),
-    ];
-    let raw_legacy = format!("supa-{project_ref}");
-    if !out.contains(&raw_legacy) {
-        out.push(raw_legacy);
-    }
-    out
+    vec![format!("supacloud-{hyphenated}")]
 }
 
 fn open_confined_object_file_with_dir(
@@ -376,9 +365,9 @@ fn open_confined_object_file_with_dir(
     None
 }
 
-/// Opens a capability-confined regular file inside `{mount_point}/{supacloud|supa}-{project_ref}/{bucket}/{object_key}`
+/// Opens a capability-confined regular file inside `{mount_point}/supacloud-{project_ref}/{bucket}/{object_key}`
 /// via `cap-std::fs::Dir` (`openat2` / `RESOLVE_BENEATH` + `O_NOFOLLOW`), eliminating intermediate-directory
-/// symlink TOCTOU escapes while transparently falling back to legacy `supa-<ref>` tenant directories.
+/// symlink TOCTOU escapes. Retired `supa-<ref>` tenant directories are ignored.
 pub fn open_confined_object_file(
     mount_point: &StdPath,
     project_ref: &str,
@@ -891,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn juicefs_defaults_to_s3_backend_and_legacy_supa_prefix_fallback_respects_confinement() {
+    fn juicefs_defaults_to_s3_backend_and_canonical_supacloud_prefix_respects_confinement() {
         let jfs_s3 = StorageDataPlaneConfig {
             storage_type: "juicefs".to_owned(),
             mount_point: PathBuf::from("/var/supacloud/storage"),
@@ -923,23 +912,38 @@ mod tests {
         std::fs::create_dir_all(&legacy_bucket).unwrap();
         std::fs::write(legacy_bucket.join("old.pdf"), b"legacy-pdf").unwrap();
 
-        let resolved_legacy = resolve_confined_object_path(
+        assert!(
+            resolve_confined_object_path(
+                dir.path(),
+                "vxmnblbzsxzutzrjntyu",
+                "public-assets",
+                "docs/old.pdf",
+            )
+            .is_none()
+        );
+        assert!(open_confined_object_file(
             dir.path(),
             "vxmnblbzsxzutzrjntyu",
             "public-assets",
             "docs/old.pdf",
         )
-        .expect("legacy supa-<ref> object must resolve");
-        assert!(resolved_legacy
-            .to_string_lossy()
-            .contains("supa-vxmnblbzsxzutzrjntyu"));
+        .is_none());
 
-        // When migrated/overwritten in supacloud-<ref>, primary directory wins
         let new_bucket = dir
             .path()
             .join("supacloud-vxmnblbzsxzutzrjntyu/public-assets/docs");
         std::fs::create_dir_all(&new_bucket).unwrap();
         std::fs::write(new_bucket.join("old.pdf"), b"migrated-new-pdf").unwrap();
+        let resolved = resolve_confined_object_path(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "docs/old.pdf",
+        )
+        .expect("canonical supacloud-<ref> object must resolve");
+        assert!(resolved
+            .to_string_lossy()
+            .contains("supacloud-vxmnblbzsxzutzrjntyu"));
         let (_, len, _) = open_confined_object_file(
             dir.path(),
             "vxmnblbzsxzutzrjntyu",
@@ -955,7 +959,7 @@ mod tests {
             std::fs::write(outside.path().join("escape.pdf"), b"secret").unwrap();
             std::os::unix::fs::symlink(
                 outside.path().join("escape.pdf"),
-                legacy_bucket.join("sym.pdf"),
+                new_bucket.join("sym.pdf"),
             )
             .unwrap();
             assert!(open_confined_object_file(

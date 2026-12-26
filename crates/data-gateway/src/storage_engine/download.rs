@@ -430,22 +430,7 @@ pub async fn serve_native_object_download(
         };
         let (active_store, head_meta) = match target.primary_store.head(&obj_path).await {
             Ok(m) => (&target.primary_store, m),
-            Err(_) => {
-                if let Some(ref legacy) = target.legacy_store {
-                    match legacy.head(&obj_path).await {
-                        Ok(m) => (legacy, m),
-                        Err(_) => {
-                            return storage_err(
-                                StatusCode::NOT_FOUND,
-                                "NotFound",
-                                "Object not found",
-                            )
-                        }
-                    }
-                } else {
-                    return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
-                }
-            }
+            Err(_) => return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found"),
         };
         let total_len = head_meta.size;
         let etag_val = etag

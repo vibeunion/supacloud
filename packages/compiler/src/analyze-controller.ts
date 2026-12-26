@@ -1423,15 +1423,15 @@ export async function parseController(
         const legacyResponseExpr = (promoteSseShorthand || promoteNdjsonShorthand) ? undefined : rawResponseExpr;
         const sseExpr = promoteSseShorthand ? rawResponseExpr : rawSseExpr;
         const ndjsonExpr = promoteNdjsonShorthand ? rawResponseExpr : rawNdjsonExpr;
-        if (legacyResponseExpr !== undefined && responsesExpr !== undefined) {
+        if (legacyResponseExpr !== undefined) {
           ctx.diagnostics.push({
             severity: "error",
             code: "conflicting-route-response-schema",
             errorCode: "SC3026",
             file,
             line: lineOf(optionsObject),
-            message: `Route ${route.handler} declares both response and responses; choose the status-map responses field.`,
-            suggestion: "Remove response and represent the successful response as responses: { 200: Schema }.",
+            message: `Route ${route.handler} uses removed single-schema 'response'; declare an explicit status map in 'responses' instead.`,
+            suggestion: "Replace response: Schema with responses: { 200: Schema } (or run `supacloud-compiler migrate --write`).",
           });
         }
         if (sseExpr !== undefined && ndjsonExpr !== undefined) {
@@ -1442,16 +1442,6 @@ export async function parseController(
             line: lineOf(optionsObject),
             message: `Route ${route.handler} declares both sse and ndjson; a streaming route must choose one wire framing protocol.`,
             suggestion: "Declare either sse (text/event-stream) or ndjson (application/x-ndjson), not both.",
-          });
-        } else if ((sseExpr !== undefined || ndjsonExpr !== undefined) && legacyResponseExpr !== undefined) {
-          ctx.diagnostics.push({
-            severity: "error",
-            code: sseExpr !== undefined ? "conflicting-route-response-schema" : "conflicting-route-stream-schema",
-            ...(sseExpr !== undefined ? { errorCode: "SC3026" } : {}),
-            file,
-            line: lineOf(optionsObject),
-            message: `Route ${route.handler} declares ${sseExpr !== undefined ? "sse" : "ndjson"} alongside legacy response; use responses: { 401: ..., 404: ... } for pre-stream error status schemas instead.`,
-            suggestion: "Remove response and optionally declare non-2xx pre-flight error contracts in responses.",
           });
         }
         const contract = getProp(optionsObject, "contract");
@@ -1703,8 +1693,8 @@ export async function parseController(
           }
           }
         }
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          const schemaExpr = field === "response" ? legacyResponseExpr : getProp(optionsObject, field);
+        for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
+          const schemaExpr = getProp(optionsObject, field);
           if (schemaExpr && ts.isIdentifier(schemaExpr)) {
             route[field] = nodeText(schemaExpr);
             const importPath = (await importPathOf(schemaExpr, ctx));
@@ -2071,7 +2061,6 @@ export async function parseController(
       const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
       const hasOutputContract =
         isStreamingRoute
-        || route.response !== undefined
         || (route.responses !== undefined && Object.keys(route.responses).length > 0);
       if (returnType !== undefined && hasOutputContract && (!route.nativeResponse || isStreamingRoute)) {
         const streamMode: RouteStreamProvenanceMode =

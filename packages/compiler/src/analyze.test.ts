@@ -126,7 +126,7 @@ describe("analyzeProject：controller 与路由", () => {
       handler: "accept",
       body: "CreateCaseBody",
       params: "AcceptParams",
-      response: "AcceptResult",
+      responses: { "200": "AcceptResult" },
       effect: { required: true, dependencies: [], errors: [], retry: "none" },
       schemaKinds: { body: "declared", params: "declared", response: "declared" },
       command: "AcceptCaseCommand",

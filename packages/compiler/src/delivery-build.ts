@@ -262,7 +262,6 @@ export async function buildDeliveryProject(
       const inputDigest = digest(canonical({
         target, generated, toolchain, configuration,
         build: { minify: settings.build?.minify ?? true,
-          ...(settings.build?.legacyAllowRuntimeEval === true ? { legacyAllowRuntimeEval: true } : {}),
           environmentContract: settings.build?.environmentContract,
           migrations: settings.build?.migrations,
           httpApplication: httpApplications.find((app) => app.target === target.name),

@@ -1,7 +1,7 @@
 // Copied to the isolated consumer's tests directory by check_example_consumer.ts.
 import { expect, test } from "bun:test";
 import { createContractCommandClient } from "@supacloud/app/contracts";
-import { executeCompiledCommand } from "@supacloud/elysia";
+import { executeCompiledCommand } from "@supacloud/host";
 import { createContextPack } from "@supacloud/compiler";
 import { createCompiledModules } from "../supacloud/example/app/generated/application";
 import { decodeExampleContract } from "../packages/example-contracts/src/command-contract";

@@ -67,7 +67,7 @@ fn ensure_schema_snapshot(actual: &Value) {
     let parsed: Value = serde_json::from_str(&committed).expect("schema snapshot should be JSON");
     assert_eq!(
         parsed, *actual,
-        "JIT control schema drifted from {}. Regenerate with SUPACLOUD_UPDATE_RUST_CONTRACTS=1 cargo test --lib wire_schema -- --exact, then bun packages/management-api/scripts/rust-gateway-typebox.ts --write",
+        "JIT control schema drifted from {}. Regenerate with SUPACLOUD_UPDATE_RUST_CONTRACTS=1 cargo test --lib wire_schema -- --exact",
         path.display()
     );
 }

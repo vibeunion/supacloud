@@ -19,8 +19,8 @@ const graph: ApplicationGraph = {
       deps: [], file: "items.ts", importPath: "./items",
       schemaImports: { Result: "./schemas" },
       routes: [
-        { method: "GET", path: "/:id", handler: "get", response: "Result" },
-        { method: "POST", path: "/:id", handler: "save", command: "Save", response: "Result" },
+        { method: "GET", path: "/:id", handler: "get", responses: { "200": "Result" } },
+        { method: "POST", path: "/:id", handler: "save", command: "Save", responses: { "200": "Result" } },
       ],
     }],
   }],
@@ -114,7 +114,7 @@ test("required idempotency procedures omit idempotency-key from required input.h
             command: "CreateOrder",
             body: "Body",
             headers: "IdemHeaders",
-            response: "Result",
+            responses: { "200": "Result" },
           },
           {
             method: "POST",
@@ -123,7 +123,7 @@ test("required idempotency procedures omit idempotency-key from required input.h
             command: "ApproveOrder",
             body: "Body",
             headers: "TenantHeaders",
-            response: "Result",
+            responses: { "200": "Result" },
           },
         ],
       }],

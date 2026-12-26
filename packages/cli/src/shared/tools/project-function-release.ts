@@ -14,7 +14,7 @@ import {
     validObservedFunctionActivationId,
 } from "./edge-function-response";
 import {
-    LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+    CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
     parseEdgeRuntimeCompatConfig,
     type EdgeRuntimeCompatFlag,
 } from "@supacloud/delivery/runtime-compat";
@@ -23,7 +23,7 @@ const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const RELEASE_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const POSITIVE_VERSION_PATTERN = /^[1-9][0-9]*$/;
 const ARTIFACT_SHA256_PATTERN = /^[a-f0-9]{64}$/;
-const FRAMEWORKS = ["fetch", "elysia", "hono", "sveltekit-function"] as const;
+const FRAMEWORKS = ["fetch", "hono", "sveltekit-function"] as const;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_FUNCTIONS = 128;
 const RELEASE_OPERATION = "edge_functions.deploy_manifest";
@@ -173,7 +173,7 @@ function parseManifest(path: string): ManifestEntry[] {
                 let parsed;
                 try {
                     parsed = parseEdgeRuntimeCompatConfig({
-                        compat_epoch: value.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+                        compat_epoch: value.compat_epoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
                         ...(value.compat_flags === undefined ? {} : { compat_flags: value.compat_flags }),
                     });
                 } catch (error) {

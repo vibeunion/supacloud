@@ -26,15 +26,7 @@ export const DEFAULT_STARTER_TEMPLATE = "minimal" satisfies StarterTemplate;
 /** Explicit data-plane-only scaffold. Never the default. */
 export const CLIENT_STARTER_TEMPLATE = "client" satisfies StarterTemplate;
 
-/**
- * Accepted CLI aliases. `app` was the 2518 name for the compiler stack and
- * resolves to `minimal` so packed smoke scripts keep working.
- */
-export const STARTER_TEMPLATE_ALIASES = {
-  app: "minimal",
-} as const satisfies Readonly<Record<string, StarterTemplate>>;
-
-export type StarterTemplateInput = StarterTemplate | keyof typeof STARTER_TEMPLATE_ALIASES;
+export type StarterTemplateInput = StarterTemplate;
 
 export interface StarterSdkDependencies {
   "@supacloud/js": string;
@@ -49,12 +41,8 @@ export function isStarterTemplate(value: string): value is StarterTemplate {
 export function resolveStarterTemplate(input: string | undefined): StarterTemplate {
   if (input === undefined) return DEFAULT_STARTER_TEMPLATE;
   if (isStarterTemplate(input)) return input;
-  if (Object.hasOwn(STARTER_TEMPLATE_ALIASES, input)) {
-    return STARTER_TEMPLATE_ALIASES[input as keyof typeof STARTER_TEMPLATE_ALIASES];
-  }
   throw new Error(
-    `Unknown app init template: ${input}. Use ${STARTER_TEMPLATES.join(", ")}`
-    + " (`app` is accepted as an alias of `minimal`).",
+    `Unknown app init template: ${input}. Use ${STARTER_TEMPLATES.join(", ")}.`,
   );
 }
 
@@ -492,7 +480,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
 This project talks to a provisioned Supabase-compatible API with
 \`@supabase/supabase-js\`. It is the explicit \`--template client\` scaffold.
 
-- Do not add \`@supacloud/app\`, \`@supacloud/compiler\`, \`@supacloud/elysia\`, or \`effect\` here.
+- Do not add \`@supacloud/app\`, \`@supacloud/compiler\`, \`@supacloud/host\`, or \`effect\` here.
 - The forced default application stack is \`supacloud app init\` (\`minimal\`).
 - Durable SQL and model recipes are \`--template command\` and \`--template model-command\`.
 - Use the anon or publishable key. Never put a service-role or Management token in this client.

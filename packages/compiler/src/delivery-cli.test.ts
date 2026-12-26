@@ -71,9 +71,9 @@ test("planning preserves existing generated content and propagates compiler fail
   });
   expect(result.ok).toBe(true);
   expect(await readFile(join(root, "generated/application.ts"), "utf8")).toBe("// last good artifact\n");
-  const controller = Object.entries(GOOD_PROJECT_FILES).find(([, source]) => source.includes("response: AcceptResult,"));
+  const controller = Object.entries(GOOD_PROJECT_FILES).find(([, source]) => source.includes("responses: { 200: AcceptResult },"));
   if (!controller) throw new Error("Expected controller fixture");
-  await writeFixtureProject(root, { [controller[0]]: controller[1].replace("response: AcceptResult,", "") });
+  await writeFixtureProject(root, { [controller[0]]: controller[1].replace("responses: { 200: AcceptResult },", "") });
   const rejected = await planDeliveryProject({
     rootDir: root, outDir: join(root, "generated"), requireRouteContracts: true,
   });

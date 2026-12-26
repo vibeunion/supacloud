@@ -3,12 +3,12 @@ import { Type } from "typebox";
 const closed = { additionalProperties: false } as const;
 
 export const EDGE_RUNTIME_COMPAT_SCHEMA = "supacloud.edge-runtime-compat.v1" as const;
-export const LEGACY_EDGE_RUNTIME_COMPAT_EPOCH = 1 as const;
+export const MIN_EDGE_RUNTIME_COMPAT_EPOCH = 2 as const;
 export const CURRENT_EDGE_RUNTIME_COMPAT_EPOCH = 2 as const;
-/** Default 2-epoch sliding window [N-1, N]: bumping CURRENT_EDGE_RUNTIME_COMPAT_EPOCH auto-retires epochs < N-1. */
+/** Default 2-epoch sliding window [N-1, N] clamped to MIN_EDGE_RUNTIME_COMPAT_EPOCH: bumping CURRENT_EDGE_RUNTIME_COMPAT_EPOCH auto-retires epochs < N-1. */
 export const EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS = 2 as const;
 export const DEFAULT_HOST_MIN_SUPPORTED_COMPAT_EPOCH: number = Math.max(
-  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  MIN_EDGE_RUNTIME_COMPAT_EPOCH,
   CURRENT_EDGE_RUNTIME_COMPAT_EPOCH - (EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS - 1),
 );
 export const DEFAULT_HOST_MAX_SUPPORTED_COMPAT_EPOCH: number = CURRENT_EDGE_RUNTIME_COMPAT_EPOCH;
@@ -389,7 +389,7 @@ export function deriveEdgeRuntimeCompatSlidingWindow(
 ): EdgeRuntimeCompatWindow {
   const validCurrent = assertValidCompatEpochInteger(currentEpoch, "currentEpoch");
   const validSpan = assertValidCompatEpochInteger(windowEpochs, "windowEpochs");
-  const minSupportedEpoch = Math.max(LEGACY_EDGE_RUNTIME_COMPAT_EPOCH, validCurrent - (validSpan - 1));
+  const minSupportedEpoch = Math.max(MIN_EDGE_RUNTIME_COMPAT_EPOCH, validCurrent - (validSpan - 1));
   return {
     minSupportedEpoch,
     maxSupportedEpoch: validCurrent,
@@ -420,6 +420,12 @@ export function resolveEdgeRuntimeCompatWindow(
     ? null
     : assertValidCompatEpochInteger(rawDeprecatedBelow, "deprecatedBelowEpoch");
 
+  if (minSupportedEpoch < MIN_EDGE_RUNTIME_COMPAT_EPOCH) {
+    throw new EdgeRuntimeCompatError(
+      "COMPAT_CONFIG_INVALID",
+      `minSupportedEpoch (${minSupportedEpoch}) cannot be below retired epoch floor (${MIN_EDGE_RUNTIME_COMPAT_EPOCH})`,
+    );
+  }
   if (maxSupportedEpoch > CURRENT_EDGE_RUNTIME_COMPAT_EPOCH) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",
@@ -557,7 +563,7 @@ export function resolveEdgeRuntimeCompat(
   const explicitEpoch = config?.compat_epoch !== undefined;
   const compatEpoch = explicitEpoch
     ? assertValidCompatEpochInteger(config?.compat_epoch, "compat_epoch")
-    : LEGACY_EDGE_RUNTIME_COMPAT_EPOCH;
+    : CURRENT_EDGE_RUNTIME_COMPAT_EPOCH;
   const compatFlags = normalizeEdgeRuntimeCompatFlags(config?.compat_flags);
 
   if (compatEpoch > window.maxSupportedEpoch) {

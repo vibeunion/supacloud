@@ -43,63 +43,39 @@ fn default_verify_jwt() -> bool {
     true
 }
 
-pub async fn get_auth_config(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            serde_json::json!({
-                "SITE_URL": "http://localhost:3000",
-                "DISABLE_SIGNUP": false,
-                "JWT_EXP": 3600,
-                "EXTERNAL_EMAIL_ENABLED": true
-            })
-        });
-    Json(cfg).into_response()
-}
-
-pub async fn patch_auth_config(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(patch): Json<serde_json::Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let serde_json::Value::Object(patch_map) = patch else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "400",
-            "Auth config patch must be a JSON object",
-        );
+fn canonical_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
+    let mut normalized = match legacy_auth_config_response(auth) {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
     };
-    let mut guard = state.mem.lock();
-    let entry = guard.auth_configs.entry(project_ref).or_insert_with(
-        || serde_json::json!({ "SITE_URL": "http://localhost:3000", "JWT_EXP": 3600 }),
-    );
-    if let serde_json::Value::Object(ref mut target) = entry {
-        for (k, v) in patch_map {
-            target.insert(k, v);
+    let sanitized = strip_auth_secret_fields(auth);
+    if let serde_json::Value::Object(raw_map) = sanitized {
+        for (k, v) in raw_map {
+            normalized.insert(k, v);
         }
     }
-    Json(entry.clone()).into_response()
+    let site_url = normalized
+        .get("site_url")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!("http://localhost:3000"));
+    normalized.entry("SITE_URL".to_owned()).or_insert(site_url);
+    let disable_signup = normalized
+        .get("disable_signup")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!(false));
+    normalized
+        .entry("DISABLE_SIGNUP".to_owned())
+        .or_insert(disable_signup);
+    let jwt_exp = normalized
+        .get("jwt_expiry")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!(3600));
+    normalized.entry("JWT_EXP".to_owned()).or_insert(jwt_exp);
+    normalized
+        .entry("EXTERNAL_EMAIL_ENABLED".to_owned())
+        .or_insert_with(|| serde_json::json!(true));
+    serde_json::Value::Object(normalized)
 }
 
 fn legacy_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
@@ -279,9 +255,7 @@ async fn load_project_auth_settings(
         .unwrap_or_else(|| serde_json::json!({})))
 }
 
-/// Legacy Studio-compatible `GET /v1/projects/{ref}/config/auth` contract.
-/// SupAuth reads this route to resolve password policy and signup settings.
-pub async fn get_legacy_auth_config(
+pub async fn get_auth_config(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
     method: Method,
@@ -293,16 +267,12 @@ pub async fn get_legacy_auth_config(
         return resp;
     }
     match load_project_auth_settings(&state, &project_ref).await {
-        Ok(auth) => crate::vertical_domains::with_deprecation_headers(
-            Json(legacy_auth_config_response(&auth)).into_response(),
-            &format!("/v1/projects/{project_ref}/auth/config"),
-        ),
+        Ok(auth) => Json(canonical_auth_config_response(&auth)).into_response(),
         Err(resp) => resp,
     }
 }
 
-/// Legacy Studio-compatible `PATCH /v1/projects/{ref}/config/auth` contract.
-pub async fn patch_legacy_auth_config(
+pub async fn patch_auth_config(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
     method: Method,
@@ -365,10 +335,7 @@ pub async fn patch_legacy_auth_config(
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
     }
-    crate::vertical_domains::with_deprecation_headers(
-        Json(legacy_auth_config_response(&merged_value)).into_response(),
-        &format!("/v1/projects/{project_ref}/auth/config"),
-    )
+    Json(canonical_auth_config_response(&merged_value)).into_response()
 }
 
 pub async fn list_auth_providers(
