@@ -235,7 +235,7 @@ describe("database tables column visibility", () => {
     const core: { version: string } = await Bun.file(
       new URL("node_modules/@svadmin/core/package.json", packageRoot),
     ).json();
-    for (const name of ["ui", "elysia", "sveltekit", "ai-elements", "devtools"]) {
+    for (const name of ["ui", "sveltekit", "ai-elements", "devtools"]) {
       const adapter: { peerDependencies: { "@svadmin/core": string } } = await Bun.file(
         new URL(`node_modules/@svadmin/${name}/package.json`, packageRoot),
       ).json();

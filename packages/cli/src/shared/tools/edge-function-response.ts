@@ -8,6 +8,7 @@ import {
 const CANONICAL_VERSION_PATTERN = /^(?:0|[1-9][0-9]*)$/;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ACTIVATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const LEGACY_ACTIVATION_ID = "legacy";
 const FUNCTION_FRAMEWORKS = ["fetch", "hono", "sveltekit-function"] as const;
 type FunctionFramework = typeof FUNCTION_FRAMEWORKS[number];
 type FunctionCapabilities = {
@@ -157,7 +158,8 @@ function optionalTypedFields(
 }
 
 export function validObservedFunctionActivationId(candidate: unknown): candidate is string {
-    return typeof candidate === "string" && ACTIVATION_ID_PATTERN.test(candidate);
+    return candidate === LEGACY_ACTIVATION_ID
+        || (typeof candidate === "string" && ACTIVATION_ID_PATTERN.test(candidate));
 }
 
 export function validCommittedFunctionActivationId(candidate: unknown): candidate is string {
