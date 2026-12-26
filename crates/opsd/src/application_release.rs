@@ -1431,6 +1431,9 @@ fn validate_active_record_value(
         let Some(dt_obj) = dt_val.as_object() else {
             return Err("APPLICATION_ACTIVE_INVALID".to_owned());
         };
+        if dt_obj.is_empty() {
+            return Err("APPLICATION_ACTIVE_INVALID".to_owned());
+        }
         let declared_targets: Option<BTreeSet<&str>> = val
             .pointer("/runtime/release/targets")
             .and_then(Value::as_array)
@@ -1444,7 +1447,7 @@ fn validate_active_record_value(
                 || tier_val
                     .as_str()
                     .and_then(ApplicationDeliveryTier::parse)
-                    .is_none()
+                    .is_none_or(|t| !t.is_derived_binary())
             {
                 return Err("APPLICATION_ACTIVE_INVALID".to_owned());
             }

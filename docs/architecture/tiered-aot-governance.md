@@ -10,4 +10,4 @@ SupaCloud exposes AOT governance in three layers:
 
 Stage-2 `l3-native-aot` prefers the `bundle/index.aot.ts` sandbox bundle.
 
-Enforcing references: `packages/compiler/src/config.ts` (`resolveEffectiveAotProfile`) and `packages/compiler/src/standalone-binary.ts` (`Stage2BinaryTier`).
+Enforcing references: `packages/compiler/src/config.ts` (`resolveAotGovernanceProfile`) and `packages/compiler/src/standalone-binary.ts` (`AotDeliveryTier`).

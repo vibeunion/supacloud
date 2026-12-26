@@ -749,4 +749,61 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("synthesizeSelfContainedAotTsTypeStubs keeps typeof value stubs callable and preserves generic renamed types", async () => {
+    const { synthesizeSelfContainedAotTsTypeStubs } = await import("./aot-dts-helpers");
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-aot-stubs-"));
+    try {
+      const inputPath = join(dir, "input.ts");
+      await writeFile(
+        inputPath,
+        [
+          "import { makePerm } from 'ext-auth';",
+          "export interface Box<T, U = string> { value: T; label: U }",
+          "export interface BaseAccess { readonly role: string }",
+          "export interface AccessBox<TAccess extends BaseAccess = BaseAccess> { readonly access: TAccess }",
+          "export const fn = () => makePerm();",
+        ].join("\n"),
+        "utf8",
+      );
+      const rawAot = [
+        "// @bun",
+        "interface Box<T, U = string> { value: T; label: U }",
+        "interface BaseAccess { readonly role: string }",
+        "interface AccessBox<TAccess extends BaseAccess = BaseAccess> { readonly access: TAccess }",
+        "export type DerivedPerm = ReturnType<typeof makePerm>;",
+        "export type RenamedBox = Box2<number, boolean>;",
+        "export type RenamedBoxDefault = Box3<number>;",
+        "export type RenamedAccessDefault = AccessBox2;",
+        "export type RenamedAccessExplicit = AccessBox3<BaseAccess>;",
+      ].join("\n");
+      const out = await synthesizeSelfContainedAotTsTypeStubs(rawAot, [inputPath]);
+      expect(out).toContain("declare const makePerm: __ScAotErasedExternal;");
+      expect(out).not.toContain("Record<string, __ScAotErasedExternal>");
+      expect(out).toContain("type Box2<T, U = string> = Box<T, U>;");
+      expect(out).toContain("type Box3<T, U = string> = Box<T, U>;");
+      expect(out).toContain("type AccessBox2<TAccess extends BaseAccess = BaseAccess> = AccessBox<TAccess>;");
+      expect(out).toContain("type AccessBox3<TAccess extends BaseAccess = BaseAccess> = AccessBox<TAccess>;");
+
+      const badTierRes = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dir, "cli.ts"),
+          "derive-binary",
+          inputPath,
+          "--expected-sha256",
+          "0".repeat(64),
+          "--tier",
+          "invalid-tier",
+          "--out",
+          join(dir, "out"),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(badTierRes.status).not.toBe(0);
+      expect(badTierRes.stderr).toContain("Invalid --tier value: invalid-tier");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
