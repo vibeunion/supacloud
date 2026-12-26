@@ -1,10 +1,14 @@
 //! `supacloud-admin` CLI command router & Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
 
+use crate::control_plane::{
+    build_status_report, dispatch_control_plane_command, extract_global_flags,
+    render_admin_completion, GlobalAdminFlags,
+};
 use crate::ops_workflows::{
     build_batch_ssh_diagnostic_plan, build_pg18_logical_backup_plan,
     render_tenant_project_create_env, LogicalBackupMode,
 };
-use crate::ssh_transport::{execute_ssh_command, validate_ssh_fingerprint};
+use crate::ssh_transport::{execute_ssh_command, redact_sensitive_text, validate_ssh_fingerprint};
 use crate::stores::{
     authorize_admin_execution, default_supacloud_config_dir, normalize_environment_name,
     AdminAuthStore, AdminHostEntry, AdminHostStore, AdminMutationTier,
@@ -13,59 +17,12 @@ use crate::upgrade_bundle::{
     pack_local_upgrade_bundle, plan_resumable_bundle_transfer, verify_local_upgrade_bundle,
     LocalUpgradeBundleManifest, DEFAULT_TRANSFER_CHUNK_BYTES,
 };
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-pub const SUPACLOUD_ADMIN_VERSION: &str = "0.42.0-rust";
-
-#[derive(Debug, Clone, Default)]
-pub struct GlobalAdminFlags {
-    pub env: Option<String>,
-    pub json: bool,
-    pub yes: bool,
-    pub confirm_target: Option<String>,
-    pub host_alias: Option<String>,
-}
-
-pub fn extract_global_flags(raw_args: &[String]) -> (GlobalAdminFlags, Vec<String>) {
-    let mut flags = GlobalAdminFlags::default();
-    let mut rest = Vec::new();
-    let mut i = 0;
-    while i < raw_args.len() {
-        match raw_args[i].as_str() {
-            "--json" => flags.json = true,
-            "--yes" | "-y" => flags.yes = true,
-            "--env" => {
-                if let Some(v) = raw_args.get(i + 1) {
-                    flags.env = Some(v.clone());
-                    i += 2;
-                    continue;
-                }
-            }
-            "--confirm-target" => {
-                if let Some(v) = raw_args.get(i + 1) {
-                    flags.confirm_target = Some(v.clone());
-                    i += 2;
-                    continue;
-                }
-            }
-            "--host" => {
-                if let Some(v) = raw_args.get(i + 1) {
-                    flags.host_alias = Some(v.clone());
-                    i += 2;
-                    continue;
-                }
-            }
-            other => rest.push(other.to_owned()),
-        }
-        i += 1;
-    }
-    (flags, rest)
-}
+pub const SUPACLOUD_ADMIN_VERSION: &str = "0.44.5";
 
 pub async fn run_admin_cli(raw_args: &[String]) -> i32 {
     let config_dir = default_supacloud_config_dir();
@@ -73,8 +30,8 @@ pub async fn run_admin_cli(raw_args: &[String]) -> i32 {
 }
 
 pub async fn run_admin_cli_with_dir(raw_args: &[String], config_dir: &Path) -> i32 {
-    if raw_args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("supacloud-admin {SUPACLOUD_ADMIN_VERSION}");
+    if raw_args.len() == 1 && matches!(raw_args[0].as_str(), "--version" | "-V" | "-v") {
+        println!("{SUPACLOUD_ADMIN_VERSION}");
         return 0;
     }
     if raw_args.iter().any(|a| a == "--mcp" || a == "mcp") {
@@ -95,10 +52,11 @@ pub async fn run_admin_cli_with_dir(raw_args: &[String], config_dir: &Path) -> i
             0
         }
         Err((code, msg)) => {
+            let safe_msg = redact_sensitive_text(&msg);
             if flags.json {
-                eprintln!("{}", json!({ "ok": false, "error": msg }));
+                eprintln!("{}", json!({ "ok": false, "error": safe_msg }));
             } else {
-                eprintln!("supacloud-admin error: {msg}");
+                eprintln!("supacloud-admin error: {safe_msg}");
             }
             code
         }
@@ -116,8 +74,14 @@ async fn dispatch_command(
 
     match cmd {
         "help" | "--help" | "-h" => Ok(json!({
-            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  login --api-url <url> --token <token> [--env <env>]\n  logout [--env <env>]\n  whoami [--env <env>]\n  host <add|list|use|remove>\n  bundle <pack|verify|plan-resume>\n  backup <plan-dump|plan-restore>\n  project <list|get|pause|restore|health|render-env>\n  platform <status|doctor>\n  gateway <status|reload>\n  frontend <releases|rollback>\n  ssh <doctor|diagnose-plan|exec>\n  --mcp (run JSON-RPC 2.0 MCP stdio tool server)"
+            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  status [--env <env>]\n  login --api-url <url> --token <token> [--env <env>]\n  logout [--env <env>]\n  whoami [--env <env>]\n  host <add|list|use|remove>\n  bundle <pack|verify|plan-resume>\n  backup <plan-dump|plan-restore>\n  project <list|endpoints|get|project_endpoints|health|logs|api_keys|settings|update_settings|tasks|task_retry|services|service_status|service_action|network_restrictions|set_network_restrictions|create|bootstrap|pause|restore|restart|delete|render-env>\n  platform <status|health|doctor|system|settings|get_setting|effective_settings|set_settings|logs|runtimes_reconcile|gc|gc_run|upgrade_trigger|upgrade_status|backups|create_backup|switchover|reload_node|replicas|organizations|organization>\n  gateway <status|reload|routes|create_route|upsert_route|delete_route|config|certificate|set_certificate|issue_certificate|deploy_certificate|rebuild>\n  frontend <releases|deployments|get|create|delete|logs|add_domain|remove_domain|frameworks|rollback>\n  secrets <list|upsert|delete>\n  ssh <ping|versions|doctor|diagnose-plan|exec>\n  completion <bash|zsh|fish>\n  --mcp (run JSON-RPC 2.0 MCP stdio tool server)"
         })),
+        "status" => build_status_report(&auth_store, &host_store, flags),
+        "completion" => {
+            let shell = sub_args.first().map(String::as_str).unwrap_or("bash");
+            let script = render_admin_completion(shell)?;
+            Ok(json!({ "ok": true, "shell": shell, "message": script }))
+        }
         "login" => {
             let mut api_url: Option<String> = None;
             let mut token: Option<String> = None;
@@ -405,163 +369,8 @@ async fn dispatch_command(
                 other => Err((2, format!("unknown host action '{other}'"))),
             }
         }
-        "project" if sub_args.first().map(String::as_str) == Some("render-env") => {
-            let project_ref = sub_args
-                .get(1)
-                .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-            let pg_host = sub_args.get(2).map(String::as_str).unwrap_or("127.0.0.1");
-            let bundle =
-                render_tenant_project_create_env(project_ref, pg_host, 5432).map_err(|e| (1, e))?;
-            serde_json::to_value(bundle).map_err(|e| (1, e.to_string()))
-        }
-        "project" | "platform" | "gateway" | "frontend" => {
-            let (env_name, profile) = auth_store
-                .resolve_credentials(flags.env.as_deref())
-                .map_err(|e| (1, e))?
-                .ok_or_else(|| {
-                    (
-                        1,
-                        format!(
-                            "{cmd} commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN)."
-                        ),
-                    )
-                })?;
-
-            let action = sub_args.first().map(String::as_str).unwrap_or("status");
-            let client = Client::builder()
-                .timeout(Duration::from_secs(15))
-                .build()
-                .map_err(|e| (1, e.to_string()))?;
-
-            let (method, path, tier, target_id) = match (cmd, action) {
-                ("project", "list") => (
-                    "GET",
-                    "/v1/projects".to_owned(),
-                    AdminMutationTier::ReadOnly,
-                    None,
-                ),
-                ("project", "get") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "GET",
-                        format!("/v1/projects/{r}"),
-                        AdminMutationTier::ReadOnly,
-                        None,
-                    )
-                }
-                ("project", "health") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "GET",
-                        format!("/v1/projects/{r}/health"),
-                        AdminMutationTier::ReadOnly,
-                        None,
-                    )
-                }
-                ("project", "pause") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "POST",
-                        format!("/v1/projects/{r}/pause"),
-                        AdminMutationTier::Destructive,
-                        Some(r.as_str()),
-                    )
-                }
-                ("project", "restore") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "POST",
-                        format!("/v1/projects/{r}/restore"),
-                        AdminMutationTier::Mutating,
-                        Some(r.as_str()),
-                    )
-                }
-                ("platform", "status" | "health") => (
-                    "GET",
-                    "/health".to_owned(),
-                    AdminMutationTier::ReadOnly,
-                    None,
-                ),
-                ("platform", "doctor") => (
-                    "GET",
-                    "/v1/system/doctor".to_owned(),
-                    AdminMutationTier::ReadOnly,
-                    None,
-                ),
-                ("gateway", "status") => (
-                    "GET",
-                    "/v1/system/gateway/status".to_owned(),
-                    AdminMutationTier::ReadOnly,
-                    None,
-                ),
-                ("gateway", "reload") => (
-                    "POST",
-                    "/v1/system/gateway/reload".to_owned(),
-                    AdminMutationTier::Mutating,
-                    None,
-                ),
-                ("frontend", "releases") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "GET",
-                        format!("/v1/projects/{r}/frontend/releases"),
-                        AdminMutationTier::ReadOnly,
-                        None,
-                    )
-                }
-                ("frontend", "rollback") => {
-                    let r = sub_args
-                        .get(1)
-                        .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
-                    (
-                        "POST",
-                        format!("/v1/projects/{r}/frontend/rollback"),
-                        AdminMutationTier::Destructive,
-                        Some(r.as_str()),
-                    )
-                }
-                _ => return Err((2, format!("unsupported {cmd} action '{action}'"))),
-            };
-
-            authorize_admin_execution(
-                &env_name,
-                tier,
-                target_id,
-                flags.yes,
-                flags.confirm_target.as_deref(),
-            )
-            .map_err(|e| (1, e))?;
-
-            let url = format!("{}{}", profile.api_url, path);
-            let req = if method == "POST" {
-                client.post(&url).json(&json!({}))
-            } else {
-                client.get(&url)
-            };
-            let resp = req
-                .bearer_auth(&profile.api_token)
-                .send()
-                .await
-                .map_err(|e| (1, format!("control-plane HTTP request failed: {e}")))?;
-            let status = resp.status().as_u16();
-            let body: Value = resp
-                .json()
-                .await
-                .unwrap_or_else(|_| json!({ "http_status": status }));
-            if status >= 400 {
-                return Err((1, format!("HTTP {status}: {body}")));
-            }
-            Ok(body)
+        "project" | "platform" | "gateway" | "frontend" | "secrets" | "secret" => {
+            dispatch_control_plane_command(cmd, sub_args, flags, &auth_store).await
         }
         "ssh" => {
             let action = sub_args.first().map(String::as_str).unwrap_or("doctor");
@@ -569,22 +378,13 @@ async fn dispatch_command(
                 let probes = build_batch_ssh_diagnostic_plan();
                 return Ok(json!({ "ok": true, "probes": probes }));
             }
-            let data = host_store.load().map_err(|e| (1, e))?;
-            let alias = flags
-                .host_alias
-                .as_deref()
-                .or(data.active_host.as_deref())
-                .ok_or_else(|| {
-                    (
-                        1,
-                        "no active SSH host configured; run `supacloud-admin host add`".to_owned(),
-                    )
-                })?;
-            let host = data
-                .hosts
-                .get(alias)
-                .ok_or_else(|| (1, format!("host '{alias}' not found")))?;
+            let host = host_store
+                .resolve_active_or_env(flags.host_alias.as_deref())
+                .map_err(|e| (1, e))?;
+            let alias = host.alias.clone();
             let remote_cmd: Vec<String> = match action {
+                "ping" => vec!["true".to_owned()],
+                "versions" => vec!["supacloud-platformd".to_owned(), "--version".to_owned()],
                 "doctor" => vec![
                     "supacloudctl".to_owned(),
                     "status".to_owned(),
@@ -599,7 +399,7 @@ async fn dispatch_command(
                     authorize_admin_execution(
                         &env_name,
                         AdminMutationTier::Mutating,
-                        Some(alias),
+                        Some(&alias),
                         flags.yes,
                         flags.confirm_target.as_deref(),
                     )
@@ -609,11 +409,18 @@ async fn dispatch_command(
                 other => return Err((2, format!("unknown ssh action '{other}'"))),
             };
             let (code, stdout, stderr) =
-                execute_ssh_command(host, None, &remote_cmd).map_err(|e| (1, e))?;
+                execute_ssh_command(&host, None, &remote_cmd).map_err(|e| (1, e))?;
             if code != 0 {
-                return Err((code, format!("SSH exited with {code}: {stderr}")));
+                return Err((
+                    code,
+                    format!("SSH exited with {code}: {}", redact_sensitive_text(&stderr)),
+                ));
             }
-            Ok(json!({ "ok": true, "host": alias, "stdout": stdout.trim() }))
+            Ok(json!({
+                "ok": true,
+                "host": alias,
+                "stdout": redact_sensitive_text(stdout.trim())
+            }))
         }
         other => Err((2, format!("unknown command '{other}'"))),
     }
@@ -902,5 +709,158 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mcp_resp["result"]["tools"].as_array().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn exercises_control_plane_http_routes_guards_and_redaction() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_owned();
+                seen.push(first_line.clone());
+                let body = json!({ "ok": true, "echo": first_line }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+            seen
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let api_url = format!("http://{addr}");
+        let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        assert_eq!(
+            run_admin_cli_with_dir(
+                &args(&[
+                    "login",
+                    "--api-url",
+                    &api_url,
+                    "--token",
+                    "sbp_test_token_123",
+                    "--env",
+                    "staging",
+                    "--json"
+                ]),
+                dir
+            )
+            .await,
+            0
+        );
+        assert_eq!(run_admin_cli_with_dir(&args(&["--version"]), dir).await, 0);
+        assert_eq!(
+            run_admin_cli_with_dir(&args(&["status", "--json"]), dir).await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(&args(&["completion", "bash"]), dir).await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(&args(&["project", "list", "--json"]), dir).await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(
+                &args(&[
+                    "project",
+                    "set_network_restrictions",
+                    "--ref",
+                    "acme_stg",
+                    "--allowed-cidrs",
+                    "10.0.0.0/8,192.168.1.0/24",
+                    "--json"
+                ]),
+                dir
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(&args(&["platform", "effective_settings", "--json"]), dir).await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(
+                &args(&[
+                    "platform",
+                    "upgrade_trigger",
+                    "--version",
+                    "0.172.3",
+                    "--json"
+                ]),
+                dir
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            run_admin_cli_with_dir(
+                &args(&[
+                    "gateway",
+                    "upsert_route",
+                    "--ref",
+                    "acme_stg",
+                    "--route_id",
+                    "api",
+                    "--hosts",
+                    "api.example.com",
+                    "--paths",
+                    "/*",
+                    "--upstream",
+                    "127.0.0.1:9112",
+                    "--json"
+                ]),
+                dir
+            )
+            .await,
+            0
+        );
+
+        let seen = server.await.unwrap();
+        assert!(seen.iter().any(|l| l.starts_with("GET /v1/projects ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("PUT /v1/projects/acme_stg/network-restrictions ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("GET /v1/platform/settings/runtime/effective ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("POST /v1/system/upgrades ")));
+        assert!(seen
+            .iter()
+            .any(|l| l.starts_with("PUT /v1/projects/acme_stg/gateway/routes/api ")));
+
+        let ro_err = crate::stores::authorize_admin_execution_with_read_only(
+            "staging",
+            AdminMutationTier::Mutating,
+            Some("acme_stg"),
+            true,
+            None,
+            true,
+        );
+        assert!(ro_err.is_err());
+
+        let redacted = redact_sensitive_text(
+            "failed SUPACLOUD_API_TOKEN=secret123 DATABASE_URL=postgresql://admin:pw@db/app",
+        );
+        assert!(!redacted.contains("secret123"));
+        assert!(!redacted.contains("admin:pw"));
+        assert!(redacted.contains("[REDACTED]"));
     }
 }

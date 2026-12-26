@@ -153,19 +153,242 @@ pub fn audit_public_build_env(vars: &BTreeMap<String, String>) -> Vec<BuildEnvLe
     findings
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GlobalCliFlags {
+    pub env: Option<String>,
+    pub env_file: Option<PathBuf>,
+    pub project_ref: Option<String>,
+    pub json: bool,
+    pub confirm_production: Option<String>,
+    pub yes: bool,
+}
+
+pub fn extract_global_cli_flags(raw_args: &[String]) -> (GlobalCliFlags, Vec<String>) {
+    let mut flags = GlobalCliFlags::default();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = raw_args[i].as_str();
+        if arg == "--json" || arg == "--format=json" {
+            flags.json = true;
+            if rest.first().map(String::as_str) == Some("app") {
+                rest.push(arg.to_owned());
+            }
+        } else if arg == "--format" {
+            if let Some(v) = raw_args.get(i + 1) {
+                if v == "json" {
+                    flags.json = true;
+                }
+                if rest.first().map(String::as_str) == Some("app") {
+                    rest.push(arg.to_owned());
+                    rest.push(v.clone());
+                }
+                i += 2;
+                continue;
+            }
+        } else if arg == "--yes" || arg == "-y" {
+            flags.yes = true;
+        } else if arg == "--env" || arg == "-e" {
+            if let Some(v) = raw_args.get(i + 1) {
+                flags.env = Some(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = arg.strip_prefix("--env=") {
+            flags.env = Some(v.to_owned());
+        } else if arg == "--env-file" {
+            if let Some(v) = raw_args.get(i + 1) {
+                flags.env_file = Some(PathBuf::from(v));
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = arg.strip_prefix("--env-file=") {
+            flags.env_file = Some(PathBuf::from(v));
+        } else if arg == "--ref" || arg == "--project-ref" {
+            if let Some(v) = raw_args.get(i + 1) {
+                flags.project_ref = Some(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = arg
+            .strip_prefix("--ref=")
+            .or_else(|| arg.strip_prefix("--project-ref="))
+        {
+            flags.project_ref = Some(v.to_owned());
+        } else if arg == "--confirm-production" {
+            if let Some(v) = raw_args.get(i + 1) {
+                flags.confirm_production = Some(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = arg.strip_prefix("--confirm-production=") {
+            flags.confirm_production = Some(v.to_owned());
+        } else {
+            rest.push(arg.to_owned());
+        }
+        i += 1;
+    }
+    (flags, rest)
+}
+
+pub fn encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn find_flag_value(args: &[String], names: &[&str]) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        for name in names {
+            if cur == *name {
+                return args.get(i + 1).cloned();
+            }
+            if let Some(rest) = cur.strip_prefix(&format!("{name}=")) {
+                return Some(rest.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn first_positional_after(args: &[String], start: usize) -> Option<String> {
+    let mut i = start;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        if cur.starts_with('-') {
+            if !cur.contains('=') && i + 1 < args.len() {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        return Some(cur.to_owned());
+    }
+    None
+}
+
+pub fn parse_csv_flag(args: &[String], names: &[&str]) -> Vec<String> {
+    find_flag_value(args, names)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_dotenv_file(path: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return map;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        if let Some((k, v)) = body.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() {
+                let val = v.trim().trim_matches('"').trim_matches('\'');
+                map.insert(key.to_owned(), val.to_owned());
+            }
+        }
+    }
+    map
+}
+
+pub fn parse_json_payload_arg(args: &[String]) -> Result<Value, String> {
+    if let Some(raw) = find_flag_value(args, &["--payload", "--body", "--json-body"]) {
+        return serde_json::from_str(&raw).map_err(|e| format!("invalid JSON payload: {e}"));
+    }
+    if let Some(file) = find_flag_value(args, &["--file", "--payload_file", "--payload-file"]) {
+        let raw = fs::read_to_string(&file).map_err(|e| format!("failed to read '{file}': {e}"))?;
+        return serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in '{file}': {e}"));
+    }
+    Ok(serde_json::json!({}))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedProjectContext {
     pub project_root: PathBuf,
     pub project_ref: Option<String>,
     pub api_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    pub read_only: bool,
+    #[serde(skip_serializing)]
+    pub api_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supabase_url: Option<String>,
+    #[serde(skip_serializing)]
+    pub supabase_service_role_key: Option<String>,
+}
+
+pub fn default_cli_home_dir() -> PathBuf {
+    for key in ["SUPACLOUD_CLI_HOME", "SUPACLOUD_CONFIG_DIR"] {
+        if let Ok(explicit) = std::env::var(key) {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".supacloud"))
+        .unwrap_or_else(|_| PathBuf::from(".supacloud"))
+}
+
+fn read_bool_flag(val: Option<&str>) -> bool {
+    val.map(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+    .unwrap_or(false)
 }
 
 pub fn discover_project_context(start_dir: &Path) -> LinkedProjectContext {
+    discover_project_context_with_flags(
+        start_dir,
+        &default_cli_home_dir(),
+        &GlobalCliFlags::default(),
+    )
+}
+
+pub fn discover_project_context_with_flags(
+    start_dir: &Path,
+    home_dir: &Path,
+    flags: &GlobalCliFlags,
+) -> LinkedProjectContext {
     let mut cur = start_dir.to_path_buf();
     let mut found_root = start_dir.to_path_buf();
-    let mut project_ref = std::env::var("SUPACLOUD_PROJECT_REF")
-        .ok()
-        .filter(|s| !s.is_empty());
+    let mut project_ref = flags
+        .project_ref
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("SUPACLOUD_PROJECT_REF")
+                .ok()
+                .filter(|s| !s.is_empty())
+        });
+    let mut file_api_url: Option<String> = None;
+    let mut file_env_name: Option<String> = None;
 
     loop {
         for candidate in [
@@ -176,12 +399,26 @@ pub fn discover_project_context(start_dir: &Path) -> LinkedProjectContext {
             let p = cur.join(candidate);
             if p.is_file() {
                 found_root = cur.clone();
-                if project_ref.is_none() {
-                    if let Ok(raw) = fs::read_to_string(&p) {
-                        if let Ok(val) = parse_jsonc_value(&raw) {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(val) = parse_jsonc_value(&raw) {
+                        if project_ref.is_none() {
                             project_ref = val
                                 .get("projectRef")
                                 .or_else(|| val.get("project_ref"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                        if file_api_url.is_none() {
+                            file_api_url = val
+                                .get("apiUrl")
+                                .or_else(|| val.get("api_url"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                        if file_env_name.is_none() {
+                            file_env_name = val
+                                .get("environment")
+                                .or_else(|| val.get("env"))
                                 .and_then(Value::as_str)
                                 .map(str::to_owned);
                         }
@@ -203,16 +440,165 @@ pub fn discover_project_context(start_dir: &Path) -> LinkedProjectContext {
         cur = parent.to_path_buf();
     }
 
+    let mut env_vars = BTreeMap::new();
+    let base_dotenv = found_root.join(".env");
+    if base_dotenv.is_file() {
+        env_vars.extend(parse_dotenv_file(&base_dotenv));
+    }
+
+    let requested_env = flags
+        .env
+        .clone()
+        .or_else(|| {
+            std::env::var("SUPACLOUD_ENV")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| env_vars.get("SUPACLOUD_ENV").cloned())
+        .or(file_env_name);
+
+    if let Some(ref env_name) = requested_env {
+        let env_specific = found_root.join(format!(".env.supacloud.{env_name}"));
+        if env_specific.is_file() {
+            env_vars.extend(parse_dotenv_file(&env_specific));
+        }
+        let envs_json = found_root.join("supacloud.environments.json");
+        if envs_json.is_file() {
+            if let Ok(raw) = fs::read_to_string(&envs_json) {
+                if let Ok(val) = parse_jsonc_value(&raw) {
+                    if let Some(entry) = val
+                        .get("environments")
+                        .and_then(|e| e.get(env_name))
+                        .or_else(|| val.get(env_name))
+                    {
+                        if project_ref.is_none() {
+                            project_ref = entry
+                                .get("projectRef")
+                                .or_else(|| entry.get("project_ref"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                        if file_api_url.is_none() {
+                            file_api_url = entry
+                                .get("apiUrl")
+                                .or_else(|| entry.get("api_url"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref ef) = flags.env_file {
+        let full = if ef.is_absolute() {
+            ef.clone()
+        } else {
+            start_dir.join(ef)
+        };
+        if full.is_file() {
+            env_vars.extend(parse_dotenv_file(&full));
+        }
+    }
+
+    let final_env = requested_env.or_else(|| env_vars.get("SUPACLOUD_ENV").cloned());
+
+    if project_ref.is_none() {
+        project_ref = env_vars
+            .get("SUPACLOUD_PROJECT_REF")
+            .cloned()
+            .filter(|s| !s.is_empty());
+    }
+
+    let stored = load_cli_token(home_dir);
+    let env_token = std::env::var("SUPACLOUD_ACCESS_TOKEN")
+        .or_else(|_| std::env::var("SUPACLOUD_API_TOKEN"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            env_vars
+                .get("SUPACLOUD_ACCESS_TOKEN")
+                .or_else(|| env_vars.get("SUPACLOUD_API_TOKEN"))
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let api_token = env_token.or_else(|| stored.as_ref().map(|(_, t)| t.clone()));
+
     let api_url = std::env::var("SUPACLOUD_API_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            env_vars
+                .get("SUPACLOUD_API_URL")
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or(file_api_url)
+        .or_else(|| stored.as_ref().map(|(u, _)| u.clone()))
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
+
+    let supabase_url = std::env::var("SUPABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_vars.get("SUPABASE_URL").cloned())
+        .map(|s| s.trim_end_matches('/').to_owned());
+    let supabase_service_role_key = std::env::var("SUPABASE_SERVICE_ROLE_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_vars.get("SUPABASE_SERVICE_ROLE_KEY").cloned());
+
+    let read_only = read_bool_flag(
+        std::env::var("SUPACLOUD_READ_ONLY")
+            .ok()
+            .as_deref()
+            .or_else(|| env_vars.get("SUPACLOUD_READ_ONLY").map(String::as_str)),
+    );
 
     LinkedProjectContext {
         project_root: found_root,
         project_ref,
         api_url: api_url.trim_end_matches('/').to_owned(),
+        environment: final_env.map(|e| e.trim().to_ascii_lowercase()),
+        read_only,
+        api_token,
+        supabase_url,
+        supabase_service_role_key,
     }
+}
+
+pub fn enforce_project_write_policy(
+    ctx: &LinkedProjectContext,
+    is_write: bool,
+    is_destructive: bool,
+    target_ref: Option<&str>,
+    flags: &GlobalCliFlags,
+) -> Result<(), String> {
+    if !is_write && !is_destructive {
+        return Ok(());
+    }
+    if ctx.read_only {
+        return Err("write blocked because SUPACLOUD_READ_ONLY is enabled".to_owned());
+    }
+    let is_prod = matches!(
+        ctx.environment.as_deref(),
+        Some("production") | Some("prod")
+    );
+    if is_prod {
+        let Some(expected) = target_ref.or(ctx.project_ref.as_deref()) else {
+            return Err("production write requires an explicit target --ref <ref>".to_owned());
+        };
+        if flags.confirm_production.as_deref() != Some(expected) {
+            return Err(format!(
+                "production write requires --confirm-production {expected}"
+            ));
+        }
+    } else if is_destructive && !flags.yes && flags.confirm_production.is_none() {
+        // Non-production destructive actions stay allowed with --yes or explicit confirm flag when caller uses guard
+        // (caller passes is_destructive=true only for explicit confirmation-gated operations).
+        return Err("destructive operation requires --yes".to_owned());
+    }
+    Ok(())
 }
 
 pub fn save_cli_token(home_dir: &Path, api_url: &str, token: &str) -> Result<(), String> {
@@ -250,9 +636,52 @@ pub fn load_cli_token(home_dir: &Path) -> Option<(String, String)> {
             return Some((url.trim_end_matches('/').to_owned(), tok.trim().to_owned()));
         }
     }
-    let raw = fs::read_to_string(home_dir.join("cli-auth.json")).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let url = val.get("apiUrl")?.as_str()?.to_owned();
-    let tok = val.get("token")?.as_str()?.to_owned();
-    Some((url, tok))
+    if let Ok(raw) = fs::read_to_string(home_dir.join("cli-auth.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let (Some(url), Some(tok)) = (
+                val.get("apiUrl").and_then(Value::as_str),
+                val.get("token").and_then(Value::as_str),
+            ) {
+                return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
+            }
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(home_dir.join("auth.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let (Some(url), Some(tok)) = (
+                val.get("apiUrl")
+                    .or_else(|| val.get("api_url"))
+                    .and_then(Value::as_str),
+                val.get("token")
+                    .or_else(|| val.get("apiToken"))
+                    .or_else(|| val.get("api_token"))
+                    .and_then(Value::as_str),
+            ) {
+                return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
+            }
+            if let Some(profiles) = val.get("profiles").and_then(Value::as_object) {
+                let active = val
+                    .get("activeEnv")
+                    .or_else(|| val.get("active_env"))
+                    .and_then(Value::as_str);
+                let chosen = active
+                    .and_then(|name| profiles.get(name))
+                    .or_else(|| profiles.values().next());
+                if let Some(prof) = chosen {
+                    if let (Some(url), Some(tok)) = (
+                        prof.get("apiUrl")
+                            .or_else(|| prof.get("api_url"))
+                            .and_then(Value::as_str),
+                        prof.get("token")
+                            .or_else(|| prof.get("apiToken"))
+                            .or_else(|| prof.get("api_token"))
+                            .and_then(Value::as_str),
+                    ) {
+                        return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    None
 }

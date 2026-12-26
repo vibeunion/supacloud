@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod control_plane;
 pub mod ops_workflows;
 pub mod ssh_transport;
 pub mod stores;
