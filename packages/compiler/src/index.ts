@@ -228,6 +228,7 @@ export {
   lowerModuleFabricsFromGraph,
   mergeLoweredFabricsIntoOptions,
   resolveAotGovernanceProfile,
+  resolveEffectiveAotGovernanceProfile,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
@@ -739,6 +740,7 @@ export {
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
   bundleStage1AotArtifact,
+  checkBunAotCompatibility,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
@@ -752,6 +754,8 @@ export {
 export type {
   AotDeliveryTier,
   AotDeliveryTierDefaults,
+  BunAotCheckOptions,
+  BunAotCheckResult,
   BunRuntimeAbiDescriptor,
   BunRuntimeLibc,
   BunToolchainAttestation,
@@ -928,3 +932,5 @@ export {
   isDiagnosticCodeSuppressible,
 } from "./diagnostic-suppressions";
 export { expandCanonicalTokenAliases } from "./di-resolution";
+export { KNOWN_ZERO_EVAL_PACKAGE_SHIMS } from "./zero-eval-package-shims";
+export type { ZeroEvalPackageShimSpec } from "./zero-eval-package-shims";

@@ -54,6 +54,20 @@ pub struct ComputeResources {
     pub memory_limit_mib: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReleaseTargetAotCapability {
+    #[serde(rename = "pureAotCompatible")]
+    pub pure_aot_compatible: bool,
+    #[serde(rename = "hasAotTsEntrypoint")]
+    pub has_aot_ts_entrypoint: bool,
+    #[serde(rename = "pureAot")]
+    pub pure_aot: bool,
+    #[serde(rename = "aotFallbackCount")]
+    pub aot_fallback_count: u64,
+    #[serde(rename = "recommendedDeliveryTier")]
+    pub recommended_delivery_tier: ApplicationDeliveryTier,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ApplicationReleaseTarget {
     pub name: String,
@@ -64,6 +78,8 @@ pub struct ApplicationReleaseTarget {
     pub execution: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compute: Option<ComputeResources>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aot: Option<ReleaseTargetAotCapability>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -685,6 +701,49 @@ fn build_targets_from_archive(
             ),
             None => None,
         };
+        let aot = match obj.files.get("bundle/aot.json") {
+            Some(aot_bytes) => {
+                let aot_val: Value = serde_json::from_slice(aot_bytes)
+                    .map_err(|_| ApplicationReleaseError::invalid())?;
+                let declared_compatible = aot_val
+                    .get("pureAotCompatible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let pure_aot = aot_val
+                    .get("pureAot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let aot_fallback_count = aot_val
+                    .get("aotFallbackCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let has_aot_ts_entrypoint = aot_val
+                    .get("hasAotTsEntrypoint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    && obj.files.contains_key("bundle/index.aot.ts");
+                let scanner_ok = crate::stage2_derivation::select_stage2_bundle_source_for_tier(
+                    obj,
+                    ApplicationDeliveryTier::NativeAot,
+                )
+                .is_ok();
+                let verified_compatible =
+                    declared_compatible && aot_fallback_count == 0 && scanner_ok;
+                let recommended_delivery_tier = if verified_compatible {
+                    ApplicationDeliveryTier::NativeAot
+                } else {
+                    ApplicationDeliveryTier::JsBundle
+                };
+                Some(ReleaseTargetAotCapability {
+                    pure_aot_compatible: verified_compatible,
+                    has_aot_ts_entrypoint,
+                    pure_aot,
+                    aot_fallback_count,
+                    recommended_delivery_tier,
+                })
+            }
+            None => None,
+        };
         out.push(ApplicationReleaseTarget {
             name: obj.name.clone(),
             object_id: obj.object_id.clone(),
@@ -692,6 +751,7 @@ fn build_targets_from_archive(
             entrypoint: obj.entrypoint.clone(),
             execution,
             compute,
+            aot,
         });
     }
     Ok(out)

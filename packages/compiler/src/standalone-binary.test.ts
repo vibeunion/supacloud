@@ -10,6 +10,7 @@ import {
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
   bundleStage1AotArtifact,
+  checkBunAotCompatibility,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
@@ -669,10 +670,12 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
-  test("enforces platform AotDeliveryTier presets (l1-balanced, l2-strict, l3-native-aot) in Stage-2 API and CLI derive-binary --tier", async () => {
-    expect(resolveAotDeliveryTier("l1-balanced")).toEqual(AOT_DELIVERY_TIERS["l1-balanced"]);
-    expect(resolveAotDeliveryTier("l2-strict")).toEqual(AOT_DELIVERY_TIERS["l2-strict"]);
-    expect(resolveAotDeliveryTier("l3-native-aot")).toEqual(AOT_DELIVERY_TIERS["l3-native-aot"]);
+  test("enforces two-mode AotDeliveryTier (compatible, native-aot), Feature Switches, shared runtime (--no-compile-runtime), and bun check --aot analyzer", async () => {
+    expect(resolveAotDeliveryTier("compatible")).toEqual(AOT_DELIVERY_TIERS.compatible);
+    expect(resolveAotDeliveryTier("native-aot")).toEqual(AOT_DELIVERY_TIERS["native-aot"]);
+    for (const legacy of ["l1-balanced", "l2-strict", "l3-native-aot", "elysia"]) {
+      expect(() => resolveAotDeliveryTier(legacy as never)).toThrow(/Unsupported AotDeliveryTier/);
+    }
 
     const dir = await mkdtemp(join(tmpdir(), "supacloud-tier-derive-"));
     try {
@@ -690,36 +693,59 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
           bundlePath,
           expectedSha256: digestHex,
           outfile: join(dir, "bad-mode"),
-          tier: "l2-strict",
+          tier: "compatible",
           mode: "aot",
         }),
-      ).rejects.toThrow(/Tier "l2-strict" enforces mode="bytecode"/);
+      ).rejects.toThrow(/Tier "compatible" enforces mode="bytecode"/);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-conflict"),
+          publishAot: true,
+          tier: "compatible",
+        }),
+      ).rejects.toThrow(/publishAot: true conflicts with tier="compatible"/);
 
       await expect(
         compileDerivedDeliveryBinary({
           bundlePath,
           expectedSha256: digestHex,
           outfile: join(dir, "bad-elysia"),
-          tier: "l1-balanced",
+          tier: "compatible",
           disallowElysiaAdapter: false,
         }),
       ).rejects.toThrow(/zero-Elysia pure bun-native/);
 
-      const l1Bin = await compileDerivedDeliveryBinary({
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-shared-locales"),
+          tier: "native-aot",
+          compileRuntime: false,
+          invariantGlobalization: true,
+        }),
+      ).rejects.toThrow(/trimLocales \/ invariantGlobalization cannot be used with compileRuntime=false/);
+
+      // 1. Standalone compatible (bytecode + FTL JIT)
+      const compatBin = await compileDerivedDeliveryBinary({
         bundlePath,
         expectedSha256: digestHex,
-        outfile: join(dir, "out/app-l1"),
-        tier: "l1-balanced",
+        outfile: join(dir, "out/app-compatible"),
+        tier: "compatible",
       });
-      expect(l1Bin.tier).toBe("l1-balanced");
-      expect(l1Bin.mode).toBe("bytecode");
-      expect(l1Bin.pureAot).toBe(false);
-      const l1Exec = spawnSync(l1Bin.outfile, [], { encoding: "utf8" });
-      expect(l1Exec.status, l1Exec.stderr).toBe(0);
-      expect(JSON.parse(l1Exec.stdout.trim())).toEqual({ ok: true, pure: false });
+      expect(compatBin.tier).toBe("compatible");
+      expect(compatBin.mode).toBe("bytecode");
+      expect(compatBin.pureAot).toBe(false);
+      expect(compatBin.compileRuntime).toBe(true);
+      const compatExec = spawnSync(compatBin.outfile, [], { encoding: "utf8" });
+      expect(compatExec.status, compatExec.stderr).toBe(0);
+      expect(JSON.parse(compatExec.stdout.trim())).toEqual({ ok: true, pure: false });
 
-      // CLI `derive-binary --tier l2-strict --json`
-      const l2OutPath = join(dir, "out/app-l2");
+      // 2. Standalone native-aot with .NET-style Feature Switches (CLI --publish-aot --invariant-globalization --external-sourcemap)
+      const nativeOutPath = join(dir, "out/app-native");
       const cliRes = spawnSync(
         process.execPath,
         [
@@ -728,29 +754,80 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
           bundlePath,
           "--expected-sha256",
           digestHex,
-          "--tier",
-          "l2-strict",
+          "--publish-aot",
+          "--invariant-globalization",
+          "--external-sourcemap",
           "--out",
-          l2OutPath,
+          nativeOutPath,
           "--json",
         ],
         { encoding: "utf8" },
       );
       expect(cliRes.status, cliRes.stderr).toBe(0);
-      const parsedCli = JSON.parse(cliRes.stdout.trim()) as { ok: boolean; tier: string; mode: string; pureAot: boolean };
+      const parsedCli = JSON.parse(cliRes.stdout.trim()) as {
+        ok: boolean;
+        tier: string;
+        mode: string;
+        pureAot: boolean;
+        compileRuntime: boolean;
+        args: string[];
+      };
       expect(parsedCli).toMatchObject({
         ok: true,
-        tier: "l2-strict",
-        mode: "bytecode",
+        tier: "native-aot",
+        mode: "aot",
         pureAot: true,
+        compileRuntime: true,
       });
-      const l2Exec = spawnSync(l2OutPath, [], { encoding: "utf8" });
-      expect(l2Exec.status, l2Exec.stderr).toBe(0);
-      expect(JSON.parse(l2Exec.stdout.trim())).toEqual({ ok: true, pure: true });
+      expect(parsedCli.args).toContain("--trim");
+      expect(parsedCli.args).toContain("--disallow-code-generation-from-strings=strict");
+      expect(parsedCli.args).toContain("--no-compile-function-source");
+      expect(parsedCli.args).toContain("--trim-locales=en");
+      expect(parsedCli.args).toContain("--sourcemap=external");
+      const nativeExec = spawnSync(nativeOutPath, [], { encoding: "utf8" });
+      expect(nativeExec.status, nativeExec.stderr).toBe(0);
+      expect(JSON.parse(nativeExec.stdout.trim())).toEqual({ ok: true, pure: true });
+
+      // 3. Shared-runtime Native AOT (`compileRuntime: false` -> `--no-compile-runtime`, omits `--trim`)
+      const sharedOutPath = join(dir, "out/app-shared.aot");
+      const sharedArtifact = await compileDerivedDeliveryBinary({
+        bundlePath,
+        expectedSha256: digestHex,
+        outfile: sharedOutPath,
+        publishAot: true,
+        compileRuntime: false,
+      });
+      expect(sharedArtifact.tier).toBe("native-aot");
+      expect(sharedArtifact.mode).toBe("aot");
+      expect(sharedArtifact.pureAot).toBe(true);
+      expect(sharedArtifact.compileRuntime).toBe(false);
+      expect(sharedArtifact.args).toContain("--no-compile-runtime");
+      expect(sharedArtifact.args).toContain("--disallow-code-generation-from-strings=strict");
+      expect(sharedArtifact.args).toContain("--no-compile-function-source");
+      expect(sharedArtifact.args).not.toContain("--trim");
+      const sharedExec = spawnSync(process.execPath, ["--aot-program-file", sharedOutPath], { encoding: "utf8" });
+      expect(sharedExec.status, sharedExec.stderr).toBe(0);
+      expect(JSON.parse(sharedExec.stdout.trim())).toEqual({ ok: true, pure: true });
+
+      // 4. `.NET`-style build-time AOT analyzer (`checkBunAotCompatibility`)
+      const goodTs = join(dir, "good.ts");
+      const badTs = join(dir, "bad.ts");
+      await writeFile(goodTs, "export const answer: number = 42;\nconsole.log(answer);\n", "utf8");
+      await writeFile(badTs, 'export const broken: number = "oops";\n', "utf8");
+
+      const goodCheck = await checkBunAotCompatibility({ entrypoint: goodTs, cwd: dir });
+      expect(goodCheck.ok, goodCheck.stderr + goodCheck.stdout).toBe(true);
+      expect(goodCheck.exitCode).toBe(0);
+      expect(goodCheck.args).toContain("check");
+      expect(goodCheck.args).toContain("--aot");
+
+      const badCheck = await checkBunAotCompatibility({ entrypoint: badTs, cwd: dir });
+      expect(badCheck.ok).toBe(false);
+      expect(badCheck.exitCode).not.toBe(0);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 
   test("synthesizeSelfContainedAotTsTypeStubs keeps typeof value stubs callable and preserves generic renamed types", async () => {
     const { synthesizeSelfContainedAotTsTypeStubs } = await import("./aot-dts-helpers");
@@ -825,7 +902,7 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
     expect(() => normalizePgoOrderForSandboxEntry(raw, "../evil.ts")).toThrow(StandaloneBunBinaryError);
   });
 
-  test("derivePgoOptimizedDeliveryBinary executes 3-pass l3-native-aot PGO feedback loop cleanly", async () => {
+  test("derivePgoOptimizedDeliveryBinary executes 3-pass native-aot PGO feedback loop cleanly", async () => {
     const dir = await mkdtemp(join(tmpdir(), "supacloud-pgo-e2e-"));
     try {
       const entry = join(dir, "app.ts");
@@ -857,7 +934,7 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
         bundlePath: stage1.aotTsPath!,
         expectedSha256: stage1.aotTsSha256!,
         outfile: outBin,
-        tier: "l3-native-aot",
+        tier: "native-aot",
         saveOrderPath: savedOrderPath,
       });
       expect(derived.mode).toBe("aot");

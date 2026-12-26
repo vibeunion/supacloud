@@ -192,7 +192,7 @@ test("initializeAppProject persists progressive governance tiers (starter, stand
     await initializeAppProject({ root, name: `app-${governance}`, governance, frontend: "none" });
     const cfgRaw = await readFile(join(root, "supacloud.config.ts"), "utf8");
     expect(cfgRaw).toContain(`governance: ${JSON.stringify(governance)}`);
-    expect(cfgRaw).toContain('aotProfile: "balanced"');
+    expect(cfgRaw).toContain("publishAot: false");
     const healthSource = await readFile(join(root, "src/features/health/health.ts"), "utf8");
     if (governance === "starter") {
       expect(healthSource).toContain("effect: false");

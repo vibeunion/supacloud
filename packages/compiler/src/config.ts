@@ -101,7 +101,13 @@ export interface SupaCloudConfig {
   generateOfficeContracts?: boolean;
   /** Emit zero-eval monomorphic SQL row and ordinal tuple mappers in sql-mappers.ts from the ZModel data catalog. */
   generateSqlRowMappers?: boolean;
-  /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
+  /**
+   * .NET `<PublishAot>`-style project contract toggle:
+   * - `false` (default): `"compatible"` profile (static AOT fast paths with warn-only `SC4102` fallback for JSC FTL JIT).
+   * - `true`: `"strict"` Native AOT profile (`requireStaticAot: true`, `omitRuntimeSchemas: true`, `pureAot: true`).
+   */
+  publishAot?: boolean;
+  /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
   aotProfile?: AotGovernanceProfile;
   pureAot?: boolean;
   hostTarget?: CompilerHostTarget;
@@ -146,7 +152,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts" | "generateSqlRowMappers"
-  | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
+  | "publishAot" | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot" | "aotDependencies"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
   | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
@@ -260,6 +266,14 @@ export interface AotGovernanceProfileDefaults {
 }
 
 export const AOT_GOVERNANCE_PROFILES: Readonly<Record<AotGovernanceProfile, AotGovernanceProfileDefaults>> = Object.freeze({
+  compatible: Object.freeze({
+    profile: "compatible",
+    hostTarget: "bun-native",
+    warnOnAotFallback: true,
+    requireStaticAot: false,
+    omitRuntimeSchemas: true,
+    pureAot: false,
+  }),
   balanced: Object.freeze({
     profile: "balanced",
     hostTarget: "bun-native",
@@ -282,10 +296,26 @@ export const AOT_GOVERNANCE_PROFILES: Readonly<Record<AotGovernanceProfile, AotG
 });
 
 export function resolveAotGovernanceProfile(profile: AotGovernanceProfile): AotGovernanceProfileDefaults {
-  if (profile !== "balanced" && profile !== "strict") {
-    throw new Error(`Unsupported aotProfile: ${String(profile)}. Expected "balanced" | "strict".`);
+  if (profile !== "compatible" && profile !== "balanced" && profile !== "strict") {
+    throw new Error(`Unsupported aotProfile: ${String(profile)}. Expected "compatible" | "balanced" | "strict".`);
   }
   return { ...AOT_GOVERNANCE_PROFILES[profile] };
+}
+
+export function resolveEffectiveAotGovernanceProfile(input: {
+  readonly publishAot?: boolean | undefined;
+  readonly aotProfile?: AotGovernanceProfile | undefined;
+}): AotGovernanceProfile | undefined {
+  if (input.publishAot === true && (input.aotProfile === "compatible" || input.aotProfile === "balanced")) {
+    throw new Error(`publishAot: true conflicts with aotProfile "${input.aotProfile}"; expected "strict" or omit aotProfile.`);
+  }
+  if (input.publishAot === false && input.aotProfile === "strict") {
+    throw new Error('publishAot: false conflicts with aotProfile "strict".');
+  }
+  if (input.aotProfile !== undefined) return input.aotProfile;
+  if (input.publishAot === true) return "strict";
+  if (input.publishAot === false) return "compatible";
+  return undefined;
 }
 
 export function resolveGovernanceProfile(profile: GovernanceProfileName): GovernanceProfileDefaults {
@@ -1102,9 +1132,10 @@ export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudCo
   if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
   if (config.graphql !== undefined && config.graphql !== false) assertGraphqlOptions(config.graphql);
   validateGovernanceConfig(config);
-  const aotDefaults = config.aotProfile === undefined
+  const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(config);
+  const aotDefaults = effectiveAotProfile === undefined
     ? undefined
-    : resolveAotGovernanceProfile(config.aotProfile);
+    : resolveAotGovernanceProfile(effectiveAotProfile);
   const profileDefaults = config.governance === undefined
     ? undefined
     : resolveGovernanceProfile(config.governance);
@@ -1191,6 +1222,7 @@ function validateGovernanceConfig(config: {
   generateI18n?: unknown;
   generateOfficeContracts?: unknown;
   generateSqlRowMappers?: unknown;
+  publishAot?: unknown;
   aotProfile?: unknown;
   pureAot?: unknown;
   hostTarget?: unknown;
@@ -1260,7 +1292,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts string arrays exclude and allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "publishAot", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.aotDependencies !== undefined) {
@@ -1290,13 +1322,19 @@ function validateGovernanceConfig(config: {
     throw new Error("hostTarget must be \"bun-native\".");
   }
   if (config.aotProfile !== undefined) {
-    if (config.aotProfile !== "balanced" && config.aotProfile !== "strict") {
-      throw new Error(`Unsupported aotProfile: ${String(config.aotProfile)}. Expected "balanced" | "strict".`);
+    if (config.aotProfile !== "compatible" && config.aotProfile !== "balanced" && config.aotProfile !== "strict") {
+      throw new Error(`Unsupported aotProfile: ${String(config.aotProfile)}. Expected "compatible" | "balanced" | "strict".`);
     }
+  }
+  const effectiveAotProfile = resolveEffectiveAotGovernanceProfile({
+    publishAot: config.publishAot as boolean | undefined,
+    aotProfile: config.aotProfile as AotGovernanceProfile | undefined,
+  });
+  if (effectiveAotProfile !== undefined) {
     if (config.hostTarget !== undefined && config.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${config.aotProfile}") enforces pure "bun-native" hostTarget; "${String(config.hostTarget)}" is forbidden.`);
+      throw new Error(`AOT governance ("${config.aotProfile !== undefined ? String(config.aotProfile) : `publishAot=${String(config.publishAot)}`}") enforces pure "bun-native" hostTarget; "${String(config.hostTarget)}" is forbidden.`);
     }
-    if (config.aotProfile === "strict") {
+    if (effectiveAotProfile === "strict") {
       for (const invariantKey of [
         "requireStaticAot",
         "warnOnAotFallback",
@@ -1306,15 +1344,15 @@ function validateGovernanceConfig(config: {
         "generateResponseSerializers",
       ] as const) {
         if (config[invariantKey] === false) {
-          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+          throw new Error(`aotProfile "strict" (publishAot: true) forbids weakening static AOT invariant "${invariantKey}: false".`);
         }
       }
       if (config.pureAot === false) {
-        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+        throw new Error(`aotProfile "strict" (publishAot: true) forbids disabling "pureAot: false".`);
       }
     }
-    if (config.aotProfile === "balanced" && config.pureAot === true && config.requireStaticAot !== true) {
-      throw new Error('aotProfile "balanced" with "pureAot: true" requires "requireStaticAot: true" (or use aotProfile: "strict").');
+    if ((effectiveAotProfile === "compatible" || effectiveAotProfile === "balanced") && config.pureAot === true && config.requireStaticAot !== true) {
+      throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
     }
   }
   if (config.permissions !== undefined) {
@@ -2245,6 +2283,7 @@ export function resolveSupacloudConfig(
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
   generateSqlRowMappers?: boolean;
+  publishAot?: boolean;
   aotProfile?: AotGovernanceProfile;
   pureAot?: boolean;
   hostTarget?: CompilerHostTarget;
@@ -2323,6 +2362,7 @@ export function resolveSupacloudConfig(
     ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
     ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
     ...(resolved.generateSqlRowMappers === undefined ? {} : { generateSqlRowMappers: resolved.generateSqlRowMappers }),
+    ...(resolved.publishAot === undefined ? {} : { publishAot: resolved.publishAot }),
     ...(resolved.aotProfile === undefined ? {} : { aotProfile: resolved.aotProfile }),
     ...(resolved.pureAot === undefined ? {} : { pureAot: resolved.pureAot }),
     ...(resolved.hostTarget === undefined ? {} : { hostTarget: resolved.hostTarget }),

@@ -347,7 +347,9 @@ pub fn application_runtime_plan_with_root(
                 .to_string_lossy()
                 .into_owned();
             let exec_start_cmd = match derived_binary_for_source {
-                Some(ref derived_bin) => derived_bin.clone(),
+                Some(ref derived_aot) => {
+                    format!("/opt/supacloud/bun/{bun_version}/bun --aot-program-file {derived_aot}")
+                }
                 None => format!("/opt/supacloud/bun/{bun_version}/bun --no-env-file {entrypoint}"),
             };
             let port = if target.kind == "http" {
@@ -1559,7 +1561,10 @@ chmod 755 "$outfile"
             environment_id: "production".to_owned(),
             bun_version: Some("1.5.0".to_owned()),
             ports: BTreeMap::from([("api".to_owned(), 31210)]),
-            delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L2Strict)]),
+            delivery_tiers: BTreeMap::from([(
+                "api".to_owned(),
+                ApplicationDeliveryTier::NativeAot,
+            )]),
         };
         let env_map = BTreeMap::from([(
             "api".to_owned(),

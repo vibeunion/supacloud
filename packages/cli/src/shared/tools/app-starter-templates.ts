@@ -323,7 +323,7 @@ export function baseTemplateFiles(
 
 export default defineSupacloudConfig({
   governance: ${JSON.stringify(governance)},
-  aotProfile: "balanced",
+  publishAot: false,
   zmodel: "zenstack/schema.zmodel",
   generateFeatureManifest: true,
   generateCommandContracts: true,

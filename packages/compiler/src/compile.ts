@@ -6,7 +6,7 @@ import { lintAotDependencyCompatibility } from "./aot-compat-lint";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
 import { mergeLoweredFabricsIntoOptions } from "./config";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
-import { resolveAotGovernanceProfile } from "./config";
+import { resolveAotGovernanceProfile, resolveEffectiveAotGovernanceProfile } from "./config";
 import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { resolveDefaultAspects } from "./default-aspects";
@@ -143,12 +143,13 @@ function collectAotFallbackDiagnostics(
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
   let aotOverrides: Partial<CompileOptions> = {};
-  if (options.aotProfile !== undefined) {
-    const aotDefaults = resolveAotGovernanceProfile(options.aotProfile);
+  const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(options);
+  if (effectiveAotProfile !== undefined) {
+    const aotDefaults = resolveAotGovernanceProfile(effectiveAotProfile);
     if (options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
+      throw new Error(`AOT governance ("${options.aotProfile ?? `publishAot=${String(options.publishAot)}`}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
     }
-    if (options.aotProfile === "strict") {
+    if (effectiveAotProfile === "strict") {
       for (const invariantKey of [
         "requireStaticAot",
         "warnOnAotFallback",
@@ -158,15 +159,15 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
         "generateResponseSerializers",
       ] as const) {
         if (options[invariantKey] === false) {
-          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+          throw new Error(`aotProfile "strict" (publishAot: true) forbids weakening static AOT invariant "${invariantKey}: false".`);
         }
       }
       if (options.pureAot === false) {
-        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+        throw new Error(`aotProfile "strict" (publishAot: true) forbids disabling "pureAot: false".`);
       }
     }
-    if (options.aotProfile === "balanced" && options.pureAot === true && options.requireStaticAot !== true) {
-      throw new Error('aotProfile "balanced" with "pureAot: true" requires "requireStaticAot: true" (or use aotProfile: "strict").');
+    if ((effectiveAotProfile === "compatible" || effectiveAotProfile === "balanced") && options.pureAot === true && options.requireStaticAot !== true) {
+      throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
     }
     aotOverrides = {
       hostTarget: "bun-native",

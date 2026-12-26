@@ -113,7 +113,7 @@ export function appStarterFiles(name: string): Record<string, string> {
 
 export default defineSupacloudConfig({
   hostTarget: "bun-native",
-  aotProfile: "balanced",
+  publishAot: false,
   databaseGovernance: { mode: "check", ownership: "assist" },
   delivery: {
     version: 1,
