@@ -39,12 +39,6 @@ export async function buildDeliveryProject(
     if (options.aotProfile !== undefined && options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
       throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget.`);
     }
-    if (effectivePureAot && options.hostTarget === "elysia") {
-      throw new Error('pureAot supports only pure "bun-native" hostTarget; "elysia" is forbidden.');
-    }
-    if ((options.aotProfile !== undefined || effectivePureAot) && settings.build?.legacyAllowRuntimeEval === true) {
-      throw new Error("Tiered pure bun-native AOT governance forbids delivery.build.legacyAllowRuntimeEval.");
-    }
     if (typeof Bun === "undefined") throw new Error("Independent delivery builds require Bun.");
     const configPath = ts.findConfigFile(resolve(options.rootDir), ts.sys.fileExists);
     if (!configPath) throw new Error("Independent delivery builds require a project tsconfig.json.");
@@ -291,7 +285,6 @@ export async function buildDeliveryProject(
         target, generated, toolchain, configuration,
         build: { minify: settings.build?.minify ?? true,
           ...(effectivePureAot ? { pureAot: true } : {}),
-          ...(settings.build?.legacyAllowRuntimeEval === true ? { legacyAllowRuntimeEval: true } : {}),
           environmentContract: settings.build?.environmentContract,
           migrations: settings.build?.migrations,
           httpApplication: httpApplications.find((app) => app.target === target.name),

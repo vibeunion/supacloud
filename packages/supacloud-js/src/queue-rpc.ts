@@ -66,15 +66,12 @@ export function queueInteger(value: unknown, min: number, max = 2147483647): num
 }
 
 export function queueSeconds(options: {
-  sleepSeconds?: number; sleep_seconds?: number; delayMs?: number; visibilityTimeoutSec?: number;
+  sleepSeconds?: number; sleep_seconds?: number;
 }): number {
   record(options);
   const candidates: number[] = [];
-  for (const value of [options.sleepSeconds, options.sleep_seconds, options.visibilityTimeoutSec]) {
+  for (const value of [options.sleepSeconds, options.sleep_seconds]) {
     if (value !== undefined) candidates.push(queueInteger(value, 0));
-  }
-  if (options.delayMs !== undefined) {
-    candidates.push(Math.floor(queueInteger(options.delayMs, 0, 2147483647 * 1000) / 1000));
   }
   const first = candidates[0] ?? 0;
   if (candidates.some(value => value !== first)) return invalid();
@@ -84,9 +81,7 @@ export function queueSeconds(options: {
 export function queueReadCount(options: unknown, single = false): number {
   const data = record(options);
   const n = data.n === undefined ? undefined : queueInteger(data.n, 1, 10000);
-  const count = data.count === undefined ? undefined : queueInteger(data.count, 1, 10000);
-  if (n !== undefined && count !== undefined && n !== count) return invalid();
-  const result = n ?? count ?? 1;
+  const result = n ?? 1;
   return !single || result === 1 ? result : invalid();
 }
 

@@ -115,7 +115,7 @@ async fn publish_release_writes_runtime_compatible_hybrid_manifest_and_updates_c
         functions: vec![ReleaseFunctionInput {
             slug: "worker".to_owned(),
             version: "1".to_owned(),
-            expected_activation_id: "legacy".to_owned(),
+            expected_activation_id: "00000000-0000-4000-8000-000000000000".to_owned(),
         }],
     };
     let response = publish_function_release(
@@ -264,7 +264,7 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
             expected_sha256: Some(expected_sha.clone()),
             artifact_sha256: None,
             expected_active_version: Some("absent".to_owned()),
-            expected_activation_id: Some("legacy".to_owned()),
+            expected_activation_id: Some("00000000-0000-4000-8000-000000000000".to_owned()),
             verify_jwt: Some(false),
             bytecode: None,
             compat_epoch: None,
@@ -286,7 +286,10 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
     assert_eq!(receipt["project_ref"], "demo");
     assert_eq!(receipt["slug"], "cards");
     assert_eq!(receipt["previous_active_version"], "absent");
-    assert_eq!(receipt["expected_activation_id"], "legacy");
+    assert_eq!(
+        receipt["expected_activation_id"],
+        "00000000-0000-4000-8000-000000000000"
+    );
     assert_eq!(receipt["active_version"], "1");
     assert_eq!(receipt["version"], "1");
     assert_eq!(receipt["config"]["version"], "1");
@@ -351,7 +354,7 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
             expected_sha256: None,
             artifact_sha256: None,
             expected_active_version: Some("absent".to_owned()),
-            expected_activation_id: Some("legacy".to_owned()),
+            expected_activation_id: Some("00000000-0000-4000-8000-000000000000".to_owned()),
             verify_jwt: None,
             bytecode: None,
             compat_epoch: None,

@@ -92,35 +92,8 @@ function tryResolveFrom(specifier: string, baseDir: string): string | null {
 }
 
 /**
- * Rewrites Elysia's `syncRequire(import.meta.url)` fallback into static ESM
- * imports so multi-tenant Edge isolates never encounter a native CJS loader.
- */
-function rewriteElysiaSyncRequire(filePath: string, source: string): string | null {
-  const loaderImport = /^import \{ syncRequire \} from "\.\.?\/sync-require\.mjs";$/mu;
-  const loaderCall = "syncRequire(import.meta.url)";
-  if (!loaderImport.test(source) || source.split(loaderCall).length !== 2) {
-    return null;
-  }
-  const modules = filePath.endsWith("typebox-type.mjs")
-    ? ["typebox/type", "typebox/system"]
-    : filePath.endsWith("typebox-value.mjs")
-      ? ["typebox/value", "typebox/schema", "typebox/compile"]
-      : filePath.endsWith("typebox-system-require.mjs")
-        ? ["typebox/system"]
-        : ["exact-mirror"];
-  const imports = modules
-    .map((specifier, index) => `import * as __supacloudStaticDep${index} from ${JSON.stringify(specifier)};`)
-    .join("\n");
-  const entries = modules
-    .map((specifier, index) => `${JSON.stringify(specifier)}: __supacloudStaticDep${index}`)
-    .join(", ");
-  const staticLoader = `((specifier) => ({ ${entries} })[specifier])`;
-  return source.replace(loaderImport, imports).replace(loaderCall, staticLoader);
-}
-
-/**
- * Creates the official set of Bun bundler plugins that sanitize Elysia,
- * TypeBox, ZenStack/Bun-SQL, `file-type`, `fflate`, `cuid`, and `@noble/hashes`
+ * Creates the official set of Bun bundler plugins that sanitize TypeBox,
+ * ZenStack/Bun-SQL, `file-type`, `fflate`, `cuid`, and `@noble/hashes`
  * dependencies for execution inside `@supacloud/edge-runtime`.
  */
 export function createEdgeRuntimePlugins(options: {
@@ -171,21 +144,6 @@ export function createEdgeRuntimePlugins(options: {
                 'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
               ),
               loader: normalizedPath.endsWith(".ts") ? "ts" : "js",
-              resolveDir: dirname(args.path),
-            };
-          }
-        }
-        if (
-          /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
-            normalizedPath,
-          )
-        ) {
-          const elysiaSource = readFileSync(args.path, "utf8");
-          const rewritten = rewriteElysiaSyncRequire(normalizedPath, elysiaSource);
-          if (rewritten !== null) {
-            return {
-              contents: rewritten,
-              loader: "js",
               resolveDir: dirname(args.path),
             };
           }

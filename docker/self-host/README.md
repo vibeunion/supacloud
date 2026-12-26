@@ -258,4 +258,3 @@ Resolution:
 - `supabase_vault` has its own preload-time key loader. If you enable it, either set `VAULT_KEY` / `VAULT_KEY_FILE` explicitly or let it reuse the pgsodium key sources by leaving those variables empty.
 - `BASE_DOMAIN` is derived from `PUBLIC_URL` by `platformd_exec.sh init-env`. Override it manually if you need a different wildcard routing suffix.
 - `platformd_exec.sh init-env --output .env` replaces the file atomically with mode `0600`; reruns preserve the existing independent `SUPAOAUTH_BFF_SIGNING_SECRET` unless an explicit replacement is supplied.
-- Legacy encryption material lives only in the `0600` one-shot file named by `LEGACY_SECRETS_MIGRATION_FILE`; a rerun without a key preserves a non-empty recovery file until migration succeeds.

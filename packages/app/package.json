@@ -116,7 +116,7 @@
     "di",
     "dependency-injection",
     "module",
-    "elysia"
+    "bun"
   ],
   "license": "Apache-2.0",
   "repository": {

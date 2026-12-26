@@ -1094,15 +1094,9 @@ export function mergeLoweredFabricsIntoOptions<T extends {
 
 export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudConfig {
   if (config.databaseGovernance !== undefined) assertDatabaseGovernance(config.databaseGovernance);
-  const parsedDelivery = config.delivery !== undefined ? parseDeliveryOptions(config.delivery) : undefined;
+  if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
   if (config.graphql !== undefined && config.graphql !== false) assertGraphqlOptions(config.graphql);
   validateGovernanceConfig(config);
-  if (config.aotProfile !== undefined && parsedDelivery?.build?.legacyAllowRuntimeEval === true) {
-    throw new Error(`aotProfile ("${config.aotProfile}") enforces strict zero-eval bundles; delivery.build.legacyAllowRuntimeEval is forbidden.`);
-  }
-  if (config.pureAot === true && parsedDelivery?.build?.legacyAllowRuntimeEval === true) {
-    throw new Error("pureAot forbids delivery.build.legacyAllowRuntimeEval.");
-  }
   const aotDefaults = config.aotProfile === undefined
     ? undefined
     : resolveAotGovernanceProfile(config.aotProfile);
@@ -1253,12 +1247,10 @@ function validateGovernanceConfig(config: {
   if (config.typeSafety !== undefined) {
     const rules = config.typeSafety;
     if (!isRecord(rules)
-      || Object.keys(rules).some((key) => !["scanProductionSource", "noAnyInGenerated", "exclude", "allowAlternativeLibraries"].includes(key))
-      || (rules["scanProductionSource"] !== undefined && typeof rules["scanProductionSource"] !== "boolean")
-      || (rules["noAnyInGenerated"] !== undefined && typeof rules["noAnyInGenerated"] !== "boolean")
+      || Object.keys(rules).some((key) => !["exclude", "allowAlternativeLibraries"].includes(key))
       || (rules["exclude"] !== undefined && !isStrings(rules["exclude"]))
       || (rules["allowAlternativeLibraries"] !== undefined && !isStrings(rules["allowAlternativeLibraries"]))) {
-      throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
+      throw new Error("typeSafety accepts string arrays exclude and allowAlternativeLibraries.");
     }
   }
   for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
@@ -1276,8 +1268,8 @@ function validateGovernanceConfig(config: {
       throw new Error("webMcp contains unsupported option.");
     }
   }
-  if (config.hostTarget !== undefined && config.hostTarget !== "elysia" && config.hostTarget !== "bun-native") {
-    throw new Error("hostTarget must be \"elysia\" or \"bun-native\".");
+  if (config.hostTarget !== undefined && config.hostTarget !== "bun-native") {
+    throw new Error("hostTarget must be \"bun-native\".");
   }
   if (config.aotProfile !== undefined) {
     if (config.aotProfile !== "balanced" && config.aotProfile !== "strict") {
@@ -1307,15 +1299,12 @@ function validateGovernanceConfig(config: {
       throw new Error('aotProfile "balanced" with "pureAot: true" requires "requireStaticAot: true" (or use aotProfile: "strict").');
     }
   }
-  if (config.pureAot === true && config.hostTarget === "elysia") {
-    throw new Error("pureAot supports only pure \"bun-native\" hostTarget; \"elysia\" is forbidden.");
-  }
   if (config.permissions !== undefined) {
     if (!isRecord(config.permissions)
       || Object.keys(config.permissions).some((key) => key !== "syntax")
       || (config.permissions["syntax"] !== undefined
-        && config.permissions["syntax"] !== "colon" && config.permissions["syntax"] !== "dot")) {
-      throw new Error("permissions only supports syntax: \"colon\" | \"dot\".");
+        && config.permissions["syntax"] !== "colon")) {
+      throw new Error("permissions only supports syntax: \"colon\".");
     }
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {

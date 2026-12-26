@@ -329,29 +329,37 @@ export function buildTrustAxiomsManifest(
           });
         }
 
-        for (const boundary of ["body", "params", "query", "headers", "cookie", "response", "ndjson"] as const) {
+        for (const boundary of ["body", "params", "query", "headers", "cookie", "ndjson"] as const) {
           if (route.schemaKinds?.[boundary] === "opaque") {
             const sym = route[boundary];
-            if (boundary === "response" && route.responses && Object.keys(route.responses).length > 0) {
-              for (const [sel, rSym] of Object.entries(route.responses)) {
-                const skipKey = routeSchemaGraphKey(ctrl.schemaImports?.[rSym], rSym);
-                if (graph.routeSchemaSkips?.[skipKey] === "opaque") {
-                  opaqueBoundaries.push({
-                    owner: routeOwner,
-                    boundary: `responses.${sel}`,
-                    schemaSymbol: rSym,
-                    ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
-                  });
-                }
+            opaqueBoundaries.push({
+              owner: routeOwner,
+              boundary,
+              schemaSymbol: typeof sym === "string" ? sym : boundary,
+              ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
+            });
+          }
+        }
+        if (route.schemaKinds?.response === "opaque") {
+          if (route.responses && Object.keys(route.responses).length > 0) {
+            for (const [sel, rSym] of Object.entries(route.responses)) {
+              const skipKey = routeSchemaGraphKey(ctrl.schemaImports?.[rSym], rSym);
+              if (graph.routeSchemaSkips?.[skipKey] === "opaque") {
+                opaqueBoundaries.push({
+                  owner: routeOwner,
+                  boundary: `responses.${sel}`,
+                  schemaSymbol: rSym,
+                  ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
+                });
               }
-            } else {
-              opaqueBoundaries.push({
-                owner: routeOwner,
-                boundary,
-                schemaSymbol: typeof sym === "string" ? sym : boundary,
-                ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
-              });
             }
+          } else {
+            opaqueBoundaries.push({
+              owner: routeOwner,
+              boundary: "response",
+              schemaSymbol: "response",
+              ...(ctrl.file === undefined ? {} : { file: ctrl.file }),
+            });
           }
         }
         if (typeof route.sse === "string" && route.schemaKinds?.sse === "opaque") {
@@ -409,8 +417,6 @@ export function buildTrustAxiomsManifest(
                   candidates.push({ selector: sel, symbol: sym, prov });
                 }
               }
-            } else if (route.response) {
-              candidates.push({ selector: "200", symbol: route.response, prov });
             }
           }
           if (route.ndjson && prov.kind !== "sse-events") {

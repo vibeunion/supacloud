@@ -1649,9 +1649,9 @@ describe("WorkerPool framework routing", () => {
     }
   });
 
-  test("routes public Function URLs through Elysia using function-local paths", async () => {
-    const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-elysia-routing-"));
-    const functionPath = join(projectRoot, "elysia.ts");
+  test("routes public Function URLs through createBunNativeRouter using function-local paths", async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-native-router-routing-"));
+    const functionPath = join(projectRoot, "router.ts");
     const routerEntry = join(import.meta.dir, "node_modules/@supacloud/host/src/router.ts");
     await Bun.write(functionPath, `
       import { createBunNativeRouter } from ${JSON.stringify(pathToFileURL(routerEntry).href)};
@@ -1672,10 +1672,10 @@ describe("WorkerPool framework routing", () => {
 
     try {
       const root = await pool.dispatch({
-        functionId: "proj_elysia_api",
+        functionId: "proj_native_api",
         functionPath,
         projectRoot,
-        projectRef: "proj_elysia",
+        projectRef: "proj_native",
         env: {},
         request: new Request("http://edge.local/functions/v1/api?source=sdk"),
       });
@@ -1683,10 +1683,10 @@ describe("WorkerPool framework routing", () => {
       expect(await root.json()).toEqual({ pathname: "/", query: "sdk" });
 
       const nested = await pool.dispatch({
-        functionId: "proj_elysia_api",
+        functionId: "proj_native_api",
         functionPath,
         projectRoot,
-        projectRef: "proj_elysia",
+        projectRef: "proj_native",
         env: {},
         request: new Request("http://edge.local/functions/v1/api/users/42?active=true"),
       });

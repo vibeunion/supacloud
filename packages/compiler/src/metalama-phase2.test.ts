@@ -248,7 +248,7 @@ export class IssueInvoiceCommand {
 export class InvoicesController {
   @Get("/", {
     auth: "authenticated",
-    response: InvoiceOut,
+    responses: { 200: InvoiceOut },
     tags: ["invoices:list"],
     effectMode: "simple",
     aspects: [requestAuditAspect, appTelemetryAspect],
@@ -261,7 +261,7 @@ export class InvoicesController {
     permission: "invoices:issue",
     command: IssueInvoiceCommand,
     body: InvoiceInput,
-    response: InvoiceOut,
+    responses: { 200: InvoiceOut },
     invalidateTags: ["invoices:list"],
     effectMode: "simple",
   })
@@ -619,7 +619,7 @@ export class BadSyncJob {
 export class BadController {
   @Get("/", {
     auth: "public",
-    response: BadOut,
+    responses: { 200: BadOut },
     effectMode: "simple",
     aspects: [brokenBoundaryDepAspect, brokenSelfDepAspect, brokenScopeDepAspect, strictPublicForbiddenAspect],
   })

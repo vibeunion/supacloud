@@ -637,8 +637,8 @@ export function renderApplication(
     else regeneratedStages.push(stage);
   };
 
-  const hostTarget: CompilerHostTarget = options.hostTarget ?? "bun-native";
-  const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? (hostTarget === "bun-native");
+  const hostTarget: CompilerHostTarget = "bun-native";
+  const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? true;
   const effectiveGenerateRouteValidators =
     options.staticRouteValidators !== undefined
       ? (options.generateRouteValidators === true)
@@ -792,7 +792,6 @@ export function renderApplication(
         query: r.query,
         headers: r.headers,
         cookie: r.cookie,
-        response: r.response,
         responses: r.responses,
         sse: r.sse,
         ndjson: r.ndjson,
@@ -1157,9 +1156,7 @@ export function renderApplication(
         hash: semantic.semanticHash,
         nodeCount: semantic.nodes.length,
       },
-      host: hostTarget === "bun-native"
-        ? { adapter: "bun-native", api: "1.5", reflection: false, proxy: false }
-        : { adapter: "elysia", api: "2.x", reflection: false, proxy: false },
+      host: { adapter: "bun-native", api: "1.5", reflection: false, proxy: false },
       di: { runtime: "angular-compatible", generation: "static", scopes: ["application", "request", "job"] },
       boundaries: resolveModuleBoundaries({ ...(options.moduleBoundaryPreset ? { preset: options.moduleBoundaryPreset } : {}), ...(options.moduleBoundaries ? { rules: options.moduleBoundaries } : {}) }) ?? [],
       modules: modules.map((module) => {
@@ -1189,9 +1186,7 @@ export function renderApplication(
           ...module.controllers.filter((controller) => controller.scope === scope).map((controller) => controller.className),
         ];
         const isRoutePipeline = (controller: ControllerNode, route: RouteNode): boolean =>
-          hostTarget === "bun-native"
-            ? classifyNativeRoutePipelineReasons(module, controller, route).length > 0
-            : !usesDirectInvoker(controller, route);
+          classifyNativeRoutePipelineReasons(module, controller, route).length > 0;
         const needsRequestState = module.providers.some((provider) => provider.scope === "request")
           || module.controllers.some((controller) => controller.scope === "request"
             || controller.routes.some((route) => isRoutePipeline(controller, route)))

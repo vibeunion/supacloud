@@ -12,7 +12,6 @@ source "${SUPACLOUD_ROOT}/scripts/lib/install_config.sh"
 echo "=========================================================="
 PIGSTY_VERSION="${PIGSTY_VERSION:-v4.7.0}"
 PIGSTY_CONFIG_TEMPLATE="${PIGSTY_CONFIG_TEMPLATE:-supabase}"
-SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK="${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}"
 EXPLICIT_PG_VERSION="${PG_VERSION:-}"
 PGDATA_DIR="${SUPACLOUD_PGDATA_DIR:-/pg/data}"
 ANALYTICS_WAS_RUNNING=false
@@ -173,12 +172,6 @@ fi
 # Validate target PostgreSQL major before mutating legacy Analytics or replacing ~/pigsty.
 PREFLIGHT_PG_VERSION="$(resolve_upgrade_pg_version "$HOME/pigsty/pigsty.yml")"
 
-if [[ -f "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
-    echo "=> Preparing the historical Analytics migration before Pigsty services can initialize the destination schema..."
-    ANALYTICS_PREPARE_STARTED=true
-    bash "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" --prepare-analytics
-    ANALYTICS_PREPARE_COMPLETED=true
-fi
 
 echo "=> Starting to download latest Pigsty source code..."
 curl -fsSL https://repo.pigsty.io/get | bash -s "${PIGSTY_VERSION}"
@@ -199,13 +192,8 @@ if [ -d "$HOME/pigsty" ]; then
     [[ -n "$RESOLVED_PG_VERSION" ]] || RESOLVED_PG_VERSION="$PREFLIGHT_PG_VERSION"
     echo "=> Configuring Pigsty (${PIGSTY_CONFIG_TEMPLATE} template, PostgreSQL ${RESOLVED_PG_VERSION})..."
     if ! ./configure -c "${PIGSTY_CONFIG_TEMPLATE}" -v "${RESOLVED_PG_VERSION}"; then
-        if [[ "$SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK" == "true" ]]; then
-            echo "=> Primary template failed, trying legacy app/supa template..."
-            ./configure -c app/supa -v "${RESOLVED_PG_VERSION}" || ./configure -v "${RESOLVED_PG_VERSION}"
-        else
-            echo "=> Primary template failed, falling back to Pigsty default template..."
-            ./configure -v "${RESOLVED_PG_VERSION}"
-        fi
+        echo "=> Primary template failed, falling back to Pigsty default template..."
+        ./configure -v "${RESOLVED_PG_VERSION}"
     fi
     # Restore SupaCloud-specific patches that configure wiped out
     if [[ -f "$SUPA_BACKUP" ]]; then
@@ -219,9 +207,7 @@ if [ -d "$HOME/pigsty" ]; then
         if ! grep -q 'pgbouncer_max_client_conn' "$PIGSTY_YML"; then
             sed -i '/^  vars:/a\    pgbouncer_max_client_conn: 10000\n    pgbouncer_default_pool_size: 20' "$PIGSTY_YML" || true
         fi
-        if [[ "$SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK" != "true" ]]; then
-            echo "=> Keeping Pigsty nginx/certbot disabled; SupaCloud owns HTTP(S) through Pingap"
-        fi
+        echo "=> Keeping Pigsty nginx/certbot disabled; SupaCloud owns HTTP(S) through Pingap"
         # Re-apply storage type
         STORAGE_TYPE=$(grep 'S3_STORAGE_TYPE' /etc/supabase/management-api.env 2>/dev/null | cut -d= -f2 || echo "juicefs")
         if [[ "$STORAGE_TYPE" == "juicefs" ]]; then
@@ -245,10 +231,6 @@ if [ -d "$HOME/pigsty" ]; then
         exit 1
     fi
 
-    if [[ -f "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
-        echo "=> Applying SupaCloud/Pigsty compatibility migrations..."
-        bash "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" --apply
-    fi
     
     echo "=========================================================="
     echo "   Upgrade complete! Please verify your database and monitoring service status."

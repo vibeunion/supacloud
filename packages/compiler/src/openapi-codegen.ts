@@ -45,7 +45,6 @@ function isGlobalReadCacheAspect(ref: AspectRefNode): boolean {
 export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions): string {
   const rootDir = options?.rootDir ?? process.cwd();
   const outDir = options?.outDir ?? process.cwd();
-  const snapshots = options?.openApi?.snapshots !== false;
   const includeAotMetadata = options?.openApi?.includeAotMetadata === true;
   const aotCoverageByRoute = new Map<string, AotRouteCoverageEntry>();
   if (includeAotMetadata) {
@@ -96,7 +95,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
   const schemaRef = (
     controller: ControllerNode,
     route: ControllerNode["routes"][number],
-    field: "body" | "params" | "query" | "headers" | "cookie" | "response",
+    field: "body" | "params" | "query" | "headers" | "cookie",
   ): string | undefined => symbolComponentRef(controller, route[field]);
 
   const commandByClass = new Map(
@@ -336,9 +335,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(schemaRef(controller, route, "body") === undefined
             ? {}
             : { bodySchema: schemaRef(controller, route, "body") }),
-          ...(hasResponseMap || isSseRoute || isNdjsonRoute || schemaRef(controller, route, "response") === undefined
-            ? {}
-            : { responseSchema: schemaRef(controller, route, "response") }),
           ...(hasResponseMap
             ? { responseSchemas: Object.fromEntries(responseEntries.map(([status, symbol]) => {
               const ref = symbolComponentRef(controller, symbol);
@@ -498,7 +494,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  headersSchema?: string;",
     "  cookieSchema?: string;",
     "  bodySchema?: string;",
-    "  responseSchema?: string;",
     "  responseSchemas?: Record<string, string>;",
     "  ndjsonSchema?: string;",
     "  sseSchema?: string;",
@@ -851,10 +846,6 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "    for (const [status, schema] of Object.entries(definition.responseSchemas)) responses[status] = { description: `HTTP ${status} response`, ...(responseHasBody(status, definition.responseKind) ? { content: { [responseContentTypeFor(status, definition.responseKind, definition.responseContentType)]: { schema: schemaReference(schema) } } } : {}) };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 422)) responses[\"422\"] = { description: \"Request validation failed\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 500)) responses[\"500\"] = { description: \"Internal server error\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
-    "  } else if (definition.responseSchema) {",
-    '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
-    '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
-    '    responses["200"] = { description: "Successful response", ...(responseHasBody("200", definition.responseKind) ? { content: { [definition.responseContentType]: { schema: schemaReference(definition.responseSchema) } } } : {}) };',
     "  } else if (definition.responseKind === \"binary\" || definition.responseKind === \"stream\") {",
     '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
     '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
@@ -923,18 +914,9 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  };",
     "}",
     "",
-    ...(snapshots ? [
-      "export const OPENAPI_DOCUMENT = /* @__PURE__ */ createOpenApiDocument();",
-      "",
-    ] : []),
-    `export function serializeOpenApiDocument(document: OpenApiDocument = ${snapshots ? "OPENAPI_DOCUMENT" : "createOpenApiDocument()"}, space = 2): string {`,
+    "export function serializeOpenApiDocument(document: OpenApiDocument = createOpenApiDocument(), space = 2): string {",
     "  return JSON.stringify(document, null, space) + \"\\n\";",
     "}",
-    "",
-    ...(snapshots ? [
-      "export const OPENAPI_JSON = /* @__PURE__ */ serializeOpenApiDocument();",
-      "",
-    ] : []),
   ].join("\n");
 }
 

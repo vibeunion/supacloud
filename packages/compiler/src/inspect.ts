@@ -1264,13 +1264,6 @@ export function inspectAotTrustReport(
             trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
           });
         }
-      } else if (routeNode.response && routeNode.sse === undefined && routeNode.ndjson === undefined) {
-        const proof = proofsByRouteSelector.get(`${routeKey}::200`);
-        declaredSelectors.push({
-          selector: "200",
-          symbol: routeNode.response,
-          trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
-        });
       }
       if (routeNode.ndjson) {
         const proof = proofsByRouteSelector.get(`${routeKey}::ndjson`);

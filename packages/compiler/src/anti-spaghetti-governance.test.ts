@@ -935,9 +935,9 @@ export class AppModule {}
 const NoteOk = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } as const;
 @Controller("/notes")
 export class NotesController {
-  @Get("/", { response: NoteOk, effect: false })
+  @Get("/", { responses: { 200: NoteOk }, effect: false })
   async list() { return { ok: true }; }
-  @Post("/raw", { response: NoteOk, effect: { required: true, dependencies: [], errors: [], retry: "none" } })
+  @Post("/raw", { responses: { 200: NoteOk }, effect: { required: true, dependencies: [], errors: [], retry: "none" } })
   rawCreate(): Effect<{ ok: boolean }, never, never> { return { _effect: { ok: true } }; }
 }
 @Module({ name: "notes", tags: ["type:feature"], controllers: [NotesController] })

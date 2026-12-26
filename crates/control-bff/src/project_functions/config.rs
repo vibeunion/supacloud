@@ -58,7 +58,7 @@ pub(super) fn validate_config_patch(patch: &Value) -> Result<Map<String, Value>,
             "framework" => {
                 if !matches!(
                     value.as_str(),
-                    Some("fetch" | "elysia" | "hono" | "sveltekit-function")
+                    Some("fetch" | "hono" | "sveltekit-function")
                 ) {
                     return Err("Function config framework is invalid".to_owned());
                 }

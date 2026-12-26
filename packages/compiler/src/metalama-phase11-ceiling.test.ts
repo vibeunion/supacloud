@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -141,24 +142,15 @@ function makeAspectError(code: string, extra?: Record<string, unknown>): Error &
 }
 
 describe("Metalama Wave 11 — Full-Monorepo Cross-Package Convergence & Ceiling", () => {
-  test("Slice 1A: @supacloud/elysia matches @supacloud/host resolveAspectHttpError, HTTP status envelope, and SSE mid-stream sanitization 100%", async () => {
-    const { resolveAspectHttpError } = (await import(
+  test("Slice 1A: @supacloud/host enforces resolveAspectHttpError and HTTP status envelope with @supacloud/elysia physically retired", async () => {
+    expect(existsSync(resolve(import.meta.dir, "../../elysia"))).toBe(false);
+    const { createApplication, resolveAspectHttpError } = (await import(
       pathToFileURL(resolve(import.meta.dir, "../../host/src/index.ts")).href
-    )) as {
-      resolveAspectHttpError: (error: unknown) => ResolvedAspectHttpErrorShape | undefined;
-    };
-    const {
-      createApplication,
-      formatElysiaSanitizedSseError,
-      resolveAspectHttpError: elysiaResolveAspectHttpError,
-    } = (await import(
-      pathToFileURL(resolve(import.meta.dir, "../../elysia/src/index.ts")).href
     )) as {
       createApplication: (opts: Record<string, unknown>) => {
         handle: (req: Request) => Promise<Response>;
         destroy: () => Promise<void>;
       };
-      formatElysiaSanitizedSseError: (error: unknown) => string;
       resolveAspectHttpError: (error: unknown) => ResolvedAspectHttpErrorShape | undefined;
     };
     const precondErr = makeAspectError("ASPECT_PRECONDITION_FAILED", {
@@ -182,29 +174,11 @@ describe("Metalama Wave 11 — Full-Monorepo Cross-Package Convergence & Ceiling
 
     for (const [err, expectedStatus, expectedCode] of cases) {
       const hostMapped = resolveAspectHttpError(err);
-      const elysiaMapped = elysiaResolveAspectHttpError(err);
-      expect(elysiaMapped).toEqual(hostMapped);
-      expect(elysiaMapped?.status).toBe(expectedStatus);
-      expect(elysiaMapped?.code).toBe(expectedCode);
+      expect(hostMapped?.status).toBe(expectedStatus);
+      expect(hostMapped?.code).toBe(expectedCode);
     }
     expect(resolveAspectHttpError(postcondErr)?.details).toBeUndefined();
-    expect(elysiaResolveAspectHttpError(postcondErr)?.details).toBeUndefined();
     expect(resolveAspectHttpError(continuationErr)).toBeUndefined();
-    expect(elysiaResolveAspectHttpError(continuationErr)).toBeUndefined();
-
-    const parseSseData = (frame: string): Record<string, unknown> => {
-      expect(frame.startsWith("event: __error\ndata: ")).toBe(true);
-      return JSON.parse(frame.slice("event: __error\ndata: ".length).trim()) as Record<string, unknown>;
-    };
-    const ssePre = parseSseData(formatElysiaSanitizedSseError(precondErr));
-    expect(ssePre["code"]).toBe("ASPECT_PRECONDITION_FAILED");
-    expect(ssePre["details"]).toEqual([{ path: "qty", message: "qty must be >= 1" }]);
-    const ssePost = parseSseData(formatElysiaSanitizedSseError(postcondErr));
-    expect(ssePost["code"]).toBe("ASPECT_POSTCONDITION_FAILED");
-    expect(ssePost["details"]).toBeUndefined();
-    expect(JSON.stringify(ssePost)).not.toContain("secretInternalBalance");
-    const sseCont = parseSseData(formatElysiaSanitizedSseError(continuationErr));
-    expect(sseCont["code"]).toBe("INTERNAL_ERROR");
 
     const host = createApplication({
       modules: [
@@ -292,7 +266,7 @@ describe("Metalama Wave 11 — Full-Monorepo Cross-Package Convergence & Ceiling
     }
   });
 
-  test("Slice 1B: Queue worker transports in both @supacloud/host and @supacloud/elysia dead-letter deterministic aspect/contract errors immediately", async () => {
+  test("Slice 1B: Queue worker transport in @supacloud/host dead-letters deterministic aspect/contract errors immediately", async () => {
     const { isNonRetryableAspectProtocolError } = (await import(
       pathToFileURL(resolve(import.meta.dir, "../../host/src/index.ts")).href
     )) as { isNonRetryableAspectProtocolError: (error: unknown) => boolean };
@@ -306,30 +280,15 @@ describe("Metalama Wave 11 — Full-Monorepo Cross-Package Convergence & Ceiling
         retry?: { readonly maxAttempts?: number; readonly deadLetter?: boolean };
       }) => WorkerTransportShape;
     };
-    const { isNonRetryableAspectProtocolError: elysiaIsNonRetryable } = (await import(
-      pathToFileURL(resolve(import.meta.dir, "../../elysia/src/index.ts")).href
-    )) as { isNonRetryableAspectProtocolError: (error: unknown) => boolean };
-    const { createQueueWorkerTransport: createElysiaQueueWorkerTransport } = (await import(
-      pathToFileURL(resolve(import.meta.dir, "../../elysia/src/worker.ts")).href
-    )) as {
-      createQueueWorkerTransport: (opts: {
-        queue: QueuePortMockShape;
-        decodeClaim: (msg: QueueMessageShape) => QueueMessageShape;
-        messageId: (claim: QueueMessageShape) => string;
-        retry?: { readonly maxAttempts?: number; readonly deadLetter?: boolean };
-      }) => WorkerTransportShape;
-    };
 
     for (const code of ["ASPECT_PRECONDITION_FAILED", "ASPECT_CACHE_IDENTITY_REQUIRED", "ROUTE_PERMISSION_DENIED", "ROUTE_PERMISSION_MISSING"]) {
       expect(isNonRetryableAspectProtocolError(makeAspectError(code))).toBe(true);
-      expect(elysiaIsNonRetryable(makeAspectError(code))).toBe(true);
     }
     for (const code of ["ASPECT_RATE_LIMITED", "ASPECT_BULKHEAD_REJECTED", "ASPECT_CIRCUIT_OPEN", "ASPECT_TIMEOUT", "ASPECT_POSTCONDITION_FAILED"]) {
       expect(isNonRetryableAspectProtocolError(makeAspectError(code))).toBe(false);
-      expect(elysiaIsNonRetryable(makeAspectError(code))).toBe(false);
     }
 
-    for (const factory of [createQueueWorkerTransport, createElysiaQueueWorkerTransport]) {
+    for (const factory of [createQueueWorkerTransport]) {
       const released: Array<{ id: string; error: string }> = [];
       const failedDeadLetters: Array<{ id: string; deadLetter: boolean; error: string }> = [];
       const mockQueue: QueuePortMockShape = {
@@ -426,7 +385,7 @@ export class OrdersController {
     auth: "public",
     effectMode: "simple",
     query: SearchOrdersQuery,
-    response: OrderResponse,
+    responses: { 200: OrderResponse },
     aspects: [rateLimitAspect, bulkheadAspect, tenantAuthzGuardAspect, timeoutAspect],
     contracts: [
       { path: "query.filter", required: true, minLength: 3 },
@@ -441,7 +400,7 @@ export class OrdersController {
     command: CreateOrderCommand,
     effectMode: "simple",
     body: CreateOrderBody,
-    response: OrderResponse,
+    responses: { 200: OrderResponse },
   })
   async create(@Body() body: unknown) {
     return body;
@@ -466,7 +425,7 @@ export class OrdersModule {}
       },
       generateClient: true,
       generateOpenApi: true,
-      openApi: { snapshots: false, title: "Orders Ceiling API", version: "1.0.0" },
+      openApi: { title: "Orders Ceiling API", version: "1.0.0" },
       generateWebMcp: true,
       webMcp: { expose: "all-governed" },
     });

@@ -32,8 +32,9 @@ async function fixture() {
     "tsconfig.json": FIXTURE_TSCONFIG.replace('"strict": true', '"strict": true, "skipLibCheck": true, "types": ["bun"]'),
     "src/runtime.ts": RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}"),
     "src/health.ts": `import { Module, Controller, Get } from "./runtime";
+      export const HealthResponse = {type: "string"} as const;
       @Controller("/health") export class HealthController {
-        @Get("/", {response: {type: "string"}}) status(): string {return "ready";}
+        @Get("/", {responses: {200: HealthResponse}}) status(): string {return "ready";}
       }
       @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
     "src/host.ts": hostSource,
@@ -77,8 +78,9 @@ test("detached execution feedback uses its verified build snapshot without curre
   try {
     await writeFixtureProject(project, {
       "src/health.ts": `import { Module, Controller, Get } from "./runtime";
+        export const HealthResponse = {type: "string"} as const;
         @Controller("/health") export class HealthController {
-          @Get("/", {response: {type: "string"}}) status(): string {throw new Error("private-business-value");}
+          @Get("/", {responses: {200: HealthResponse}}) status(): string {throw new Error("private-business-value");}
         }
         @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
       "src/host.ts": `import { createApplication, type CompiledModule, type ExecutionEvent } from "@supacloud/host";
@@ -245,7 +247,7 @@ test("HTTP artifacts run detached, retain compiled routes, reuse identity and cl
         });
         const response = await fetch(new URL("/health", url), { signal: AbortSignal.timeout(5_000) });
         expect(response.status).toBe(200);
-        expect(await response.text()).toBe("ready");
+        expect(await response.text()).toBe("\"ready\"");
         expect((await fetch(new URL("/missing", url))).status).toBe(404);
         child.kill(signal);
         const timeout = setTimeout(() => child.kill("SIGKILL"), 5_000);
@@ -392,7 +394,7 @@ test("HTTP lifecycle cancels initialization, bounds streaming and cleanup, and s
             expect(new TextDecoder().decode((await reader?.read())?.value)).toBe("open\n");
             reader?.releaseLock();
           } else {
-            expect(await response.text()).toBe("ready");
+            expect(await response.text()).toBe("\"ready\"");
           }
           child.kill("SIGTERM");
           expect(await child.exited).toBe(mode === "fetch-error" ? 0 : 1);

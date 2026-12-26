@@ -361,7 +361,7 @@ For a stateless, public HTTP application:
 
 ```ts
 import type { SQL } from "bun";
-import { createApplication, type CompiledModule } from "@supacloud/elysia";
+import { createHost, type CompiledModule } from "@supacloud/host";
 
 export function createDeliveryApplication(
   modules: CompiledModule[],
@@ -400,7 +400,7 @@ For the Bun PostgreSQL adapter, use `createBunSqlHost` from `@supacloud/db/bun`:
 
 ```ts
 import { createBunSqlHost } from "@supacloud/db/bun";
-import { createApplication, type CompiledModule } from "@supacloud/elysia";
+import { createHost, type CompiledModule } from "@supacloud/host";
 
 export function createDeliveryApplication(modules: CompiledModule[]) {
   const host = createBunSqlHost();

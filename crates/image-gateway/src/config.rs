@@ -130,8 +130,6 @@ pub struct ImgproxyConfig {
     pub max_chained_pipelines: usize,
     pub video_thumbnail_second: f64,
     pub video_thumbnail_keyframes: bool,
-    pub legacy_compat_prefix: String,
-    pub legacy_compat_source: String,
 }
 
 impl Default for ImgproxyConfig {
@@ -255,8 +253,6 @@ impl Default for ImgproxyConfig {
             max_chained_pipelines: 0,
             video_thumbnail_second: 0.0,
             video_thumbnail_keyframes: false,
-            legacy_compat_prefix: String::new(),
-            legacy_compat_source: String::new(),
         }
     }
 }
@@ -790,53 +786,7 @@ impl ImgproxyConfig {
             max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
-            legacy_compat_prefix: env_str("IMGPROXY_LEGACY_COMPAT_PREFIX", "")
-                .trim()
-                .trim_end_matches('/')
-                .to_string(),
-            legacy_compat_source: env_str("IMGPROXY_LEGACY_COMPAT_SOURCE", "")
-                .trim()
-                .trim_end_matches('/')
-                .to_string(),
         };
-        if config.legacy_compat_prefix.is_empty() != config.legacy_compat_source.is_empty() {
-            return Err(ImgproxyConfigError(
-                "IMGPROXY_LEGACY_COMPAT_PREFIX and IMGPROXY_LEGACY_COMPAT_SOURCE must be set together".to_string(),
-            ));
-        }
-        if !config.legacy_compat_prefix.is_empty() {
-            let prefix = config.legacy_compat_prefix.as_str();
-            if !prefix.starts_with('/')
-                || prefix.contains("//")
-                || prefix.contains('{')
-                || prefix.contains('}')
-                || prefix.contains('*')
-                || prefix.chars().any(char::is_whitespace)
-            {
-                return Err(ImgproxyConfigError(format!(
-                    "Invalid IMGPROXY_LEGACY_COMPAT_PREFIX: {prefix} (expected a path like /media)"
-                )));
-            }
-            if prefix == "/health"
-                || prefix == "/healthcheck"
-                || prefix == "/metrics"
-                || prefix == "/media"
-                || prefix.starts_with("/media/")
-            {
-                return Err(ImgproxyConfigError(format!(
-                    "IMGPROXY_LEGACY_COMPAT_PREFIX cannot use reserved prefix: {prefix}"
-                )));
-            }
-            if !config.legacy_compat_source.contains("://")
-                || config.legacy_compat_source.contains('?')
-                || config.legacy_compat_source.contains('#')
-                || config.legacy_compat_source.chars().any(char::is_whitespace)
-            {
-                return Err(ImgproxyConfigError(
-                    "IMGPROXY_LEGACY_COMPAT_SOURCE must be an absolute source URL without query or fragment".to_string(),
-                ));
-            }
-        }
         if !matches!(
             config.cache_tags_format.as_str(),
             "all" | "cloudfront" | "cloudflare" | "none"

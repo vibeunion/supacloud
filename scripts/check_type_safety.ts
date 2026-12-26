@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
@@ -98,10 +98,14 @@ function linkBuiltDist(depDir: string) {
   if (!existsSync(dist)) return;
   const name = (JSON.parse(readFileSync(join(depDir, "package.json"), "utf8")) as { name?: string }).name;
   if (!name) return;
+  const resolvedDepDir = realpathSync(depDir);
   const parts = name.startsWith("@") ? name.split("/") : [name];
   for (const pkg of readdirSync(join(root, "packages"))) {
     const linked = join(root, "packages", pkg, "node_modules", ...parts);
     if (!existsSync(linked)) continue;
+    try {
+      if (realpathSync(linked) === resolvedDepDir) continue;
+    } catch {}
     const target = join(linked, "dist");
     try {
       const stat = lstatSync(target);

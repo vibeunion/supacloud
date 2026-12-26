@@ -523,7 +523,7 @@ type FunctionActivationSnapshot = {
   responseVersion: string | null;
   verifyJwt: boolean;
   bytecode: "off" | "auto" | "required";
-  framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  framework: "fetch" | "hono" | "sveltekit-function";
   compat?: EdgeRuntimeCompatConfig;
   compatFingerprint: string;
   capabilities: FunctionCapabilities;
@@ -982,7 +982,7 @@ const CONFIG_CACHE_TTL = 10_000;
 type FunctionConfig = {
   verify_jwt: boolean;
   bytecode: "off" | "auto" | "required";
-  framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  framework: "fetch" | "hono" | "sveltekit-function";
   version: string | null;
   compat_epoch?: number;
   compat_flags?: EdgeRuntimeCompatFlag[];
@@ -1118,8 +1118,7 @@ async function getFunctionConfig(
     : {
         verify_jwt: manifest.config.verify_jwt,
         bytecode: manifest.config.bytecode,
-        framework: manifest.config.framework === "elysia"
-          || manifest.config.framework === "hono"
+        framework: manifest.config.framework === "hono"
           || manifest.config.framework === "sveltekit-function"
           ? manifest.config.framework
           : "fetch" as const,
@@ -1162,8 +1161,7 @@ async function immutableVersionConfig(
   return {
     verify_jwt: metadata.verify_jwt,
     bytecode: functionBytecodeMode(record.bytecode),
-    framework: record.framework === "elysia"
-      || record.framework === "hono"
+    framework: record.framework === "hono"
       || record.framework === "sveltekit-function"
       ? record.framework
       : "fetch",

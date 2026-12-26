@@ -272,7 +272,6 @@ pub(super) struct ResolvedS3Target {
     pub shared_bucket: bool,
     pub s3_prefix: Option<String>,
     pub primary_store: Arc<dyn ObjectStore>,
-    pub legacy_store: Option<Arc<dyn ObjectStore>>,
 }
 
 fn build_single_s3_store(
@@ -413,12 +412,10 @@ pub(super) fn resolve_s3_target(
             shared_bucket: true,
             s3_prefix,
             primary_store,
-            legacy_store: None,
         })
     } else {
         let ref_hyphen = project_ref.replace('_', "-");
         let primary_bucket_name = format!("supacloud-{ref_hyphen}");
-        let legacy_bucket_name = format!("supa-{ref_hyphen}");
         let primary_store = build_single_s3_store(
             &endpoint,
             &primary_bucket_name,
@@ -427,15 +424,6 @@ pub(super) fn resolve_s3_target(
             &secret_key,
             virtual_hosted,
         )?;
-        let legacy_store = build_single_s3_store(
-            &endpoint,
-            &legacy_bucket_name,
-            &region,
-            &access_key,
-            &secret_key,
-            virtual_hosted,
-        )
-        .ok();
         Ok(ResolvedS3Target {
             endpoint,
             region,
@@ -445,7 +433,6 @@ pub(super) fn resolve_s3_target(
             shared_bucket: false,
             s3_prefix,
             primary_store,
-            legacy_store,
         })
     }
 }
@@ -454,7 +441,7 @@ pub(super) fn resolve_s3_target(
 /// - In shared-bucket mode (`EXTERNAL_S3_BUCKET` or `S3_BUCKET` set, e.g. `aorist`), strictly
 ///   namespaces keys under `{project_ref}/{bucket}/{clean_key}` (with optional `s3_prefix`)
 ///   so tenants sharing one S3 bucket can never read, overwrite, or delete each other's objects.
-/// - In per-tenant S3 bucket mode (`supacloud-<ref>` / `supa-<ref>`), uses `{bucket}/{clean_key}`.
+/// - In per-tenant S3 bucket mode (`supacloud-<ref>`), uses `{bucket}/{clean_key}`.
 pub(super) fn build_s3_object_path(
     target: &ResolvedS3Target,
     project_ref: &str,
@@ -732,22 +719,11 @@ pub(super) async fn read_physical_bytes(
     } else {
         let target = resolve_s3_target(state, project_ref)?;
         let obj_path = build_s3_object_path(&target, project_ref, bucket, clean_key)?;
-        let get_res = match target.primary_store.get(&obj_path).await {
-            Ok(r) => r,
-            Err(_) => {
-                if let Some(ref legacy) = target.legacy_store {
-                    legacy.get(&obj_path).await.map_err(|_| {
-                        storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found")
-                    })?
-                } else {
-                    return Err(storage_err(
-                        StatusCode::NOT_FOUND,
-                        "NotFound",
-                        "Object not found",
-                    ));
-                }
-            }
-        };
+        let get_res = target
+            .primary_store
+            .get(&obj_path)
+            .await
+            .map_err(|_| storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found"))?;
         get_res.bytes().await.map_err(|e| {
             storage_err(
                 StatusCode::BAD_GATEWAY,
@@ -797,9 +773,6 @@ pub(super) async fn delete_physical_object(
     } else if let Ok(target) = resolve_s3_target(state, project_ref) {
         if let Ok(obj_path) = build_s3_object_path(&target, project_ref, bucket, clean_key) {
             let _ = target.primary_store.delete(&obj_path).await;
-            if let Some(ref legacy) = target.legacy_store {
-                let _ = legacy.delete(&obj_path).await;
-            }
         }
     }
 }
@@ -863,28 +836,11 @@ pub(super) async fn copy_physical_object(
         ensure_s3_bucket_ready(state, &target).await;
         let src = build_s3_object_path(&target, project_ref, src_bucket, src_key)?;
         let dst = build_s3_object_path(&target, project_ref, dst_bucket, dst_key)?;
-        if target.primary_store.copy(&src, &dst).await.is_ok() {
-            return Ok(());
-        }
-        if let Some(ref legacy) = target.legacy_store {
-            let get_res = legacy.get(&src).await.map_err(|_| {
-                storage_err(StatusCode::NOT_FOUND, "NotFound", "Source object not found")
-            })?;
-            let bytes = get_res
-                .bytes()
-                .await
-                .map_err(|e| storage_err(StatusCode::BAD_GATEWAY, "S3CopyError", e.to_string()))?;
-            return target
-                .primary_store
-                .put(&dst, PutPayload::from_bytes(bytes))
-                .await
-                .map(|_| ())
-                .map_err(|e| storage_err(StatusCode::BAD_GATEWAY, "S3CopyError", e.to_string()));
-        }
-        Err(storage_err(
-            StatusCode::NOT_FOUND,
-            "NotFound",
-            "Source object not found",
-        ))
+        target
+            .primary_store
+            .copy(&src, &dst)
+            .await
+            .map(|_| ())
+            .map_err(|_| storage_err(StatusCode::NOT_FOUND, "NotFound", "Source object not found"))
     }
 }

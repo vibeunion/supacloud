@@ -309,7 +309,7 @@ test("generated client and OpenAPI honor the enhanced strict baseline with schem
           },
           routes: [{
             method: "POST", path: "/create", handler: "create",
-            body: "Body", headers: "Headers", cookie: "Cookie", response: "Result",
+            body: "Body", headers: "Headers", cookie: "Cookie", responses: { "200": "Result" },
           }],
         }],
       }],
@@ -363,7 +363,7 @@ test("generated client infers Type.Module recursive request and response contrac
         ...baseController,
         path: "/items",
         schemaImports: { Node: "./schemas" },
-        routes: [{ method: "POST", path: "/tree", handler: "tree", body: "Node", response: "Node" }],
+        routes: [{ method: "POST", path: "/tree", handler: "tree", body: "Node", responses: { "200": "Node" } }],
       }] }],
     };
     await writeFixtureProject(root, {
@@ -410,7 +410,7 @@ test("generated client uses encoded request types and decoded response types for
           className: "ItemsController", path: "/items", scope: "application",
           deps: [], file: "items.ts", importPath: "./items",
           schemaImports: { Body: "./schemas", Query: "./schemas", Result: "./schemas" },
-          routes: [{ method: "POST", path: "/create", handler: "create", body: "Body", query: "Query", response: "Result" }],
+          routes: [{ method: "POST", path: "/create", handler: "create", body: "Body", query: "Query", responses: { "200": "Result" } }],
         }],
       }],
     };

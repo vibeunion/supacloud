@@ -81,7 +81,7 @@
 
   async function fetchSessionConfig(ref: string): Promise<ConfigFetchResult> {
     try {
-      const response = await apiClient(`/v1/projects/${encodeURIComponent(ref)}/config/auth`);
+      const response = await apiClient(`/v1/projects/${encodeURIComponent(ref)}/auth/config`);
       const payload = await readAuthApiPayload(response);
       if (response.ok) return { ok: true, nextDraft: parseSessionConfigResponse(payload) };
       return {
@@ -153,7 +153,7 @@
     ref: string,
     loadToken: ProjectLoadToken,
   ): Promise<void> {
-    const response = await apiClient(`/v1/projects/${encodeURIComponent(ref)}/config/auth`, {
+    const response = await apiClient(`/v1/projects/${encodeURIComponent(ref)}/auth/config`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),

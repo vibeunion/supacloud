@@ -290,7 +290,7 @@
               "verify_jwt": { "type": "boolean" },
               "framework": {
                 "type": "string",
-                "enum": ["fetch", "elysia", "hono", "sveltekit-function"]
+                "enum": ["fetch", "hono", "sveltekit-function"]
               },
               "bytecode": {
                 "type": "string",
@@ -442,7 +442,7 @@
           "minify": { "type": "boolean" },
           "framework": {
             "type": "string",
-            "enum": ["fetch", "elysia", "hono", "sveltekit-function"]
+            "enum": ["fetch", "hono", "sveltekit-function"]
           }
         }
       }

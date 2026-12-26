@@ -141,11 +141,10 @@ export async function enforceDatabaseGovernance(
         capabilities: rpcCapabilities,
         registry: await readJson(options.rpcBoundary.registry),
         catalog: await readJson(options.rpcBoundary.catalog),
-        legacy: await readJson(options.rpcBoundary.legacy),
       });
       if (!report.ok) {
         diagnostics.push(governanceDiagnostic(
-          `RPC capabilities have no registry/catalog source or historical entry: ${report.missing.join(", ")}`,
+          `RPC capabilities have no registry/catalog source: ${report.missing.join(", ")}`,
           "database-rpc-boundary",
         ));
       }
@@ -197,10 +196,8 @@ export async function enforceDatabaseGovernance(
   if (options.mode === "check") return { diagnostics };
 
   // The application contract never reads DATABASE_URL implicitly. A platform-owned
-  // Management API context is the default; databaseUrl/databaseUrlEnv are retained
-  // only for explicit local integration callers.
-  const databaseUrl = options.databaseUrl
-    ?? (options.databaseUrlEnv === undefined ? undefined : process.env[options.databaseUrlEnv]);
+  // Management API context is the default; databaseUrl is for explicit local integration callers.
+  const databaseUrl = options.databaseUrl;
   if (!databaseUrl) {
     try {
       const reports = await reconcileDatabaseModulesRemotely(modules, options.schemas ? [...options.schemas] : ["public"]);

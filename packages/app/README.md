@@ -192,7 +192,7 @@ framework references, and the distinction between enforced and planned rules.
 `@supacloud/app` defines the framework-neutral `CommandRuntimeGovernance`
 contract. It describes authorization, idempotency, transaction, audit, and
 named RPC adapter ports without implementing persistence. Server adapters such
-as `@supacloud/elysia` bind those ports to the existing durable command runtime;
+as `@supacloud/host` bind those ports to the existing durable command runtime;
 the receipt, audit record, and domain mutation remain owned by that adapter's
 transaction. Applications should implement one governance boundary rather
 than adding a second receipt or audit ledger in an aspect.
@@ -282,7 +282,7 @@ depending on a `request` provider) at build time.
 an `injector` field. Pass compiled modules and host adapters instead:
 
 ```ts
-import { createApplication } from "@supacloud/elysia";
+import { createHost } from "@supacloud/host";
 
 const app = createApplication({
   modules,

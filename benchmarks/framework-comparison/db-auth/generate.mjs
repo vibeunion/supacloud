@@ -74,7 +74,7 @@ const { applicationCode } = renderApplication({
           handler: "login",
           auth: "public",
           body: "LoginBody",
-          response: "LoginResponse",
+          responses: { 200: "LoginResponse" },
           handlerParams: [{ kind: "body", name: "body" }],
         },
         {
@@ -82,7 +82,7 @@ const { applicationCode } = renderApplication({
           path: "/me",
           handler: "me",
           auth: "authenticated",
-          response: "ProfileResponse",
+          responses: { 200: "ProfileResponse" },
           handlerParams: [{ kind: "context", name: "ctx" }],
         },
         {
@@ -92,7 +92,7 @@ const { applicationCode } = renderApplication({
           auth: "permission",
           permission: "profile:write",
           body: "ProfileUpdateBody",
-          response: "ProfileResponse",
+          responses: { 200: "ProfileResponse" },
           handlerParams: [
             { kind: "body", name: "body" },
             { kind: "context", name: "ctx" },

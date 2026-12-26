@@ -117,7 +117,7 @@ function makeOrdersModuleSource(returnProvenanceBacked: boolean): string {
     "",
     '  @Get("/manual-health", {',
     "    effect: false,",
-    "    response: HealthFastDto,",
+    "    responses: { 200: HealthFastDto },",
     '    contract: { response: "trusted-json", evidence: "orders.health.bench.ts" },',
     "  })",
     "  getHealth(): { ok: boolean } {",

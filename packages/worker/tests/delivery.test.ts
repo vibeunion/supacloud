@@ -142,7 +142,6 @@ describe("worker resource delivery", () => {
         SUPACLOUD_WORKER_CONCURRENCY: "2",
         SUPACLOUD_WORKER_PG_CONNECTIONS: "3",
         SUPACLOUD_WORKER_VISIBILITY_SECONDS: "60",
-        SUPACLOUD_WORKER_RETRY_LIMIT: "1",
       },
     });
     expect(new TextDecoder().decode(child.stderr)).toBe("");

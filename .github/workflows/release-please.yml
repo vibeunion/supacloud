@@ -15,11 +15,6 @@ on:
         required: false
         default: false
         type: boolean
-      recover_elysia:
-        description: Retry only the Elysia adapter publication
-        required: false
-        default: false
-        type: boolean
       recover_query:
         description: Retry only the Query adapter publication
         required: false
@@ -69,7 +64,7 @@ jobs:
         run: node .github/scripts/check-release-version-monotonic.mjs
 
       - name: Check whether this is the exact release merge
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_query != true }}
         id: release_plan
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
@@ -106,7 +101,6 @@ jobs:
       app_svelte_released: ${{ steps.release.outputs['packages/app-svelte--release_created'] }}
       compiler_released: ${{ steps.release.outputs['packages/compiler--release_created'] }}
       host_released: ${{ steps.release.outputs['packages/host--release_created'] }}
-      elysia_released: ${{ steps.release.outputs['packages/elysia--release_created'] }}
       db_released: ${{ steps.release.outputs['packages/db--release_created'] }}
       db_zenstack_released: ${{ steps.release.outputs['packages/db-zenstack--release_created'] }}
       model_tooling_released: ${{ steps.release.outputs['packages/model-tooling--release_created'] }}
@@ -151,7 +145,7 @@ jobs:
         run: echo "create=$PLAN_CREATE" >> "$GITHUB_OUTPUT"
 
       - uses: googleapis/release-please-action@v5
-        if: ${{ inputs.recover_npm != true && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_npm != true && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_query != true }}
         id: release-action
         continue-on-error: true
         with:
@@ -463,7 +457,7 @@ jobs:
   # range blocks the release instead of shipping packages.
   verify-npm-peers:
     needs: release-please
-    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -483,7 +477,7 @@ jobs:
     needs: [release-please, verify-npm-peers]
     # A previous release can leave a Git tag behind after npm publication
     # fails. Allow an explicit recovery run without creating another release.
-    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -697,30 +691,9 @@ jobs:
           node ../../.github/scripts/prepare-command-package.mjs
           node ../../.github/scripts/publish-npm-package.mjs
 
-      # The CLI starter consumes the published Elysia adapter. Publish it
-      # before the CLI install resolves the generated command dependency graph.
-      - name: Publish elysia adapter to NPM
-        id: publish_elysia
-        if: ${{ !cancelled() && steps.publish_host.outcome != 'failure' && (needs.release-please.outputs.elysia_released == 'true' || inputs.recover_npm == true || inputs.recover_elysia == true) }}
-        working-directory: packages/elysia
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
-        run: |
-          # Earlier publish steps rewrite sibling manifests. Build from the
-          # same commit in isolation so build-only packages need not be on npm.
-          build_root="$(mktemp -d)"
-          trap 'rm -rf "$build_root"' EXIT
-          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$build_root"
-          cd "$build_root/packages/elysia"
-          bun run ../../scripts/build-command-dependencies.ts elysia
-          bun install --frozen-lockfile
-          bun run build
-          node ../../.github/scripts/prepare-command-package.mjs
-          node ../../.github/scripts/publish-npm-package.mjs
-
       - name: Publish cli to NPM
         id: publish_cli
-        if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_elysia.outcome != 'failure' && steps.publish_host.outcome != 'failure' && (needs.release-please.outputs.cli_released == 'true' || inputs.recover_npm == true) }}
+        if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_host.outcome != 'failure' && (needs.release-please.outputs.cli_released == 'true' || inputs.recover_npm == true) }}
         working-directory: packages/cli
         run: |
           # Sync the compiler range, then check that its tarball is actually

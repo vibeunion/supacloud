@@ -2,7 +2,7 @@
 
 `@supacloud/app/execution` is an opt-in, transport-neutral entry point. It does not
 load Elysia, Angular, TypeBox or a reflection container. Existing compiler-emitted
-`aspectPipeline` functions and the `@supacloud/elysia` root API remain supported.
+`aspectPipeline` functions and the `@supacloud/host` root API remain supported.
 This is an additive migration path, not a replacement compiler or a new DI framework.
 
 ## Keep the two boundaries separate
@@ -25,7 +25,7 @@ import {
   createCommandPipeline,
   type CommandPipelineGovernance,
 } from '@supacloud/app/execution'
-import { createApplication } from '@supacloud/elysia'
+import { createHost } from '@supacloud/host'
 
 // Construct these ports at the composition root. The authorizer must verify
 // the principal and project binding for every call, including receipt replays.
@@ -266,7 +266,7 @@ Existing adapter and compiler suites should also pass before merging.
 
 ## Default Host & Standalone Binary Baseline (2026-12)
 
-- **Primary Default Host & Pure `bun-native` Tiered Governance**: `@supacloud/compiler` defaults `hostTarget` to `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) with `omitRuntimeSchemas: true`. Projects select between `aotProfile: "balanced"` (L1 default: static AOT fast paths with warn-only per-route zero-eval `typebox/value` fallback) and `aotProfile: "strict"` (L2 Pure-AOT: `requireStaticAot: true` + `pureAot: true` Stage-1 `--define __SUPACLOUD_PURE_AOT__=true` tree-shaking); configuring `aotProfile` strictly forbids `"elysia"` and `legacyAllowRuntimeEval`.
+- **Primary Default Host & Pure `bun-native` Tiered Governance**: `@supacloud/compiler` targets `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) exclusively with `omitRuntimeSchemas: true`. Projects select between `aotProfile: "balanced"` (L1 default: static AOT fast paths with warn-only per-route zero-eval `typebox/value` fallback) and `aotProfile: "strict"` (L2 Pure-AOT: `requireStaticAot: true` + `pureAot: true` Stage-1 `--define __SUPACLOUD_PURE_AOT__=true` tree-shaking).
 - **Platform-Controlled Delivery Tiers (`AotDeliveryTier`)**: Canonical source of truth remains Stage-1 `DeliveryObject` (`bundle/index.js + objectId + digest`); Stage-2 `compileDerivedDeliveryBinary` (`supacloud-compiler derive-binary --tier <l1-balanced|l2-strict|l3-native-aot>`) pre-verifies SHA-256 + zero-eval + zero-Elysia + no dynamic `import()` + no native addons before running pinned Bun in an isolated scrubbed temp directory (`l1-balanced`: `--compile --bytecode --trim --format=esm` preserving JSC FTL JIT; `l2-strict`: `--compile --bytecode --trim --format=esm --define __SUPACLOUD_PURE_AOT__=true`; `l3-native-aot`: `--compile --aot --trim --define __SUPACLOUD_PURE_AOT__=true`, same-ABI only).
 - **Three-Track Data Plane**: (1) frozen constant `Bun.sql` infrastructure templates (`COMMAND_LEDGER_SQL`, `BUN_SESSION_SQL`, `PGMQ_SQL`) inside `@supacloud/db` (`DATABASE_PREPARE=false` supported for PgBouncer transaction pooling); (2) standard `@supabase/supabase-js` CRUD via Rust `data-gateway` / Postrust + PostgreSQL RLS (PG19 baseline with PG18 compatibility); (3) server-side complex `@Command` via `@supacloud/db-zenstack` (`BunPostgresDialect`, sole ZenStack adapter, explicit `BUN_SQL_CURSOR_STREAMING_UNSUPPORTED` boundary).
 

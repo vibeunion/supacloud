@@ -112,7 +112,7 @@ Pingap 将已认证 REST 与只读 GraphQL 直接路由至每项目 Postrust（`
 | CONNECT | 新建项目库与分支库对 `PUBLIC` 和 `supabase_realtime_admin` 执行 `REVOKE CONNECT`；`role_<ref>` 与 `authenticator_<ref>` 仅在各自的 `supa_<ref>` 上获得 `CONNECT`。 |
 | HBA 配对 | Pigsty `pg_hba.conf` 仅当 `authenticator_<ref>` / `role_<ref>` 属于与数据库同名的 `NOLOGIN` 角色成员（`db: samerole`）时才从 `127.0.0.1/32` 放行，随后显式拒绝未配对的本机登录。 |
 | 集群 LOGIN 审计 | `supabase_auth_admin`（GoTrue）与 `supabase_admin`（Realtime CDC）保留上游要求的集群级角色名。管理员通过 `GET /v1/system/cluster-login-audit` 审计活跃会话（不含密码与 SQL 文本）。集群密码一旦泄漏仍可访问各租户库；审计不是隔离。 |
-| 默认 app init | 不带参数的 `supacloud app init` 是模板 `minimal`。它安装 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host` 和 Effect。数据面客户端仍是 `@supabase/supabase-js`。`app` 是 `minimal` 的别名。`--template client` 是仅含 supabase-js 的脚手架。`command` 和 `model-command` 仍是显式配方。 |
+| 默认 app init | 不带参数的 `supacloud app init` 是模板 `minimal`。它安装 `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host` 和 Effect。数据面客户端仍是 `@supabase/supabase-js`。`--template client` 是仅含 supabase-js 的脚手架。`command` 和 `model-command` 仍是显式配方。 |
 | ZenStack 与 DB 拆分 | ZenStack 与 Kysely 位于 `@supacloud/db-zenstack`。`@supacloud/db` 拆分零 `eval` 运行期入口与离线治理入口（按需延迟加载 `libpg-query`），不依赖 ZenStack；Rust 控制面不引入 ZenStack。 |
 | Angular 边界 | 调用 `inject()` 的注入器与 `HttpClient` 仅位于 `@supacloud/app/runtime`；`@supacloud/app`、`@supacloud/app/core`、`@supacloud/app/http` 与 `@supacloud/app/pending-work` 保持零 Angular 依赖。 |
 | Compose 与 Pigsty | 不得将 `docker/self-host` 容器启动记为第二道验收门的多项目 Pigsty 通过记录。 |

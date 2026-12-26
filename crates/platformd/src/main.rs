@@ -25,8 +25,6 @@ use support::exit_on_coded_err;
     feature = "role-dataplane"
 ))]
 use support::exit_on_err;
-#[cfg(feature = "role-api")]
-use support::strip_legacy_role_flags;
 use support::{ensure_default_ssl_cert_file, unsupported_role};
 
 #[cfg(feature = "role-ops-tooling")]
@@ -283,10 +281,9 @@ fn main() {
                 supacloud_runtime_core::init_tracing(
                     "info,supacloud_studio_host=debug,supacloud_control_bff=debug",
                 );
-                let api_args = strip_legacy_role_flags(&forwarded_args);
                 exit_on_err(
                     supacloud_studio_host::run_studio_host_with_ops(
-                        &api_args,
+                        &forwarded_args,
                         Arc::new(control_plane_ops::PlatformdOps::new()),
                     )
                     .await,

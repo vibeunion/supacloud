@@ -1,25 +1,21 @@
 /**
  * Source contract for named database RPC capabilities.
  *
- * The database package does not decide whether a capability is a Command or a
- * legacy bridge. It only verifies that every named capability can be traced to
- * a maintained registry/catalog entry or an explicitly recorded historical
- * entry. The artifact formats intentionally accept both the generated
- * `definitions` catalog shape and a registry array of `{ name }` records.
+ * The database package verifies that every named capability can be traced to
+ * a maintained registry or catalog entry. The artifact formats accept both the
+ * generated `definitions` catalog shape and a registry array of `{ name }` records.
  */
 
 export interface RpcBoundaryCheckOptions {
   readonly capabilities: readonly string[];
   readonly registry?: unknown;
   readonly catalog?: unknown;
-  readonly legacy?: unknown;
 }
 
 export interface RpcBoundaryReport {
   readonly ok: boolean;
   readonly capabilities: readonly string[];
   readonly sourced: readonly string[];
-  readonly historical: readonly string[];
   readonly missing: readonly string[];
   readonly sourceCount: number;
 }
@@ -54,7 +50,6 @@ function entries(value: unknown, label: string): readonly unknown[] {
     const candidate = value[key];
     if (Array.isArray(candidate)) return candidate;
   }
-  if (Array.isArray(value["legacyRpcNames"])) return value["legacyRpcNames"] as readonly unknown[];
   throw new TypeError(`Invalid ${label} RPC artifact entries`);
 }
 
@@ -83,16 +78,13 @@ export function checkRpcBoundary(options: RpcBoundaryCheckOptions): RpcBoundaryR
   const capabilities = sorted(options.capabilities.map(capabilityName));
   const registry = artifactNames(options.registry, "registry");
   const catalog = artifactNames(options.catalog, "catalog");
-  const historical = artifactNames(options.legacy, "legacy");
   const sourcedNames = new Set([...registry, ...catalog]);
   const sourced = capabilities.filter(name => sourcedNames.has(name));
-  const historicalCapabilities = capabilities.filter(name => !sourcedNames.has(name) && historical.has(name));
-  const missing = capabilities.filter(name => !sourcedNames.has(name) && !historical.has(name));
+  const missing = capabilities.filter(name => !sourcedNames.has(name));
   return {
     ok: missing.length === 0,
     capabilities,
     sourced,
-    historical: historicalCapabilities,
     missing,
     sourceCount: sourcedNames.size,
   };

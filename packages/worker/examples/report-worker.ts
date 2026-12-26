@@ -25,7 +25,7 @@ export function reportWorker(
       taskKey: "report.generate",
       concurrency: 4,
       visibilityTimeoutSeconds: 300,
-      retryLimit: 5,
+      policy: { maxRetries: 5 },
     },
     {
       decode(value): ReportInput {

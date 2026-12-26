@@ -27,6 +27,14 @@ import {
 import { compileStandaloneBunBinary } from "./standalone-binary";
 import { scanGeneratedArtifacts } from "./type-safety";
 
+async function writeElysiaTypeboxStub(nmDir: string) {
+  const pkgDir = join(nmDir, "elysia");
+  await mkdir(pkgDir, { recursive: true });
+  await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "elysia", type: "module", exports: "./index.js", types: "./index.d.ts" }));
+  await writeFile(join(pkgDir, "index.js"), 'import { Type } from "typebox";\nexport const t = { ...Type, UnionEnum: (values) => Type.Union(values.map((v) => Type.Literal(v))) };\n');
+  await writeFile(join(pkgDir, "index.d.ts"), 'import { Type, type TLiteral, type TUnion } from "typebox";\nexport const t: typeof Type & { UnionEnum<const T extends readonly (string | number)[]>(values: T): TUnion<{ [K in keyof T]: TLiteral<T[K] & (string | number)> }>; };\n');
+}
+
 async function extractNamedSchemasFromSource(
   files: Readonly<Record<string, string>>,
   entryFile: string,
@@ -35,14 +43,13 @@ async function extractNamedSchemasFromSource(
   const dir = await mkdtemp(join(tmpdir(), "route-schema-ast-"));
   try {
     await mkdir(join(dir, "node_modules"), { recursive: true });
-    for (const pkg of ["typebox", "elysia", "@types", "bun-types"]) {
-      const candidate = pkg === "elysia"
-        ? resolve(import.meta.dir, "../../elysia/node_modules/elysia")
-        : resolve(import.meta.dir, "../node_modules", pkg);
+    for (const pkg of ["typebox", "@types", "bun-types"]) {
+      const candidate = resolve(import.meta.dir, "../node_modules", pkg);
       if (existsSync(candidate)) {
         await symlink(candidate, join(dir, "node_modules", pkg));
       }
     }
+    await writeElysiaTypeboxStub(join(dir, "node_modules"));
     for (const [rel, content] of Object.entries(files)) {
       const full = join(dir, rel);
       await mkdir(resolve(full, ".."), { recursive: true });
@@ -240,7 +247,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           file: "src/ref.controller.ts",
           importPath: "src/ref.controller",
           schemaImports: { RefSchema: "src/ref" },
-          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema", response: "RefSchema" }],
+          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema", responses: { "200": "RefSchema" } }],
         }],
       }],
     );
@@ -293,7 +300,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     try {
       await mkdir(join(project, "node_modules"), { recursive: true });
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
-      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await writeElysiaTypeboxStub(join(project, "node_modules"));
       await mkdir(join(project, "src"), { recursive: true });
 
       await writeFile(join(project, "tsconfig.json"), FIXTURE_TSCONFIG, "utf8");
@@ -440,7 +447,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "export const PingResponse = Type.Object({ pong: Type.Boolean() }, { additionalProperties: false });",
           '@Controller("/ping")',
           "export class PingController {",
-          '  @Get("/", { effect: false, response: PingResponse })',
+          '  @Get("/", { effect: false, responses: { 200: PingResponse } })',
           "  ping() { return { pong: true }; }",
           "}",
           '@Module({ name: "ping", controllers: [PingController] })',
@@ -675,7 +682,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "",
           '@Controller("/invoices")',
           "export class InvoicesController {",
-          '  @Post("/", { body: CreateInvoiceInput, response: InvoiceReceipt })',
+          '  @Post("/", { body: CreateInvoiceInput, responses: { 200: InvoiceReceipt } })',
           "  create(@Body() body: { invoiceNo: string; cents: number }) {",
           "    return { accepted: true as const, invoiceNo: body.invoiceNo, cents: body.cents };",
           "  }",
@@ -808,7 +815,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
       await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
-      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await writeElysiaTypeboxStub(join(project, "node_modules"));
       await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
       await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
       await mkdir(join(project, "src"), { recursive: true });
@@ -1045,7 +1052,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           .replace('import { Controller, Get, Injectable, Job, Module, Param, Query } from "./runtime";', 'import { Body, Controller, Get, Injectable, Job, Module, Param, Post, Query } from "./runtime";')
           .replace(
             '  @Get("/:orgId/items",',
-            '  @Post("/transform", { body: DynamicTransformBody, response: SearchResponse })\n  transform(@Body() _raw: string) { return { orgId: 1, page: 1, active: true, tag: { label: "x" } }; }\n  @Get("/:orgId/items",',
+            '  @Post("/transform", { body: DynamicTransformBody, responses: { 200: SearchResponse } })\n  transform(@Body() _raw: string) { return { orgId: 1, page: 1, active: true, tag: { label: "x" } }; }\n  @Get("/:orgId/items",',
           ),
         "utf8",
       );
@@ -1139,7 +1146,6 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         outDir: join(project, "generated"),
         requireStaticAot: true,
         requireRouteContracts: false,
-        typeSafety: { scanProductionSource: false, noAnyInGenerated: false },
         strict: false,
       });
       expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);

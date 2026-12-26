@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import {
-  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
   parseEdgeRuntimeCompatConfig,
   type EdgeRuntimeCompatConfig,
   type EdgeRuntimeCompatFlag,
@@ -40,7 +40,7 @@ export type EdgeFunctionActivationAuthority = {
 export type EdgeFunctionActivationConfig = {
   verify_jwt: boolean;
   bytecode: "off" | "auto" | "required";
-  framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  framework: "fetch" | "hono" | "sveltekit-function";
   version: string | null;
   compat_epoch?: number;
   compat_flags?: EdgeRuntimeCompatFlag[];
@@ -129,7 +129,7 @@ export function parseFunctionCompatFields(
   let parsed: EdgeRuntimeCompatConfig;
   try {
     parsed = parseEdgeRuntimeCompatConfig({
-      compat_epoch: document.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+      compat_epoch: document.compat_epoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
       ...(document.compat_flags === undefined ? {} : { compat_flags: document.compat_flags }),
     });
   } catch (error) {
@@ -154,7 +154,7 @@ export function extractFunctionCompatConfig(
     return undefined;
   }
   return {
-    compat_epoch: config.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+    compat_epoch: config.compat_epoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
     ...(config.compat_flags && config.compat_flags.length > 0
       ? { compat_flags: [...config.compat_flags] }
       : {}),
@@ -169,7 +169,6 @@ function parseConfig(document: Record<string, unknown>): EdgeFunctionActivationC
   }
   const framework = document.framework ?? "fetch";
   if (framework !== "fetch"
-    && framework !== "elysia"
     && framework !== "hono"
     && framework !== "sveltekit-function") {
     throw new Error("Function activation config contains an unsupported framework");

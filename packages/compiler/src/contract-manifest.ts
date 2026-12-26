@@ -87,8 +87,7 @@ export interface ContractManifest {
     tags?: string[];
     invalidateTags?: string[];
     requestSchemas: Partial<Record<"body" | "params" | "query" | "headers" | "cookie", string>>;
-    responseSchema?: string;
-    /** Status-aware response schemas; legacy responseSchema remains for compatibility. */
+    /** Status-aware response schemas keyed by HTTP status selector. */
     responseSchemas?: Record<string, string>;
     /** Typed Server-Sent Events stream schema or `{ eventName: Schema }` map. */
     sseSchema?: string | Record<string, string>;
@@ -257,7 +256,6 @@ export function buildContractManifest(
             (["body", "params", "query", "headers", "cookie"] as const)
               .flatMap((key) => route[key] === undefined ? [] : [[key, route[key]] as const]),
           ),
-          ...(route.response === undefined ? {} : { responseSchema: route.response }),
           ...(route.responses === undefined ? {} : {
             responseSchemas: Object.fromEntries(
               Object.entries(route.responses).sort(([left], [right]) => left.localeCompare(right)),

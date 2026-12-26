@@ -34,7 +34,6 @@ export const PUBLISHED_PACKAGES = [
   'db',
   'db-zenstack',
   'delivery',
-  'elysia',
   'function-adapter',
   'host',
   'model-tooling',

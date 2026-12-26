@@ -103,9 +103,9 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP host runtime ("bun-native" default zero-Elysia AOT host, or "elysia" compatibility adapter). */
+  /** Target HTTP host runtime ("bun-native" zero-Elysia AOT host). */
   hostTarget?: CompilerHostTarget;
-  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
+  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true). */
   omitRuntimeSchemas?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;

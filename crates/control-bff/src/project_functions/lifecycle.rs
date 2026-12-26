@@ -37,7 +37,7 @@ pub async fn list_project_functions(
                                 "status": item.status,
                                 "version": item.version,
                                 "verify_jwt": item.verify_jwt,
-                                "activation_id": LEGACY_ACTIVATION_ID,
+                                "activation_id": UNINITIALIZED_ACTIVATION_ID,
                                 "updated_at": item.updated_at,
                             })
                         })
@@ -103,7 +103,7 @@ pub async fn get_project_function(
                 "status": mem_item.status,
                 "version": ver_str,
                 "active_version": ver_str,
-                "activation_id": LEGACY_ACTIVATION_ID,
+                "activation_id": UNINITIALIZED_ACTIVATION_ID,
                 "verify_jwt": mem_item.verify_jwt,
                 "bytecode": "off",
                 "framework": "fetch",

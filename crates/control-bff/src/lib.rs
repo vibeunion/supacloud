@@ -568,11 +568,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(auth_and_functions::get_auth_config).patch(auth_and_functions::patch_auth_config),
         )
         .route(
-            "/v1/projects/{project_ref}/config/auth",
-            get(auth_and_functions::get_legacy_auth_config)
-                .patch(auth_and_functions::patch_legacy_auth_config),
-        )
-        .route(
             "/v1/projects/{project_ref}/auth/providers",
             get(auth_and_functions::list_auth_providers),
         )
@@ -896,11 +891,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/projects/{project_ref}/egress-policies",
             get(vertical_domains::get_project_egress_policy)
                 .put(vertical_domains::put_project_egress_policy),
-        )
-        .route(
-            "/v1/projects/{project_ref}/egress-policy",
-            get(vertical_domains::get_project_egress_policy_legacy)
-                .put(vertical_domains::put_project_egress_policy_legacy),
         )
         .route(
             "/v1/projects/{project_ref}/errors",

@@ -20,7 +20,6 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
-import { buildFunctionAot, validateFunctionAot } from "./function-aot";
 import { parseDotEnv } from "../local-vars";
 import { decodedSchema, optional, stringEnum, withDescription } from "../schema";
 import { projectRefPathSegment } from "../project-ref";
@@ -55,20 +54,10 @@ import {
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 const FORBIDDEN_BUNDLE_SEGMENTS = new Set(["node_modules", ".git"]);
 const EDGE_FUNCTION_DEPLOY_TIMEOUT_MS = 5 * 60_000;
-const FUNCTION_FRAMEWORKS = ["fetch", "elysia", "hono", "sveltekit-function"] as const;
+const FUNCTION_FRAMEWORKS = ["fetch", "hono", "sveltekit-function"] as const;
 type FunctionFramework = typeof FUNCTION_FRAMEWORKS[number];
 
 function scaffoldFiles(framework: FunctionFramework, slug: string): Record<string, string> {
-    if (framework === "elysia") {
-        return {
-            "package.json": JSON.stringify({
-                private: true,
-                type: "module",
-                dependencies: { elysia: "2.0.0-rc.9" },
-            }, null, 2) + "\n",
-            "index.ts": `import { Elysia } from "elysia";\n\nexport default new Elysia()\n  .get("/", () => ({ function: "${slug}", framework: "elysia" }));\n`,
-        };
-    }
     if (framework === "hono") {
         return {
             "package.json": JSON.stringify({
@@ -317,17 +306,6 @@ async function preparedDeployCode(args: Record<string, unknown>): Promise<Prepar
     }
     if (typeof codeArg === "string") return { code: codeArg, prebundled: false };
     if (typeof pathArg !== "string") throw new Error("Function deploy source is invalid");
-    if (args.aot === true) {
-        const directory = mkdtempSync(join(tmpdir(), "supacloud-function-aot-"));
-        try {
-            return await buildFunctionAot(resolveEntrypoint(pathArg), join(directory, "index.js"), {
-                ...(typeof args["aot-entry"] === "string" ? { appEntry: args["aot-entry"] } : {}),
-                minify: args.minify === true,
-            });
-        } finally {
-            rmSync(directory, { recursive: true, force: true });
-        }
-    }
     return bundledDeployCode(pathArg);
 }
 
@@ -1183,7 +1161,7 @@ function requiredExpectedActivationId(args: Record<string, unknown>, action: str
             : "";
         throw new Error(`'--expected-activation-id' required for '${action}'${autoCasHint}`);
     }
-    if (!validObservedActivationId(expected)) {
+    if (expected !== LEGACY_FUNCTION_ACTIVATION_ID && !validObservedActivationId(expected)) {
         throw new Error("Expected activation ID must be a canonical UUID or 'legacy'");
     }
     return expected;
@@ -1285,8 +1263,6 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
             "bundle-dir": optional(Type.String(), "[deploy_bundle] Local self-contained UTF-8 bundle directory; excludes node_modules, .git, AppleDouble, symlinks, and special files"),
             entrypoint: optional(Type.String(), "[deploy_bundle] Entrypoint file (default: index.ts)"),
             minify: optional(Type.Boolean(), "[deploy/deploy_bundle] Minify bundle"),
-            aot: optional(Type.Boolean(), "[deploy] Experimental: execute trusted local Elysia initialization to precompile before uploading; off by default"),
-            "aot-entry": optional(Type.String(), "[deploy --aot] Module exporting the Elysia app (defaults to path)"),
             verify_jwt: optional(Type.Boolean(), "[deploy/deploy_bundle/config] Set JWT verification for this function"),
             bytecode: optional(withDescription(stringEnum(["off", "auto", "required"]), "[deploy/deploy_bundle/config] Generate Bun bytecode during Edge Runtime preheat")),
             compat_epoch: optional(
@@ -1298,7 +1274,7 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 "[deploy/deploy_bundle/config] Edge Runtime bidirectional compatibility flags; pass comma-separated or JSON array in CLI",
             ),
             background_routes: withDescription(backgroundRoutesSchema, "[deploy/deploy_bundle/config] Background route paths; pass comma-separated or JSON array in CLI"),
-            framework: optional(withDescription(stringEnum(["fetch", "elysia", "hono", "sveltekit-function"]), "[deploy/deploy_bundle/config/scaffold] Fetch framework adapter profile")),
+            framework: optional(withDescription(stringEnum(["fetch", "hono", "sveltekit-function"]), "[deploy/deploy_bundle/config/scaffold] Fetch framework adapter profile")),
             capabilities: optional(functionCapabilitiesSchema, "[deploy/deploy_bundle/config] Host capabilities: secrets, outbound_hosts, bindings, background"),
             limits: optional(functionLimitsSchema, "[deploy/deploy_bundle/config] Execution limits in milliseconds/bytes"),
             max_request_body_bytes: optional(
@@ -1332,14 +1308,7 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
             const args = rawArgs.action === "scaffold" || rawArgs.action === "check" || rawArgs.ref !== undefined || !defaultRef
                 ? rawArgs
                 : { ...rawArgs, ref: defaultRef };
-            // AOT imports trusted application code, so block it before any local execution.
-            if (args.aot === true && options.readOnly) {
-                return {
-                    isError: true,
-                    content: [{ type: "text" as const, text: "⚠️ Edge Function AOT deployment blocked in read-only mode." }],
-                };
-            }
-            validateFunctionAot(args);
+
             const databaseSecret = databaseSecretName(args.action, args["database-secret"], args["project-api"]);
             if (args.action === "activate") return activateFunctionVersion(http, args, options.readOnly);
             if (args.action === "deploy_manifest") return deployFunctionManifest(http, args, options);

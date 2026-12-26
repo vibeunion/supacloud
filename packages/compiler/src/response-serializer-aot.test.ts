@@ -661,7 +661,7 @@ describe("compileStaticResponseSerializer", () => {
           '@Injectable({ scope: "application" })',
           '@Controller("/orders")',
           "export class OrdersController {",
-          '  @Get("/single", { effect: false, response: PublicOrderDto })',
+          '  @Get("/single", { effect: false, responses: { 200: PublicOrderDto } })',
           "  getCatalogOrder(): OrderRow {",
           "    return {",
           '      id: "550e8400-e29b-41d4-a716-446655440000",',
@@ -682,7 +682,7 @@ describe("compileStaticResponseSerializer", () => {
           "  }",
           "",
           "  // Shares PublicOrderDto with /single, but returns an untrusted plain object (NOT OrderRow)",
-          '  @Get("/external", { effect: false, response: PublicOrderDto })',
+          '  @Get("/external", { effect: false, responses: { 200: PublicOrderDto } })',
           "  getExternalOrder(): { id: string; code: string; cents: number; status: string; createdAt: string } {",
           "    return {",
           '      id: runtimeState.externalBadUuid ? "not-a-uuid" : "123e4567-e89b-42d3-a456-426614174000",',
@@ -1464,7 +1464,7 @@ describe("compileStaticResponseSerializer", () => {
           '@Injectable({ scope: "application" })',
           '@Controller("/orders")',
           "export class OrdersController {",
-          '  @Get("/detail-intersection", { effect: false, response: PublicOrderDetailDto })',
+          '  @Get("/detail-intersection", { effect: false, responses: { 200: PublicOrderDetailDto } })',
           "  getIntersectionDetail(): OrderIncludeIntersection {",
           "    return {",
           '      id: "550e8400-e29b-41d4-a716-446655440000",',
@@ -1507,12 +1507,12 @@ describe("compileStaticResponseSerializer", () => {
           "    } as OrderIncludeIntersection;",
           "  }",
           "",
-          '  @Get("/detail-getpayload", { effect: false, response: PublicOrderDetailDto })',
+          '  @Get("/detail-getpayload", { effect: false, responses: { 200: PublicOrderDetailDto } })',
           "  getZenStackPayload(): OrderGetPayload<{ include: { customer: true; items: { include: { product: true } } } }> {",
           "    return this.getIntersectionDetail() as OrderGetPayload<{ include: { customer: true; items: { include: { product: true } } } }>;",
           "  }",
           "",
-          '  @Get("/detail-extends", { effect: false, response: PublicOrderCustomerOnlyDto })',
+          '  @Get("/detail-extends", { effect: false, responses: { 200: PublicOrderCustomerOnlyDto } })',
           "  getInterfaceExtends(): OrderWithCustomerExtends {",
           "    const detail = this.getIntersectionDetail();",
           "    return {",
@@ -3036,7 +3036,7 @@ describe("compileStaticResponseSerializer", () => {
           },
         ]);
 
-        // 3. @Ndjson { response: Schema } shorthand streams identical NDJSON chunks
+        // 3. @Ndjson { responses: { 200: Schema } } shorthand streams identical NDJSON chunks
         const shortRes = await app.fetch(new Request("http://localhost/orders/stream-ndjson-shorthand"));
         expect(shortRes.status).toBe(200);
         expect(parseNdjsonLines(await shortRes.text())).toEqual(lines);

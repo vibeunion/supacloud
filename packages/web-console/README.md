@@ -32,8 +32,8 @@ The production build outputs to `build/` directory. In production, the Managemen
 ## SVAdmin Styles
 
 The console uses `@svadmin/ui@0.152.0`, `@svadmin/core@0.92.2`,
-`@svadmin/ai-elements@0.20.0`, `@svadmin/sveltekit@0.15.4`, and
-`@svadmin/elysia@0.14.55`. List and settings pages that repeat a hand-rolled
+`@svadmin/ai-elements@0.20.0`, and `@svadmin/sveltekit@0.15.4` alongside a
+zero-dependency native Fetch `DataProvider` (`src/lib/admin/provider.ts`). List and settings pages that repeat a hand-rolled
 loading, empty, and error shell use `PagePattern` and `FilterToolbar` from
 `@svadmin/ui`.
 

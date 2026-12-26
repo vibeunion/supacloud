@@ -61,7 +61,7 @@ interface DeployTargetConfig {
     entrypoint?: string;
     verifyJwt?: boolean;
     minify?: boolean;
-    framework?: "fetch" | "elysia" | "hono" | "sveltekit-function";
+    framework?: "fetch" | "hono" | "sveltekit-function";
 }
 
 interface FrontendDeployment {
@@ -300,7 +300,7 @@ function deployTargetConfig(candidate: unknown, name: string): DeployTargetConfi
         throw new Error(`supacloud.json targets.${name}.type must be 'frontend' or 'edge_function'`);
     }
     const framework = optionalText(value.framework, `targets.${name}.framework`);
-    if (framework && !["fetch", "elysia", "hono", "sveltekit-function"].includes(framework)) {
+    if (framework && !["fetch", "hono", "sveltekit-function"].includes(framework)) {
         throw new Error(`supacloud.json targets.${name}.framework is invalid`);
     }
     return {

@@ -44,7 +44,7 @@ export interface VerifySelfContainedZeroEvalOptions {
   readonly disallowNativeAddons?: boolean;
   /** Reject any external non-builtin `import` / `export` / `require` specifiers (default: `true`). */
   readonly requireSelfContained?: boolean;
-  /** Reject bundled `ElysiaAdapter` runtime classes (default: `false`). */
+  /** Reject bundled `ElysiaAdapter` runtime classes (default: `true`). */
   readonly disallowElysiaAdapter?: boolean;
 }
 
@@ -357,7 +357,7 @@ export function verifySelfContainedZeroEvalBundle(
     disallowDynamicImport = true,
     disallowNativeAddons = true,
     requireSelfContained = true,
-    disallowElysiaAdapter = false,
+    disallowElysiaAdapter = true,
   } = options;
 
   const executableCode = stripJsCommentsAndStringPayloads(code);

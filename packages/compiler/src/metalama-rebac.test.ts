@@ -127,14 +127,14 @@ const HealthResponse = {
   aspects: [rebacGuardAspect({ resourceParam: "caseId" })],
 })
 export class CasesController {
-  @Get("/:caseId", { permission: "case:read", params: CaseIdParams, response: CaseResponse })
+  @Get("/:caseId", { permission: "case:read", params: CaseIdParams, responses: { 200: CaseResponse } })
   getCase(@Param("caseId") caseId: string) {
     return { id: caseId };
   }
 
   @Get("/export/all", {
     permission: "case:read",
-    response: ExportResponse,
+    responses: { 200: ExportResponse },
     aspects: [rebacGuardAspect({ permission: "case:export", staticDomainId: "*" })],
   })
   exportAll() {
@@ -144,7 +144,7 @@ export class CasesController {
 
 @Controller("/cases-public")
 export class CasesHealthController {
-  @Get("/health", { auth: "public", response: HealthResponse })
+  @Get("/health", { auth: "public", responses: { 200: HealthResponse } })
   health() {
     return { ok: true };
   }

@@ -143,8 +143,6 @@ export interface ProcessWorkerOptions {
 }
 export interface QueueWorkerOptions extends ProcessWorkerOptions, QueueBinding {
   visibilityTimeoutSeconds?: number;
-  /** @deprecated Configure `policy.maxRetries` instead; `retryLimit` is a legacy flat alias. */
-  retryLimit?: number;
   /** One in-flight message per worker instance; not a distributed queue lock. */
   serial?: boolean;
   /** Lifecycle supervision only. The upstream engine remains the sole scheduler. */
@@ -239,12 +237,7 @@ export function createPgflowQueueWorker<T>(
   ) {
     throw new Error("WORKER_HANDLER_INVALID");
   }
-  const configuredPolicy = normalizeJobPolicy(options.policy);
-  const legacyRetries = options.retryLimit === undefined ? undefined : integer(options.retryLimit, 5, 0, 10);
-  if (legacyRetries !== undefined && options.policy?.maxRetries !== undefined && legacyRetries !== configuredPolicy.maxRetries) {
-    throw new Error("WORKER_RETRY_POLICY_INVALID");
-  }
-  const policy = normalizeJobPolicy({ ...configuredPolicy, maxRetries: legacyRetries ?? configuredPolicy.maxRetries });
+  const policy = normalizeJobPolicy(options.policy);
   const projectRef = options.projectRef;
   const queueConfig: NonNullable<
     Parameters<typeof EdgeWorker.startQueueWorker>[1]

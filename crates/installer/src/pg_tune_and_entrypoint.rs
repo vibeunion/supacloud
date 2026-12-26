@@ -7,9 +7,6 @@
 
 use crate::install_plan::MIN_SUPPORTED_PG_MAJOR;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::Path;
 
 const ALLOWED_PG_GUC_PARAMS: &[&str] = &[
     "shared_buffers",
@@ -195,71 +192,6 @@ pub fn compute_pg18_autotune_plan(
     })
 }
 
-/// Safely reads, validates, and zero-wipes a one-time legacy secrets migration file
-/// (replacing `{docker,podman}/self-host/management-api-entrypoint.sh`).
-pub fn consume_legacy_secret_migration_file(path: &Path) -> Result<Option<String>, String> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(format!(
-                "failed to stat legacy encryption migration file '{}': {e}",
-                path.display()
-            ))
-        }
-    };
-
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err("legacy encryption migration input must be a regular file".to_owned());
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(
-                "legacy encryption migration input must not be group/world accessible".to_owned(),
-            );
-        }
-    }
-
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let key: String = raw.chars().filter(|&c| c != '\n' && c != '\r').collect();
-
-    if !key.is_empty() && key.len() < 32 {
-        return Err(
-            "legacy encryption migration file must contain one 32+ character key".to_owned(),
-        );
-    }
-
-    // Overwrite file contents with zeros before truncating to 0 bytes so secret bytes don't linger
-    let byte_len = raw.len();
-    if byte_len > 0 {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map_err(|e| format!("failed to open migration file for wiping: {e}"))?;
-        let zeros = vec![0u8; byte_len];
-        f.write_all(&zeros)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| format!("failed to zeroize migration file: {e}"))?;
-        f.set_len(0)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| format!("failed to truncate migration file: {e}"))?;
-    }
-
-    let verify_len = fs::metadata(path).map(|m| m.len()).unwrap_or(1);
-    if verify_len != 0 {
-        return Err("failed to consume legacy encryption migration file".to_owned());
-    }
-
-    if key.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(key))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,19 +210,5 @@ mod tests {
             .alter_system_sql
             .contains(&"ALTER SYSTEM SET io_combine_limit = '128kB';".to_owned()));
         assert!(compute_pg18_autotune_plan(ram_mib, 8, 17, true).is_err());
-
-        let tmp = tempfile::tempdir().unwrap();
-        let secret_path = tmp.path().join("legacy-key");
-        fs::write(&secret_path, "0123456789abcdef0123456789abcdef\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&secret_path, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let consumed = consume_legacy_secret_migration_file(&secret_path)
-            .unwrap()
-            .unwrap();
-        assert_eq!(consumed.len(), 32);
-        assert_eq!(fs::metadata(&secret_path).unwrap().len(), 0);
     }
 }

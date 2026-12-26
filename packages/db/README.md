@@ -158,7 +158,7 @@ db/
 
 ```ts
 import { createDatabaseAccessBoundary, defineDatabaseModule } from '@supacloud/db';
-import { requireTrustedIdentity } from '@supacloud/elysia';
+import { requireTrustedIdentity } from '@supacloud/host';
 
 export const casesModule = defineDatabaseModule({
   name: 'cases',

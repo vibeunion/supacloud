@@ -226,7 +226,6 @@ function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][nu
     query: route.query,
     headers: route.headers,
     cookie: route.cookie,
-    response: route.response,
     responses: route.responses,
     ...(route.sse === undefined ? {} : { sse: route.sse }),
     ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
@@ -319,7 +318,7 @@ function routeContractSchemaDigests(
 ): Record<string, unknown> | undefined {
   if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
   const out: Record<string, unknown> = {};
-  for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+  for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
     const symbol = route[field];
     if (!symbol) continue;
     const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
@@ -448,7 +447,6 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
         query: route.query,
         headers: route.headers,
         cookie: route.cookie,
-        response: route.response,
         responses: route.responses,
         ...(route.sse === undefined ? {} : { sse: route.sse }),
         ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
@@ -567,12 +565,12 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
             effect: effectValue(route.effect), effectMode: route.effectMode,
           }, [routeId], module.name, controller.file, sourceHashes));
         }
-        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses || route.sse || route.ndjson) {
+        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.responses || route.sse || route.ndjson) {
           const schemaDigests = routeContractSchemaDigests(graph, controller, route);
           nodes.push(node("contract", `${routeId}/contract`, `${route.method} ${path}`, {
             contract: route.contract, schemaKinds: route.schemaKinds, body: route.body,
             params: route.params, query: route.query, headers: route.headers, cookie: route.cookie,
-            response: route.response, responses: route.responses,
+            responses: route.responses,
             ...(route.sse === undefined ? {} : { sse: route.sse }),
             ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
             ...(schemaDigests === undefined ? {} : { schemaDigests }),

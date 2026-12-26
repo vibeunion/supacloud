@@ -33,8 +33,7 @@
     "tailwind-merge": "^3.7.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
-    "vite": "8.4.4",
-    "vue": "^3.5.47"
+    "vite": "8.4.4"
   },
   "dependencies": {
     "@embedpdf/engine": "3.8.0",
@@ -43,7 +42,6 @@
     "@supacloud/delivery": "file:../delivery",
     "@svadmin/ai-elements": "0.32.0",
     "@svadmin/core": "^0.94.0",
-    "@svadmin/elysia": "0.14.57",
     "@svadmin/sveltekit": "0.16.1",
     "@svadmin/ui": "0.164.0",
     "@tanstack/svelte-query": "^6.4.12",

@@ -222,7 +222,7 @@ test('npm publication cannot bypass a failed identity guard, including explicit 
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const npm = workflow.slice(workflow.indexOf('  publish-npm:'), workflow.indexOf('  sync-supacloud-dependencies:'));
   assert.match(npm, /if: \$\{\{ always\(\) && needs\.release-please\.result == 'success'/);
-  for (const recovery of ['recover_npm', 'recover_elysia', 'recover_query']) {
+  for (const recovery of ['recover_npm', 'recover_query']) {
     assert.ok(npm.includes(`inputs.${recovery} == true`));
   }
 });

@@ -3,10 +3,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { MIGRATION_APP_VERSION } from "./migration-app-version";
-import { MIGRATION_ELYSIA_VERSION } from "./migration-elysia-version";
 import { MIGRATION_HOST_VERSION } from "./migration-host-version";
 
-export type MigrationRuntimeTarget = "host" | "elysia";
+export type MigrationRuntimeTarget = "host";
 
 // Resolved lazily: this module is bundled into consumers (for example the CLI),
 // and the manifest sits next to the installed package, not next to the bundle.
@@ -50,17 +49,8 @@ async function hasInstalledPackage(
 // next to the installed package, and bundling consumers (the CLI) execute this
 // module from locations where that file does not exist at load time.
 export function migrationDependencies(
-  runtime: MigrationRuntimeTarget = "host",
+  _runtime: MigrationRuntimeTarget = "host",
 ): Readonly<Record<string, string>> {
-  if (runtime === "elysia") {
-    return {
-      "@supacloud/app": MIGRATION_APP_VERSION,
-      "@supacloud/compiler": compilerVersion(),
-      "@supacloud/elysia": MIGRATION_ELYSIA_VERSION,
-      elysia: "2.0.0-rc.9",
-      typescript: "7.1.2",
-    };
-  }
   return {
     "@supacloud/app": MIGRATION_APP_VERSION,
     "@supacloud/compiler": compilerVersion(),
@@ -72,8 +62,7 @@ export function migrationDependencies(
 export async function detectMigrationRuntime(
   rootDir: string,
 ): Promise<MigrationRuntimeTarget> {
-  if (await hasInstalledPackage(rootDir, "@supacloud/host")) return "host";
-  if (await hasInstalledPackage(rootDir, "@supacloud/elysia")) return "elysia";
+  await hasInstalledPackage(rootDir, "@supacloud/host");
   return "host";
 }
 

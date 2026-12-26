@@ -172,7 +172,7 @@ function assertOk(condition: unknown, message: string): asserts condition {
 async function linkAppDeps(root: string): Promise<void> {
   const nm = join(root, "node_modules");
   await mkdir(join(nm, "@supacloud"), { recursive: true });
-  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "host", "query"]) {
+  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
     const linkPath = join(nm, "@supacloud", pkg);
     if (!existsSync(linkPath)) {
       await symlink(join(REPO_ROOT, "packages", pkg), linkPath);

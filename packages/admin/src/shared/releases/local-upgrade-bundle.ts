@@ -12,7 +12,6 @@ import {
     RELEASE_ATTESTATION_NAME,
     RELEASE_BUNDLE_SIZE_LIMITS,
     RELEASE_CHECKSUMS_NAME,
-    LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_MANIFEST_NAME,
     RELEASE_REPOSITORY,
     manifestArtifact,
@@ -676,9 +675,6 @@ export function manifestAttestationDownloadUrl(
     if (manifest.repository === RELEASE_REPOSITORY) {
         return `${ATTESTATIONS_API}/sha256:${manifestDigest}`;
     }
-    if (manifest.repository === LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository) {
-        return releaseAssetUrl(release, RELEASE_ATTESTATION_NAME);
-    }
     throw new Error("Release manifest repository is not supported");
 }
 
@@ -687,14 +683,7 @@ async function downloadManifestAttestation(
 ): Promise<void> {
     const { release, manifest, manifestPath, destination } = request;
     if (manifest.repository !== RELEASE_REPOSITORY) {
-        await downloadGithubReleaseAsset({
-            repository: RELEASE_REPOSITORY,
-            tag: release.tag_name,
-            assetName: RELEASE_ATTESTATION_NAME,
-            destination,
-            maxBytes: RELEASE_BUNDLE_SIZE_LIMITS.attestation,
-        });
-        return;
+        throw new Error("Release manifest repository is not supported");
     }
     const responsePath = `${destination}.response`;
     try {

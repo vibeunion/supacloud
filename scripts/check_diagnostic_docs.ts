@@ -971,55 +971,6 @@ class ItemController {
   @Post("/:id", { params: ItemParams, body: ItemBody, data: { webmcp: true } })
   update() {}
 }`,
-  SC9001: `const ItemResponse = Type.Object({ id: Type.String() });
-@Controller("/items")
-class ItemController {
-  @Get("/", { response: ItemResponse })
-  list() {}
-}`,
-  SC9002: `defineSupacloudConfig({
-  typeSafety: {
-    noAnyInGenerated: false,
-    scanProductionSource: false,
-  },
-});`,
-  SC9003: `defineSupacloudConfig({
-  databaseGovernance: {
-    mode: "enforce",
-    databaseUrlEnv: "DATABASE_URL",
-  },
-});`,
-  SC9004: `defineSupacloudConfig({
-  hostTarget: "elysia",
-});`,
-  SC9005: `// CLI invocation:
-// supacloud-compiler bundle-edge src/index.ts --legacy-allow-eval`,
-  SC9006: `defineSupacloudConfig({
-  delivery: {
-    version: 1,
-    build: {
-      legacyAllowRuntimeEval: true,
-    },
-  },
-});`,
-  SC9007: `defineSupacloudConfig({
-  openApi: {
-    snapshots: true,
-  },
-});`,
-  SC9008: `defineSupacloudConfig({
-  databaseGovernance: {
-    mode: "check",
-    rpcBoundary: {
-      legacy: "legacy-rpc.json",
-    },
-  },
-});`,
-  SC9009: `defineSupacloudConfig({
-  permissions: {
-    syntax: "dot",
-  },
-});`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");

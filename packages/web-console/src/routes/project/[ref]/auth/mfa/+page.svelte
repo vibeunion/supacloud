@@ -107,7 +107,7 @@
       const encodedRef = encodeURIComponent(projectRef);
       const [factorResponse, configResponse] = await Promise.all([
         apiClient(`/v1/projects/${encodedRef}/auth/factors?page=${currentPage}&limit=${limit}`),
-        apiClient(`/v1/projects/${encodedRef}/config/auth`),
+        apiClient(`/v1/projects/${encodedRef}/auth/config`),
       ]);
       const [factorPayload, configPayload] = await Promise.all([
         readPayload(factorResponse),

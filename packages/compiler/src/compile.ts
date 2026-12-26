@@ -73,12 +73,8 @@ function collectAotFallbackDiagnostics(
   options: CompileOptions,
   catalog: DataCatalogDocument | undefined,
 ): Diagnostic[] {
-  const effectiveHostTarget = options.hostTarget ?? "bun-native";
-  const enforceCodecOnBunNative = effectiveHostTarget === "bun-native";
+  const enforceCodecOnBunNative = true;
   const reportFallbacks = options.warnOnAotFallback === true || options.requireStaticAot === true;
-  if (!enforceCodecOnBunNative && !reportFallbacks) {
-    return [];
-  }
   const fallbackSeverity: "error" | "warn" = options.requireStaticAot === true ? "error" : "warn";
   const codecMeta = COMPILER_DIAGNOSTIC_CODES["aot-codec-unsupported"];
   const fallbackMeta = COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"];
@@ -184,9 +180,6 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
       ...(aotDefaults.generateResponseSerializers !== undefined && options.generateResponseSerializers === undefined
         ? { generateResponseSerializers: aotDefaults.generateResponseSerializers } : {}),
     };
-  }
-  if (options.pureAot === true && options.hostTarget === "elysia") {
-    throw new Error('pureAot supports only pure "bun-native" hostTarget; "elysia" is forbidden.');
   }
   return mergeLoweredFabricsIntoOptions({
     ...options,
@@ -307,7 +300,7 @@ async function runCachedDatabaseGovernance(
   }
 
   if (dbGov.rpcBoundary) {
-    for (const rpcFile of [dbGov.rpcBoundary.registry, dbGov.rpcBoundary.catalog, dbGov.rpcBoundary.legacy]) {
+    for (const rpcFile of [dbGov.rpcBoundary.registry, dbGov.rpcBoundary.catalog]) {
       if (rpcFile) {
         await hashSingleFileIfPresent(resolve(dbProjectRoot, rpcFile), dbProjectRoot, fileHashes);
       }
@@ -541,14 +534,11 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     diagnostics.push(...renderContractsModule(effectiveContracts).diagnostics);
     diagnostics.push(...validateContractsAgainstGraph(effectiveContracts, graph));
   }
-  if (typeSafety.scanProductionSource) {
-    diagnostics.push(...(await scanProductionSource({
-      ...options,
-      ...typeSafety,
-    })));
-  }
-  if (typeSafety.noAnyInGenerated) {
-    diagnostics.push(...(await scanGeneratedArtifacts({
+  diagnostics.push(...(await scanProductionSource({
+    ...options,
+    ...typeSafety,
+  })));
+  diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
@@ -586,9 +576,8 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "contracts.manifest.json": rendered.contractsManifestJson,
       "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
-      "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false, options.cache)));
-  }
+    "graphql.documents.ts": graphql.files["graphql.documents.ts"],
+  }, options.strict ?? false, options.cache)));
   if (hasSuppressions) {
     const filtered = await applyDiagnosticSuppressions({
       graph,
@@ -755,14 +744,11 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     diagnostics.push(...renderContractsModule(effectiveCheckContracts).diagnostics);
     diagnostics.push(...validateContractsAgainstGraph(effectiveCheckContracts, graph));
   }
-  if (typeSafety.scanProductionSource) {
-    diagnostics.push(...(await scanProductionSource({
-      ...options,
-      ...typeSafety,
-    })));
-  }
-  if (typeSafety.noAnyInGenerated) {
-    diagnostics.push(...(await scanGeneratedArtifacts({
+  diagnostics.push(...(await scanProductionSource({
+    ...options,
+    ...typeSafety,
+  })));
+  diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
@@ -800,9 +786,8 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "contracts.manifest.json": rendered.contractsManifestJson,
       "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
-      "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false, options.cache)));
-  }
+    "graphql.documents.ts": graphql.files["graphql.documents.ts"],
+  }, options.strict ?? false, options.cache)));
 
   if (hasCheckSuppressions) {
     const filtered = await applyDiagnosticSuppressions({
@@ -970,8 +955,6 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
 
 function resolveTypeSafety(options: CompileOptions): NonNullable<CompileOptions["typeSafety"]> {
   return {
-    noAnyInGenerated: true,
-    scanProductionSource: true,
     ...(options.typeSafety?.exclude ? { exclude: options.typeSafety.exclude } : {}),
     ...(options.typeSafety?.allowAlternativeLibraries
       ? { allowAlternativeLibraries: options.typeSafety.allowAlternativeLibraries }

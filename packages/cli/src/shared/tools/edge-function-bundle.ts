@@ -17,34 +17,10 @@ function tryResolveFrom(specifier: string, baseDir: string): string | null {
     }
 }
 
-function rewriteElysiaSyncRequire(filePath: string, source: string): string | null {
-    const loaderImport = /^import \{ syncRequire \} from "\.\.?\/sync-require\.mjs";$/mu;
-    const loaderCall = "syncRequire(import.meta.url)";
-    if (!loaderImport.test(source) || source.split(loaderCall).length !== 2) {
-        return null;
-    }
-    const modules = filePath.endsWith("typebox-type.mjs")
-        ? ["typebox/type", "typebox/system"]
-        : filePath.endsWith("typebox-value.mjs")
-            ? ["typebox/value", "typebox/schema", "typebox/compile"]
-            : filePath.endsWith("typebox-system-require.mjs")
-                ? ["typebox/system"]
-                : ["exact-mirror"];
-    const imports = modules
-        .map((specifier, index) => `import * as __supacloudStaticDep${index} from ${JSON.stringify(specifier)};`)
-        .join("\n");
-    const entries = modules
-        .map((specifier, index) => `${JSON.stringify(specifier)}: __supacloudStaticDep${index}`)
-        .join(", ");
-    const staticLoader = `((specifier) => ({ ${entries} })[specifier])`;
-    return source.replace(loaderImport, imports).replace(loaderCall, staticLoader);
-}
-
 /**
  * Bun does not resolve Node builtins through `onResolve`, so a `module` import
  * cannot be stubbed as a plugin resolution. Rewrite the specifier in source
- * instead; the virtual module below then replaces the native loader, while
- * Elysia's `syncRequire` fallback is statically linked.
+ * instead; the virtual module below then replaces the native loader.
  */
 const moduleLoaderStub: Bun.BunPlugin = {
     name: "supacloud-edge-module-loader-stub",
@@ -64,22 +40,6 @@ const moduleLoaderStub: Bun.BunPlugin = {
         }));
         build.onLoad({ filter: SOURCE_FILE }, async (args) => {
             if (args.namespace !== "file") return;
-            const normalizedPath = args.path.replaceAll("\\", "/");
-            if (
-                /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
-                    normalizedPath,
-                )
-            ) {
-                const elysiaSource = readFileSync(args.path, "utf8");
-                const rewritten = rewriteElysiaSyncRequire(normalizedPath, elysiaSource);
-                if (rewritten !== null) {
-                    return {
-                        contents: rewritten,
-                        loader: "js",
-                        resolveDir: dirname(args.path),
-                    };
-                }
-            }
             const source = await Bun.file(args.path).text();
             if (!/["'](?:node:)?module["']/u.test(source)) return;
             const contents = source
@@ -103,7 +63,7 @@ function createEdgeDependencyPlugin(baseDir: string): Bun.BunPlugin {
     return {
         name: "supacloud-edge-dependency-sanitizer",
         setup(build) {
-            /** Elysia's t.File validator lazily imports file-type, which is not Edge-safe. */
+            /** Stub file-type so schema helpers stay Edge-safe without Node stream dependencies. */
             build.onResolve({ filter: /^file-type$/u }, () => ({
                 path: "file-type",
                 namespace: FILE_TYPE_STUB,
@@ -394,22 +354,15 @@ function assertZeroEvalEdgeBundle(code: string, slug: string): void {
     }
 }
 
-export interface BundleEdgeFunctionOptions {
-    /** Explicit legacy opt-out bypassing zero-eval checks (`false` by default). */
-    readonly legacyAllowEval?: boolean;
-}
-
 export interface BundledEdgeFunctionResult {
     readonly code: string;
-    readonly zeroEvalVerified: boolean;
-    readonly legacyEvalOptOut?: true;
+    readonly zeroEvalVerified: true;
 }
 
 export async function bundleEdgeFunctionWithMetadata(
     entrypoint: string,
     slug: string,
     projectCwd: string,
-    options?: BundleEdgeFunctionOptions,
 ): Promise<BundledEdgeFunctionResult> {
     const sourcePath = resolve(projectCwd, entrypoint);
     const source = readFileSync(sourcePath, "utf8");
@@ -430,14 +383,10 @@ export async function bundleEdgeFunctionWithMetadata(
     }
     const rawCode = await bundledCode(result.outputs);
     const code = sanitizeAndAssertEdgeCompatible(rawCode, slug);
-    const verifyZeroEval = options?.legacyAllowEval !== true;
-    if (verifyZeroEval) {
-        assertZeroEvalEdgeBundle(code, slug);
-    }
+    assertZeroEvalEdgeBundle(code, slug);
     return {
         code,
-        zeroEvalVerified: verifyZeroEval,
-        ...(verifyZeroEval ? {} : { legacyEvalOptOut: true as const }),
+        zeroEvalVerified: true,
     };
 }
 
@@ -445,8 +394,7 @@ export async function bundleEdgeFunction(
     entrypoint: string,
     slug: string,
     projectCwd: string,
-    options?: BundleEdgeFunctionOptions,
 ): Promise<string> {
-    const result = await bundleEdgeFunctionWithMetadata(entrypoint, slug, projectCwd, options);
+    const result = await bundleEdgeFunctionWithMetadata(entrypoint, slug, projectCwd);
     return result.code;
 }

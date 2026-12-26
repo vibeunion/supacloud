@@ -969,13 +969,12 @@ describe("@supacloud/js", () => {
     const queue = client.queue("emails");
 
     const sent = await queue.send({ hello: "world" }, { sleepSeconds: 30 });
-    const sentBatch = await queue.sendBatch([{ a: 1 }, { b: 2 }], { delayMs: 5000 });
+    const sentBatch = await queue.sendBatch([{ a: 1 }, { b: 2 }], { sleepSeconds: 5 });
     const read = await queue.read({ sleep_seconds: 60, n: 2 });
-    const received = await queue.receive({ visibilityTimeoutSec: 45 });
+    const received = await queue.receive({ sleepSeconds: 45 });
     const popped = await queue.pop();
     const archived = await queue.archive(104);
     const acked = await queue.ack(104);
-    const failed = await queue.fail(104);
     const deleted = await queue.delete(104);
 
     expect(schema.mock.calls[0]?.[0]).toBe("pgmq_public");
@@ -985,7 +984,6 @@ describe("@supacloud/js", () => {
       "read",
       "read",
       "pop",
-      "archive",
       "archive",
       "archive",
       "delete",
@@ -1017,7 +1015,6 @@ describe("@supacloud/js", () => {
     expect(popped).toMatchObject({ msg_id: "105", payload: { popped: true }, status: "deleted" });
     expect(archived).toMatchObject({ msg_id: "104", status: "archived", success: true });
     expect(acked).toMatchObject({ msg_id: "104", status: "archived", success: true });
-    expect(failed).toMatchObject({ msg_id: "104", status: "archived", success: true });
     expect(deleted).toMatchObject({ msg_id: "104", status: "deleted", success: true });
   });
 
@@ -1114,10 +1111,8 @@ describe("@supacloud/js", () => {
     await queue.stats();
     await queue.getSettings();
     await queue.updateSettings({ max_in_flight: 20 });
-    await queue.release(123, { delayMs: 5000, error: "retry later" });
+    await queue.release(123, { sleepSeconds: 5, error: "retry later" });
     await queue.purge();
-    await queue.get("123");
-    await queue.retry("123");
 
     expect(calls[0]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues");
     expect(calls[1]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues");
@@ -1131,8 +1126,6 @@ describe("@supacloud/js", () => {
     expect(calls[6]?.init?.method).toBe("PATCH");
     expect(calls[7]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues/emails/messages/123/release");
     expect(calls[8]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues/emails/purge");
-    expect(calls[9]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues/emails/messages/123");
-    expect(calls[10]?.url).toBe("https://admin.example.com/v1/projects/proj_1/tasks/queues/emails/messages/123/retry");
     expect((calls[0]?.init?.headers as Record<string, string>)?.authorization).toBe("Bearer token-123");
     expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({ queue_name: "emails", unlogged: true });
     expect(JSON.parse(String(calls[7]?.init?.body))).toMatchObject({ sleep_seconds: 5, error: "retry later" });
@@ -1159,8 +1152,8 @@ describe("@supacloud/js", () => {
     });
 
     try {
-      await client.queue("emails").retry("123");
-      throw new Error("Expected retry to fail");
+      await client.queue("emails").purge();
+      throw new Error("Expected purge to fail");
     } catch (error) {
       expect(error instanceof SupaCloudApiError).toBe(true);
       expect((error as SupaCloudApiError).status).toBe(409);

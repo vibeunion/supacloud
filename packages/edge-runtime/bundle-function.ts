@@ -7,7 +7,6 @@ export type BundleFunctionCliOptions = {
   outdir: string;
   minify: boolean;
   externals: string[];
-  verifyZeroEval?: boolean;
 };
 
 export type BundleFunctionReceipt = {
@@ -15,8 +14,7 @@ export type BundleFunctionReceipt = {
   artifactPath: string;
   sha256: string;
   sizeBytes: number;
-  zeroEvalVerified: boolean;
-  legacyEvalOptOut?: true;
+  zeroEvalVerified: true;
 };
 
 const REMOVED_DENO_API_PATTERN = /\bDeno\s*\.\s*(?:serve|env|readTextFile|writeTextFile|openKv|connect)\b/;
@@ -258,7 +256,6 @@ export function parseBundleFunctionArgs(
   let entrypoint = "";
   let outdir = "";
   let minify = false;
-  let verifyZeroEval = true;
   const externals: string[] = [];
 
   let index = 0;
@@ -288,12 +285,6 @@ export function parseBundleFunctionArgs(
       continue;
     }
     if (token === "--verify-zero-eval") {
-      verifyZeroEval = true;
-      index += 1;
-      continue;
-    }
-    if (token === "--legacy-allow-eval") {
-      verifyZeroEval = false;
       index += 1;
       continue;
     }
@@ -322,7 +313,6 @@ export function parseBundleFunctionArgs(
       outdir: resolve(outdir),
       minify,
       externals,
-      verifyZeroEval,
     },
   };
 }
@@ -377,10 +367,7 @@ export async function executeBundleFunction(
     /\b(?:var|let|const)\s+__require\s*=\s*import\.meta\.require\s*;/gu,
     "var __require = undefined;",
   );
-  const verifyZeroEval = options.verifyZeroEval !== false;
-  if (verifyZeroEval) {
-    assertZeroEvalBundledFunction(code);
-  }
+  assertZeroEvalBundledFunction(code);
   const artifactPath = join(options.outdir, "index.js");
   writeFileSync(artifactPath, code, "utf8");
   const bytes = Buffer.byteLength(code, "utf8");
@@ -391,7 +378,6 @@ export async function executeBundleFunction(
     artifactPath,
     sha256,
     sizeBytes: bytes,
-    zeroEvalVerified: verifyZeroEval,
-    ...(verifyZeroEval ? {} : { legacyEvalOptOut: true as const }),
+    zeroEvalVerified: true,
   };
 }

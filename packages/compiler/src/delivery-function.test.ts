@@ -23,8 +23,9 @@ test("builds a module-owned Function target and moves its routes off the API", a
       "tsconfig.json": FIXTURE_TSCONFIG,
       "src/runtime.ts": RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}"),
       "src/health.ts": `import { Module, Controller, Get } from "./runtime";
+        export const HealthResponse = {type: "string"} as const;
         @Controller("/health") export class HealthController {
-          @Get("/", {response: {type: "string"}}) status(): string {return "ready";}
+          @Get("/", {responses: {200: HealthResponse}}) status(): string {return "ready";}
         }
         @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
       "src/host.ts": hostSource,

@@ -74,7 +74,7 @@
     "compiler",
     "di",
     "codegen",
-    "elysia"
+    "aot"
   ],
   "license": "Apache-2.0",
   "repository": {

@@ -540,7 +540,7 @@ export function collectModuleSchemaKeys(module: ModuleNode): string[] {
   const keys: string[] = [];
   for (const controller of module.controllers) {
     for (const route of controller.routes) {
-      for (const field of ["body", "params", "query", "headers", "cookie", "response", "ndjson"] as const) {
+      for (const field of ["body", "params", "query", "headers", "cookie", "ndjson"] as const) {
         const symbol = route[field];
         if (!symbol) continue;
         keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));

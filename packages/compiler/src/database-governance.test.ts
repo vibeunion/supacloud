@@ -339,7 +339,7 @@ test("catalog drift warnings stay warnings instead of blocking compilation", asy
 test("missing connection, stale sources and cached module declarations cannot silently pass", async () => {
   const { root, options } = await fixture();
   const missing = await checkDatabaseGovernance(root, {
-    ...options.databaseGovernance!, databaseUrl: undefined, databaseUrlEnv: "SUPACLOUD_TEST_ABSENT_DATABASE_URL",
+    ...options.databaseGovernance!, databaseUrl: undefined,
   });
   expect(missing.some(item => item.code === "database-catalog-unavailable")).toBe(true);
   expect(await checkDatabaseGovernance(root, options.databaseGovernance)).toEqual([]);
@@ -374,7 +374,6 @@ test("enforce reconciles through the platform Management API when no database UR
     const databaseGovernance = {
       ...options.databaseGovernance!,
       databaseUrl: undefined,
-      databaseUrlEnv: "SUPACLOUD_TEST_ABSENT_DATABASE_URL",
     };
     const original = {
       apiUrl: process.env.SUPACLOUD_API_URL,

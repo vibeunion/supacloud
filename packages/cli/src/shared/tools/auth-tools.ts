@@ -1022,12 +1022,12 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                         "✅ Auth settings updated",
                     );
                 case "get_config":
-                    need("ref"); text = ok(await http.get(`/v1/projects/${ref}/config/auth`));
+                    need("ref"); text = ok(await http.get(`/v1/projects/${ref}/auth/config`));
                     break;
                 case "update_config":
                     need("ref"); if (!config) throw new Error("'config' required");
                     return authMutationResult(
-                        await http.patch(`/v1/projects/${ref}/config/auth`, config),
+                        await http.patch(`/v1/projects/${ref}/auth/config`, config),
                         "✅ Auth config updated",
                     );
                 default: text = `❌ Unknown action: ${action}`;

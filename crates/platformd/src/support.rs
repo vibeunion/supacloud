@@ -49,47 +49,6 @@ pub fn unsupported_role(personality: &str, role: &str) -> ! {
     std::process::exit(3);
 }
 
-#[cfg(feature = "role-api")]
-fn strip_legacy_role_flags_with_warnings(args: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut cleaned = Vec::with_capacity(args.len());
-    let mut warnings = Vec::new();
-    let mut idx = 0;
-    while idx < args.len() {
-        let cur = args[idx].as_str();
-        if cur == "--server" || cur.starts_with("--role=") {
-            warnings.push(format!(
-                "[deprecated] supacloud-platformd: legacy CLI flag '{cur}' is deprecated and ignored; select runtime personality via subcommand."
-            ));
-            idx += 1;
-            continue;
-        }
-        if cur == "--role" {
-            let skipped = if idx + 1 < args.len() {
-                format!("--role {}", args[idx + 1])
-            } else {
-                "--role".to_owned()
-            };
-            warnings.push(format!(
-                "[deprecated] supacloud-platformd: legacy CLI flag '{skipped}' is deprecated and ignored; select runtime personality via subcommand."
-            ));
-            idx += if idx + 1 < args.len() { 2 } else { 1 };
-            continue;
-        }
-        cleaned.push(args[idx].clone());
-        idx += 1;
-    }
-    (cleaned, warnings)
-}
-
-#[cfg(feature = "role-api")]
-pub fn strip_legacy_role_flags(args: &[String]) -> Vec<String> {
-    let (cleaned, warnings) = strip_legacy_role_flags_with_warnings(args);
-    for warning in warnings {
-        eprintln!("{warning}");
-    }
-    cleaned
-}
-
 #[cfg(feature = "role-dataplane")]
 pub fn run_geoip_cli(args: &[String]) -> Result<(), String> {
     use base64::Engine;
@@ -132,44 +91,5 @@ pub fn run_geoip_cli(args: &[String]) -> Result<(), String> {
         other => Err(format!(
             "usage: supacloud-platformd geoip <lookup|build-synthetic> (got '{other}')"
         )),
-    }
-}
-
-#[cfg(all(test, feature = "role-api"))]
-mod tests {
-    use super::strip_legacy_role_flags_with_warnings;
-
-    #[test]
-    fn strip_legacy_role_flags_reports_warnings_and_preserves_other_args() {
-        let args: Vec<String> = [
-            "--server",
-            "--listen",
-            "127.0.0.1:9000",
-            "--role=api",
-            "--role",
-            "dataplane",
-            "--config",
-            "/etc/supacloud.toml",
-            "--role",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-
-        let (cleaned, warnings) = strip_legacy_role_flags_with_warnings(&args);
-        assert_eq!(
-            cleaned,
-            vec![
-                "--listen",
-                "127.0.0.1:9000",
-                "--config",
-                "/etc/supacloud.toml"
-            ]
-        );
-        assert_eq!(warnings.len(), 4);
-        assert!(warnings[0].contains("--server"));
-        assert!(warnings[1].contains("--role=api"));
-        assert!(warnings[2].contains("--role dataplane"));
-        assert!(warnings[3].contains("--role"));
     }
 }

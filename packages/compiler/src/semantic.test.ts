@@ -160,7 +160,7 @@ describe("semantic identity", () => {
         controllers: [{
           ...baseCtrl,
           schemaImports: { ApproveResponse: "./contracts" },
-          routes: [{ ...baseRoute, response: "ApproveResponse" }],
+          routes: [{ ...baseRoute, responses: { "200": "ApproveResponse" } }],
         }],
       }],
     });
@@ -199,7 +199,7 @@ describe("semantic identity", () => {
     const contractChange = diff.changes.find(c => c.category === "contract");
     expect(contractChange).toBeDefined();
     expect(contractChange?.risk).toBe("breaking");
-    expect(contractChange?.reasons).toContain("schemaDigests.response");
+    expect(contractChange?.reasons).toContain("schemaDigests.responses.200");
   });
 
   test("tracks job schemaDigests and keeps computeContractStageSignature invariant under DI wiring changes", () => {

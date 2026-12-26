@@ -5,7 +5,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
   RELEASE_BUNDLE_SIZE_LIMITS,
   RELEASE_CHECKSUMS_NAME,
   RELEASE_REPOSITORY,
@@ -128,7 +127,7 @@ describe("@supacloud/delivery/release-manifest", () => {
     }
   });
 
-  test("enforces size limits, exact keys, and legacy edge-runtime-v0.18.2 pinning", () => {
+  test("enforces size limits and rejects non-canonical repository origins", () => {
     const base = syntheticManifest("management-api");
     const oversized = structuredClone(base);
     const web = oversized.artifacts.find((item) => item.name === "web-console-build.tar.gz");
@@ -141,26 +140,15 @@ describe("@supacloud/delivery/release-manifest", () => {
       }),
     ).toThrow("size limit");
 
-    const edgeBase = syntheticManifest("edge-runtime", LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.version);
-    const legacy: ReleaseManifest = {
-      ...edgeBase,
-      repository: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository,
-      workflow: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.workflow,
-      source: {
-        ref: RELEASE_SOURCE_REF,
-        commit: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.sourceCommit,
-      },
-      release: {
-        component: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.component,
-        version: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.version,
-        tag: LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.tag,
-      },
+    const wrongRepo: ReleaseManifest = {
+      ...syntheticManifest("edge-runtime", "0.18.2"),
+      repository: "zuohuadong/supacloud" as ReleaseManifest["repository"],
     };
-    expect(
-      parseReleaseManifest(JSON.stringify(legacy), {
+    expect(() =>
+      parseReleaseManifest(JSON.stringify(wrongRepo), {
         component: "edge-runtime",
         version: "0.18.2",
-      }).repository,
-    ).toBe(LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY.repository);
+      }),
+    ).toThrow("Release manifest identity is invalid");
   });
 });

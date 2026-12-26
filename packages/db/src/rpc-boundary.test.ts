@@ -3,18 +3,16 @@ import { checkRpcBoundary } from "./rpc-boundary";
 
 test("accepts registry and generated catalog names, including schema-qualified functions", () => {
   const report = checkRpcBoundary({
-    capabilities: ["approveCase", "public.create_case", "legacy_case"],
+    capabilities: ["approveCase", "public.create_case"],
     registry: [{ name: "approveCase" }],
     catalog: { definitions: [{ name: "public.create_case" }] },
-    legacy: { legacyRpcNames: ["legacy_case"] },
   });
   expect(report.ok).toBe(true);
   expect(report.sourced).toEqual(["approveCase", "public.create_case"]);
-  expect(report.historical).toEqual(["legacy_case"]);
   expect(report.missing).toEqual([]);
 });
 
-test("fails closed when a capability has no registry, catalog or historical source", () => {
+test("fails closed when a capability has no registry or catalog source", () => {
   const report = checkRpcBoundary({
     capabilities: ["approveCase", "unownedCase"],
     registry: ["approveCase"],

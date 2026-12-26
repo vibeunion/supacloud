@@ -150,18 +150,6 @@
         }
       ]
     },
-    "packages/elysia": {
-      "release-type": "node",
-      "component": "elysia",
-      "initial-version": "0.1.0",
-      "changelog-path": "CHANGELOG.md",
-      "extra-files": [
-        {
-          "type": "generic",
-          "path": "/packages/compiler/src/migration-elysia-version.ts"
-        }
-      ]
-    },
     "packages/db": {
       "release-type": "node",
       "component": "db",

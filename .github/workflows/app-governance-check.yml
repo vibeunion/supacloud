@@ -58,7 +58,6 @@ jobs:
           (cd packages/supacloud-js && bun install --frozen-lockfile && bun run build)
           bun run scripts/build-command-dependencies.ts host
           (cd packages/host && bun install --frozen-lockfile)
-          (cd packages/elysia && bun install --frozen-lockfile)
           bun run check:public-api
           bun run check:diagnostic-docs
           bun run scripts/build-command-dependencies.ts cli

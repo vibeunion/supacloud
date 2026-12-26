@@ -53,9 +53,10 @@ describe("Waves A-E Bun.js AOT high-performance specialization & zero-allocation
       resolve(import.meta.dir, "../../compiler/node_modules/typebox"),
       join(projectDir, "node_modules/typebox"),
     );
+    await mkdir(join(projectDir, "node_modules/@supacloud"), { recursive: true });
     await symlink(
-      resolve(import.meta.dir, "../../elysia/node_modules/elysia"),
-      join(projectDir, "node_modules/elysia"),
+      resolve(import.meta.dir, ".."),
+      join(projectDir, "node_modules/@supacloud/host"),
     );
     await symlink(
       resolve(import.meta.dir, "../node_modules/effect"),
@@ -80,7 +81,7 @@ describe("Waves A-E Bun.js AOT high-performance specialization & zero-allocation
     await writeFile(
       join(projectDir, "src/contracts.ts"),
       `import { Type } from "typebox";
-import { t } from "elysia";
+import { t } from "@supacloud/host/schema";
 
 export const PingRes = Type.Object({
   ok: Type.Boolean(),
@@ -174,12 +175,12 @@ export class PerfService {
 export class PerfController {
   constructor(private readonly svc: PerfService) {}
 
-  @Get("/json", { response: PingRes })
+  @Get("/json", { responses: { 200: PingRes } })
   ping() {
     return { ok: true, service: "supacloud" as const, region: "ap-northeast-1" };
   }
 
-  @Get("/implicit", { response: ImplicitClosedRes })
+  @Get("/implicit", { responses: { 200: ImplicitClosedRes } })
   implicitClosed() {
     return { id: "550e8400-e29b-41d4-a716-446655440000", label: "closed" };
   }
@@ -189,7 +190,7 @@ export class PerfController {
     query: ItemQuery,
     headers: ItemHeaders,
     cookie: ItemCookies,
-    response: ItemRes,
+    responses: { 200: ItemRes },
   })
   getItem(
     @Param("id") id: string,
@@ -203,7 +204,7 @@ export class PerfController {
   @Post("/items/:id", {
     params: ItemParams,
     body: CreateBody,
-    response: ItemRes,
+    responses: { 200: ItemRes },
   })
   createItem(
     @Param("id") id: string,
@@ -214,18 +215,18 @@ export class PerfController {
 
   @Post("/idempotent", {
     idempotency: "required",
-    response: PingRes,
+    responses: { 200: PingRes },
   })
   idempotentWrite() {
     return { ok: true, service: "supacloud" as const, region: "ap-northeast-1" };
   }
 
-  @Get("/bad-response", { response: PingRes })
+  @Get("/bad-response", { responses: { 200: PingRes } })
   badResponse() {
     return { ok: "wrong-type" };
   }
 
-  @Get("/crash", { response: PingRes })
+  @Get("/crash", { responses: { 200: PingRes } })
   crash() {
     throw new Error("unhandled_internal_boom");
   }
@@ -250,7 +251,7 @@ export class EffectPerfController {
   }
 
   @Get("/sync", {
-    response: PingRes,
+    responses: { 200: PingRes },
     effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })
   syncThunk(): Effect.Effect<{ ok: boolean; service: "supacloud"; region: string }, never, never> {
@@ -261,7 +262,7 @@ export class EffectPerfController {
   }
 
   @Get("/fail", {
-    response: PingRes,
+    responses: { 200: PingRes },
     effect: {
       required: true,
       dependencies: [],
@@ -291,7 +292,7 @@ export class EffectPerfController {
 export class RequestScopedController {
   constructor(@Inject(REQUEST_CONTEXT) private readonly reqCtx: unknown) {}
 
-  @Get("/who", { response: PingRes })
+  @Get("/who", { responses: { 200: PingRes } })
   who() {
     return { ok: Boolean(this.reqCtx), service: "supacloud" as const, region: "ap-northeast-1" };
   }

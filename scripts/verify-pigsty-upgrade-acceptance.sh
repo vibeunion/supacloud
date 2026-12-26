@@ -20,7 +20,6 @@ command -v psql >/dev/null 2>&1 || fail "psql is required for PostgreSQL version
 for script in \
   "$ROOT/install.sh" \
   "$ROOT/scripts/upgrade_pigsty.sh" \
-  "$ROOT/scripts/upgrade_pigsty_4_4_compat.sh" \
   "$ROOT/scripts/lib/backup_manager.sh"; do
   bash -n "$script"
 done
@@ -37,9 +36,6 @@ pgdata_real="$(readlink -f "$pgdata" 2>/dev/null || true)"
 foreign_paths="$(sudo find "$pgdata_real" ! -user postgres -printf '%u:%g %p\n' 2>/dev/null | head -20 || true)"
 [[ -z "$foreign_paths" ]] || fail "PGDATA contains paths not owned by postgres; pgBackRest cannot read them and backups will fail:\n${foreign_paths}"
 
-if [[ -f "$ROOT/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
-  sudo bash "$ROOT/scripts/upgrade_pigsty_4_4_compat.sh" --check
-fi
 
 "$ROOT/scripts/lib/platformd_exec.sh" verify-pigsty-backup-acceptance --max-age-seconds "$MAX_BACKUP_AGE_SECONDS"
 
