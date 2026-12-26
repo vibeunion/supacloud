@@ -1,0 +1,18 @@
+name: Standalone Tag Release
+
+on:
+  push:
+    tags:
+      - "standalone-v*"
+      - "supacloud-standalone-v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release-standalone:
+    uses: ./.github/workflows/standalone-single-file.yml
+    with:
+      upload_release_tag: ${{ github.ref_name }}
