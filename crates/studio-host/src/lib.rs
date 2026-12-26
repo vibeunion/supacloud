@@ -348,6 +348,16 @@ mod tests {
             .unwrap();
         assert_eq!(m_unauth.status(), 401);
 
+        let v_ok: serde_json::Value = client
+            .get(format!("{}/version", harness.base_url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(v_ok["postgres_baseline"], "19");
+
         let m_ok = client
             .get(format!("{}/metrics", harness.base_url))
             .bearer_auth("metrics-scrape-token")
@@ -355,11 +365,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(m_ok.status(), 200);
-        assert!(m_ok
-            .text()
-            .await
-            .unwrap()
-            .contains("supacloud_studio_host_requests_total"));
+        let metrics_text = m_ok.text().await.unwrap();
+        assert!(metrics_text.contains("supacloud_studio_host_requests_total"));
+        assert!(metrics_text.contains("supacloud_management_http_requests_total"));
+        assert!(metrics_text.contains("supacloud_management_http_errors_total"));
+        assert!(metrics_text.contains("supacloud_management_http_request_duration_ms_bucket"));
 
         // ACME HTTP-01 challenge
         let acme_ok = client

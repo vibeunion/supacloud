@@ -34,6 +34,12 @@ tests:
         values: 1000000x20
       - series: supacloud_log_ingestion_delay_seconds
         values: 30x20
+      - series: supacloud_release_saga_outcome_unknown_active
+        values: 0x20
+      - series: supacloud_worker_pool_workers{state="quarantined"}
+        values: 0x20
+      - series: supacloud_realtime_lagging_drops_total
+        values: 0+0x20
     alert_rule_test:
       - eval_time: 15m
         alertname: SupaCloudManagementErrorBudget
@@ -66,6 +72,9 @@ tests:
       - {eval_time: 15m, alertname: SupaCloudBackupFreshness, exp_alerts: []}
       - {eval_time: 15m, alertname: SupaCloudRestoreDrillFailure, exp_alerts: []}
       - {eval_time: 15m, alertname: SupaCloudLogIngestionDelay, exp_alerts: []}
+      - {eval_time: 15m, alertname: SupaCloudReleaseSagaOutcomeUnknown, exp_alerts: []}
+      - {eval_time: 15m, alertname: SupaCloudWorkerQuarantined, exp_alerts: []}
+      - {eval_time: 15m, alertname: SupaCloudRealtimeLaggingDrops, exp_alerts: []}
   - interval: 1m
     input_series:
       - series: supacloud_management_http_requests_total
@@ -94,6 +103,12 @@ tests:
         values: 0x20
       - series: supacloud_log_ingestion_delay_seconds
         values: 400x20
+      - series: supacloud_release_saga_outcome_unknown_active
+        values: 1x20
+      - series: supacloud_worker_pool_workers{state="quarantined"}
+        values: 2x20
+      - series: supacloud_realtime_lagging_drops_total
+        values: 0+120x20
     alert_rule_test:
       - {eval_time: 15m, alertname: SupaCloudManagementErrorBudget, exp_alerts: []}
       - {eval_time: 15m, alertname: SupaCloudManagementLatency, exp_alerts: []}
@@ -120,3 +135,24 @@ tests:
             exp_annotations:
               summary: Log ingestion delay exceeds five minutes
               runbook: docs/request-task-tracing.md#log-ingestion-delay
+      - eval_time: 15m
+        alertname: SupaCloudReleaseSagaOutcomeUnknown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: opsd}
+            exp_annotations:
+              summary: Release Saga entered outcome_unknown and requires operator reconciliation
+              runbook: docs/request-task-tracing.md#release-saga-unknown
+      - eval_time: 15m
+        alertname: SupaCloudWorkerQuarantined
+        exp_alerts:
+          - exp_labels: {severity: warning, service: background-worker, state: quarantined}
+            exp_annotations:
+              summary: One or more Edge Worker slots remain quarantined after SIGKILL isolation
+              runbook: docs/request-task-tracing.md#worker-quarantine
+      - eval_time: 15m
+        alertname: SupaCloudRealtimeLaggingDrops
+        exp_alerts:
+          - exp_labels: {severity: warning, service: realtime-gateway}
+            exp_annotations:
+              summary: Realtime Gateway is dropping messages for slow WebSocket consumers
+              runbook: docs/request-task-tracing.md#realtime-lagging-drops

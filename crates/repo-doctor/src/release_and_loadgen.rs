@@ -7,6 +7,8 @@ use crate::extended_gates::{
     check_diagnostic_docs_codes, check_public_api_entrypoints, check_type_safety_non_test_ts,
     prepare_command_package_manifest,
 };
+use crate::production_readiness::check_production_readiness;
+use crate::soak_runner::{run_soak, SoakConfig};
 use crate::workspace_checks::{
     check_esm_package_policies, check_rust_file_line_caps, check_workspace_boundaries,
     load_workspace_packages,
@@ -255,6 +257,8 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                    boundaries [--root <repoRoot>]\n  \
                    rust-caps [--root <repoRoot>]\n  \
                    release-plan [--root <repoRoot>]\n  \
+                   production-readiness [--root <repoRoot>]\n  \
+                   soak --url <http://...> [--url <...>] [--metrics-url <http://.../metrics>] [--bearer-token <tok>] [--duration-secs 60 | --duration-ms <ms>] [--window-secs 10 | --window-ms <ms>] [--concurrency 8] [--max-error-rate 0.005] [--max-p99-regression 2.5] [--output <path>]\n  \
                    loadgen --url <http://...> [--concurrency 16] [--requests 500]"
             );
             0
@@ -299,6 +303,152 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                 1
             }
         },
+        "production-readiness" => {
+            let rep = check_production_readiness(&root);
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            if rep.ok {
+                0
+            } else {
+                1
+            }
+        }
+        "soak" => {
+            let mut urls = Vec::new();
+            let mut metrics_url: Option<String> = None;
+            let mut bearer_token: Option<String> = None;
+            let mut duration_ms = 60_000u64;
+            let mut window_ms = 10_000u64;
+            let mut concurrency = 8usize;
+            let mut timeout_ms = 5_000u64;
+            let mut max_error_rate = 0.005f64;
+            let mut max_p99_regression = 2.5f64;
+            let mut output_path: Option<String> = None;
+            let mut idx = 1;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--url" => {
+                        if let Some(v) = args.get(idx + 1) {
+                            urls.push(v.clone());
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    "--metrics-url" => {
+                        metrics_url = args.get(idx + 1).cloned();
+                        idx += 2;
+                        continue;
+                    }
+                    "--bearer-token" => {
+                        bearer_token = args.get(idx + 1).cloned();
+                        idx += 2;
+                        continue;
+                    }
+                    "--duration-secs" => {
+                        if let Some(v) = args.get(idx + 1).and_then(|s| s.parse::<u64>().ok()) {
+                            duration_ms = v.saturating_mul(1_000);
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    "--duration-ms" => {
+                        if let Some(v) = args.get(idx + 1).and_then(|s| s.parse::<u64>().ok()) {
+                            duration_ms = v;
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    "--window-secs" => {
+                        if let Some(v) = args.get(idx + 1).and_then(|s| s.parse::<u64>().ok()) {
+                            window_ms = v.saturating_mul(1_000);
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    "--window-ms" => {
+                        if let Some(v) = args.get(idx + 1).and_then(|s| s.parse::<u64>().ok()) {
+                            window_ms = v;
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                    "--concurrency" | "-c" => {
+                        concurrency = args.get(idx + 1).and_then(|v| v.parse().ok()).unwrap_or(8);
+                        idx += 2;
+                        continue;
+                    }
+                    "--timeout-ms" => {
+                        timeout_ms = args
+                            .get(idx + 1)
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(5_000);
+                        idx += 2;
+                        continue;
+                    }
+                    "--max-error-rate" => {
+                        max_error_rate = args
+                            .get(idx + 1)
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0.005);
+                        idx += 2;
+                        continue;
+                    }
+                    "--max-p99-regression" => {
+                        max_p99_regression = args
+                            .get(idx + 1)
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(2.5);
+                        idx += 2;
+                        continue;
+                    }
+                    "--output" => {
+                        output_path = args.get(idx + 1).cloned();
+                        idx += 2;
+                        continue;
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+            if urls.is_empty() {
+                eprintln!(
+                    "Usage: supacloud-doctor soak --url <http://...> [--duration-secs 60] [--window-secs 10]"
+                );
+                return 2;
+            }
+            match run_soak(&SoakConfig {
+                urls,
+                metrics_url,
+                bearer_token,
+                duration_ms,
+                window_ms,
+                concurrency,
+                timeout_ms,
+                max_error_rate,
+                max_p99_regression,
+            })
+            .await
+            {
+                Ok(rep) => {
+                    let json_out = serde_json::to_string_pretty(&rep).unwrap_or_default();
+                    if let Some(ref out_file) = output_path {
+                        if let Err(e) = std::fs::write(out_file, &json_out) {
+                            eprintln!("failed to write soak report to {out_file}: {e}");
+                            return 1;
+                        }
+                    }
+                    println!("{json_out}");
+                    if rep.ok {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
         "loadgen" => {
             let mut url = String::new();
             let mut concurrency = 16usize;
@@ -447,13 +597,19 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                 eprintln!("{e}");
             });
             let rel_ok = release.as_ref().map(|r| r.ok).unwrap_or(false);
+            let prod_readiness = root
+                .join("docs/production-readiness-matrix.json")
+                .exists()
+                .then(|| check_production_readiness(&root));
+            let prod_ok = prod_readiness.as_ref().is_none_or(|r| r.ok);
             let all_ok = boundary.ok
                 && rust_caps.ok
                 && esm_errors.is_empty()
                 && rel_ok
                 && type_safety.ok
                 && pub_api_errors.is_empty()
-                && diag_docs.ok;
+                && diag_docs.ok
+                && prod_ok;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -464,6 +620,7 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                     "typeSafety": type_safety,
                     "publicApiErrors": pub_api_errors,
                     "diagnosticDocs": diag_docs,
+                    "productionReadiness": prod_readiness,
                     "releaseWaves": release.ok().map(|r| r.waves),
                 }))
                 .unwrap_or_default()

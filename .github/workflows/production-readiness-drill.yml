@@ -1,0 +1,172 @@
+name: Production Readiness Drill (Low-Frequency)
+
+# Runs on a weekly schedule, on published GitHub Releases, on manual dispatch,
+# or when the drill script/workflow itself changes. It intentionally does NOT
+# run on routine commits or general pull requests.
+
+on:
+  schedule:
+    - cron: "15 3 * * 0"
+  release:
+    types: [published]
+  pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/production-readiness-drill.yml"
+      - "scripts/ci/run_cloud_production_readiness_drill.sh"
+  workflow_dispatch:
+    inputs:
+      soak_duration_secs:
+        description: "Soak test duration in seconds (e.g. 60 for quick drill, 1800 for 30m pre-release soak)"
+        required: false
+        default: "60"
+        type: string
+      soak_window_secs:
+        description: "Soak sampling window in seconds"
+        required: false
+        default: "15"
+        type: string
+      target_mode:
+        description: "Execution target"
+        required: true
+        default: "ephemeral-pg19-cloud-runner"
+        type: choice
+        options:
+          - ephemeral-pg19-cloud-runner
+          - remote-staging-host
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-readiness-drill-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  cloud-pg19-readiness-drill:
+    name: Ephemeral PG19 + 4-Daemon Cloud Drill (ubuntu-24.04)
+    if: ${{ (github.event.inputs.target_mode || 'ephemeral-pg19-cloud-runner') == 'ephemeral-pg19-cloud-runner' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Inspect pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+
+      - name: Restore Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-production-readiness-drill
+
+      - name: Run PG19 dual-cluster, Gates 2-4, chaos, and soak drill
+        env:
+          SOAK_DURATION_SECS: ${{ github.event.inputs.soak_duration_secs || '45' }}
+          SOAK_WINDOW_SECS: ${{ github.event.inputs.soak_window_secs || '15' }}
+          OUT_DIR: cloud-drill-receipts
+        run: bash scripts/ci/run_cloud_production_readiness_drill.sh
+
+      - name: Publish drill summary
+        if: always()
+        run: |
+          {
+            echo "## Cloud Production Readiness Drill"
+            echo "- Provenance: disposable GitHub Actions \`ubuntu-24.04\` runner (\`locally_verified\` cloud drill, NOT a named production Pigsty host)."
+            for f in cloud-drill-receipts/production-readiness.json cloud-drill-receipts/fault-drill.json cloud-drill-receipts/gate2-receipt.json cloud-drill-receipts/gate3-receipt.json cloud-drill-receipts/gate4-receipt.json cloud-drill-receipts/soak-report.json; do
+              if [ -f "$f" ]; then
+                echo "### \`$(basename "$f")\`"
+                echo '```json'
+                cat "$f"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload drill receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cloud-production-readiness-receipts
+          path: cloud-drill-receipts/*.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  remote-staging-host-gate:
+    name: Named Remote Staging Host Gate 2 & Soak
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.target_mode == 'remote-staging-host' }}
+    runs-on: ubuntu-24.04
+    environment: test
+    timeout-minutes: 75
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Inspect pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+
+      - name: Restore Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-production-readiness-drill
+
+      - name: Build gate runner and soak binaries
+        run: |
+          cargo build --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked
+          cargo build --manifest-path crates/Cargo.toml -p supacloud-platformd \
+            --no-default-features --features role-ops-tooling --locked
+
+      - name: Execute Gate 2 and soak against staging host
+        env:
+          API_URL: ${{ secrets.SUPACLOUD_TEST_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.SUPACLOUD_TEST_API_TOKEN }}
+          PROJECT_A_REF: ${{ secrets.SUPACLOUD_STAGING_PROJECT_A_REF }}
+          PROJECT_A_URL: ${{ secrets.SUPACLOUD_STAGING_PROJECT_A_URL }}
+          PROJECT_A_KEY: ${{ secrets.SUPACLOUD_STAGING_PROJECT_A_KEY }}
+          PROJECT_B_REF: ${{ secrets.SUPACLOUD_STAGING_PROJECT_B_REF }}
+          PROJECT_B_URL: ${{ secrets.SUPACLOUD_STAGING_PROJECT_B_URL }}
+          PROJECT_B_KEY: ${{ secrets.SUPACLOUD_STAGING_PROJECT_B_KEY }}
+          SOAK_DURATION_SECS: ${{ github.event.inputs.soak_duration_secs || '60' }}
+          SOAK_WINDOW_SECS: ${{ github.event.inputs.soak_window_secs || '15' }}
+        run: |
+          set -euo pipefail
+          test -n "$API_URL" && test -n "$PROJECT_A_URL" && test -n "$PROJECT_B_URL"
+          mkdir -p staging-receipts
+          crates/target/debug/supacloud-platformd production-gate-runner gate2 \
+            --api-url "$API_URL" \
+            --project-a-ref "$PROJECT_A_REF" \
+            --project-a-url "$PROJECT_A_URL" \
+            --project-a-key "$PROJECT_A_KEY" \
+            --project-b-ref "$PROJECT_B_REF" \
+            --project-b-url "$PROJECT_B_URL" \
+            --project-b-key "$PROJECT_B_KEY" \
+            --admin-token "$ADMIN_TOKEN" \
+            --output staging-receipts/gate2-staging-receipt.json
+          crates/target/debug/supacloud-doctor soak \
+            --url "${API_URL%/}/health" \
+            --duration-secs "$SOAK_DURATION_SECS" \
+            --window-secs "$SOAK_WINDOW_SECS" \
+            --concurrency 8 \
+            --output staging-receipts/soak-staging-report.json
+
+      - name: Upload staging receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: remote-staging-host-receipts
+          path: staging-receipts/*.json
+          if-no-files-found: warn
+          retention-days: 90
