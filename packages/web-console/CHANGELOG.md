@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.76.6](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.5...web-console-v0.76.6) (2026-12-26)
+
+
+### Elegance & Refactoring
+
+* **web-console:** converge styling, high-frequency CRUD routes, and observability views onto SVAdmin 0.94/0.164 ([#3562](https://github.com/vibeunion/supacloud/issues/3562)) ([45779a1](https://github.com/vibeunion/supacloud/commit/45779a16f9677c603a5df137da41b78479990e5d))
+
+
+### Miscellaneous Chores
+
+* release main ([#3565](https://github.com/vibeunion/supacloud/issues/3565)) ([d55b7e4](https://github.com/vibeunion/supacloud/commit/d55b7e410eb032723e62b49d0ead03e134f093f7))
+
 ## [0.76.5](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.4...web-console-v0.76.5) (2026-12-25)
 
 
