@@ -7,6 +7,20 @@ export const SDK_ENTRYPOINTS = Object.freeze({
   './query': 'query', './office': 'office',
 });
 export const CONTRACTS_ENTRYPOINTS = Object.freeze({ '.': 'index', './client': 'client', './browser': 'browser' });
+export const COMMANDS_ENTRYPOINTS = Object.freeze({ '.': 'index', './typebox': 'typebox' });
+export const APP_ENTRYPOINTS = Object.freeze({
+  '.': 'index', './core': 'core', './contracts': 'contract_client', './browser': 'browser',
+  './browser-compat': 'browser_compat', './execution': 'execution', './reactive': 'reactive',
+  './rxjs': 'rxjs', './angular': 'angular', './http': 'http', './runtime': 'runtime',
+  './aspects': 'aspects', './pending-work': 'pending-work',
+});
+export const HOST_ENTRYPOINTS = Object.freeze({ '.': 'index', './router': 'router', './schema': 'schema' });
+export const AOT_RUNTIME_PACKAGES = Object.freeze({
+  '@supacloud/commands': COMMANDS_ENTRYPOINTS,
+  '@supacloud/app': APP_ENTRYPOINTS,
+  '@supacloud/host': HOST_ENTRYPOINTS,
+});
+const ALLOWED_AOT_CONDITIONS = new Set(['aot', 'types', 'supacloud-source', 'bun', 'import', 'default']);
 export const SDK_SPECIFIERS = Object.freeze(Object.keys(SDK_ENTRYPOINTS).map(
   path => '@supacloud/js' + (path === '.' ? '' : path.slice(1)),
 ));
@@ -17,6 +31,60 @@ function isRecord(value) {
 }
 
 /**
+ * Validate Bun `--aot` type-preserving entrypoint contracts for first-party
+ * runtime packages whose exports lead with `./dist/<file>.aot.ts`.
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, string>} entries
+ * @returns {string[]}
+ */
+function checkAotRuntimePackageContract(manifest, entries) {
+  const name = manifest.name;
+  const errors = [];
+  if (manifest.main !== './dist/index.js') errors.push(`${name}.main: expected ./dist/index.js`);
+  if (manifest.types !== './dist/index.d.ts') errors.push(`${name}.types: expected ./dist/index.d.ts`);
+  if (manifest.module !== undefined && manifest.module !== './dist/index.js') {
+    errors.push(`${name}.module: expected ./dist/index.js`);
+  }
+  const exports = manifest.exports;
+  if (!isRecord(exports)) return [...errors, `${name}: explicit exports are required`];
+  if (Object.keys(exports).sort().join(',') !== Object.keys(entries).sort().join(',')) {
+    errors.push(`${name}: public subpaths must match the AOT acceptance inventory`);
+  }
+  for (const [subpath, file] of Object.entries(entries)) {
+    const entry = exports[subpath];
+    if (!isRecord(entry)) {
+      errors.push(`${name}${subpath}: export entry must declare leading aot condition with types and import targets`);
+      continue;
+    }
+    const keys = Object.keys(entry);
+    if (keys[0] !== 'aot' || entry.aot !== `./dist/${file}.aot.ts`) {
+      errors.push(`${name}${subpath}: leading aot condition must point to ./dist/${file}.aot.ts`);
+    }
+    if (entry.types !== `./dist/${file}.d.ts`) {
+      errors.push(`${name}${subpath}: types condition must point to ./dist/${file}.d.ts`);
+    }
+    if (entry.import !== `./dist/${file}.js`) {
+      errors.push(`${name}${subpath}: import condition must point to ./dist/${file}.js`);
+    }
+    if (entry.default !== undefined && entry.default !== `./dist/${file}.js`) {
+      errors.push(`${name}${subpath}: default condition must point to ./dist/${file}.js`);
+    }
+    for (const key of keys) {
+      if (!ALLOWED_AOT_CONDITIONS.has(key)) {
+        errors.push(`${name}${subpath}: unexpected export condition ${key}`);
+      }
+    }
+    const typesIndex = keys.indexOf('types');
+    const importIndex = keys.indexOf('import');
+    const defaultIndex = keys.indexOf('default');
+    if (typesIndex === -1 || (importIndex !== -1 && typesIndex > importIndex) || (defaultIndex !== -1 && typesIndex > defaultIndex)) {
+      errors.push(`${name}${subpath}: types condition must precede import and default conditions`);
+    }
+  }
+  return errors;
+}
+
+/**
  * Public client packages publish native MJS/CJS with matching declarations.
  * Installed-consumer processes verify their actual dependency graphs.
  * @param {Record<string, unknown>} manifest
@@ -24,6 +92,10 @@ function isRecord(value) {
  */
 export function checkSdkModuleContract(manifest) {
   const name = manifest.name;
+  const aotRuntimeEntries = typeof name === 'string' && Object.hasOwn(AOT_RUNTIME_PACKAGES, name)
+    ? AOT_RUNTIME_PACKAGES[name]
+    : undefined;
+  if (aotRuntimeEntries) return checkAotRuntimePackageContract(manifest, aotRuntimeEntries);
   const entries = name === '@supacloud/js' ? SDK_ENTRYPOINTS
     : name === '@supacloud/contracts' ? CONTRACTS_ENTRYPOINTS : undefined;
   if (!entries) return [];
@@ -46,13 +118,13 @@ export function checkSdkModuleContract(manifest) {
       ...expected,
     };
     // Exact order prevents a default condition from shadowing either loader,
-    // while an optional leading Bun `aot` condition matches only `--aot`.
+    // while the leading Bun `aot` condition is required on @supacloud/contracts.
     const serialized = JSON.stringify(exports[path]);
-    if (
-      !isRecord(exports[path])
-      || (serialized !== JSON.stringify(expected) && serialized !== JSON.stringify(expectedWithAot))
-    ) {
-      errors.push(`${name}${path}: import/require must point to matching MJS/CJS runtime and declarations`);
+    const valid = name === '@supacloud/contracts'
+      ? serialized === JSON.stringify(expectedWithAot)
+      : serialized === JSON.stringify(expected) || serialized === JSON.stringify(expectedWithAot);
+    if (!isRecord(exports[path]) || !valid) {
+      errors.push(`${name}${path}: import/require must point to matching MJS/CJS runtime and declarations${name === '@supacloud/contracts' ? ' with leading aot entrypoint' : ''}`);
     }
   }
   const fallbacks = { main: './dist/index.cjs', module: './dist/index.mjs', types: './dist/index.d.mts' };

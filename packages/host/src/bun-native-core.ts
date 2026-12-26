@@ -507,6 +507,13 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
    */
   readonly requireStaticValidators?: boolean;
   /**
+   * Enforce strict production startup invariants: compiled static route registration,
+   * static AOT route/job validators (`requireStaticValidators` defaults to `true`),
+   * configured `authorizeRoute` for non-command routes requiring authentication/permissions,
+   * and configured durable `jobExecutor` when modules declare background jobs.
+   */
+  readonly production?: boolean;
+  /**
    * Deep-freeze aspect-wrapped HTTP handler return values before response serialization.
    * Defaults to `false` to avoid recursive `Object.freeze` traversal on ephemeral JSON payloads.
    */

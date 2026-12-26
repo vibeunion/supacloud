@@ -31,6 +31,7 @@ pub enum DaemonPersonality {
     RealtimeSlotIsolation,
     GenerateReleaseManifest,
     SingleNodeAcceptance,
+    ProductionGateRunner,
     VerifyPigstyBackupAcceptance,
     WorkerHorizontalAcceptance,
     RustOpsFaultDrill,
@@ -78,6 +79,7 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "realtime-slot-isolation" => Some(DaemonPersonality::RealtimeSlotIsolation),
         "generate-release-manifest" => Some(DaemonPersonality::GenerateReleaseManifest),
         "single-node-acceptance" => Some(DaemonPersonality::SingleNodeAcceptance),
+        "production-gate-runner" => Some(DaemonPersonality::ProductionGateRunner),
         "verify-pigsty-backup-acceptance" => Some(DaemonPersonality::VerifyPigstyBackupAcceptance),
         "worker-horizontal-acceptance" => Some(DaemonPersonality::WorkerHorizontalAcceptance),
         "rust-ops-fault-drill" => Some(DaemonPersonality::RustOpsFaultDrill),
@@ -295,6 +297,10 @@ mod tests {
         assert_eq!(
             detect_personality("/tmp/acceptance/linux-delivery-acceptance", None).unwrap(),
             (DaemonPersonality::LinuxDeliveryAcceptance, false)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("production-gate-runner")).unwrap(),
+            (DaemonPersonality::ProductionGateRunner, true)
         );
         assert!(detect_personality("supacloud-platformd", Some("unknown")).is_err());
     }

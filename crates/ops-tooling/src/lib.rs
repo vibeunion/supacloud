@@ -22,6 +22,7 @@ pub mod offline_bundle;
 pub mod offline_bundle_verify;
 pub mod pg_major_upgrade;
 pub mod pigsty_hba;
+pub mod production_gates;
 pub mod realtime_slot_isolation;
 pub mod release_manifest;
 pub mod self_host_env;

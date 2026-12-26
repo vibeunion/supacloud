@@ -2,13 +2,15 @@
 
 SupaCloud partitions developer (`supacloud`), platform-operator (`supacloud-admin`), local dispatcher (`supacloudctl`), and single-file standalone (`supacloud-standalone`) command surfaces so everyday feature work never requires server SSH or cluster-wide credentials.
 
-## 1. Four Command Surfaces
+## 1. Four Command Surfaces (Rust-by-Default)
+
+`supacloud`, `supacloud-admin`, and `supacloudctl` execute natively in pure Rust by default whenever the compiled binary (`supacloud-cli`, `supacloud-admin`, or `supacloud-platformd`) is installed locally or on `PATH`. Application compiler commands (`supacloud app *`) and TS Edge Function bundling (`edge_functions deploy --path`) delegate to project-local `@supacloud/compiler` (`supacloud-compiler`) to avoid global-CLI vs project-compiler version skew. Set `SUPACLOUD_FORCE_LEGACY=true` (or `SUPACLOUD_PREFER_NATIVE_CLI=false` / `SUPACLOUD_PREFER_NATIVE_ADMIN=false` / `SUPACLOUD_PREFER_NATIVE_UMBRELLA=false`) to explicitly fall back to the legacy TypeScript launchers.
 
 | Command / Package | Audience | Scope & Responsibility |
 | --- | --- | --- |
-| `supacloud` (`@supacloud/cli` + `crates/cli`) | Project developers & AI agents | Local full-stack `dev` / `lite`, `app` Vibecoding loop, `db` / `database` / `supabase` migrations, `ship` / `deploy`, `edge_functions`, `scheduled_functions`, `frontend`, `storage`, `auth`, `queue`, `branch`, `secrets`, `gateway`, `workspace`, `remote-dev`, `ai` skill installer, and local `mcp` server |
-| `supacloud-admin` (`@supacloud/admin` + `crates/admin-cli`) | Platform operators | Multi-tenant `project` bootstrap/lifecycle, `gateway` routes/rate-limits, dynamic encrypted `platform` settings, service control, backups/Patroni switchover, transient-systemd upgrades, disk-watermark GC, and break-glass `ssh` |
-| `supacloudctl` (`supacloud` npm package / host script) | Workstation dispatcher | Dispatches `supacloudctl cli ...` and `supacloudctl admin ...` locally (distinct from `/usr/local/bin/supacloud`, which is the compiled `supacloud-platformd` server binary on managed Linux hosts) |
+| `supacloud` (`crates/cli` default + `@supacloud/cli` launcher) | Project developers & AI agents | Pure-Rust control plane (`project`, `logs`/`tail`, `secrets`, `gateway`, `storage`, `edge_functions`, `scheduled_functions`, `frontend`, `release`/`mutations`/`ship`/`deploy`, `remote-dev`, `database`/`db`/`supabase`, `auth`, `oauth_clients`, `queue`, `branch`, `workspace`, `lite`, `ai`, `completion`, `mcp`), delegating `app *` & Edge bundling to `@supacloud/compiler` |
+| `supacloud-admin` (`crates/admin-cli` default + `@supacloud/admin` launcher) | Platform operators | Pure-Rust multi-tenant `project` bootstrap/lifecycle, `gateway` routes/TLS, dynamic encrypted `platform` settings, service control, backups/Patroni switchover, upgrades, disk-watermark GC, `secrets`, `completion`, and break-glass `ssh` (`ping`/`versions`/`doctor`/`diagnose-plan`/`exec`) |
+| `supacloudctl` (`crates/platformd` / `crates/ops-tooling` default + `supacloud` launcher) | Workstation & host dispatcher | Dispatches `supacloudctl cli ...` and `supacloudctl admin ...` natively in Rust, and runs host offline lifecycle commands (`status`, `switch`, `preflight-db`, `rollback`, `cleanup`, `addon`) |
 | `supacloud-standalone` (`crates/standalone`) | Local-first & single-project hosts | Self-contained single-file runtime (`start`, `stop`, `status`, `keys`, `migrate`) with private `0700` Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and embedded `SCR1` Bun worker |
 
 ## 2. Project CLI Credential & Environment Precedence

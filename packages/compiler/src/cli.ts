@@ -121,7 +121,7 @@ Usage:
   supacloud-compiler dev-context [rootDir] [options]
   supacloud-compiler environment-bindings [rootDir] [options]
   supacloud-compiler release-evidence --delivery-manifest <file> --delivery-target <name> [--json]
-  supacloud-compiler doctor  [rootDir] [options]
+  supacloud-compiler doctor  [rootDir] [--production] [options]
   supacloud-compiler migrate [rootDir] [options]
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
@@ -690,6 +690,7 @@ async function run(): Promise<void> {
   let bindingsFile: string | undefined;
   let bindingProfile: RuntimeBindingProfile | undefined;
   let json: boolean = false;
+  let productionDoctor = false;
   let detail = false;
   let dryRun = true;
   let aspectDiff = false;
@@ -826,6 +827,9 @@ async function run(): Promise<void> {
       bindingProfile = value;
     } else if (arg === "--json") {
       json = true;
+    } else if (arg === "--production") {
+      if (command !== "doctor") throw new Error("--production is only supported by doctor");
+      productionDoctor = true;
     } else if (arg === "--detail") {
       if (command !== "lens") throw new Error("--detail is only supported by lens");
       detail = true;
@@ -1458,8 +1462,15 @@ async function run(): Promise<void> {
       process.exit(1);
     }
   } else {
+    const doctorCompileOptions = productionDoctor
+      ? {
+          ...compileDefaults,
+          strict: strict ?? true,
+          strictDeprecations: strictDeprecations ?? true,
+        }
+      : compileDefaults;
     const [result, catalog] = await Promise.all([
-      checkProject(compileDefaults),
+      checkProject(doctorCompileOptions),
       loadCliCatalog(false),
     ]);
     const doctor = doctorProject(
@@ -1468,7 +1479,17 @@ async function run(): Promise<void> {
       result.graph,
       result.upToDate,
       result.diagnostics,
-      catalog ? { catalog } : undefined,
+      {
+        ...(catalog ? { catalog } : {}),
+        ...(productionDoctor
+          ? {
+              production: true,
+              strict: doctorCompileOptions.strict ?? true,
+              ...(loadedConfig.governance ? { governance: loadedConfig.governance } : {}),
+              ...(compileDefaults.aotProfile ? { aotProfile: compileDefaults.aotProfile } : {}),
+            }
+          : {}),
+      },
     );
     if (json) {
       console.log(JSON.stringify(doctor, null, 2));

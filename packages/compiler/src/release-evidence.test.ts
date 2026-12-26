@@ -53,13 +53,32 @@ test("summarizes one immutable target as verified release evidence", async () =>
   expect(evidence.contract.status).toBe("present");
   expect(evidence.contract.schema).toBe("supacloud.application-development.v1");
   expect(evidence.contract.diagnostics).toEqual({ errors: 0, warnings: 0 });
+  expect(evidence.aot).toMatchObject({
+    status: "present",
+    zeroEvalVerified: true,
+    hostTarget: "bun-native",
+    aotFallbackCount: expect.any(Number),
+  });
+  expect(["js-bundle", "native-aot"]).toContain(evidence.aot.recommendedDeliveryTier);
+  expect(evidence.governance.status).toBe("present");
+  expect(evidence.governance.commands).toBeGreaterThanOrEqual(1);
+  expect(evidence.governance.requiredCapabilities).toMatchObject({
+    authorize: true,
+    idempotency: true,
+    transaction: true,
+    audit: true,
+    rpc: [],
+  });
   expect(evidence.migrations).toMatchObject({
     status: "absent", count: 0, latestVersion: null,
     executionPerformed: false, compatibility: "not-proven", dataRecovery: "separate-required",
   });
   expect(evidence.rollback.application).toContain("previous immutable release");
   expect(evidence.notes.join(" ")).toContain("not signed provenance");
-  expect(formatReleaseEvidence(evidence)).toContain(`RELEASE ${object.name}`);
+  const formatted = formatReleaseEvidence(evidence);
+  expect(formatted).toContain(`RELEASE ${object.name}`);
+  expect(formatted).toContain("zeroEval=true");
+  expect(formatted).toContain("governance: present");
 });
 
 test("fails closed for an unknown target", async () => {

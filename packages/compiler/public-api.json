@@ -1616,7 +1616,12 @@
     {
       "name": "doctorProject",
       "kind": "value",
-      "signature": "export declare function doctorProject(rootDir: string, outDir: string, graph: ApplicationGraph, upToDate: boolean, diagnostics?: Diagnostic[], options?: {\n    readonly catalog?: DataCatalogDocument;\n}): DoctorResult;"
+      "signature": "export declare function doctorProject(rootDir: string, outDir: string, graph: ApplicationGraph, upToDate: boolean, diagnostics?: Diagnostic[], options?: DoctorProjectOptions): DoctorResult;"
+    },
+    {
+      "name": "DoctorProjectOptions",
+      "kind": "type",
+      "signature": "export interface DoctorProjectOptions {\n    readonly catalog?: DataCatalogDocument;\n    readonly production?: boolean;\n    readonly strict?: boolean;\n    readonly governance?: \"starter\" | \"standard\" | \"enterprise\";\n    readonly aotProfile?: \"compatible\" | \"balanced\" | \"aot-compatible\" | \"strict\";\n}"
     },
     {
       "name": "DoctorResult",
@@ -3286,7 +3291,7 @@
     {
       "name": "ReleaseEvidence",
       "kind": "type",
-      "signature": "export interface ReleaseEvidence {\n    schema: typeof RELEASE_EVIDENCE_SCHEMA;\n    correlation: \"verified-build-snapshot\";\n    deploymentVerified: false;\n    target: string;\n    build: {\n        producer: string;\n        deploymentReady: false;\n        manifestSha256: string;\n        objectId: string;\n        entryKind: DeliveryObject[\"entryKind\"];\n        entrypoint: \"bundle/index.js\";\n        files: number;\n        bytes: number;\n    };\n    contract: {\n        status: \"present\" | \"absent\";\n        schema: string | null;\n        resources: number;\n        diagnostics: {\n            errors: number;\n            warnings: number;\n        };\n    };\n    migrations: {\n        status: \"present\" | \"absent\";\n        count: number;\n        latestVersion: string | null;\n        executionPerformed: false;\n        compatibility: \"not-proven\";\n        dataRecovery: \"separate-required\";\n    };\n    rollback: {\n        application: string;\n        database: string;\n        storage: string;\n    };\n    notes: string[];\n}"
+      "signature": "export interface ReleaseEvidence {\n    schema: typeof RELEASE_EVIDENCE_SCHEMA;\n    correlation: \"verified-build-snapshot\";\n    deploymentVerified: false;\n    target: string;\n    build: {\n        producer: string;\n        deploymentReady: false;\n        manifestSha256: string;\n        objectId: string;\n        entryKind: DeliveryObject[\"entryKind\"];\n        entrypoint: \"bundle/index.js\";\n        files: number;\n        bytes: number;\n    };\n    contract: {\n        status: \"present\" | \"absent\";\n        schema: string | null;\n        resources: number;\n        diagnostics: {\n            errors: number;\n            warnings: number;\n        };\n    };\n    aot: {\n        status: \"present\" | \"absent\";\n        zeroEvalVerified: true;\n        hostTarget: string | null;\n        aotProfile: string | null;\n        pureAot: boolean;\n        pureAotCompatible: boolean;\n        hasAotTsEntrypoint: boolean;\n        aotFallbackCount: number;\n        recommendedDeliveryTier: \"js-bundle\" | \"native-aot\";\n    };\n    governance: {\n        status: \"present\" | \"absent\";\n        commands: number;\n        jobs: number;\n        requiredCapabilities: {\n            authorize: boolean;\n            idempotency: boolean;\n            transaction: boolean;\n            audit: boolean;\n            rpc: string[];\n        };\n    };\n    migrations: {\n        status: \"present\" | \"absent\";\n        count: number;\n        latestVersion: string | null;\n        executionPerformed: false;\n        compatibility: \"not-proven\";\n        dataRecovery: \"separate-required\";\n    };\n    rollback: {\n        application: string;\n        database: string;\n        storage: string;\n    };\n    notes: string[];\n}"
     },
     {
       "name": "ReleaseEvidenceError",

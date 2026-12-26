@@ -118,7 +118,7 @@ export const app = createApplication({
 });
 ```
 
-Bind persistent PostgreSQL adapters (`createDeliveryApplication` / `createPostgresCommandStore`) before deploying to production, and run `bunx supacloud-compiler check --strict` in CI to reject uncommitted drift across `generated/**` and `.supacloud/ai-digest.md`.
+Bind persistent PostgreSQL adapters (`createDeliveryApplication` / `createPostgresCommandStore`) and enable `production: true` (or call `assertProductionApplicationReady`) on `createApplication` before deploying to production so unconfigured route authorization, missing static `registerRoutes`, unconfigured background `jobExecutor`, or missing static validators fail closed at startup. Run `bunx supacloud-compiler check --strict` and `bunx supacloud-compiler doctor --production --json` in CI to reject uncommitted drift across `generated/**` and `.supacloud/ai-digest.md`, warnings, `starter` governance, incomplete command/route contracts, and non-zero-eval delivery bundles. Use `bunx supacloud-compiler release-evidence --delivery-manifest <file> --delivery-target <name> --json` to inspect verified Stage-1 zero-eval, AOT capability, and required command-governance evidence (keeping `deploymentReady: false` / `deploymentVerified: false` until real-host deployment).
 
 ## 5. Two-Mode AOT Profiles (`publishAot` / `aotProfile`) & Stage-2 `delivery_tier`
 

@@ -38,7 +38,8 @@
     "typecheck": "bun check --no-script -i -p tsconfig.json",
     "typecheck:test": "bun check --no-script -i -p tsconfig.test.json",
     "test": "bun test",
-    "prepublishOnly": "bun run build"
+    "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
+    "prepublishOnly": "bun run build && bun run check:package"
   },
   "dependencies": {
     "@supacloud/contracts": "file:../contracts"

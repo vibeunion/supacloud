@@ -28,6 +28,7 @@ pub const OPSD_ROUTES: &[&str] = &[
     "GET /health",
     "GET /healthcheck",
     "GET /manifest",
+    "GET /metrics",
     "POST /v1/projects/:ref/releases",
     "GET /v1/projects/:ref/releases/:mutation_id",
     "POST /v1/projects/:ref/postrust/reload",
@@ -97,6 +98,7 @@ pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
         .route("/health", get(health))
         .route("/healthcheck", get(health))
         .route("/manifest", get(manifest))
+        .route("/metrics", get(prometheus_metrics))
         .route("/v1/projects/{ref}/releases", post(submit_release))
         .route(
             "/v1/projects/{ref}/releases/{mutation_id}",
@@ -231,6 +233,141 @@ async fn manifest() -> impl IntoResponse {
     m.routes
         .extend(OPSD_ROUTES.iter().map(|route| (*route).to_owned()));
     Json(m)
+}
+
+pub fn render_opsd_prometheus_metrics(
+    backup_dir: &std::path::Path,
+    restore_receipt_path: &std::path::Path,
+    now_ms: i64,
+) -> String {
+    let backup_age = crate::platform_backup::latest_backup_age_ms(backup_dir, now_ms);
+    let (backup_available, backup_age_secs) = match backup_age {
+        Some(age_ms) => (1u8, age_ms.max(0) / 1_000),
+        None => (0u8, 0i64),
+    };
+
+    let (restore_succeeded, restore_failed, restore_completed_ts) =
+        std::fs::read_to_string(restore_receipt_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .map(|val| {
+                let status = val
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let succeeded = u8::from(matches!(status, "confirmed" | "succeeded"));
+                let failed = u8::from(status == "failed");
+                let completed_ts = val
+                    .get("completed_at_epoch_seconds")
+                    .and_then(serde_json::Value::as_i64)
+                    .or_else(|| {
+                        val.get("recorded_at")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|iso| iso.parse::<jiff::Timestamp>().ok())
+                            .map(jiff::Timestamp::as_second)
+                    })
+                    .unwrap_or(0)
+                    .max(0);
+                (succeeded, failed, completed_ts)
+            })
+            .unwrap_or((0, 0, 0));
+
+    let saga = crate::saga_engine::saga_metrics_snapshot();
+
+    let mut out = String::with_capacity(2048);
+    out.push_str("# HELP supacloud_backup_inventory_available Whether at least one verified platform backup snapshot is available.\n");
+    out.push_str("# TYPE supacloud_backup_inventory_available gauge\n");
+    out.push_str(&format!(
+        "supacloud_backup_inventory_available {backup_available}\n"
+    ));
+    out.push_str("# HELP supacloud_backup_latest_success_age_seconds Age in seconds of the latest platform backup snapshot.\n");
+    out.push_str("# TYPE supacloud_backup_latest_success_age_seconds gauge\n");
+    out.push_str(&format!(
+        "supacloud_backup_latest_success_age_seconds {backup_age_secs}\n"
+    ));
+    out.push_str("# HELP supacloud_restore_drill_last_status Latest recorded restore drill status indicator.\n");
+    out.push_str("# TYPE supacloud_restore_drill_last_status gauge\n");
+    out.push_str(&format!(
+        "supacloud_restore_drill_last_status{{status=\"succeeded\"}} {restore_succeeded}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_restore_drill_last_status{{status=\"failed\"}} {restore_failed}\n"
+    ));
+    out.push_str("# HELP supacloud_restore_drill_last_completed_timestamp_seconds Unix epoch seconds of the latest completed restore drill.\n");
+    out.push_str("# TYPE supacloud_restore_drill_last_completed_timestamp_seconds gauge\n");
+    out.push_str(&format!(
+        "supacloud_restore_drill_last_completed_timestamp_seconds {restore_completed_ts}\n"
+    ));
+    out.push_str("# HELP supacloud_release_saga_executions_total Total Release Saga executions by terminal outcome.\n");
+    out.push_str("# TYPE supacloud_release_saga_executions_total counter\n");
+    out.push_str(&format!(
+        "supacloud_release_saga_executions_total{{outcome=\"reconciled\"}} {}\n",
+        saga.reconciled
+    ));
+    out.push_str(&format!(
+        "supacloud_release_saga_executions_total{{outcome=\"auto_rolled_back\"}} {}\n",
+        saga.auto_rolled_back
+    ));
+    out.push_str(&format!(
+        "supacloud_release_saga_executions_total{{outcome=\"aborted_pre_cutover\"}} {}\n",
+        saga.aborted_pre_cutover
+    ));
+    out.push_str(&format!(
+        "supacloud_release_saga_executions_total{{outcome=\"outcome_unknown\"}} {}\n",
+        saga.outcome_unknown_total
+    ));
+    out.push_str("# HELP supacloud_release_saga_outcome_unknown_active Count of Release Saga mutations currently in outcome_unknown requiring reconciliation.\n");
+    out.push_str("# TYPE supacloud_release_saga_outcome_unknown_active gauge\n");
+    out.push_str(&format!(
+        "supacloud_release_saga_outcome_unknown_active {}\n",
+        saga.outcome_unknown_active
+    ));
+    out
+}
+
+async fn prometheus_metrics(headers: HeaderMap) -> Response {
+    if let Some(expected) = std::env::var("SUPACLOUD_METRICS_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        if !supacloud_runtime_core::security::verify_required_bearer_token(
+            &headers,
+            Some(&expected),
+        ) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized metrics scrape" })),
+            )
+                .into_response();
+        }
+    }
+
+    let backup_dir = std::env::var(crate::platform_backup::PLATFORM_BACKUP_DIR_ENV)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(crate::platform_backup::DEFAULT_PLATFORM_BACKUP_DIR));
+    let restore_receipt_path = std::env::var("SUPACLOUD_RESTORE_DRILL_RECEIPT_PATH")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from("/var/lib/supacloud/backups/latest-restore-drill-receipt.json")
+        });
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let body = render_opsd_prometheus_metrics(&backup_dir, &restore_receipt_path, now_ms);
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn submit_release(

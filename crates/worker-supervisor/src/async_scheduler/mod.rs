@@ -76,6 +76,8 @@ pub fn format_iso8601_utc_ms(epoch_ms: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
+pub const BG_QUEUE_WAIT_BUCKETS_SECS: [u64; 8] = [1, 5, 15, 30, 60, 120, 300, 600];
+
 #[derive(Debug, Default)]
 pub struct AsyncSchedulerMetrics {
     pub enabled: AtomicBool,
@@ -85,6 +87,9 @@ pub struct AsyncSchedulerMetrics {
     pub bg_tasks_dead_lettered: AtomicU64,
     pub bg_tasks_cancelled: AtomicU64,
     pub bg_active_attempts: AtomicUsize,
+    pub bg_queue_wait_buckets: [AtomicU64; 8],
+    pub bg_queue_wait_sum_ms: AtomicU64,
+    pub bg_queue_wait_count: AtomicU64,
     pub cron_jobs_advanced: AtomicU64,
     pub cron_runs_claimed: AtomicU64,
     pub cron_runs_succeeded: AtomicU64,
@@ -131,6 +136,23 @@ pub struct WebhookMetricsView {
 }
 
 impl AsyncSchedulerMetrics {
+    pub fn record_queue_wait_seconds(&self, wait_secs: f64) {
+        let clamped = if wait_secs.is_finite() && wait_secs > 0.0 {
+            wait_secs
+        } else {
+            0.0
+        };
+        let wait_ms = (clamped * 1_000.0).round() as u64;
+        self.bg_queue_wait_sum_ms
+            .fetch_add(wait_ms, Ordering::Relaxed);
+        self.bg_queue_wait_count.fetch_add(1, Ordering::Relaxed);
+        for (idx, bound) in BG_QUEUE_WAIT_BUCKETS_SECS.iter().enumerate() {
+            if clamped <= *bound as f64 {
+                self.bg_queue_wait_buckets[idx].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> AsyncSchedulerMetricsSnapshot {
         AsyncSchedulerMetricsSnapshot {
             enabled: self.enabled.load(Ordering::Relaxed),

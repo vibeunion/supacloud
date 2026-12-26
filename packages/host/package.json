@@ -46,7 +46,8 @@
     "build:js": "bun build src/index.ts src/router.ts src/schema.ts --outdir dist --target node --external effect --external jose --external typebox --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
-    "prepublishOnly": "bun run build",
+    "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
+    "prepublishOnly": "bun run build && bun run check:package",
     "test": "bun test",
     "typecheck": "bun check --no-script -i -p tsconfig.json",
     "typecheck:test": "bun check --no-script -i -p tsconfig.test.json"

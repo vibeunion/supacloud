@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { tryRunNativeProjectCli } from "./native-cli";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { optional, stringEnum, validateToolArguments } from "./shared/schema";
 import { cliToolResultIsError, parseCliToolArgs, runCli } from "./shared/cli";
@@ -1183,11 +1184,22 @@ async function main() {
     await runCli(cliTools, args, { commandName });
 }
 
-const _nativeCliStatus = tryRunNativeProjectCli(process.argv.slice(2));
-if (_nativeCliStatus !== null) {
-    process.exit(_nativeCliStatus);
+function isDirectRun(): boolean {
+    if (!process.argv[1]) return false;
+    try {
+        return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+    } catch {
+        return false;
+    }
 }
-main().catch((error) => {
-    console.error(`${commandName} failed:`, error);
-    process.exitCode = 1;
-});
+
+if (isDirectRun()) {
+    const _nativeCliStatus = tryRunNativeProjectCli(process.argv.slice(2));
+    if (_nativeCliStatus !== null) {
+        process.exit(_nativeCliStatus);
+    }
+    main().catch((error) => {
+        console.error(`${commandName} failed:`, error);
+        process.exitCode = 1;
+    });
+}

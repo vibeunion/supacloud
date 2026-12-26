@@ -136,11 +136,15 @@ PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensur
 
 ## Pre-release Rust parity & transport verification gates
 
-Before cutting a platform release, run the local Rust control/data-plane contract tests:
+Before cutting a platform release, run the local Rust control/data-plane contract tests, production surface freeze gate (`docs/production-readiness-matrix.json`), 7-stage chaos fault drill, and multi-window soak check:
 
 - `cargo test --manifest-path crates/Cargo.toml -p supacloud-meta-db -p supacloud-studio-host -p supacloud-control-bff -p supacloud-data-gateway -p supacloud-opsd -p supacloud-repo-doctor`
+- `cargo run --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked -- production-readiness --root .`
+- `supacloud-doctor soak --url https://<host>/health --metrics-url https://<host>/metrics --duration-secs 259200 --window-secs 60`
+- `supacloud-platformd rust-ops-fault-drill` (7 verified stages including mid-saga crash fencing recovery, fail-closed tenant isolation, and noisy-neighbor GCRA fairness)
+- `supacloud-platformd production-gate-runner <gate2|gate3|gate4>` (emits `supacloud.production-gate-receipt.v1`; loopback/synthetic endpoints are honestly graded `locally_verified`, never `accepted_online`)
 
-Passing in-process Cargo and Bun contract gates is pre-release verification only, not multi-tenant production host acceptance.
+Passing in-process Cargo, Bun, and loopback runner checks is pre-release verification only, not multi-tenant production host acceptance.
 
 ## Implementation references
 

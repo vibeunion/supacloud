@@ -128,6 +128,7 @@ export type {
   AotTrustSelectorInspection,
   AspectInspectionReport,
   AspectOperationInspection,
+  DoctorProjectOptions,
   GovernanceUpgradeAssessment,
 } from "./inspect";
 export { computeContractStageSignature, createSemanticSnapshot, createProjectSemanticSnapshot, diffSemanticSnapshots, diagnoseSemanticConflicts, createSemanticLens, parseSemanticSnapshot } from "./semantic";

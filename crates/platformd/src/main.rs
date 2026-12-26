@@ -31,9 +31,9 @@ use support::{ensure_default_ssl_cert_file, unsupported_role};
 use supacloud_ops_tooling::{
     backup_acceptance, branch_clone, control_plane_safety, doctor_health, fault_drill,
     host_install_upgrade, host_maintenance_cli, infra_cli, linux_acceptance, offline_bundle,
-    offline_bundle_verify, pg_major_upgrade, pigsty_hba, realtime_slot_isolation, release_manifest,
-    self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl, upgrade_lock,
-    worker_acceptance,
+    offline_bundle_verify, pg_major_upgrade, pigsty_hba, production_gates, realtime_slot_isolation,
+    release_manifest, self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl,
+    upgrade_lock, worker_acceptance,
 };
 
 fn role_for(personality: DaemonPersonality) -> &'static str {
@@ -135,8 +135,28 @@ fn main() {
     match personality {
         #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::SupacloudCtl => {
-            exit_on_coded_err(supacloudctl::run_supacloudctl_cli(&forwarded_args));
-            return;
+            let first = forwarded_args.first().map(String::as_str);
+            if matches!(first, Some("cli") | Some("admin")) {
+                // Handled in the Tokio runtime block below so `supacloudctl cli|admin` runs natively.
+            } else if matches!(first, None | Some("help" | "--help" | "-h")) {
+                println!(
+                    "supacloudctl (pure Rust unified entrypoint)\n\n\
+                     CLI delegation:\n  \
+                       supacloudctl cli <args...>     Project developer CLI (supacloud-cli)\n  \
+                       supacloudctl admin <args...>   Platform operator CLI (supacloud-admin)\n\n\
+                     Host offline lifecycle:\n  \
+                       supacloudctl status [--json]\n  \
+                       supacloudctl switch <version>\n  \
+                       supacloudctl preflight-db [--host <h>] [--port <p>]\n  \
+                       supacloudctl rollback [--to <version>]\n  \
+                       supacloudctl cleanup [--keep <n>] [--dry-run]\n  \
+                       supacloudctl addon <list|enable|disable> [addon-id]"
+                );
+                return;
+            } else {
+                exit_on_coded_err(supacloudctl::run_supacloudctl_cli(&forwarded_args));
+                return;
+            }
         }
         #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::PgMajorUpgrade => {
@@ -349,6 +369,21 @@ fn main() {
                     std::process::exit(code);
                 }
             }
+            #[cfg(all(feature = "role-ops-tooling", feature = "role-clis"))]
+            DaemonPersonality::SupacloudCtl => {
+                let code = match forwarded_args.first().map(String::as_str) {
+                    Some("cli") => supacloud_cli::run_project_cli(&forwarded_args[1..]).await,
+                    Some("admin") => supacloud_admin_cli::run_admin_cli(&forwarded_args[1..]).await,
+                    _ => unreachable!("non-cli supacloudctl subcommands handled before Tokio"),
+                };
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            #[cfg(all(feature = "role-ops-tooling", not(feature = "role-clis")))]
+            DaemonPersonality::SupacloudCtl => {
+                unsupported_role("SupacloudCtl cli|admin", "role-clis");
+            }
             #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::LinuxDeliveryAcceptance => {
                 exit_on_err(
@@ -359,6 +394,12 @@ fn main() {
             DaemonPersonality::SingleNodeAcceptance => {
                 exit_on_err(
                     single_node_acceptance::run_single_node_acceptance_cli(&forwarded_args).await,
+                );
+            }
+            #[cfg(feature = "role-ops-tooling")]
+            DaemonPersonality::ProductionGateRunner => {
+                exit_on_err(
+                    production_gates::run_production_gate_runner_cli(&forwarded_args).await,
                 );
             }
             #[cfg(feature = "role-ops-tooling")]

@@ -143,11 +143,72 @@ export function assertNativeCommandGovernanceReady(
   }
 }
 
+export function assertNativeProductionReady<RequestContext = unknown>(
+  options: BunNativeApplicationOptions<RequestContext> = {},
+): void {
+  if (options.authorizeRoute !== undefined && typeof options.authorizeRoute !== "function") {
+    throw new BunNativeApplicationError("Application authorizeRoute must be a callable function", {
+      code: "ROUTE_AUTHORIZATION_UNCONFIGURED",
+    });
+  }
+  if (options.jobExecutor !== undefined && typeof options.jobExecutor !== "function") {
+    throw new BunNativeApplicationError("Application jobExecutor must be a callable function", {
+      code: "JOB_EXECUTOR_UNCONFIGURED",
+    });
+  }
+  for (const compiled of options.modules ?? []) {
+    assertNativeCommandGovernanceReady(compiled, options.commandGovernance, options.commandExecutor);
+    if (compiled.controllers.some((c) => c.routes.length > 0) && typeof compiled.registerRoutes !== "function") {
+      throw new BunNativeApplicationError(
+        `Module "${compiled.name}" has HTTP routes without compiled static registerRoutes`,
+        { code: "COMPILED_ROUTE_REGISTRATION_REQUIRED" },
+      );
+    }
+    for (const controller of compiled.controllers) {
+      for (const route of controller.routes) {
+        if (
+          route.command === undefined
+          && (route.auth === "authenticated" || route.auth === "permission" || route.permission !== undefined)
+          && typeof options.authorizeRoute !== "function"
+        ) {
+          throw new BunNativeApplicationError(
+            `Module "${compiled.name}" route "${route.method} ${controller.path}/${route.path}" requires authorization but authorizeRoute is unconfigured`,
+            { code: "ROUTE_AUTHORIZATION_UNCONFIGURED" },
+          );
+        }
+      }
+    }
+    if ((compiled.jobs?.length ?? 0) > 0 && typeof options.jobExecutor !== "function") {
+      throw new BunNativeApplicationError(
+        `Module "${compiled.name}" declares background jobs without a durable jobExecutor`,
+        { code: "JOB_EXECUTOR_UNCONFIGURED" },
+      );
+    }
+  }
+}
+
 export function createBunNativeApplication<RequestContext = unknown>(
   options: BunNativeApplicationOptions<RequestContext> = {},
 ): BunNativeApplication {
+  if (options.authorizeRoute !== undefined && typeof options.authorizeRoute !== "function") {
+    throw new BunNativeApplicationError("Application authorizeRoute must be a callable function", {
+      code: "ROUTE_AUTHORIZATION_UNCONFIGURED",
+    });
+  }
+  if (options.jobExecutor !== undefined && typeof options.jobExecutor !== "function") {
+    throw new BunNativeApplicationError("Application jobExecutor must be a callable function", {
+      code: "JOB_EXECUTOR_UNCONFIGURED",
+    });
+  }
   for (const compiled of options.modules ?? []) {
     assertNativeCommandGovernanceReady(compiled, options.commandGovernance, options.commandExecutor);
+  }
+  if (options.production === true) {
+    assertNativeProductionReady(options);
+    return createRawBunNativeApplication({
+      ...options,
+      requireStaticValidators: options.requireStaticValidators ?? true,
+    });
   }
   return createRawBunNativeApplication(options);
 }

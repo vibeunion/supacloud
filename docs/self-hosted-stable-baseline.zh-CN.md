@@ -136,11 +136,15 @@ PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensur
 
 ## 发布前 Rust 路由与传输层契约门禁
 
-从 `main` 切出平台版本前，应执行 Rust 控制面与数据面契约回归测试：
+从 `main` 切出平台版本前，应执行 Rust 控制面与数据面契约回归测试、V1 生产边界冻结门禁（`docs/production-readiness-matrix.json`）、7 阶段混沌故障演练与多窗口浸泡测试：
 
 - `cargo test --manifest-path crates/Cargo.toml -p supacloud-meta-db -p supacloud-studio-host -p supacloud-control-bff -p supacloud-data-gateway -p supacloud-opsd -p supacloud-repo-doctor`
+- `cargo run --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked -- production-readiness --root .`
+- `supacloud-doctor soak --url https://<host>/health --metrics-url https://<host>/metrics --duration-secs 259200 --window-secs 60`
+- `supacloud-platformd rust-ops-fault-drill`（7 阶段演练：含 Saga 执行中断崩溃租约接管、上游故障隔离与多租户嘈杂邻居限流防饿死）
+- `supacloud-platformd production-gate-runner <gate2|gate3|gate4>`（输出 `supacloud.production-gate-receipt.v1` 回执；本机回环或测试域名严格标记为 `locally_verified`，绝不虚报 `accepted_online`）
 
-进程内契约测试通过仅作为发版前置门禁，不替代真实多租户主机验收。
+进程内契约测试与回环验收仅作为发版前置门禁，不替代真实多租户主机验收。
 
 ## 关联手册
 

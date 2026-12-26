@@ -10,16 +10,46 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub fn default_supacloud_config_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("SUPACLOUD_ADMIN_HOME") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for key in ["SUPACLOUD_ADMIN_HOME", "SUPACLOUD_CONFIG_DIR"] {
+        if let Ok(explicit) = std::env::var(key) {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".supacloud");
     }
     PathBuf::from(".supacloud")
+}
+
+pub fn is_read_only_env() -> bool {
+    std::env::var("SUPACLOUD_READ_ONLY")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+pub fn resolve_api_url_from_env() -> Option<String> {
+    for key in [
+        "SUPACLOUD_API_URL",
+        "SUPACLOUD_MANAGEMENT_API_URL",
+        "MANAGEMENT_API_URL",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.trim_end_matches('/').to_owned());
+            }
+        }
+    }
+    None
 }
 
 pub fn normalize_environment_name(raw: Option<&str>) -> Result<String, String> {
@@ -142,16 +172,18 @@ impl AdminAuthStore {
         &self,
         requested_env: Option<&str>,
     ) -> Result<Option<(String, AdminAuthProfile)>, String> {
-        if let (Ok(url), Ok(tok)) = (
-            std::env::var("SUPACLOUD_API_URL"),
+        if let (Some(url), Ok(tok)) = (
+            resolve_api_url_from_env(),
             std::env::var("SUPACLOUD_API_TOKEN"),
         ) {
-            if !url.trim().is_empty() && !tok.trim().is_empty() {
-                let env_norm = normalize_environment_name(requested_env)?;
+            if !tok.trim().is_empty() {
+                let env_from_var = std::env::var("SUPACLOUD_ENV").ok();
+                let env_norm =
+                    normalize_environment_name(requested_env.or(env_from_var.as_deref()))?;
                 return Ok(Some((
                     env_norm,
                     AdminAuthProfile {
-                        api_url: url.trim_end_matches('/').to_owned(),
+                        api_url: url,
                         api_token: tok.trim().to_owned(),
                         updated_at: "env".to_owned(),
                     },
@@ -237,6 +269,57 @@ impl AdminHostStore {
         write_private_json(&self.path, &data)?;
         Ok(removed)
     }
+
+    pub fn resolve_active_or_env(
+        &self,
+        requested_alias: Option<&str>,
+    ) -> Result<AdminHostEntry, String> {
+        let data = self.load()?;
+        if let Some(alias) = requested_alias.or(data.active_host.as_deref()) {
+            if let Some(entry) = data.hosts.get(alias) {
+                return Ok(entry.clone());
+            }
+            if requested_alias.is_some() {
+                return Err(format!("host '{alias}' not found"));
+            }
+        }
+        if let Ok(hostname) = std::env::var("SUPACLOUD_HOST") {
+            let trimmed = hostname.trim();
+            if !trimmed.is_empty() {
+                let fp = std::env::var("SUPACLOUD_SSH_HOST_FINGERPRINT")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        "SSH host fingerprint is not configured; set SUPACLOUD_SSH_HOST_FINGERPRINT"
+                            .to_owned()
+                    })?;
+                crate::ssh_transport::validate_ssh_fingerprint(&fp)?;
+                let port = std::env::var("SUPACLOUD_SSH_PORT")
+                    .ok()
+                    .and_then(|p| p.trim().parse::<u16>().ok())
+                    .unwrap_or(22);
+                let user = std::env::var("SUPACLOUD_SSH_USER")
+                    .ok()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or_else(|| "root".to_owned());
+                let identity_file = std::env::var("SUPACLOUD_SSH_KEY")
+                    .ok()
+                    .filter(|k| !k.trim().is_empty());
+                return Ok(AdminHostEntry {
+                    alias: trimmed.to_owned(),
+                    hostname: trimmed.to_owned(),
+                    port,
+                    user,
+                    ssh_host_fingerprint: fp,
+                    identity_file,
+                });
+            }
+        }
+        Err(
+            "no active SSH host configured; run `supacloud-admin host add` or set SUPACLOUD_HOST"
+                .to_owned(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,15 +329,19 @@ pub enum AdminMutationTier {
     Destructive,
 }
 
-/// Enforces production safety confirmation rules (`--yes` + matching `--confirm-target`)
-/// for destructive operator actions such as pausing/deleting production projects or rollbacks.
-pub fn authorize_admin_execution(
+/// Enforces `SUPACLOUD_READ_ONLY` and production safety confirmation rules
+/// (`--yes` + matching `--confirm-target` / `--confirm-production`).
+pub fn authorize_admin_execution_with_read_only(
     environment: &str,
     tier: AdminMutationTier,
     expected_target: Option<&str>,
     yes_flag: bool,
     confirmed_target: Option<&str>,
+    read_only: bool,
 ) -> Result<(), String> {
+    if read_only && tier != AdminMutationTier::ReadOnly {
+        return Err("mutation blocked because SUPACLOUD_READ_ONLY is enabled".to_owned());
+    }
     match tier {
         AdminMutationTier::ReadOnly => Ok(()),
         AdminMutationTier::Mutating => {
@@ -282,4 +369,21 @@ pub fn authorize_admin_execution(
             Ok(())
         }
     }
+}
+
+pub fn authorize_admin_execution(
+    environment: &str,
+    tier: AdminMutationTier,
+    expected_target: Option<&str>,
+    yes_flag: bool,
+    confirmed_target: Option<&str>,
+) -> Result<(), String> {
+    authorize_admin_execution_with_read_only(
+        environment,
+        tier,
+        expected_target,
+        yes_flag,
+        confirmed_target,
+        is_read_only_env(),
+    )
 }
