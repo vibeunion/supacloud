@@ -211,29 +211,38 @@ ensure_release_attestation_verifier() {
 download_binaries() {
     log_step "Detecting CPU architecture and downloading core binaries..."
     local ARCH=$(uname -m)
+    local ARCH_TAG=""
     local BIN_NAME=""
+    local PLATFORMD_BIN_NAME=""
+    local OPSD_BIN_NAME=""
+    local DATA_GATEWAY_BIN_NAME=""
+    local WORKER_SUPERVISOR_BIN_NAME=""
+    local JIT_GATEWAY_BIN_NAME=""
     local EDGE_RT_BIN_NAME=""
     local EDGE_GATEWAY_BIN_NAME=""
     local IMAGE_BIN_NAME=""
     local REALTIME_GATEWAY_BIN_NAME=""
     local artifact_mode="${SUPACLOUD_SETUP_ARTIFACT_MODE:-release}"
-    
+
     if [[ "$ARCH" == "x86_64" ]]; then
-        BIN_NAME="supacloud-linux-amd64"
-        EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-amd64"
-        EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-amd64"
-        IMAGE_BIN_NAME="supacloud-image-linux-amd64"
-        REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"
+        ARCH_TAG="amd64"
     elif [[ "$ARCH" == "aarch64" ]]; then
-        BIN_NAME="supacloud-linux-arm64"
-        EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-arm64"
-        EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-arm64"
-        IMAGE_BIN_NAME="supacloud-image-linux-arm64"
-        REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-arm64"
+        ARCH_TAG="arm64"
     else
         log_error "Unsupported CPU architecture: $ARCH"
         exit 1
     fi
+
+    BIN_NAME="supacloud-linux-${ARCH_TAG}"
+    PLATFORMD_BIN_NAME="supacloud-platformd-linux-${ARCH_TAG}"
+    OPSD_BIN_NAME="supacloud-opsd-linux-${ARCH_TAG}"
+    DATA_GATEWAY_BIN_NAME="supacloud-data-gateway-linux-${ARCH_TAG}"
+    WORKER_SUPERVISOR_BIN_NAME="supacloud-worker-supervisor-linux-${ARCH_TAG}"
+    JIT_GATEWAY_BIN_NAME="supacloud-jit-gateway-linux-${ARCH_TAG}"
+    EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-${ARCH_TAG}"
+    EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-${ARCH_TAG}"
+    IMAGE_BIN_NAME="supacloud-image-linux-${ARCH_TAG}"
+    REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-${ARCH_TAG}"
 
     if [[ "${SUPACLOUD_IMAGE_VARIANT:-standard}" == "onnx" ]]; then
         IMAGE_BIN_NAME="${IMAGE_BIN_NAME/supacloud-image-/supacloud-image-onnx-}"
@@ -250,16 +259,39 @@ download_binaries() {
             local management_release
             management_release=$(supacloud_fetch_component_release management-api \
                 "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" \
-                "$BIN_NAME" web-console-build.tar.gz "$EDGE_GATEWAY_BIN_NAME" \
+                "$PLATFORMD_BIN_NAME" "$BIN_NAME" "$OPSD_BIN_NAME" \
+                "$DATA_GATEWAY_BIN_NAME" "$WORKER_SUPERVISOR_BIN_NAME" \
+                "$JIT_GATEWAY_BIN_NAME" "$EDGE_GATEWAY_BIN_NAME" \
                 "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME") || {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
-            supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
+            supacloud_download_release_asset "$management_release" "$PLATFORMD_BIN_NAME" "dist/${PLATFORMD_BIN_NAME}" binary || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$OPSD_BIN_NAME" "dist/${OPSD_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$DATA_GATEWAY_BIN_NAME" "dist/${DATA_GATEWAY_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$WORKER_SUPERVISOR_BIN_NAME" "dist/${WORKER_SUPERVISOR_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$JIT_GATEWAY_BIN_NAME" "dist/${JIT_GATEWAY_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
             supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
+
+            local web_console_release=""
+            if [[ -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" || "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" == "latest" ]]; then
+                log_info "Resolving the verified Web Console component release..."
+                web_console_release=$(supacloud_fetch_component_release web-console \
+                    "${SUPACLOUD_WEB_CONSOLE_VERSION:-latest}" web-console-build.tar.gz 2>/dev/null || true)
+                if [[ -z "$web_console_release" && -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" ]]; then
+                    log_error "No verified Web Console release matches SUPACLOUD_WEB_CONSOLE_VERSION=${SUPACLOUD_WEB_CONSOLE_VERSION}"
+                    return 1
+                fi
+            fi
+            if [[ -n "$web_console_release" ]]; then
+                supacloud_download_release_asset "$web_console_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
+            else
+                log_info "Falling back to Web Console archive bundled in verified Management API release..."
+                supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
+            fi
 
             log_info "Resolving the verified Edge Runtime component release..."
             local edge_release

@@ -94,10 +94,11 @@ SUPACLOUD_INSTALL_KEYS=(
     JWT_SECRET ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY
     SWAP_SIZE_GB PG_VERSION PIGSTY_VERSION
     TIMEZONE PIGSTY_CONFIG_TEMPLATE SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK
-    SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE S3_STORAGE_TYPE JUICEFS_BACKEND
-    S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY
+    SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE
+    S3_STORAGE_TYPE JUICEFS_BACKEND
+    S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX S3_ACCESS_KEY S3_SECRET_KEY
     S3_FORCE_PATH_STYLE
-    EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET
+    EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX
     EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
     STORAGE_MAX_SIZE_MB STORAGE_UPLOAD_MAX_BYTES TUS_MAX_SIZE TUS_MAX_CHUNK_SIZE MANAGEMENT_API_MAX_REQUEST_BODY_SIZE
     SUPACLOUD_LOGS_ENABLED VICTORIALOGS_VERSION VICTORIALOGS_DATA_DIR VICTORIALOGS_RETENTION
@@ -515,7 +516,17 @@ recover_legacy_install_config() {
     # credentials file below has precedence when both contain the same value.
     apply_recovered_env_value POSTGRES_PASSWORD "$MANAGEMENT_ENV_FILE" PGPASSWORD
     apply_recovered_env_value JWT_SECRET "$MANAGEMENT_ENV_FILE" JWT_SECRET
+    apply_recovered_env_value STORAGE_TYPE "$MANAGEMENT_ENV_FILE" STORAGE_TYPE
+    apply_recovered_env_value STORAGE_MOUNT_POINT "$MANAGEMENT_ENV_FILE" STORAGE_MOUNT_POINT
+    apply_recovered_env_value JUICEFS_BACKEND_MODE "$MANAGEMENT_ENV_FILE" JUICEFS_BACKEND_MODE
     apply_recovered_env_value S3_STORAGE_TYPE "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE
+    apply_recovered_env_value S3_PREFIX "$MANAGEMENT_ENV_FILE" S3_PREFIX
+    apply_recovered_env_value EXTERNAL_S3_ENDPOINT "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ENDPOINT
+    apply_recovered_env_value EXTERNAL_S3_REGION "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_REGION
+    apply_recovered_env_value EXTERNAL_S3_BUCKET "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_BUCKET
+    apply_recovered_env_value EXTERNAL_S3_PREFIX "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_PREFIX
+    apply_recovered_env_value EXTERNAL_S3_ACCESS_KEY "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ACCESS_KEY
+    apply_recovered_env_value EXTERNAL_S3_SECRET_KEY "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_SECRET_KEY
     apply_recovered_env_value STORAGE_MAX_SIZE_MB "$MANAGEMENT_ENV_FILE" STORAGE_MAX_SIZE_MB
     apply_recovered_env_value STORAGE_UPLOAD_MAX_BYTES "$MANAGEMENT_ENV_FILE" STORAGE_UPLOAD_MAX_BYTES
     apply_recovered_env_value TUS_MAX_CHUNK_SIZE "$MANAGEMENT_ENV_FILE" TUS_MAX_CHUNK_SIZE
@@ -541,9 +552,10 @@ recover_legacy_install_config() {
             POSTGRES_PASSWORD DASHBOARD_USERNAME DASHBOARD_PASSWORD GRAFANA_PASSWORD \
             JWT_SECRET ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY \
             PG_VERSION PIGSTY_VERSION \
-            S3_STORAGE_TYPE JUICEFS_BACKEND S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET \
+            STORAGE_TYPE STORAGE_MOUNT_POINT JUICEFS_BACKEND_MODE \
+            S3_STORAGE_TYPE JUICEFS_BACKEND S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX \
             S3_ACCESS_KEY S3_SECRET_KEY S3_FORCE_PATH_STYLE \
-            EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET \
+            EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX \
             EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY; do
             apply_recovered_env_value "$key" "$CREDENTIALS_FILE"
         done
@@ -2646,6 +2658,9 @@ save_all_credentials() {
         VICTORIALOGS_RETENTION "${VICTORIALOGS_RETENTION:-7d}" \
         SUPACLOUD_PIPELINES_ENABLED "${SUPACLOUD_PIPELINES_ENABLED:-true}" \
         SUPACLOUD_ETL_COMMIT "${SUPACLOUD_ETL_COMMIT:-cd49f6f8355c75c30c0d191542677bf6bc155607}" \
+        STORAGE_TYPE "${STORAGE_TYPE:-${S3_STORAGE_TYPE:-juicefs}}" \
+        STORAGE_MOUNT_POINT "${STORAGE_MOUNT_POINT:-}" \
+        JUICEFS_BACKEND_MODE "${JUICEFS_BACKEND_MODE:-}" \
         S3_STORAGE_TYPE "$S3_STORAGE_TYPE" \
         EDGE_RUNTIME_PORT "${EDGE_RUNTIME_PORT:-9005}" \
         JUICEFS_BACKEND "${JUICEFS_BACKEND:-}" \
@@ -2655,10 +2670,12 @@ save_all_credentials() {
         S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
         S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
         S3_BUCKET "${S3_BUCKET:-}" \
+        S3_PREFIX "${S3_PREFIX:-}" \
         S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-}" \
         EXTERNAL_S3_ENDPOINT "${EXTERNAL_S3_ENDPOINT:-}" \
         EXTERNAL_S3_REGION "${EXTERNAL_S3_REGION:-}" \
         EXTERNAL_S3_BUCKET "${EXTERNAL_S3_BUCKET:-}" \
+        EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
         EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
         EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
         MANAGEMENT_API_URL "http://${INTERNAL_IP}:9090" \
@@ -3640,14 +3657,24 @@ install_management_api() {
         DOCKER_HOST_IP "${DOCKER_HOST_IP:-$INTERNAL_IP}" \
         DASHBOARD_USERNAME "${DASHBOARD_USERNAME:-supabase}" \
         DASHBOARD_PASSWORD "$DASHBOARD_PASSWORD" \
+        STORAGE_TYPE "${STORAGE_TYPE:-${S3_STORAGE_TYPE:-juicefs}}" \
+        STORAGE_MOUNT_POINT "${STORAGE_MOUNT_POINT:-}" \
+        JUICEFS_BACKEND_MODE "${JUICEFS_BACKEND_MODE:-}" \
         S3_STORAGE_TYPE "${S3_STORAGE_TYPE:-juicefs}" \
         S3_ENDPOINT "${S3_ENDPOINT:-}" \
         S3_PROTOCOL "${S3_PROTOCOL:-}" \
         S3_REGION "${S3_REGION:-us-east-1}" \
         S3_BUCKET "${S3_BUCKET:-}" \
+        S3_PREFIX "${S3_PREFIX:-}" \
         S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
         S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
         S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-}" \
+        EXTERNAL_S3_ENDPOINT "${EXTERNAL_S3_ENDPOINT:-}" \
+        EXTERNAL_S3_REGION "${EXTERNAL_S3_REGION:-}" \
+        EXTERNAL_S3_BUCKET "${EXTERNAL_S3_BUCKET:-}" \
+        EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
+        EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
+        EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
         STORAGE_MAX_SIZE_MB "$storage_max_size_mb" \
         STORAGE_UPLOAD_MAX_BYTES "$resolved_storage_upload_max_bytes" \
         MANAGEMENT_API_MAX_REQUEST_BODY_SIZE "$resolved_management_max_body_bytes" \
@@ -3843,11 +3870,6 @@ install_management_api() {
 
 install_jit_gateway_binary() {
     local target="/usr/local/bin/supacloud-jit-gateway"
-    if [[ -x "$target" ]]; then
-        log_info "supacloud-jit-gateway already installed: $($target --version 2>/dev/null || echo installed)"
-        return 0
-    fi
-
     local arch
     case "$(uname -m)" in
         x86_64|amd64) arch="amd64" ;;
@@ -3857,6 +3879,26 @@ install_jit_gateway_binary() {
             return 1
             ;;
     esac
+
+    supacloud_resolve_artifact_policy || return 1
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        local release_candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
+        if [[ ! -f "$release_candidate" ]] || ! supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")"; then
+            log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
+            return 1
+        fi
+        if [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" || -f "${SCRIPT_DIR}/dist/supacloud-linux-${arch}" ]]; then
+            install_platformd_canonical_binary || return 1
+        fi
+        install_or_hardlink_multicall_binary "$release_candidate" "$target" || return 1
+        log_info "Installed supacloud-jit-gateway binary from $release_candidate (multicall deduplicated)"
+        return 0
+    fi
+
+    if [[ -x "$target" ]]; then
+        log_info "supacloud-jit-gateway already installed: $($target --version 2>/dev/null || echo installed)"
+        return 0
+    fi
 
     if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
         ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
@@ -4302,21 +4344,34 @@ install_web_console() {
         deploy_web_console_directory_atomic "$WEB_CONSOLE_SRC" "$WEB_CONSOLE_DIR" || return 1
         log_info "Web Console atomically deployed from local source build"
     else
-        log_info "Resolving the Management API component release for Web Console..."
-        local MANAGEMENT_BIN_NAME=""
-        case "$(uname -m)" in
-            x86_64) MANAGEMENT_BIN_NAME="supacloud-linux-amd64" ;;
-            aarch64) MANAGEMENT_BIN_NAME="supacloud-linux-arm64" ;;
-            *) log_warn "Unsupported architecture for Web Console release resolution"; return 1 ;;
-        esac
-        local MANAGEMENT_RELEASE
-        MANAGEMENT_RELEASE=$(supacloud_fetch_component_release management-api "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" "$MANAGEMENT_BIN_NAME" web-console-build.tar.gz) || {
-            log_warn "Unable to resolve a verified Management API release for Web Console"
-            return 1
-        }
+        local WEB_CONSOLE_RELEASE=""
+        local RELEASE_SOURCE_LABEL="Management API"
+        if [[ -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" || "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" == "latest" ]]; then
+            log_info "Resolving the Web Console component release..."
+            WEB_CONSOLE_RELEASE=$(supacloud_fetch_component_release web-console "${SUPACLOUD_WEB_CONSOLE_VERSION:-latest}" web-console-build.tar.gz 2>/dev/null || true)
+            if [[ -z "$WEB_CONSOLE_RELEASE" && -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" ]]; then
+                log_warn "Unable to resolve verified Web Console release ${SUPACLOUD_WEB_CONSOLE_VERSION}"
+                return 1
+            fi
+        fi
+        if [[ -n "$WEB_CONSOLE_RELEASE" ]]; then
+            RELEASE_SOURCE_LABEL="Web Console"
+        else
+            log_info "Resolving the Management API component release for Web Console..."
+            local MANAGEMENT_BIN_NAME=""
+            case "$(uname -m)" in
+                x86_64) MANAGEMENT_BIN_NAME="supacloud-linux-amd64" ;;
+                aarch64) MANAGEMENT_BIN_NAME="supacloud-linux-arm64" ;;
+                *) log_warn "Unsupported architecture for Web Console release resolution"; return 1 ;;
+            esac
+            WEB_CONSOLE_RELEASE=$(supacloud_fetch_component_release management-api "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" "$MANAGEMENT_BIN_NAME" web-console-build.tar.gz) || {
+                log_warn "Unable to resolve a verified Management API release for Web Console"
+                return 1
+            }
+        fi
         local TMP_TAR
         TMP_TAR=$(mktemp)
-        if ! supacloud_download_release_asset "$MANAGEMENT_RELEASE" web-console-build.tar.gz "$TMP_TAR" tar; then
+        if ! supacloud_download_release_asset "$WEB_CONSOLE_RELEASE" web-console-build.tar.gz "$TMP_TAR" tar; then
             rm -f "$TMP_TAR"
             log_warn "Verified Web Console download failed, Studio UI will not be available"
             return 1
@@ -4326,7 +4381,7 @@ install_web_console() {
             return 1
         fi
         rm -f "$TMP_TAR"
-        log_info "Web Console deployed from verified Management API release"
+        log_info "Web Console deployed from verified ${RELEASE_SOURCE_LABEL} release"
     fi
 
     if [[ -f "$WEB_CONSOLE_DIR/index.html" ]]; then
@@ -5259,10 +5314,8 @@ deploy_image_service() {
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMAGE_WATERMARK_FONT_PATH "$font_path" || true
     fi
-    if [[ -f "${media_tools_dir}/lib/libpdfium.so" ]]; then
-        supacloud_write_service_env_pairs /etc/supabase/image-service.env \
-            IMGPROXY_PDFIUM_LIBRARY_PATH "${media_tools_dir}/lib/libpdfium.so" || true
-    fi
+    # supacloud-image uses built-in pure-Rust hayro for PDF rendering by default;
+    # IMGPROXY_PDFIUM_LIBRARY_PATH is only for custom glibc builds with `--features pdfium`.
     if [[ -x "${media_tools_dir}/bin/ffmpeg" ]]; then
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMGPROXY_FFMPEG_PATH "${media_tools_dir}/bin/ffmpeg" || true
@@ -5454,21 +5507,80 @@ deploy_service_containers() {
     log_info "Service containers deployed successfully!"
 }
 
-install_or_hardlink_multicall_binary() {
+install_platformd_canonical_binary() {
+    local target="/usr/local/bin/supacloud-platformd"
+    local arch
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *)
+            log_error "Unsupported architecture for supacloud-platformd: $(uname -m)"
+            return 1
+            ;;
+    esac
+
+    supacloud_resolve_artifact_policy || return 1
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        local release_candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+        if [[ ! -f "$release_candidate" ]]; then
+            release_candidate="${SCRIPT_DIR}/dist/supacloud-linux-${arch}"
+        fi
+        if [[ ! -f "$release_candidate" ]]; then
+            log_error "Release artifact policy requires a valid supacloud-platformd-linux-${arch}"
+            return 1
+        fi
+        supacloud_atomic_install_binary "$release_candidate" "$(basename "$release_candidate")" "$target" || return 1
+        log_info "Installed canonical supacloud-platformd binary from ${release_candidate}"
+        return 0
+    fi
+
+    local candidate=""
+    if [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
+    fi
+    if [[ -n "$candidate" ]]; then
+        if [[ ! -f "$target" ]] || ! cmp -s "$candidate" "$target"; then
+            supacloud_atomic_install_binary "$candidate" "$(basename "$candidate")" "$target" || return 1
+            log_info "Updated canonical supacloud-platformd binary from ${candidate}"
+        fi
+    fi
+    return 0
+}
+
+install_or_hardlink_multicall_binary() (
     local source_bin="$1"
     local target_bin="$2"
     local platformd_target="/usr/local/bin/supacloud-platformd"
+    local staged_bin=""
+    mkdir -p "$(dirname "$target_bin")"
+    staged_bin=$(mktemp "${target_bin}.tmp.XXXXXX")
+    trap 'rm -f "${staged_bin:-}"' EXIT HUP INT TERM
+
     if [[ -f "$platformd_target" ]] && cmp -s "$source_bin" "$platformd_target"; then
-        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        if ! ln -f "$platformd_target" "$staged_bin" 2>/dev/null; then
+            install -m 0755 "$source_bin" "$staged_bin" || return 1
+        fi
+        mv -f "$staged_bin" "$target_bin" || return 1
+        staged_bin=""
         return 0
     fi
     if [[ ! -f "$platformd_target" ]]; then
-        install -m 0755 "$source_bin" "$platformd_target"
-        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        supacloud_atomic_install_binary "$source_bin" "$(basename "$source_bin")" "$platformd_target" || return 1
+        if ! ln -f "$platformd_target" "$staged_bin" 2>/dev/null; then
+            install -m 0755 "$source_bin" "$staged_bin" || return 1
+        fi
+        mv -f "$staged_bin" "$target_bin" || return 1
+        staged_bin=""
         return 0
     fi
-    install -m 0755 "$source_bin" "$target_bin"
-}
+    install -m 0755 "$source_bin" "$staged_bin" || return 1
+    mv -f "$staged_bin" "$target_bin" || return 1
+    staged_bin=""
+)
 
 install_single_rust_ops_binary() {
     local svc="$1"
@@ -5528,6 +5640,7 @@ install_single_rust_ops_binary() {
 
 deploy_rust_ops_services() {
     log_info "Deploying native Rust Autonomous Ops & Data-Plane services..."
+    install_platformd_canonical_binary || return 1
     local svc
     for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
         if ! install_single_rust_ops_binary "$svc"; then
@@ -5540,46 +5653,91 @@ deploy_rust_ops_services() {
         fi
     done
 
-    local db_url master_tok pgredis_tok secrets_key logs_enabled vlogs_url log_state_dir s3_type s3_ep s3_ak s3_sk s3_bucket s3_region img_url functions_dir
+    local db_url master_tok pgredis_tok secrets_key jwt_sec logs_enabled vlogs_url log_state_dir
+    local storage_type s3_type storage_mount jfs_mode s3_ep s3_proto s3_ak s3_sk s3_bucket s3_prefix s3_region s3_path_style
+    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk tus_max_size img_url functions_dir tenants_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
     secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
+    jwt_sec="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" JWT_SECRET)"
     logs_enabled="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOGS_ENABLED)"
     vlogs_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" VICTORIALOGS_URL)"
     log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
+    storage_type="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" STORAGE_TYPE)"
     s3_type="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE)"
+    storage_mount="${STORAGE_MOUNT_POINT:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" STORAGE_MOUNT_POINT)}"
+    if [[ -z "$storage_mount" ]]; then
+        if [[ -d /data/storage && ! -d /var/supacloud/storage ]]; then
+            storage_mount="/data/storage"
+        else
+            storage_mount="/var/supacloud/storage"
+        fi
+    fi
+    jfs_mode="${JUICEFS_BACKEND_MODE:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" JUICEFS_BACKEND_MODE)}"
     s3_ep="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ENDPOINT)"
+    s3_proto="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_PROTOCOL)"
     s3_ak="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ACCESS_KEY)"
     s3_sk="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_SECRET_KEY)"
     s3_bucket="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_BUCKET)"
+    s3_prefix="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_PREFIX)"
     s3_region="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_REGION)"
+    s3_path_style="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_FORCE_PATH_STYLE)"
+    ext_s3_ep="${EXTERNAL_S3_ENDPOINT:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ENDPOINT)}"
+    ext_s3_region="${EXTERNAL_S3_REGION:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_REGION)}"
+    ext_s3_bucket="${EXTERNAL_S3_BUCKET:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_BUCKET)}"
+    ext_s3_prefix="${EXTERNAL_S3_PREFIX:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_PREFIX)}"
+    ext_s3_ak="${EXTERNAL_S3_ACCESS_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ACCESS_KEY)}"
+    ext_s3_sk="${EXTERNAL_S3_SECRET_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_SECRET_KEY)}"
+    tus_max_size="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" TUS_MAX_SIZE)"
     img_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" IMAGE_TRANSFORM_URL)"
     functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
-    mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
+    tenants_dir="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
+    local effective_storage_type="${storage_type:-${s3_type:-juicefs}}"
+    local tus_spool_dir="${SUPACLOUD_TUS_SPOOL_DIR:-/var/lib/supacloud/tus-spool}"
+    mkdir -p /etc/supabase "$tenants_dir" "$functions_dir" /var/lib/supacloud/runtime "$tus_spool_dir" "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
+    chmod 700 "$tus_spool_dir"
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
+        TENANT_CONFIG_DIR "$tenants_dir" \
         SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
         SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime || return 1
     supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
+        DATA_GATEWAY_INTERNAL_TOKEN "${pgredis_tok:-$master_tok}" \
         SECRETS_ENCRYPTION_KEY "$secrets_key" \
+        JWT_SECRET "$jwt_sec" \
+        TENANT_CONFIG_DIR "$tenants_dir" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_tok" \
         PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
         SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
         SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
+        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime \
+        SUPACLOUD_TUS_SPOOL_DIR "$tus_spool_dir" \
         DATA_GATEWAY_BIND_STORAGE_PORT "true" \
         STORAGE_DATA_PLANE_PORT "${STORAGE_DATA_PLANE_PORT:-9108}" \
+        TUS_PLATFORM_MAX_BYTES "${tus_max_size:-}" \
         IMAGE_TRANSFORM_URL "${img_url:-http://127.0.0.1:9010}" \
-        STORAGE_TYPE "${s3_type:-juicefs}" \
-        S3_STORAGE_TYPE "${s3_type:-juicefs}" \
+        STORAGE_TYPE "$effective_storage_type" \
+        S3_STORAGE_TYPE "${s3_type:-$effective_storage_type}" \
+        STORAGE_MOUNT_POINT "$storage_mount" \
+        JUICEFS_BACKEND_MODE "$jfs_mode" \
         S3_ENDPOINT "$s3_ep" \
+        S3_PROTOCOL "$s3_proto" \
         S3_ACCESS_KEY "$s3_ak" \
         S3_SECRET_KEY "$s3_sk" \
         S3_BUCKET "$s3_bucket" \
-        S3_REGION "$s3_region" || return 1
+        S3_PREFIX "$s3_prefix" \
+        S3_REGION "$s3_region" \
+        S3_FORCE_PATH_STYLE "$s3_path_style" \
+        EXTERNAL_S3_ENDPOINT "$ext_s3_ep" \
+        EXTERNAL_S3_REGION "$ext_s3_region" \
+        EXTERNAL_S3_BUCKET "$ext_s3_bucket" \
+        EXTERNAL_S3_PREFIX "$ext_s3_prefix" \
+        EXTERNAL_S3_ACCESS_KEY "$ext_s3_ak" \
+        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \

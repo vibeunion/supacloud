@@ -3,24 +3,26 @@
 # the configured baseline (default: 2.28).
 #
 # Usage:
-#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--skip-pattern '*onnx*'] <file_or_dir>...
+#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern '*onnx*'] <file_or_dir>...
 #
 # Exit codes:
-#   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked)
-#   1  One or more binaries exceed max_glibc or input is invalid
+#   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked when --require-static is set)
+#   1  One or more binaries fail the check or input is invalid
 
 set -euo pipefail
 
 MAX_GLIBC="${SUPACLOUD_MAX_GLIBC_VERSION:-2.28}"
+REQUIRE_STATIC=false
 SKIP_PATTERNS=()
 INPUTS=()
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--skip-pattern GLOB]... <binary_or_dir>...
+Usage: bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern GLOB]... <binary_or_dir>...
 
 Scans Linux ELF binaries with readelf/objdump and fails if any referenced
-GLIBC_<major>.<minor> symbol version exceeds --max-glibc.
+GLIBC_<major>.<minor> symbol version exceeds --max-glibc. With --require-static,
+fails if any binary references GLIBC symbols, PT_INTERP, or DT_NEEDED entries.
 EOF
 }
 
@@ -32,6 +34,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --max-glibc=*)
             MAX_GLIBC="${1#*=}"
+            shift
+            ;;
+        --require-static)
+            REQUIRE_STATIC=true
             shift
             ;;
         --skip-pattern)
@@ -130,6 +136,24 @@ extract_glibc_versions() {
         | sort -u || true
 }
 
+extract_interp() {
+    local path="$1"
+    if [[ -n "$READELF_BIN" ]]; then
+        "$READELF_BIN" -l "$path" 2>/dev/null | grep -E '^[[:space:]]*INTERP[[:space:]]' || true
+    else
+        "$OBJDUMP_BIN" -p "$path" 2>/dev/null | grep -E '^[[:space:]]*INTERP[[:space:]]' || true
+    fi
+}
+
+extract_needed() {
+    local path="$1"
+    if [[ -n "$READELF_BIN" ]]; then
+        "$READELF_BIN" -d "$path" 2>/dev/null | grep -E '\(NEEDED\)|Shared library:' || true
+    else
+        "$OBJDUMP_BIN" -p "$path" 2>/dev/null | grep -E '^[[:space:]]*NEEDED[[:space:]]' || true
+    fi
+}
+
 FILES=()
 for item in "${INPUTS[@]}"; do
     if [[ -d "$item" ]]; then
@@ -159,6 +183,22 @@ for bin in "${FILES[@]}"; do
 
     checked=$((checked + 1))
     versions="$(extract_glibc_versions "$bin")"
+
+    if [[ "$REQUIRE_STATIC" == true ]]; then
+        interp="$(extract_interp "$bin")"
+        needed="$(extract_needed "$bin")"
+        if [[ -n "$versions" || -n "$interp" || -n "$needed" ]]; then
+            echo "[FAIL] ${bin} -> NOT fully static (glibc=$(echo "$versions" | tr '\n' ' ') interp=$(test -n "$interp" && echo yes || echo no) needed=$(test -n "$needed" && echo yes || echo no))" >&2
+            if [[ -n "$needed" ]]; then
+                printf '%s\n' "$needed" | sed 's/^/  /' >&2
+            fi
+            failed=$((failed + 1))
+        else
+            echo "[PASS] ${bin} -> STATIC ELF (zero glibc / zero dynamic linker)"
+        fi
+        continue
+    fi
+
     if [[ -z "$versions" ]]; then
         echo "[PASS] ${bin} -> STATIC / no GLIBC symbol versions"
         continue
@@ -190,8 +230,16 @@ if [[ "$checked" -eq 0 ]]; then
 fi
 
 if [[ "$failed" -gt 0 ]]; then
-    echo "GLIBC baseline check failed: ${failed}/${checked} binary(ies) exceeded GLIBC_${MAX_GLIBC}" >&2
+    if [[ "$REQUIRE_STATIC" == true ]]; then
+        echo "Static ELF check failed: ${failed}/${checked} binary(ies) are not fully static" >&2
+    else
+        echo "GLIBC baseline check failed: ${failed}/${checked} binary(ies) exceeded GLIBC_${MAX_GLIBC}" >&2
+    fi
     exit 1
 fi
 
-echo "GLIBC baseline check passed: ${checked} ELF binary(ies) verified <= GLIBC_${MAX_GLIBC}"
+if [[ "$REQUIRE_STATIC" == true ]]; then
+    echo "Static ELF check passed: ${checked} binary(ies) verified fully static (zero glibc)"
+else
+    echo "GLIBC baseline check passed: ${checked} ELF binary(ies) verified <= GLIBC_${MAX_GLIBC}"
+fi

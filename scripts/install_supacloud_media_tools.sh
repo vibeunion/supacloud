@@ -179,7 +179,8 @@ if [[ "$SHOULD_CONFIGURE_ENV" == "true" ]]; then
   touch "$SYSTEMD_ENV_FILE"
   upsert_env_pair "$SYSTEMD_ENV_FILE" "IMGPROXY_FFMPEG_PATH" "${DEST_DIR}/bin/ffmpeg"
   upsert_env_pair "$SYSTEMD_ENV_FILE" "IMGPROXY_FFPROBE_PATH" "${DEST_DIR}/bin/ffprobe"
-  upsert_env_pair "$SYSTEMD_ENV_FILE" "IMGPROXY_PDFIUM_LIBRARY_PATH" "${DEST_DIR}/lib/libpdfium.so"
+  # supacloud-image uses built-in pure-Rust hayro for PDF rendering by default;
+  # IMGPROXY_PDFIUM_LIBRARY_PATH is only needed for custom glibc builds with `--features pdfium`.
   upsert_env_pair "$SYSTEMD_ENV_FILE" "IMAGE_WATERMARK_FONT_PATH" "${DEST_DIR}/fonts/NotoSansCJKsc-Regular.otf" "true"
   echo "=> Updated ${SYSTEMD_ENV_FILE}; restart supacloud-image (and management-api if using SUPACLOUD_MEDIA_TOOLS_DIR) to pick up any overrides."
 fi

@@ -35,10 +35,11 @@ on:
         required: false
         default: ""
         type: string
-
-concurrency:
-  group: release-please-${{ github.ref }}
-  cancel-in-progress: false
+      recover_web_console_tag:
+        description: Build and attest an existing empty Web Console release from its exact tag
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -48,8 +49,34 @@ permissions:
   actions: write
 
 jobs:
-  release-please:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      create: ${{ steps.release_plan.outputs.create }}
+      # Release merges and manual recoveries must never be cancelled by a
+      # queued ordinary push. Ordinary pushes only update the release PR and
+      # can safely supersede each other, but GitHub drops a pending run when a
+      # newer pending run enters the same concurrency group.
+      protected: ${{ steps.release_plan.outputs.create == 'true' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout recovery control scripts
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check whether this is the exact release merge
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        id: release_plan
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+        run: node .github/scripts/resolve-release-outputs.mjs --plan
+
+  release-please:
+    needs: plan
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-please-${{ needs.plan.outputs.protected == 'true' && 'protected' || 'updates' }}-${{ github.ref }}
+      cancel-in-progress: ${{ needs.plan.outputs.protected != 'true' }}
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       management_api_released: ${{ steps.recovery.outputs.tag != '' && 'true' || steps.release.outputs['crates/platformd--release_created'] }}
@@ -59,6 +86,10 @@ jobs:
       edge_runtime_tag_name: ${{ steps.edge_recovery.outputs.tag || steps.release.outputs['packages/edge-runtime--tag_name'] }}
       edge_runtime_source_commit: ${{ steps.edge_recovery.outputs.source_commit }}
       edge_runtime_tag_commit: ${{ steps.edge_recovery.outputs.tag_commit }}
+      web_console_released: ${{ steps.web_console_recovery.outputs.tag != '' && 'true' || steps.release.outputs['packages/web-console--release_created'] }}
+      web_console_tag_name: ${{ steps.web_console_recovery.outputs.tag || steps.release.outputs['packages/web-console--tag_name'] }}
+      web_console_source_commit: ${{ steps.web_console_recovery.outputs.source_commit }}
+      web_console_tag_commit: ${{ steps.web_console_recovery.outputs.tag_commit }}
       supacloud_js_released: ${{ steps.release.outputs['packages/supacloud-js--release_created'] }}
       query_released: ${{ steps.release.outputs['packages/query--release_created'] }}
       cli_released: ${{ steps.release.outputs['packages/cli--release_created'] }}
@@ -101,15 +132,22 @@ jobs:
           RELEASE_TAG: ${{ inputs.recover_edge_runtime_tag }}
         run: node .github/scripts/recover-edge-runtime-release.mjs
 
-      - name: Check whether this is the exact release merge
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+      - name: Validate empty Web Console release recovery
+        if: ${{ inputs.recover_web_console_tag != '' }}
+        id: web_console_recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.recover_web_console_tag }}
+        run: node .github/scripts/recover-web-console-release.mjs
+
+      - name: Carry release plan result
         id: release_plan
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
-        run: node .github/scripts/resolve-release-outputs.mjs --plan
+          PLAN_CREATE: ${{ needs.plan.outputs.create }}
+        run: echo "create=$PLAN_CREATE" >> "$GITHUB_OUTPUT"
 
       - uses: googleapis/release-please-action@v5
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
         id: release-action
         continue-on-error: true
         with:
@@ -118,7 +156,7 @@ jobs:
           manifest-file: .release-please-manifest.json
           # Ordinary pushes may update the release PR, but must not tag an
           # earlier merge that this run cannot attest as its source.
-          skip-github-release: ${{ steps.release_plan.outputs.create != 'true' }}
+          skip-github-release: ${{ needs.plan.outputs.create != 'true' }}
 
       - name: Resolve release outputs after partial creation
         if: ${{ !cancelled() && steps.release-action.outcome != 'skipped' }}
@@ -131,13 +169,13 @@ jobs:
           if [[ "$RELEASE_ACTION_OUTCOME" == "failure" ]]; then
             git fetch origin --tags
           fi
-          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs
+          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs .github/scripts/recover-web-console-release.test.mjs
           node .github/scripts/resolve-release-outputs.mjs
 
   publish-management-api-binaries:
     needs: release-please
     if: ${{ needs.release-please.outputs.management_api_released == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
@@ -160,12 +198,12 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - name: Ensure the requested Rust targets are installed
         shell: bash
         run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do rustup target add "$target"; done
 
       - name: Install Linux cross tooling, Zig, and cargo-zigbuild
         run: |
@@ -182,32 +220,32 @@ jobs:
           mkdir -p ../../dist
           tar -czf ../../dist/web-console-build.tar.gz -C build .
 
-      - name: Build release binaries (glibc 2.28 baseline via cargo-zigbuild)
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Build release binaries (zero-glibc static musl via cargo-zigbuild)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
-          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: |
           set -euo pipefail
           mkdir -p dist
           OUT_DIR=dist/image-amd64 \
-            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
-            bash scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh
           OUT_DIR=dist/image-arm64 \
-            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
-            bash scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
-          cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
           cp dist/image-arm64/supacloud-image-linux-arm64 dist/
-          cp dist/image-arm64/supacloud-image-onnx-linux-arm64 dist/
           rm -rf dist/image-amd64 dist/image-arm64
           OUT_DIR=dist/realtime-amd64 \
-            SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-amd64 \
             bash scripts/build_supacloud_realtime_gateway.sh
           OUT_DIR=dist/realtime-arm64 \
-            SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-arm64 \
             bash scripts/build_supacloud_realtime_gateway.sh
           cp dist/realtime-amd64/supacloud-realtime-gateway-linux-amd64 dist/
@@ -217,7 +255,7 @@ jobs:
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
-            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
@@ -225,7 +263,7 @@ jobs:
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
-            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
@@ -236,14 +274,23 @@ jobs:
           ln -f dist/supacloud-platformd-linux-arm64 dist/supacloud-linux-arm64
           chmod 0755 dist/supacloud-*
 
+      - name: Build ONNX image binaries in a glibc-compatible container
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/dist" bash scripts/build_supacloud_image_onnx_container.sh \
+            x86_64-unknown-linux-musl supacloud-image-onnx-linux-amd64 \
+            aarch64-unknown-linux-musl supacloud-image-onnx-linux-arm64
+
       - name: Build Pingap Edge Gateway binaries (glibc 2.28 baseline)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
-          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
 
       - name: Verify GLIBC <= 2.28 baseline on release binaries
-        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 --skip-pattern '*onnx*' dist
+        run: bash scripts/check_glibc_baseline.sh --require-static --skip-pattern '*onnx*' dist
+
+      - name: Verify ONNX image binaries <= GLIBC 2.34 baseline
+        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.34 dist/supacloud-image-onnx-linux-amd64 dist/supacloud-image-onnx-linux-arm64
 
       - name: Remove auxiliary checksum files before release staging
         run: rm -f dist/SHA256SUMS.rust-ops dist/SHA256SUMS.edge-gateway
@@ -308,7 +355,7 @@ jobs:
   publish-edge-runtime-binaries:
     needs: release-please
     if: ${{ needs.release-please.outputs.edge_runtime_released == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
@@ -416,7 +463,7 @@ jobs:
   # range blocks the release instead of shipping packages.
   verify-npm-peers:
     needs: release-please
-    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -436,7 +483,7 @@ jobs:
     needs: [release-please, verify-npm-peers]
     # A previous release can leave a Git tag behind after npm publication
     # fails. Allow an explicit recovery run without creating another release.
-    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -956,4 +1003,108 @@ jobs:
           else
             gh pr edit "$existing_pr" --title "$commit_msg"
             echo "Updated dependency synchronization PR #$existing_pr."
+          fi
+
+  publish-web-console-artifacts:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.web_console_released == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.web_console_source_commit || needs.release-please.outputs.web_console_tag_name }}
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Build Web Console static artifact from exact tagged source
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+          RECOVERY_TAG: ${{ inputs.recover_web_console_tag }}
+          RECOVERY_TAG_COMMIT: ${{ needs.release-please.outputs.web_console_tag_commit }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RECOVERY_TAG" ]]; then
+            git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+            test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RECOVERY_TAG_COMMIT"
+            BUILD_COMMIT="$RECOVERY_TAG_COMMIT"
+          else
+            BUILD_COMMIT="$(git rev-parse HEAD)"
+          fi
+          build_root="$(mktemp -d)"
+          trap 'rm -rf "$build_root"' EXIT
+          git archive "$BUILD_COMMIT" | tar -x -C "$build_root"
+          cp "$build_root/packages/web-console/package.json" ./web-console-release-package.json
+          cd "$build_root/packages/web-console"
+          bun install --frozen-lockfile
+          bun run build
+          test -f build/index.html
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+          tar -czf "$GITHUB_WORKSPACE/release-assets/web-console-build.tar.gz" -C build .
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS
+
+      - name: Generate strict Web Console release manifest
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+        run: |
+          bun run packages/delivery/scripts/generate-release-manifest.ts \
+            --component web-console \
+            --package-json web-console-release-package.json \
+            --assets-dir release-assets \
+            --tag "$RELEASE_TAG" \
+            --source-commit "$(git rev-parse HEAD)"
+          rm -f web-console-release-package.json
+
+      - name: Attest Web Console release artifacts
+        id: attest-web-console-release
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Stage offline Web Console attestation bundle
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest-web-console-release.outputs.bundle-path }}
+        run: install -m 0600 "$ATTESTATION_BUNDLE" release-assets/SUPACLOUD-RELEASE.attestation.jsonl
+
+      - name: Verify Web Console assets against the offline upgrade policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for artifact in release-assets/*; do
+            [[ "$artifact" == *.attestation.jsonl ]] && continue
+            gh attestation verify "$artifact" \
+              --bundle release-assets/SUPACLOUD-RELEASE.attestation.jsonl \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-please.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$(git rev-parse HEAD)" \
+              --deny-self-hosted-runners
+          done
+
+      - name: Upload Web Console artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+          RECOVERY_TAG: ${{ inputs.recover_web_console_tag }}
+          RECOVERY_TAG_COMMIT: ${{ needs.release-please.outputs.web_console_tag_commit }}
+        run: |
+          if [[ -n "$RECOVERY_TAG" ]]; then
+            git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+            test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RECOVERY_TAG_COMMIT"
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')" = 0
+            gh release upload "$RELEASE_TAG" release-assets/*
+          else
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
           fi

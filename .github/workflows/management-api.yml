@@ -877,14 +877,18 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-musl
 
       - name: Ensure the requested Rust targets are installed
         shell: bash
-        run: rustup target add x86_64-unknown-linux-gnu
+        run: rustup target add x86_64-unknown-linux-musl
 
       - name: Install system build dependencies
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+          bash scripts/ci/install_zigbuild.sh
 
       - name: Restore Edge Gateway Cargo cache
         uses: actions/cache@v6
@@ -903,6 +907,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build Pingap Edge Gateway Linux amd64 binary
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
         run: SUPACLOUD_EDGE_GATEWAY_PROFILE=debug EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
 
       - name: Test Pingap Edge Gateway to Edge Runtime cancellation and proxying
@@ -1025,15 +1031,19 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - name: Ensure the requested Rust targets are installed
         shell: bash
         run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do rustup target add "$target"; done
 
-      - name: Install the Linux arm64 cross linker
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu pkg-config protobuf-compiler cmake clang
+      - name: Install Linux cross tooling, Zig, and cargo-zigbuild
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu pkg-config protobuf-compiler cmake clang
+          bash scripts/ci/install_zigbuild.sh
 
       - name: Show runtime versions
         run: |
@@ -1053,22 +1063,23 @@ jobs:
             edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-binaries-
             edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Build single-binary multicall supacloud-platformd (amd64 & arm64, hardlinked)
+      - name: Build single-binary multicall supacloud-platformd (amd64 & arm64, zero-glibc static musl)
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
         run: |
           mkdir -p dist
           OUT_DIR=dist/rust-ops-amd64 \
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
-            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
-            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           cp -a dist/rust-ops-amd64/* dist/
@@ -1088,6 +1099,8 @@ jobs:
           mv supacloud-edge-runtime-linux-arm64 dist/
 
       - name: Build Pingap Edge Gateway binaries
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
         run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
 
       - name: Upload Artifacts
