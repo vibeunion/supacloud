@@ -5,7 +5,7 @@ import {
 } from "@supacloud/contracts";
 import type {
   CommandStore, CommandStoreSession, OperationReference, StoredCommand, ValidatedOperationReference,
-} from "./store";
+} from "@supacloud/contracts";
 
 export interface CommandInputCodec {
   encode(canonicalInput: string): string | Promise<string>;

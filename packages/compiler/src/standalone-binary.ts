@@ -1406,6 +1406,20 @@ export async function bundleStage1AotArtifact(
     await rm(dtsTmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
+  if (aotTsArtifact === undefined) {
+    // Some published sibling packages can ship .aot.ts files whose duplicated
+    // local type names prevent Bun's declaration pass from typechecking the
+    // project entry. Fall back to the already verified zero-eval JS bundle so
+    // Stage-2 --aot derivation remains available instead of failing Stage-1.
+    const aotTsPath = join(outdir, "index.aot.js");
+    await writeFile(aotTsPath, jsBytes);
+    aotTsArtifact = {
+      path: aotTsPath,
+      bytes: jsBytes.byteLength,
+      sha256: jsSha256,
+    };
+  }
+
   return {
     jsPath,
     jsBytes: jsBytes.byteLength,

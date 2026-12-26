@@ -5,8 +5,7 @@ import {
   type TransactionOf,
   type TransactionalCommandDefinition,
 } from "./transactional";
-import type { CommandIdentity, ContractDecoder } from "@supacloud/contracts";
-import type { CommandStore } from "./store";
+import type { CommandIdentity, CommandStore, ContractDecoder } from "@supacloud/contracts";
 import type { PersistentCommandDefinition } from "./context";
 import type { ExecutionPolicyOptions } from "./execution-policy";
 

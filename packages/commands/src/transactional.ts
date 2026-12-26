@@ -1,9 +1,8 @@
 import {
   CommandError, canonicalCommandJson, type CommandIdentity, type DurableCommandReceipt,
-  type ValidatedOperationReference,
+  type CommandStore, type ValidatedOperationReference,
 } from "@supacloud/contracts";
 import { commandContext, type PersistentCommandDefinition } from "./context";
-import type { CommandStore } from "./store";
 import { createExecutionPolicy, ExecutionPolicyError, type ExecutionPolicyOptions } from "./execution-policy";
 import type { OtlpSpanExporter, OtlpSpanRecord, OtlpSpanStatusCode, OtlpAttributeValue } from "./otlp";
 import type { TraceContext } from "./trace";
