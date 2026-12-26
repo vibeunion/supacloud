@@ -28,11 +28,11 @@ import {
 export type StandaloneBunCompileMode = "bytecode" | "aot";
 
 /** Platform-controlled Stage-2 derived execution modes (pure `bun-native`, zero Elysia). */
-export type AotDeliveryTier = "compatible" | "native-aot";
+export type AotDeliveryTier = "compatible" | "aot-compatible" | "native-aot";
 
 export interface AotDeliveryTierDefaults {
   readonly tier: AotDeliveryTier;
-  readonly publishAot: boolean;
+  readonly publishAot: boolean | "compatible";
   readonly mode: StandaloneBunCompileMode;
   readonly pureAot: boolean;
   readonly disallowCodeGenerationFromStrings: boolean | "strict";
@@ -52,6 +52,16 @@ export const AOT_DELIVERY_TIERS: Readonly<Record<AotDeliveryTier, AotDeliveryTie
     disallowElysiaAdapter: true,
     verifyZeroEval: true,
   }),
+  "aot-compatible": Object.freeze({
+    tier: "aot-compatible",
+    publishAot: "compatible",
+    mode: "aot",
+    pureAot: false,
+    disallowCodeGenerationFromStrings: "strict",
+    stripFunctionSource: false,
+    disallowElysiaAdapter: true,
+    verifyZeroEval: true,
+  }),
   "native-aot": Object.freeze({
     tier: "native-aot",
     publishAot: true,
@@ -65,8 +75,8 @@ export const AOT_DELIVERY_TIERS: Readonly<Record<AotDeliveryTier, AotDeliveryTie
 });
 
 export function resolveAotDeliveryTier(tier: AotDeliveryTier): AotDeliveryTierDefaults {
-  if (tier !== "compatible" && tier !== "native-aot") {
-    throw new Error(`Unsupported AotDeliveryTier: ${String(tier)}. Expected "compatible" | "native-aot".`);
+  if (tier !== "compatible" && tier !== "aot-compatible" && tier !== "native-aot") {
+    throw new Error(`Unsupported AotDeliveryTier: ${String(tier)}. Expected "compatible" | "aot-compatible" | "native-aot".`);
   }
   return { ...AOT_DELIVERY_TIERS[tier] };
 }
@@ -115,11 +125,11 @@ export interface StandaloneBunBinaryOptions {
   /** Working directory for `bun build` package resolution (defaults to `process.cwd()`). */
   readonly cwd?: string;
   /**
-   * .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"` and `false -> tier: "compatible"` when `tier` is omitted.
+   * .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"`, `"compatible" -> tier: "aot-compatible"`, and `false -> tier: "compatible"` when `tier` is omitted.
    */
-  readonly publishAot?: boolean;
+  readonly publishAot?: boolean | "compatible";
   /**
-   * Optional platform-governed execution tier (`"compatible"` | `"native-aot"`).
+   * Optional platform-governed execution tier (`"compatible"` | `"aot-compatible"` | `"native-aot"`).
    * Locks pure `bun-native` zero-eval & zero-Elysia invariants and selects `mode`, `pureAot`, and default Feature Switches.
    */
   readonly tier?: AotDeliveryTier;
@@ -252,9 +262,9 @@ export interface Stage2DerivedBinaryOptions {
   readonly outfile: string;
   /** Optional Stage-1 `DeliveryObject` identifier recorded onto the attestation metadata. */
   readonly objectId?: string;
-  /** .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"`, `false -> tier: "compatible"` when `tier` is omitted. */
-  readonly publishAot?: boolean;
-  /** Optional platform-governed execution tier (`"compatible"` | `"native-aot"`). */
+  /** .NET `<PublishAot>`-style shorthand mapping `true -> tier: "native-aot"`, `"compatible" -> tier: "aot-compatible"`, `false -> tier: "compatible"` when `tier` is omitted. */
+  readonly publishAot?: boolean | "compatible";
+  /** Optional platform-governed execution tier (`"compatible"` | `"aot-compatible"` | `"native-aot"`). */
   readonly tier?: AotDeliveryTier;
   /** Compilation profile (`"bytecode"` default preserving JSC FTL JIT; `"aot"` opt-in). */
   readonly mode?: StandaloneBunCompileMode;
@@ -573,7 +583,7 @@ interface EffectiveTierSettings {
 }
 
 function resolveEffectiveTierSettings(options: {
-  readonly publishAot?: boolean;
+  readonly publishAot?: boolean | "compatible";
   readonly tier?: AotDeliveryTier;
   readonly mode?: StandaloneBunCompileMode;
   readonly pureAot?: boolean;
@@ -586,14 +596,23 @@ function resolveEffectiveTierSettings(options: {
   readonly verifyZeroEval?: boolean;
   readonly disallowElysiaAdapter?: boolean;
 }): EffectiveTierSettings {
-  if (options.publishAot === true && options.tier === "compatible") {
-    throw new Error('publishAot: true conflicts with tier="compatible"; expected tier="native-aot" or omit tier.');
+  if (options.publishAot === true && (options.tier === "compatible" || options.tier === "aot-compatible")) {
+    throw new Error(`publishAot: true conflicts with tier="${options.tier}"; expected tier="native-aot" or omit tier.`);
   }
-  if (options.publishAot === false && options.tier === "native-aot") {
-    throw new Error('publishAot: false conflicts with tier="native-aot"; expected tier="compatible" or omit tier.');
+  if (options.publishAot === false && (options.tier === "native-aot" || options.tier === "aot-compatible")) {
+    throw new Error(`publishAot: false conflicts with tier="${options.tier}"; expected tier="compatible" or omit tier.`);
+  }
+  if (options.publishAot === "compatible" && (options.tier === "compatible" || options.tier === "native-aot")) {
+    throw new Error(`publishAot: "compatible" conflicts with tier="${options.tier}"; expected tier="aot-compatible" or omit tier.`);
   }
   const effectiveTier: AotDeliveryTier | undefined = options.tier
-    ?? (options.publishAot === true ? "native-aot" : options.publishAot === false ? "compatible" : undefined);
+    ?? (options.publishAot === true
+      ? "native-aot"
+      : options.publishAot === "compatible"
+        ? "aot-compatible"
+        : options.publishAot === false
+          ? "compatible"
+          : undefined);
   const explicitLocales = normalizeTrimLocales(options.trimLocales);
   const compileRuntime = options.compileRuntime ?? true;
 
@@ -934,6 +953,314 @@ export async function checkBunAotCompatibility(
     stdout,
     stderr,
   };
+}
+
+export interface BunAotExplainOptions {
+  /** Entrypoint JS/TS file to compile in `--aot --explain=json` diagnostic mode. */
+  readonly entrypoint: string;
+  /** Working directory for resolving `entrypoint` (defaults to `process.cwd()`). */
+  readonly cwd?: string;
+  /** Include slow-path causes originating inside dependencies (default: `true`). */
+  readonly includeDependencies?: boolean;
+  /** Maximum number of cause entries to return after filtering and rank sorting. */
+  readonly limit?: number;
+  /** Optional `bun` executable path (defaults to `process.execPath`). */
+  readonly bunExecutable?: string;
+  /** Hard wall-clock timeout in milliseconds (default: `60_000`). */
+  readonly timeoutMs?: number;
+}
+
+export interface BunAotAccessStats {
+  readonly byName: number;
+  readonly tested: number;
+  readonly free: number;
+  readonly testedSlotOnly: number;
+  readonly provenWithoutAnyTest: number;
+  readonly needNoFix: number;
+}
+
+export interface BunAotCallStats {
+  readonly unknown: number;
+  readonly guarded: number;
+  readonly proven: number;
+}
+
+export interface BunAotSlowPathCause {
+  readonly rank: number;
+  readonly level: string;
+  readonly runs: string;
+  readonly reason: string;
+  readonly file: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly inDependency: boolean;
+  readonly source?: string;
+  readonly message: string;
+  readonly fix?: string;
+  readonly url?: string;
+  readonly why?: string;
+  readonly functionName?: string;
+  readonly accesses: number;
+  readonly dependencyAccesses: number;
+  readonly calls: number;
+  readonly operators: number;
+  readonly inLoops: number;
+  readonly withOtherCauses: number;
+}
+
+export interface BunAotExplainReport {
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly args: readonly string[];
+  readonly totalCauses: number;
+  readonly appCausesCount: number;
+  readonly dependencyCausesCount: number;
+  readonly accesses?: BunAotAccessStats;
+  readonly dependencyAccesses?: BunAotAccessStats;
+  readonly calls?: BunAotCallStats;
+  readonly causes: readonly BunAotSlowPathCause[];
+  readonly rawStdout: string;
+  readonly stderr: string;
+}
+
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readNum(rec: Record<string, unknown>, key: string): number | undefined {
+  const val = rec[key];
+  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
+}
+
+function readStr(rec: Record<string, unknown>, key: string): string | undefined {
+  const val = rec[key];
+  return typeof val === "string" ? val : undefined;
+}
+
+function readAccessStats(value: unknown): BunAotAccessStats | undefined {
+  if (!isJsonRecord(value)) return undefined;
+  return {
+    byName: readNum(value, "byName") ?? 0,
+    tested: readNum(value, "tested") ?? 0,
+    free: readNum(value, "free") ?? 0,
+    testedSlotOnly: readNum(value, "testedSlotOnly") ?? 0,
+    provenWithoutAnyTest: readNum(value, "provenWithoutAnyTest") ?? 0,
+    needNoFix: readNum(value, "needNoFix") ?? 0,
+  };
+}
+
+function readCallStats(value: unknown): BunAotCallStats | undefined {
+  if (!isJsonRecord(value)) return undefined;
+  return {
+    unknown: readNum(value, "unknown") ?? 0,
+    guarded: readNum(value, "guarded") ?? 0,
+    proven: readNum(value, "proven") ?? 0,
+  };
+}
+
+/**
+ * Parses NDJSON output emitted by Bun 1.5+ `bun build --compile --aot --explain=json`.
+ * Ignores non-JSON compiler summary lines and extracts the summary counters plus ranked slow-path causes.
+ */
+export function parseBunAotExplainJsonOutput(
+  rawStdout: string,
+  options?: {
+    readonly includeDependencies?: boolean;
+    readonly limit?: number;
+  },
+): {
+  readonly totalCauses: number;
+  readonly appCausesCount: number;
+  readonly dependencyCausesCount: number;
+  readonly accesses?: BunAotAccessStats;
+  readonly dependencyAccesses?: BunAotAccessStats;
+  readonly calls?: BunAotCallStats;
+  readonly causes: readonly BunAotSlowPathCause[];
+} {
+  let summaryCauses: number | undefined;
+  let accesses: BunAotAccessStats | undefined;
+  let dependencyAccesses: BunAotAccessStats | undefined;
+  let calls: BunAotCallStats | undefined;
+  const parsedCauses: BunAotSlowPathCause[] = [];
+
+  for (const rawLine of rawStdout.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isJsonRecord(parsed)) continue;
+
+    if (typeof parsed["causes"] === "number" && isJsonRecord(parsed["accesses"])) {
+      summaryCauses = parsed["causes"];
+      accesses = readAccessStats(parsed["accesses"]);
+      dependencyAccesses = readAccessStats(parsed["dependencyAccesses"]);
+      calls = readCallStats(parsed["calls"]);
+      continue;
+    }
+
+    if (typeof parsed["rank"] === "number") {
+      const lineNum = readNum(parsed, "line");
+      const columnNum = readNum(parsed, "column");
+      const source = readStr(parsed, "source");
+      const fix = readStr(parsed, "fix");
+      const url = readStr(parsed, "url");
+      const why = readStr(parsed, "why");
+      const functionName = readStr(parsed, "function");
+      parsedCauses.push({
+        rank: parsed["rank"],
+        level: readStr(parsed, "level") ?? "note",
+        runs: readStr(parsed, "runs") ?? "unknown",
+        reason: readStr(parsed, "reason") ?? "unknown",
+        file: readStr(parsed, "file") ?? "",
+        ...(lineNum !== undefined ? { line: lineNum } : {}),
+        ...(columnNum !== undefined ? { column: columnNum } : {}),
+        inDependency: parsed["inDependency"] === true,
+        ...(source !== undefined ? { source } : {}),
+        message: readStr(parsed, "message") ?? "",
+        ...(fix !== undefined ? { fix } : {}),
+        ...(url !== undefined ? { url } : {}),
+        ...(why !== undefined ? { why } : {}),
+        ...(functionName !== undefined ? { functionName } : {}),
+        accesses: readNum(parsed, "accesses") ?? 0,
+        dependencyAccesses: readNum(parsed, "dependencyAccesses") ?? 0,
+        calls: readNum(parsed, "calls") ?? 0,
+        operators: readNum(parsed, "operators") ?? 0,
+        inLoops: readNum(parsed, "inLoops") ?? 0,
+        withOtherCauses: readNum(parsed, "withOtherCauses") ?? 0,
+      });
+    }
+  }
+
+  parsedCauses.sort((a, b) => a.rank - b.rank);
+  const appCausesCount = parsedCauses.filter((cause) => !cause.inDependency).length;
+  const dependencyCausesCount = parsedCauses.length - appCausesCount;
+  const includeDependencies = options?.includeDependencies !== false;
+  let filtered = includeDependencies
+    ? parsedCauses
+    : parsedCauses.filter((cause) => !cause.inDependency);
+  if (options?.limit !== undefined && options.limit >= 0) {
+    filtered = filtered.slice(0, options.limit);
+  }
+
+  return {
+    totalCauses: summaryCauses ?? parsedCauses.length,
+    appCausesCount,
+    dependencyCausesCount,
+    ...(accesses !== undefined ? { accesses } : {}),
+    ...(dependencyAccesses !== undefined ? { dependencyAccesses } : {}),
+    ...(calls !== undefined ? { calls } : {}),
+    causes: filtered,
+  };
+}
+
+/**
+ * Invokes Bun 1.5+ `bun build --compile --aot --trim --disallow-code-generation-from-strings=strict --explain=json`
+ * inside a temporary directory with a scrubbed environment to report concrete JSC AOT slow-path causes.
+ */
+export async function explainBunAotSlowPaths(
+  options: BunAotExplainOptions,
+): Promise<BunAotExplainReport> {
+  const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
+  const resolvedEntrypoint = resolve(cwd, options.entrypoint);
+  const bunBin = options.bunExecutable ?? process.execPath;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const workDir = await mkdtemp(join(tmpdir(), "supacloud-aot-explain-"));
+  const outfile = join(workDir, "explain-probe");
+  const args: string[] = [
+    "--no-env-file",
+    "build",
+    resolvedEntrypoint,
+    "--compile",
+    "--aot",
+    "--trim",
+    "--disallow-code-generation-from-strings=strict",
+    "--explain=json",
+    "--outfile",
+    outfile,
+  ];
+  const env: Record<string, string> = {
+    DO_NOT_TRACK: "1",
+    BUN_CONFIG_NO_CLEAR_TERMINAL: "1",
+  };
+  for (const key of ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SystemRoot"]) {
+    const val = process.env[key];
+    if (val !== undefined) env[key] = val;
+  }
+
+  try {
+    let child: ReturnType<typeof Bun.spawn>;
+    try {
+      child = Bun.spawn([bunBin, ...args], {
+        cwd,
+        env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+    } catch (error) {
+      throw new StandaloneBunBinaryError(
+        "TOOLCHAIN_PROBE_FAILED",
+        `Failed to spawn Bun AOT explain analyzer '${bunBin}': ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+
+    let stdout = "";
+    let stderr = "";
+    let exitCode: number;
+    try {
+      const stdoutPromise = typeof child.stdout === "number" || !child.stdout
+        ? Promise.resolve("")
+        : new Response(child.stdout).text();
+      const stderrPromise = typeof child.stderr === "number" || !child.stderr
+        ? Promise.resolve("")
+        : new Response(child.stderr).text();
+      [stdout, stderr, exitCode] = await Promise.all([
+        stdoutPromise,
+        stderrPromise,
+        child.exited,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (child.exitCode === null) {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    }
+
+    if (timedOut) {
+      throw new StandaloneBunBinaryError(
+        "STAGE2_COMPILE_TIMEOUT",
+        `Bun AOT explain analysis exceeded ${String(timeoutMs)}ms timeout and was terminated.`,
+      );
+    }
+
+    const parsed = parseBunAotExplainJsonOutput(stdout, {
+      ...(options.includeDependencies !== undefined ? { includeDependencies: options.includeDependencies } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
+
+    return {
+      ok: exitCode === 0,
+      exitCode,
+      args,
+      ...parsed,
+      rawStdout: stdout,
+      stderr,
+    };
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
 }
 
 /**

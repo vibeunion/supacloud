@@ -193,6 +193,7 @@ async function tryEmitPureAotTsBundle(params: {
   readonly project: string;
   readonly entry: string;
   readonly inputs: ReadonlyMap<string, string>;
+  readonly pureAot: boolean;
 }): Promise<{ readonly bytes: Uint8Array; readonly runtimeImports: readonly string[] } | undefined> {
   const realProject = await resolveCanonicalWithMissingTail(params.project);
   const realEntry = await resolveCanonicalWithMissingTail(params.entry);
@@ -353,7 +354,7 @@ async function tryEmitPureAotTsBundle(params: {
       conditions: [...AOT_ESM_FIRST_CONDITIONS],
       dts: true,
       tsconfig: join(stageProject, "tsconfig.json"),
-      define: { __SUPACLOUD_PURE_AOT__: "true" },
+      ...(params.pureAot ? { define: { __SUPACLOUD_PURE_AOT__: "true" } } : {}),
       plugins: [
         createAotCompatBundlerPlugin({ baseDir: realProject, handleFileTransforms: false }),
         createAotPackageDedupePlugin({ cwd: realProject }),
@@ -469,6 +470,8 @@ export interface BundledDeliveryTarget {
 export interface DeliveryBundleCompileOptions {
   /** Inject `__SUPACLOUD_PURE_AOT__=true` to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks. */
   readonly pureAot?: boolean;
+  /** Emit type-preserving `bundle/index.aot.ts` even when `pureAot` is false (Hybrid `aot-compatible`). */
+  readonly emitAotTsEntrypoint?: boolean;
 }
 
 export async function bundleDeliveryTarget(
@@ -503,6 +506,7 @@ export async function bundleDeliveryTarget(
       generatedDirectory,
       options,
       ...(compileOptions?.pureAot === true ? { pureAot: true } : {}),
+      ...(compileOptions?.emitAotTsEntrypoint === true ? { emitAotTsEntrypoint: true } : {}),
     };
     child.stdin.write(JSON.stringify(request));
     child.stdin.end();
@@ -534,6 +538,7 @@ export async function bundleDeliveryTargetInProcess(
   compileOptions?: DeliveryBundleCompileOptions,
 ): Promise<BundledDeliveryTarget> {
   const pureAot = compileOptions?.pureAot === true;
+  const emitAotTs = pureAot || compileOptions?.emitAotTsEntrypoint === true;
   const inputs = new Map<string, string>();
   const workingDirectory = process.cwd();
   const entry = resolve(generatedDirectory, `delivery-${name}.ts`);
@@ -617,13 +622,14 @@ export async function bundleDeliveryTargetInProcess(
     files.set(`bundle/${path}`, bytes);
   }
   if (!files.has("bundle/index.js")) throw new Error("Independent bundle has no index.js entrypoint.");
-  if (pureAot) {
+  if (emitAotTs) {
     const aotTsBundle = await tryEmitPureAotTsBundle({
       name,
       code,
       project,
       entry,
       inputs,
+      pureAot,
     });
     if (aotTsBundle !== undefined) {
       files.set("bundle/index.aot.ts", aotTsBundle.bytes);
