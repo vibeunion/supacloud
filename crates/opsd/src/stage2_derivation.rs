@@ -1314,7 +1314,10 @@ mod tests {
             verify_zero_eval_and_zero_elysia_js("const v = globalThis.eval('1+1');"),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
         );
-        assert!(verify_zero_eval_and_zero_elysia_js("export const ok = client.eval('1') + client.Function('2');").is_ok());
+        assert!(verify_zero_eval_and_zero_elysia_js(
+            "export const ok = client.eval('1') + client.Function('2');"
+        )
+        .is_ok());
         assert_eq!(
             verify_zero_eval_and_zero_elysia_js("import { dlopen } from 'bun:ffi';"),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())
