@@ -250,7 +250,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
-    static ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn maps_legacy_storage_paths_to_canonical_gateway_routes() {
@@ -277,7 +277,7 @@ mod tests {
     #[tokio::test]
     async fn governance_middleware_stamps_headers_and_returns_410_when_disabled() {
         let served = {
-            let _guard = ENV_LOCK.lock();
+            let _guard = ENV_LOCK.lock().await;
             std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
             apply_legacy_v1_storage_governance("/v1/storage/status", async { "ok".into_response() })
                 .await
@@ -296,7 +296,7 @@ mod tests {
         );
 
         let retired = {
-            let _guard = ENV_LOCK.lock();
+            let _guard = ENV_LOCK.lock().await;
             std::env::set_var(ENV_LEGACY_V1_STORAGE_ENABLED, "0");
             let res = apply_legacy_v1_storage_governance("/v1/storage/status", async {
                 "ok".into_response()

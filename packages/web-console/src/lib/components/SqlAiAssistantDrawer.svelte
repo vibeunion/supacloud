@@ -63,7 +63,7 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({ sql: "SELECT table_schema || '.' || table_name || '(' || string_agg(column_name || ' ' || udt_name, ', ' ORDER BY ordinal_position) || ')' AS sig FROM information_schema.columns WHERE table_schema = 'public' GROUP BY table_schema, table_name ORDER BY table_name LIMIT 25;",, mode: "read" }),
+      body: JSON.stringify({ sql: "SELECT table_schema || '.' || table_name || '(' || string_agg(column_name || ' ' || udt_name, ', ' ORDER BY ordinal_position) || ')' AS sig FROM information_schema.columns WHERE table_schema = 'public' GROUP BY table_schema, table_name ORDER BY table_name LIMIT 25;", mode: "read" }),
     })
       .then(async (res) => (res.ok ? ((await res.json()) as { rows?: Array<{ sig?: string }> }) : null))
       .then((payload) => {

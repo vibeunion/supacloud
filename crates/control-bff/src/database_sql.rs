@@ -630,7 +630,7 @@ mod tests {
         MemoryAuditSink, StudioSessionManager,
     };
 
-    static ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn test_state() -> Arc<ControlBffState> {
         let sessions = StudioSessionManager::new(
@@ -760,7 +760,7 @@ mod tests {
 
         // 1. Default enabled: stamps Deprecation, Link, and Warning headers.
         let default_resp = {
-            let _guard = ENV_LOCK.lock();
+            let _guard = ENV_LOCK.lock().await;
             std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
             std::env::remove_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED);
             execute_project_sql(
@@ -777,8 +777,8 @@ mod tests {
                     query_id: None,
                 }),
             )
-        }
-        .await;
+            .await
+        };
         assert_eq!(
             default_resp
                 .headers()
@@ -797,7 +797,7 @@ mod tests {
 
         // 2. Implicit write disabled: omitted-mode mutating SQL fails closed with 403.
         let implicit_blocked = {
-            let _guard = ENV_LOCK.lock();
+            let _guard = ENV_LOCK.lock().await;
             std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
             std::env::set_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED, "false");
             let fut = execute_project_sql(
@@ -837,7 +837,7 @@ mod tests {
 
         // 3. Endpoint retired: fails closed with 410 Gone.
         let retired_resp = {
-            let _guard = ENV_LOCK.lock();
+            let _guard = ENV_LOCK.lock().await;
             std::env::set_var(ENV_LEGACY_DATABASE_SQL_ENABLED, "false");
             let fut = execute_project_sql(
                 State(Arc::clone(&state)),

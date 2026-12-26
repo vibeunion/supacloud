@@ -1383,7 +1383,7 @@ mod tests {
             MemoryAuditSink, StudioSessionManager,
         };
 
-        static STORAGE_ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        static STORAGE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
         assert_eq!(
             canonical_project_storage_ref(
@@ -1423,7 +1423,7 @@ mod tests {
         );
 
         let served_resp = {
-            let _guard = STORAGE_ENV_LOCK.lock();
+            let _guard = STORAGE_ENV_LOCK.lock().await;
             std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
             proxy_storage_management_compat(
                 State(Arc::clone(&state)),
@@ -1451,7 +1451,7 @@ mod tests {
         assert!(served_resp.headers().contains_key("warning"));
 
         let retired_resp = {
-            let _guard = STORAGE_ENV_LOCK.lock();
+            let _guard = STORAGE_ENV_LOCK.lock().await;
             std::env::set_var(ENV_LEGACY_V1_STORAGE_ENABLED, "false");
             let resp = proxy_storage_legacy_compat(
                 State(state),
