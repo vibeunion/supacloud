@@ -1161,7 +1161,7 @@ function requiredExpectedActivationId(args: Record<string, unknown>, action: str
             : "";
         throw new Error(`'--expected-activation-id' required for '${action}'${autoCasHint}`);
     }
-    if (!validObservedActivationId(expected)) {
+    if (expected !== LEGACY_FUNCTION_ACTIVATION_ID && !validObservedActivationId(expected)) {
         throw new Error("Expected activation ID must be a canonical UUID or 'legacy'");
     }
     return expected;
