@@ -37,6 +37,7 @@ import {
   generateFeatureManifestFromGraph,
   generateModelSchemasFromCatalog,
   generateSlicesRegistryFromGraph,
+  generateSqlRowMappersFromCatalog,
   generateTypedCommandTxFromCatalog,
 } from "./data-catalog-generators";
 import {
@@ -587,6 +588,7 @@ export interface RenderedArtifacts {
   apiSmokeCode?: string;
   i18nCode?: string;
   officeContractsCode?: string;
+  sqlMappersCode?: string;
   aiDigestMarkdown?: string;
   contractSnapshotJson?: string;
   trustAxiomsManifestJson?: string;
@@ -669,6 +671,7 @@ export function renderApplication(
     generateOutboxEvents: options.generateOutboxEvents ?? null,
     generateApprovals: options.generateApprovals ?? null,
     generateOfficeContracts: Boolean(options.generateOfficeContracts),
+    generateSqlRowMappers: Boolean(options.generateSqlRowMappers),
     shouldEmitContractSnapshot,
   }));
   let piiCode: string | undefined;
@@ -683,6 +686,7 @@ export function renderApplication(
   let outboxEventsCode: string | undefined;
   let approvalsCode: string | undefined;
   let officeContractsCode: string | undefined;
+  let sqlMappersCode: string | undefined;
   let contractSnapshotJson: string | undefined;
   let catalogArtifactsReused = false;
 
@@ -701,6 +705,7 @@ export function renderApplication(
     outboxEventsCode = cachedCatalog.outboxEventsCode;
     approvalsCode = cachedCatalog.approvalsCode;
     officeContractsCode = cachedCatalog.officeContractsCode;
+    sqlMappersCode = cachedCatalog.sqlMappersCode;
     contractSnapshotJson = cachedCatalog.contractSnapshotJson;
   } else {
     const zmodelPiiSpecs = options.catalog && options.zmodelSource
@@ -746,6 +751,9 @@ export function renderApplication(
     officeContractsCode = options.generateOfficeContracts && options.catalog
       ? generateOfficeContractsFromCatalog(options.catalog, options.zmodelSource)
       : undefined;
+    sqlMappersCode = options.generateSqlRowMappers && options.catalog
+      ? generateSqlRowMappersFromCatalog(options.catalog)
+      : undefined;
     contractSnapshotJson = shouldEmitContractSnapshot && options.catalog
       ? `${JSON.stringify(options.catalog, null, 2)}\n`
       : undefined;
@@ -764,6 +772,7 @@ export function renderApplication(
         ...(outboxEventsCode === undefined ? {} : { outboxEventsCode }),
         ...(approvalsCode === undefined ? {} : { approvalsCode }),
         ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
+        ...(sqlMappersCode === undefined ? {} : { sqlMappersCode }),
         ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
       };
     }
@@ -1421,6 +1430,7 @@ export function renderApplication(
     ...(apiSmokeCode === undefined ? {} : { apiSmokeCode }),
     ...(i18nCode === undefined ? {} : { i18nCode }),
     ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
+    ...(sqlMappersCode === undefined ? {} : { sqlMappersCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
     ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
     ...(trustAxiomsManifestJson === undefined ? {} : { trustAxiomsManifestJson }),
@@ -1564,6 +1574,9 @@ export async function writeRenderedApplication(
   }
   if (rendered.officeContractsCode) {
     writeCandidates.push({ path: join(options.outDir, "office-contracts.ts"), content: rendered.officeContractsCode });
+  }
+  if (rendered.sqlMappersCode) {
+    writeCandidates.push({ path: join(options.outDir, "sql-mappers.ts"), content: rendered.sqlMappersCode });
   }
   if (rendered.aiDigestMarkdown || rendered.contractSnapshotJson) {
     const aiDir = join(projectRoot, ".supacloud");

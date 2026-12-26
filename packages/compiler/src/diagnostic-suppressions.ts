@@ -36,6 +36,7 @@ export const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string> = new Set<
   "SC4104", // sql-param-count-mismatch
   "SC4106", // aspect-telemetry-order
   "SC4107", // effect-error-governance
+  "SC4108", // aot-incompatible-dependency
   "SC4201", // arch-rule forbid-import
   "SC4202", // arch-rule require-command-governance
   "SC4204", // arch-rule forbid-shared-business-io

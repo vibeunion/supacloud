@@ -13,7 +13,9 @@ import {
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
+  derivePgoOptimizedDeliveryBinary,
   detectHostRuntimeAbi,
+  normalizePgoOrderForSandboxEntry,
   probeBunToolchainAbi,
   resolveAotDeliveryTier,
 } from "./standalone-binary";
@@ -806,4 +808,225 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("normalizePgoOrderForSandboxEntry makes sandbox .order profiles portable across directories", () => {
+    const raw = [
+      "aot-order v1",
+      "E /tmp/supacloud-stage2-sandbox-AAA/work/index.aot.ts",
+      "M 0 /tmp/supacloud-stage2-sandbox-AAA/work/index.aot.ts",
+      "F 0 0 b0 26396947 1:1",
+    ].join("\n");
+    const normalized = normalizePgoOrderForSandboxEntry(raw, "index.aot.ts");
+    expect(normalized).toBe(
+      "aot-order v1\nE index.aot.ts\nM 0 index.aot.ts\nF 0 0 b0 26396947 1:1\n",
+    );
+    expect(() => normalizePgoOrderForSandboxEntry("", "index.aot.ts")).toThrow(StandaloneBunBinaryError);
+    expect(() => normalizePgoOrderForSandboxEntry("aot-order v1\0bad", "index.aot.ts")).toThrow(StandaloneBunBinaryError);
+    expect(() => normalizePgoOrderForSandboxEntry(raw, "../evil.ts")).toThrow(StandaloneBunBinaryError);
+  });
+
+  test("derivePgoOptimizedDeliveryBinary executes 3-pass l3-native-aot PGO feedback loop cleanly", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-pgo-e2e-"));
+    try {
+      const entry = join(dir, "app.ts");
+      await writeFile(
+        entry,
+        [
+          "export interface PgoPayload { readonly ok: boolean; readonly total: number }",
+          "function compute(limit: number): number {",
+          "  let acc = 0;",
+          "  for (let i = 0; i < limit; i += 1) acc += i;",
+          "  return acc;",
+          "}",
+          "const out: PgoPayload = { ok: true, total: compute(100) };",
+          "console.log(JSON.stringify(out));",
+        ].join("\n"),
+        "utf8",
+      );
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: entry,
+        outdir: join(dir, "stage1"),
+        cwd: dir,
+        pureAot: true,
+      });
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(stage1.aotTsSha256).toBeDefined();
+      const savedOrderPath = join(dir, "saved.aot.order");
+      const outBin = join(dir, "app-pgo-bin");
+      const derived = await derivePgoOptimizedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: outBin,
+        tier: "l3-native-aot",
+        saveOrderPath: savedOrderPath,
+      });
+      expect(derived.mode).toBe("aot");
+      expect(derived.pgoOrderSha256).toMatch(/^[a-f0-9]{64}$/u);
+      expect(derived.pgoOrderBytes).toBeGreaterThan(0);
+      expect(derived.pgoRecordedSymbols).toBeGreaterThan(0);
+      expect(derived.savedOrderPath).toBe(savedOrderPath);
+      expect(derived.args).toContain("index.aot.ts");
+      expect(derived.args.some((a) => a.startsWith("--aot-order="))).toBe(true);
+
+      const savedText = await readFile(savedOrderPath, "utf8");
+      expect(savedText).toContain("E index.aot.ts\n");
+      expect(savedText).toContain("M 0 index.aot.ts\n");
+
+      const execRes = spawnSync(derived.outfile, [], { encoding: "utf8" });
+      expect(execRes.status, execRes.stderr).toBe(0);
+      expect(JSON.parse(execRes.stdout.trim())).toEqual({ ok: true, total: 4950 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("bundleStage1AotArtifact deduplicates nested @supacloud/* package copies so index.aot.ts emits cleanly without TS2300", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-aot-dedupe-"));
+    try {
+      const srcDir = join(dir, "app");
+      const hostDir = join(srcDir, "node_modules", "@supacloud", "host");
+      const topContractsDir = join(hostDir, "node_modules", "@supacloud", "contracts");
+      const appDir = join(hostDir, "node_modules", "@supacloud", "app");
+      const nestedContractsDir = join(appDir, "node_modules", "@supacloud", "contracts");
+      await Promise.all([
+        mkdir(join(hostDir, "dist"), { recursive: true }),
+        mkdir(join(topContractsDir, "dist"), { recursive: true }),
+        mkdir(join(appDir, "dist"), { recursive: true }),
+        mkdir(join(nestedContractsDir, "dist"), { recursive: true }),
+      ]);
+
+      await writeFile(
+        join(srcDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            types: [],
+          },
+        }),
+        "utf8",
+      );
+
+      const writeContractsCopy = async (pkgDir: string, version: string, tag: string): Promise<void> => {
+        await writeFile(
+          join(pkgDir, "package.json"),
+          JSON.stringify({
+            name: "@supacloud/contracts",
+            version,
+            type: "module",
+            exports: {
+              ".": { aot: "./dist/index.aot.ts", default: "./dist/index.aot.ts" },
+              "./client": { aot: "./dist/client.aot.ts", default: "./dist/client.aot.ts" },
+            },
+          }),
+          "utf8",
+        );
+        await writeFile(
+          join(pkgDir, "dist", "_aot-contracts.aot.ts"),
+          [
+            "export type ValidationIssue = { readonly path: string; readonly message: string };",
+            `export function makeIssue(path: string, message: string): ValidationIssue { return { path, message: message + ":${tag}" }; }`,
+          ].join("\n"),
+          "utf8",
+        );
+        await writeFile(
+          join(pkgDir, "dist", "index.aot.ts"),
+          'export { makeIssue } from "./_aot-contracts.aot";\nexport type { ValidationIssue } from "./_aot-contracts.aot";\n',
+          "utf8",
+        );
+        await writeFile(
+          join(pkgDir, "dist", "client.aot.ts"),
+          'export { makeIssue } from "./_aot-contracts.aot";\nexport type { ValidationIssue } from "./_aot-contracts.aot";\n',
+          "utf8",
+        );
+      };
+
+      await writeContractsCopy(topContractsDir, "1.0.0", "top");
+      await writeContractsCopy(nestedContractsDir, "1.0.1", "nested");
+
+      await writeFile(
+        join(appDir, "package.json"),
+        JSON.stringify({
+          name: "@supacloud/app",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": { aot: "./dist/index.aot.ts", default: "./dist/index.aot.ts" } },
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(appDir, "dist", "index.aot.ts"),
+        [
+          'import { makeIssue, type ValidationIssue } from "@supacloud/contracts/client";',
+          "export function clientIssue(path: string): ValidationIssue { return makeIssue(path, \"client\"); }",
+        ].join("\n"),
+        "utf8",
+      );
+
+      await writeFile(
+        join(hostDir, "package.json"),
+        JSON.stringify({
+          name: "@supacloud/host",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": { aot: "./dist/index.aot.ts", default: "./dist/index.aot.ts" } },
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(hostDir, "dist", "index.aot.ts"),
+        [
+          'import { makeIssue, type ValidationIssue } from "@supacloud/contracts";',
+          'import { clientIssue } from "@supacloud/app";',
+          "export function collectIssues(): readonly ValidationIssue[] {",
+          '  return [makeIssue("root", "host"), clientIssue("nested")];',
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const entry = join(srcDir, "entry.ts");
+      await writeFile(
+        entry,
+        [
+          'import { collectIssues } from "@supacloud/host";',
+          "console.log(JSON.stringify({ ok: true, issues: collectIssues() }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: entry,
+        outdir: join(dir, "stage1"),
+        cwd: srcDir,
+        pureAot: true,
+      });
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(stage1.aotTsSha256).toBeDefined();
+      const aotText = await readFile(stage1.aotTsPath!, "utf8");
+      const declMatches = aotText.match(/\btype\s+ValidationIssue\s*=/gu) ?? [];
+      expect(declMatches).toHaveLength(1);
+
+      const derived = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: join(dir, "dedupe-aot-bin"),
+        mode: "aot",
+        pureAot: true,
+      });
+      const execRes = spawnSync(derived.outfile, [], { encoding: "utf8" });
+      expect(execRes.status, execRes.stderr).toBe(0);
+      expect(JSON.parse(execRes.stdout.trim())).toEqual({
+        ok: true,
+        issues: [
+          { path: "root", message: "host:top" },
+          { path: "nested", message: "client:top" },
+        ],
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

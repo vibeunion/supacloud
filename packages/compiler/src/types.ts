@@ -3,6 +3,7 @@
  * No runtime reflection or container; all metadata is explicitly represented here and in generated code.
  */
 
+import type { AotDependencyPolicyConfig } from "./aot-compat-lint";
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
 import type { ContractFieldRuleSpec, ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
@@ -1510,6 +1511,8 @@ export interface CompileOptions {
   generateI18n?: boolean;
   /** Emit PII-redacted Office Excel/Word contracts in office-contracts.ts. */
   generateOfficeContracts?: boolean;
+  /** Emit zero-eval monomorphic SQL row and ordinal tuple mappers in sql-mappers.ts from the ZModel data catalog. */
+  generateSqlRowMappers?: boolean;
   /** Embed static TypeBox Code() route validators into application.ts (default: true). */
   generateRouteValidators?: boolean;
   /** Embed static HTTP params/query coercing decoders into application.ts (default: true). */
@@ -1530,6 +1533,8 @@ export interface CompileOptions {
   warnOnAotFallback?: boolean;
   /** Emit error-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
   requireStaticAot?: boolean;
+  /** Third-party dependency AOT compatibility policy (`SC4108`, Roslyn `IL3050` equivalent). */
+  aotDependencies?: AotDependencyPolicyConfig;
 }
 
 export interface EffectCompilerOptions {
@@ -1907,6 +1912,7 @@ export interface CompilerStageCache {
     readonly outboxEventsCode?: string;
     readonly approvalsCode?: string;
     readonly officeContractsCode?: string;
+    readonly sqlMappersCode?: string;
     readonly contractSnapshotJson?: string;
   };
   validators?: {

@@ -388,6 +388,7 @@ export {
   generateModelSchemasFromCatalog,
   generateRestTypesFromCatalog,
   generateSlicesRegistryFromGraph,
+  generateSqlRowMappersFromCatalog,
   generateTypedCommandTxFromCatalog,
   verifyGeneratedModelMatchesZModel,
 } from "./data-catalog-generators";
@@ -587,6 +588,15 @@ export type {
 } from "./contract-codegen";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
+  inspectProjectAotDependencies,
+  lintAotDependencyCompatibility,
+} from "./aot-compat-lint";
+export type {
+  AotDependencyClassification,
+  AotDependencyInspectionEntry,
+  AotDependencyPolicyConfig,
+} from "./aot-compat-lint";
+export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
   extractStaticSqlQueriesFromSource,
   hashSqlQuery,
@@ -732,8 +742,10 @@ export {
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
+  derivePgoOptimizedDeliveryBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
+  normalizePgoOrderForSandboxEntry,
   probeBunToolchainAbi,
   resolveAotDeliveryTier,
 } from "./standalone-binary";
@@ -744,9 +756,12 @@ export type {
   BunRuntimeLibc,
   BunToolchainAttestation,
   DerivedDeliveryBinaryArtifact,
+  PgoDerivedDeliveryBinaryArtifact,
   Stage1AotBundleArtifact,
   Stage1AotBundleOptions,
   Stage2DerivedBinaryOptions,
+  Stage2PgoDeriveOptions,
+  Stage2PgoWarmupContext,
   StandaloneBunBinaryArtifact,
   StandaloneBunBinaryErrorCode,
   StandaloneBunBinaryOptions,

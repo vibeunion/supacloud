@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
 import type { BunPlugin } from "bun";
 import * as ts from "@supacloud/db/typescript";
 
@@ -78,6 +79,180 @@ export function createAotDtsJsOptionalParamsPlugin(): BunPlugin {
           contents: await normalizeUntypedJsOptionalParametersForAotDts(raw, args.path),
           loader: "js",
         };
+      });
+    },
+  };
+}
+
+export interface AotPackageDedupePluginOptions {
+  readonly cwd?: string;
+}
+
+interface ResolvedPackageInfo {
+  readonly root: string;
+  readonly pkg: Readonly<Record<string, unknown>>;
+}
+
+function parseBarePackageName(specifier: string): string | undefined {
+  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("node:") || specifier.startsWith("bun:")) {
+    return undefined;
+  }
+  const parts = specifier.split("/");
+  if (specifier.startsWith("@")) {
+    return parts.length >= 2 && parts[0] && parts[1] ? `${parts[0]}/${parts[1]}` : undefined;
+  }
+  return parts[0] || undefined;
+}
+
+function resolveAotExportTarget(
+  pkg: Readonly<Record<string, unknown>>,
+  pkgRoot: string,
+  specifier: string,
+  pkgName: string,
+): string | undefined {
+  const exportsField = pkg["exports"];
+  if (!exportsField || typeof exportsField !== "object" || Array.isArray(exportsField)) {
+    return undefined;
+  }
+  const subpath = specifier === pkgName ? "." : `./${specifier.slice(pkgName.length + 1)}`;
+  const entry = (exportsField as Readonly<Record<string, unknown>>)[subpath];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    return undefined;
+  }
+  const aotEntry = (entry as Readonly<Record<string, unknown>>)["aot"];
+  let rawTarget: string | undefined;
+  if (typeof aotEntry === "string") {
+    rawTarget = aotEntry;
+  } else if (aotEntry && typeof aotEntry === "object" && !Array.isArray(aotEntry)) {
+    const nested = aotEntry as Readonly<Record<string, unknown>>;
+    if (typeof nested["default"] === "string") {
+      rawTarget = nested["default"];
+    } else if (typeof nested["import"] === "string") {
+      rawTarget = nested["import"];
+    }
+  }
+  if (!rawTarget) return undefined;
+  const abs = resolve(pkgRoot, rawTarget);
+  return existsSync(abs) ? abs : undefined;
+}
+
+/**
+ * Deduplicate nested copies of `@supacloud/*` and `"aot"`-exported packages when Bun emits
+ * Stage-1 `index.aot.ts` (`Bun.build({ conditions: ["aot"], dts: true })`), preventing
+ * `TS2300` duplicate identifier errors from shared internal `.aot.ts` chunks across nested
+ * `node_modules` installs.
+ */
+export function createAotPackageDedupePlugin(options?: AotPackageDedupePluginOptions): BunPlugin {
+  const builtinSet = new Set<string>([
+    "bun",
+    ...builtinModules,
+    ...builtinModules.map((modName) => `node:${modName}`),
+  ]);
+  const pkgCache = new Map<string, ResolvedPackageInfo | null>();
+  const canonicalRootByPkg = new Map<string, ResolvedPackageInfo>();
+  const preferredCwd = options?.cwd;
+
+  const findPackageRootForName = (filePath: string, expectedName: string): ResolvedPackageInfo | null => {
+    const visited: string[] = [];
+    let cur = dirname(filePath);
+    while (true) {
+      const cacheKey = `${expectedName}::${cur}`;
+      if (pkgCache.has(cacheKey)) {
+        const hit = pkgCache.get(cacheKey) ?? null;
+        for (const dir of visited) pkgCache.set(`${expectedName}::${dir}`, hit);
+        return hit;
+      }
+      visited.push(cur);
+      const pkgPath = join(cur, "package.json");
+      if (existsSync(pkgPath)) {
+        try {
+          const parsed: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+          if (
+            parsed
+            && typeof parsed === "object"
+            && !Array.isArray(parsed)
+            && (parsed as Readonly<Record<string, unknown>>)["name"] === expectedName
+          ) {
+            let root = cur;
+            try {
+              root = realpathSync(cur);
+            } catch {
+              root = cur;
+            }
+            const info: ResolvedPackageInfo = {
+              root,
+              pkg: parsed as Readonly<Record<string, unknown>>,
+            };
+            for (const dir of visited) pkgCache.set(`${expectedName}::${dir}`, info);
+            return info;
+          }
+        } catch {
+          // Ignore malformed package.json while walking up.
+        }
+      }
+      const parent = dirname(cur);
+      if (parent === cur) {
+        for (const dir of visited) pkgCache.set(`${expectedName}::${dir}`, null);
+        return null;
+      }
+      cur = parent;
+    }
+  };
+
+  return {
+    name: "supacloud-aot-package-dedupe",
+    setup(build) {
+      build.onResolve({ filter: /^[^./]/ }, (args) => {
+        if (args.namespace && args.namespace !== "file") return undefined;
+        const pkgName = parseBarePackageName(args.path);
+        if (!pkgName || builtinSet.has(args.path) || builtinSet.has(pkgName)) {
+          return undefined;
+        }
+        const importerDir = args.importer ? dirname(args.importer) : (preferredCwd ?? process.cwd());
+        let resolved: string | undefined;
+        if (preferredCwd !== undefined && pkgName.startsWith("@supacloud/")) {
+          try {
+            resolved = Bun.resolveSync(args.path, preferredCwd);
+          } catch {
+            resolved = undefined;
+          }
+        }
+        if (resolved === undefined) {
+          try {
+            resolved = Bun.resolveSync(args.path, importerDir);
+          } catch {
+            return undefined;
+          }
+        }
+        if (!resolved.startsWith("/") && !/^[A-Za-z]:[\\/]/u.test(resolved)) {
+          return undefined;
+        }
+        const info = findPackageRootForName(resolved, pkgName);
+        if (!info) return undefined;
+        const isFirstParty = pkgName.startsWith("@supacloud/");
+        const resolvedAot = resolveAotExportTarget(info.pkg, info.root, args.path, pkgName);
+        if (!isFirstParty && resolvedAot === undefined) {
+          return undefined;
+        }
+        const version = typeof info.pkg["version"] === "string" ? info.pkg["version"] : "";
+        const pkgKey = isFirstParty ? pkgName : `${pkgName}@${version}`;
+        let canonical = canonicalRootByPkg.get(pkgKey);
+        if (!canonical) {
+          canonical = info;
+          canonicalRootByPkg.set(pkgKey, canonical);
+        }
+        const canonicalAot = resolveAotExportTarget(canonical.pkg, canonical.root, args.path, pkgName);
+        if (canonicalAot !== undefined) {
+          return { path: canonicalAot };
+        }
+        const rel = relative(info.root, resolved);
+        if (rel && !rel.startsWith("..")) {
+          const mapped = join(canonical.root, rel);
+          if (existsSync(mapped)) {
+            return { path: mapped };
+          }
+        }
+        return { path: resolved };
       });
     },
   };

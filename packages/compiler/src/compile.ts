@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { access, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeProject } from "./analyze";
+import { lintAotDependencyCompatibility } from "./aot-compat-lint";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
 import { mergeLoweredFabricsIntoOptions } from "./config";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
@@ -514,6 +515,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
+  diagnostics.push(...(await lintAotDependencyCompatibility({ graph, options })));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
@@ -573,6 +575,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "api-smoke.ts": rendered.apiSmokeCode,
       "i18n.ts": rendered.i18nCode,
       "office-contracts.ts": rendered.officeContractsCode,
+      "sql-mappers.ts": rendered.sqlMappersCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
@@ -724,6 +727,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
+  diagnostics.push(...(await lintAotDependencyCompatibility({ graph, options })));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
@@ -783,6 +787,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "api-smoke.ts": rendered.apiSmokeCode,
       "i18n.ts": rendered.i18nCode,
       "office-contracts.ts": rendered.officeContractsCode,
+      "sql-mappers.ts": rendered.sqlMappersCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
@@ -909,6 +914,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.officeContractsCode) {
     expectedFiles["office-contracts.ts"] = rendered.officeContractsCode;
+  }
+  if (rendered.sqlMappersCode) {
+    expectedFiles["sql-mappers.ts"] = rendered.sqlMappersCode;
   }
 
   const mismatchResults = await Promise.all(

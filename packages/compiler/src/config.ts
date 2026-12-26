@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertGraphqlOptions } from "./graphql-options";
 import { assertDatabaseGovernance } from "./database-governance";
+import type { AotDependencyPolicyConfig } from "./aot-compat-lint";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type { ContractValidatorSpec } from "./contract-codegen";
@@ -98,6 +99,8 @@ export interface SupaCloudConfig {
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  /** Emit zero-eval monomorphic SQL row and ordinal tuple mappers in sql-mappers.ts from the ZModel data catalog. */
+  generateSqlRowMappers?: boolean;
   /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
   aotProfile?: AotGovernanceProfile;
   pureAot?: boolean;
@@ -109,6 +112,8 @@ export interface SupaCloudConfig {
   generateValidators?: boolean;
   warnOnAotFallback?: boolean;
   requireStaticAot?: boolean;
+  /** Third-party dependency AOT compatibility policy (`SC4108`, Roslyn `IL3050` equivalent). */
+  aotDependencies?: AotDependencyPolicyConfig;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -140,9 +145,9 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
-  | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
+  | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts" | "generateSqlRowMappers"
   | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
-  | "warnOnAotFallback" | "requireStaticAot"
+  | "warnOnAotFallback" | "requireStaticAot" | "aotDependencies"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
   | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
 >> & {
@@ -1185,6 +1190,7 @@ function validateGovernanceConfig(config: {
   generateApiSmoke?: unknown;
   generateI18n?: unknown;
   generateOfficeContracts?: unknown;
+  generateSqlRowMappers?: unknown;
   aotProfile?: unknown;
   pureAot?: unknown;
   hostTarget?: unknown;
@@ -1195,6 +1201,7 @@ function validateGovernanceConfig(config: {
   generateValidators?: unknown;
   warnOnAotFallback?: unknown;
   requireStaticAot?: unknown;
+  aotDependencies?: unknown;
   standaloneClientTypes?: unknown;
   generateWebMcp?: unknown;
   webMcp?: unknown;
@@ -1253,8 +1260,19 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts string arrays exclude and allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "strictExplicitAspectOrder", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateSqlRowMappers", "pureAot", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+  }
+  if (config.aotDependencies !== undefined) {
+    if (!isRecord(config.aotDependencies)
+      || Object.keys(config.aotDependencies).some((key) =>
+        !["requireExplicitCompat", "allow", "forbid"].includes(key))
+      || (config.aotDependencies["requireExplicitCompat"] !== undefined
+        && typeof config.aotDependencies["requireExplicitCompat"] !== "boolean")
+      || (config.aotDependencies["allow"] !== undefined && !isStrings(config.aotDependencies["allow"]))
+      || (config.aotDependencies["forbid"] !== undefined && !isStrings(config.aotDependencies["forbid"]))) {
+      throw new Error("aotDependencies accepts optional boolean requireExplicitCompat and string arrays allow/forbid.");
+    }
   }
   if (config.webMcp !== undefined) {
     if (!isRecord(config.webMcp)
@@ -2226,6 +2244,7 @@ export function resolveSupacloudConfig(
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  generateSqlRowMappers?: boolean;
   aotProfile?: AotGovernanceProfile;
   pureAot?: boolean;
   hostTarget?: CompilerHostTarget;
@@ -2236,6 +2255,7 @@ export function resolveSupacloudConfig(
   generateValidators?: boolean;
   warnOnAotFallback?: boolean;
   requireStaticAot?: boolean;
+  aotDependencies?: AotDependencyPolicyConfig;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -2302,6 +2322,7 @@ export function resolveSupacloudConfig(
     ...(resolved.generateApiSmoke === undefined ? {} : { generateApiSmoke: resolved.generateApiSmoke }),
     ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
     ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
+    ...(resolved.generateSqlRowMappers === undefined ? {} : { generateSqlRowMappers: resolved.generateSqlRowMappers }),
     ...(resolved.aotProfile === undefined ? {} : { aotProfile: resolved.aotProfile }),
     ...(resolved.pureAot === undefined ? {} : { pureAot: resolved.pureAot }),
     ...(resolved.hostTarget === undefined ? {} : { hostTarget: resolved.hostTarget }),
@@ -2312,6 +2333,7 @@ export function resolveSupacloudConfig(
     ...(resolved.generateValidators === undefined ? {} : { generateValidators: resolved.generateValidators }),
     ...(resolved.warnOnAotFallback === undefined ? {} : { warnOnAotFallback: resolved.warnOnAotFallback }),
     ...(resolved.requireStaticAot === undefined ? {} : { requireStaticAot: resolved.requireStaticAot }),
+    ...(resolved.aotDependencies === undefined ? {} : { aotDependencies: resolved.aotDependencies }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,

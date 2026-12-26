@@ -11,6 +11,7 @@ import { arch as hostArch, platform as hostPlatform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   createAotDtsJsOptionalParamsPlugin,
+  createAotPackageDedupePlugin,
   synthesizeSelfContainedAotTsTypeStubs,
 } from "./aot-dts-helpers";
 import {
@@ -779,14 +780,17 @@ export async function compileDerivedDeliveryBinary(
       const list = (typeof rawOrder === "string" ? [rawOrder] : [...rawOrder])
         .map((item) => item.trim())
         .filter((item) => item.length > 0);
-      const stagedPaths: string[] = [];
+      const stagedNames: string[] = [];
       for (let idx = 0; idx < list.length; idx += 1) {
         const orderBytes = await readFile(resolve(list[idx]!));
-        const dest = join(sandboxWorkDir, `${prefix}-${String(idx)}.order`);
-        await writeFile(dest, orderBytes);
-        stagedPaths.push(dest);
+        const orderText = new TextDecoder("utf-8", { fatal: true }).decode(orderBytes);
+        const normalized = normalizePgoOrderForSandboxEntry(orderText, sandboxEntryFilename);
+        const name = `${prefix}-${String(idx)}.order`;
+        const dest = join(sandboxWorkDir, name);
+        await writeFile(dest, normalized, "utf8");
+        stagedNames.push(name);
       }
-      return stagedPaths;
+      return stagedNames;
     };
 
     const stagedBytecodeOrders = mode === "bytecode"
@@ -799,7 +803,7 @@ export async function compileDerivedDeliveryBinary(
     const args: string[] = [
       "--no-env-file",
       "build",
-      sandboxEntry,
+      sandboxEntryFilename,
       "--compile",
       "--no-compile-autoload-dotenv",
       "--no-compile-autoload-bunfig",
@@ -921,6 +925,266 @@ export async function compileDerivedDeliveryBinary(
   }
 }
 
+const MAX_PGO_ORDER_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Normalizes a Bun 1.5 `aot-order` or `bytecode-order` file so absolute sandbox
+ * paths recorded during Pass 2 (`E /tmp/.../index.aot.ts`, `M 0 /tmp/.../index.aot.ts`)
+ * become portable relative entries (`E index.aot.ts`, `M 0 index.aot.ts`) valid across
+ * distinct Stage-2 sandboxes and target hosts.
+ */
+export function normalizePgoOrderForSandboxEntry(rawOrderText: string, entryFilename: string): string {
+  const byteLen = Buffer.byteLength(rawOrderText, "utf8");
+  if (byteLen === 0 || byteLen > MAX_PGO_ORDER_BYTES) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      `PGO order profile size (${String(byteLen)} bytes) must be between 1 and ${String(MAX_PGO_ORDER_BYTES)} bytes.`,
+    );
+  }
+  if (rawOrderText.includes("\0")) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      "PGO order profile contains forbidden NUL bytes.",
+    );
+  }
+  const cleanEntry = entryFilename.trim();
+  if (!cleanEntry || cleanEntry.includes("/") || cleanEntry.includes("\\") || cleanEntry.includes("..")) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      `Invalid Stage-2 sandbox entry filename for PGO normalization: '${entryFilename}'.`,
+    );
+  }
+  const lines = rawOrderText.replaceAll("\r\n", "\n").split("\n");
+  let sawContent = false;
+  const normalized = lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return "";
+    sawContent = true;
+    const entryMatch = /^E\s+(\S+)$/u.exec(trimmed);
+    if (entryMatch) {
+      return `E ${cleanEntry}`;
+    }
+    const modMatch = /^M\s+(\d+)\s+(\S+)(.*)$/u.exec(trimmed);
+    if (modMatch) {
+      const modIdx = modMatch[1]!;
+      const rawPath = modMatch[2]!;
+      const suffix = modMatch[3] ?? "";
+      const normPath = rawPath.replaceAll("\\", "/");
+      const base = normPath.slice(normPath.lastIndexOf("/") + 1);
+      if (
+        modIdx === "0"
+        || base === cleanEntry
+        || base === "index.aot.ts"
+        || base === "index.ts"
+        || base === "index.js"
+      ) {
+        return `M ${modIdx} ${cleanEntry}${suffix}`;
+      }
+    }
+    return line;
+  });
+  if (!sawContent) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      "PGO order profile is empty after trimming whitespace.",
+    );
+  }
+  const out = normalized.join("\n");
+  return out.endsWith("\n") ? out : `${out}\n`;
+}
+
+export interface Stage2PgoWarmupContext {
+  readonly instrumentedBinaryPath: string;
+  readonly orderEnv: Readonly<Record<string, string>>;
+  readonly orderFilePath: string;
+}
+
+export interface Stage2PgoDeriveOptions extends Stage2DerivedBinaryOptions {
+  /**
+   * Optional custom warmup callback executed against the instrumented Pass-1 binary.
+   * Pass `ctx.orderEnv` into the spawned process environment so Bun flushes the recorded
+   * `.order` profile to `ctx.orderFilePath` upon clean shutdown (`exit 0` or graceful `SIGTERM`).
+   */
+  readonly warmupProbe?: (ctx: Stage2PgoWarmupContext) => Promise<void>;
+  /** Command-line arguments passed when spawning the default warmup subprocess probe. */
+  readonly probeArgs?: readonly string[];
+  /** Additional non-secret environment variables passed to the default warmup subprocess probe. */
+  readonly probeEnv?: Readonly<Record<string, string>>;
+  /** Hard wall-clock timeout in milliseconds for the default warmup probe (default: `30_000`). */
+  readonly probeTimeoutMs?: number;
+  /** Optional path where the normalized portable `.order` file is saved for Stage-1 reuse (`bundle/pgo.*.order`). */
+  readonly saveOrderPath?: string;
+}
+
+export interface PgoDerivedDeliveryBinaryArtifact extends DerivedDeliveryBinaryArtifact {
+  readonly pgoOrderSha256: string;
+  readonly pgoOrderBytes: number;
+  readonly pgoRecordedSymbols: number;
+  readonly savedOrderPath?: string;
+}
+
+function countRecordedOrderSymbols(normalizedOrder: string): number {
+  const lines = normalizedOrder.split("\n").map((l) => l.trim()).filter(Boolean);
+  const fnLines = lines.filter((l) => l.startsWith("F ") || l.startsWith("S "));
+  return fnLines.length > 0 ? fnLines.length : lines.length;
+}
+
+/**
+ * Automated 3-pass Stage-2 Static PGO (`.mibc` equivalent) closed loop:
+ * 1. Derives an instrumented Stage-2 binary (`--aot-record-order` for `aot`, standard `--bytecode` for `bytecode`).
+ * 2. Executes a bounded warmup probe with `BUN_AOT_ORDER_OUT` / `BUN_BYTECODE_ORDER_OUT`.
+ * 3. Normalizes recorded entry paths for portability, optionally saves to `saveOrderPath`,
+ *    and derives the final PGO-optimized Stage-2 binary using `--aot-order` / `--bytecode-order`.
+ */
+export async function derivePgoOptimizedDeliveryBinary(
+  options: Stage2PgoDeriveOptions,
+): Promise<PgoDerivedDeliveryBinaryArtifact> {
+  const resolvedTier = resolveEffectiveTierSettings({
+    ...options,
+    verifyZeroEval: true,
+  });
+  const mode: StandaloneBunCompileMode = resolvedTier.mode;
+  const {
+    aotOrder: _ignoredAotOrder,
+    bytecodeOrder: _ignoredBytecodeOrder,
+    ...baseOptions
+  } = options;
+  void _ignoredAotOrder;
+  void _ignoredBytecodeOrder;
+  const sourceBundlePath = resolve(options.bundlePath);
+  const sandboxEntryFilename = /\.aot\.ts$/iu.test(sourceBundlePath)
+    ? "index.aot.ts"
+    : /\.[cm]?ts$/iu.test(sourceBundlePath)
+      ? "index.ts"
+      : "index.js";
+
+  const pgoWorkDir = await mkdtemp(join(tmpdir(), "supacloud-stage2-pgo-"));
+  const instrumentedBinaryPath = join(
+    pgoWorkDir,
+    process.platform === "win32" ? "instrumented.exe" : "instrumented-bin",
+  );
+  const rawOrderPath = join(pgoWorkDir, `raw-${mode}.order`);
+  const normalizedOrderPath = join(pgoWorkDir, `normalized-${mode}.order`);
+  const orderEnvKey = mode === "aot" ? "BUN_AOT_ORDER_OUT" : "BUN_BYTECODE_ORDER_OUT";
+  const orderEnv: Readonly<Record<string, string>> = { [orderEnvKey]: rawOrderPath };
+
+  try {
+    // Pass 1: derive instrumented Stage-2 executable
+    await compileDerivedDeliveryBinary({
+      ...baseOptions,
+      outfile: instrumentedBinaryPath,
+      aotRecordOrder: mode === "aot",
+    });
+
+    // Pass 2: execute bounded warmup probe to record hot execution order
+    if (options.warmupProbe) {
+      await options.warmupProbe({
+        instrumentedBinaryPath,
+        orderEnv,
+        orderFilePath: rawOrderPath,
+      });
+    } else {
+      const probeTimeoutMs = options.probeTimeoutMs ?? 30_000;
+      const probeEnv: Record<string, string> = {
+        DO_NOT_TRACK: "1",
+        ...(process.env["PATH"] ? { PATH: process.env["PATH"] } : {}),
+        ...(process.env["HOME"] ? { HOME: process.env["HOME"] } : {}),
+        ...(process.env["TMPDIR"] ? { TMPDIR: process.env["TMPDIR"] } : {}),
+        ...(options.probeEnv ?? {}),
+        ...orderEnv,
+      };
+      const child = Bun.spawn([instrumentedBinaryPath, ...(options.probeArgs ?? [])], {
+        cwd: pgoWorkDir,
+        env: probeEnv,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, probeTimeoutMs);
+      let stdout = "";
+      let stderr = "";
+      let exitCode: number;
+      try {
+        [stdout, stderr, exitCode] = await Promise.all([
+          typeof child.stdout === "number" || !child.stdout ? Promise.resolve("") : new Response(child.stdout).text(),
+          typeof child.stderr === "number" || !child.stderr ? Promise.resolve("") : new Response(child.stderr).text(),
+          child.exited,
+        ]);
+      } finally {
+        clearTimeout(timer);
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+          await child.exited;
+        }
+      }
+      if (timedOut) {
+        throw new StandaloneBunBinaryError(
+          "STAGE2_COMPILE_TIMEOUT",
+          `Stage-2 PGO warmup probe exceeded ${String(probeTimeoutMs)}ms timeout.`,
+        );
+      }
+      if (exitCode !== 0) {
+        throw new StandaloneBunBinaryError(
+          "STAGE2_COMPILE_FAILED",
+          `Stage-2 PGO warmup probe failed (exit ${String(exitCode)}):\n${(stderr || stdout).trim()}`,
+        );
+      }
+    }
+
+    if (!existsSync(rawOrderPath)) {
+      throw new StandaloneBunBinaryError(
+        "STAGE2_COMPILE_FAILED",
+        `Stage-2 PGO warmup probe did not write expected order file via ${orderEnvKey}.`,
+      );
+    }
+    const rawOrderBytes = await readFile(rawOrderPath);
+    const rawOrderText = new TextDecoder("utf-8", { fatal: true }).decode(rawOrderBytes);
+    const normalizedOrderText = normalizePgoOrderForSandboxEntry(rawOrderText, sandboxEntryFilename);
+    const normalizedOrderBytes = Buffer.from(normalizedOrderText, "utf8");
+    const pgoOrderSha256 = createHash("sha256").update(normalizedOrderBytes).digest("hex");
+    const pgoRecordedSymbols = countRecordedOrderSymbols(normalizedOrderText);
+    await writeFile(normalizedOrderPath, normalizedOrderBytes);
+
+    let savedOrderPath: string | undefined;
+    if (options.saveOrderPath) {
+      const targetSavePath = resolve(options.saveOrderPath);
+      await mkdir(dirname(targetSavePath), { recursive: true });
+      const tmpSave = `${targetSavePath}.tmp-${String(process.pid)}-${Math.random().toString(36).slice(2)}`;
+      try {
+        await writeFile(tmpSave, normalizedOrderBytes);
+        await rename(tmpSave, targetSavePath);
+      } catch (err) {
+        await rm(tmpSave, { force: true }).catch(() => undefined);
+        throw err;
+      }
+      savedOrderPath = targetSavePath;
+    }
+
+    // Pass 3: derive final PGO-optimized Stage-2 executable using normalized portable order
+    const finalDerived = await compileDerivedDeliveryBinary({
+      ...baseOptions,
+      aotRecordOrder: false,
+      ...(mode === "aot"
+        ? { aotOrder: normalizedOrderPath }
+        : { bytecodeOrder: normalizedOrderPath }),
+    });
+
+    return {
+      ...finalDerived,
+      pgoOrderSha256,
+      pgoOrderBytes: normalizedOrderBytes.byteLength,
+      pgoRecordedSymbols,
+      ...(savedOrderPath === undefined ? {} : { savedOrderPath }),
+    };
+  } finally {
+    await rm(pgoWorkDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 
 /**
  * Build a self-contained Stage-1 delivery bundle (`index.js` plus type-preserving
@@ -1008,7 +1272,7 @@ export async function bundleStage1AotArtifact(
       dts: true,
       ...(existsSync(cwdTsconfig) ? { tsconfig: cwdTsconfig } : {}),
       define: effectiveDefines,
-      plugins: [createAotDtsJsOptionalParamsPlugin()],
+      plugins: [createAotPackageDedupePlugin({ cwd }), createAotDtsJsOptionalParamsPlugin()],
       metafile: true,
       throw: false,
     });

@@ -90,6 +90,12 @@ export const DeliveryOptionsSchema = Type.Object({
       source: DeliveryFilePathSchema,
       path: DeliveryFilePathSchema,
     }, objectOptions))),
+    /** Optional portable Stage-1 PGO order profiles copied into bundle/pgo.*.order for Stage-2 derivation. */
+    pgoOrders: Type.Optional(Type.Array(Type.Object({
+      target: Type.String({ pattern: "^[a-z][a-z0-9-]{0,62}$" }),
+      aotOrderSource: Type.Optional(DeliveryFilePathSchema),
+      bytecodeOrderSource: Type.Optional(DeliveryFilePathSchema),
+    }, objectOptions))),
   }, objectOptions)),
 }, objectOptions);
 
@@ -244,6 +250,11 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
     || new Set(migrations.map(item => item.source)).size !== migrations.length
     || migrations.some(item => BigInt(item.version) > 9_223_372_036_854_775_807n
       || !/\.sql$/i.test(item.source) || item.source.split("/").includes("node_modules"))) {
+    throw new DeliveryConfigurationError();
+  }
+  const pgoOrders = value.build?.pgoOrders ?? [];
+  if (new Set(pgoOrders.map(item => item.target)).size !== pgoOrders.length
+    || pgoOrders.some(item => item.aotOrderSource === undefined && item.bytecodeOrderSource === undefined)) {
     throw new DeliveryConfigurationError();
   }
   const normalizedTargets = value.targets?.map((target) => {

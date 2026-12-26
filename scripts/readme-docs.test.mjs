@@ -176,3 +176,35 @@ test('Spanish synchronization is complete and explicitly identified', () => {
   assert.match(text,/English, Simplified Chinese and Spanish homepages are synchronized/);
   assert.doesNotMatch(text,/issue #1504/);
 });
+test('framework benchmark SVG expands dynamically for 10 adapters including aspnet-aot', () => {
+  const repo = mkdtempSync(resolve(tmpdir(),'supacloud-bench-10-'));
+  try {
+    mkdirSync(resolve(repo,'docs/benchmarks'),{recursive:true});
+    const baseSnapshot = JSON.parse(read(benchmarkSnapshotRelPath));
+    baseSnapshot.adapters.push({
+      id: 'aspnet-aot',
+      shortLabel: 'ASP.NET Core Native AOT',
+      runtimeLabel: '.NET 10.0 NativeAOT (Kestrel)',
+      validation: 'System.Text.Json SourceGen + RDG',
+      isSupaCloud: false,
+    });
+    baseSnapshot.scenarios['json-body']['aspnet-aot'] = { rps: 50000, p50Ms: 0.9, p95Ms: 1.8, p99Ms: 2.5, errors: 0 };
+    writeFileSync(resolve(repo,benchmarkSnapshotRelPath),JSON.stringify(baseSnapshot,null,2));
+    const svg = renderDiagram('framework-benchmark','en',labels,repo);
+    assert.match(svg,/height="950"/);
+    const cards = [...svg.matchAll(/<rect data-card="1" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) }));
+    assert.equal(cards[0].h, 478);
+    assert.equal(cards[1].y, 678);
+    assert.equal(cards[2].y, 678);
+    for (const tm of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" class="[^"]+">([\s\S]*?)<\/text>/g)) {
+      const tx = Number(tm[1]);
+      const ty = Number(tm[2]);
+      for (const c of cards) {
+        if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) {
+          assert.ok(ty <= c.y + c.h - 12, `vertical overflow (${ty} > ${c.y + c.h - 12})`);
+        }
+      }
+    }
+  } finally { rmSync(repo,{recursive:true,force:true}); }
+});

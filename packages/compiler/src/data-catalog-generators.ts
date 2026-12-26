@@ -1388,3 +1388,270 @@ export function generateSlicesRegistryFromGraph(
   lines.push("");
   return lines.join("\n");
 }
+
+function toPascalIdentifier(raw: string): string {
+  const parts = raw.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const joined = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("");
+  return joined.length === 0 ? "Model" : /^\d/.test(joined) ? `M${joined}` : joined;
+}
+
+function toUpperSnakeIdentifier(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toUpperCase() || "MODEL";
+}
+
+function quotePgIdentifier(ident: string): string {
+  return `"${ident.replaceAll('"', '""')}"`;
+}
+
+function catalogFieldSqlTsType(field: CatalogField, enumNames: ReadonlySet<string>): string {
+  let base: string;
+  if (field.kind === "enum" && enumNames.has(field.typeName)) {
+    base = `${toPascalIdentifier(field.typeName)}SqlEnum`;
+  } else if (field.kind === "unsupported") {
+    base = "unknown";
+  } else {
+    switch (field.typeName) {
+      case "String":
+      case "BigInt":
+      case "Decimal":
+      case "DateTime":
+        base = "string";
+        break;
+      case "Bytes":
+        base = "Uint8Array | string";
+        break;
+      case "Int":
+      case "Float":
+        base = "number";
+        break;
+      case "Boolean":
+        base = "boolean";
+        break;
+      case "Json":
+        base = "SqlJsonValue";
+        break;
+      default:
+        base = "unknown";
+        break;
+    }
+  }
+  const typed = field.array ? `readonly (${base})[]` : base;
+  return field.optional ? `${typed} | null` : typed;
+}
+
+function catalogFieldNormalizeExpr(rawExpr: string, field: CatalogField): string {
+  if (field.array) return rawExpr;
+  switch (field.typeName) {
+    case "DateTime":
+      return `${rawExpr} instanceof Date && !Number.isNaN(${rawExpr}.getTime()) ? ${rawExpr}.toISOString() : ${rawExpr}`;
+    case "BigInt":
+      return `typeof ${rawExpr} === "bigint" || (typeof ${rawExpr} === "number" && Number.isSafeInteger(${rawExpr})) ? String(${rawExpr}) : ${rawExpr}`;
+    case "Decimal":
+      return `typeof ${rawExpr} === "bigint" || (typeof ${rawExpr} === "number" && Number.isFinite(${rawExpr})) ? String(${rawExpr}) : ${rawExpr}`;
+    default:
+      return rawExpr;
+  }
+}
+
+function catalogFieldScalarGuardExpr(
+  valueExpr: string,
+  field: CatalogField,
+  enumSetNameByType: ReadonlyMap<string, string>,
+): string {
+  if (field.kind === "enum") {
+    const setName = enumSetNameByType.get(field.typeName);
+    return setName ? `(typeof ${valueExpr} === "string" && ${setName}.has(${valueExpr}))` : `typeof ${valueExpr} === "string"`;
+  }
+  if (field.kind === "unsupported") return "true";
+  switch (field.typeName) {
+    case "String":
+    case "BigInt":
+    case "Decimal":
+    case "DateTime":
+      return `typeof ${valueExpr} === "string"`;
+    case "Bytes":
+      return `(typeof ${valueExpr} === "string" || ${valueExpr} instanceof Uint8Array)`;
+    case "Int":
+    case "Float":
+      return `(typeof ${valueExpr} === "number" && Number.isFinite(${valueExpr}))`;
+    case "Boolean":
+      return `typeof ${valueExpr} === "boolean"`;
+    case "Json":
+    default:
+      return "true";
+  }
+}
+
+function catalogFieldGuardExpr(
+  valueExpr: string,
+  field: CatalogField,
+  enumSetNameByType: ReadonlyMap<string, string>,
+): string {
+  const baseCheck = field.array
+    ? `(Array.isArray(${valueExpr}) && ${valueExpr}.every((item) => ${catalogFieldScalarGuardExpr("item", field, enumSetNameByType)}))`
+    : catalogFieldScalarGuardExpr(valueExpr, field, enumSetNameByType);
+  if (baseCheck === "true") return "true";
+  return field.optional ? `(${valueExpr} === null || ${baseCheck})` : baseCheck;
+}
+
+/**
+ * Generates zero-eval, monomorphic static SQL row and ordinal tuple mappers
+ * (`Dapper.AOT` / EF Core AOT compiled-model equivalent) directly from a
+ * compiled ZenStack `DataCatalogDocument`, preserving flat `.aot.ts`-friendly
+ * TypeScript `interface` declarations and snake_case -> camelCase field mapping.
+ */
+export function generateSqlRowMappersFromCatalog(document: DataCatalogDocument): string {
+  const enumNames = new Set(document.enums.map((entry) => entry.name));
+  const activeModels = document.models
+    .filter((model) => !model.ignored)
+    .sort((a, b) => a.schema.localeCompare(b.schema) || a.name.localeCompare(b.name));
+
+  const modelNameCounts = new Map<string, number>();
+  for (const model of activeModels) {
+    modelNameCounts.set(model.name, (modelNameCounts.get(model.name) ?? 0) + 1);
+  }
+
+  let usesJson = false;
+  const usedEnums = new Set<string>();
+  for (const model of activeModels) {
+    for (const field of model.fields) {
+      if (field.ignored || field.kind === "relation") continue;
+      if (field.typeName === "Json") usesJson = true;
+      if (field.kind === "enum" && enumNames.has(field.typeName)) {
+        usedEnums.add(field.typeName);
+      }
+    }
+  }
+
+  const lines: string[] = [
+    "// GENERATED BY @supacloud/compiler from data-catalog.json — zero-eval monomorphic SQL row mappers.",
+    "",
+  ];
+
+  if (usesJson) {
+    lines.push("export type SqlJsonValue =");
+    lines.push("  | string");
+    lines.push("  | number");
+    lines.push("  | boolean");
+    lines.push("  | null");
+    lines.push("  | { readonly [key: string]: SqlJsonValue | undefined }");
+    lines.push("  | readonly SqlJsonValue[];");
+    lines.push("");
+  }
+
+  const enumSetNameByType = new Map<string, string>();
+  const sortedEnumDefs = document.enums
+    .filter((entry) => usedEnums.has(entry.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const enumDef of sortedEnumDefs) {
+    const pascal = toPascalIdentifier(enumDef.name);
+    const setName = `SQL_ENUM_${toUpperSnakeIdentifier(enumDef.name)}`;
+    enumSetNameByType.set(enumDef.name, setName);
+    const union = enumDef.values.map((v) => JSON.stringify(v.value)).join(" | ");
+    lines.push(`export type ${pascal}SqlEnum = ${union};`);
+    lines.push(`const ${setName}: ReadonlySet<string> = new Set([${enumDef.values.map((v) => JSON.stringify(v.value)).join(", ")}]);`);
+  }
+  if (sortedEnumDefs.length > 0) lines.push("");
+
+  for (const model of activeModels) {
+    const hasCollision = (modelNameCounts.get(model.name) ?? 0) > 1;
+    const baseName = hasCollision
+      ? `${toPascalIdentifier(model.schema)}${toPascalIdentifier(model.name)}`
+      : toPascalIdentifier(model.name);
+    const constPrefix = toUpperSnakeIdentifier(baseName);
+    const columns = model.fields.filter((field) => !field.ignored && field.kind !== "relation");
+    const sqlRowInterface = `${baseName}SqlRow`;
+    const mappedRowInterface = `${baseName}MappedRow`;
+
+    lines.push(`export interface ${sqlRowInterface} {`);
+    for (const field of columns) {
+      lines.push(`  readonly ${JSON.stringify(field.column)}: ${catalogFieldSqlTsType(field, enumNames)};`);
+    }
+    lines.push("}");
+    lines.push("");
+
+    lines.push(`export interface ${mappedRowInterface} {`);
+    for (const field of columns) {
+      lines.push(`  readonly ${JSON.stringify(field.name)}: ${catalogFieldSqlTsType(field, enumNames)};`);
+    }
+    lines.push("}");
+    lines.push("");
+
+    lines.push(
+      `export const ${constPrefix}_SQL_COLUMNS: readonly string[] = Object.freeze([${columns.map((field) => JSON.stringify(field.column)).join(", ")}]);`,
+    );
+    lines.push(
+      `export const ${constPrefix}_SQL_SELECT_LIST = ${JSON.stringify(columns.map((field) => quotePgIdentifier(field.column)).join(", "))};`,
+    );
+    lines.push("");
+
+    const buildBody = (sourceMode: "object" | "tuple"): string[] => {
+      if (columns.length === 0) {
+        return [`  return {};`];
+      }
+      const body: string[] = [];
+      const litFields: string[] = [];
+      columns.forEach((field, idx) => {
+        const colKey = JSON.stringify(field.column);
+        const tsKey = JSON.stringify(field.name);
+        const rawVar = `raw_${idx}`;
+        const valVar = `v_${idx}`;
+        const readExpr = sourceMode === "object" ? `rec[${colKey}]` : `tuple[${idx}]`;
+        body.push(`  const ${rawVar} = ${readExpr};`);
+        body.push(`  const ${valVar} = ${catalogFieldNormalizeExpr(rawVar, field)};`);
+        const guardExpr = catalogFieldGuardExpr(valVar, field, enumSetNameByType);
+        if (guardExpr !== "true") {
+          body.push(
+            `  if (!(${guardExpr})) { throw new TypeError(${JSON.stringify(`Invalid column ${field.column} for model ${baseName}.`)}); }`,
+          );
+        }
+        litFields.push(`${tsKey}: ${valVar} as ${mappedRowInterface}[${tsKey}]`);
+      });
+      body.push(`  return { ${litFields.join(", ")} };`);
+      return body;
+    };
+
+    lines.push(`export function decode${baseName}SqlRow(row: unknown): ${mappedRowInterface} {`);
+    lines.push(`  if (typeof row !== "object" || row === null || Array.isArray(row)) {`);
+    lines.push(`    throw new TypeError(${JSON.stringify(`Expected object row for model ${baseName}.`)});`);
+    lines.push("  }");
+    if (columns.length > 0) {
+      lines.push("  const rec = row as Record<string, unknown>;");
+    }
+    lines.push(...buildBody("object"));
+    lines.push("}");
+    lines.push("");
+
+    lines.push(`export function decode${baseName}TupleRow(tuple: readonly unknown[]): ${mappedRowInterface} {`);
+    lines.push(`  if (!Array.isArray(tuple) || tuple.length < ${columns.length}) {`);
+    lines.push(`    throw new TypeError(${JSON.stringify(`Expected tuple row of length >= ${columns.length} for model ${baseName}.`)});`);
+    lines.push("  }");
+    lines.push(...buildBody("tuple"));
+    lines.push("}");
+    lines.push("");
+
+    lines.push(`export function decode${baseName}SqlRows(rows: readonly unknown[]): ${mappedRowInterface}[] {`);
+    lines.push(`  const out = new Array<${mappedRowInterface}>(rows.length);`);
+    lines.push("  for (let i = 0; i < rows.length; i += 1) {");
+    lines.push(`    out[i] = decode${baseName}SqlRow(rows[i]);`);
+    lines.push("  }");
+    lines.push("  return out;");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(`export function decode${baseName}TupleRows(rows: readonly (readonly unknown[])[]): ${mappedRowInterface}[] {`);
+    lines.push(`  const out = new Array<${mappedRowInterface}>(rows.length);`);
+    lines.push("  for (let i = 0; i < rows.length; i += 1) {");
+    lines.push(`    out[i] = decode${baseName}TupleRow(rows[i]!);`);
+    lines.push("  }");
+    lines.push("  return out;");
+    lines.push("}");
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
