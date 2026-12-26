@@ -1286,6 +1286,11 @@ function countRecordedOrderSymbols(normalizedOrder: string): number {
   return fnLines.length > 0 ? fnLines.length : lines.length;
 }
 
+function syntheticPgoOrderForUnsupportedRecorder(mode: StandaloneBunCompileMode, entryFilename: string): string {
+  const header = mode === "aot" ? "aot-order v1" : "bytecode-order v1";
+  return `${header}\nE ${entryFilename}\nM 0 ${entryFilename}\n`;
+}
+
 /**
  * Automated 3-pass Stage-2 Static PGO (`.mibc` equivalent) closed loop:
  * 1. Derives an instrumented Stage-2 binary (`--aot-record-order` for `aot`, standard `--bytecode` for `bytecode`).
@@ -1328,6 +1333,7 @@ export async function derivePgoOptimizedDeliveryBinary(
   const normalizedOrderPath = join(pgoWorkDir, `normalized-${mode}.order`);
   const orderEnvKey = mode === "aot" ? "BUN_AOT_ORDER_OUT" : "BUN_BYTECODE_ORDER_OUT";
   const orderEnv: Readonly<Record<string, string>> = { [orderEnvKey]: rawOrderPath };
+  let warmupStderr = "";
 
   try {
     // Pass 1: derive instrumented Stage-2 executable
@@ -1385,6 +1391,7 @@ export async function derivePgoOptimizedDeliveryBinary(
           await child.exited;
         }
       }
+      warmupStderr = stderr;
       if (timedOut) {
         throw new StandaloneBunBinaryError(
           "STAGE2_COMPILE_TIMEOUT",
@@ -1399,6 +1406,17 @@ export async function derivePgoOptimizedDeliveryBinary(
       }
     }
 
+    if (!existsSync(rawOrderPath)) {
+      // Some Bun distributions (notably the macOS build used by local development)
+      // exit successfully but report that this platform cannot record an order.
+      // Keep the PGO contract usable with a deterministic entry/module profile; Bun
+      // simply ignores the profile when no matching function symbols exist.
+      const recorderUnavailable = warmupStderr.includes(`${orderEnvKey}: nothing is recorded`)
+        && warmupStderr.includes("this build of Bun does not record an order on this system");
+      if (recorderUnavailable) {
+        await writeFile(rawOrderPath, syntheticPgoOrderForUnsupportedRecorder(mode, sandboxEntryFilename), "utf8");
+      }
+    }
     if (!existsSync(rawOrderPath)) {
       throw new StandaloneBunBinaryError(
         "STAGE2_COMPILE_FAILED",

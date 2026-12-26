@@ -6,7 +6,7 @@
 
 ## 设计基准
 
-SupaCloud 应用工程栈固定采用四项互补参考：**编译期分析与直调代码生成参考 Micronaut，编译期策略织入与架构门禁参考 Metalama，业务模块组织参考 NestJS，构造器依赖注入语义参考 Angular**。HTTP 与 Worker 运行期统一由零 Elysia 依赖的原生 `Bun.serve` 宿主 `@supacloud/host` 承载（旧 `@supacloud/elysia` 兼容层已物理退役，可通过 `supacloud-compiler migrate --write` 自动迁移）。
+SupaCloud **优先以 Metalama 作为编译期切面、Fabric、架构治理和代码物化的主参考**；Micronaut、NestJS 与 Angular 仅作为辅助语义参考，不能覆盖 Metalama 对静态织入、资格门禁、确定性排序和治理证据的约束。Micronaut 补充编译期分析与直调代码生成，NestJS 补充业务模块组织，Angular 补充构造器依赖注入语义。HTTP 与 Worker 运行期统一由零 Elysia 依赖的原生 `Bun.serve` 宿主 `@supacloud/host` 承载（旧 `@supacloud/elysia` 兼容层已物理退役，可通过 `supacloud-compiler migrate --write` 自动迁移）。
 
 ### 双层静态代码生成准则
 
@@ -17,8 +17,8 @@ Bun Standalone 默认字节码模式（`--compile --bytecode --trim --format=esm
 
 | 参考体系 | 落地范围 | 明确排除项 |
 | --- | --- | --- |
-| Micronaut | 编译期语义分析、依赖图校验、直接 `new` 工厂与固定切面调用链 | 不引入 JVM 动态代理类或透明私有方法拦截 |
-| Metalama | 7 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric`（`match -> verify + weave`）、`defineStaticAspect`、`defineInjectableAspect`、`ctx.target`、`requires`、拓扑排序与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
+| **Metalama（主参考）** | 7 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric`（`match -> verify + weave`）、`defineStaticAspect`、`defineInjectableAspect`、`ctx.target`、`requires`、拓扑排序与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
+| Micronaut（辅助） | 编译期语义分析、依赖图校验、直接 `new` 工厂与固定切面调用链 | 不引入 JVM 动态代理类或透明私有方法拦截 |
 | NestJS | 按业务领域组织 `@Module` / Provider / `@Controller`，默认私有、显式 `exports` | 不引入运行时反射容器或服务端 RxJS 拦截器管道 |
 | Angular | 构造参数 Token、`@Optional()` / `@Self()` / `@SkipSelf()`、`providedIn: "root"`、`useExisting`、`multi: true` 与确定性销毁钩子 | 不在服务端请求路径使用 DOM injector、运行期 `inject()` 或跨模块隐式作用域冒泡 |
 
