@@ -615,6 +615,23 @@ function renderOidRuntimeGuardExpr(valueExpr: string, oid: number | undefined, n
   return "true";
 }
 
+const DATE_TIME_OIDS: ReadonlySet<number> = new Set([1082, 1114, 1184, 1266]);
+const INT8_OID = 20;
+const NUMERIC_OID = 1700;
+
+function renderOidNormalizationExpr(rawExpr: string, oid: number | undefined): string {
+  if (oid !== undefined && DATE_TIME_OIDS.has(oid)) {
+    return `${rawExpr} instanceof Date && !Number.isNaN(${rawExpr}.getTime()) ? ${rawExpr}.toISOString() : ${rawExpr}`;
+  }
+  if (oid === INT8_OID) {
+    return `typeof ${rawExpr} === "bigint" || (typeof ${rawExpr} === "number" && Number.isSafeInteger(${rawExpr})) ? String(${rawExpr}) : ${rawExpr}`;
+  }
+  if (oid === NUMERIC_OID) {
+    return `typeof ${rawExpr} === "bigint" || (typeof ${rawExpr} === "number" && Number.isFinite(${rawExpr})) ? String(${rawExpr}) : ${rawExpr}`;
+  }
+  return rawExpr;
+}
+
 export interface RenderTypedSqlQueriesOptions {
   readonly cache: SqlPrepareCacheDocument;
   /**
@@ -626,9 +643,10 @@ export interface RenderTypedSqlQueriesOptions {
 }
 
 /**
- * Emits a zero-eval, monomorphic static TypeScript module (`sqlx`-style) from
- * `.supacloud/sql-prepare-cache.json`, providing exact parameter tuples, row
- * shapes, and AOT/FTL-JIT-friendly monomorphic row shape guards.
+ * Emits a zero-eval, monomorphic static TypeScript module (`sqlx` / `Dapper.AOT`-style)
+ * from `.supacloud/sql-prepare-cache.json`, providing exact parameter tuples, row
+ * shapes, fixed-order object decoders, ordinal tuple decoders for `Bun.SQL` `.values()`,
+ * and monomorphic row shape guards.
  */
 export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOptions): string {
   const entriesByKey = new Map<string, SqlPrepareCacheEntry>();
@@ -656,10 +674,13 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
     "export interface SqlPrepareQueryRegistry {",
   ];
 
-  const guardFns: string[] = [];
+  const columnConsts: string[] = [];
+  const helperFns: string[] = [];
   const contractEntries: string[] = [];
 
   sortedEntries.forEach(([queryKey, entry], idx) => {
+    const keyLiteral = JSON.stringify(queryKey);
+    const rowTypeRef = `SqlPrepareQueryRegistry[${keyLiteral}]["row"]`;
     const paramTuple = entry.paramTypes.length === 0
       ? "readonly []"
       : `readonly [${entry.paramTypes.map((pt, pIdx) => `p${pIdx + 1}: ${pgParamTypeToTsType(pt)}`).join(", ")}]`;
@@ -670,14 +691,23 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
           .map((col) => `readonly ${JSON.stringify(col.name)}: ${pgTypeOidToTsType(col.typeOid, col.nullable !== false)}`)
           .join("; ")} }`;
 
-    lines.push(`  readonly ${JSON.stringify(queryKey)}: {`);
+    lines.push(`  readonly ${keyLiteral}: {`);
     lines.push(`    readonly hash: ${JSON.stringify(entry.hash)};`);
     lines.push(`    readonly sql: ${JSON.stringify(entry.sql)};`);
     lines.push(`    readonly params: ${paramTuple};`);
     lines.push(`    readonly row: ${rowType};`);
     lines.push("  };");
 
-    const fnName = `isTypedSqlRow_${idx}`;
+    columnConsts.push(
+      `const SQL_COLUMNS_${idx}: readonly string[] = Object.freeze([${entry.columns.map((col) => JSON.stringify(col.name)).join(", ")}]);`,
+    );
+
+    const isRowFn = `isTypedSqlRow_${idx}`;
+    const decodeRowFn = `decodeTypedSqlRow_${idx}`;
+    const decodeTupleRowFn = `decodeTypedSqlTupleRow_${idx}`;
+    const decodeRowsFn = `decodeTypedSqlRows_${idx}`;
+    const decodeTupleRowsFn = `decodeTypedSqlTupleRows_${idx}`;
+
     const colChecks = entry.columns.map((col) => {
       const propAccess = `rec[${JSON.stringify(col.name)}]`;
       return renderOidRuntimeGuardExpr(propAccess, col.typeOid, col.nullable !== false);
@@ -686,9 +716,9 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
       ? "return true;"
       : `return ${colChecks.join(" && ")};`;
 
-    guardFns.push(
+    helperFns.push(
       [
-        `function ${fnName}(value: unknown): value is SqlPrepareQueryRegistry[${JSON.stringify(queryKey)}]["row"] {`,
+        `function ${isRowFn}(value: unknown): value is ${rowTypeRef} {`,
         `  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;`,
         ...(colChecks.length > 0 ? [`  const rec = value as Record<string, unknown>;`] : []),
         `  ${bodyExpr}`,
@@ -696,13 +726,90 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
       ].join("\n"),
     );
 
+    const buildDecodeBodyLines = (sourceMode: "object" | "tuple"): string[] => {
+      if (entry.columns.length === 0) {
+        return [`  return {} as ${rowTypeRef};`];
+      }
+      const out: string[] = [];
+      const literalFields: string[] = [];
+      entry.columns.forEach((col, cIdx) => {
+        const colLiteral = JSON.stringify(col.name);
+        const rawVar = `raw_${cIdx}`;
+        const valVar = `v_${cIdx}`;
+        const readExpr = sourceMode === "object" ? `rec[${colLiteral}]` : `tuple[${cIdx}]`;
+        out.push(`  const ${rawVar} = ${readExpr};`);
+        out.push(`  const ${valVar} = ${renderOidNormalizationExpr(rawVar, col.typeOid)};`);
+        const guardExpr = renderOidRuntimeGuardExpr(valVar, col.typeOid, col.nullable !== false);
+        if (guardExpr !== "true") {
+          out.push(
+            `  if (!(${guardExpr})) { throw new TypeError(${JSON.stringify(`Invalid column ${col.name} for SQL query ${queryKey}.`)}); }`,
+          );
+        }
+        literalFields.push(`${colLiteral}: ${valVar} as ${rowTypeRef}[${colLiteral}]`);
+      });
+      out.push(`  return { ${literalFields.join(", ")} };`);
+      return out;
+    };
+
+    helperFns.push(
+      [
+        `function ${decodeRowFn}(value: unknown): ${rowTypeRef} {`,
+        `  if (typeof value !== "object" || value === null || Array.isArray(value)) {`,
+        `    throw new TypeError(${JSON.stringify(`Expected object row for SQL query ${queryKey}.`)});`,
+        `  }`,
+        ...(entry.columns.length > 0 ? [`  const rec = value as Record<string, unknown>;`] : []),
+        ...buildDecodeBodyLines("object"),
+        "}",
+      ].join("\n"),
+    );
+
+    helperFns.push(
+      [
+        `function ${decodeTupleRowFn}(tuple: readonly unknown[]): ${rowTypeRef} {`,
+        `  if (!Array.isArray(tuple) || tuple.length < ${entry.columns.length}) {`,
+        `    throw new TypeError(${JSON.stringify(`Expected tuple row of length >= ${entry.columns.length} for SQL query ${queryKey}.`)});`,
+        `  }`,
+        ...buildDecodeBodyLines("tuple"),
+        "}",
+      ].join("\n"),
+    );
+
+    helperFns.push(
+      [
+        `function ${decodeRowsFn}(rows: readonly unknown[]): ${rowTypeRef}[] {`,
+        `  const out = new Array<${rowTypeRef}>(rows.length);`,
+        `  for (let i = 0; i < rows.length; i += 1) {`,
+        `    out[i] = ${decodeRowFn}(rows[i]);`,
+        `  }`,
+        `  return out;`,
+        "}",
+      ].join("\n"),
+    );
+
+    helperFns.push(
+      [
+        `function ${decodeTupleRowsFn}(rows: readonly (readonly unknown[])[]): ${rowTypeRef}[] {`,
+        `  const out = new Array<${rowTypeRef}>(rows.length);`,
+        `  for (let i = 0; i < rows.length; i += 1) {`,
+        `    out[i] = ${decodeTupleRowFn}(rows[i]!);`,
+        `  }`,
+        `  return out;`,
+        "}",
+      ].join("\n"),
+    );
+
     contractEntries.push(
       [
-        `  ${JSON.stringify(queryKey)}: {`,
+        `  ${keyLiteral}: {`,
         `    hash: ${JSON.stringify(entry.hash)},`,
         `    sql: ${JSON.stringify(entry.sql)},`,
         `    paramCount: ${entry.paramTypes.length},`,
-        `    isRow: ${fnName},`,
+        `    columns: SQL_COLUMNS_${idx},`,
+        `    isRow: ${isRowFn},`,
+        `    decodeRow: ${decodeRowFn},`,
+        `    decodeTupleRow: ${decodeTupleRowFn},`,
+        `    decodeRows: ${decodeRowsFn},`,
+        `    decodeTupleRows: ${decodeTupleRowsFn},`,
         "  },",
       ].join("\n"),
     );
@@ -714,8 +821,12 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
   lines.push('export type TypedSqlParams<Id extends TypedSqlQueryId> = SqlPrepareQueryRegistry[Id]["params"];');
   lines.push('export type TypedSqlRow<Id extends TypedSqlQueryId> = SqlPrepareQueryRegistry[Id]["row"];');
   lines.push("");
-  if (guardFns.length > 0) {
-    lines.push(guardFns.join("\n\n"));
+  if (columnConsts.length > 0) {
+    lines.push(columnConsts.join("\n"));
+    lines.push("");
+  }
+  if (helperFns.length > 0) {
+    lines.push(helperFns.join("\n\n"));
     lines.push("");
   }
   lines.push("export const SQL_PREPARE_QUERY_CONTRACTS: {");
@@ -723,13 +834,42 @@ export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOption
   lines.push('    readonly hash: SqlPrepareQueryRegistry[K]["hash"];');
   lines.push('    readonly sql: SqlPrepareQueryRegistry[K]["sql"];');
   lines.push("    readonly paramCount: number;");
+  lines.push("    readonly columns: readonly string[];");
   lines.push('    readonly isRow: (value: unknown) => value is SqlPrepareQueryRegistry[K]["row"];');
+  lines.push('    readonly decodeRow: (value: unknown) => SqlPrepareQueryRegistry[K]["row"];');
+  lines.push('    readonly decodeTupleRow: (tuple: readonly unknown[]) => SqlPrepareQueryRegistry[K]["row"];');
+  lines.push('    readonly decodeRows: (rows: readonly unknown[]) => SqlPrepareQueryRegistry[K]["row"][];');
+  lines.push('    readonly decodeTupleRows: (rows: readonly (readonly unknown[])[]) => SqlPrepareQueryRegistry[K]["row"][];');
   lines.push("  };");
   lines.push("} = Object.freeze({");
   if (contractEntries.length > 0) {
     lines.push(contractEntries.join("\n"));
   }
   lines.push("});");
+  lines.push("");
+  lines.push("export interface TypedSqlPendingQuery extends PromiseLike<readonly unknown[]> {");
+  lines.push("  readonly values?: () => PromiseLike<readonly (readonly unknown[])[]>;");
+  lines.push("}");
+  lines.push("");
+  lines.push("export interface TypedSqlUnsafeClient {");
+  lines.push("  unsafe(queryText: string, params?: unknown[]): TypedSqlPendingQuery;");
+  lines.push("}");
+  lines.push("");
+  lines.push("export async function executeTypedSqlQuery<Id extends TypedSqlQueryId>(");
+  lines.push("  client: TypedSqlUnsafeClient,");
+  lines.push("  id: Id,");
+  lines.push("  ...args: TypedSqlParams<Id> extends readonly [] ? [params?: TypedSqlParams<Id>] : [params: TypedSqlParams<Id>]");
+  lines.push('): Promise<SqlPrepareQueryRegistry[Id]["row"][]> {');
+  lines.push("  const contract = SQL_PREPARE_QUERY_CONTRACTS[id];");
+  lines.push("  const paramList: unknown[] = args[0] ? [...args[0]] : [];");
+  lines.push("  const pending = client.unsafe(contract.sql, paramList);");
+  lines.push('  if (typeof pending.values === "function") {');
+  lines.push("    const tuples = await pending.values();");
+  lines.push("    return contract.decodeTupleRows(tuples);");
+  lines.push("  }");
+  lines.push("  const rows = await pending;");
+  lines.push("  return contract.decodeRows(rows);");
+  lines.push("}");
   lines.push("");
 
   return lines.join("\n");

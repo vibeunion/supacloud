@@ -17,6 +17,7 @@ import { runDatabaseContractsFile } from "./database-contracts";
 import { bundleEdgeFunctionArtifact } from "./edge-bundle";
 import {
   compileDerivedDeliveryBinary,
+  derivePgoOptimizedDeliveryBinary,
   type AotDeliveryTier,
   type StandaloneBunCompileMode,
 } from "./standalone-binary";
@@ -124,7 +125,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--pgo-auto] [--pgo-probe-arg <arg>] [--pgo-probe-timeout-ms <ms>] [--pgo-save-order <path>] [--no-trim] [--no-minify] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -308,6 +309,10 @@ async function run(): Promise<void> {
     let trim = true;
     let minify = true;
     let aotRecordOrder = false;
+    let pgoAuto = false;
+    const pgoProbeArgs: string[] = [];
+    let pgoProbeTimeoutMs: number | undefined;
+    let pgoSaveOrder: string | undefined;
     const bytecodeOrders: string[] = [];
     const aotOrders: string[] = [];
     let expectedBunVersion: string | undefined;
@@ -348,6 +353,18 @@ async function run(): Promise<void> {
         aotOrders.push(args[++idx]!);
       } else if (flag === "--aot-record-order") {
         aotRecordOrder = true;
+      } else if (flag === "--pgo-auto") {
+        pgoAuto = true;
+      } else if (flag === "--pgo-probe-arg" && next !== undefined) {
+        pgoProbeArgs.push(args[++idx]!);
+      } else if (flag === "--pgo-probe-timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--pgo-probe-timeout-ms must be a positive integer");
+        }
+        pgoProbeTimeoutMs = parsed;
+      } else if (flag === "--pgo-save-order" && next && !next.startsWith("-")) {
+        pgoSaveOrder = args[++idx];
       } else if (flag === "--expected-bun-version" && next && !next.startsWith("-")) {
         expectedBunVersion = args[++idx];
       } else if (flag === "--expected-bun-revision" && next && !next.startsWith("-")) {
@@ -369,7 +386,7 @@ async function run(): Promise<void> {
       throw new Error("derive-binary requires both --expected-sha256 <hex> and --out <outfile>");
     }
 
-    const derived = await compileDerivedDeliveryBinary({
+    const baseDeriveOptions = {
       bundlePath,
       expectedSha256,
       outfile,
@@ -378,13 +395,34 @@ async function run(): Promise<void> {
       ...(pureAot === undefined ? {} : { pureAot }),
       trim,
       minify,
-      aotRecordOrder,
       ...(objectId === undefined ? {} : { objectId }),
-      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
-      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
       ...(expectedBunVersion === undefined ? {} : { expectedBunVersion }),
       ...(expectedBunRevision === undefined ? {} : { expectedBunRevision }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    };
+
+    if (pgoAuto) {
+      const derived = await derivePgoOptimizedDeliveryBinary({
+        ...baseDeriveOptions,
+        ...(pgoProbeArgs.length === 0 ? {} : { probeArgs: pgoProbeArgs }),
+        ...(pgoProbeTimeoutMs === undefined ? {} : { probeTimeoutMs: pgoProbeTimeoutMs }),
+        ...(pgoSaveOrder === undefined ? {} : { saveOrderPath: pgoSaveOrder }),
+      });
+      if (jsonOut) {
+        console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
+      } else {
+        console.log(
+          `Stage-2 PGO ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256}, pgoOrderSha256=${derived.pgoOrderSha256}, pgoRecordedSymbols=${String(derived.pgoRecordedSymbols)})`,
+        );
+      }
+      return;
+    }
+
+    const derived = await compileDerivedDeliveryBinary({
+      ...baseDeriveOptions,
+      aotRecordOrder,
+      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
+      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
     });
 
     if (jsonOut) {

@@ -13,7 +13,9 @@ import {
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
+  derivePgoOptimizedDeliveryBinary,
   detectHostRuntimeAbi,
+  normalizePgoOrderForSandboxEntry,
   probeBunToolchainAbi,
   resolveAotDeliveryTier,
 } from "./standalone-binary";
@@ -806,4 +808,75 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("normalizePgoOrderForSandboxEntry makes sandbox .order profiles portable across directories", () => {
+    const raw = [
+      "aot-order v1",
+      "E /tmp/supacloud-stage2-sandbox-AAA/work/index.aot.ts",
+      "M 0 /tmp/supacloud-stage2-sandbox-AAA/work/index.aot.ts",
+      "F 0 0 b0 26396947 1:1",
+    ].join("\n");
+    const normalized = normalizePgoOrderForSandboxEntry(raw, "index.aot.ts");
+    expect(normalized).toBe(
+      "aot-order v1\nE index.aot.ts\nM 0 index.aot.ts\nF 0 0 b0 26396947 1:1\n",
+    );
+    expect(() => normalizePgoOrderForSandboxEntry("", "index.aot.ts")).toThrow(StandaloneBunBinaryError);
+    expect(() => normalizePgoOrderForSandboxEntry("aot-order v1\0bad", "index.aot.ts")).toThrow(StandaloneBunBinaryError);
+    expect(() => normalizePgoOrderForSandboxEntry(raw, "../evil.ts")).toThrow(StandaloneBunBinaryError);
+  });
+
+  test("derivePgoOptimizedDeliveryBinary executes 3-pass l3-native-aot PGO feedback loop cleanly", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-pgo-e2e-"));
+    try {
+      const entry = join(dir, "app.ts");
+      await writeFile(
+        entry,
+        [
+          "export interface PgoPayload { readonly ok: boolean; readonly total: number }",
+          "function compute(limit: number): number {",
+          "  let acc = 0;",
+          "  for (let i = 0; i < limit; i += 1) acc += i;",
+          "  return acc;",
+          "}",
+          "const out: PgoPayload = { ok: true, total: compute(100) };",
+          "console.log(JSON.stringify(out));",
+        ].join("\n"),
+        "utf8",
+      );
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: entry,
+        outdir: join(dir, "stage1"),
+        cwd: dir,
+        pureAot: true,
+      });
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(stage1.aotTsSha256).toBeDefined();
+      const savedOrderPath = join(dir, "saved.aot.order");
+      const outBin = join(dir, "app-pgo-bin");
+      const derived = await derivePgoOptimizedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: outBin,
+        tier: "l3-native-aot",
+        saveOrderPath: savedOrderPath,
+      });
+      expect(derived.mode).toBe("aot");
+      expect(derived.pgoOrderSha256).toMatch(/^[a-f0-9]{64}$/u);
+      expect(derived.pgoOrderBytes).toBeGreaterThan(0);
+      expect(derived.pgoRecordedSymbols).toBeGreaterThan(0);
+      expect(derived.savedOrderPath).toBe(savedOrderPath);
+      expect(derived.args).toContain("index.aot.ts");
+      expect(derived.args.some((a) => a.startsWith("--aot-order="))).toBe(true);
+
+      const savedText = await readFile(savedOrderPath, "utf8");
+      expect(savedText).toContain("E index.aot.ts\n");
+      expect(savedText).toContain("M 0 index.aot.ts\n");
+
+      const execRes = spawnSync(derived.outfile, [], { encoding: "utf8" });
+      expect(execRes.status, execRes.stderr).toBe(0);
+      expect(JSON.parse(execRes.stdout.trim())).toEqual({ ok: true, total: 4950 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

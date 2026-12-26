@@ -193,11 +193,21 @@ export function renderDiagram(name, locale, labels, repo = root) {
   validateLabels(labels);
   if (!names.includes(name) || !locales.includes(locale)) throw new Error('Unknown diagram or locale');
   const t = labels[locale][name];
+  const snapshot = name === 'framework-benchmark' ? loadBenchmarkSnapshot(repo) : null;
+  let extraHeight = 0;
+  let orderedBenchmarkAdapters = [];
+  if (name === 'framework-benchmark' && snapshot) {
+    const jsonBody = snapshot.scenarios?.['json-body'] ?? {};
+    orderedBenchmarkAdapters = [...(snapshot.adapters ?? [])]
+      .filter((adapter) => jsonBody[adapter.id])
+      .sort((left, right) => jsonBody[right.id].rps - jsonBody[left.id].rps);
+    extraHeight = Math.max(0, orderedBenchmarkAdapters.length - 9) * 42;
+  }
   const height = {
     overview: 744,
     'build-runtime': 776,
     'project-storage': 772,
-    'framework-benchmark': 908,
+    'framework-benchmark': 908 + extraHeight,
   }[name];
 
   const uiFont = '-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",Arial,sans-serif';
@@ -346,18 +356,15 @@ export function renderDiagram(name, locale, labels, repo = root) {
     arrow('M738 400 H770 V602 H796');
     body.push('<circle cx="770" cy="400" r="3.5" fill="#0D9488"/>');
   } else {
-    const snapshot = loadBenchmarkSnapshot(repo);
     const jsonBody = snapshot.scenarios['json-body'] ?? {};
-    const ordered = [...snapshot.adapters]
-      .filter((adapter) => jsonBody[adapter.id])
-      .sort((left, right) => jsonBody[right.id].rps - jsonBody[left.id].rps);
+    const ordered = orderedBenchmarkAdapters;
     const maxRps = Math.max(1, ...ordered.map((adapter) => jsonBody[adapter.id].rps));
     const step = maxRps > 120000 ? 40000 : maxRps > 60000 ? 20000 : 10000;
     const scaleMax = Math.max(step * 4, Math.ceil(maxRps / step) * step);
 
     laneBar(48, 138, 1104, t.lane);
     body.push(
-      '<rect data-card="1" x="48" y="184" width="1104" height="436" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#cardShadow)"/>',
+      `<rect data-card="1" x="48" y="184" width="1104" height="${436 + extraHeight}" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#cardShadow)"/>`,
     );
 
     const colHeaders = {
@@ -378,7 +385,7 @@ export function renderDiagram(name, locale, labels, repo = root) {
       const label = ti === 0 ? '0' : `${val}k`;
       text(gx, 210, label, 'tick');
       body.push(
-        `<line x1="${gx}" y1="220" x2="${gx}" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="${ti === 0 ? 'none' : '3 3'}"/>`,
+        `<line x1="${gx}" y1="220" x2="${gx}" y2="${606 + extraHeight}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="${ti === 0 ? 'none' : '3 3'}"/>`,
       );
     }
     body.push('<line x1="64" y1="220" x2="1136" y2="220" stroke="#F1F5F9" stroke-width="1"/>');
@@ -409,8 +416,8 @@ export function renderDiagram(name, locale, labels, repo = root) {
       text(1066, rowY + 22, `P95 ${metrics.p95Ms.toFixed(2)} ms`, hi ? 'p95-hi' : 'p95');
     });
 
-    card(48, 636, 536, 216, t.cards[0], true);
-    card(616, 636, 536, 216, t.cards[1], false);
+    card(48, 636 + extraHeight, 536, 216, t.cards[0], true);
+    card(616, 636 + extraHeight, 536, 216, t.cards[1], false);
   }
 
   body.push(`<circle cx="54" cy="${height - 27}" r="3" fill="#94A3B8"/>`);

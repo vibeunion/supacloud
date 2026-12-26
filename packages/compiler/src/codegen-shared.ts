@@ -95,6 +95,7 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  generateSqlRowMappers?: boolean;
   /** Embed static TypeBox Code() route validators into application.ts (default: true). */
   generateRouteValidators?: boolean;
   /** Embed static HTTP params/query coercing decoders into application.ts (default: true). */

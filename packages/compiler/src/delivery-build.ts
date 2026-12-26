@@ -15,6 +15,7 @@ import { renderDeliveryFunctionEntry, renderStandaloneFunctionEntry } from "./de
 import { prepareDeliveryMigrations } from "./delivery-migrations";
 import { artifactInventory, canonical, digest, exists, inside, noLinks, publishPointer, readOwned, reserveOutput, sourceInventory, writeArtifact } from "./delivery-files";
 import { scanGeneratedArtifacts } from "./type-safety";
+import { normalizePgoOrderForSandboxEntry } from "./standalone-binary";
 import type { CompileOptions } from "./types";
 
 const producer = "@supacloud/compiler/delivery-build-v1" as const;
@@ -79,6 +80,12 @@ export async function buildDeliveryProject(
     }
     const assetOwners = assets.map((asset) => `${asset.target}/${asset.path}`);
     if (new Set(assetOwners).size !== assetOwners.length) throw new Error("Duplicate target asset path.");
+    const pgoOrders = settings.build?.pgoOrders ?? [];
+    for (const pgoOrder of pgoOrders) {
+      if (!planned.plan.targets.some((target) => target.name === pgoOrder.target)) {
+        throw new Error("A pgoOrder entry refers to an unknown delivery target.");
+      }
+    }
     const httpApplications = settings.build?.httpApplications ?? [];
     const workerApplications = settings.build?.workerApplications ?? [];
     const hosts = new Map<string, {
@@ -281,6 +288,36 @@ export async function buildDeliveryProject(
         assetInputs[asset.source] = hash;
         await writeArtifact(stage, `bundle/assets/${asset.path}`, bytes);
       }
+      const pgoOrderSpec = pgoOrders.find((item) => item.target === target.name);
+      const pgoOrderInputs: Record<string, string> = {};
+      if (pgoOrderSpec?.aotOrderSource) {
+        const path = resolve(sourceRoot, pgoOrderSpec.aotOrderSource);
+        const bytes = await readOwned(sourceRoot, path);
+        const hash = digest(bytes);
+        const previousHash = snapshots.get(path);
+        if (previousHash !== undefined && previousHash !== hash) throw new Error("PGO order changed during build; retry.");
+        snapshots.set(path, hash);
+        pgoOrderInputs["aotOrderSource"] = hash;
+        const normalized = normalizePgoOrderForSandboxEntry(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          "index.aot.ts",
+        );
+        await writeArtifact(stage, "bundle/pgo.aot.order", normalized);
+      }
+      if (pgoOrderSpec?.bytecodeOrderSource) {
+        const path = resolve(sourceRoot, pgoOrderSpec.bytecodeOrderSource);
+        const bytes = await readOwned(sourceRoot, path);
+        const hash = digest(bytes);
+        const previousHash = snapshots.get(path);
+        if (previousHash !== undefined && previousHash !== hash) throw new Error("PGO order changed during build; retry.");
+        snapshots.set(path, hash);
+        pgoOrderInputs["bytecodeOrderSource"] = hash;
+        const normalized = normalizePgoOrderForSandboxEntry(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          "index.js",
+        );
+        await writeArtifact(stage, "bundle/pgo.bytecode.order", normalized);
+      }
       const inputDigest = digest(canonical({
         target, generated, toolchain, configuration,
         build: { minify: settings.build?.minify ?? true,
@@ -293,6 +330,7 @@ export async function buildDeliveryProject(
         inputs: Object.fromEntries([...bundled.inputs].map(([path, hash]) =>
           [relative(project, path).split(sep).join("/"), hash])),
         assets: assetInputs,
+        ...(Object.keys(pgoOrderInputs).length > 0 ? { pgoOrder: pgoOrderInputs } : {}),
         ...(migrations.entries.length ? { migrations: migrations.entries } : {}),
       }));
       const files = await artifactInventory(stage);

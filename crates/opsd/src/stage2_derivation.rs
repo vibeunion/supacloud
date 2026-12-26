@@ -90,6 +90,7 @@ pub struct Stage2DeriveOptions {
     pub bun_executable_override: Option<PathBuf>,
     pub timeout_ms: u64,
     pub max_output_bytes: u64,
+    pub pgo_order_override: Option<Vec<u8>>,
 }
 
 impl Default for Stage2DeriveOptions {
@@ -99,6 +100,7 @@ impl Default for Stage2DeriveOptions {
             bun_executable_override: None,
             timeout_ms: STAGE2_COMPILE_TIMEOUT_MS,
             max_output_bytes: STAGE2_MAX_BINARY_BYTES,
+            pgo_order_override: None,
         }
     }
 }
@@ -123,6 +125,8 @@ struct CachedDerivedBinaryMeta {
     bundle_sha256: String,
     tier: ApplicationDeliveryTier,
     pure_aot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pgo_order_sha256: Option<String>,
     binary_sha256: String,
     bytes: u64,
     toolchain: BunToolchainAbi,
@@ -1039,6 +1043,116 @@ fn stage2_minify_mode(tier: ApplicationDeliveryTier) -> &'static str {
     }
 }
 
+pub const OPTIONAL_PGO_AOT_ORDER_PATH: &str = "bundle/pgo.aot.order";
+pub const OPTIONAL_PGO_BYTECODE_ORDER_PATH: &str = "bundle/pgo.bytecode.order";
+const MAX_PGO_ORDER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Normalizes a Bun 1.5 `aot-order` or `bytecode-order` profile so absolute sandbox
+/// entry paths become portable relative references valid across Stage-2 hosts.
+pub fn normalize_pgo_order_for_sandbox_entry(
+    raw: &[u8],
+    sandbox_entry_name: &str,
+) -> Result<Vec<u8>, String> {
+    if raw.is_empty() || raw.len() > MAX_PGO_ORDER_BYTES || raw.contains(&0) {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let clean_entry = sandbox_entry_name.trim();
+    if clean_entry.is_empty()
+        || clean_entry.contains('/')
+        || clean_entry.contains('\\')
+        || clean_entry.contains("..")
+    {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let text =
+        std::str::from_utf8(raw).map_err(|_| "APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned())?;
+    let mut saw_content = false;
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out_lines.push(String::new());
+            continue;
+        }
+        saw_content = true;
+        if let Some(rest) = trimmed.strip_prefix("E ") {
+            if !rest.trim().is_empty() && !rest.trim().contains(char::is_whitespace) {
+                out_lines.push(format!("E {clean_entry}"));
+                continue;
+            }
+        }
+        if let Some(after_m) = trimmed.strip_prefix("M ") {
+            let mut parts = after_m.splitn(2, char::is_whitespace);
+            if let (Some(idx_str), Some(path_and_rest)) = (parts.next(), parts.next()) {
+                if !idx_str.is_empty() && idx_str.chars().all(|c| c.is_ascii_digit()) {
+                    let trimmed_rest = path_and_rest.trim_start();
+                    let path_end = trimmed_rest
+                        .find(char::is_whitespace)
+                        .unwrap_or(trimmed_rest.len());
+                    let raw_path = &trimmed_rest[..path_end];
+                    let suffix = &trimmed_rest[path_end..];
+                    let norm_path = raw_path.replace('\\', "/");
+                    let base = norm_path.rsplit('/').next().unwrap_or(norm_path.as_str());
+                    if idx_str == "0"
+                        || base == clean_entry
+                        || base == "index.aot.ts"
+                        || base == "index.ts"
+                        || base == "index.js"
+                    {
+                        out_lines.push(format!("M {idx_str} {clean_entry}{suffix}"));
+                        continue;
+                    }
+                }
+            }
+        }
+        out_lines.push(line.to_owned());
+    }
+    if !saw_content {
+        return Err("APPLICATION_STAGE2_PGO_ORDER_INVALID".to_owned());
+    }
+    let mut joined = out_lines.join("\n");
+    if !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok(joined.into_bytes())
+}
+
+pub fn stage2_derived_cache_key_with_pgo(
+    object_id: &str,
+    entrypoint: &str,
+    bundle_sha256: &str,
+    tier: ApplicationDeliveryTier,
+    toolchain: &BunToolchainAbi,
+    pgo_order_sha256: Option<&str>,
+) -> String {
+    let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
+    let mut payload = serde_json::Map::new();
+    payload.insert("arch".to_owned(), json!(toolchain.arch));
+    payload.insert("bunRevision".to_owned(), json!(toolchain.bun_revision));
+    payload.insert("bunVersion".to_owned(), json!(toolchain.bun_version));
+    payload.insert("bundleSha256".to_owned(), json!(bundle_sha256));
+    payload.insert("entrypoint".to_owned(), json!(entrypoint));
+    payload.insert("libc".to_owned(), json!(toolchain.libc));
+    payload.insert("minifyMode".to_owned(), json!(stage2_minify_mode(tier)));
+    payload.insert(
+        "mode".to_owned(),
+        json!(tier.compile_mode_flag().unwrap_or("")),
+    );
+    payload.insert("objectId".to_owned(), json!(object_id));
+    payload.insert("os".to_owned(), json!(toolchain.os));
+    if let Some(pgo_sha) = pgo_order_sha256 {
+        payload.insert("pgoOrderSha256".to_owned(), json!(pgo_sha));
+    }
+    payload.insert("pureAot".to_owned(), json!(tier.pure_aot()));
+    payload.insert(
+        "schema".to_owned(),
+        json!("supacloud.stage2-derived-binary.v1"),
+    );
+    payload.insert("tier".to_owned(), json!(tier.as_str()));
+    payload.insert("trim".to_owned(), json!(supports_bun_1_5));
+    sha256_hex(canonical_json(&serde_json::Value::Object(payload)).as_bytes())
+}
+
 pub fn stage2_derived_cache_key(
     object_id: &str,
     entrypoint: &str,
@@ -1046,24 +1160,7 @@ pub fn stage2_derived_cache_key(
     tier: ApplicationDeliveryTier,
     toolchain: &BunToolchainAbi,
 ) -> String {
-    let supports_bun_1_5 = bun_semver_at_least(&toolchain.bun_version, (1, 5, 0));
-    let payload = json!({
-        "arch": toolchain.arch,
-        "bunRevision": toolchain.bun_revision,
-        "bunVersion": toolchain.bun_version,
-        "bundleSha256": bundle_sha256,
-        "entrypoint": entrypoint,
-        "libc": toolchain.libc,
-        "minifyMode": stage2_minify_mode(tier),
-        "mode": tier.compile_mode_flag().unwrap_or(""),
-        "objectId": object_id,
-        "os": toolchain.os,
-        "pureAot": tier.pure_aot(),
-        "schema": "supacloud.stage2-derived-binary.v1",
-        "tier": tier.as_str(),
-        "trim": supports_bun_1_5,
-    });
-    sha256_hex(canonical_json(&payload).as_bytes())
+    stage2_derived_cache_key_with_pgo(object_id, entrypoint, bundle_sha256, tier, toolchain, None)
 }
 
 fn sync_dir(path: &Path) {
@@ -1119,6 +1216,7 @@ fn write_atomic_cache_file(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_load_cached_binary(
     cache_dir: &Path,
     cache_key: &str,
@@ -1126,6 +1224,7 @@ fn try_load_cached_binary(
     expected_entrypoint: &str,
     bundle_sha256: &str,
     tier: ApplicationDeliveryTier,
+    expected_pgo_order_sha256: Option<&str>,
     max_output_bytes: u64,
 ) -> Option<(Vec<u8>, String)> {
     let dir_meta = fs::symlink_metadata(cache_dir).ok()?;
@@ -1143,6 +1242,7 @@ fn try_load_cached_binary(
         || meta.bundle_sha256 != bundle_sha256
         || meta.tier != tier
         || meta.pure_aot != tier.pure_aot()
+        || meta.pgo_order_sha256.as_deref() != expected_pgo_order_sha256
         || meta.bytes == 0
         || meta.bytes > max_output_bytes
         || !is_lower_hex_sha256(&meta.binary_sha256)
@@ -1173,12 +1273,46 @@ pub fn derive_or_load_cached_stage2_binary(
     if matches!(tier, ApplicationDeliveryTier::L3NativeAot) && !supports_bun_1_5 {
         return Err("APPLICATION_DELIVERY_TIER_TOOLCHAIN_UNSUPPORTED".to_owned());
     }
-    let cache_key = stage2_derived_cache_key(
+    let sandbox_entry_name = if selected.source_entrypoint.ends_with(".aot.ts") {
+        "index.aot.ts"
+    } else if selected.source_entrypoint.ends_with(".ts") {
+        "index.ts"
+    } else {
+        "index.js"
+    };
+    let normalized_pgo_order = if supports_bun_1_5 {
+        let raw_pgo = options
+            .pgo_order_override
+            .as_deref()
+            .or_else(|| match tier {
+                ApplicationDeliveryTier::L3NativeAot => obj
+                    .files
+                    .get(OPTIONAL_PGO_AOT_ORDER_PATH)
+                    .map(|v| v.as_slice()),
+                ApplicationDeliveryTier::L1Balanced | ApplicationDeliveryTier::L2Strict => obj
+                    .files
+                    .get(OPTIONAL_PGO_BYTECODE_ORDER_PATH)
+                    .map(|v| v.as_slice()),
+                ApplicationDeliveryTier::JsBundle => None,
+            });
+        match raw_pgo {
+            Some(bytes) => Some(normalize_pgo_order_for_sandbox_entry(
+                bytes,
+                sandbox_entry_name,
+            )?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let pgo_order_sha256 = normalized_pgo_order.as_deref().map(sha256_hex);
+    let cache_key = stage2_derived_cache_key_with_pgo(
         &obj.object_id,
         &selected.source_entrypoint,
         &selected.source_sha256,
         tier,
         &toolchain,
+        pgo_order_sha256.as_deref(),
     );
 
     if let Some((cached_bytes, cached_sha)) = try_load_cached_binary(
@@ -1188,6 +1322,7 @@ pub fn derive_or_load_cached_stage2_binary(
         &selected.source_entrypoint,
         &selected.source_sha256,
         tier,
+        pgo_order_sha256.as_deref(),
         options.max_output_bytes,
     ) {
         let len = cached_bytes.len() as u64;
@@ -1236,22 +1371,19 @@ pub fn derive_or_load_cached_stage2_binary(
         let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
     }
 
-    let sandbox_entry_name = if selected.source_entrypoint.ends_with(".aot.ts") {
-        "index.aot.ts"
-    } else if selected.source_entrypoint.ends_with(".ts") {
-        "index.ts"
-    } else {
-        "index.js"
-    };
     let sandbox_entry = work_dir.join(sandbox_entry_name);
     fs::write(&sandbox_entry, source_bytes)
         .map_err(|_| "APPLICATION_STAGE2_SANDBOX_UNAVAILABLE".to_owned())?;
+    if let Some(ref pgo_bytes) = normalized_pgo_order {
+        fs::write(work_dir.join("pgo.order"), pgo_bytes)
+            .map_err(|_| "APPLICATION_STAGE2_SANDBOX_UNAVAILABLE".to_owned())?;
+    }
     let sandbox_out_bin = out_dir.join("derived-bin");
 
     let mut args = vec![
         "--no-env-file".to_owned(),
         "build".to_owned(),
-        sandbox_entry.to_string_lossy().into_owned(),
+        sandbox_entry_name.to_owned(),
         "--compile".to_owned(),
         "--no-compile-autoload-dotenv".to_owned(),
         "--no-compile-autoload-bunfig".to_owned(),
@@ -1265,15 +1397,24 @@ pub fn derive_or_load_cached_stage2_binary(
         ApplicationDeliveryTier::L1Balanced => {
             args.push("--bytecode".to_owned());
             args.push("--format=esm".to_owned());
+            if normalized_pgo_order.is_some() {
+                args.push("--bytecode-order=pgo.order".to_owned());
+            }
         }
         ApplicationDeliveryTier::L2Strict => {
             args.push("--bytecode".to_owned());
             args.push("--format=esm".to_owned());
+            if normalized_pgo_order.is_some() {
+                args.push("--bytecode-order=pgo.order".to_owned());
+            }
             args.push("--define".to_owned());
             args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
         }
         ApplicationDeliveryTier::L3NativeAot => {
             args.push("--aot".to_owned());
+            if normalized_pgo_order.is_some() {
+                args.push("--aot-order=pgo.order".to_owned());
+            }
             args.push("--define".to_owned());
             args.push("__SUPACLOUD_PURE_AOT__=true".to_owned());
         }
@@ -1349,6 +1490,7 @@ pub fn derive_or_load_cached_stage2_binary(
         bundle_sha256: selected.source_sha256,
         tier,
         pure_aot: tier.pure_aot(),
+        pgo_order_sha256,
         binary_sha256: binary_sha256.clone(),
         bytes: bytes_len,
         toolchain,
@@ -1713,6 +1855,7 @@ chmod 755 "$outfile"
             bun_executable_override: Some(fake_bun),
             timeout_ms: 10_000,
             max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
         };
 
         // 1. Derive L3 from object with `bundle/index.aot.ts` -> stages `work/index.aot.ts` preserving `interface OrderDto`
@@ -1943,6 +2086,7 @@ printf "%s\n" "$@" > "$outfile"
             bun_executable_override: Some(fake_bun),
             timeout_ms: 10_000,
             max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
         };
         let l2 = derive_or_load_cached_stage2_binary(
             &obj,
@@ -1956,6 +2100,7 @@ printf "%s\n" "$@" > "$outfile"
         assert!(l2_args.lines().any(|l| l == "--minify-whitespace"));
         assert!(l2_args.lines().any(|l| l == "--minify-syntax"));
         assert!(!l2_args.lines().any(|l| l == "--minify"));
+        assert!(l2_args.lines().any(|l| l == "index.js"));
 
         let l3 = derive_or_load_cached_stage2_binary(
             &obj,
@@ -1968,5 +2113,110 @@ printf "%s\n" "$@" > "$outfile"
         let l3_args = String::from_utf8(l3.binary_bytes).expect("utf8 args");
         assert!(l3_args.lines().any(|l| l == "--minify"));
         assert!(!l3_args.lines().any(|l| l == "--minify-whitespace"));
+        assert!(l3_args.lines().any(|l| l == "index.js"));
+    }
+
+    #[test]
+    fn stage2_pgo_order_normalization_cache_key_and_staging() {
+        let raw = b"aot-order v1\nE /tmp/supacloud-stage2-sandbox-xyz/work/index.aot.ts\nM 0 /tmp/supacloud-stage2-sandbox-xyz/work/index.aot.ts\nF 0 0 b0 26396947 1:1\n";
+        let normalized = normalize_pgo_order_for_sandbox_entry(raw, "index.aot.ts")
+            .expect("normalize pgo order");
+        let normalized_str = String::from_utf8(normalized.clone()).expect("utf8");
+        assert_eq!(
+            normalized_str,
+            "aot-order v1\nE index.aot.ts\nM 0 index.aot.ts\nF 0 0 b0 26396947 1:1\n"
+        );
+        assert!(normalize_pgo_order_for_sandbox_entry(b"", "index.aot.ts").is_err());
+        assert!(
+            normalize_pgo_order_for_sandbox_entry(b"aot-order v1\0bad", "index.aot.ts").is_err()
+        );
+
+        let abi = BunToolchainAbi {
+            bun_version: "1.5.0".to_owned(),
+            bun_revision: "9749a871a".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            libc: "glibc".to_owned(),
+        };
+        let obj_id = "f".repeat(64);
+        let bundle_sha = "1".repeat(64);
+        let pgo_sha = sha256_hex(&normalized);
+        let k_plain = stage2_derived_cache_key(
+            &obj_id,
+            "bundle/index.aot.ts",
+            &bundle_sha,
+            ApplicationDeliveryTier::L3NativeAot,
+            &abi,
+        );
+        let k_pgo = stage2_derived_cache_key_with_pgo(
+            &obj_id,
+            "bundle/index.aot.ts",
+            &bundle_sha,
+            ApplicationDeliveryTier::L3NativeAot,
+            &abi,
+            Some(&pgo_sha),
+        );
+        assert_ne!(k_plain, k_pgo);
+
+        let mut obj = sample_object(
+            "export const ok = 1;\n",
+            Some(
+                "export interface OrderDto { readonly id: string }\nexport const ok: number = 1;\n",
+            ),
+            Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
+            Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export interface OrderDto { readonly id: string }\nexport const ok: number = 1;\n"
+                .to_vec(),
+        );
+        obj.files
+            .insert(OPTIONAL_PGO_AOT_ORDER_PATH.to_owned(), raw.to_vec());
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_bun = tmp.path().join("fake-bun-pgo");
+        fs::write(
+            &fake_bun,
+            r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+outfile=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outfile" ]; then outfile="$arg"; fi
+  prev="$arg"
+done
+{
+  printf "%s\n" "$@"
+  echo "---ORDER---"
+  cat pgo.order
+} > "$outfile"
+"#,
+        )
+        .expect("write fake bun pgo");
+        fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod fake bun");
+        let opts = Stage2DeriveOptions {
+            derived_cache_root: tmp.path().join("cache"),
+            bun_executable_override: Some(fake_bun),
+            timeout_ms: 10_000,
+            max_output_bytes: 16 * 1024 * 1024,
+            ..Stage2DeriveOptions::default()
+        };
+        let derived = derive_or_load_cached_stage2_binary(
+            &obj,
+            "api",
+            ApplicationDeliveryTier::L3NativeAot,
+            "1.5.0",
+            &opts,
+        )
+        .expect("derive with bundle/pgo.aot.order");
+        let out_text = String::from_utf8(derived.binary_bytes).expect("utf8 out");
+        assert!(out_text.lines().any(|l| l == "index.aot.ts"));
+        assert!(out_text.lines().any(|l| l == "--aot-order=pgo.order"));
+        assert!(out_text.contains("E index.aot.ts\nM 0 index.aot.ts\n"));
     }
 }
