@@ -364,6 +364,266 @@ async function migrateRouteResponseProject(
   return { results, issues: plan.issues };
 }
 
+function isConfigContext(node: ts.Node, fileName: string): boolean {
+  const normalized = fileName.replaceAll("\\", "/");
+  if (/(?:^|\/)supacloud\.config\.[cm]?ts$/i.test(normalized)) return true;
+  let current: ts.Node | undefined = node.parent;
+  while (current) {
+    if (ts.isCallExpression(current)) {
+      const exprText = current.expression.getText(current.getSourceFile());
+      if (exprText === "defineSupacloudConfig" || exprText.endsWith(".defineSupacloudConfig")) {
+        return true;
+      }
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function propertyRemovalRange(
+  source: string,
+  sourceFile: ts.SourceFile,
+  prop: ts.ObjectLiteralElementLike,
+): { start: number; end: number } {
+  let start = prop.getStart(sourceFile);
+  let end = prop.getEnd();
+
+  // Check if a trailing comma follows the property
+  let after = end;
+  while (after < source.length && (source[after] === " " || source[after] === "\t")) after += 1;
+  const hasTrailingComma = source[after] === ",";
+  if (hasTrailingComma) {
+    end = after + 1;
+  }
+
+  // Check if property occupies its own line
+  let lineStart = start;
+  while (lineStart > 0 && (source[lineStart - 1] === " " || source[lineStart - 1] === "\t")) {
+    lineStart -= 1;
+  }
+  const atLineStart = lineStart === 0 || source[lineStart - 1] === "\n";
+
+  let lineEnd = end;
+  while (lineEnd < source.length && (source[lineEnd] === " " || source[lineEnd] === "\t")) {
+    lineEnd += 1;
+  }
+  const atLineEnd = lineEnd === source.length || source[lineEnd] === "\n" || source[lineEnd] === "\r";
+
+  if (atLineStart && atLineEnd) {
+    start = lineStart;
+    if (source[lineEnd] === "\r" && source[lineEnd + 1] === "\n") {
+      end = lineEnd + 2;
+    } else if (source[lineEnd] === "\n") {
+      end = lineEnd + 1;
+    } else {
+      end = lineEnd;
+    }
+    return { start, end };
+  }
+
+  if (hasTrailingComma) {
+    while (end < source.length && (source[end] === " " || source[end] === "\t")) end += 1;
+    return { start, end };
+  }
+
+  // Last inline property: trim preceding comma if present
+  let before = start;
+  while (before > 0 && (source[before - 1] === " " || source[before - 1] === "\t")) before -= 1;
+  if (before > 0 && source[before - 1] === ",") {
+    start = before - 1;
+  }
+  return { start, end };
+}
+
+export async function migrateDeprecatedCompilerConfig(source: string, fileName: string): Promise<SourceMigrationResult> {
+  const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+  const replacements: TextReplacement[] = [];
+  const issues: SourceMigrationIssue[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && isConfigContext(node, fileName)) {
+      const name = propertyName(node.name);
+      if (name === "typeSafety") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
+            const propKey = propertyName(prop.name);
+            if (propKey === "noAnyInGenerated" || propKey === "scanProductionSource") {
+              const range = propertyRemovalRange(source, sourceFile, prop);
+              replacements.push({ start: range.start, end: range.end, text: "" });
+            }
+          }
+        }
+      } else if (name === "databaseGovernance") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
+            const propKey = propertyName(prop.name);
+            if (propKey === "databaseUrlEnv") {
+              issues.push({
+                code: "deprecated-database-url-env-manual",
+                message: "Deprecated `databaseGovernance.databaseUrlEnv` (SC9003) requires manual migration to the platform Management API context or an explicit local `databaseUrl`.",
+                file: fileName,
+                line: lineOf(sourceFile, prop),
+              });
+            } else if (propKey === "rpcBoundary" && ts.isPropertyAssignment(prop)) {
+              const rpcObj = unwrapExpression(prop.initializer);
+              if (ts.isObjectLiteralExpression(rpcObj)) {
+                for (const rpcProp of rpcObj.properties) {
+                  if (!ts.isPropertyAssignment(rpcProp) && !ts.isShorthandPropertyAssignment(rpcProp)) continue;
+                  if (propertyName(rpcProp.name) === "legacy") {
+                    issues.push({
+                      code: "deprecated-legacy-rpc-boundary-manual",
+                      message: "Deprecated `databaseGovernance.rpcBoundary.legacy` (SC9008) requires migrating legacy RPCs to `registry` / `catalog`.",
+                      file: fileName,
+                      line: lineOf(sourceFile, rpcProp),
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (name === "openApi") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "snapshots") {
+              const init = unwrapExpression(prop.initializer);
+              if (init.kind === ts.SyntaxKind.TrueKeyword) {
+                replacements.push({
+                  start: init.getStart(sourceFile),
+                  end: init.getEnd(),
+                  text: "false",
+                });
+              }
+            }
+          }
+        }
+      } else if (name === "permissions") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "syntax") {
+              const init = unwrapExpression(prop.initializer);
+              if (ts.isStringLiteral(init) && init.text === "dot") {
+                issues.push({
+                  code: "deprecated-dot-permission-syntax-manual",
+                  message: "Deprecated `permissions.syntax: \"dot\"` (SC9009) requires migrating permissions to `resource:action` (`\"colon\"`).",
+                  file: fileName,
+                  line: lineOf(sourceFile, prop),
+                });
+              }
+            }
+          }
+        }
+      } else if (name === "delivery") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "build") {
+              const buildObj = unwrapExpression(prop.initializer);
+              if (ts.isObjectLiteralExpression(buildObj)) {
+                for (const buildProp of buildObj.properties) {
+                  if (!ts.isPropertyAssignment(buildProp)) continue;
+                  if (propertyName(buildProp.name) === "legacyAllowRuntimeEval") {
+                    const init = unwrapExpression(buildProp.initializer);
+                    if (init.kind === ts.SyntaxKind.TrueKeyword) {
+                      issues.push({
+                        code: "deprecated-delivery-legacy-allow-runtime-eval-manual",
+                        message: "Deprecated `delivery.build.legacyAllowRuntimeEval` (SC9006) bypasses zero-eval verification and must be removed.",
+                        file: fileName,
+                        line: lineOf(sourceFile, buildProp),
+                      });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  return {
+    changed: replacements.length > 0,
+    content: applyReplacements(source, replacements),
+    replacements: replacements.length,
+    issues,
+  };
+}
+
+const DEPRECATED_MODULE_SPECIFIER_REPLACEMENTS: Readonly<Record<string, string>> = {
+  "@supacloud/elysia/bun-native": "@supacloud/host",
+  "@supacloud/elysia/bun-native/router": "@supacloud/host/router",
+  "@supacloud/devtools-contract": "@vibeunion/devtools-protocol",
+};
+
+export async function migrateElysiaHostTarget(source: string, fileName: string): Promise<SourceMigrationResult> {
+  const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+  const replacements: TextReplacement[] = [];
+  const issues: SourceMigrationIssue[] = [];
+
+  const visitModuleSpecifier = (node: ts.Node, moduleSpecifier: ts.Expression | undefined): void => {
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return;
+    const replacement = DEPRECATED_MODULE_SPECIFIER_REPLACEMENTS[moduleSpecifier.text];
+    if (replacement !== undefined) {
+      const raw = moduleSpecifier.getText(sourceFile);
+      const quote = raw.startsWith("'") ? "'" : '"';
+      replacements.push({
+        start: moduleSpecifier.getStart(sourceFile),
+        end: moduleSpecifier.getEnd(),
+        text: `${quote}${replacement}${quote}`,
+      });
+      return;
+    }
+    if (moduleSpecifier.text === "@supacloud/approval/example") {
+      issues.push({
+        code: "deprecated-approval-example-import",
+        message: "Deprecated `@supacloud/approval/example` must be replaced with schema.zmodel `@@meta(\"supacloud:approval\", ...)` and `@supacloud/approval/compiler`.",
+        file: fileName,
+        line: lineOf(sourceFile, node),
+      });
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && propertyName(node.name) === "hostTarget" && isConfigContext(node, fileName)) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isStringLiteral(init) && init.text === "elysia") {
+        const raw = init.getText(sourceFile);
+        const quote = raw.startsWith("'") ? "'" : '"';
+        replacements.push({
+          start: init.getStart(sourceFile),
+          end: init.getEnd(),
+          text: `${quote}bun-native${quote}`,
+        });
+      }
+    } else if (ts.isImportDeclaration(node)) {
+      visitModuleSpecifier(node, node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node)) {
+      visitModuleSpecifier(node, node.moduleSpecifier);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  return {
+    changed: replacements.length > 0,
+    content: applyReplacements(source, replacements),
+    replacements: replacements.length,
+    issues,
+  };
+}
+
 export const SUPACLOUD_MIGRATIONS: SupaCloudMigration[] = [
   {
     id: "route-response-to-responses",
@@ -378,6 +638,20 @@ export const SUPACLOUD_MIGRATIONS: SupaCloudMigration[] = [
     to: "0.13.0",
     description: "Move provider-only withInterceptors imports to the shared HTTP feature entry; reject ambiguous uses.",
     apply: migrateHttpProviderImports,
+  },
+  {
+    id: "remove-deprecated-compiler-config",
+    from: "0.13.0",
+    to: "0.14.0",
+    description: "Remove deprecated no-op typeSafety flags (SC9002) and flag databaseUrlEnv (SC9003) for explicit migration.",
+    apply: migrateDeprecatedCompilerConfig,
+  },
+  {
+    id: "migrate-elysia-host-target",
+    from: "0.14.0",
+    to: "0.15.0",
+    description: "Migrate deprecated hostTarget: \"elysia\" (SC9004) to \"bun-native\" in SupaCloud config.",
+    apply: migrateElysiaHostTarget,
   },
 ];
 

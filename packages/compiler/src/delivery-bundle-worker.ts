@@ -13,7 +13,12 @@ try {
   parent = request.parentPid;
   if (process.ppid !== parent) throw new Error("Bundle caller is no longer active.");
   const bundled = await bundleDeliveryTargetInProcess(
-    request.name, request.code, request.project, request.generatedDirectory, request.options,
+    request.name,
+    request.code,
+    request.project,
+    request.generatedDirectory,
+    request.options,
+    request.pureAot === true ? { pureAot: true } : undefined,
   );
   const response: DeliveryBundleResponse = {
     ok: true,

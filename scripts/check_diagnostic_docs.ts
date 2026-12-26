@@ -720,6 +720,55 @@ class ItemController {
   @Post("/:id", { params: ItemParams, body: ItemBody, data: { webmcp: true } })
   update() {}
 }`,
+  SC9001: `const ItemResponse = Type.Object({ id: Type.String() });
+@Controller("/items")
+class ItemController {
+  @Get("/", { response: ItemResponse })
+  list() {}
+}`,
+  SC9002: `defineSupacloudConfig({
+  typeSafety: {
+    noAnyInGenerated: false,
+    scanProductionSource: false,
+  },
+});`,
+  SC9003: `defineSupacloudConfig({
+  databaseGovernance: {
+    mode: "enforce",
+    databaseUrlEnv: "DATABASE_URL",
+  },
+});`,
+  SC9004: `defineSupacloudConfig({
+  hostTarget: "elysia",
+});`,
+  SC9005: `// CLI invocation:
+// supacloud-compiler bundle-edge src/index.ts --legacy-allow-eval`,
+  SC9006: `defineSupacloudConfig({
+  delivery: {
+    version: 1,
+    build: {
+      legacyAllowRuntimeEval: true,
+    },
+  },
+});`,
+  SC9007: `defineSupacloudConfig({
+  openApi: {
+    snapshots: true,
+  },
+});`,
+  SC9008: `defineSupacloudConfig({
+  databaseGovernance: {
+    mode: "check",
+    rpcBoundary: {
+      legacy: "legacy-rpc.json",
+    },
+  },
+});`,
+  SC9009: `defineSupacloudConfig({
+  permissions: {
+    syntax: "dot",
+  },
+});`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -793,6 +842,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code.startsWith("SC5")) return `Remove the unused root provider or make its ownership explicit. Generated output should contain only reachable providers.`;
   if (entry.code.startsWith("SC6")) return `Make the feature state machine and its transitions agree. Use declared states, commands, routes, and governance metadata as the single source of truth.`;
   if (entry.code.startsWith("SC7")) return `Replace the unsafe type escape reported by \`${names}\` with an explicit type, \`unknown\` plus narrowing, or a constrained generic.`;
+  if (entry.code.startsWith("SC9")) return `Migrate off the deprecated declaration reported by \`${names}\` before its scheduled removeIn compiler version (run \`supacloud-compiler migrate --write\` when an automated codemod is registered).`;
   return `Follow the diagnostic suggestion for \`${names}\` and add a focused regression fixture before updating the snapshot.`;
 }
 

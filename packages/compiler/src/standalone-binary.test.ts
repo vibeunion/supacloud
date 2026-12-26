@@ -6,13 +6,16 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AOT_DELIVERY_TIERS,
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
+  bundleStage1AotArtifact,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
+  resolveAotDeliveryTier,
 } from "./standalone-binary";
 import {
   ZeroEvalBundleVerificationError,
@@ -321,4 +324,194 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
     );
     expect(summary.runtimeImports).toEqual([]);
   });
+
+  test("Stage-1 bundleStage1AotArtifact emits type-preserving index.aot.ts and Stage-2 derives native --aot and PGO --bytecode-order binaries without project sources", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-aot-ts-"));
+    try {
+      const srcDir = join(dir, "project");
+      await mkdir(srcDir, { recursive: true });
+      await writeFile(
+        join(srcDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            types: [],
+          },
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(srcDir, "domain.ts"),
+        [
+          "export interface MetricSample {",
+          "  readonly base: number;",
+          "  readonly weight: number;",
+          "}",
+          "export function scoreMetric(sample: MetricSample): number {",
+          "  return sample.base * sample.weight + 2;",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(srcDir, "entry.ts"),
+        [
+          'import { scoreMetric, type MetricSample } from "./domain";',
+          "const s: MetricSample = { base: 20, weight: 2 };",
+          "console.log(JSON.stringify({ ok: true, score: scoreMetric(s) }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const stage1Out = join(dir, "stage1-bundle");
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: join(srcDir, "entry.ts"),
+        outdir: stage1Out,
+        cwd: srcDir,
+        pureAot: true,
+      });
+
+      expect(existsSync(stage1.jsPath)).toBe(true);
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(existsSync(stage1.aotTsPath!)).toBe(true);
+      const aotTsContent = await readFile(stage1.aotTsPath!, "utf8");
+      expect(aotTsContent).toContain("interface MetricSample");
+      expect(aotTsContent).toContain("sample: MetricSample");
+
+      // Delete the original TypeScript project directory completely to prove Stage-2 needs zero project sources!
+      await rm(srcDir, { recursive: true, force: true });
+
+      // 1. Stage-2 native `--aot` derived directly from type-preserving `index.aot.ts`
+      const derivedAot = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: join(dir, "server-bin/app-aot"),
+        mode: "aot",
+        pureAot: true,
+      });
+      expect(derivedAot.mode).toBe("aot");
+      expect(derivedAot.args.some((a) => a.endsWith("index.aot.ts"))).toBe(true);
+
+      const runAot = spawnSync(derivedAot.outfile, [], { encoding: "utf8" });
+      expect(runAot.status, runAot.stderr).toBe(0);
+      expect(JSON.parse(runAot.stdout.trim())).toEqual({ ok: true, score: 42 });
+
+      // 2. Stage-2 `--bytecode` + record PGO order (`BUN_BYTECODE_ORDER_OUT`) + rebuild with `--bytecode-order`
+      const derivedBcInitial = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.jsPath,
+        expectedSha256: stage1.jsSha256,
+        outfile: join(dir, "server-bin/app-bc"),
+        mode: "bytecode",
+        pureAot: true,
+      });
+      const orderFile = join(dir, "pgo.order");
+      const recordRun = spawnSync(derivedBcInitial.outfile, [], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"] ?? "", BUN_BYTECODE_ORDER_OUT: orderFile },
+      });
+      expect(recordRun.status, recordRun.stderr).toBe(0);
+      expect(existsSync(orderFile)).toBe(true);
+
+      const derivedBcPgo = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.jsPath,
+        expectedSha256: stage1.jsSha256,
+        outfile: join(dir, "server-bin/app-bc-pgo"),
+        mode: "bytecode",
+        pureAot: true,
+        bytecodeOrder: orderFile,
+      });
+      expect(derivedBcPgo.args.some((a) => a.startsWith("--bytecode-order="))).toBe(true);
+      const runPgo = spawnSync(derivedBcPgo.outfile, [], { encoding: "utf8" });
+      expect(runPgo.status, runPgo.stderr).toBe(0);
+      expect(JSON.parse(runPgo.stdout.trim())).toEqual({ ok: true, score: 42 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  test("enforces platform AotDeliveryTier presets (l1-balanced, l2-strict, l3-native-aot) in Stage-2 API and CLI derive-binary --tier", async () => {
+    expect(resolveAotDeliveryTier("l1-balanced")).toEqual(AOT_DELIVERY_TIERS["l1-balanced"]);
+    expect(resolveAotDeliveryTier("l2-strict")).toEqual(AOT_DELIVERY_TIERS["l2-strict"]);
+    expect(resolveAotDeliveryTier("l3-native-aot")).toEqual(AOT_DELIVERY_TIERS["l3-native-aot"]);
+
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-tier-derive-"));
+    try {
+      const bundlePath = join(dir, "index.js");
+      const bundleSource = [
+        "const pure = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' && __SUPACLOUD_PURE_AOT__ === true;",
+        "console.log(JSON.stringify({ ok: true, pure }));",
+        "",
+      ].join("\n");
+      await writeFile(bundlePath, bundleSource, "utf8");
+      const digestHex = sha256Hex(bundleSource);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-mode"),
+          tier: "l2-strict",
+          mode: "aot",
+        }),
+      ).rejects.toThrow(/Tier "l2-strict" enforces mode="bytecode"/);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-elysia"),
+          tier: "l1-balanced",
+          disallowElysiaAdapter: false,
+        }),
+      ).rejects.toThrow(/zero-Elysia pure bun-native/);
+
+      const l1Bin = await compileDerivedDeliveryBinary({
+        bundlePath,
+        expectedSha256: digestHex,
+        outfile: join(dir, "out/app-l1"),
+        tier: "l1-balanced",
+      });
+      expect(l1Bin.tier).toBe("l1-balanced");
+      expect(l1Bin.mode).toBe("bytecode");
+      expect(l1Bin.pureAot).toBe(false);
+      const l1Exec = spawnSync(l1Bin.outfile, [], { encoding: "utf8" });
+      expect(l1Exec.status, l1Exec.stderr).toBe(0);
+      expect(JSON.parse(l1Exec.stdout.trim())).toEqual({ ok: true, pure: false });
+
+      // CLI `derive-binary --tier l2-strict --json`
+      const l2OutPath = join(dir, "out/app-l2");
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dir, "cli.ts"),
+          "derive-binary",
+          bundlePath,
+          "--expected-sha256",
+          digestHex,
+          "--tier",
+          "l2-strict",
+          "--out",
+          l2OutPath,
+          "--json",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(cliRes.status, cliRes.stderr).toBe(0);
+      const parsedCli = JSON.parse(cliRes.stdout.trim()) as { ok: boolean; tier: string; mode: string; pureAot: boolean };
+      expect(parsedCli).toMatchObject({
+        ok: true,
+        tier: "l2-strict",
+        mode: "bytecode",
+        pureAot: true,
+      });
+      const l2Exec = spawnSync(l2OutPath, [], { encoding: "utf8" });
+      expect(l2Exec.status, l2Exec.stderr).toBe(0);
+      expect(JSON.parse(l2Exec.stdout.trim())).toEqual({ ok: true, pure: true });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

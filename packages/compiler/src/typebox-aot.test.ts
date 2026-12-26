@@ -383,4 +383,48 @@ describe("TypeBox precompiled & static AOT validators", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("elides redundant 'in' lookups on non-undefined required fields while preserving 'in' when undefined is allowed", async () => {
+    const EchoBodySchema = Type.Object({
+      value: Type.Number(),
+      label: Type.String(),
+    });
+    const RequiredUndefinedUnionSchema = Type.Object({
+      maybeUndef: Type.Union([Type.String(), Type.Undefined()]),
+    });
+
+    const inlineCode = renderInlineTypeBoxValidatorsBlock([
+      { exportName: "checkEchoBody", schema: EchoBodySchema },
+      { exportName: "checkRequiredUndef", schema: RequiredUndefinedUnionSchema },
+    ]);
+
+    expect(inlineCode).not.toContain('"value" in value');
+    expect(inlineCode).not.toContain('"label" in value');
+    expect(inlineCode).toContain('"maybeUndef" in value');
+
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-tb-in-elision-"));
+    try {
+      const modulePath = join(dir, "validators.ts");
+      writeFileSync(modulePath, `${inlineCode}\nexport { checkEchoBody, checkRequiredUndef };\n`);
+      const mod = await import(pathToFileURL(modulePath).href) as {
+        checkEchoBody: (v: unknown) => boolean;
+        checkRequiredUndef: (v: unknown) => boolean;
+      };
+
+      expect(mod.checkEchoBody({ value: 42, label: "ok" })).toBe(true);
+      expect(mod.checkEchoBody({ value: 0, label: "" })).toBe(true);
+      expect(mod.checkEchoBody({ label: "missing-value" })).toBe(false);
+      expect(mod.checkEchoBody({ value: undefined, label: "undef" })).toBe(false);
+
+      expect(mod.checkRequiredUndef({})).toBe(Value.Check(RequiredUndefinedUnionSchema, {}));
+      expect(mod.checkRequiredUndef({})).toBe(false);
+      expect(mod.checkRequiredUndef({ maybeUndef: undefined })).toBe(
+        Value.Check(RequiredUndefinedUnionSchema, { maybeUndef: undefined }),
+      );
+      expect(mod.checkRequiredUndef({ maybeUndef: undefined })).toBe(true);
+      expect(mod.checkRequiredUndef({ maybeUndef: "hello" })).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

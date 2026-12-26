@@ -8,6 +8,7 @@ import type { ApplicationGraph, CompileOptions, Diagnostic, ModuleNode, Validate
 import { joinRoutePaths, publicRouteKey } from "./util";
 import { featureTransitionForRoute } from "./feature";
 import { validateGraph } from "./validate";
+import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 
 type TargetDeclaration = NonNullable<DeliveryOptions["targets"]>[number];
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
@@ -48,6 +49,27 @@ export function createDeliveryPlan(
       ? { strict: true }
       : { ...validation, strict: true }).map(diagnostic),
   ];
+  if (options.build?.legacyAllowRuntimeEval === true) {
+    const entry = getDeprecationEntry("delivery-legacy-allow-runtime-eval");
+    if (entry) {
+      const strictDeprecations = typeof validation === "object" && validation !== null && "strictDeprecations" in validation
+        ? Boolean((validation as { strictDeprecations?: boolean }).strictDeprecations)
+        : undefined;
+      const evaluation = evaluateDeprecationLifecycle(entry, {
+        ...(strictDeprecations === undefined ? {} : { strictDeprecations }),
+      });
+      const lifecycleNote = evaluation.stage === "auto-retired"
+        ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
+        : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
+      diagnostics.push({
+        severity: evaluation.severity,
+        code: entry.diagnosticCode,
+        file: "supacloud.config.ts",
+        message: `${entry.summary} (${entry.errorCode}) ${lifecycleNote}`,
+        suggestion: entry.remediation,
+      });
+    }
+  }
   const fail = (code: string, message: string, suggestion: string): void => {
     diagnostics.push({ severity: "error", code, message, suggestion });
   };

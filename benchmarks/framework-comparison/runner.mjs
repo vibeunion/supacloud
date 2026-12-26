@@ -140,8 +140,9 @@ try {
       "--bytecode",
       "--trim",
       "--format=esm",
-      "--minify-whitespace",
-      "--minify-syntax",
+      "--minify",
+      "--define",
+      "__SUPACLOUD_PURE_AOT__=true",
       "--outfile",
       supacloudCompiledBinary,
     ], { cwd: root, timeout: 120_000 });
@@ -149,7 +150,15 @@ try {
     compiledArtifacts["supacloud-bun-native-compiled"] = {
       bytes: binaryStat.size,
       mib: Number((binaryStat.size / (1024 * 1024)).toFixed(2)),
-      flags: ["--compile", "--bytecode", "--trim", "--format=esm", "--minify-whitespace", "--minify-syntax"],
+      flags: [
+        "--compile",
+        "--bytecode",
+        "--trim",
+        "--format=esm",
+        "--minify",
+        "--define",
+        "__SUPACLOUD_PURE_AOT__=true",
+      ],
     };
   }
   if (ginBinary) {

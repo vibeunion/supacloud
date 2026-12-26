@@ -91,7 +91,13 @@ export { createInferencePlan, formatInferencePlan } from "./inference";
 export type { InferenceItem, InferenceOptions, InferencePlan, InferenceReadiness } from "./inference";
 export { checkProject, compileProject } from "./compile";
 export { watchProject } from "./watch";
-export { migrateProject, SUPACLOUD_MIGRATIONS, migrateRouteResponse } from "./migrations";
+export {
+  migrateProject,
+  SUPACLOUD_MIGRATIONS,
+  migrateRouteResponse,
+  migrateDeprecatedCompilerConfig,
+  migrateElysiaHostTarget,
+} from "./migrations";
 export { assessMigration, formatMigrationAssessment } from "./migration-assess";
 export type {
   MigrationAssessmentFinding,
@@ -189,21 +195,39 @@ export type {
   SupaCloudMigration,
 } from "./migrations";
 export { validateGraph, COMPILER_DIAGNOSTIC_CODES } from "./validate";
+export {
+  DEPRECATION_REGISTRY,
+  collectDeprecationDiagnostics,
+  compareSemver,
+  currentCompilerVersion,
+  evaluateDeprecationLifecycle,
+  findOverdueDeprecations,
+  getDeprecationEntry,
+} from "./deprecations";
+export type {
+  CollectDeprecationOptions,
+  DeprecationEntry,
+  DeprecationEvaluation,
+  DeprecationEvaluationOptions,
+  DeprecationLifecycleStage,
+} from "./deprecations";
 export { renderPermissionsManifest } from "./generate";
 export { normalizePermissionSyntax } from "./permission-syntax";
 export { scanGeneratedArtifacts, scanProductionSource, TYPE_SAFETY_DIAGNOSTIC_CODES } from "./type-safety";
 export type { TypeSafetyScanOptions } from "./type-safety";
 export { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";
 export {
+  AOT_GOVERNANCE_PROFILES,
   DEFAULT_SUPACLOUD_CONFIG,
   GOVERNANCE_PROFILES,
   compileOptionsFromConfig,
   defineSupacloudConfig,
   loadSupacloudConfig,
+  resolveAotGovernanceProfile,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
-export type { GovernanceProfileDefaults, SupaCloudConfig } from "./config";
+export type { AotGovernanceProfileDefaults, GovernanceProfileDefaults, SupaCloudConfig } from "./config";
 export { camelName } from "./util";
 export {
   ANGULAR_ENTERPRISE_RULES,
@@ -215,6 +239,7 @@ export {
   resolveModuleBoundaries,
 } from "./profiles";
 export type {
+  AotGovernanceProfile,
   ApplicationGraph,
   AspectPolicyConfig,
   AspectPolicyMatchConfig,
@@ -585,20 +610,27 @@ export type {
   StaticResponseSerializerEntry,
 } from "./response-serializer-aot";
 export {
+  AOT_DELIVERY_TIERS,
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
+  bundleStage1AotArtifact,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
+  resolveAotDeliveryTier,
 } from "./standalone-binary";
 export type {
+  AotDeliveryTier,
+  AotDeliveryTierDefaults,
   BunRuntimeAbiDescriptor,
   BunRuntimeLibc,
   BunToolchainAttestation,
   DerivedDeliveryBinaryArtifact,
+  Stage1AotBundleArtifact,
+  Stage1AotBundleOptions,
   Stage2DerivedBinaryOptions,
   StandaloneBunBinaryArtifact,
   StandaloneBunBinaryErrorCode,
@@ -681,3 +713,50 @@ export type {
   FlattenedWebMcpToolSpec,
   WebMcpRouteMeta,
 } from "./webmcp-codegen";
+export {
+  DEFAULT_ALLOWED_CLIENT_ENV_FILES,
+  KNOWN_CJS_INTEROP_PACKAGES,
+  PLACEHOLDER_ENV_VALUE_PATTERN,
+  PUBLIC_CLIENT_ENV_PREFIXES,
+  VITE_BUILTIN_ENV_KEYS,
+  buildClientEnvDefineMap,
+  checkClientEnvConsistency,
+  extractPublicClientEnvSchema,
+  generateClientEnvModule,
+  generateViteEnvDts,
+  isPlaceholderEnvValue,
+  isPublicClientEnvKey,
+  lintClientCjsInterop,
+  parseImportMetaEnvKeysFromDts,
+} from "./client-web-governance";
+export type {
+  BuildClientEnvDefineOptions,
+  CheckClientEnvConsistencyInput,
+  ClientEnvDefineResult,
+  LintClientCjsInteropInput,
+} from "./client-web-governance";
+export {
+  DEFAULT_MAX_JS_CHUNK_BYTES,
+  collectAgentDiscoveryAssets,
+  createStrictRollupOnWarn,
+  supacloudVitePlugin,
+  verifyJsChunkSizeBudget,
+} from "./vite-plugin";
+export type {
+  AgentDiscoveryAsset,
+  AllowedRollupWarningRule,
+  ChunkBudgetViolation,
+  CollectAgentDiscoveryAssetsOptions,
+  OutputAssetLike,
+  OutputBundleEntryLike,
+  OutputChunkLike,
+  RollupPluginContextLike,
+  RollupWarnHandler,
+  RollupWarningLike,
+  StrictRollupOnWarnOptions,
+  SupaCloudVitePlugin,
+  SupaCloudVitePluginOptions,
+  ViteConfigPatch,
+  ViteDevServerLike,
+  ViteUserConfigInputLike,
+} from "./vite-plugin";

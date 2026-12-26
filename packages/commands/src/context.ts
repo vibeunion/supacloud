@@ -24,13 +24,15 @@ export interface PersistentCommandDefinition<Input, Result, Transaction> {
   inputCodec: CommandInputCodec;
   authorize(identity: CommandIdentity, input: Input, transaction: Transaction): CommandAuthorization | Promise<CommandAuthorization>;
   /** Independent worker authorization; never impersonate a revoked interactive session. */
-  authorizeRecovery?(
-    principal: RecoveryPrincipal, reference: OperationReference, transaction: Transaction,
-  ): CommandAuthorization | Promise<CommandAuthorization>;
+  authorizeRecovery?:
+    | ((
+        principal: RecoveryPrincipal, reference: OperationReference, transaction: Transaction,
+      ) => CommandAuthorization | Promise<CommandAuthorization>)
+    | undefined;
   audit: {
     event: string;
     details(input: Input, result: Result): unknown;
-    write?(transaction: Transaction, input: Input, result: Result): Promise<void>;
+    write?: ((transaction: Transaction, input: Input, result: Result) => Promise<void>) | undefined;
   };
 }
 interface Prepared<Input> {

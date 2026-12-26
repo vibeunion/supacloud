@@ -221,4 +221,149 @@ describe("bun-native fast-path optimizations", () => {
       await app.destroy();
     }
   });
+
+  test("ultra-fast direct Bun.serve dispatch handles zero-arg, in-place string params (including percent-encoding), and optimistic JSON body routes identically", async () => {
+    const ParamsSchema = Type.Object({ id: Type.String({ minLength: 1 }) });
+    const BodySchema = Type.Object({ value: Type.Number(), label: Type.String() });
+
+    const moduleDef: BunNativeCompiledModule = {
+      name: "UltraDirectDispatchModule",
+      createServices: () => ({
+        benchController: {
+          json: () => ({ ok: true, value: 42 }),
+          params: (id: string) => ({ ok: true, id }),
+          echo: (body: { value: number; label: string }) => ({ ...body, ok: true }),
+        },
+      }),
+      controllers: [
+        {
+          path: "",
+          serviceKey: "benchController",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/json",
+              handler: "json",
+              inputFields: [],
+              executionMode: "direct",
+              directInvokerFast: (ctrl, handler) => handler.call(ctrl),
+              directInvokerZeroArg: (ctrl, handler) => handler.call(ctrl),
+            },
+            {
+              method: "GET",
+              path: "/params/:id",
+              handler: "params",
+              params: ParamsSchema,
+              inputFields: ["params"],
+              executionMode: "direct",
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params?: Record<string, unknown> }).params?.["id"]),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),
+              validators: {
+                params: (v: unknown): boolean =>
+                  typeof v === "object"
+                  && v !== null
+                  && !Array.isArray(v)
+                  && typeof (v as Record<string, unknown>)["id"] === "string"
+                  && ((v as Record<string, unknown>)["id"] as string).length >= 1,
+              },
+              decoders: {
+                params: (raw) =>
+                  typeof raw["id"] === "string" && raw["id"].length >= 1 ? { id: raw["id"] } : undefined,
+              },
+            },
+            {
+              method: "POST",
+              path: "/echo",
+              handler: "echo",
+              body: BodySchema,
+              inputFields: ["body"],
+              executionMode: "direct",
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { body?: unknown }).body),
+              directInvokerPositional: (ctrl, handler, _p, _q, _h, _c, body) => handler.call(ctrl, body),
+              validators: {
+                body: (v: unknown): boolean =>
+                  typeof v === "object"
+                  && v !== null
+                  && !Array.isArray(v)
+                  && Number.isFinite((v as Record<string, unknown>)["value"])
+                  && typeof (v as Record<string, unknown>)["label"] === "string",
+              },
+            },
+          ],
+        },
+      ],
+      registerRoutes(register) {
+        for (const controller of this.controllers) {
+          for (const route of controller.routes) {
+            register(controller, route, `${controller.path}${route.path}`);
+          }
+        }
+      },
+    };
+
+    const app = createBunNativeApplication({
+      modules: [moduleDef],
+      requireStaticValidators: true,
+    });
+    const server = app.start({ hostname: "127.0.0.1", port: 0 });
+
+    try {
+      const base = `http://127.0.0.1:${String(server.port)}`;
+
+      const jsonRes = await fetch(`${base}/json`);
+      expect(jsonRes.status).toBe(200);
+      expect(await jsonRes.json()).toEqual({ ok: true, value: 42 });
+
+      const plainParamRes = await fetch(`${base}/params/benchmark`);
+      expect(plainParamRes.status).toBe(200);
+      expect(await plainParamRes.json()).toEqual({ ok: true, id: "benchmark" });
+
+      const encodedParamRes = await fetch(`${base}/params/hello%20world`);
+      expect(encodedParamRes.status).toBe(200);
+      expect(await encodedParamRes.json()).toEqual({ ok: true, id: "hello world" });
+
+      const validEchoRes = await fetch(`${base}/echo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ value: 0, label: "" }),
+      });
+      expect(validEchoRes.status).toBe(200);
+      expect(await validEchoRes.json()).toEqual({ ok: true, value: 0, label: "" });
+
+      // Invalid schema payload -> 422
+      const invalidSchemaRes = await fetch(`${base}/echo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ value: "wrong", label: "bad" }),
+      });
+      expect(invalidSchemaRes.status).toBe(422);
+
+      // Broken JSON -> 400
+      const brokenJsonRes = await fetch(`${base}/echo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{broken",
+      });
+      expect(brokenJsonRes.status).toBe(400);
+
+      // Empty body with explicit application/json -> 400 PARSE
+      const emptyJsonRes = await fetch(`${base}/echo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "",
+      });
+      expect(emptyJsonRes.status).toBe(400);
+
+      // Empty body without JSON content-type -> 422 VALIDATION (undefined body rejected by validator)
+      const emptyPlainRes = await fetch(`${base}/echo`, {
+        method: "POST",
+      });
+      expect(emptyPlainRes.status).toBe(422);
+    } finally {
+      await server.stop(true);
+    }
+  });
 });

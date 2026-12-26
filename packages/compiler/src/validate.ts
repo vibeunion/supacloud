@@ -199,6 +199,42 @@ COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"] = {
   code: "SC4033",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4033`,
 };
+COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
+  code: "SC9001",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-type-safety-noop-option"] = {
+  code: "SC9002",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9002`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-database-url-env"] = {
+  code: "SC9003",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9003`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-elysia-host-target"] = {
+  code: "SC9004",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9004`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-allow-eval"] = {
+  code: "SC9005",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9005`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-delivery-legacy-allow-runtime-eval"] = {
+  code: "SC9006",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9006`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-openapi-eager-snapshots"] = {
+  code: "SC9007",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9007`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-rpc-boundary"] = {
+  code: "SC9008",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9008`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-dot-permission-syntax"] = {
+  code: "SC9009",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9009`,
+};
 
 interface ProviderRef {
   module: ModuleNode;

@@ -293,9 +293,14 @@ function isAllowedRuntimeBuiltin(specifier: string): boolean {
 }
 
 let jsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
+let tsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
 
-function scanJsImports(code: string): Iterable<{ kind: string; path: string }> {
+function scanBundleImports(code: string, isTypeScript: boolean): Iterable<{ kind: string; path: string }> {
   if (typeof Bun === "undefined" || typeof Bun.Transpiler !== "function") return [];
+  if (isTypeScript) {
+    tsImportScanner ??= new Bun.Transpiler({ loader: "ts" });
+    return tsImportScanner.scanImports(code);
+  }
   jsImportScanner ??= new Bun.Transpiler({ loader: "js" });
   return jsImportScanner.scanImports(code);
 }
@@ -402,7 +407,8 @@ export function verifySelfContainedZeroEvalBundle(
     }
   };
 
-  for (const imported of scanJsImports(code)) {
+  const isTypeScriptSource = /\.[cm]?ts$/iu.test(label);
+  for (const imported of scanBundleImports(code, isTypeScriptSource)) {
     if (disallowDynamicImport && imported.kind === "dynamic-import") {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_IMPORT",

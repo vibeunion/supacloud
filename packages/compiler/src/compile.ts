@@ -4,9 +4,11 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeProject } from "./analyze";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
+import { resolveAotGovernanceProfile } from "./config";
 import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { resolveDefaultAspects } from "./default-aspects";
+import { collectDeprecationDiagnostics } from "./deprecations";
 import { canonical, digest } from "./delivery-files";
 import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
@@ -50,10 +52,10 @@ function aotFallbackSuggestion(reason: StaticRouteSchemaSkipReason, boundary: st
   switch (reason) {
     case "codec-or-transform":
       return boundary === "params" || boundary === "query" || boundary === "headers" || boundary === "cookie"
-        ? `Replace runtime TypeBox Codec/Transform callbacks on "${boundary}" with statically compilable TypeBox/Elysia HTTP coercion primitives (t.Numeric, t.IntegerString, t.BooleanString, t.ArrayString, t.ObjectString, t.NumericEnum), or explicitly set hostTarget: "elysia" if runtime Elysia codecs are required.`
-        : `Replace runtime TypeBox Codec/Transform/File schemas on "${boundary}" with a pure JSON-Schema-representable TypeBox schema and perform value transformation inside the domain handler/command, or explicitly set hostTarget: "elysia".`;
+        ? `Replace runtime TypeBox Codec/Transform callbacks on "${boundary}" with statically compilable @supacloud/host HTTP coercion primitives (t.Numeric, t.IntegerString, t.BooleanString, t.ArrayString, t.ObjectString, t.NumericEnum).`
+        : `Replace runtime TypeBox Codec/Transform/File schemas on "${boundary}" with a pure JSON-Schema-representable TypeBox / @supacloud/host schema and perform value transformation inside the domain handler/command.`;
     case "dynamic-expression":
-      return `Export the schema as a top-level const composed of static TypeBox (Type.*) or Elysia (t.*) builders without runtime function calls or computed properties.`;
+      return `Export the schema as a top-level const composed of static TypeBox (Type.*) or @supacloud/host (t.*) builders without runtime function calls or computed properties.`;
     case "unresolved-reference":
       return `Import the schema symbol directly from a TypeScript module inside the project or generated models.schema.ts so the compiler can analyze its declaration.`;
     case "unsupported-json-schema":
@@ -140,8 +142,46 @@ function collectAotFallbackDiagnostics(
 }
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
+  let aotOverrides: Partial<CompileOptions> = {};
+  if (options.aotProfile !== undefined) {
+    const aotDefaults = resolveAotGovernanceProfile(options.aotProfile);
+    if (options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
+      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
+    }
+    if (options.aotProfile === "strict") {
+      for (const invariantKey of [
+        "requireStaticAot",
+        "warnOnAotFallback",
+        "omitRuntimeSchemas",
+        "generateRouteValidators",
+        "generateRouteDecoders",
+        "generateResponseSerializers",
+      ] as const) {
+        if (options[invariantKey] === false) {
+          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+        }
+      }
+      if (options.pureAot === false) {
+        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+      }
+    }
+    aotOverrides = {
+      hostTarget: "bun-native",
+      warnOnAotFallback: options.warnOnAotFallback ?? aotDefaults.warnOnAotFallback,
+      requireStaticAot: options.requireStaticAot ?? aotDefaults.requireStaticAot,
+      omitRuntimeSchemas: options.omitRuntimeSchemas ?? aotDefaults.omitRuntimeSchemas,
+      pureAot: options.pureAot ?? aotDefaults.pureAot,
+      ...(aotDefaults.generateRouteValidators !== undefined && options.generateRouteValidators === undefined
+        ? { generateRouteValidators: aotDefaults.generateRouteValidators } : {}),
+      ...(aotDefaults.generateRouteDecoders !== undefined && options.generateRouteDecoders === undefined
+        ? { generateRouteDecoders: aotDefaults.generateRouteDecoders } : {}),
+      ...(aotDefaults.generateResponseSerializers !== undefined && options.generateResponseSerializers === undefined
+        ? { generateResponseSerializers: aotDefaults.generateResponseSerializers } : {}),
+    };
+  }
   return {
     ...options,
+    ...aotOverrides,
     requireRouteContracts: options.requireRouteContracts ?? true,
     disallowControllerDirectDb: options.disallowControllerDirectDb ?? true,
     detectOrphanModules: options.detectOrphanModules ?? true,
@@ -362,7 +402,12 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
+  const woven = await resolveDefaultAspects(
+    rawGraph,
+    options.defaultAspects,
+    options.rootDir,
+    options.aspectPolicies,
+  );
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -428,6 +473,10 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
+  diagnostics.push(...collectDeprecationDiagnostics(graph, {
+    ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
+    compileOptions: options,
+  }));
   const rendered = renderApplication(graph, {
     ...options,
     ...(stageCache === undefined ? {} : { stageCache }),
@@ -461,6 +510,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
+      "client-env.ts": rendered.clientEnvCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
       "commands.ts": rendered.commandsCode,
@@ -533,7 +583,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
+  const woven = await resolveDefaultAspects(
+    rawGraph,
+    options.defaultAspects,
+    options.rootDir,
+    options.aspectPolicies,
+  );
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -599,6 +654,10 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   diagnostics.push(...deepDiagnostics);
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
+  diagnostics.push(...collectDeprecationDiagnostics(graph, {
+    ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
+    compileOptions: options,
+  }));
   const rendered = renderApplication(graph, {
     ...options,
     ...(stageCache === undefined ? {} : { stageCache }),
@@ -632,6 +691,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
+      "client-env.ts": rendered.clientEnvCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
       "commands.ts": rendered.commandsCode,
@@ -693,6 +753,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.envCode) {
     expectedFiles["env.ts"] = rendered.envCode;
+  }
+  if (rendered.clientEnvCode) {
+    expectedFiles["client-env.ts"] = rendered.clientEnvCode;
+  }
+  if (rendered.viteEnvDtsCode) {
+    expectedFiles["vite-env.d.ts"] = rendered.viteEnvDtsCode;
   }
   if (rendered.featureManifestCode) {
     expectedFiles["feature-manifest.ts"] = rendered.featureManifestCode;

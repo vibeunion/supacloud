@@ -27,6 +27,7 @@ import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
 import type { EnvSchemaConfig } from "./architecture-governance";
+import { generateClientEnvModule, generateViteEnvDts } from "./client-web-governance";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
   generateEnvModule,
@@ -569,6 +570,8 @@ export interface RenderedArtifacts {
   modelsSchemaCode?: string;
   txCode?: string;
   envCode?: string;
+  clientEnvCode?: string;
+  viteEnvDtsCode?: string;
   featureManifestCode?: string;
   slicesCode?: string;
   commandsCode?: string;
@@ -1020,6 +1023,8 @@ export function renderApplication(
   let executionPlan: CompiledExecutionManifest;
   let healthCode: string | undefined;
   let envCode: string | undefined;
+  let clientEnvCode: string | undefined;
+  let viteEnvDtsCode: string | undefined;
   let featureManifestCode: string | undefined;
   let slicesCode: string | undefined;
   let queryBridgeCode: string | undefined;
@@ -1033,6 +1038,8 @@ export function renderApplication(
     executionPlan = cachedApp.executionPlan;
     healthCode = cachedApp.healthCode;
     envCode = cachedApp.envCode;
+    clientEnvCode = cachedApp.clientEnvCode;
+    viteEnvDtsCode = cachedApp.viteEnvDtsCode;
     featureManifestCode = cachedApp.featureManifestCode;
     slicesCode = cachedApp.slicesCode;
     queryBridgeCode = cachedApp.queryBridgeCode;
@@ -1308,6 +1315,8 @@ export function renderApplication(
     manifestJson = JSON.stringify(manifest, null, 2) + "\n";
     healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
     envCode = options.envSchema ? generateEnvModule(options.envSchema) : undefined;
+    clientEnvCode = options.envSchema ? generateClientEnvModule(options.envSchema) : undefined;
+    viteEnvDtsCode = options.envSchema ? generateViteEnvDts(options.envSchema) : undefined;
     featureManifestCode = (
       options.generateFeatureManifest === true
       || (options.catalog !== undefined && options.generateFeatureManifest !== false)
@@ -1341,6 +1350,8 @@ export function renderApplication(
         executionPlan,
         ...(healthCode === undefined ? {} : { healthCode }),
         ...(envCode === undefined ? {} : { envCode }),
+        ...(clientEnvCode === undefined ? {} : { clientEnvCode }),
+        ...(viteEnvDtsCode === undefined ? {} : { viteEnvDtsCode }),
         ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
         ...(slicesCode === undefined ? {} : { slicesCode }),
         ...(queryBridgeCode === undefined ? {} : { queryBridgeCode }),
@@ -1376,6 +1387,8 @@ export function renderApplication(
     ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
     ...(txCode === undefined ? {} : { txCode }),
     ...(envCode === undefined ? {} : { envCode }),
+    ...(clientEnvCode === undefined ? {} : { clientEnvCode }),
+    ...(viteEnvDtsCode === undefined ? {} : { viteEnvDtsCode }),
     ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
     ...(slicesCode === undefined ? {} : { slicesCode }),
     ...(commandsCode === undefined ? {} : { commandsCode }),
@@ -1472,6 +1485,12 @@ export async function writeRenderedApplication(
   }
   if (rendered.envCode) {
     writeCandidates.push({ path: join(options.outDir, "env.ts"), content: rendered.envCode });
+  }
+  if (rendered.clientEnvCode) {
+    writeCandidates.push({ path: join(options.outDir, "client-env.ts"), content: rendered.clientEnvCode });
+  }
+  if (rendered.viteEnvDtsCode) {
+    writeCandidates.push({ path: join(options.outDir, "vite-env.d.ts"), content: rendered.viteEnvDtsCode });
   }
   if (rendered.featureManifestCode) {
     writeCandidates.push({ path: join(options.outDir, "feature-manifest.ts"), content: rendered.featureManifestCode });
@@ -1960,6 +1979,20 @@ class ModuleGenerator {
           `return handler.call(ctrl, ${callArgs}); }`,
         );
         if (emitDirectInvokers) {
+          const canDevirtualizeControllerMethod =
+            controller.importPath !== undefined
+            && /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(route.handler);
+          const ctrlClassIdent = canDevirtualizeControllerMethod
+            ? this.imports.add(controller.className, controller.importPath)
+            : undefined;
+          const typedReceiverExpr = ctrlClassIdent !== undefined
+            ? `(ctrl as unknown as InstanceType<typeof ${ctrlClassIdent}>)`
+            : undefined;
+          const castMethodArg = (expr: string, paramIndex: number): string =>
+            ctrlClassIdent !== undefined
+              ? `(${expr}) as Parameters<InstanceType<typeof ${ctrlClassIdent}>[${JSON.stringify(route.handler)}]>[${paramIndex}]`
+              : expr;
+
           const directArgs = invokerArgs.map((argument) => argument.replaceAll("req.", "context.").replaceAll("req)", "context)"));
           const directCallArgs = directArgs.length > 0 ? directArgs.join(", ") : "";
           const directContext = directArgs.length > 0
@@ -1972,12 +2005,24 @@ class ModuleGenerator {
             `if (!isFunction(handler)) throw new TypeError("Route handler ${route.handler} is not callable"); ` +
             `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
           );
-          fields.push(
-            `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
-            `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
-          );
+          if (typedReceiverExpr !== undefined && hasAnalyzedParams && !handlerParams.some((hp) => hp.kind === "unknown")) {
+            const typedFastArgs = directArgs.map((argExpr, idx) => castMethodArg(argExpr, idx)).join(", ");
+            fields.push(
+              `directInvokerFast: (ctrl: Record<string, unknown>, _handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
+              `${directContext}return ${typedReceiverExpr}.${route.handler}(${typedFastArgs}); }`,
+            );
+          } else {
+            fields.push(
+              `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
+              `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
+            );
+          }
           if (hasAnalyzedParams && handlerParams.length === 0) {
-            fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
+            if (typedReceiverExpr !== undefined) {
+              fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, _handler: () => unknown) => ${typedReceiverExpr}.${route.handler}()`);
+            } else {
+              fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
+            }
           } else if (hasAnalyzedParams && handlerParams.length > 0 && !handlerParams.some((hp) => hp.kind === "context" || hp.kind === "unknown")) {
             const positionalArgs = handlerParams.map((hp) => {
               if (hp.kind === "param") {
@@ -2006,7 +2051,12 @@ class ModuleGenerator {
               }
               return "undefined";
             });
-            fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+            if (typedReceiverExpr !== undefined) {
+              const typedPosArgs = positionalArgs.map((argExpr, idx) => castMethodArg(argExpr, idx)).join(", ");
+              fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, _handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => ${typedReceiverExpr}.${route.handler}(${typedPosArgs})`);
+            } else {
+              fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+            }
           }
         }
         fields.push(executionModeDirect ? 'executionMode: "direct"' : 'executionMode: "pipeline"');

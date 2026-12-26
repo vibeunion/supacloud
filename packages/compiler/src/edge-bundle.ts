@@ -12,6 +12,7 @@ import {
 } from "./runtime-compat";
 import {
   ZeroEvalBundleVerificationError,
+  stripJsCommentsAndStringPayloads,
   verifySelfContainedZeroEvalBundle,
 } from "./zero-eval-bundle";
 
@@ -285,10 +286,11 @@ export function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): stri
     /\b(?:var|let|const)\s+__require\s*=\s*import\.meta\.require\s*;/gu,
     "var __require = undefined;",
   );
-  if (DYNAMIC_IMPORT_PATTERN.test(code)) {
+  const executableCode = stripJsCommentsAndStringPayloads(code);
+  if (DYNAMIC_IMPORT_PATTERN.test(executableCode)) {
     throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
   }
-  if (NATIVE_REQUIRE_CALL_PATTERN.test(code)) {
+  if (NATIVE_REQUIRE_CALL_PATTERN.test(executableCode)) {
     throw new Error(`Function '${slug}' retains a native module loader call unsupported by the Edge Runtime`);
   }
   for (const imported of new Bun.Transpiler({ loader: "js" }).scanImports(code)) {
@@ -342,7 +344,7 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
   const entrypointPath = resolve(baseDir, options.entrypoint);
   const slug = options.slug?.trim() || "function";
   const entrySource = readFileSync(entrypointPath, "utf8");
-  if (DYNAMIC_IMPORT_PATTERN.test(entrySource)) {
+  if (DYNAMIC_IMPORT_PATTERN.test(stripJsCommentsAndStringPayloads(entrySource))) {
     throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
   }
 

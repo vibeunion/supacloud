@@ -189,7 +189,7 @@ export function createBulkheadAspect(options: BulkheadAspectOptions): Aspect {
           if (idx !== -1) waiting.splice(idx, 1);
           reject(new AspectExecutionError("ASPECT_BULKHEAD_REJECTED"));
         }, options.queueTimeoutMs);
-        entry.timer.unref?.();
+        (entry.timer as { unref?: () => void } | undefined)?.unref?.();
       }
       waiting.push(entry);
     });
@@ -494,7 +494,7 @@ export interface PgRedisRateLimitClientLike {
 }
 
 /**
- * Adapts a `pgredis-runtime` (or Redis-compatible) client into a distributed
+ * Adapts a `data-gateway` (or Redis-compatible) client into a distributed
  * `RateLimitStore` so fixed-window limits apply across all stateless workers.
  */
 export function createPgRedisRateLimitStore(

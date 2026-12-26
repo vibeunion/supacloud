@@ -4,10 +4,16 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { runDatabaseContractsFile } from "./database-contracts";
 import { bundleEdgeFunctionArtifact } from "./edge-bundle";
+import {
+  compileDerivedDeliveryBinary,
+  type AotDeliveryTier,
+  type StandaloneBunCompileMode,
+} from "./standalone-binary";
 import { pullGraphqlSchema } from "./graphql-schema";
 import {
   createContextPack,
@@ -109,6 +115,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--tier <l1-balanced|l2-strict|l3-native-aot>] [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -151,6 +158,8 @@ Options:
   --out, -o <dir>     Artifact output directory (default: ./generated)
   --strict            Enable type-safety gates and treat all warnings as errors (default)
   --no-strict         Disable strict diagnostics (local migration escape hatch)
+  --strict-deprecations     Promote active SC9xxx deprecation warnings to compile errors
+  --no-strict-deprecations  Keep active SC9xxx deprecations as warnings until their removeIn version
   --client            Generate typed API client in client.ts (default)
   --no-client         Do not generate client.ts
   --openapi           Generate OpenAPI 3.1 module in openapi.ts (default)
@@ -273,6 +282,106 @@ async function run(): Promise<void> {
     await runReleaseEvidenceCommand(args.slice(1));
     return;
   }
+  if (command === "derive-binary") {
+    const bundlePath = args[1];
+    if (!bundlePath || bundlePath.startsWith("-")) {
+      throw new Error(
+        "derive-binary requires <bundlePath> (Stage-1 index.js or index.aot.ts), --expected-sha256 <hex>, and --out <outfile>",
+      );
+    }
+    let expectedSha256: string | undefined;
+    let outfile: string | undefined;
+    let objectId: string | undefined;
+    let tier: AotDeliveryTier | undefined;
+    let mode: StandaloneBunCompileMode | undefined;
+    let pureAot: boolean | undefined;
+    let trim = true;
+    let minify = true;
+    let aotRecordOrder = false;
+    const bytecodeOrders: string[] = [];
+    const aotOrders: string[] = [];
+    let expectedBunVersion: string | undefined;
+    let expectedBunRevision: string | undefined;
+    let timeoutMs: number | undefined;
+    let jsonOut = false;
+
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const next = args[idx + 1];
+      if ((flag === "--out" || flag === "-o") && next && !next.startsWith("-")) {
+        outfile = args[++idx];
+      } else if (flag === "--expected-sha256" && next && !next.startsWith("-")) {
+        expectedSha256 = args[++idx];
+      } else if (flag === "--object-id" && next && !next.startsWith("-")) {
+        objectId = args[++idx];
+      } else if (flag === "--tier" && (next === "l1-balanced" || next === "l2-strict" || next === "l3-native-aot")) {
+        tier = args[++idx] as AotDeliveryTier;
+      } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
+        mode = args[++idx] as StandaloneBunCompileMode;
+      } else if (flag === "--pure-aot") {
+        pureAot = true;
+      } else if (flag === "--no-trim") {
+        trim = false;
+      } else if (flag === "--trim") {
+        trim = true;
+      } else if (flag === "--no-minify") {
+        minify = false;
+      } else if (flag === "--minify") {
+        minify = true;
+      } else if (flag === "--bytecode-order" && next && !next.startsWith("-")) {
+        bytecodeOrders.push(args[++idx]!);
+      } else if (flag === "--aot-order" && next && !next.startsWith("-")) {
+        aotOrders.push(args[++idx]!);
+      } else if (flag === "--aot-record-order") {
+        aotRecordOrder = true;
+      } else if (flag === "--expected-bun-version" && next && !next.startsWith("-")) {
+        expectedBunVersion = args[++idx];
+      } else if (flag === "--expected-bun-revision" && next && !next.startsWith("-")) {
+        expectedBunRevision = args[++idx];
+      } else if (flag === "--timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--timeout-ms must be a positive integer");
+        }
+        timeoutMs = parsed;
+      } else if (flag === "--json") {
+        jsonOut = true;
+      } else {
+        throw new Error(`Unsupported derive-binary option: ${flag ?? ""}`);
+      }
+    }
+
+    if (!expectedSha256 || !outfile) {
+      throw new Error("derive-binary requires both --expected-sha256 <hex> and --out <outfile>");
+    }
+
+    const derived = await compileDerivedDeliveryBinary({
+      bundlePath,
+      expectedSha256,
+      outfile,
+      ...(tier === undefined ? {} : { tier }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(pureAot === undefined ? {} : { pureAot }),
+      trim,
+      minify,
+      aotRecordOrder,
+      ...(objectId === undefined ? {} : { objectId }),
+      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
+      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
+      ...(expectedBunVersion === undefined ? {} : { expectedBunVersion }),
+      ...(expectedBunRevision === undefined ? {} : { expectedBunRevision }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
+    } else {
+      console.log(
+        `Stage-2 ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
+      );
+    }
+    return;
+  }
   if (command === "bundle-edge") {
     const entrypoint = args[1];
     if (!entrypoint || entrypoint.startsWith("-")) {
@@ -283,6 +392,8 @@ async function run(): Promise<void> {
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
     let verifyZeroEval = true;
+    let usedLegacyAllowEval = false;
+    let bundleStrictDeprecations = false;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -300,10 +411,31 @@ async function run(): Promise<void> {
         verifyZeroEval = true;
       } else if (flag === "--legacy-allow-eval") {
         verifyZeroEval = false;
+        usedLegacyAllowEval = true;
+      } else if (flag === "--strict-deprecations") {
+        bundleStrictDeprecations = true;
+      } else if (flag === "--no-strict-deprecations") {
+        bundleStrictDeprecations = false;
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
+      }
+    }
+    if (usedLegacyAllowEval) {
+      const entry = getDeprecationEntry("legacy-allow-eval-flag");
+      if (entry) {
+        const evaluation = evaluateDeprecationLifecycle(entry, {
+          ...(bundleStrictDeprecations ? { strictDeprecations: true } : {}),
+        });
+        const lifecycleNote = evaluation.stage === "auto-retired"
+          ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
+          : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
+        const message = `[${evaluation.severity}] ${entry.diagnosticCode} (${entry.errorCode}): ${entry.summary} ${lifecycleNote} ${entry.remediation}`;
+        if (evaluation.severity === "error") {
+          throw new Error(message);
+        }
+        console.error(message);
       }
     }
     const built = await bundleEdgeFunctionArtifact({
@@ -412,6 +544,7 @@ async function run(): Promise<void> {
   let outDir: string | undefined;
   let zmodelOverride: string | undefined;
   let strict: boolean | undefined;
+  let strictDeprecations: boolean | undefined;
   let generateClient: boolean | undefined;
   let generateOpenApi: boolean | undefined;
   let generatePermissions: boolean | undefined;
@@ -451,7 +584,7 @@ async function run(): Promise<void> {
   const openApiDiffCommand = command === "openapi-diff";
   const openApiExportCommand = command === "openapi-export";
   const planFlags = new Set([
-    "--delivery", "--root", "-r", "--out", "-o", "--strict", "--no-strict",
+    "--delivery", "--root", "-r", "--out", "-o", "--strict", "--no-strict", "--strict-deprecations", "--no-strict-deprecations",
     "--client", "--no-client", "--permissions", "--no-permissions", "--no-graphql",
     "--openapi", "--no-openapi",
     "--validators", "--no-validators", "--route-validators", "--no-route-validators",
@@ -489,6 +622,10 @@ async function run(): Promise<void> {
       strict = true;
     } else if (arg === "--no-strict") {
       strict = false;
+    } else if (arg === "--strict-deprecations") {
+      strictDeprecations = true;
+    } else if (arg === "--no-strict-deprecations") {
+      strictDeprecations = false;
     } else if (arg === "--client") {
       generateClient = true;
     } else if (arg === "--no-client") {
@@ -742,6 +879,7 @@ async function run(): Promise<void> {
     root: resolvedRoot,
     outDir: resolvedOut,
     ...(strict === undefined ? {} : { strict }),
+    ...(strictDeprecations === undefined ? {} : { strictDeprecations }),
     ...(generateClient === undefined ? {} : { generateClient }),
     ...(generateOpenApi === undefined ? {} : { generateOpenApi }),
     ...(generatePermissions === undefined ? {} : { generatePermissions }),
@@ -1047,22 +1185,6 @@ async function run(): Promise<void> {
       } else {
         console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       }
-      process.exit(1);
-    }
-  } else if (command === "aot") {
-    try {
-      const [graph, catalog] = await Promise.all([
-        analyzeProject(resolvedRoot, compileDefaults.include, undefined, undefined, compileDefaults.effect, resolvedOut),
-        loadCliCatalog(true),
-      ]);
-      const report = inspectAotTrustReport(graph, {
-        ...(catalog === undefined ? {} : { catalog }),
-        ...(query === undefined ? {} : { target: query }),
-      });
-      if (json) console.log(JSON.stringify(report, null, 2));
-      else console.log(formatAotTrustReportText(report));
-    } catch (error) {
-      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
   } else if (command === "lens") {

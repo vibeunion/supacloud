@@ -1,4 +1,5 @@
 import { basename, posix } from "node:path";
+import { checkClientEnvConsistency } from "./client-web-governance";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
 import type { ApplicationGraph, Diagnostic, GovernanceProfileName } from "./types";
@@ -79,6 +80,7 @@ export type ArchitectureRule =
 export interface EnvVarRule {
   readonly required?: boolean;
   readonly secret?: boolean;
+  readonly client?: boolean;
   readonly pattern?: string;
   readonly enum?: readonly string[];
   readonly description?: string;
@@ -769,6 +771,8 @@ export function lintEnvContract(input: {
   readonly sourceFiles: readonly SourceTextFile[];
   readonly providedEnv?: Readonly<Record<string, string | undefined>>;
   readonly clientPathPatterns?: readonly RegExp[];
+  readonly viteEnvDtsFiles?: readonly SourceTextFile[];
+  readonly allowedClientEnvFiles?: readonly string[];
 }): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const clientPatterns = input.clientPathPatterns ?? [
@@ -810,6 +814,14 @@ export function lintEnvContract(input: {
       }
     }
   }
+
+  diagnostics.push(...checkClientEnvConsistency({
+    envSchema: input.envSchema,
+    sourceFiles: input.sourceFiles,
+    ...(input.clientPathPatterns ? { clientPathPatterns: input.clientPathPatterns } : {}),
+    ...(input.viteEnvDtsFiles ? { viteEnvDtsFiles: input.viteEnvDtsFiles } : {}),
+    ...(input.allowedClientEnvFiles ? { allowedClientEnvFiles: input.allowedClientEnvFiles } : {}),
+  }));
 
   if (input.providedEnv) {
     for (const [name, rule] of Object.entries(input.envSchema)) {

@@ -30,7 +30,7 @@ beforeAll(async () => {
 
 describe("compileProject：总体结果", () => {
   test("无诊断，写出 application.ts 与 contract manifests", () => {
-    expect(result.diagnostics).toEqual([]);
+    expect(result.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     expect(result.written).toEqual([
       join(outDir, "application.ts"),
       join(outDir, "app.manifest.json"),
@@ -362,7 +362,7 @@ export class LifecycleController {
       const sourceFile = program.getSourceFile(join(root, "generated/application.ts"));
       if (!sourceFile) throw new Error("Generated application source is missing");
       const checker = program.getTypeChecker();
-      const hits = { instance: 0, init: 0, teardown: 0, handlerCall: 0 };
+      const hits = { instance: 0, init: 0, teardown: 0, handlerCall: 0, devirtualizedCall: 0 };
       const assertNotAny = async (node: ts.Node) => {
         expect((await checker.getTypeAtLocation(node)).flags & ts.TypeFlags.Any).toBe(0);
       };
@@ -384,10 +384,18 @@ export class LifecycleController {
           (await assertNotAny(node.expression.expression));
           (await assertNotAny(node));
         }
+        if (ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === "status" &&
+          ts.isParenthesizedExpression(node.expression.expression)) {
+          hits.devirtualizedCall++;
+          (await assertNotAny(node.expression.expression));
+          (await assertNotAny(node));
+        }
         (await ts.forEachChildAsync(node, visit));
       };
       (await visit(sourceFile));
-      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 4 });
+      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 2, devirtualizedCall: 2 });
       const generated = await import(pathToFileURL(join(root, "generated/application.ts")).href);
       const [module] = generated.createCompiledModules() as Array<{
         createServices: (deps: Record<string, unknown>, imported: Record<string, Record<string, unknown>>) => Record<string, unknown>;
@@ -815,7 +823,7 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     const badOut = join(badRoot, "generated");
     await writeFixtureProject(badRoot, GOOD_PROJECT_FILES);
     const first = await compileProject({ rootDir: badRoot, outDir: badOut });
-    expect(first.diagnostics).toEqual([]);
+    expect(first.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     const original = await readFile(join(badOut, "application.ts"), "utf8");
 
     await writeFixtureProject(badRoot, BAD_PROJECT_FILES);
@@ -838,7 +846,7 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
       generateClient: true,
       generatePermissions: true,
     });
-    expect(fullResult.diagnostics).toEqual([]);
+    expect(fullResult.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     expect(fullResult.written).toContain(join(fullOut, "client.ts"));
     expect(fullResult.written).toContain(join(fullOut, "permissions.ts"));
     expect(fullResult.written).toContain(join(fullOut, "permissions.manifest.json"));

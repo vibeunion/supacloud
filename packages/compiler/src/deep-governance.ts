@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
 import { lintClientDataQueries } from "./client-query-lint";
+import { lintClientCjsInterop } from "./client-web-governance";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
@@ -95,10 +96,28 @@ export async function runDeepGovernanceChecks(input: {
   }
 
   if (options.envSchema) {
+    const viteEnvDtsFiles: SourceTextFile[] = [];
+    for (const relDts of ["web/src/vite-env.d.ts", "src/vite-env.d.ts", "vite-env.d.ts"]) {
+      const absDts = join(projectRoot, relDts);
+      if (existsSync(absDts)) {
+        const content = await readFile(absDts, "utf8").catch(() => null);
+        if (content !== null) {
+          viteEnvDtsFiles.push({ file: relDts, content });
+        }
+      }
+    }
     diagnostics.push(...lintEnvContract({
       envSchema: options.envSchema,
       sourceFiles,
+      ...(viteEnvDtsFiles.length > 0 ? { viteEnvDtsFiles } : {}),
     }));
+  }
+
+  const clientInteropTargets = webFiles.length > 0
+    ? webFiles
+    : sourceFiles.filter((f) => /\.(?:svelte|vue)$/i.test(f.file));
+  if (clientInteropTargets.length > 0) {
+    diagnostics.push(...lintClientCjsInterop({ sourceFiles: clientInteropTargets }));
   }
 
   if (options.hygiene?.enabled) {
