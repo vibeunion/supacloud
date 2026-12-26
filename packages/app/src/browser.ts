@@ -25,10 +25,8 @@ export {
   type HttpRequestPayload,
 } from "./interceptor";
 export { HttpContractError, type HttpContract } from "./http_contract";
-export {
-  HttpReplayError,
-  type HttpReplayPolicy,
-} from "./http_replay";
+export { HttpReplayError } from "./http_replay";
+export type { HttpReplayPolicy } from "@supacloud/contracts/client";
 export {
   FRONTEND_RELEASE_POINTER_PATH,
   FRONTEND_RELEASE_POINTER_SCHEMA,

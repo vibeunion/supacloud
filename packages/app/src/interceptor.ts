@@ -1,5 +1,6 @@
 import type { HttpContext } from "./http_context";
-import { allowsHttpReplay, replayHeaders, validateReplayPolicy, type HttpReplayPolicy } from "./http_replay";
+import type { HttpReplayPolicy } from "@supacloud/contracts/client";
+import { allowsHttpReplay, replayHeaders, validateReplayPolicy } from "./http_replay";
 
 /**
  * Angular-inspired functional HTTP interceptor pipeline.

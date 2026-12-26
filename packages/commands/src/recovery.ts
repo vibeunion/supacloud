@@ -1,6 +1,6 @@
 import { CommandError, commandIdentifier, decodeCommandJson, decodeDurableCommandReceipt, type CommandAuthorization, type DurableCommandReceipt } from "@supacloud/contracts";
 import { checkAuthorization, type RecoveryPrincipal } from "./context";
-import type { OperationReference } from "./store";
+import type { OperationReference } from "@supacloud/contracts";
 import { emitCommandObservation, type CommandObserver } from "./observation";
 
 export interface CommandRecoveryEvent {

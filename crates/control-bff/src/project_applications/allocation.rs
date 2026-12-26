@@ -111,15 +111,22 @@ pub(super) fn allocation_request_fingerprint(
     environment_id: &str,
     bun_version: &str,
     release: &Value,
+    delivery_tiers: &BTreeMap<String, String>,
 ) -> String {
+    let mut runtime = Map::new();
+    runtime.insert("activationId".to_owned(), json!(activation_id));
+    runtime.insert("bunVersion".to_owned(), json!(bun_version));
+    if !delivery_tiers.is_empty() {
+        runtime.insert(
+            "deliveryTiers".to_owned(),
+            serde_json::to_value(delivery_tiers).unwrap_or_else(|_| json!({})),
+        );
+    }
+    runtime.insert("environmentId".to_owned(), json!(environment_id));
+    runtime.insert("release".to_owned(), release.clone());
     stable_sha256(&json!({
         "configurationId": configuration_id,
-        "runtime": {
-            "activationId": activation_id,
-            "bunVersion": bun_version,
-            "environmentId": environment_id,
-            "release": release,
-        }
+        "runtime": Value::Object(runtime),
     }))
 }
 
@@ -199,8 +206,42 @@ fn validate_stored_allocation(
         .get("project_ref")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let expected_fp =
-        allocation_request_fingerprint(&rec.configuration_id, rt_act, rt_env, rt_bun, release);
+    let rt_delivery_tiers: BTreeMap<String, String> = match rec.runtime.get("deliveryTiers") {
+        None => BTreeMap::new(),
+        Some(Value::Object(map)) if !map.is_empty() => {
+            let mut parsed = BTreeMap::new();
+            for (k, v) in map {
+                let Some(tier_s) = v.as_str() else {
+                    return Err(AllocationError::unavailable(
+                        "APPLICATION_PORT_ALLOCATION_CORRUPT",
+                        "Invalid deliveryTiers entry in stored allocation",
+                    ));
+                };
+                if !valid_target_name(k) || !valid_non_default_delivery_tier(tier_s) {
+                    return Err(AllocationError::unavailable(
+                        "APPLICATION_PORT_ALLOCATION_CORRUPT",
+                        "Invalid deliveryTiers target or tier in stored allocation",
+                    ));
+                }
+                parsed.insert(k.clone(), tier_s.to_owned());
+            }
+            parsed
+        }
+        Some(_) => {
+            return Err(AllocationError::unavailable(
+                "APPLICATION_PORT_ALLOCATION_CORRUPT",
+                "Non-canonical deliveryTiers in stored allocation",
+            ));
+        }
+    };
+    let expected_fp = allocation_request_fingerprint(
+        &rec.configuration_id,
+        rt_act,
+        rt_env,
+        rt_bun,
+        release,
+        &rt_delivery_tiers,
+    );
     let rt_ports = rec.runtime.get("ports").unwrap_or(&Value::Null);
     if rt_proj != project_ref
         || rt_act != activation_id
@@ -298,6 +339,7 @@ pub(super) async fn read_runtime_allocation(
     Ok(Some(rec))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn allocate_runtime_ports(
     state: &ControlBffState,
     project_ref: &str,
@@ -306,6 +348,7 @@ pub(super) async fn allocate_runtime_ports(
     configuration_id: &str,
     bun_version: &str,
     release: &Value,
+    delivery_tiers: &BTreeMap<String, String>,
 ) -> Result<RuntimeAllocationRecord, AllocationError> {
     let activation_uuid = Uuid::parse_str(activation_id).map_err(|_| {
         AllocationError::invalid(
@@ -330,6 +373,7 @@ pub(super) async fn allocate_runtime_ports(
         environment_id,
         bun,
         release,
+        delivery_tiers,
     );
 
     let mut client = meta_client(state).await.map_err(|_| {
@@ -431,13 +475,19 @@ pub(super) async fn allocate_runtime_ports(
         allocated_vec.push((target_name, port));
     }
 
-    let runtime_value = json!({
-        "release": release,
-        "activationId": activation_id,
-        "environmentId": environment_id,
-        "bunVersion": bun,
-        "ports": Value::Object(ports_map),
-    });
+    let mut runtime_obj = Map::new();
+    runtime_obj.insert("release".to_owned(), release.clone());
+    runtime_obj.insert("activationId".to_owned(), json!(activation_id));
+    runtime_obj.insert("environmentId".to_owned(), json!(environment_id));
+    runtime_obj.insert("bunVersion".to_owned(), json!(bun));
+    runtime_obj.insert("ports".to_owned(), Value::Object(ports_map));
+    if !delivery_tiers.is_empty() {
+        runtime_obj.insert(
+            "deliveryTiers".to_owned(),
+            serde_json::to_value(delivery_tiers).unwrap_or_else(|_| json!({})),
+        );
+    }
+    let runtime_value = Value::Object(runtime_obj);
 
     tx.execute(
         "INSERT INTO application_runtime_allocations

@@ -184,6 +184,17 @@ fn valid_host(value: &str) -> bool {
     })
 }
 
+pub(super) fn valid_delivery_tier(value: &str) -> bool {
+    matches!(
+        value,
+        "js-bundle" | "l1-balanced" | "l2-strict" | "l3-native-aot"
+    )
+}
+
+pub(super) fn valid_non_default_delivery_tier(value: &str) -> bool {
+    matches!(value, "l1-balanced" | "l2-strict" | "l3-native-aot")
+}
+
 fn has_control_chars(value: &str) -> bool {
     value.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
 }
@@ -197,11 +208,11 @@ fn rpc_error(status: u16, body: Value) -> Response {
     (status, Json(body)).into_response()
 }
 
-async fn opsd_rpc(
+pub(super) async fn opsd_rpc_detailed(
     state: &ControlBffState,
     action: &str,
     payload: Value,
-) -> Result<Value, Response> {
+) -> Result<Value, (u16, Value)> {
     let base = state.opsd_url.trim_end_matches('/');
     let url = format!("{base}/v1/ops/release-rpc/{action}");
     let mut request = state.http.post(&url).json(&payload);
@@ -212,10 +223,13 @@ async fn opsd_rpc(
         }
     }
     let upstream = request.send().await.map_err(|err| {
-        app_error(
-            StatusCode::BAD_GATEWAY,
-            "OPSD_UNAVAILABLE",
-            format!("SupaCloud opsd upstream is unavailable: {err}"),
+        (
+            StatusCode::BAD_GATEWAY.as_u16(),
+            json!({
+                "code": "OPSD_UNAVAILABLE",
+                "error": format!("SupaCloud opsd upstream is unavailable: {err}"),
+                "message": format!("SupaCloud opsd upstream is unavailable: {err}"),
+            }),
         )
     })?;
     let status_code = upstream.status().as_u16();
@@ -223,7 +237,17 @@ async fn opsd_rpc(
     if (200..300).contains(&status_code) && body.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(body.get("result").cloned().unwrap_or(Value::Null));
     }
-    Err(rpc_error(status_code, body))
+    Err((status_code, body))
+}
+
+async fn opsd_rpc(
+    state: &ControlBffState,
+    action: &str,
+    payload: Value,
+) -> Result<Value, Response> {
+    opsd_rpc_detailed(state, action, payload)
+        .await
+        .map_err(|(status_code, body)| rpc_error(status_code, body))
 }
 
 fn validate_scope(project_ref: &str, application_id: &str) -> Result<(), Response> {
@@ -294,8 +318,12 @@ fn validate_configuration_targets(targets: &Value) -> Result<(), String> {
         let Some(target) = item.as_object() else {
             return Err("target must be an object".to_owned());
         };
-        if target.len() != 4
-            || !target.contains_key("name")
+        if target.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "name" | "kind" | "hosts" | "environment" | "delivery_tier"
+            )
+        }) || !target.contains_key("name")
             || !target.contains_key("kind")
             || !target.contains_key("hosts")
             || !target.contains_key("environment")
@@ -315,6 +343,11 @@ fn validate_configuration_targets(targets: &Value) -> Result<(), String> {
             .ok_or_else(|| "target kind is invalid".to_owned())?;
         if kind != "http" && kind != "worker" {
             return Err("target kind is invalid".to_owned());
+        }
+        if let Some(tier) = target.get("delivery_tier") {
+            if !tier.as_str().is_some_and(valid_delivery_tier) {
+                return Err("target delivery_tier is invalid".to_owned());
+            }
         }
         let Some(host_values) = target.get("hosts").and_then(Value::as_array) else {
             return Err("target hosts must be an array".to_owned());
@@ -373,7 +406,7 @@ fn configuration_summary(configuration: &Value) -> Result<Value, String> {
     if config.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "bun_version" | "startup_timeout_seconds" | "targets"
+            "bun_version" | "startup_timeout_seconds" | "delivery_tier" | "targets"
         )
     }) {
         return Err("configuration keys are invalid".to_owned());
@@ -384,6 +417,11 @@ fn configuration_summary(configuration: &Value) -> Result<Value, String> {
             .is_some_and(|value| (1..=300).contains(&value))
         {
             return Err("startup_timeout_seconds is invalid".to_owned());
+        }
+    }
+    if let Some(tier) = config.get("delivery_tier") {
+        if !tier.as_str().is_some_and(valid_delivery_tier) {
+            return Err("delivery_tier is invalid".to_owned());
         }
     }
     let Some(targets) = config.get("targets") else {
@@ -404,18 +442,24 @@ fn configuration_summary(configuration: &Value) -> Result<Value, String> {
                 .map(|map| map.keys().cloned().collect::<Vec<_>>())
                 .unwrap_or_default();
             environment_names.sort();
-            json!({
-                "name": name,
-                "kind": kind,
-                "hosts": hosts,
-                "environment_names": environment_names,
-            })
+            let mut item = Map::new();
+            item.insert("name".to_owned(), name);
+            item.insert("kind".to_owned(), kind);
+            item.insert("hosts".to_owned(), hosts);
+            item.insert("environment_names".to_owned(), json!(environment_names));
+            if let Some(tier) = target.get("delivery_tier") {
+                item.insert("delivery_tier".to_owned(), tier.clone());
+            }
+            Value::Object(item)
         })
         .collect();
     let mut summary = Map::new();
     summary.insert("bun_version".to_owned(), json!(bun_version));
     if let Some(timeout) = config.get("startup_timeout_seconds") {
         summary.insert("startup_timeout_seconds".to_owned(), timeout.clone());
+    }
+    if let Some(tier) = config.get("delivery_tier") {
+        summary.insert("delivery_tier".to_owned(), tier.clone());
     }
     summary.insert("targets".to_owned(), Value::Array(summary_targets));
     Ok(Value::Object(summary))
@@ -601,7 +645,7 @@ fn valid_configuration_public(public: &Map<String, Value>) -> bool {
     if public.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "bun_version" | "startup_timeout_seconds" | "targets"
+            "bun_version" | "startup_timeout_seconds" | "delivery_tier" | "targets"
         )
     }) {
         return false;
@@ -628,6 +672,11 @@ fn valid_configuration_public(public: &Map<String, Value>) -> bool {
             return false;
         }
     }
+    if let Some(tier) = public.get("delivery_tier") {
+        if !tier.as_str().is_some_and(valid_delivery_tier) {
+            return false;
+        }
+    }
     let Some(targets) = public.get("targets").and_then(Value::as_array) else {
         return false;
     };
@@ -640,15 +689,22 @@ fn valid_configuration_public(public: &Map<String, Value>) -> bool {
         let Some(target) = target.as_object() else {
             return false;
         };
-        if target.len() != 4
-            || target.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "name" | "kind" | "hosts" | "environment_names"
-                )
-            })
+        if target.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "name" | "kind" | "hosts" | "environment_names" | "delivery_tier"
+            )
+        }) || !target.contains_key("name")
+            || !target.contains_key("kind")
+            || !target.contains_key("hosts")
+            || !target.contains_key("environment_names")
         {
             return false;
+        }
+        if let Some(tier) = target.get("delivery_tier") {
+            if !tier.as_str().is_some_and(valid_delivery_tier) {
+                return false;
+            }
         }
         let Some(name) = target.get("name").and_then(Value::as_str) else {
             return false;
@@ -834,6 +890,7 @@ pub(super) struct ResolvedConfiguration {
     pub(super) startup_timeout_ms: u64,
     pub(super) environment: Map<String, Value>,
     pub(super) hosts: Map<String, Value>,
+    pub(super) delivery_tiers: BTreeMap<String, String>,
 }
 
 async fn resolve_configuration(
@@ -937,8 +994,14 @@ async fn resolve_configuration(
             "Configuration targets do not match release targets",
         ));
     }
+    let default_tier = parsed
+        .configuration
+        .get("delivery_tier")
+        .and_then(Value::as_str)
+        .unwrap_or("js-bundle");
     let mut environment = Map::new();
     let mut hosts = Map::new();
+    let mut delivery_tiers = BTreeMap::new();
     for target in config_targets {
         let name = target
             .get("name")
@@ -961,6 +1024,13 @@ async fn resolve_configuration(
                 target.get("hosts").cloned().unwrap_or_else(|| json!([])),
             );
         }
+        let effective_tier = target
+            .get("delivery_tier")
+            .and_then(Value::as_str)
+            .unwrap_or(default_tier);
+        if valid_non_default_delivery_tier(effective_tier) {
+            delivery_tiers.insert(name.to_owned(), effective_tier.to_owned());
+        }
     }
     let startup_timeout_ms = parsed
         .configuration
@@ -978,6 +1048,7 @@ async fn resolve_configuration(
         startup_timeout_ms,
         environment,
         hosts,
+        delivery_tiers,
     })
 }
 

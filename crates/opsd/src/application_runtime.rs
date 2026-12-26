@@ -6,6 +6,11 @@ use crate::application_release::{
     ApplicationReleaseRecord, ApplicationReleaseStorage, ComputeResources,
 };
 use crate::frontend_release::{canonical_json, is_uuid_v4, sha256_hex};
+use crate::stage2_derivation::derive_or_load_cached_stage2_binary;
+pub use crate::stage2_derivation::{
+    is_default_delivery_tier, ApplicationDeliveryTier, Stage2DeriveOptions,
+    APPLICATION_DERIVED_CACHE_ROOT,
+};
 use crate::systemd_broker::install_managed_systemd_unit;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -95,6 +100,8 @@ pub struct ApplicationRuntimeInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bun_version: Option<String>,
     pub ports: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delivery_tiers: BTreeMap<String, ApplicationDeliveryTier>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,8 +120,24 @@ pub struct ApplicationRuntimeTarget {
     pub directory: String,
     pub environment_file: String,
     pub entrypoint: String,
+    #[serde(default, skip_serializing_if = "is_default_delivery_tier")]
+    pub delivery_tier: ApplicationDeliveryTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_binary: Option<String>,
     pub port: Option<u16>,
     pub unit_content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRuntimeFilesReceipt {
+    pub directory: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derived_digests: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derived_sources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derived_cache_hits: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +251,11 @@ pub fn application_runtime_plan_with_root(
     {
         return Err("Invalid application runtime ports".to_owned());
     }
+    for target_key in input.delivery_tiers.keys() {
+        if !release.targets.iter().any(|t| &t.name == target_key) {
+            return Err("Invalid application runtime delivery tiers".to_owned());
+        }
+    }
 
     let directory = runtime_root
         .join(&release.project_ref)
@@ -262,6 +290,23 @@ pub fn application_runtime_plan_with_root(
             .as_ref()
             .and_then(|e| e.pointer("/lifecycle/shutdownGraceSeconds"))
             .and_then(Value::as_u64);
+        let delivery_tier = input
+            .delivery_tiers
+            .get(&target.name)
+            .copied()
+            .unwrap_or_default();
+        let derived_binary_for_source = if delivery_tier.is_derived_binary() {
+            Some(
+                directory
+                    .join("derived")
+                    .join(&target.object_id)
+                    .join(&target.name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        } else {
+            None
+        };
 
         for ordinal in 0..(replica_count * shard_count) {
             let replica = ordinal / shard_count;
@@ -301,6 +346,10 @@ pub fn application_runtime_plan_with_root(
                 .join(&target.entrypoint)
                 .to_string_lossy()
                 .into_owned();
+            let exec_start_cmd = match derived_binary_for_source {
+                Some(ref derived_bin) => derived_bin.clone(),
+                None => format!("/opt/supacloud/bun/{bun_version}/bun --no-env-file {entrypoint}"),
+            };
             let port = if target.kind == "http" {
                 input.ports.get(&target.name).copied()
             } else {
@@ -384,7 +433,7 @@ Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT={db_close_timeout}\"\n\
 {uds_line}\
 {exec_block}\
 {res_block}\
-ExecStart=/opt/supacloud/bun/{bun_version}/bun --no-env-file {entrypoint}\n\
+ExecStart={exec_start_cmd}\n\
 Restart=on-failure\n\
 RestartSec=3\n\
 TimeoutStopSec={timeout_stop}\n\
@@ -416,6 +465,8 @@ WantedBy=multi-user.target\n",
                 directory: object_directory,
                 environment_file,
                 entrypoint,
+                delivery_tier,
+                derived_binary: derived_binary_for_source.clone(),
                 port,
                 unit_content,
             });
@@ -489,6 +540,23 @@ pub fn prepare_application_runtime_files(
     input: &ApplicationRuntimeInput,
     environment: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<String, String> {
+    prepare_application_runtime_files_with_options(
+        storage,
+        runtime_root,
+        input,
+        environment,
+        &Stage2DeriveOptions::default(),
+    )
+    .map(|r| r.directory)
+}
+
+pub fn prepare_application_runtime_files_with_options(
+    storage: &ApplicationReleaseStorage,
+    runtime_root: &Path,
+    input: &ApplicationRuntimeInput,
+    environment: &BTreeMap<String, BTreeMap<String, String>>,
+    stage2_options: &Stage2DeriveOptions,
+) -> Result<PrepareRuntimeFilesReceipt, String> {
     let plan = application_runtime_plan_with_root(input, runtime_root)?;
     let expected_sources: BTreeSet<String> = plan
         .targets
@@ -527,14 +595,54 @@ pub fn prepare_application_runtime_files(
         return Err("APPLICATION_RUNTIME_RELEASE_MISMATCH".to_owned());
     }
 
+    // Derive or load cached Stage-2 standalone binaries per unique non-default source target
+    let mut derived_artifacts = Vec::new();
+    let mut derived_digests = BTreeMap::new();
+    let mut derived_sources = BTreeMap::new();
+    let mut derived_cache_hits = BTreeMap::new();
+    for rel_target in &record.targets {
+        let tier = input
+            .delivery_tiers
+            .get(&rel_target.name)
+            .copied()
+            .unwrap_or_default();
+        if !tier.is_derived_binary() {
+            continue;
+        }
+        let obj = archive
+            .objects
+            .iter()
+            .find(|o| o.name == rel_target.name && o.object_id == rel_target.object_id)
+            .ok_or_else(|| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
+        let artifact = derive_or_load_cached_stage2_binary(
+            obj,
+            &rel_target.name,
+            tier,
+            &plan.bun_version,
+            stage2_options,
+        )?;
+        derived_digests.insert(rel_target.name.clone(), artifact.binary_sha256.clone());
+        derived_sources.insert(rel_target.name.clone(), artifact.source_entrypoint.clone());
+        derived_cache_hits.insert(rel_target.name.clone(), artifact.cache_hit);
+        derived_artifacts.push(artifact);
+    }
+
     let env_digests: BTreeMap<String, String> = rendered_envs
         .iter()
         .map(|(name, text)| (name.clone(), sha256_hex(text.as_bytes())))
         .collect();
-    let receipt_val = json!({
-        "environmentDigests": env_digests,
-        "plan": plan,
-    });
+    let receipt_val = if derived_digests.is_empty() {
+        json!({
+            "environmentDigests": env_digests,
+            "plan": plan,
+        })
+    } else {
+        json!({
+            "derivedDigests": derived_digests,
+            "environmentDigests": env_digests,
+            "plan": plan,
+        })
+    };
     let receipt = canonical_json(&receipt_val);
 
     fs::create_dir_all(runtime_root).map_err(|e| e.to_string())?;
@@ -591,6 +699,24 @@ pub fn prepare_application_runtime_files(
             }
             write_durable_file(&full, bytes, 0o444)?;
         }
+    }
+    for artifact in &derived_artifacts {
+        let derived_full = staging_path
+            .join("derived")
+            .join(&artifact.object_id)
+            .join(&artifact.target);
+        if let Some(mut parent) = derived_full.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            while parent != staging_path {
+                subdirs.insert(parent.to_path_buf());
+                if let Some(p) = parent.parent() {
+                    parent = p;
+                } else {
+                    break;
+                }
+            }
+        }
+        write_durable_file(&derived_full, &artifact.binary_bytes, 0o555)?;
     }
     for (name, text) in &rendered_envs {
         write_durable_file(
@@ -668,6 +794,42 @@ pub fn prepare_application_runtime_files(
             }
         }
     }
+    for artifact in &derived_artifacts {
+        let path = destination
+            .join("derived")
+            .join(&artifact.object_id)
+            .join(&artifact.target);
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
+        if meta.file_type().is_symlink()
+            || !meta.is_file()
+            || (meta.permissions().mode() & 0o777) != 0o555
+            || meta.len() != artifact.bytes_len
+        {
+            return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
+        }
+        let read_bytes =
+            fs::read(&path).map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
+        if sha256_hex(&read_bytes) != artifact.binary_sha256 {
+            return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
+        }
+        let mut parent = path.parent().map(Path::to_path_buf);
+        while let Some(current) = parent {
+            if current == project_dir {
+                break;
+            }
+            if traversed.insert(current.clone()) {
+                let parent_meta = fs::symlink_metadata(&current)
+                    .map_err(|_| "APPLICATION_RUNTIME_UNREADABLE".to_owned())?;
+                if parent_meta.file_type().is_symlink()
+                    || (parent_meta.permissions().mode() & 0o011) != 0o011
+                {
+                    return Err("APPLICATION_RUNTIME_UNREADABLE".to_owned());
+                }
+            }
+            parent = current.parent().map(Path::to_path_buf);
+        }
+    }
     for (name, text) in &rendered_envs {
         let path = destination.join(format!("{name}.env"));
         let meta = fs::symlink_metadata(&path)
@@ -682,7 +844,12 @@ pub fn prepare_application_runtime_files(
             return Err("APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH".to_owned());
         }
     }
-    Ok(destination.to_string_lossy().into_owned())
+    Ok(PrepareRuntimeFilesReceipt {
+        directory: destination.to_string_lossy().into_owned(),
+        derived_digests,
+        derived_sources,
+        derived_cache_hits,
+    })
 }
 
 fn parse_systemd_microseconds(raw: Option<&str>) -> Option<u64> {

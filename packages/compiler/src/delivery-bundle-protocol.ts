@@ -10,6 +10,7 @@ const requestSchema = Type.Object({
   project: Type.String(),
   generatedDirectory: Type.String(),
   options: DeliveryOptionsSchema,
+  pureAot: Type.Optional(Type.Boolean()),
 }, closed);
 const responseSchema = Type.Union([
   Type.Object({

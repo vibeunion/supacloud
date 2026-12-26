@@ -20,6 +20,7 @@ test("the pending-work subpath publishes a runtime JavaScript entry", async () =
   const exportsMap = record(manifest["exports"], "exports");
   const pendingWork = record(exportsMap["./pending-work"], "exports['./pending-work']");
   expect(pendingWork).toEqual({
+    aot: "./dist/pending-work.aot.ts",
     types: "./dist/pending-work.d.ts",
     import: "./dist/pending-work.js",
     default: "./dist/pending-work.js",

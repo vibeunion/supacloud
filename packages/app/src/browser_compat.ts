@@ -24,7 +24,7 @@ type CanParseTarget = { canParse?: unknown };
 type AbortSignalAnyTarget = { any?: unknown };
 
 interface RandomUuidSource {
-  getRandomValues?: <T extends ArrayBufferView | null>(array: T) => T;
+  getRandomValues?: (array: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>;
   randomUUID?: () => string;
 }
 

@@ -217,6 +217,7 @@ export { scanGeneratedArtifacts, scanProductionSource, TYPE_SAFETY_DIAGNOSTIC_CO
 export type { TypeSafetyScanOptions } from "./type-safety";
 export { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";
 export {
+  AOT_GOVERNANCE_PROFILES,
   DEFAULT_SUPACLOUD_CONFIG,
   GOVERNANCE_PROFILES,
   compileOptionsFromConfig,
@@ -226,10 +227,11 @@ export {
   lowerFabricsConfig,
   lowerModuleFabricsFromGraph,
   mergeLoweredFabricsIntoOptions,
+  resolveAotGovernanceProfile,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
-export type { GovernanceProfileDefaults, SupaCloudConfig } from "./config";
+export type { AotGovernanceProfileDefaults, GovernanceProfileDefaults, SupaCloudConfig } from "./config";
 export { camelName } from "./util";
 export {
   ANGULAR_ENTERPRISE_RULES,
@@ -241,6 +243,7 @@ export {
   resolveModuleBoundaries,
 } from "./profiles";
 export type {
+  AotGovernanceProfile,
   ApplicationGraph,
   AspectDeclaredBy,
   AspectEligibilityConfig,
@@ -722,6 +725,7 @@ export type {
   StaticResponseSerializerEntry,
 } from "./response-serializer-aot";
 export {
+  AOT_DELIVERY_TIERS,
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
   bundleStage1AotArtifact,
@@ -731,8 +735,11 @@ export {
   detectHostLibc,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
+  resolveAotDeliveryTier,
 } from "./standalone-binary";
 export type {
+  AotDeliveryTier,
+  AotDeliveryTierDefaults,
   BunRuntimeAbiDescriptor,
   BunRuntimeLibc,
   BunToolchainAttestation,

@@ -1,9 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compileProject } from "./compile";
 import {
+  AOT_GOVERNANCE_PROFILES,
   compileOptionsFromConfig,
   defineSupacloudConfig,
+  resolveAotGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
+import { bundleDeliveryTargetInProcess } from "./delivery-bundle";
+import { GOOD_PROJECT_FILES } from "./fixtures/good-project";
+import { writeFixtureProject } from "./fixtures/helpers";
 
 describe("SupaCloud default configuration", () => {
   test("provides a strict zero-config project baseline", () => {
@@ -231,4 +240,109 @@ describe("SupaCloud default configuration", () => {
     expect(() => defineSupacloudConfig({ warnOnAotFallback: "yes" as unknown as boolean })).toThrow("warnOnAotFallback must be a boolean.");
     expect(() => defineSupacloudConfig({ requireStaticAot: 1 as unknown as boolean })).toThrow("requireStaticAot must be a boolean.");
   });
+
+  test("enforces pure bun-native tiered AOT governance (aotProfile balanced vs strict) and forbids elysia or legacyAllowRuntimeEval", () => {
+    expect(resolveAotGovernanceProfile("balanced")).toEqual(AOT_GOVERNANCE_PROFILES.balanced);
+    expect(resolveAotGovernanceProfile("strict")).toEqual(AOT_GOVERNANCE_PROFILES.strict);
+
+    const l1 = resolveSupacloudConfig({ aotProfile: "balanced" }, "/workspace");
+    expect(l1).toMatchObject({
+      aotProfile: "balanced",
+      hostTarget: "bun-native",
+      warnOnAotFallback: true,
+      requireStaticAot: false,
+      omitRuntimeSchemas: true,
+      pureAot: false,
+    });
+
+    const l2 = resolveSupacloudConfig({ aotProfile: "strict" }, "/workspace");
+    expect(l2).toMatchObject({
+      aotProfile: "strict",
+      hostTarget: "bun-native",
+      warnOnAotFallback: true,
+      requireStaticAot: true,
+      omitRuntimeSchemas: true,
+      pureAot: true,
+      generateRouteValidators: true,
+      generateRouteDecoders: true,
+      generateResponseSerializers: true,
+    });
+
+    expect(() => defineSupacloudConfig({ aotProfile: "legacy" as never })).toThrow(/Unsupported aotProfile/);
+    expect(() => defineSupacloudConfig({ aotProfile: "balanced", hostTarget: "elysia" })).toThrow(/enforces pure "bun-native" hostTarget/);
+    expect(() => defineSupacloudConfig({ aotProfile: "strict", hostTarget: "elysia" })).toThrow(/enforces pure "bun-native" hostTarget/);
+    expect(() => defineSupacloudConfig({ pureAot: true, hostTarget: "elysia" })).toThrow(/pure "bun-native" hostTarget/);
+    expect(() => defineSupacloudConfig({
+      aotProfile: "balanced",
+      delivery: { version: 1, build: { legacyAllowRuntimeEval: true } },
+    })).toThrow(/legacyAllowRuntimeEval is forbidden/);
+    expect(() => defineSupacloudConfig({ aotProfile: "strict", requireStaticAot: false })).toThrow(/forbids weakening static AOT invariant/);
+    expect(() => defineSupacloudConfig({ aotProfile: "strict", omitRuntimeSchemas: false })).toThrow(/forbids weakening static AOT invariant/);
+    expect(() => defineSupacloudConfig({ aotProfile: "strict", pureAot: false })).toThrow(/forbids disabling "pureAot: false"/);
+  });
+
+  test("L1 balanced warns per-route fallback without blocking compilation while L2 strict rejects fallback and Stage-1 pureAot tree-shakes dead fallback branches", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "supacloud-aot-profile-"));
+    const outDir = join(rootDir, "generated");
+    try {
+      const dynamicContracts = GOOD_PROJECT_FILES["src/features/case/contracts.ts"]!.replace(
+        'export const CreateCaseBody = {\n  type: "object",\n  properties: { title: { type: "string" } },\n} as const;',
+        'const makeDynamicSchema = () => ({ type: "object", properties: { title: { type: "string" } } } as const);\nexport const CreateCaseBody = makeDynamicSchema();',
+      );
+      await writeFixtureProject(rootDir, {
+        ...GOOD_PROJECT_FILES,
+        "src/features/case/contracts.ts": dynamicContracts,
+      });
+
+      const balancedResult = await compileProject({
+        rootDir,
+        outDir,
+        strict: true,
+        aotProfile: "balanced",
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+      });
+      const balancedFallbacks = balancedResult.diagnostics.filter((d) => d.code === "aot-schema-fallback");
+      expect(balancedFallbacks.length).toBeGreaterThan(0);
+      expect(balancedFallbacks.every((d) => d.severity === "warn")).toBe(true);
+      expect(balancedFallbacks.every((d) => !(d.suggestion ?? "").includes("elysia"))).toBe(true);
+      expect(balancedResult.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
+
+      const strictResult = await compileProject({
+        rootDir,
+        outDir,
+        strict: true,
+        aotProfile: "strict",
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+      });
+      const strictFallbacks = strictResult.diagnostics.filter((d) => d.code === "aot-schema-fallback");
+      expect(strictFallbacks.length).toBeGreaterThan(0);
+      expect(strictFallbacks.every((d) => d.severity === "error")).toBe(true);
+      expect(strictResult.written).toEqual([]);
+
+      // Verify Stage-1 pureAot defines __SUPACLOUD_PURE_AOT__=true and tree-shakes fallback code
+      const stage1EntrySource = [
+        "declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;",
+        "const IS_PURE = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' && __SUPACLOUD_PURE_AOT__ === true;",
+        'export const runtimePath = IS_PURE ? "pure-aot-fastpath" : "LEGACY_RUNTIME_FALLBACK_BRANCH";',
+      ].join("\n");
+      await writeFile(join(rootDir, "package.json"), '{"name":"pure-stage1-test","type":"module"}\n', "utf8");
+      const bundledPure = await bundleDeliveryTargetInProcess(
+        "api",
+        stage1EntrySource,
+        rootDir,
+        outDir,
+        { version: 1 },
+        { pureAot: true },
+      );
+      const indexJs = new TextDecoder().decode(bundledPure.files.get("bundle/index.js")!);
+      expect(indexJs).toContain("pure-aot-fastpath");
+      expect(indexJs).not.toContain("LEGACY_RUNTIME_FALLBACK_BRANCH");
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

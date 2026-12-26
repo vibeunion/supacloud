@@ -1,13 +1,13 @@
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { createTransactionalCommand } from "./transactional";
-import type { CommandIdentity, ContractDecoder } from "@supacloud/contracts";
-import type { CommandStore } from "./store";
+import {
+  createTransactionalCommand,
+  type TransactionOf,
+  type TransactionalCommandDefinition,
+} from "./transactional";
+import type { CommandIdentity, CommandStore, ContractDecoder } from "@supacloud/contracts";
 import type { PersistentCommandDefinition } from "./context";
 import type { ExecutionPolicyOptions } from "./execution-policy";
-
-type TransactionOf<Store extends CommandStore<unknown>> =
-  Store extends CommandStore<infer Transaction> ? Transaction : never;
 
 export interface TypeBoxCommandSchemas<InputSchema extends TSchema, ResultSchema extends TSchema> {
   readonly input: InputSchema;
@@ -56,8 +56,12 @@ export function createTypeBoxTransactionalCommand<
   const ResultSchema extends TSchema,
   Store extends CommandStore<unknown>,
 >(definition: TypeBoxCommandDefinition<InputSchema, ResultSchema, Store>) {
-  const command = createTransactionalCommand({
-    ...definition,
+  const baseDefinition = definition as unknown as Omit<
+    TransactionalCommandDefinition<Static<InputSchema>, Static<ResultSchema>, Store>,
+    "input" | "result"
+  >;
+  const command = createTransactionalCommand<Static<InputSchema>, Static<ResultSchema>, Store>({
+    ...baseDefinition,
     input: decoder(definition.schemas.input),
     result: decoder(definition.schemas.result),
   });

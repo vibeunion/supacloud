@@ -18,6 +18,9 @@ import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
+/** Controlled pure `bun-native` AOT governance profile (`"balanced"` L1 default vs `"strict"` L2 Pure-AOT). */
+export type AotGovernanceProfile = "balanced" | "strict";
+
 export type CompilerHostTarget = "elysia" | "bun-native";
 
 export interface SliceHygieneOptions {
@@ -1522,6 +1525,10 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
+  /** Controlled pure `bun-native` AOT governance tier (`"balanced"` L1 per-route zero-eval fallback vs `"strict"` L2 100% static Pure-AOT). */
+  aotProfile?: AotGovernanceProfile;
+  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `aotProfile === "strict"`). */
+  pureAot?: boolean;
   /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 1.0.0). */
   hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */

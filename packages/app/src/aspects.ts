@@ -317,7 +317,7 @@ export function createBulkheadAspect(options: BulkheadAspectOptions): Aspect {
           if (idx !== -1) waiting.splice(idx, 1);
           reject(new AspectExecutionError("ASPECT_BULKHEAD_REJECTED"));
         }, options.queueTimeoutMs);
-        entry.timer.unref?.();
+        (entry.timer as { unref?: () => void } | undefined)?.unref?.();
       }
       waiting.push(entry);
     });
