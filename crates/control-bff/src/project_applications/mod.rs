@@ -1082,7 +1082,6 @@ async fn resolve_configuration(
     let delivery_tiers = resolve_effective_target_delivery_tiers(&parsed.configuration, release);
     let mut environment = Map::new();
     let mut hosts = Map::new();
-    let mut delivery_tiers = BTreeMap::new();
     for target in config_targets {
         let name = target
             .get("name")
@@ -1104,13 +1103,6 @@ async fn resolve_configuration(
                 name.to_owned(),
                 target.get("hosts").cloned().unwrap_or_else(|| json!([])),
             );
-        }
-        let effective_tier = target
-            .get("delivery_tier")
-            .and_then(Value::as_str)
-            .unwrap_or(default_tier);
-        if valid_non_default_delivery_tier(effective_tier) {
-            delivery_tiers.insert(name.to_owned(), effective_tier.to_owned());
         }
     }
     let startup_timeout_ms = parsed

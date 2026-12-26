@@ -13,6 +13,7 @@ import {
 import {
   ZeroEvalBundleVerificationError,
   assertPortableBundle,
+  stripJsCommentsAndStringPayloads,
   verifySelfContainedZeroEvalBundle,
 } from "./zero-eval-bundle";
 import { applyKnownZeroEvalSourceShim } from "./zero-eval-package-shims";

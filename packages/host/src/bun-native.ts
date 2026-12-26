@@ -1836,12 +1836,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         server?: BunServerTimeoutLike,
       ): Response | Promise<Response> => {
         let params: Record<string, unknown>;
-        if (inPlaceRawParamsValidator !== undefined) {
-          if (!inPlaceRawParamsValidator(preExtractedParams)) {
-            return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
-          }
-          params = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
-        } else if (staticParamsDecoder !== undefined) {
+        if (staticParamsDecoder !== undefined) {
           const decoded = staticParamsDecoder(preExtractedParams);
           if (decoded === undefined) {
             return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);

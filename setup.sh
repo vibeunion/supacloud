@@ -230,13 +230,7 @@ ensure_release_attestation_verifier() {
 download_binaries() {
     log_step "Detecting CPU architecture and downloading core binaries..."
     local ARCH=$(uname -m)
-    local ARCH_TAG=""
     local BIN_NAME=""
-    local PLATFORMD_BIN_NAME=""
-    local OPSD_BIN_NAME=""
-    local DATA_GATEWAY_BIN_NAME=""
-    local WORKER_SUPERVISOR_BIN_NAME=""
-    local JIT_GATEWAY_BIN_NAME=""
     local EDGE_RT_BIN_NAME=""
     local EDGE_GATEWAY_BIN_NAME=""
     local IMAGE_BIN_NAME=""
@@ -247,7 +241,7 @@ download_binaries() {
     local JIT_GATEWAY_BIN_NAME=""
     local PLATFORMD_BIN_NAME=""
     local artifact_mode="${SUPACLOUD_SETUP_ARTIFACT_MODE:-release}"
-
+    
     if [[ "$ARCH" == "x86_64" ]]; then
         BIN_NAME="supacloud-linux-amd64"
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-amd64"

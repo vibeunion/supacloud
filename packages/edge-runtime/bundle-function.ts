@@ -7,7 +7,6 @@ export type BundleFunctionCliOptions = {
   outdir: string;
   minify: boolean;
   externals: string[];
-  verifyZeroEval?: boolean;
 };
 
 export type BundleFunctionReceipt = {
@@ -257,7 +256,6 @@ export function parseBundleFunctionArgs(
   let entrypoint = "";
   let outdir = "";
   let minify = false;
-  let verifyZeroEval = true;
   const externals: string[] = [];
 
   let index = 0;
@@ -315,7 +313,6 @@ export function parseBundleFunctionArgs(
       outdir: resolve(outdir),
       minify,
       externals,
-      verifyZeroEval,
     },
   };
 }

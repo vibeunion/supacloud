@@ -29,11 +29,6 @@
       "signature": "export interface AllowedRollupWarningRule {\n    readonly code: string;\n    readonly reason: string;\n    readonly match?: string | RegExp;\n}"
     },
     {
-      "name": "AllowedRollupWarningRule",
-      "kind": "type",
-      "signature": "export interface AllowedRollupWarningRule {\n    readonly code: string;\n    readonly reason: string;\n    readonly match?: string | RegExp;\n}"
-    },
-    {
       "name": "analyzeProject",
       "kind": "value",
       "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions, outDir?: string, virtualFiles?: ReadonlyMap<string, string>): Promise<ApplicationGraph>;"
@@ -842,11 +837,6 @@
       "name": "compileContractValidator",
       "kind": "value",
       "signature": "export declare function compileContractValidator(spec: ContractValidatorSpec): CompiledContractValidatorArtifact;"
-    },
-    {
-      "name": "compareSemver",
-      "kind": "value",
-      "signature": "export declare function compareSemver(left: string, right: string): -1 | 0 | 1;"
     },
     {
       "name": "compileDataCatalog",
@@ -3229,11 +3219,6 @@
       "signature": "export declare const PUBLIC_CLIENT_ENV_PREFIXES: readonly string[];"
     },
     {
-      "name": "PUBLIC_CLIENT_ENV_PREFIXES",
-      "kind": "value",
-      "signature": "export declare const PUBLIC_CLIENT_ENV_PREFIXES: readonly string[];"
-    },
-    {
       "name": "PUBLIC_GRAPHQL_CONTRACT",
       "kind": "value",
       "signature": "export declare const PUBLIC_GRAPHQL_CONTRACT: {\n    readonly path: \"/graphql/v1\";\n    readonly rewritePath: \"/v1/graphql\";\n    readonly acceptProfile: null;\n    readonly contentProfile: null;\n    readonly dialect: \"postrust-hasura\";\n};"
@@ -3477,16 +3462,6 @@
       "name": "ResolvedAutoWovenContracts",
       "kind": "type",
       "signature": "export interface ResolvedAutoWovenContracts {\n    readonly byRoute: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly byCommand: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly byJob: ReadonlyMap<string, readonly AspectRefNode[]>;\n    readonly allNames: ReadonlySet<string>;\n}"
-    },
-    {
-      "name": "resolveAotDeliveryTier",
-      "kind": "value",
-      "signature": "export declare function resolveAotDeliveryTier(tier: AotDeliveryTier): AotDeliveryTierDefaults;"
-    },
-    {
-      "name": "resolveAotGovernanceProfile",
-      "kind": "value",
-      "signature": "export declare function resolveAotGovernanceProfile(profile: AotGovernanceProfile): AotGovernanceProfileDefaults;"
     },
     {
       "name": "resolveDefaultAspects",

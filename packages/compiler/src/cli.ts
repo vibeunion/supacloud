@@ -537,7 +537,7 @@ async function run(): Promise<void> {
   if (command === "bundle-edge") {
     const entrypoint = args[1];
     if (!entrypoint || entrypoint.startsWith("-")) {
-      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --legacy-allow-eval, --json");
+      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --json");
     }
     let outfile: string | undefined;
     let slug: string | undefined;

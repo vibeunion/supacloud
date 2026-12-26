@@ -234,11 +234,11 @@ jobs:
           OUT_DIR=dist/image-amd64 \
             SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
-            bash scripts/build_supacloud_image.sh
+            bash scripts/build_supacloud_image.sh --all
           OUT_DIR=dist/image-arm64 \
             SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
-            bash scripts/build_supacloud_image.sh
+            bash scripts/build_supacloud_image.sh --all
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
           cp dist/image-amd64/supacloud-image-candle-linux-amd64 dist/
           cp dist/image-arm64/supacloud-image-linux-arm64 dist/

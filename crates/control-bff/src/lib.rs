@@ -524,10 +524,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(orgs_and_projects::list_project_backups),
         )
         .route(
-            "/v1/projects/{project_ref}/database/backups",
-            get(orgs_and_projects::list_project_database_backups),
-        )
-        .route(
             "/v1/projects/{project_ref}/database/query",
             post(sql_studio::execute_sql_studio_query),
         )

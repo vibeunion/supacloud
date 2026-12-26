@@ -1301,7 +1301,7 @@ fn load_project_backup_entries_from_root(
     items
 }
 
-fn load_project_backup_entries(project_ref: &str) -> Vec<serde_json::Value> {
+pub(crate) fn load_project_backup_entries(project_ref: &str) -> Vec<serde_json::Value> {
     let root = std::env::var("SUPACLOUD_PROJECT_BACKUPS_DIR")
         .ok()
         .map(|s| s.trim().to_owned())

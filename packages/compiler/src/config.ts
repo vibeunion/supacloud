@@ -1198,7 +1198,7 @@ export function mergeLoweredFabricsIntoOptions<T extends {
 
 export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudConfig {
   if (config.databaseGovernance !== undefined) assertDatabaseGovernance(config.databaseGovernance);
-  const parsedDelivery = config.delivery !== undefined ? parseDeliveryOptions(config.delivery) : undefined;
+  if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
   if (config.graphql !== undefined && config.graphql !== false) assertGraphqlOptions(config.graphql);
   validateGovernanceConfig(config);
   const effectiveAotProfile = resolveEffectiveAotGovernanceProfile(config);
@@ -1234,7 +1234,6 @@ export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudCo
       ...(aotDefaults.generateResponseSerializers ? { generateResponseSerializers: true } : {}),
     } : {}),
     ...config,
-    ...(aotDefaults ? { hostTarget: "bun-native" as const } : {}),
     databaseGovernance: mergedDbGov,
     include: config.include ?? [...DEFAULT_SUPACLOUD_CONFIG.include],
     graphql: config.graphql ?? DEFAULT_SUPACLOUD_CONFIG.graphql,
@@ -1443,34 +1442,6 @@ function validateGovernanceConfig(config: {
     ) {
       throw new Error(`aotProfile "${effectiveAotProfile}" with "pureAot: true" requires "requireStaticAot: true" (or use publishAot: true / aotProfile: "strict").`);
     }
-  }
-  if (config.aotProfile !== undefined) {
-    if (config.aotProfile !== "balanced" && config.aotProfile !== "strict") {
-      throw new Error(`Unsupported aotProfile: ${String(config.aotProfile)}. Expected "balanced" | "strict".`);
-    }
-    if (config.hostTarget !== undefined && config.hostTarget !== "bun-native") {
-      throw new Error(`aotProfile ("${config.aotProfile}") enforces pure "bun-native" hostTarget; "${String(config.hostTarget)}" is forbidden.`);
-    }
-    if (config.aotProfile === "strict") {
-      for (const invariantKey of [
-        "requireStaticAot",
-        "warnOnAotFallback",
-        "omitRuntimeSchemas",
-        "generateRouteValidators",
-        "generateRouteDecoders",
-        "generateResponseSerializers",
-      ] as const) {
-        if (config[invariantKey] === false) {
-          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
-        }
-      }
-      if (config.pureAot === false) {
-        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
-      }
-    }
-  }
-  if (config.pureAot === true && config.hostTarget === "elysia") {
-    throw new Error("pureAot supports only pure \"bun-native\" hostTarget; \"elysia\" is forbidden.");
   }
   if (config.permissions !== undefined) {
     if (!isRecord(config.permissions)

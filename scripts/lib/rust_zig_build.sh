@@ -122,6 +122,8 @@ supacloud_cargo_build() {
         if [[ "$zig_target" == *-unknown-linux-gnu && "$zig_target" != *.2.* && "$zig_target" != *.3.* ]]; then
             zig_target="${zig_target}.${glibc_ver}"
         fi
+        echo "=> Building with cargo zigbuild --target ${zig_target}"
+        cargo zigbuild --target "$zig_target" "$@"
     else
         if [[ -n "$raw_target" ]]; then
             cargo build --target "$raw_target" "$@"

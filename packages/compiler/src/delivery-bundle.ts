@@ -594,7 +594,6 @@ export async function bundleDeliveryTargetInProcess(
       }
     }
   }
-  const legacyAllowRuntimeEval = options.build?.legacyAllowRuntimeEval === true;
   const files = new Map<string, Uint8Array>();
   for (const output of result.outputs) {
     const path = output.path.replace(/^\.\//, "");

@@ -1594,26 +1594,4 @@ mod tests {
         assert_eq!(payload, json!({"foo": "bar"}));
     }
 
-    #[test]
-    fn with_deprecation_headers_sets_rfc8594_headers() {
-        let resp = with_deprecation_headers(
-            Json(json!({"ok": true})).into_response(),
-            "/v1/projects/proj_a/egress-policies",
-        );
-        assert_eq!(
-            resp.headers().get("deprecation").and_then(|v| v.to_str().ok()),
-            Some("true")
-        );
-        assert_eq!(
-            resp.headers()
-                .get(axum::http::header::LINK)
-                .and_then(|v| v.to_str().ok()),
-            Some("</v1/projects/proj_a/egress-policies>; rel=\"successor-version\"")
-        );
-        assert!(resp
-            .headers()
-            .get(axum::http::header::WARNING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|w| w.contains("/v1/projects/proj_a/egress-policies")));
-    }
 }

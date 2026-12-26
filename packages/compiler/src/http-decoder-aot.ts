@@ -654,7 +654,7 @@ function renderValueDecoderLines(
     for (const sub of renderObjectPropertiesDecode(objVar, outObjVar, okVar, schema, false, `${uidPrefix}_p`, flags, false)) {
       lines.push(`  ${sub}`);
     }
-    lines.push(`  if (${okVar} && ${outObjVar} !== undefined) { ${targetVar} = ${outObjVar}; }`);
+    lines.push(`  if (${okVar}) { ${targetVar} = ${outObjVar}; }`);
     lines.push(`}`);
     return lines;
   }
@@ -677,14 +677,13 @@ function renderObjectPropertiesDecode(
   const schema = isUnknownArray(rawSchema["allOf"])
     ? (mergeAllOfObjectSchema(rawSchema) ?? rawSchema)
     : rawSchema;
+  const lines: string[] = [`const ${outVar}: Record<string, unknown> = {};`];
   const props = isPlainRecord(schema["properties"]) ? schema["properties"] : {};
   const reqArr = schema["required"];
   const requiredSet = new Set<string>(
     isUnknownArray(reqArr) ? reqArr.filter((k: unknown): k is string => typeof k === "string") : [],
   );
-  const propEntries = Object.entries(props).filter(
-    (entry): entry is [string, Record<string, unknown>] => isPlainRecord(entry[1]),
-  );
+  const propEntries = Object.entries(props);
   const addl = schema["additionalProperties"];
   const catchAllPattern = extractCatchAllPatternRecord(schema);
   const strictAdditional = addl === false && !catchAllPattern;
