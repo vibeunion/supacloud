@@ -2,6 +2,7 @@
 
 use crate::compiler_bridge::{resolve_supacloud_compiler, run_app_subcommand};
 use crate::control_plane::run_project_resource_command;
+use crate::frontend_deploy::run_project_deploy_command;
 use crate::jsonc_context::{
     audit_public_build_env, default_cli_home_dir, discover_project_context_with_flags,
     extract_global_cli_flags, load_cli_token, save_cli_token,
@@ -368,9 +369,10 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
         | "supabase" => {
             print_outcome(run_project_resource_command(sub, sub_args, &ctx, &flags, cwd).await)
         }
-        "release" | "mutations" | "ship" | "deploy" => {
+        "release" | "mutations" | "ship" => {
             print_outcome(run_release_command(sub, sub_args, &ctx, &flags, cwd).await)
         }
+        "deploy" => print_outcome(run_project_deploy_command(sub_args, &ctx, &flags, cwd).await),
         "init" => print_outcome(run_deploy_init(sub_args, cwd)),
         "edge_functions" => {
             print_outcome(run_edge_functions_command(sub_args, &ctx, &flags, cwd).await)

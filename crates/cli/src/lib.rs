@@ -3,6 +3,7 @@
 pub mod cli_mcp;
 pub mod compiler_bridge;
 pub mod control_plane;
+pub mod frontend_deploy;
 pub mod jsonc_context;
 pub mod model_pull;
 pub mod release_ops;

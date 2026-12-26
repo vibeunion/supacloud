@@ -4,7 +4,7 @@ Zero-Node static Rust project-scoped developer CLI (`supacloud-cli`) and local M
 
 ## Responsibilities & Invariants
 
-- Executes project context/auth/policy guards (`jsonc_context.rs`), Management API resources (`control_plane.rs`: `project`, `logs`/`tail`, `secrets`, `gateway`, `storage`, `scheduled_functions`, `frontend`, `auth`, `oauth_clients`, `queue`, `branch`, `task_events`, `database`, `supabase`), Release Saga v2 / Edge Functions / SSH-free `remote-dev` / `workspace plan` / `lite` forwarding (`release_ops.rs`), model pull (`model_pull.rs`), toolchain scaffolds (`toolchain.rs`), and stdio MCP serving (`cli_mcp.rs`, including `supacloud://project/ai-digest` and `app_compiler_check`).
+- Executes project context/auth/policy guards (`jsonc_context.rs`), Management API resources (`control_plane.rs`: `project`, `logs`/`tail`, `secrets`, `gateway`, `storage`, `scheduled_functions`, `frontend`, `auth`, `oauth_clients`, `queue`, `branch`, `task_events`, `database`, `supabase`), native `supacloud.json`-driven `supacloud deploy` static frontend build & CAS blob release activation (`frontend_deploy.rs`), Release Saga v2 / Edge Functions (`--prebundled-path`, `--auto-cas`, `--verify-jwt`) / SSH-free `remote-dev` / `workspace plan` / `lite` forwarding (`release_ops.rs`), model pull (`model_pull.rs`), toolchain scaffolds (`toolchain.rs`), and stdio MCP serving (`cli_mcp.rs`, including `supacloud://project/ai-digest` and `app_compiler_check`).
 - Delegates `supacloud app *` compiler commands and `edge_functions deploy --path` bundling (`compiler_bridge.rs`) to project-local or workspace `@supacloud/compiler` (`supacloud-compiler`), with zero-Node Rust fallbacks for `app init` (`minimal`), `app generate --kind slice|job`, `app graduate`, and `app verify`.
 - Pairs with `supacloud-db-governance` for instant offline SQL AST impact analysis and RLS verification, and embeds into `supacloud-platformd` (`role-clis`).
 
@@ -13,7 +13,7 @@ Zero-Node static Rust project-scoped developer CLI (`supacloud-cli`) and local M
 - **Cargo Package**: `supacloud-cli`
 - **Targets**: Library (`supacloud_cli`) + Binary (`supacloud-cli`)
 - **Internal Workspace Dependencies**: `supacloud-contracts`, `supacloud-db-governance`
-- **Source Modules**: `src/cli_mcp.rs`, `src/compiler_bridge.rs`, `src/control_plane.rs`, `src/jsonc_context.rs`, `src/lib.rs`, `src/main.rs`, `src/model_pull.rs`, `src/release_ops.rs`, `src/toolchain.rs`
+- **Source Modules**: `src/cli_mcp.rs`, `src/compiler_bridge.rs`, `src/control_plane.rs`, `src/frontend_deploy.rs`, `src/frontend_deploy_tests.rs`, `src/jsonc_context.rs`, `src/lib.rs`, `src/main.rs`, `src/model_pull.rs`, `src/release_ops.rs`, `src/toolchain.rs`
 
 ## Focused Verification
 

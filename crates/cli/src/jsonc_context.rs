@@ -244,6 +244,10 @@ pub fn encode_path_segment(raw: &str) -> String {
     out
 }
 
+pub fn has_flag(args: &[String], names: &[&str]) -> bool {
+    args.iter().any(|cur| names.contains(&cur.as_str()))
+}
+
 pub fn find_flag_value(args: &[String], names: &[&str]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
@@ -337,6 +341,8 @@ pub struct LinkedProjectContext {
     pub supabase_url: Option<String>,
     #[serde(skip_serializing)]
     pub supabase_service_role_key: Option<String>,
+    #[serde(skip_serializing, default)]
+    pub resolved_env_vars: BTreeMap<String, String>,
 }
 
 pub fn default_cli_home_dir() -> PathBuf {
@@ -371,6 +377,138 @@ pub fn discover_project_context(start_dir: &Path) -> LinkedProjectContext {
     )
 }
 
+fn is_protected_platform_config_key(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    for prefix in ["SUPACLOUD_", "SUPABASE_"] {
+        if let Some(rest) = upper.strip_prefix(prefix) {
+            for token in [
+                "API",
+                "PROJECT",
+                "ENV",
+                "HOST",
+                "SSH",
+                "APPLICATION",
+                "SERVICE_ROLE",
+                "ACCESS",
+                "URL",
+                "READ_ONLY",
+                "TLS",
+                "ANON",
+                "PUBLISHABLE",
+                "SECRET",
+            ] {
+                if rest == token || rest.starts_with(&format!("{token}_")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_secret_config_key_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "PASSWORD",
+        "PASS",
+        "SECRET",
+        "TOKEN",
+        "PRIVATE",
+        "CREDENTIAL",
+        "AUTHORIZATION",
+        "COOKIE",
+        "SESSION",
+        "DATABASE_URL",
+        "CONNECTION_STRING",
+        "DSN",
+    ]
+    .iter()
+    .any(|tok| upper.contains(tok))
+}
+
+pub fn collect_safe_config_public_vars(candidate: Option<&Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(obj) = candidate.and_then(Value::as_object) else {
+        return out;
+    };
+    for (raw_key, raw_val) in obj {
+        let Some(val) = raw_val.as_str() else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            || key.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        if is_protected_platform_config_key(key) || is_secret_config_key_name(key) {
+            continue;
+        }
+        out.insert(key.to_owned(), val.to_owned());
+    }
+    out
+}
+
+fn lookup_case_insensitive_object_entry<'a>(
+    map: &'a serde_json::Map<String, Value>,
+    target: &str,
+) -> Option<&'a Value> {
+    map.get(target).or_else(|| {
+        let lower = target.to_ascii_lowercase();
+        map.iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == lower)
+            .map(|(_, v)| v)
+    })
+}
+
+fn extract_str_field(obj: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(s) = obj
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+fn infer_config_default_env(val: &Value) -> Option<String> {
+    let ctx_obj = val.get("context");
+    if let Some(explicit) = extract_str_field(
+        val,
+        &[
+            "default_environment",
+            "defaultEnvironment",
+            "environment",
+            "env",
+        ],
+    )
+    .or_else(|| {
+        ctx_obj.and_then(|c| extract_str_field(c, &["default_environment", "defaultEnvironment"]))
+    }) {
+        return Some(explicit);
+    }
+
+    let envs_map = ctx_obj
+        .and_then(|c| c.get("environments"))
+        .or_else(|| val.get("environments"))
+        .and_then(Value::as_object)?;
+    if envs_map.len() == 1 {
+        let only = envs_map.keys().next()?.trim();
+        if !only.is_empty() && !matches!(only.to_ascii_lowercase().as_str(), "production" | "prod")
+        {
+            return Some(only.to_owned());
+        }
+    }
+    None
+}
+
 pub fn discover_project_context_with_flags(
     start_dir: &Path,
     home_dir: &Path,
@@ -378,17 +516,21 @@ pub fn discover_project_context_with_flags(
 ) -> LinkedProjectContext {
     let mut cur = start_dir.to_path_buf();
     let mut found_root = start_dir.to_path_buf();
-    let mut project_ref = flags
+    let explicit_project_ref = flags
         .project_ref
         .clone()
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
         .or_else(|| {
             std::env::var("SUPACLOUD_PROJECT_REF")
                 .ok()
+                .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         });
-    let mut file_api_url: Option<String> = None;
+    let mut top_project_ref: Option<String> = None;
+    let mut top_api_url: Option<String> = None;
     let mut file_env_name: Option<String> = None;
+    let mut project_config_json: Option<Value> = None;
 
     loop {
         for candidate in [
@@ -401,31 +543,35 @@ pub fn discover_project_context_with_flags(
                 found_root = cur.clone();
                 if let Ok(raw) = fs::read_to_string(&p) {
                     if let Ok(val) = parse_jsonc_value(&raw) {
-                        if project_ref.is_none() {
-                            project_ref = val
-                                .get("projectRef")
-                                .or_else(|| val.get("project_ref"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
+                        let ctx_obj = val.get("context");
+                        if top_project_ref.is_none() {
+                            top_project_ref =
+                                extract_str_field(&val, &["projectRef", "project_ref"]).or_else(
+                                    || {
+                                        ctx_obj.and_then(|c| {
+                                            extract_str_field(c, &["projectRef", "project_ref"])
+                                        })
+                                    },
+                                );
                         }
-                        if file_api_url.is_none() {
-                            file_api_url = val
-                                .get("apiUrl")
-                                .or_else(|| val.get("api_url"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
+                        if top_api_url.is_none() {
+                            top_api_url =
+                                extract_str_field(&val, &["apiUrl", "api_url"]).or_else(|| {
+                                    ctx_obj
+                                        .and_then(|c| extract_str_field(c, &["apiUrl", "api_url"]))
+                                });
                         }
                         if file_env_name.is_none() {
-                            file_env_name = val
-                                .get("environment")
-                                .or_else(|| val.get("env"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
+                            file_env_name = infer_config_default_env(&val);
                         }
+                        project_config_json = Some(val);
                     }
                 }
                 break;
             }
+        }
+        if project_config_json.is_some() {
+            break;
         }
         if cur.join("supabase").join("config.toml").is_file() {
             found_root = cur.clone();
@@ -440,57 +586,9 @@ pub fn discover_project_context_with_flags(
         cur = parent.to_path_buf();
     }
 
-    let mut env_vars = BTreeMap::new();
-    let base_dotenv = found_root.join(".env");
-    if base_dotenv.is_file() {
-        env_vars.extend(parse_dotenv_file(&base_dotenv));
-    }
-
-    let requested_env = flags
-        .env
-        .clone()
-        .or_else(|| {
-            std::env::var("SUPACLOUD_ENV")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| env_vars.get("SUPACLOUD_ENV").cloned())
-        .or(file_env_name);
-
-    if let Some(ref env_name) = requested_env {
-        let env_specific = found_root.join(format!(".env.supacloud.{env_name}"));
-        if env_specific.is_file() {
-            env_vars.extend(parse_dotenv_file(&env_specific));
-        }
-        let envs_json = found_root.join("supacloud.environments.json");
-        if envs_json.is_file() {
-            if let Ok(raw) = fs::read_to_string(&envs_json) {
-                if let Ok(val) = parse_jsonc_value(&raw) {
-                    if let Some(entry) = val
-                        .get("environments")
-                        .and_then(|e| e.get(env_name))
-                        .or_else(|| val.get(env_name))
-                    {
-                        if project_ref.is_none() {
-                            project_ref = entry
-                                .get("projectRef")
-                                .or_else(|| entry.get("project_ref"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                        }
-                        if file_api_url.is_none() {
-                            file_api_url = entry
-                                .get("apiUrl")
-                                .or_else(|| entry.get("api_url"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    // Align with #3583: retire implicit bare `.env` fallback for control-plane resolution,
+    // preserving explicit `--env-file`, `.env.supacloud.<env>`, `supacloud.json`, and auth store.
+    let mut explicit_file_vars = BTreeMap::new();
     if let Some(ref ef) = flags.env_file {
         let full = if ef.is_absolute() {
             ef.clone()
@@ -498,20 +596,116 @@ pub fn discover_project_context_with_flags(
             start_dir.join(ef)
         };
         if full.is_file() {
-            env_vars.extend(parse_dotenv_file(&full));
+            explicit_file_vars = parse_dotenv_file(&full);
         }
     }
 
-    let final_env = requested_env.or_else(|| env_vars.get("SUPACLOUD_ENV").cloned());
+    let requested_env = flags
+        .env
+        .clone()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            explicit_file_vars
+                .get("SUPACLOUD_ENV")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("SUPACLOUD_ENV")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .or(file_env_name);
 
-    if project_ref.is_none() {
-        project_ref = env_vars
-            .get("SUPACLOUD_PROJECT_REF")
-            .cloned()
-            .filter(|s| !s.is_empty());
+    let mut env_vars = BTreeMap::new();
+    if let Some(ref cfg) = project_config_json {
+        env_vars.extend(collect_safe_config_public_vars(cfg.get("vars")));
     }
 
-    let stored = load_cli_token(home_dir);
+    let mut env_project_ref: Option<String> = None;
+    let mut env_api_url: Option<String> = None;
+
+    if let Some(ref env_name) = requested_env {
+        let env_trimmed = env_name.trim();
+        let env_lower = env_trimmed.to_ascii_lowercase();
+
+        if let Some(ref cfg) = project_config_json {
+            let envs_map = cfg
+                .get("context")
+                .and_then(|c| c.get("environments"))
+                .or_else(|| cfg.get("environments"))
+                .and_then(Value::as_object);
+            if let Some(entry) =
+                envs_map.and_then(|m| lookup_case_insensitive_object_entry(m, env_trimmed))
+            {
+                if env_project_ref.is_none() {
+                    env_project_ref = extract_str_field(entry, &["projectRef", "project_ref"]);
+                }
+                if env_api_url.is_none() {
+                    env_api_url = extract_str_field(entry, &["apiUrl", "api_url"]);
+                }
+                env_vars.extend(collect_safe_config_public_vars(entry.get("public")));
+            }
+        }
+
+        let envs_json = found_root.join("supacloud.environments.json");
+        if envs_json.is_file() {
+            if let Ok(raw) = fs::read_to_string(&envs_json) {
+                if let Ok(val) = parse_jsonc_value(&raw) {
+                    let entry = val
+                        .get("environments")
+                        .and_then(Value::as_object)
+                        .and_then(|m| lookup_case_insensitive_object_entry(m, env_trimmed))
+                        .or_else(|| {
+                            val.as_object()
+                                .and_then(|m| lookup_case_insensitive_object_entry(m, env_trimmed))
+                        });
+                    if let Some(entry) = entry {
+                        if env_project_ref.is_none() {
+                            env_project_ref =
+                                extract_str_field(entry, &["projectRef", "project_ref"]);
+                        }
+                        if env_api_url.is_none() {
+                            env_api_url = extract_str_field(entry, &["apiUrl", "api_url"]);
+                        }
+                    }
+                }
+            }
+        }
+
+        if flags.env_file.is_none() {
+            let exact_file = found_root.join(format!(".env.supacloud.{env_trimmed}"));
+            let lower_file = found_root.join(format!(".env.supacloud.{env_lower}"));
+            if exact_file.is_file() {
+                env_vars.extend(parse_dotenv_file(&exact_file));
+            } else if lower_file.is_file() {
+                env_vars.extend(parse_dotenv_file(&lower_file));
+            }
+        }
+    }
+
+    if !explicit_file_vars.is_empty() {
+        env_vars.extend(explicit_file_vars);
+    }
+
+    let final_env = requested_env
+        .or_else(|| env_vars.get("SUPACLOUD_ENV").cloned())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+
+    let project_ref = explicit_project_ref
+        .or_else(|| {
+            env_vars
+                .get("SUPACLOUD_PROJECT_REF")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .or(env_project_ref)
+        .or(top_project_ref);
+
+    let stored = load_cli_token_for_env(home_dir, final_env.as_deref());
     let env_token = std::env::var("SUPACLOUD_ACCESS_TOKEN")
         .or_else(|_| std::env::var("SUPACLOUD_API_TOKEN"))
         .ok()
@@ -534,7 +728,8 @@ pub fn discover_project_context_with_flags(
                 .cloned()
                 .filter(|s| !s.trim().is_empty())
         })
-        .or(file_api_url)
+        .or(env_api_url)
+        .or(top_api_url)
         .or_else(|| stored.as_ref().map(|(u, _)| u.clone()))
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
 
@@ -559,11 +754,12 @@ pub fn discover_project_context_with_flags(
         project_root: found_root,
         project_ref,
         api_url: api_url.trim_end_matches('/').to_owned(),
-        environment: final_env.map(|e| e.trim().to_ascii_lowercase()),
+        environment: final_env,
         read_only,
         api_token,
         supabase_url,
         supabase_service_role_key,
+        resolved_env_vars: env_vars,
     }
 }
 
@@ -627,6 +823,13 @@ pub fn save_cli_token(home_dir: &Path, api_url: &str, token: &str) -> Result<(),
 }
 
 pub fn load_cli_token(home_dir: &Path) -> Option<(String, String)> {
+    load_cli_token_for_env(home_dir, None)
+}
+
+pub fn load_cli_token_for_env(
+    home_dir: &Path,
+    preferred_env: Option<&str>,
+) -> Option<(String, String)> {
     if let Ok(tok) =
         std::env::var("SUPACLOUD_ACCESS_TOKEN").or_else(|_| std::env::var("SUPACLOUD_API_TOKEN"))
     {
@@ -664,8 +867,9 @@ pub fn load_cli_token(home_dir: &Path) -> Option<(String, String)> {
                     .get("activeEnv")
                     .or_else(|| val.get("active_env"))
                     .and_then(Value::as_str);
-                let chosen = active
-                    .and_then(|name| profiles.get(name))
+                let chosen = preferred_env
+                    .and_then(|name| lookup_case_insensitive_object_entry(profiles, name))
+                    .or_else(|| active.and_then(|name| profiles.get(name)))
                     .or_else(|| profiles.values().next());
                 if let Some(prof) = chosen {
                     if let (Some(url), Some(tok)) = (

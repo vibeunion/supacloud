@@ -4,7 +4,7 @@
 use crate::compiler_bridge::{bundle_edge_function_via_compiler, scaffold_minimal_app_native};
 use crate::control_plane::{outcome_to_result, require_project_ref, ControlPlaneHttp};
 use crate::jsonc_context::{
-    encode_path_segment, enforce_project_write_policy, find_flag_value, parse_csv_flag,
+    encode_path_segment, enforce_project_write_policy, find_flag_value, has_flag, parse_csv_flag,
     parse_json_payload_arg, GlobalCliFlags, LinkedProjectContext,
 };
 use crate::toolchain::run_hosted_compat_preflight;
@@ -271,6 +271,108 @@ pub async fn run_release_command(
     }
 }
 
+fn parse_strict_bool_flag(raw: &str, flag_name: &str) -> Result<bool, (i32, String)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err((
+            2,
+            format!("invalid boolean value '{raw}' for {flag_name}; expected true or false"),
+        )),
+    }
+}
+
+fn collect_function_config_patch(
+    sub_args: &[String],
+    target: &mut serde_json::Map<String, Value>,
+) -> Result<(), (i32, String)> {
+    if has_flag(sub_args, &["--no-verify-jwt", "--no_verify_jwt"]) {
+        target.insert("verify_jwt".to_owned(), Value::Bool(false));
+    } else if let Some(vj) = find_flag_value(sub_args, &["--verify_jwt", "--verify-jwt"]) {
+        target.insert(
+            "verify_jwt".to_owned(),
+            Value::Bool(parse_strict_bool_flag(&vj, "--verify-jwt")?),
+        );
+    }
+    if let Some(bc) = find_flag_value(sub_args, &["--bytecode"]) {
+        target.insert("bytecode".to_owned(), Value::String(bc));
+    }
+    if let Some(epoch_raw) = find_flag_value(sub_args, &["--compat-epoch", "--compat_epoch"]) {
+        let epoch = epoch_raw.trim().parse::<u64>().map_err(|_| {
+            (
+                2,
+                format!("invalid integer value '{epoch_raw}' for --compat-epoch"),
+            )
+        })?;
+        target.insert("compat_epoch".to_owned(), json!(epoch));
+    }
+    if let Some(cf_raw) = find_flag_value(sub_args, &["--compat-flags", "--compat_flags"]) {
+        let parsed: Value = serde_json::from_str(&cf_raw)
+            .map_err(|e| (2, format!("invalid JSON for --compat-flags: {e}")))?;
+        target.insert("compat_flags".to_owned(), parsed);
+    }
+    let bg = parse_csv_flag(sub_args, &["--background_routes", "--background-routes"]);
+    if !bg.is_empty() {
+        target.insert("background_routes".to_owned(), json!(bg));
+    }
+    if let Some(fw) = find_flag_value(sub_args, &["--framework"]) {
+        target.insert("framework".to_owned(), Value::String(fw));
+    }
+    if let Some(cap_raw) = find_flag_value(sub_args, &["--capabilities"]) {
+        let parsed: Value = serde_json::from_str(&cap_raw)
+            .map_err(|e| (2, format!("invalid JSON for --capabilities: {e}")))?;
+        target.insert("capabilities".to_owned(), parsed);
+    }
+    if let Some(lim_raw) = find_flag_value(sub_args, &["--limits"]) {
+        let parsed: Value = serde_json::from_str(&lim_raw)
+            .map_err(|e| (2, format!("invalid JSON for --limits: {e}")))?;
+        target.insert("limits".to_owned(), parsed);
+    }
+    Ok(())
+}
+
+async fn resolve_auto_cas_function_identity(
+    http: &ControlPlaneHttp,
+    base: &str,
+    slug: &str,
+) -> Result<(String, String), (i32, String)> {
+    let out = http
+        .get(&format!("{base}/{}", encode_path_segment(slug)))
+        .await;
+    if out.status == 404 {
+        return Ok(("absent".to_owned(), "legacy".to_owned()));
+    }
+    let info = outcome_to_result(out)?;
+    let version = if let Some(n) = info.get("version").and_then(Value::as_u64) {
+        n.to_string()
+    } else if let Some(s) = info.get("version").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        if trimmed == "absent"
+            || (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()))
+        {
+            trimmed.to_owned()
+        } else {
+            return Err((
+                1,
+                format!("invalid active function version '{trimmed}' for '{slug}'; refusing --auto-cas deployment"),
+            ));
+        }
+    } else {
+        return Err((
+            1,
+            format!("missing active function version for '{slug}'; refusing --auto-cas deployment"),
+        ));
+    };
+    let activation_id = info
+        .get("activation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("legacy")
+        .to_owned();
+    Ok((version, activation_id))
+}
+
 pub async fn run_edge_functions_command(
     sub_args: &[String],
     ctx: &LinkedProjectContext,
@@ -297,19 +399,28 @@ pub async fn run_edge_functions_command(
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let slug = find_flag_value(sub_args, &["--slug"])
                 .ok_or_else(|| (2, "missing --slug <slug>".to_owned()))?;
+            let auto_cas = has_flag(sub_args, &["--auto-cas", "--auto_cas"]);
+            let explicit_act = find_flag_value(
+                sub_args,
+                &["--expected_activation_id", "--expected-activation-id"],
+            );
+            if auto_cas && explicit_act.is_some() {
+                return Err((
+                    2,
+                    "'--auto-cas' cannot be combined with explicit CAS expectations".to_owned(),
+                ));
+            }
+            let resolved_act = if auto_cas {
+                let (_, act) = resolve_auto_cas_function_identity(&http, &base, &slug).await?;
+                Some(act)
+            } else {
+                explicit_act
+            };
+
             let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             if let Some(obj) = body.as_object_mut() {
-                if let Some(vj) = find_flag_value(sub_args, &["--verify_jwt", "--verify-jwt"]) {
-                    obj.insert("verify_jwt".to_owned(), json!(vj == "true" || vj == "1"));
-                }
-                let bg = parse_csv_flag(sub_args, &["--background_routes", "--background-routes"]);
-                if !bg.is_empty() {
-                    obj.insert("background_routes".to_owned(), json!(bg));
-                }
-                if let Some(exp) = find_flag_value(
-                    sub_args,
-                    &["--expected_activation_id", "--expected-activation-id"],
-                ) {
+                collect_function_config_patch(sub_args, obj)?;
+                if let Some(exp) = resolved_act {
                     obj.insert("expected_activation_id".to_owned(), Value::String(exp));
                 }
             }
@@ -325,10 +436,31 @@ pub async fn run_edge_functions_command(
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let slug = find_flag_value(sub_args, &["--slug"])
                 .ok_or_else(|| (2, "missing --slug <slug>".to_owned()))?;
+            let auto_cas = has_flag(sub_args, &["--auto-cas", "--auto_cas"]);
+            let explicit_ver = find_flag_value(
+                sub_args,
+                &["--expected_active_version", "--expected-active-version"],
+            );
+            let explicit_act = find_flag_value(
+                sub_args,
+                &["--expected_activation_id", "--expected-activation-id"],
+            );
+            if auto_cas && (explicit_ver.is_some() || explicit_act.is_some()) {
+                return Err((
+                    2,
+                    "'--auto-cas' cannot be combined with explicit CAS expectations".to_owned(),
+                ));
+            }
+            let (exp_ver, exp_act) = if auto_cas {
+                let (v, a) = resolve_auto_cas_function_identity(&http, &base, &slug).await?;
+                (Some(v), Some(a))
+            } else {
+                (explicit_ver, explicit_act)
+            };
             let body = json!({
                 "version": find_flag_value(sub_args, &["--version"]),
-                "expected_active_version": find_flag_value(sub_args, &["--expected_active_version", "--expected-active-version"]),
-                "expected_activation_id": find_flag_value(sub_args, &["--expected_activation_id", "--expected-activation-id"]),
+                "expected_active_version": exp_ver,
+                "expected_activation_id": exp_act,
             });
             outcome_to_result(
                 http.post(
@@ -342,12 +474,26 @@ pub async fn run_edge_functions_command(
             enforce_project_write_policy(ctx, true, true, Some(&r), flags).map_err(|e| (1, e))?;
             let slug = find_flag_value(sub_args, &["--slug"])
                 .ok_or_else(|| (2, "missing --slug <slug>".to_owned()))?;
-            let qs = find_flag_value(
+            let auto_cas = has_flag(sub_args, &["--auto-cas", "--auto_cas"]);
+            let explicit_act = find_flag_value(
                 sub_args,
                 &["--expected_activation_id", "--expected-activation-id"],
-            )
-            .map(|id| format!("?expected_activation_id={}", encode_path_segment(&id)))
-            .unwrap_or_default();
+            );
+            if auto_cas && explicit_act.is_some() {
+                return Err((
+                    2,
+                    "'--auto-cas' cannot be combined with explicit CAS expectations".to_owned(),
+                ));
+            }
+            let resolved_act = if auto_cas {
+                let (_, act) = resolve_auto_cas_function_identity(&http, &base, &slug).await?;
+                Some(act)
+            } else {
+                explicit_act
+            };
+            let qs = resolved_act
+                .map(|id| format!("?expected_activation_id={}", encode_path_segment(&id)))
+                .unwrap_or_default();
             outcome_to_result(
                 http.delete(&format!("{base}/{}{qs}", encode_path_segment(&slug)))
                     .await,
@@ -357,32 +503,98 @@ pub async fn run_edge_functions_command(
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let slug = find_flag_value(sub_args, &["--slug"])
                 .ok_or_else(|| (2, "missing --slug <slug>".to_owned()))?;
-            let (code, digest) = if let Some(prebundled) =
-                find_flag_value(sub_args, &["--prebundled-path", "--prebundled_path"])
-            {
-                let p = cwd.join(prebundled);
+
+            let prebundled_arg =
+                find_flag_value(sub_args, &["--prebundled-path", "--prebundled_path"]);
+            let path_arg = find_flag_value(sub_args, &["--path"]);
+            let code_arg = find_flag_value(sub_args, &["--code"]);
+            let expected_sha_arg =
+                find_flag_value(sub_args, &["--expected-sha256", "--expected_sha256"]);
+            let minify_arg = find_flag_value(sub_args, &["--minify"])
+                .map(|raw| parse_strict_bool_flag(&raw, "--minify"))
+                .transpose()?;
+
+            let source_count = [
+                prebundled_arg.is_some(),
+                path_arg.is_some(),
+                code_arg.is_some(),
+            ]
+            .into_iter()
+            .filter(|present| *present)
+            .count();
+            if source_count != 1 {
+                return Err((
+                    2,
+                    "Exactly one of '--code', '--path', or '--prebundled-path' is required for 'deploy'"
+                        .to_owned(),
+                ));
+            }
+
+            let (code, prebundled, expected_sha256) = if let Some(prebundled_rel) = prebundled_arg {
+                if minify_arg.is_some() {
+                    return Err((
+                        2,
+                        "'--minify' cannot be combined with '--prebundled-path'".to_owned(),
+                    ));
+                }
+                let Some(exp_raw) = expected_sha_arg else {
+                    return Err((
+                        2,
+                        "'--expected-sha256' required with '--prebundled-path'".to_owned(),
+                    ));
+                };
+                let exp = exp_raw.trim().to_ascii_lowercase();
+                if exp.len() != 64 || !exp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err((
+                        2,
+                        "invalid '--expected-sha256'; expected 64 lowercase hex characters"
+                            .to_owned(),
+                    ));
+                }
+                let p = if Path::new(&prebundled_rel).is_absolute() {
+                    PathBuf::from(&prebundled_rel)
+                } else {
+                    cwd.join(&prebundled_rel)
+                };
+                let meta = fs::metadata(&p)
+                    .map_err(|e| (1, format!("failed to read '{}': {e}", p.display())))?;
+                if !meta.is_file() {
+                    return Err((
+                        2,
+                        format!(
+                            "'--prebundled-path' must be a regular file: {}",
+                            p.display()
+                        ),
+                    ));
+                }
                 let bytes = fs::read(&p)
                     .map_err(|e| (1, format!("failed to read '{}': {e}", p.display())))?;
                 let actual = sha256_hex(&bytes);
-                if let Some(exp) =
-                    find_flag_value(sub_args, &["--expected-sha256", "--expected_sha256"])
-                {
-                    if actual != exp.trim().to_ascii_lowercase() {
-                        return Err((
-                            1,
-                            format!("bundle sha256 mismatch: expected {exp}, got {actual}"),
-                        ));
-                    }
+                if actual != exp {
+                    return Err((
+                        1,
+                        format!("bundle sha256 mismatch: expected {exp}, got {actual}"),
+                    ));
                 }
-                (String::from_utf8_lossy(&bytes).into_owned(), actual)
-            } else {
-                let raw_path = find_flag_value(sub_args, &["--path"]).ok_or_else(|| {
+                let code_str = String::from_utf8(bytes).map_err(|_| {
                     (
                         2,
-                        "missing --path <dir-or-entry> or --prebundled-path <bundle.js>".to_owned(),
+                        format!("'--prebundled-path' is not valid UTF-8 JS: {}", p.display()),
                     )
                 })?;
-                let entry_cand = cwd.join(&raw_path);
+                (code_str, true, Some(actual))
+            } else if let Some(raw_path) = path_arg {
+                if expected_sha_arg.is_some() {
+                    return Err((
+                        2,
+                        "'--expected-sha256' requires '--prebundled-path'".to_owned(),
+                    ));
+                }
+                let entry_cand = if Path::new(&raw_path).is_absolute() {
+                    PathBuf::from(&raw_path)
+                } else {
+                    cwd.join(&raw_path)
+                };
                 let entrypoint = if entry_cand.is_dir() {
                     entry_cand.join("index.ts")
                 } else {
@@ -398,19 +610,68 @@ pub async fn run_edge_functions_command(
                 let bytes = fs::read(&temp_out).map_err(|e| (1, e.to_string()))?;
                 let _ = fs::remove_file(&temp_out);
                 let actual = sha256_hex(&bytes);
-                (String::from_utf8_lossy(&bytes).into_owned(), actual)
+                (
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    true,
+                    Some(actual),
+                )
+            } else {
+                if expected_sha_arg.is_some() {
+                    return Err((
+                        2,
+                        "'--expected-sha256' requires '--prebundled-path'".to_owned(),
+                    ));
+                }
+                (code_arg.unwrap_or_default(), false, None)
             };
-            let body = json!({
-                "slug": slug,
-                "code": code,
-                "sha256": digest,
-                "expected_active_version": find_flag_value(sub_args, &["--expected_active_version", "--expected-active-version"]),
-                "expected_activation_id": find_flag_value(sub_args, &["--expected_activation_id", "--expected-activation-id"]),
-            });
+
+            let auto_cas = has_flag(sub_args, &["--auto-cas", "--auto_cas"]);
+            let explicit_ver = find_flag_value(
+                sub_args,
+                &["--expected_active_version", "--expected-active-version"],
+            );
+            let explicit_act = find_flag_value(
+                sub_args,
+                &["--expected_activation_id", "--expected-activation-id"],
+            );
+            if auto_cas && (explicit_ver.is_some() || explicit_act.is_some()) {
+                return Err((
+                    2,
+                    "'--auto-cas' cannot be combined with explicit CAS expectations".to_owned(),
+                ));
+            }
+            let (exp_ver, exp_act) = if auto_cas {
+                let (v, a) = resolve_auto_cas_function_identity(&http, &base, &slug).await?;
+                (Some(v), Some(a))
+            } else {
+                (explicit_ver, explicit_act)
+            };
+
+            let mut body_map = serde_json::Map::new();
+            body_map.insert("code".to_owned(), Value::String(code));
+            body_map.insert("prebundled".to_owned(), Value::Bool(prebundled));
+            if let Some(sha) = expected_sha256 {
+                body_map.insert("expected_sha256".to_owned(), Value::String(sha));
+            }
+            if !prebundled {
+                if let Some(minify) = minify_arg {
+                    body_map.insert("minify".to_owned(), Value::Bool(minify));
+                }
+            }
+            if let Some(v) = exp_ver {
+                body_map.insert("expected_active_version".to_owned(), Value::String(v));
+            }
+            if let Some(a) = exp_act {
+                body_map.insert("expected_activation_id".to_owned(), Value::String(a));
+            }
+            collect_function_config_patch(sub_args, &mut body_map)?;
+
+            let body = Value::Object(body_map);
             outcome_to_result(
-                http.post(
+                http.post_with_timeout(
                     &format!("{base}/{}", encode_path_segment(&slug)),
                     Some(&body),
+                    ControlPlaneHttp::deploy_timeout(),
                 )
                 .await,
             )
