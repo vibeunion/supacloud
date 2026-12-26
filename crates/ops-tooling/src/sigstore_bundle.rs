@@ -30,9 +30,9 @@ const RELEASE_MANIFEST_NAME: &str = crate::release_manifest::RELEASE_MANIFEST_NA
 const RELEASE_ATTESTATION_NAME: &str = "SUPACLOUD-RELEASE.attestation.jsonl";
 const RELEASE_CHECKSUMS_NAME: &str = crate::release_manifest::RELEASE_CHECKSUMS_NAME;
 
-const LIMIT_MANIFEST_BYTES: u64 = 64 * 1024;
-const LIMIT_ATTESTATION_BYTES: u64 = 2 * 1024 * 1024;
-const LIMIT_CHECKSUMS_BYTES: u64 = 64 * 1024;
+const LIMIT_MANIFEST_BYTES: u64 = 1024 * 1024;
+const LIMIT_ATTESTATION_BYTES: u64 = 32 * 1024 * 1024;
+const LIMIT_CHECKSUMS_BYTES: u64 = 1024 * 1024;
 const LIMIT_WEB_CONSOLE_BYTES: u64 = 128 * 1024 * 1024;
 const LIMIT_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 const LIMIT_TOTAL_BUNDLE_BYTES: u64 = 1536 * 1024 * 1024;
@@ -435,10 +435,23 @@ fn verify_component_dir(
     let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
     let manifest: ReleaseManifestDoc = serde_json::from_str(&manifest_raw)
         .map_err(|e| format!("Invalid {RELEASE_MANIFEST_NAME}: {e}"))?;
-    if manifest.release.component != component || manifest.release.version != spec.version {
+    if manifest.schema_version != 1 {
         return Err(format!(
-            "Release manifest component/version mismatch: expected {component}@{}, got {}@{}",
-            spec.version, manifest.release.component, manifest.release.version
+            "Unsupported {RELEASE_MANIFEST_NAME} schemaVersion: expected 1, got {}",
+            manifest.schema_version
+        ));
+    }
+    let expected_tag = format!("{component}-v{}", spec.version);
+    if manifest.release.component != component
+        || manifest.release.version != spec.version
+        || manifest.release.tag != expected_tag
+    {
+        return Err(format!(
+            "Release manifest component/version/tag mismatch: expected {component}@{} ({expected_tag}), got {}@{} ({})",
+            spec.version,
+            manifest.release.component,
+            manifest.release.version,
+            manifest.release.tag
         ));
     }
 
@@ -632,22 +645,24 @@ mod tests {
             ]
         });
 
-        for (name, bytes) in [
-            ("supacloud-linux-amd64", bin_bytes.as_slice()),
-            ("web-console-build.tar.gz", web_bytes.as_slice()),
-            ("SHA256SUMS", sums.as_bytes()),
-            ("SUPACLOUD-RELEASE.attestation.jsonl", b"{}\n".as_slice()),
-            (
-                "SUPACLOUD-RELEASE.json",
-                serde_json::to_vec(&manifest).unwrap().as_slice(),
-            ),
-        ] {
-            let p = mgmt.join(name);
-            fs::write(&p, bytes).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        let write_bundle = |manifest_doc: &serde_json::Value| {
+            for (name, bytes) in [
+                ("supacloud-linux-amd64", bin_bytes.as_slice()),
+                ("web-console-build.tar.gz", web_bytes.as_slice()),
+                ("SHA256SUMS", sums.as_bytes()),
+                ("SUPACLOUD-RELEASE.attestation.jsonl", b"{}\n".as_slice()),
+                (
+                    "SUPACLOUD-RELEASE.json",
+                    serde_json::to_vec(manifest_doc).unwrap().as_slice(),
+                ),
+            ] {
+                let p = mgmt.join(name);
+                fs::write(&p, bytes).unwrap();
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
 
-        let verified = load_offline_upgrade_bundle(&OfflineUpgradeBundleRequest {
+        let req = OfflineUpgradeBundleRequest {
             asset_bundle_dir: root.to_string_lossy().into_owned(),
             management: ComponentVerifySpec {
                 version: "0.81.0".to_owned(),
@@ -655,8 +670,24 @@ mod tests {
             },
             edge_runtime: None,
             skip_gh_attestation: true,
-        })
-        .expect("valid bundle should pass");
+        };
+
+        write_bundle(&manifest);
+        let verified = load_offline_upgrade_bundle(&req).expect("valid bundle should pass");
         assert_eq!(verified.management.manifest.release.version, "0.81.0");
+        assert_eq!(
+            verified.management.manifest.release.tag,
+            "management-api-v0.81.0"
+        );
+
+        let mut bad_schema = manifest.clone();
+        bad_schema["schemaVersion"] = serde_json::json!(2);
+        write_bundle(&bad_schema);
+        assert!(load_offline_upgrade_bundle(&req).is_err());
+
+        let mut bad_tag = manifest;
+        bad_tag["release"]["tag"] = serde_json::json!("management-api-v0.99.0");
+        write_bundle(&bad_tag);
+        assert!(load_offline_upgrade_bundle(&req).is_err());
     }
 }

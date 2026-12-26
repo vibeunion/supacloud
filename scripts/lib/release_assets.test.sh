@@ -86,3 +86,78 @@ grep -q -- "--bundle $tmp/supacloud-attestation.*/bundle.jsonl" "$log" || grep -
 grep -q -- "--deny-self-hosted-runners" "$log"
 
 echo 'release_assets.test.sh: OK (pagination, proxy-first fallback, same-release attestation)'
+
+# Multicall alias staging tests (run in subshell to isolate stubs)
+(
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        mkdir -p "$tmp/sha-bin"
+        cat > "$tmp/sha-bin/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+exec shasum -a 256 "$@"
+EOF
+        chmod +x "$tmp/sha-bin/sha256sum"
+        export PATH="$tmp/sha-bin:${PATH}"
+    fi
+
+    file_inode() {
+        if stat -c '%i' "$1" >/dev/null 2>&1; then
+            stat -c '%i' "$1"
+        else
+            stat -f '%i' "$1"
+        fi
+    }
+
+    canonical_bin="$tmp/supacloud-platformd-linux-amd64"
+    printf '#!/bin/sh\necho platformd\n' > "$canonical_bin"
+    chmod 0755 "$canonical_bin"
+    canonical_sha="$(sha256sum "$canonical_bin" | awk '{print $1}')"
+    other_sha="0000000000000000000000000000000000000000000000000000000000000000"
+
+    sums_file="$tmp/SHA256SUMS.multicall"
+    printf '%s  supacloud-opsd-linux-amd64\n%s  supacloud-data-gateway-linux-amd64\n' \
+        "$canonical_sha" "$other_sha" > "$sums_file"
+
+    alias_release_json='{"assets":[
+      {"name":"SHA256SUMS","browser_download_url":"https://example.test/SHA256SUMS"},
+      {"name":"supacloud-opsd-linux-amd64","browser_download_url":"https://example.test/supacloud-opsd-linux-amd64"},
+      {"name":"supacloud-data-gateway-linux-amd64","browser_download_url":"https://example.test/supacloud-data-gateway-linux-amd64"}
+    ]}'
+
+    download_calls_file="$tmp/multicall-download-calls"
+    : > "$download_calls_file"
+
+    supacloud_download_release_metadata_url() {
+        cp "$sums_file" "$2"
+    }
+    supacloud_download_release_asset() {
+        local asset_name="$2"
+        local destination="$3"
+        printf '%s\n' "$asset_name" >> "$download_calls_file"
+        printf '#!/bin/sh\necho distinct-%s\n' "$asset_name" > "$destination"
+        chmod 0755 "$destination"
+    }
+    supacloud_validate_binary() {
+        [[ -f "$1" ]]
+    }
+
+    match_dst="$tmp/dist/supacloud-opsd-linux-amd64"
+    supacloud_stage_release_asset_or_multicall_alias \
+        "$alias_release_json" "supacloud-opsd-linux-amd64" "$match_dst" "$canonical_bin"
+    [[ -f "$match_dst" ]]
+    [[ "$(file_inode "$match_dst")" == "$(file_inode "$canonical_bin")" ]]
+    [[ ! -s "$download_calls_file" ]]
+
+    diff_dst="$tmp/dist/supacloud-data-gateway-linux-amd64"
+    supacloud_stage_release_asset_or_multicall_alias \
+        "$alias_release_json" "supacloud-data-gateway-linux-amd64" "$diff_dst" "$canonical_bin"
+    [[ -f "$diff_dst" ]]
+    [[ "$(file_inode "$diff_dst")" != "$(file_inode "$canonical_bin")" ]]
+    [[ "$(cat "$download_calls_file")" == "supacloud-data-gateway-linux-amd64" ]]
+
+    missing_dst="$tmp/dist/supacloud-missing-linux-amd64"
+    ! supacloud_stage_release_asset_or_multicall_alias \
+        "$alias_release_json" "supacloud-missing-linux-amd64" "$missing_dst" "$canonical_bin" 2>/dev/null
+    [[ ! -e "$missing_dst" ]]
+)
+
+echo 'release_assets.test.sh: OK (multicall alias staging)'

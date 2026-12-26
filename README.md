@@ -145,8 +145,7 @@ Control-plane project provisioning never compiles or imports application code.
 <a id="supacloud-lite"></a>
 ### Run SupaCloud Standalone (Single-File Edition)
 
-Build or run the unified single-file binary (`supacloud` / `supacloud-standalone`)
-in any project directory:
+Download a prebuilt single-file standalone binary (`supacloud-standalone-{linux,macos}-{amd64,arm64}` with `SHA256SUMS`) from [GitHub Releases](https://github.com/vibeunion/supacloud/releases) (`standalone-v<version>`), or build and run it from source in any project directory:
 
 ```bash
 bun run scripts/build-standalone-single-file.ts --out dist/supacloud
