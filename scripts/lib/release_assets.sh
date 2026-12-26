@@ -578,3 +578,40 @@ supacloud_download_release_asset() (
     rm -f "$temporary_checksums"
     temporary_checksums=""
 )
+
+supacloud_stage_release_asset_or_multicall_alias() (
+    local release_json="$1"
+    local asset_name="$2"
+    local destination="$3"
+    local canonical_asset_file="$4"
+    local checksum_url temporary_checksums staged_file=""
+
+    checksum_url=$(supacloud_release_asset_url "$release_json" SHA256SUMS) || return 1
+    supacloud_release_asset_url "$release_json" "$asset_name" >/dev/null || return 1
+
+    mkdir -p "$(dirname "$destination")"
+    temporary_checksums=$(mktemp "${destination}.SHA256SUMS.tmp.XXXXXX")
+    trap 'rm -f "${temporary_checksums:-}" "${staged_file:-}"' EXIT
+    trap 'trap - EXIT HUP INT TERM; rm -f "${temporary_checksums:-}" "${staged_file:-}"; exit 1' HUP INT TERM
+
+    supacloud_download_release_metadata_url "$checksum_url" "$temporary_checksums" || return 1
+
+    if [[ -f "$canonical_asset_file" ]] \
+        && supacloud_verify_checksum "$canonical_asset_file" "$asset_name" "$temporary_checksums" >/dev/null 2>&1; then
+        supacloud_validate_binary "$canonical_asset_file" "$asset_name" || return 1
+        staged_file=$(mktemp "${destination}.tmp.XXXXXX")
+        if ! ln -f "$canonical_asset_file" "$staged_file" 2>/dev/null; then
+            cp -f "$canonical_asset_file" "$staged_file" || return 1
+        fi
+        chmod 0755 "$staged_file" || return 1
+        mv -f "$staged_file" "$destination" || return 1
+        staged_file=""
+        rm -f "$temporary_checksums"
+        temporary_checksums=""
+        return 0
+    fi
+
+    rm -f "$temporary_checksums"
+    temporary_checksums=""
+    supacloud_download_release_asset "$release_json" "$asset_name" "$destination" binary
+)

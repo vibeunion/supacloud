@@ -2,10 +2,10 @@
 //! blobs, 3-phase CAS frontend activation/recovery, and application release/runtime/readiness/state.
 
 use crate::application_lifecycle::{
-    archive_frontend_deployment, enable_application_systemd_units, prune_application_releases,
-    restore_archived_frontend_deployment, retire_application_systemd_units,
-    verify_application_compatibility, ApplicationCompatibilityVerifyRequest,
-    DEFAULT_FRONTENDS_ARCHIVE_DIR, DEFAULT_FRONTENDS_DIR,
+    archive_frontend_deployment, enable_application_systemd_units,
+    prune_application_releases_with_cache, restore_archived_frontend_deployment,
+    retire_application_systemd_units, verify_application_compatibility,
+    ApplicationCompatibilityVerifyRequest, DEFAULT_FRONTENDS_ARCHIVE_DIR, DEFAULT_FRONTENDS_DIR,
 };
 use crate::application_release::{
     ApplicationReleaseStorage, ApplicationStateStorage, APPLICATION_RELEASES_BASE_DIR,
@@ -14,9 +14,10 @@ use crate::application_release::{
 use crate::application_runtime::{
     application_runtime_plan_with_root, inspect_application_readiness,
     inspect_application_systemd_units, install_application_systemd_units,
-    prepare_application_runtime_files, require_application_ready,
+    prepare_application_runtime_files_with_options, require_application_ready,
     require_stopped_application_systemd_units, start_application_systemd_units,
-    stop_application_systemd_units, ApplicationRuntimeInput, APPLICATION_RUNTIME_ROOT,
+    stop_application_systemd_units, ApplicationRuntimeInput, Stage2DeriveOptions,
+    APPLICATION_DERIVED_CACHE_ROOT, APPLICATION_RUNTIME_ROOT,
 };
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
@@ -491,6 +492,24 @@ async fn dispatch_inner(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(APPLICATION_RUNTIME_ROOT),
             );
+            let mut stage2_opts = Stage2DeriveOptions::default();
+            if let Some(cache_dir) = payload
+                .get("derivedCacheRoot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                stage2_opts.derived_cache_root = PathBuf::from(cache_dir);
+            }
+            if let Some(bun_bin) = payload
+                .get("bunExecutable")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                stage2_opts.bun_executable_override = Some(PathBuf::from(bun_bin));
+            }
+            if let Some(timeout_ms) = payload.get("stage2TimeoutMs").and_then(Value::as_u64) {
+                stage2_opts.timeout_ms = timeout_ms;
+            }
             let input: ApplicationRuntimeInput =
                 serde_json::from_value(payload.get("input").cloned().unwrap_or_else(|| json!({})))
                     .map_err(|e| app_err(e.to_string(), 400))?;
@@ -501,9 +520,19 @@ async fn dispatch_inner(
                     .unwrap_or_else(|| json!({})),
             )
             .map_err(|_| app_err("APPLICATION_RUNTIME_ENVIRONMENT_INVALID", 400))?;
-            let dir = prepare_application_runtime_files(&storage, &runtime_root, &input, &env)
-                .map_err(|e| app_err(e, 409))?;
-            Ok(json!({ "directory": dir }))
+            let receipt = tokio::task::spawn_blocking(move || {
+                prepare_application_runtime_files_with_options(
+                    &storage,
+                    &runtime_root,
+                    &input,
+                    &env,
+                    &stage2_opts,
+                )
+            })
+            .await
+            .map_err(|e| app_err(e.to_string(), 500))?
+            .map_err(|e| app_err(e, 409))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
         }
         "application.systemd_install" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
@@ -764,6 +793,21 @@ async fn dispatch_inner(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(APPLICATION_RUNTIME_ROOT),
             );
+            let derived_cache_root: Option<PathBuf> = match payload
+                .get("derivedCacheRoot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                Some(custom) => Some(PathBuf::from(custom)),
+                None => {
+                    let default_cache = FsPath::new(APPLICATION_DERIVED_CACHE_ROOT);
+                    if default_cache.exists() {
+                        Some(default_cache.to_path_buf())
+                    } else {
+                        None
+                    }
+                }
+            };
             let p = str_field(&payload, "projectRef")?;
             let a = str_field(&payload, "applicationId")?;
             let keep = payload.get("keep").and_then(Value::as_u64).unwrap_or(5) as usize;
@@ -785,9 +829,10 @@ async fn dispatch_inner(
                 ),
                 _ => None,
             };
-            let receipt = prune_application_releases(
+            let receipt = prune_application_releases_with_cache(
                 &storage,
                 &runtime_root,
+                derived_cache_root.as_deref(),
                 p,
                 a,
                 &retain_releases,

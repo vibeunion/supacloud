@@ -1,9 +1,8 @@
 import {
   CommandError, canonicalCommandJson, type CommandIdentity, type DurableCommandReceipt,
-  type ValidatedOperationReference,
+  type CommandStore, type ValidatedOperationReference,
 } from "@supacloud/contracts";
 import { commandContext, type PersistentCommandDefinition } from "./context";
-import type { CommandStore } from "./store";
 import { createExecutionPolicy, ExecutionPolicyError, type ExecutionPolicyOptions } from "./execution-policy";
 import type { OtlpSpanExporter, OtlpSpanRecord, OtlpSpanStatusCode, OtlpAttributeValue } from "./otlp";
 import type { TraceContext } from "./trace";
@@ -37,11 +36,11 @@ function emitSpanSafely(
   }
 }
 
-type TransactionOf<Store extends CommandStore<unknown>> = Store extends CommandStore<infer Transaction> ? Transaction : never;
-type TransactionalCommandDefinition<Input, Result, Store extends CommandStore<unknown>> =
+export type TransactionOf<Store extends CommandStore<unknown>> = Store extends CommandStore<infer Transaction> ? Transaction : never;
+export type TransactionalCommandDefinition<Input, Result, Store extends CommandStore<unknown>> =
   Omit<PersistentCommandDefinition<Input, Result, TransactionOf<Store>>, "store"> & {
-    executionPolicy?: Omit<ExecutionPolicyOptions, "kind">;
-    telemetry?: CommandTelemetryOptions;
+    executionPolicy?: Omit<ExecutionPolicyOptions, "kind"> | undefined;
+    telemetry?: CommandTelemetryOptions | undefined;
     store: Store;
     execute(
       transaction: TransactionOf<Store>,

@@ -148,8 +148,7 @@ aplicación.
 <a id="supacloud-lite"></a>
 ### Ejecutar SupaCloud Standalone (Binario Único)
 
-Compila o inicia el binario autónomo unificado (`supacloud` / `supacloud-standalone`)
-en el directorio del proyecto:
+Descarga un binario único precompilado (`supacloud-standalone-{linux,macos}-{amd64,arm64}` con `SHA256SUMS`) desde [GitHub Releases](https://github.com/vibeunion/supacloud/releases) (`standalone-v<version>`), o compílalo e inícialo desde el código fuente en el directorio del proyecto:
 
 ```bash
 bun run scripts/build-standalone-single-file.ts --out dist/supacloud

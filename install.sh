@@ -3842,12 +3842,16 @@ install_jit_gateway_binary() {
     supacloud_resolve_artifact_policy || return 1
     if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
         local release_candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
-        [[ -f "$release_candidate" ]] || release_candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
-        if [[ -f "$release_candidate" ]] && supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")"; then
-            install -m 0755 "$release_candidate" "$target"
-            log_info "Installed supacloud-jit-gateway binary from $release_candidate"
-            return 0
+        if [[ ! -f "$release_candidate" ]] || ! supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")"; then
+            log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
+            return 1
         fi
+        if [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" || -f "${SCRIPT_DIR}/dist/supacloud-linux-${arch}" ]]; then
+            install_platformd_canonical_binary || return 1
+        fi
+        install_or_hardlink_multicall_binary "$release_candidate" "$target" || return 1
+        log_info "Installed supacloud-jit-gateway binary from $release_candidate (multicall deduplicated)"
+        return 0
     fi
     if [[ -x "$target" ]]; then
         log_info "supacloud-jit-gateway already installed: $(timeout 5s "$target" --version 2>/dev/null || echo installed)"
@@ -5461,21 +5465,80 @@ deploy_service_containers() {
     log_info "Service containers deployed successfully!"
 }
 
-install_or_hardlink_multicall_binary() {
+install_platformd_canonical_binary() {
+    local target="/usr/local/bin/supacloud-platformd"
+    local arch
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *)
+            log_error "Unsupported architecture for supacloud-platformd: $(uname -m)"
+            return 1
+            ;;
+    esac
+
+    supacloud_resolve_artifact_policy || return 1
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        local release_candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+        if [[ ! -f "$release_candidate" ]]; then
+            release_candidate="${SCRIPT_DIR}/dist/supacloud-linux-${arch}"
+        fi
+        if [[ ! -f "$release_candidate" ]]; then
+            log_error "Release artifact policy requires a valid supacloud-platformd-linux-${arch}"
+            return 1
+        fi
+        supacloud_atomic_install_binary "$release_candidate" "$(basename "$release_candidate")" "$target" || return 1
+        log_info "Installed canonical supacloud-platformd binary from ${release_candidate}"
+        return 0
+    fi
+
+    local candidate=""
+    if [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
+    fi
+    if [[ -n "$candidate" ]]; then
+        if [[ ! -f "$target" ]] || ! cmp -s "$candidate" "$target"; then
+            supacloud_atomic_install_binary "$candidate" "$(basename "$candidate")" "$target" || return 1
+            log_info "Updated canonical supacloud-platformd binary from ${candidate}"
+        fi
+    fi
+    return 0
+}
+
+install_or_hardlink_multicall_binary() (
     local source_bin="$1"
     local target_bin="$2"
     local platformd_target="/usr/local/bin/supacloud-platformd"
+    local staged_bin=""
+    mkdir -p "$(dirname "$target_bin")"
+    staged_bin=$(mktemp "${target_bin}.tmp.XXXXXX")
+    trap 'rm -f "${staged_bin:-}"' EXIT HUP INT TERM
+
     if [[ -f "$platformd_target" ]] && cmp -s "$source_bin" "$platformd_target"; then
-        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        if ! ln -f "$platformd_target" "$staged_bin" 2>/dev/null; then
+            install -m 0755 "$source_bin" "$staged_bin" || return 1
+        fi
+        mv -f "$staged_bin" "$target_bin" || return 1
+        staged_bin=""
         return 0
     fi
     if [[ ! -f "$platformd_target" ]]; then
-        install -m 0755 "$source_bin" "$platformd_target"
-        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        supacloud_atomic_install_binary "$source_bin" "$(basename "$source_bin")" "$platformd_target" || return 1
+        if ! ln -f "$platformd_target" "$staged_bin" 2>/dev/null; then
+            install -m 0755 "$source_bin" "$staged_bin" || return 1
+        fi
+        mv -f "$staged_bin" "$target_bin" || return 1
+        staged_bin=""
         return 0
     fi
-    install -m 0755 "$source_bin" "$target_bin"
-}
+    install -m 0755 "$source_bin" "$staged_bin" || return 1
+    mv -f "$staged_bin" "$target_bin" || return 1
+    staged_bin=""
+)
 
 install_single_rust_ops_binary() {
     local svc="$1"
@@ -5535,6 +5598,7 @@ install_single_rust_ops_binary() {
 
 deploy_rust_ops_services() {
     log_info "Deploying native Rust Autonomous Ops & Data-Plane services..."
+    install_platformd_canonical_binary || return 1
     local svc
     for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
         if ! install_single_rust_ops_binary "$svc"; then

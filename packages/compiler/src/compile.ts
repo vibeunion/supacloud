@@ -5,6 +5,7 @@ import { analyzeProject } from "./analyze";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
 import { mergeLoweredFabricsIntoOptions } from "./config";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
+import { resolveAotGovernanceProfile } from "./config";
 import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { resolveDefaultAspects } from "./default-aspects";
@@ -54,10 +55,10 @@ function aotFallbackSuggestion(reason: StaticRouteSchemaSkipReason, boundary: st
   switch (reason) {
     case "codec-or-transform":
       return boundary === "params" || boundary === "query" || boundary === "headers" || boundary === "cookie"
-        ? `Replace runtime TypeBox Codec/Transform callbacks on "${boundary}" with statically compilable HTTP coercion primitives (t.Numeric, t.IntegerString, t.BooleanString, t.ArrayString, t.ObjectString, t.NumericEnum).`
-        : `Replace runtime TypeBox Codec/Transform/File schemas on "${boundary}" with a pure JSON-Schema-representable TypeBox schema and perform value transformation inside the domain handler/command.`;
+        ? `Replace runtime TypeBox Codec/Transform callbacks on "${boundary}" with statically compilable @supacloud/host HTTP coercion primitives (t.Numeric, t.IntegerString, t.BooleanString, t.ArrayString, t.ObjectString, t.NumericEnum).`
+        : `Replace runtime TypeBox Codec/Transform/File schemas on "${boundary}" with a pure JSON-Schema-representable TypeBox / @supacloud/host schema and perform value transformation inside the domain handler/command.`;
     case "dynamic-expression":
-      return `Export the schema as a top-level const composed of static TypeBox (Type.* / t.*) builders without runtime function calls or computed properties.`;
+      return `Export the schema as a top-level const composed of static TypeBox (Type.*) or @supacloud/host (t.*) builders without runtime function calls or computed properties.`;
     case "unresolved-reference":
       return `Import the schema symbol directly from a TypeScript module inside the project or generated models.schema.ts so the compiler can analyze its declaration.`;
     case "unsupported-json-schema":
@@ -140,8 +141,46 @@ function collectAotFallbackDiagnostics(
 }
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
+  let aotOverrides: Partial<CompileOptions> = {};
+  if (options.aotProfile !== undefined) {
+    const aotDefaults = resolveAotGovernanceProfile(options.aotProfile);
+    if (options.hostTarget !== undefined && options.hostTarget !== "bun-native") {
+      throw new Error(`aotProfile ("${options.aotProfile}") enforces pure "bun-native" hostTarget; "${String(options.hostTarget)}" is forbidden.`);
+    }
+    if (options.aotProfile === "strict") {
+      for (const invariantKey of [
+        "requireStaticAot",
+        "warnOnAotFallback",
+        "omitRuntimeSchemas",
+        "generateRouteValidators",
+        "generateRouteDecoders",
+        "generateResponseSerializers",
+      ] as const) {
+        if (options[invariantKey] === false) {
+          throw new Error(`aotProfile "strict" forbids weakening static AOT invariant "${invariantKey}: false".`);
+        }
+      }
+      if (options.pureAot === false) {
+        throw new Error(`aotProfile "strict" forbids disabling "pureAot: false".`);
+      }
+    }
+    aotOverrides = {
+      hostTarget: "bun-native",
+      warnOnAotFallback: options.warnOnAotFallback ?? aotDefaults.warnOnAotFallback,
+      requireStaticAot: options.requireStaticAot ?? aotDefaults.requireStaticAot,
+      omitRuntimeSchemas: options.omitRuntimeSchemas ?? aotDefaults.omitRuntimeSchemas,
+      pureAot: options.pureAot ?? aotDefaults.pureAot,
+      ...(aotDefaults.generateRouteValidators !== undefined && options.generateRouteValidators === undefined
+        ? { generateRouteValidators: aotDefaults.generateRouteValidators } : {}),
+      ...(aotDefaults.generateRouteDecoders !== undefined && options.generateRouteDecoders === undefined
+        ? { generateRouteDecoders: aotDefaults.generateRouteDecoders } : {}),
+      ...(aotDefaults.generateResponseSerializers !== undefined && options.generateResponseSerializers === undefined
+        ? { generateResponseSerializers: aotDefaults.generateResponseSerializers } : {}),
+    };
+  }
   return mergeLoweredFabricsIntoOptions({
     ...options,
+    ...aotOverrides,
     requireRouteContracts: options.requireRouteContracts ?? true,
     disallowControllerDirectDb: options.disallowControllerDirectDb ?? true,
     detectOrphanModules: options.detectOrphanModules ?? true,

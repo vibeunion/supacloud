@@ -21,7 +21,7 @@ Extend the enforcing check instead of repeating these in prose:
 | --- | --- |
 | No explicit `any` or `@ts-ignore` / `@ts-nocheck` | [check_platform_source.ts](scripts/check_platform_source.ts), `SC4233` |
 | Strict TS, Effect `4.2.1`, and starter governance defaults | [check_strict_governance.ts](scripts/check_strict_governance.ts) |
-| AOT (`--aot`) / JSC FTL JIT (`--bytecode`) zero-eval static bundles | [zero-eval-bundle.ts](packages/compiler/src/zero-eval-bundle.ts) (`verifyZeroEval`) |
+| AOT (`--aot`) / JSC FTL JIT (`--bytecode`) zero-eval static bundles | [zero-eval-bundle.ts](packages/compiler/src/zero-eval-bundle.ts) (`verifyZeroEval`) [profiles](docs/architecture/tiered-aot-governance.md) |
 | Package/crate directions, feature isolation, `@Command` guards, client RLS/PII, Metalama Fabrics (`SC4010`–`SC4011`, `SC4034`–`SC4037`, `SC4230`) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), `SC40xx`–`SC43xx` |
 | `@supacloud/app` subpaths (Angular-free root/`./core`/`./http`; runtime in `./runtime`; no `createApplication.injector`) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), [core-boundary.test.ts](packages/app/src/core-boundary.test.ts) |
 | ZenStack/Kysely isolated in `@supacloud/db-zenstack` (absent from catalog/RLS/control plane) | [check_workspace_boundaries.ts](scripts/check_workspace_boundaries.ts), [control-plane-dependencies.test.ts](packages/db/src/control-plane-dependencies.test.ts) |

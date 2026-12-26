@@ -1353,6 +1353,21 @@ async function evaluateSchemaExpression(
     return evaluateSchemaExpression(decl.initializer, resolveIdentifier, nextSeen);
   }
 
+  if (
+    ts.isPropertyAccessExpression(expr)
+    && ts.isPropertyAccessExpression(expr.expression)
+    && expr.expression.name.text === "properties"
+  ) {
+    const baseSchema = await evaluateSchemaExpression(expr.expression.expression, resolveIdentifier, seen);
+    if (baseSchema.kind !== "resolved") return baseSchema;
+    if (!isTSchemaRecord(baseSchema.schema)) return { kind: "skipped", reason: "dynamic-expression" };
+    const rawProps = baseSchema.schema["properties"];
+    if (!isPlainRecord(rawProps)) return { kind: "skipped", reason: "dynamic-expression" };
+    const propSchema = rawProps[expr.name.text];
+    if (!isTSchemaRecord(propSchema)) return { kind: "skipped", reason: "dynamic-expression" };
+    return { kind: "resolved", schema: propSchema };
+  }
+
   if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
     const decl = await resolveIdentifier(expr.expression);
     if (

@@ -6,68 +6,85 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "compilerOptions": {
+    "strict": true,
+    "experimentalDecorators": true
+  },
   "exports": {
     "./core": {
+      "aot": "./dist/core.aot.ts",
       "types": "./dist/core.d.ts",
       "import": "./dist/core.js",
       "default": "./dist/core.js"
     },
     "./contracts": {
+      "aot": "./dist/contract_client.aot.ts",
       "types": "./dist/contract_client.d.ts",
       "import": "./dist/contract_client.js",
       "default": "./dist/contract_client.js"
     },
     "./browser": {
+      "aot": "./dist/browser.aot.ts",
       "types": "./dist/browser.d.ts",
       "import": "./dist/browser.js",
       "default": "./dist/browser.js"
     },
     "./browser-compat": {
+      "aot": "./dist/browser_compat.aot.ts",
       "types": "./dist/browser_compat.d.ts",
       "import": "./dist/browser_compat.js",
       "default": "./dist/browser_compat.js"
     },
     ".": {
+      "aot": "./dist/index.aot.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./execution": {
+      "aot": "./dist/execution.aot.ts",
       "types": "./dist/execution.d.ts",
       "import": "./dist/execution.js",
       "default": "./dist/execution.js"
     },
     "./reactive": {
+      "aot": "./dist/reactive.aot.ts",
       "types": "./dist/reactive.d.ts",
       "import": "./dist/reactive.js",
       "default": "./dist/reactive.js"
     },
     "./rxjs": {
+      "aot": "./dist/rxjs.aot.ts",
       "types": "./dist/rxjs.d.ts",
       "import": "./dist/rxjs.js",
       "default": "./dist/rxjs.js"
     },
     "./angular": {
+      "aot": "./dist/angular.aot.ts",
       "types": "./dist/angular.d.ts",
       "import": "./dist/angular.js",
       "default": "./dist/angular.js"
     },
     "./http": {
+      "aot": "./dist/http.aot.ts",
       "types": "./dist/http.d.ts",
       "import": "./dist/http.js",
       "default": "./dist/http.js"
     },
     "./runtime": {
+      "aot": "./dist/runtime.aot.ts",
       "types": "./dist/runtime.d.ts",
       "import": "./dist/runtime.js",
       "default": "./dist/runtime.js"
     },
     "./aspects": {
+      "aot": "./dist/aspects.aot.ts",
       "types": "./dist/aspects.d.ts",
       "import": "./dist/aspects.js",
       "default": "./dist/aspects.js"
     },
     "./pending-work": {
+      "aot": "./dist/pending-work.aot.ts",
       "types": "./dist/pending-work.d.ts",
       "import": "./dist/pending-work.js",
       "default": "./dist/pending-work.js"
@@ -83,7 +100,8 @@
     "ANGULAR.md"
   ],
   "scripts": {
-    "build": "bun run clean && bun run build:js && bun run build:types",
+    "build": "bun run clean && bun run build:aot && bun run build:js && bun run build:types",
+    "build:aot": "bun build --root src src/index.ts src/core.ts src/execution.ts src/aspects.ts src/contract_client.ts src/browser.ts src/browser_compat.ts src/reactive.ts src/angular.ts src/rxjs.ts src/http.ts src/runtime.ts src/pending-work.ts --dts --outdir dist --target bun --external @supacloud/contracts --external '@angular/*' --external rxjs --external typebox --external node:async_hooks",
     "build:js": "bun build src/index.ts src/core.ts src/execution.ts src/aspects.ts --outdir dist --target node --external @supacloud/contracts --external '@angular/*' --external rxjs --format esm && bun build src/contract_client.ts src/browser.ts src/browser_compat.ts --outdir dist --target browser --external @supacloud/contracts --format esm && bun build src/reactive.ts --outdir dist --target browser --external rxjs --format esm && bun build src/angular.ts src/rxjs.ts --outdir dist --target browser --external '@angular/*' --external rxjs --format esm && bun build src/http.ts src/runtime.ts --outdir dist --target node --external '@angular/*' --external rxjs --external node:async_hooks --format esm --splitting && bun build src/pending-work.ts --outdir dist --target browser --format esm",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",

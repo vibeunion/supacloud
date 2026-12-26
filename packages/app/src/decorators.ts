@@ -7,6 +7,26 @@ import type { StaticDecode, TSchema } from "typebox";
 import type { AnyAspect, Aspect, ControllerFabricSpec, InlineContractFieldRule, ModuleFabricSpec } from "./aspect";
 import type { RouteContractSchemas } from "./route_contract";
 
+declare global {
+  namespace Reflect {
+    // Optional `reflect-metadata` hooks referenced by Bun's `--dts` legacy decorator helpers.
+    function decorate(decorators: ClassDecorator[], target: Function): Function;
+    function decorate(
+      decorators: (PropertyDecorator | MethodDecorator)[],
+      target: object,
+      propertyKey: string | symbol,
+      attributes?: PropertyDescriptor | null,
+    ): PropertyDescriptor | undefined;
+    function decorate(
+      decorators: Function[],
+      target: object,
+      propertyKey?: PropertyKey,
+      attributes?: PropertyDescriptor | null,
+    ): unknown;
+    function metadata(metadataKey: unknown, metadataValue: unknown): Function;
+  }
+}
+
 /**
  * Decorator metadata keys. Metadata is attached as static properties on the
  * decorated class so the SupaCloud compiler can read it from the AST *and*

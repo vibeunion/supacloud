@@ -18,7 +18,7 @@ export type { CommandObserver } from "./observation";
 export type {
   CommandStore, CommandStoreSession, StoredCommand, OperationReference,
   CommandRetentionStore, RecoveryScope,
-} from "./store";
+} from "@supacloud/contracts";
 export {
   createPgmqConsumerTraceContext,
   enqueuePgmqInTransaction,

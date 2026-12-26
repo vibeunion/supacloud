@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AOT_DELIVERY_TIERS,
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
   bundleStage1AotArtifact,
@@ -14,6 +15,7 @@ import {
   compileSupacloudCompilerBinary,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
+  resolveAotDeliveryTier,
 } from "./standalone-binary";
 import {
   ZeroEvalBundleVerificationError,
@@ -665,4 +667,86 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
+  test("enforces platform AotDeliveryTier presets (l1-balanced, l2-strict, l3-native-aot) in Stage-2 API and CLI derive-binary --tier", async () => {
+    expect(resolveAotDeliveryTier("l1-balanced")).toEqual(AOT_DELIVERY_TIERS["l1-balanced"]);
+    expect(resolveAotDeliveryTier("l2-strict")).toEqual(AOT_DELIVERY_TIERS["l2-strict"]);
+    expect(resolveAotDeliveryTier("l3-native-aot")).toEqual(AOT_DELIVERY_TIERS["l3-native-aot"]);
+
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-tier-derive-"));
+    try {
+      const bundlePath = join(dir, "index.js");
+      const bundleSource = [
+        "const pure = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' && __SUPACLOUD_PURE_AOT__ === true;",
+        "console.log(JSON.stringify({ ok: true, pure }));",
+        "",
+      ].join("\n");
+      await writeFile(bundlePath, bundleSource, "utf8");
+      const digestHex = sha256Hex(bundleSource);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-mode"),
+          tier: "l2-strict",
+          mode: "aot",
+        }),
+      ).rejects.toThrow(/Tier "l2-strict" enforces mode="bytecode"/);
+
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath,
+          expectedSha256: digestHex,
+          outfile: join(dir, "bad-elysia"),
+          tier: "l1-balanced",
+          disallowElysiaAdapter: false,
+        }),
+      ).rejects.toThrow(/zero-Elysia pure bun-native/);
+
+      const l1Bin = await compileDerivedDeliveryBinary({
+        bundlePath,
+        expectedSha256: digestHex,
+        outfile: join(dir, "out/app-l1"),
+        tier: "l1-balanced",
+      });
+      expect(l1Bin.tier).toBe("l1-balanced");
+      expect(l1Bin.mode).toBe("bytecode");
+      expect(l1Bin.pureAot).toBe(false);
+      const l1Exec = spawnSync(l1Bin.outfile, [], { encoding: "utf8" });
+      expect(l1Exec.status, l1Exec.stderr).toBe(0);
+      expect(JSON.parse(l1Exec.stdout.trim())).toEqual({ ok: true, pure: false });
+
+      // CLI `derive-binary --tier l2-strict --json`
+      const l2OutPath = join(dir, "out/app-l2");
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dir, "cli.ts"),
+          "derive-binary",
+          bundlePath,
+          "--expected-sha256",
+          digestHex,
+          "--tier",
+          "l2-strict",
+          "--out",
+          l2OutPath,
+          "--json",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(cliRes.status, cliRes.stderr).toBe(0);
+      const parsedCli = JSON.parse(cliRes.stdout.trim()) as { ok: boolean; tier: string; mode: string; pureAot: boolean };
+      expect(parsedCli).toMatchObject({
+        ok: true,
+        tier: "l2-strict",
+        mode: "bytecode",
+        pureAot: true,
+      });
+      const l2Exec = spawnSync(l2OutPath, [], { encoding: "utf8" });
+      expect(l2Exec.status, l2Exec.stderr).toBe(0);
+      expect(JSON.parse(l2Exec.stdout.trim())).toEqual({ ok: true, pure: true });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

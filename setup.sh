@@ -292,15 +292,15 @@ download_binaries() {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
-            supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$PLATFORMD_BIN_NAME" "dist/${PLATFORMD_BIN_NAME}" binary || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$OPSD_BIN_NAME" "dist/${OPSD_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$DATA_GATEWAY_BIN_NAME" "dist/${DATA_GATEWAY_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$WORKER_SUPERVISOR_BIN_NAME" "dist/${WORKER_SUPERVISOR_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
+            supacloud_stage_release_asset_or_multicall_alias "$management_release" "$JIT_GATEWAY_BIN_NAME" "dist/${JIT_GATEWAY_BIN_NAME}" "dist/${PLATFORMD_BIN_NAME}" || return 1
             supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" "$OPSD_BIN_NAME" "dist/${OPSD_BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" "$DATA_GATEWAY_BIN_NAME" "dist/${DATA_GATEWAY_BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" "$WORKER_SUPERVISOR_BIN_NAME" "dist/${WORKER_SUPERVISOR_BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" "$JIT_GATEWAY_BIN_NAME" "dist/${JIT_GATEWAY_BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" "$PLATFORMD_BIN_NAME" "dist/${PLATFORMD_BIN_NAME}" binary || return 1
 
             local web_console_release=""
             if [[ -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" || "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" == "latest" ]]; then

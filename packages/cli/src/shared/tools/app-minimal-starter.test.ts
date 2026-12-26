@@ -131,6 +131,7 @@ test("default minimal health feature compiles and executes with the new core ent
   const config = JSON.parse(await readFile(join(root, "tsconfig.json"), "utf8"));
   config.compilerOptions.paths = {
     "@supacloud/app/core": [join(repo, "packages/app/src/core.ts")],
+    "@supacloud/host": [join(repo, "packages/host/src/index.ts")],
   };
   await writeFile(join(root, "tsconfig.json"), JSON.stringify(config));
   await symlink(join(repo, "packages/cli/node_modules"), join(root, "node_modules"), "dir");
@@ -191,6 +192,7 @@ test("initializeAppProject persists progressive governance tiers (starter, stand
     await initializeAppProject({ root, name: `app-${governance}`, governance, frontend: "none" });
     const cfgRaw = await readFile(join(root, "supacloud.config.ts"), "utf8");
     expect(cfgRaw).toContain(`governance: ${JSON.stringify(governance)}`);
+    expect(cfgRaw).toContain('aotProfile: "balanced"');
     const healthSource = await readFile(join(root, "src/features/health/health.ts"), "utf8");
     if (governance === "starter") {
       expect(healthSource).toContain("effect: false");

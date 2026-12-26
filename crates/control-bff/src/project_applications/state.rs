@@ -127,6 +127,25 @@ pub(super) fn encode_active_for_checkpoint(active: &Value) -> Option<Value> {
         }
     }
     encoded_runtime.insert("ports".to_owned(), Value::Array(port_values?));
+    if let Some(dt_val) = runtime.get("deliveryTiers") {
+        let dt_obj = dt_val.as_object()?;
+        if !dt_obj.is_empty() {
+            let mut tier_entries: Vec<(&String, &Value)> = dt_obj.iter().collect();
+            tier_entries.sort_by(|left, right| left.0.cmp(right.0));
+            let mut tier_values = Vec::with_capacity(tier_entries.len());
+            for (target, tier_v) in tier_entries {
+                let tier_s = tier_v.as_str()?;
+                if !valid_target_name(target) || !valid_non_default_delivery_tier(tier_s) {
+                    return None;
+                }
+                tier_values.push(json!({
+                    "target": target,
+                    "tier": tier_s,
+                }));
+            }
+            encoded_runtime.insert("deliveryTiers".to_owned(), Value::Array(tier_values));
+        }
+    }
     let mut encoded = Map::new();
     encoded.insert("schema".to_owned(), json!(schema));
     encoded.insert(
@@ -210,6 +229,24 @@ pub(super) fn decode_active_from_checkpoint(
         }
     }
     decoded_rt.insert("ports".to_owned(), Value::Object(ports_map));
+    if let Some(dt_val) = rt.get("deliveryTiers") {
+        let dt_arr = dt_val.as_array()?;
+        if dt_arr.is_empty() || dt_arr.len() > 32 {
+            return None;
+        }
+        let mut dt_map = Map::new();
+        for item in dt_arr {
+            let t = item.get("target")?.as_str()?;
+            let tier_s = item.get("tier")?.as_str()?;
+            if !valid_target_name(t) || !valid_non_default_delivery_tier(tier_s) {
+                return None;
+            }
+            if dt_map.insert(t.to_owned(), json!(tier_s)).is_some() {
+                return None;
+            }
+        }
+        decoded_rt.insert("deliveryTiers".to_owned(), Value::Object(dt_map));
+    }
 
     let mut decoded = Map::new();
     decoded.insert("schema".to_owned(), json!(schema));
@@ -1101,8 +1138,27 @@ async fn verify_active_state(
         .get("bunVersion")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let active_delivery_tiers: BTreeMap<String, String> = match active_runtime.get("deliveryTiers")
+    {
+        None => BTreeMap::new(),
+        Some(Value::Object(map)) if !map.is_empty() => {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                let Some(tier_s) = v.as_str() else {
+                    return Err(plan_unverified());
+                };
+                if !valid_target_name(k) || !valid_non_default_delivery_tier(tier_s) {
+                    return Err(plan_unverified());
+                }
+                out.insert(k.clone(), tier_s.to_owned());
+            }
+            out
+        }
+        Some(_) => return Err(plan_unverified()),
+    };
     if environment_digest != active_digest
         || active_bun_version != configuration.bun_version
+        || active_delivery_tiers != configuration.delivery_tiers
         || canonical_json(active_hosts)
             != canonical_json(&Value::Object(configuration.hosts.clone()))
     {

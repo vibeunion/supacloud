@@ -5,12 +5,15 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
+use supacloud_opsd::application_lifecycle::prune_application_releases_with_cache;
 use supacloud_opsd::application_release::{
     application_release_id, delivery_object_digest, ApplicationReleaseStorage,
     ApplicationStateStorage,
 };
 use supacloud_opsd::application_runtime::{
-    application_runtime_plan, prepare_application_runtime_files, ApplicationRuntimeInput,
+    application_runtime_plan, prepare_application_runtime_files,
+    prepare_application_runtime_files_with_options, ApplicationDeliveryTier,
+    ApplicationRuntimeInput, Stage2DeriveOptions,
 };
 use supacloud_opsd::frontend_activation::{
     ActivateFrontendReleaseInput, FrontendGatewayPort, FrontendReleaseHostEngine,
@@ -330,6 +333,7 @@ async fn application_release_intake_runtime_files_active_cas_and_rpc_roundtrip()
         environment_id: "test".to_owned(),
         bun_version: Some("1.5.0".to_owned()),
         ports,
+        delivery_tiers: BTreeMap::new(),
     };
     let plan = application_runtime_plan(&rt_input).expect("runtime plan");
     assert_eq!(plan.targets.len(), 2);
@@ -436,4 +440,441 @@ async fn application_release_intake_runtime_files_active_cas_and_rpc_roundtrip()
             .and_then(Value::as_str),
         Some(release.release_id.as_str())
     );
+}
+
+#[tokio::test]
+async fn stage2_sandboxed_derivation_materializes_isolated_derived_dir_hits_cache_and_enforces_tier_gates(
+) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let bun_candidates = [
+        std::env::var("SUPACLOUD_BUN_EXECUTABLE").unwrap_or_default(),
+        "/opt/homebrew/bin/bun".to_owned(),
+        "/usr/local/bun/bin/bun".to_owned(),
+        "/usr/local/bin/bun".to_owned(),
+        "/usr/bin/bun".to_owned(),
+    ];
+    let Some(bun_bin) = bun_candidates
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        return;
+    };
+    let ver_out = Command::new(&bun_bin)
+        .arg("--version")
+        .output()
+        .expect("bun --version");
+    assert!(ver_out.status.success());
+    let bun_version = String::from_utf8_lossy(&ver_out.stdout).trim().to_owned();
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store_dir = tmp.path().join("app-store");
+    let runtime_root = tmp.path().join("app-runtime");
+    let cache_root = tmp.path().join("derived-cache");
+    let state_root = tmp.path().join("app-state");
+
+    let import_fixture = |sub_name: &str,
+                          app_ts: &str,
+                          trust_fb_count: u64,
+                          include_aot_ts: bool| {
+        let upload = tmp.path().join(format!("upload-{sub_name}"));
+        fs::create_dir_all(&upload).expect("mkdir upload");
+        let api_target = json!({
+            "compute": { "cpuLimit": 0.5, "memoryLimitMiB": 256 },
+            "externalTokens": [],
+            "isolation": "process",
+            "jobs": [],
+            "kind": "api",
+            "modules": [{ "importedBy": [], "name": "api", "reason": "owner" }],
+            "name": "api",
+            "requirements": { "capabilities": [], "durableQueue": false, "processIsolation": true },
+            "roots": ["api"],
+            "routes": [],
+            "runtimeStatus": "declared-compatible"
+        });
+        let idx_js = format!(
+            "const pure = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' ? __SUPACLOUD_PURE_AOT__ : false;\nconsole.log(JSON.stringify({{ fixture: '{sub_name}', pure, target: process.env.SUPACLOUD_TARGET || 'cli' }}));\n"
+        );
+        let idx_aot_ts = format!(
+            "interface Stage2TypedPayload {{ readonly fixture: string; readonly pure: boolean; readonly target: string; }}\nconst pure: boolean = typeof __SUPACLOUD_PURE_AOT__ !== 'undefined' ? Boolean(__SUPACLOUD_PURE_AOT__) : false;\nconst out: Stage2TypedPayload = {{ fixture: '{sub_name}', pure, target: process.env.SUPACLOUD_TARGET || 'cli' }};\nconsole.log(JSON.stringify(out));\n"
+        );
+        let app_manifest = canonical_json(&json!({
+            "executionPlan": { "host": { "adapter": "bun-native" } }
+        }));
+        let trust_manifest = canonical_json(&json!({
+            "summary": { "aotFallbackCount": trust_fb_count },
+            "aotFallbacks": if trust_fb_count > 0 { json!(["GET /dynamic"]) } else { json!([]) }
+        }));
+        let target_json = canonical_json(&json!({
+            "deploymentReady": false,
+            "entryKind": "bun-http-application",
+            "target": api_target,
+        }));
+        let mut file_entries = vec![json!({
+            "bytes": app_manifest.len(),
+            "path": "bundle/app.manifest.json",
+            "sha256": sha256_hex(app_manifest.as_bytes()),
+        })];
+        if include_aot_ts {
+            file_entries.push(json!({
+                "bytes": idx_aot_ts.len(),
+                "path": "bundle/index.aot.ts",
+                "sha256": sha256_hex(idx_aot_ts.as_bytes()),
+            }));
+        }
+        file_entries.extend([
+            json!({
+                "bytes": idx_js.len(),
+                "path": "bundle/index.js",
+                "sha256": sha256_hex(idx_js.as_bytes()),
+            }),
+            json!({
+                "bytes": target_json.len(),
+                "path": "bundle/target.json",
+                "sha256": sha256_hex(target_json.as_bytes()),
+            }),
+            json!({
+                "bytes": trust_manifest.len(),
+                "path": "bundle/trust-axioms.manifest.json",
+                "sha256": sha256_hex(trust_manifest.as_bytes()),
+            }),
+            json!({
+                "bytes": app_ts.len(),
+                "path": "generated/application.ts",
+                "sha256": sha256_hex(app_ts.as_bytes()),
+            }),
+        ]);
+        let files_val = Value::Array(file_entries);
+        let input_digest = sha256_hex(sub_name.as_bytes());
+        let object_id = delivery_object_digest(&input_digest, "bun-http-application", &files_val);
+        let obj_root = upload.join("objects").join(&object_id);
+        fs::create_dir_all(obj_root.join("bundle")).expect("mkdir bundle");
+        fs::create_dir_all(obj_root.join("generated")).expect("mkdir generated");
+        fs::write(
+            obj_root.join("bundle/app.manifest.json"),
+            app_manifest.as_bytes(),
+        )
+        .unwrap();
+        if include_aot_ts {
+            fs::write(obj_root.join("bundle/index.aot.ts"), idx_aot_ts.as_bytes()).unwrap();
+        }
+        fs::write(obj_root.join("bundle/index.js"), idx_js.as_bytes()).unwrap();
+        fs::write(obj_root.join("bundle/target.json"), target_json.as_bytes()).unwrap();
+        fs::write(
+            obj_root.join("bundle/trust-axioms.manifest.json"),
+            trust_manifest.as_bytes(),
+        )
+        .unwrap();
+        fs::write(obj_root.join("generated/application.ts"), app_ts.as_bytes()).unwrap();
+
+        let manifest = json!({
+            "deploymentReady": false,
+            "jobs": [],
+            "objects": [{
+                "entryKind": "bun-http-application",
+                "entrypoint": "bundle/index.js",
+                "files": files_val,
+                "inputDigest": input_digest,
+                "name": "api",
+                "objectId": object_id,
+                "runtimeImports": [],
+            }],
+            "plan": {
+                "deploymentReady": false,
+                "digestScope": "topology-only",
+                "policyVersion": "module-workload-v1",
+                "schemaVersion": 1,
+                "targets": [api_target],
+                "topologyDigest": sha256_hex(b"stage2-topology"),
+            },
+            "producer": "@supacloud/compiler/delivery-build-v1",
+            "routes": [],
+            "schemaVersion": 1,
+        });
+        let manifest_path = upload.join("delivery.manifest.json");
+        fs::write(&manifest_path, canonical_json(&manifest).as_bytes()).unwrap();
+        let expected = BTreeMap::from([("api".to_owned(), object_id)]);
+        let storage = ApplicationReleaseStorage::new(&store_dir);
+        storage
+            .import_release("demo", "stage2app", &manifest_path, &expected)
+            .expect("import fixture release")
+    };
+
+    let pure_app_ts = "export function createCompiledModules() { return [{ routes: [{ method: 'GET', path: '/ok', validators: { responses: { '200': __aotValidate_Ok } } }] }]; }\nexport async function initializeApplication() {}\n";
+    let fallback_app_ts = "export function createCompiledModules() { return [{ routes: [{ method: 'GET', path: '/fb', query: DynamicRuntimeQuerySchema }] }]; }\nexport async function initializeApplication() {}\n";
+
+    let fallback_release = import_fixture("fallback", fallback_app_ts, 1, false);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let pure_release = import_fixture("pure", pure_app_ts, 0, true);
+
+    let stage2_opts = Stage2DeriveOptions {
+        derived_cache_root: cache_root.clone(),
+        bun_executable_override: Some(bun_bin.clone()),
+        ..Stage2DeriveOptions::default()
+    };
+    let app_storage = ApplicationReleaseStorage::new(&store_dir);
+    let env_map = BTreeMap::from([(
+        "api".to_owned(),
+        BTreeMap::from([("APP_TIER".to_owned(), "l2".to_owned())]),
+    )]);
+
+    // 1. L2-strict activation derives standalone binary outside `objects/`, validates systemd unit, and executes
+    let act_v1 = "41234567-89ab-4def-8123-456789abcdef";
+    let rt_v1 = ApplicationRuntimeInput {
+        release: pure_release.clone(),
+        activation_id: act_v1.to_owned(),
+        environment_id: "production".to_owned(),
+        bun_version: Some(bun_version.clone()),
+        ports: BTreeMap::from([("api".to_owned(), 31201)]),
+        delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L2Strict)]),
+    };
+    let broker_plan = application_runtime_plan(&rt_v1).expect("broker plan");
+    assert_eq!(
+        broker_plan.targets[0].delivery_tier,
+        ApplicationDeliveryTier::L2Strict
+    );
+    assert!(broker_plan.targets[0].unit_content.contains(&format!(
+        "/derived/{}/api\n",
+        pure_release.targets[0].object_id
+    )));
+    assert_managed_systemd_unit_content(
+        &broker_plan.targets[0].unit,
+        &broker_plan.targets[0].unit_content,
+    )
+    .expect("derived ExecStart passes systemd_broker allow-list");
+
+    let receipt_v1 = prepare_application_runtime_files_with_options(
+        &app_storage,
+        &runtime_root,
+        &rt_v1,
+        &env_map,
+        &stage2_opts,
+    )
+    .expect("prepare stage2 l2-strict runtime files");
+    assert_eq!(receipt_v1.derived_cache_hits.get("api"), Some(&false));
+    assert_eq!(
+        receipt_v1.derived_sources.get("api").map(String::as_str),
+        Some("bundle/index.js"),
+        "L2-strict compiles canonical bundle/index.js into bytecode"
+    );
+    let bin_sha = receipt_v1
+        .derived_digests
+        .get("api")
+        .expect("derived digest")
+        .clone();
+
+    let obj_id = &pure_release.targets[0].object_id;
+    let derived_bin_path = PathBuf::from(&receipt_v1.directory)
+        .join("derived")
+        .join(obj_id)
+        .join("api");
+    let stage1_js_path = PathBuf::from(&receipt_v1.directory)
+        .join("objects")
+        .join(obj_id)
+        .join("bundle/index.js");
+    assert!(stage1_js_path.is_file(), "Stage-1 bundle remains intact");
+    assert!(
+        !PathBuf::from(&receipt_v1.directory)
+            .join("objects")
+            .join(obj_id)
+            .join("derived")
+            .exists(),
+        "objects/<object_id> remains strictly immutable with zero extra files"
+    );
+    let derived_meta = fs::symlink_metadata(&derived_bin_path).expect("derived binary stat");
+    assert_eq!(derived_meta.permissions().mode() & 0o777, 0o555);
+
+    // Run the derived standalone binary directly with WorkingDirectory = objects/<object_id>
+    let run_out = Command::new(&derived_bin_path)
+        .current_dir(
+            PathBuf::from(&receipt_v1.directory)
+                .join("objects")
+                .join(obj_id),
+        )
+        .env("SUPACLOUD_TARGET", "api")
+        .output()
+        .expect("execute derived binary");
+    assert!(run_out.status.success());
+    let run_json: Value = serde_json::from_slice(&run_out.stdout).expect("json stdout");
+    assert_eq!(run_json["fixture"], "pure");
+    assert_eq!(run_json["pure"], true);
+    assert_eq!(run_json["target"], "api");
+
+    // 2. Second activation of the same release & tier hits the content-addressed cache (`cache_hit == true`)
+    let act_v2 = "51234567-89ab-4def-8123-456789abcdef";
+    let rt_v2 = ApplicationRuntimeInput {
+        activation_id: act_v2.to_owned(),
+        ports: BTreeMap::from([("api".to_owned(), 31202)]),
+        ..rt_v1.clone()
+    };
+    let receipt_v2 = prepare_application_runtime_files_with_options(
+        &app_storage,
+        &runtime_root,
+        &rt_v2,
+        &env_map,
+        &stage2_opts,
+    )
+    .expect("prepare cached stage2 runtime files");
+    assert_eq!(receipt_v2.derived_cache_hits.get("api"), Some(&true));
+    assert_eq!(receipt_v2.derived_digests.get("api"), Some(&bin_sha));
+
+    // 3. `active.json` state store validates `deliveryTiers`
+    let state_store = ApplicationStateStorage::new(&state_root);
+    let active_rec = json!({
+        "configurationDigest": "d".repeat(64),
+        "runtime": rt_v2,
+        "schema": "supacloud.application-active.v1",
+    });
+    state_store
+        .write_active(&active_rec, None)
+        .expect("write active with deliveryTiers");
+
+    // 4. Fallback release succeeds under L1-balanced, but fails closed under L2-strict
+    let rt_fb_l2 = ApplicationRuntimeInput {
+        release: fallback_release.clone(),
+        activation_id: "61234567-89ab-4def-8123-456789abcdef".to_owned(),
+        environment_id: "staging".to_owned(),
+        bun_version: Some(bun_version.clone()),
+        ports: BTreeMap::from([("api".to_owned(), 31203)]),
+        delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L2Strict)]),
+    };
+    let err_l2 = prepare_application_runtime_files_with_options(
+        &app_storage,
+        &runtime_root,
+        &rt_fb_l2,
+        &env_map,
+        &stage2_opts,
+    )
+    .expect_err("L1 fallback bundle must fail closed under l2-strict");
+    assert_eq!(err_l2, "APPLICATION_DELIVERY_TIER_INCOMPATIBLE");
+
+    let rt_fb_l1 = ApplicationRuntimeInput {
+        activation_id: "71234567-89ab-4def-8123-456789abcdef".to_owned(),
+        delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L1Balanced)]),
+        ..rt_fb_l2
+    };
+    let receipt_fb_l1 = prepare_application_runtime_files_with_options(
+        &app_storage,
+        &runtime_root,
+        &rt_fb_l1,
+        &env_map,
+        &stage2_opts,
+    )
+    .expect("L1 fallback bundle succeeds under l1-balanced");
+    assert_eq!(receipt_fb_l1.derived_cache_hits.get("api"), Some(&false));
+
+    // 5. L3-native-aot prefers verified type-preserving `bundle/index.aot.ts` (`work/index.aot.ts`)
+    let fake_bun_1_5 = tmp.path().join("fake-bun-1.5.0");
+    fs::write(
+        &fake_bun_1_5,
+        r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--revision" ]; then
+  echo "1.5.0+9749a871a"
+  exit 0
+fi
+entry=""
+outfile=""
+saw_aot="false"
+saw_trim="false"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "build" ] && [ -z "$entry" ]; then
+    entry="$arg"
+  fi
+  if [ "$prev" = "--outfile" ]; then
+    outfile="$arg"
+  fi
+  if [ "$arg" = "--aot" ]; then
+    saw_aot="true"
+  fi
+  if [ "$arg" = "--trim" ]; then
+    saw_trim="true"
+  fi
+  prev="$arg"
+done
+entry_base=$(basename "$entry")
+has_typed_iface="false"
+if grep -q "interface Stage2TypedPayload" "$entry"; then
+  has_typed_iface="true"
+fi
+cat > "$outfile" <<EOF
+#!/bin/sh
+echo "{\"entry\":\"$entry_base\",\"aot\":$saw_aot,\"trim\":$saw_trim,\"typed\":$has_typed_iface}"
+EOF
+chmod 755 "$outfile"
+"#,
+    )
+    .expect("write fake bun 1.5");
+    fs::set_permissions(&fake_bun_1_5, fs::Permissions::from_mode(0o755))
+        .expect("chmod fake bun 1.5");
+
+    let l3_opts = Stage2DeriveOptions {
+        derived_cache_root: cache_root.clone(),
+        bun_executable_override: Some(fake_bun_1_5),
+        ..Stage2DeriveOptions::default()
+    };
+    let act_l3 = "81234567-89ab-4def-8123-456789abcdef";
+    let rt_l3 = ApplicationRuntimeInput {
+        release: pure_release.clone(),
+        activation_id: act_l3.to_owned(),
+        environment_id: "production".to_owned(),
+        bun_version: Some("1.5.0".to_owned()),
+        ports: BTreeMap::from([("api".to_owned(), 31208)]),
+        delivery_tiers: BTreeMap::from([("api".to_owned(), ApplicationDeliveryTier::L3NativeAot)]),
+    };
+    let receipt_l3 = prepare_application_runtime_files_with_options(
+        &app_storage,
+        &runtime_root,
+        &rt_l3,
+        &env_map,
+        &l3_opts,
+    )
+    .expect("prepare stage2 l3-native-aot runtime files from bundle/index.aot.ts");
+    assert_eq!(receipt_l3.derived_cache_hits.get("api"), Some(&false));
+    assert_eq!(
+        receipt_l3.derived_sources.get("api").map(String::as_str),
+        Some("bundle/index.aot.ts"),
+        "L3-native-aot must prefer verified bundle/index.aot.ts"
+    );
+    let l3_bin_path = PathBuf::from(&receipt_l3.directory)
+        .join("derived")
+        .join(obj_id)
+        .join("api");
+    let l3_out = Command::new(&l3_bin_path)
+        .output()
+        .expect("execute l3 derived binary");
+    assert!(l3_out.status.success());
+    let l3_json: Value = serde_json::from_slice(&l3_out.stdout).expect("l3 json");
+    assert_eq!(l3_json["entry"], "index.aot.ts");
+    assert_eq!(l3_json["aot"], true);
+    assert_eq!(l3_json["trim"], true);
+    assert_eq!(l3_json["typed"], true);
+
+    // 6. Pruning unretained release garbage-collects its unreferenced Stage-2 cached binary while keeping retained release's L2 + L3 caches
+    let prune_receipt = prune_application_releases_with_cache(
+        &app_storage,
+        &runtime_root,
+        Some(&cache_root),
+        "demo",
+        "stage2app",
+        std::slice::from_ref(&pure_release.release_id),
+        Some(&[act_v2.to_owned(), act_l3.to_owned()]),
+        1,
+        false,
+    )
+    .expect("prune releases and derived cache");
+    assert_eq!(
+        prune_receipt.kept_release_ids,
+        vec![pure_release.release_id]
+    );
+    assert_eq!(
+        prune_receipt.pruned_release_ids,
+        vec![fallback_release.release_id]
+    );
+    assert_eq!(prune_receipt.pruned_derived_cache_keys.len(), 1);
 }
