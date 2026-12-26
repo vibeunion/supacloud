@@ -49,9 +49,34 @@
       "signature": "export declare const AOT_DELIVERY_TIERS: Readonly<Record<AotDeliveryTier, AotDeliveryTierDefaults>>;"
     },
     {
+      "name": "AOT_ES3_NATIVE_SHIM_REGISTRY",
+      "kind": "value",
+      "signature": "export declare const AOT_ES3_NATIVE_SHIM_REGISTRY: readonly AotNativeShimSpec[];"
+    },
+    {
+      "name": "AOT_ESM_FIRST_CONDITIONS",
+      "kind": "value",
+      "signature": "export declare const AOT_ESM_FIRST_CONDITIONS: readonly [\"aot\", \"bun\", \"import\", \"module\"];"
+    },
+    {
       "name": "AOT_GOVERNANCE_PROFILES",
       "kind": "value",
       "signature": "export declare const AOT_GOVERNANCE_PROFILES: Readonly<Record<AotGovernanceProfile, AotGovernanceProfileDefaults>>;"
+    },
+    {
+      "name": "AOT_SHIM_NAMESPACE",
+      "kind": "value",
+      "signature": "export declare const AOT_SHIM_NAMESPACE = \"supacloud-aot-native-shim\";"
+    },
+    {
+      "name": "AOT_WEBCRYPTO_NAMESPACE",
+      "kind": "value",
+      "signature": "export declare const AOT_WEBCRYPTO_NAMESPACE = \"supacloud-aot-webcrypto\";"
+    },
+    {
+      "name": "AotCompatAppliedRecord",
+      "kind": "type",
+      "signature": "export interface AotCompatAppliedRecord {\n    readonly kind: \"virtual-shim\" | \"source-patch\" | \"redirect\";\n    readonly ruleId: string;\n    readonly target: string;\n}"
     },
     {
       "name": "AotCoverageReport",
@@ -112,6 +137,11 @@
       "name": "AotJobCoverageEntry",
       "kind": "type",
       "signature": "export interface AotJobCoverageEntry {\n    readonly module: string;\n    readonly job: string;\n    readonly className: string;\n    readonly staticValidators: readonly JobContractBoundary[];\n    readonly fallbacks: readonly AotFallbackEntry[];\n}"
+    },
+    {
+      "name": "AotNativeShimSpec",
+      "kind": "type",
+      "signature": "export interface AotNativeShimSpec {\n    readonly id: string;\n    readonly specifiers: readonly string[];\n    readonly nodeModulesPathPattern: RegExp;\n    readonly esmSource: string;\n    readonly cjsSource: string;\n    readonly rationale: string;\n}"
     },
     {
       "name": "AotPipelineReason",
@@ -229,6 +259,11 @@
       "signature": "export interface AppliedDiagnosticFix {\n    file: string;\n    changed: boolean;\n    content: string;\n    sourceHash: string;\n}"
     },
     {
+      "name": "applyAotCompatSourceTransforms",
+      "kind": "value",
+      "signature": "export declare function applyAotCompatSourceTransforms(filePath: string, sourceText: string): {\n    readonly code: string;\n    readonly appliedRuleIds: readonly string[];\n};"
+    },
+    {
       "name": "applyContractRuleAtRelativePath",
       "kind": "value",
       "signature": "export declare function applyContractRuleAtRelativePath(rootObjectSchema: Readonly<Record<string, unknown>>, relativePath: string, rule: ContractFieldRuleSpec): Record<string, unknown>;"
@@ -261,7 +296,7 @@
     {
       "name": "ArchitectureRule",
       "kind": "type",
-      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"module-dependency\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"cannot-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly forbiddenModules?: readonly string[];\n    readonly forbiddenTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-operation-aspects\";\n    readonly targets?: readonly (\"route\" | \"command\" | \"job\")[];\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    readonly requireAspects?: readonly string[];\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly skipPublicRoutes?: boolean;\n    readonly exemptCommandBoundRoutes?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"experimental-api\";\n    readonly experimentalModules?: readonly string[];\n    readonly experimentalTokens?: readonly string[];\n    readonly experimentalImportPattern?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"naming-convention\";\n    readonly target: NamingConventionTarget;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly pattern?: string;\n    readonly prefix?: string;\n    readonly suffix?: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-naming-convention\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly namingConventions: NamingConventionsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-sync-heavy-media\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly maxInlineBase64Bytes?: number;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-queue-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"code-metrics\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly thresholds: CodeMetricsThresholdsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"layer-architecture\";\n    readonly layers: readonly ArchitectureLayerSpec[];\n    readonly allowSameLayer?: boolean;\n    readonly requireAllModulesLayered?: boolean;\n    readonly excludeModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"implement-contract\";\n    readonly target: \"controller\" | \"command\" | \"job\" | \"provider\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly classNamePattern?: string;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"module-dependency\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"cannot-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly forbiddenModules?: readonly string[];\n    readonly forbiddenTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-operation-aspects\";\n    readonly targets?: readonly (\"route\" | \"command\" | \"job\")[];\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    readonly requireAspects?: readonly string[];\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly skipPublicRoutes?: boolean;\n    readonly exemptCommandBoundRoutes?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"experimental-api\";\n    readonly experimentalModules?: readonly string[];\n    readonly experimentalTokens?: readonly string[];\n    readonly experimentalImportPattern?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"naming-convention\";\n    readonly target: NamingConventionTarget;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly pattern?: string;\n    readonly prefix?: string;\n    readonly suffix?: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-naming-convention\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly namingConventions: NamingConventionsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-sync-heavy-media\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly maxInlineBase64Bytes?: number;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-queue-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireRoles?: readonly AspectSemanticRole[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"code-metrics\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly thresholds: CodeMetricsThresholdsConfig;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"layer-architecture\";\n    readonly layers: readonly ArchitectureLayerSpec[];\n    readonly allowSameLayer?: boolean;\n    readonly requireAllModulesLayered?: boolean;\n    readonly excludeModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"implement-contract\";\n    readonly target: \"controller\" | \"command\" | \"job\" | \"provider\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly classNamePattern?: string;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-legacy-aot-packages\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPackages?: readonly string[];\n    readonly extraPackages?: Readonly<Record<string, string>>;\n    readonly forbidCjsSyntax?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-monomorphic-aot-shapes\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly controllers?: readonly string[];\n    readonly checkDeleteOperator?: boolean;\n    readonly checkReturnFieldOrder?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
     },
     {
       "name": "AspectBindingBoundary",
@@ -464,6 +499,11 @@
       "signature": "export interface AutoPromotedRouteProof {\n    readonly kind: \"compiler-catalog-proof\";\n    readonly module: string;\n    readonly controller: string;\n    readonly handler: string;\n    readonly method: string;\n    readonly path: string;\n    readonly selector: string;\n    readonly schemaSymbol: string;\n    readonly catalogDigest: string;\n    readonly fieldProofs: readonly AutoPromotedFieldProofEntry[];\n}"
     },
     {
+      "name": "BACKEND_LEGACY_AOT_PACKAGE_CATALOG",
+      "kind": "value",
+      "signature": "export declare const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplacementSpec[];"
+    },
+    {
       "name": "buildCatalogFieldTrustPlan",
       "kind": "value",
       "signature": "export declare function buildCatalogFieldTrustPlan(rawSchema: TSchema, provenance: RouteReturnProvenanceNode | undefined, catalog: DataCatalogDocument | undefined): FieldTrustPlan;"
@@ -587,6 +627,11 @@
       "name": "canonicalFieldTrustSignature",
       "kind": "value",
       "signature": "export declare function canonicalFieldTrustSignature(plan: FieldTrustPlan): string;"
+    },
+    {
+      "name": "CanonicalObjectMaterializerOptions",
+      "kind": "type",
+      "signature": "export interface CanonicalObjectMaterializerOptions {\n    readonly exportName?: string;\n    readonly typeImport?: TypeBoxStaticTypeImport;\n    readonly includeHeader?: boolean;\n}"
     },
     {
       "name": "CatalogNativeDbType",
@@ -754,6 +799,11 @@
       "signature": "export declare function compareSemver(left: string, right: string): -1 | 0 | 1;"
     },
     {
+      "name": "compileCanonicalObjectMaterializer",
+      "kind": "value",
+      "signature": "export declare function compileCanonicalObjectMaterializer(schema: TSchema, options?: CanonicalObjectMaterializerOptions): CompiledCanonicalObjectMaterializer;"
+    },
+    {
       "name": "compileContractValidator",
       "kind": "value",
       "signature": "export declare function compileContractValidator(spec: ContractValidatorSpec): CompiledContractValidatorArtifact;"
@@ -767,6 +817,11 @@
       "name": "CompileDataCatalogInput",
       "kind": "type",
       "signature": "export interface CompileDataCatalogInput {\n    source: string;\n    schemaPath: string;\n    restExecution: RestExecutionSurface;\n    emitRestTypes?: boolean;\n    emitGraphqlSdl?: boolean;\n    emitGrants?: boolean;\n    modelEquivalenceVerified?: boolean;\n    dbPreRequestVerified?: boolean;\n}"
+    },
+    {
+      "name": "CompiledCanonicalObjectMaterializer",
+      "kind": "type",
+      "signature": "export interface CompiledCanonicalObjectMaterializer {\n    readonly exportName: string;\n    readonly fields: readonly string[];\n    readonly code: string;\n}"
     },
     {
       "name": "CompiledContractValidatorArtifact",
@@ -1076,7 +1131,7 @@
     {
       "name": "ControllerFabricVerifyNode",
       "kind": "type",
-      "signature": "export interface ControllerFabricVerifyNode {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly RouteNode[\"method\"][];\n    readonly requireOperationAspects?: readonly {\n        readonly methods?: readonly RouteNode[\"method\"][];\n        readonly requireAspects?: readonly string[];\n        readonly requireRoles?: readonly AspectSemanticRole[];\n        readonly skipPublicRoutes?: boolean;\n        readonly exemptCommandBoundRoutes?: boolean;\n    }[];\n    readonly codeMetrics?: CodeMetricsThresholdsConfig;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
+      "signature": "export interface ControllerFabricVerifyNode {\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly RouteNode[\"method\"][];\n    readonly requireOperationAspects?: readonly {\n        readonly methods?: readonly RouteNode[\"method\"][];\n        readonly requireAspects?: readonly string[];\n        readonly requireRoles?: readonly AspectSemanticRole[];\n        readonly skipPublicRoutes?: boolean;\n        readonly exemptCommandBoundRoutes?: boolean;\n    }[];\n    readonly codeMetrics?: CodeMetricsThresholdsConfig;\n    readonly requireImplements?: readonly string[];\n    readonly requireExtends?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
     },
     {
       "name": "ControllerFabricWeaveNode",
@@ -1092,6 +1147,16 @@
       "name": "countEffectiveLinesOfCode",
       "kind": "value",
       "signature": "export declare function countEffectiveLinesOfCode(text: string): number;"
+    },
+    {
+      "name": "createAotCompatBundlerPlugin",
+      "kind": "value",
+      "signature": "export declare function createAotCompatBundlerPlugin(options?: CreateAotCompatBundlerPluginOptions): BunPlugin;"
+    },
+    {
+      "name": "CreateAotCompatBundlerPluginOptions",
+      "kind": "type",
+      "signature": "export interface CreateAotCompatBundlerPluginOptions {\n    readonly baseDir?: string;\n    readonly enableWebCryptoRedirect?: boolean;\n    readonly enableFflateBrowserRedirect?: boolean;\n    readonly handleFileTransforms?: boolean;\n    readonly onApplied?: (record: AotCompatAppliedRecord) => void;\n}"
     },
     {
       "name": "createApplicationDevelopmentContext",
@@ -1461,7 +1526,7 @@
     {
       "name": "DiagnosticFix",
       "kind": "type",
-      "signature": "export type DiagnosticFix = {\n    type: \"set_command_mode\";\n    targetFile: string;\n    command: string;\n    property: \"transaction\" | \"idempotency\";\n    expectedExpression: string;\n    value?: \"required\" | \"none\";\n} | {\n    type: \"add_module_import\";\n    targetFile: string;\n    module: string;\n    provider?: string;\n    importPath?: string;\n    symbol?: string;\n    targetModule?: string;\n} | {\n    type: \"add_provider\";\n    targetFile: string;\n    token: string;\n    module: string;\n} | {\n    type: \"mark_optional_dependency\";\n    targetFile: string;\n    owner: string;\n    token: string;\n} | {\n    type: \"change_provider_scope\";\n    targetFile: string;\n    provider: string;\n    from: Scope;\n    to: Scope;\n} | {\n    type: \"add_command_permission\";\n    targetFile: string;\n    command: string;\n    module: string;\n    permission?: string;\n} | {\n    type: \"add_route_parameter_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n    parameter: string;\n    binding: \"param\" | \"query\";\n} | {\n    type: \"remove_route_body_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n} | {\n    type: \"remove_unused_command\";\n    targetFile: string;\n    command: string;\n} | {\n    type: \"remove_obsolete_skip_aspect\";\n    targetFile: string;\n    aspect: string;\n} | {\n    type: \"remove_aspect_policy\";\n    targetFile: string;\n    policyId: string;\n} | {\n    type: \"remove_fabric_weave_rule\";\n    targetFile: string;\n    policyId: string;\n    fabricId: string;\n    targetModule?: string;\n    targetController?: string;\n} | {\n    type: \"remove_module_import\";\n    targetFile: string;\n    targetModule: string;\n    importedModule: string;\n    importedSymbol?: string;\n} | {\n    type: \"reorder_explicit_aspects\";\n    targetFile: string;\n    ownerKind: \"module\" | \"route\" | \"command\" | \"job\";\n    ownerClass: string;\n    routeHandler?: string;\n    expectedOrder: string[];\n} | {\n    type: \"remove_explicit_aspect\";\n    targetFile: string;\n    ownerKind: \"module\" | \"route\" | \"command\" | \"job\";\n    ownerClass: string;\n    routeHandler?: string;\n    aspect: string;\n} | {\n    type: \"allow_experimental_dependency\";\n    targetFile: string;\n    targetModule: string;\n    dependency: string;\n} | {\n    type: \"replace_client_service_role_env\";\n    targetFile: string;\n} | {\n    type: \"remove_escape_hatch_comment\";\n    targetFile: string;\n    suppression: string;\n} | {\n    type: \"narrow_client_select_columns\";\n    targetFile: string;\n    table: string;\n    columns: string[];\n} | {\n    type: \"remove_diagnostic_suppression\";\n    targetFile: string;\n    ownerKind: \"module\" | \"controller\" | \"route\" | \"command\" | \"job\";\n    ownerClass?: string;\n    ownerName?: string;\n    routeHandler?: string;\n    code: string;\n};"
+      "signature": "export type DiagnosticFix = {\n    type: \"set_command_mode\";\n    targetFile: string;\n    command: string;\n    property: \"transaction\" | \"idempotency\";\n    expectedExpression: string;\n    value?: \"required\" | \"none\";\n} | {\n    type: \"add_module_import\";\n    targetFile: string;\n    module: string;\n    provider?: string;\n    importPath?: string;\n    symbol?: string;\n    targetModule?: string;\n} | {\n    type: \"add_provider\";\n    targetFile: string;\n    token: string;\n    module: string;\n} | {\n    type: \"mark_optional_dependency\";\n    targetFile: string;\n    owner: string;\n    token: string;\n} | {\n    type: \"change_provider_scope\";\n    targetFile: string;\n    provider: string;\n    from: Scope;\n    to: Scope;\n} | {\n    type: \"add_command_permission\";\n    targetFile: string;\n    command: string;\n    module: string;\n    permission?: string;\n} | {\n    type: \"add_route_parameter_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n    parameter: string;\n    binding: \"param\" | \"query\";\n} | {\n    type: \"remove_route_body_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n} | {\n    type: \"remove_unused_command\";\n    targetFile: string;\n    command: string;\n} | {\n    type: \"remove_obsolete_skip_aspect\";\n    targetFile: string;\n    aspect: string;\n} | {\n    type: \"remove_aspect_policy\";\n    targetFile: string;\n    policyId: string;\n} | {\n    type: \"remove_fabric_weave_rule\";\n    targetFile: string;\n    policyId: string;\n    fabricId: string;\n    targetModule?: string;\n    targetController?: string;\n} | {\n    type: \"remove_module_import\";\n    targetFile: string;\n    targetModule: string;\n    importedModule: string;\n    importedSymbol?: string;\n} | {\n    type: \"reorder_explicit_aspects\";\n    targetFile: string;\n    ownerKind: \"module\" | \"route\" | \"command\" | \"job\";\n    ownerClass: string;\n    routeHandler?: string;\n    expectedOrder: string[];\n} | {\n    type: \"remove_explicit_aspect\";\n    targetFile: string;\n    ownerKind: \"module\" | \"route\" | \"command\" | \"job\";\n    ownerClass: string;\n    routeHandler?: string;\n    aspect: string;\n} | {\n    type: \"allow_experimental_dependency\";\n    targetFile: string;\n    targetModule: string;\n    dependency: string;\n} | {\n    type: \"replace_client_service_role_env\";\n    targetFile: string;\n} | {\n    type: \"remove_escape_hatch_comment\";\n    targetFile: string;\n    suppression: string;\n} | {\n    type: \"narrow_client_select_columns\";\n    targetFile: string;\n    table: string;\n    columns: string[];\n} | {\n    type: \"remove_diagnostic_suppression\";\n    targetFile: string;\n    ownerKind: \"module\" | \"controller\" | \"route\" | \"command\" | \"job\";\n    ownerClass?: string;\n    ownerName?: string;\n    routeHandler?: string;\n    code: string;\n} | {\n    type: \"replace_legacy_aot_import\";\n    targetFile: string;\n    line: number;\n    specifier: string;\n    autofixKind: \"uuid-v4-to-webcrypto\" | \"strip-dotenv-config\" | \"fetch-polyfill-to-globalthis\";\n    localIdentifier?: string;\n} | {\n    type: \"canonicalize_object_shape\";\n    targetFile: string;\n    line: number;\n    canonicalKeys: string[];\n};"
     },
     {
       "name": "DiagnosticRepair",
@@ -1846,7 +1911,7 @@
     {
       "name": "FabricVerifyConfig",
       "kind": "type",
-      "signature": "export interface FabricVerifyConfig {\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: {\n        readonly requirePermission?: boolean;\n        readonly requireAudit?: boolean;\n        readonly requireIdempotency?: boolean;\n        readonly requireAspects?: readonly string[];\n    };\n    readonly namingConventions?: NamingConventionsConfig | readonly {\n        readonly target: \"module\" | \"controller\" | \"command\" | \"job\" | \"query\" | \"provider\" | \"permission\";\n        readonly pattern?: string;\n        readonly prefix?: string;\n        readonly suffix?: string;\n    }[];\n    readonly requireOperationAspects?: readonly {\n        readonly targets?: readonly AspectPolicyTarget[];\n        readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n        readonly requireAspects?: readonly string[];\n        readonly requireRoles?: readonly AspectSemanticRole[];\n        readonly skipPublicRoutes?: boolean;\n        readonly exemptCommandBoundRoutes?: boolean;\n    }[];\n    readonly requireRebacGovernance?: boolean | {\n        readonly requireCommandPermission?: boolean;\n        readonly requireRouteAuthzAspect?: boolean;\n        readonly routeMethods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    };\n    readonly requireCacheGovernance?: boolean | {\n        readonly requireTenantVary?: boolean;\n        readonly requireTagClosure?: boolean;\n    };\n    readonly requireQueueGovernance?: boolean | {\n        readonly requireIdempotency?: boolean;\n        readonly requireTimeout?: boolean;\n        readonly requireProducerConsumerClosure?: boolean;\n        readonly requireRoles?: readonly AspectSemanticRole[];\n    };\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsConfig;\n    readonly requireImplementContracts?: readonly {\n        readonly target: \"controller\" | \"command\" | \"job\" | \"provider\";\n        readonly classNamePattern?: string;\n        readonly requireImplements?: readonly string[];\n        readonly requireExtends?: readonly string[];\n        readonly message?: string;\n    }[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface FabricVerifyConfig {\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: {\n        readonly requirePermission?: boolean;\n        readonly requireAudit?: boolean;\n        readonly requireIdempotency?: boolean;\n        readonly requireAspects?: readonly string[];\n    };\n    readonly namingConventions?: NamingConventionsConfig | readonly {\n        readonly target: \"module\" | \"controller\" | \"command\" | \"job\" | \"query\" | \"provider\" | \"permission\";\n        readonly pattern?: string;\n        readonly prefix?: string;\n        readonly suffix?: string;\n    }[];\n    readonly requireOperationAspects?: readonly {\n        readonly targets?: readonly AspectPolicyTarget[];\n        readonly methods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n        readonly requireAspects?: readonly string[];\n        readonly requireRoles?: readonly AspectSemanticRole[];\n        readonly skipPublicRoutes?: boolean;\n        readonly exemptCommandBoundRoutes?: boolean;\n    }[];\n    readonly requireRebacGovernance?: boolean | {\n        readonly requireCommandPermission?: boolean;\n        readonly requireRouteAuthzAspect?: boolean;\n        readonly routeMethods?: readonly (\"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\")[];\n    };\n    readonly requireCacheGovernance?: boolean | {\n        readonly requireTenantVary?: boolean;\n        readonly requireTagClosure?: boolean;\n    };\n    readonly requireQueueGovernance?: boolean | {\n        readonly requireIdempotency?: boolean;\n        readonly requireTimeout?: boolean;\n        readonly requireProducerConsumerClosure?: boolean;\n        readonly requireRoles?: readonly AspectSemanticRole[];\n    };\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly forbidLegacyAotPackages?: boolean;\n    readonly requireMonomorphicAotShapes?: boolean;\n    readonly codeMetrics?: CodeMetricsThresholdsConfig;\n    readonly requireImplementContracts?: readonly {\n        readonly target: \"controller\" | \"command\" | \"job\" | \"provider\";\n        readonly classNamePattern?: string;\n        readonly requireImplements?: readonly string[];\n        readonly requireExtends?: readonly string[];\n        readonly message?: string;\n    }[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "FabricWeaveConfig",
@@ -2454,6 +2519,31 @@
       "signature": "export declare const KNOWN_ZERO_EVAL_PACKAGE_SHIMS: readonly ZeroEvalPackageShimSpec[];"
     },
     {
+      "name": "LegacyAotImportAutofixKind",
+      "kind": "type",
+      "signature": "export type LegacyAotImportAutofixKind = \"uuid-v4-to-webcrypto\" | \"strip-dotenv-config\" | \"fetch-polyfill-to-globalthis\";"
+    },
+    {
+      "name": "LegacyAotPackageAutofix",
+      "kind": "type",
+      "signature": "export interface LegacyAotPackageAutofix {\n    readonly kind: LegacyAotImportAutofixKind;\n    readonly localIdentifier?: string;\n    readonly specifier: string;\n}"
+    },
+    {
+      "name": "LegacyAotPackageCategory",
+      "kind": "type",
+      "signature": "export type LegacyAotPackageCategory = \"native-addon\" | \"legacy-cjs-crypto\" | \"legacy-cjs-http\" | \"legacy-cjs-util\" | \"runtime-eval-schema\" | \"dynamic-eval\" | \"external-state-client\";"
+    },
+    {
+      "name": "LegacyAotPackageReplacementSpec",
+      "kind": "type",
+      "signature": "export interface LegacyAotPackageReplacementSpec {\n    readonly packageName: string;\n    readonly category: LegacyAotPackageCategory;\n    readonly replacement: string;\n    readonly suggestion: string;\n    readonly autofixKind?: LegacyAotImportAutofixKind;\n}"
+    },
+    {
+      "name": "LegacyAotViolation",
+      "kind": "type",
+      "signature": "export interface LegacyAotViolation {\n    readonly file: string;\n    readonly line: number;\n    readonly kind: \"legacy-package\" | \"cjs-syntax\";\n    readonly specifier?: string;\n    readonly packageName?: string;\n    readonly replacement?: string;\n    readonly message: string;\n    readonly suggestion: string;\n    readonly autofix?: LegacyAotPackageAutofix;\n}"
+    },
+    {
       "name": "lintAotDependencyCompatibility",
       "kind": "value",
       "signature": "export declare function lintAotDependencyCompatibility(input: {\n    readonly graph: ApplicationGraph;\n    readonly options: CompileOptions;\n}): Promise<Diagnostic[]>;"
@@ -2767,6 +2857,11 @@
       "name": "ModuleNode",
       "kind": "type",
       "signature": "export interface ModuleNode {\n    name: string;\n    className: string;\n    tags?: string[];\n    file: string;\n    line: number;\n    imports: string[];\n    providers: ProviderNode[];\n    controllers: ControllerNode[];\n    commands: CommandNode[];\n    jobs?: JobNode[];\n    queries: QueryNode[];\n    resources?: string[];\n    aspects?: AspectRefNode[];\n    suppressDiagnostics?: DiagnosticSuppressionNode[];\n    fabric?: ModuleFabricNode;\n    experimental?: string;\n    allowExperimental?: string[];\n    exports: string[];\n    featureSpec?: FeatureSpecNode;\n}"
+    },
+    {
+      "name": "MonomorphicShapeViolation",
+      "kind": "type",
+      "signature": "export interface MonomorphicShapeViolation {\n    readonly file: string;\n    readonly line: number;\n    readonly kind: \"delete-property\" | \"divergent-return-shape\";\n    readonly message: string;\n    readonly suggestion: string;\n    readonly canonicalKeys?: readonly string[];\n    readonly actualKeys?: readonly string[];\n    readonly firstLine?: number;\n    readonly pureValues?: boolean;\n}"
     },
     {
       "name": "MultiLangTarget",
@@ -3299,6 +3394,16 @@
       "signature": "export declare function resolveAotGovernanceProfile(profile: AotGovernanceProfile): AotGovernanceProfileDefaults;"
     },
     {
+      "name": "resolveAotNativeShimByPath",
+      "kind": "value",
+      "signature": "export declare function resolveAotNativeShimByPath(filePath: string): AotNativeShimSpec | undefined;"
+    },
+    {
+      "name": "resolveAotNativeShimBySpecifier",
+      "kind": "value",
+      "signature": "export declare function resolveAotNativeShimBySpecifier(specifier: string): AotNativeShimSpec | undefined;"
+    },
+    {
       "name": "resolveAutoWovenContractRefsForGraph",
       "kind": "value",
       "signature": "export declare function resolveAutoWovenContractRefsForGraph(graph: ApplicationGraph, specs: readonly ContractValidatorSpec[] | undefined): ResolvedAutoWovenContracts;"
@@ -3517,6 +3622,26 @@
       "name": "scanGeneratedArtifacts",
       "kind": "value",
       "signature": "export declare function scanGeneratedArtifacts(artifacts: Record<string, string | undefined>, strict?: boolean, cache?: DependencyGraphCache): Promise<Diagnostic[]>;"
+    },
+    {
+      "name": "scanLegacyAotPackageAndCjsViolations",
+      "kind": "value",
+      "signature": "export declare function scanLegacyAotPackageAndCjsViolations(input: ScanLegacyAotPackageInput): LegacyAotViolation[];"
+    },
+    {
+      "name": "ScanLegacyAotPackageInput",
+      "kind": "type",
+      "signature": "export interface ScanLegacyAotPackageInput {\n    readonly file: string;\n    readonly content: string;\n    readonly allowPackages?: ReadonlySet<string>;\n    readonly extraPackages?: Readonly<Record<string, string>>;\n    readonly forbidCjsSyntax?: boolean;\n}"
+    },
+    {
+      "name": "ScanMonomorphicShapeInput",
+      "kind": "type",
+      "signature": "export interface ScanMonomorphicShapeInput {\n    readonly file: string;\n    readonly content: string;\n    readonly checkDeleteOperator?: boolean;\n    readonly checkReturnFieldOrder?: boolean;\n}"
+    },
+    {
+      "name": "scanMonomorphicShapeViolations",
+      "kind": "value",
+      "signature": "export declare function scanMonomorphicShapeViolations(input: ScanMonomorphicShapeInput): MonomorphicShapeViolation[];"
     },
     {
       "name": "scanProductionSource",

@@ -15,6 +15,13 @@ import {
   assertPortableBundle,
   verifySelfContainedZeroEvalBundle,
 } from "./zero-eval-bundle";
+import { applyKnownZeroEvalSourceShim } from "./zero-eval-package-shims";
+import {
+  AOT_ES3_NATIVE_SHIM_REGISTRY,
+  AOT_SHIM_NAMESPACE,
+  AOT_SHIM_SPECIFIER_FILTER,
+  resolveAotNativeShimBySpecifier,
+} from "./aot-compat-registry";
 
 const MODULE_STUB = "supacloud-edge:module-stub";
 const MODULE_STUB_NAMESPACE = "supacloud-edge-module-stub";
@@ -125,30 +132,38 @@ export function createEdgeRuntimePlugins(options: {
         ].join("\n"),
         loader: "js",
       }));
+      build.onResolve({ filter: AOT_SHIM_SPECIFIER_FILTER }, (args) => {
+        const shim = resolveAotNativeShimBySpecifier(args.path);
+        if (!shim) return undefined;
+        return {
+          path: args.kind === "require-call" ? `${shim.id}:cjs` : shim.id,
+          namespace: AOT_SHIM_NAMESPACE,
+        };
+      });
+      build.onLoad({ filter: /.*/u, namespace: AOT_SHIM_NAMESPACE }, (args) => {
+        const isCjs = args.path.endsWith(":cjs");
+        const shimId = isCjs ? args.path.slice(0, -4) : args.path;
+        const spec = AOT_ES3_NATIVE_SHIM_REGISTRY.find((entry) => entry.id === shimId);
+        return {
+          contents: spec
+            ? (isCjs ? spec.cjsSource : spec.esmSource)
+            : (isCjs ? "module.exports = undefined;\n" : "export default undefined;\n"),
+          loader: "js",
+        };
+      });
       build.onLoad({ filter: SOURCE_FILE_PATTERN }, async (args) => {
         if (args.namespace !== "file") return undefined;
         const normalizedPath = args.path.replaceAll("\\", "/");
-        if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+        const rawBytes = new Uint8Array(await Bun.file(args.path).arrayBuffer());
+        const shimmedBytes = applyKnownZeroEvalSourceShim(normalizedPath, rawBytes);
+        if (shimmedBytes !== undefined) {
           return {
-            contents: "module.exports = Function.prototype.bind;\n",
-            loader: "js",
+            contents: new TextDecoder().decode(shimmedBytes),
+            loader: normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx") ? "ts" : "js",
             resolveDir: dirname(args.path),
           };
         }
-        if (/\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)) {
-          const zodSource = readFileSync(args.path, "utf8");
-          if (zodSource.includes("const F = Function;")) {
-            return {
-              contents: zodSource.replaceAll(
-                "const F = Function;",
-                'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
-              ),
-              loader: normalizedPath.endsWith(".ts") ? "ts" : "js",
-              resolveDir: dirname(args.path),
-            };
-          }
-        }
-        const source = await Bun.file(args.path).text();
+        const source = new TextDecoder().decode(rawBytes);
         if (!/["'](?:node:)?module["']/u.test(source)) return undefined;
         const contents = source
           .replace(/(\bfrom\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)

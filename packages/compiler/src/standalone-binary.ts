@@ -19,6 +19,11 @@ import {
   verifySelfContainedZeroEvalBundle,
   type ZeroEvalBundleVerificationError,
 } from "./zero-eval-bundle";
+import { applyKnownZeroEvalBundledOutputShims } from "./zero-eval-package-shims";
+import {
+  AOT_ESM_FIRST_CONDITIONS,
+  createAotCompatBundlerPlugin,
+} from "./aot-compat-registry";
 
 export type StandaloneBunCompileMode = "bytecode" | "aot";
 
@@ -698,10 +703,11 @@ export async function compileStandaloneBunBinary(
       splitting: false,
       sourcemap: "none",
       env: "disable",
-      ...(mode === "aot" ? { conditions: ["aot"] } : {}),
+      conditions: mode === "aot" ? [...AOT_ESM_FIRST_CONDITIONS] : ["bun", "import", "module"],
       minify: options.minify === false
         ? false
         : (mode === "aot" ? true : { whitespace: true, syntax: true, identifiers: false }),
+      plugins: [createAotCompatBundlerPlugin({ baseDir: cwd })],
       metafile: true,
       throw: false,
     });
@@ -1504,10 +1510,12 @@ export async function bundleStage1AotArtifact(
     splitting: false,
     sourcemap: "none",
     env: "disable",
+    conditions: [...AOT_ESM_FIRST_CONDITIONS],
     minify: options.minify === false
       ? false
       : { whitespace: true, syntax: true, identifiers: false },
     define: effectiveDefines,
+    plugins: [createAotCompatBundlerPlugin({ baseDir: cwd })],
     metafile: true,
     throw: false,
   });
@@ -1557,11 +1565,15 @@ export async function bundleStage1AotArtifact(
       splitting: false,
       sourcemap: "none",
       env: "disable",
-      conditions: ["aot"],
+      conditions: [...AOT_ESM_FIRST_CONDITIONS],
       dts: true,
       ...(existsSync(cwdTsconfig) ? { tsconfig: cwdTsconfig } : {}),
       define: effectiveDefines,
-      plugins: [createAotPackageDedupePlugin({ cwd }), createAotDtsJsOptionalParamsPlugin()],
+      plugins: [
+        createAotCompatBundlerPlugin({ baseDir: cwd }),
+        createAotPackageDedupePlugin({ cwd }),
+        createAotDtsJsOptionalParamsPlugin(),
+      ],
       metafile: true,
       throw: false,
     });
@@ -1572,7 +1584,10 @@ export async function bundleStage1AotArtifact(
         resolve(process.cwd(), inputPath),
       );
       const rawAotBytes = await readFile(candidateAotTs);
-      const rawAotText = new TextDecoder("utf-8", { fatal: true }).decode(rawAotBytes);
+      const rawAotText = applyKnownZeroEvalBundledOutputShims(
+        new TextDecoder("utf-8", { fatal: true }).decode(rawAotBytes),
+        dtsInputPaths,
+      );
       const finalAotText = await synthesizeSelfContainedAotTsTypeStubs(rawAotText, dtsInputPaths);
       const finalAotBytes = new TextEncoder().encode(finalAotText);
       const aotVerified = verifySelfContainedZeroEvalBundle(finalAotText, {

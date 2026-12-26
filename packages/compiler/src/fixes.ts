@@ -803,6 +803,163 @@ export async function applyDiagnosticFix(
       content = original.replace(chainSelectRegex, `$1${colListLiteral})`);
       break;
     }
+    case "replace_legacy_aot_import": {
+      const tsSource = source!;
+      const targetStmt = tsSource.statements.find((stmt): stmt is ts.ImportDeclaration => {
+        if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+        const stmtLine = tsSource.getLineAndCharacterOfPosition(stmt.getStart(tsSource)).line + 1;
+        return stmtLine === fix.line && stmt.moduleSpecifier.text === fix.specifier;
+      });
+      if (!targetStmt) {
+        throw new Error(`Import '${fix.specifier}' at line ${String(fix.line)} was not found`);
+      }
+      const start = targetStmt.getStart(tsSource);
+      let end = targetStmt.end;
+      if (fix.autofixKind === "strip-dotenv-config") {
+        if (targetStmt.importClause || fix.specifier !== "dotenv/config") {
+          throw new Error("strip-dotenv-config requires a side-effect-only import of 'dotenv/config'");
+        }
+        const lineStart = original.lastIndexOf("\n", start - 1);
+        const sliceStart = lineStart === -1 ? 0 : lineStart + 1;
+        const trailingNewline = original.slice(end).startsWith("\r\n")
+          ? 2
+          : original.slice(end).startsWith("\n")
+            ? 1
+            : 0;
+        content = `${original.slice(0, sliceStart)}${original.slice(end + trailingNewline)}`;
+      } else if (fix.autofixKind === "uuid-v4-to-webcrypto") {
+        const clause = targetStmt.importClause;
+        if (
+          !clause
+          || clause.name
+          || !clause.namedBindings
+          || !ts.isNamedImports(clause.namedBindings)
+          || clause.namedBindings.elements.length !== 1
+        ) {
+          throw new Error("uuid-v4-to-webcrypto requires a single named import of 'v4' from 'uuid'");
+        }
+        const spec = clause.namedBindings.elements[0]!;
+        const importedName = spec.propertyName ? spec.propertyName.text : spec.name.text;
+        const localId = spec.name.text;
+        if (importedName !== "v4" || (fix.localIdentifier !== undefined && localId !== fix.localIdentifier)) {
+          throw new Error("uuid import does not match expected single 'v4' binding");
+        }
+        identifier(localId);
+        const replacement = localId === "randomUUID"
+          ? 'import { randomUUID } from "node:crypto";'
+          : `import { randomUUID as ${localId} } from "node:crypto";`;
+        content = `${original.slice(0, start)}${replacement}${original.slice(end)}`;
+      } else if (fix.autofixKind === "fetch-polyfill-to-globalthis") {
+        const clause = targetStmt.importClause;
+        if (!clause || !clause.name || clause.namedBindings) {
+          throw new Error("fetch-polyfill-to-globalthis requires a default-only import");
+        }
+        const localId = clause.name.text;
+        if (fix.localIdentifier !== undefined && localId !== fix.localIdentifier) {
+          throw new Error(`fetch polyfill default import '${localId}' does not match '${fix.localIdentifier}'`);
+        }
+        identifier(localId);
+        const replacement = `const ${localId} = globalThis.fetch;`;
+        content = `${original.slice(0, start)}${replacement}${original.slice(end)}`;
+      } else {
+        throw new Error(`Unsupported replace_legacy_aot_import autofixKind '${String(fix.autofixKind)}'`);
+      }
+      break;
+    }
+    case "canonicalize_object_shape": {
+      if (!Array.isArray(fix.canonicalKeys) || fix.canonicalKeys.length < 2) {
+        throw new Error("canonicalize_object_shape requires at least two canonical keys");
+      }
+      const tsSource = source!;
+      let targetObj: ts.ObjectLiteralExpression | undefined;
+      const unwrapParens = (expr: ts.Expression): ts.Expression => {
+        let cur = expr;
+        while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+        return cur;
+      };
+      const findReturn = (node: ts.Node): void => {
+        if (targetObj) return;
+        if (ts.isReturnStatement(node) && node.expression) {
+          const line = tsSource.getLineAndCharacterOfPosition(node.getStart(tsSource)).line + 1;
+          if (line === fix.line) {
+            const unwrapped = unwrapParens(node.expression);
+            if (ts.isObjectLiteralExpression(unwrapped)) {
+              targetObj = unwrapped;
+              return;
+            }
+          }
+        }
+        ts.forEachChild(node, findReturn);
+      };
+      findReturn(tsSource);
+      if (!targetObj) {
+        throw new Error(`Return object literal at line ${String(fix.line)} was not found`);
+      }
+      const isPureAstValueExpr = (expr: ts.Expression): boolean => {
+        if (
+          ts.isIdentifier(expr)
+          || ts.isNumericLiteral(expr)
+          || ts.isStringLiteral(expr)
+          || ts.isRegularExpressionLiteral(expr)
+          || ts.isNoSubstitutionTemplateLiteral(expr)
+          || expr.kind === ts.SyntaxKind.TrueKeyword
+          || expr.kind === ts.SyntaxKind.FalseKeyword
+          || expr.kind === ts.SyntaxKind.NullKeyword
+          || expr.kind === ts.SyntaxKind.ThisKeyword
+        ) {
+          return true;
+        }
+        if (ts.isPrefixUnaryExpression(expr)) {
+          return (
+            (expr.operator === ts.SyntaxKind.PlusToken
+              || expr.operator === ts.SyntaxKind.MinusToken
+              || expr.operator === ts.SyntaxKind.ExclamationToken)
+            && isPureAstValueExpr(expr.operand)
+          );
+        }
+        if (ts.isPropertyAccessExpression(expr)) {
+          return isPureAstValueExpr(expr.expression);
+        }
+        return false;
+      };
+      const propTextByKey = new Map<string, string>();
+      for (const prop of targetObj.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          throw new Error("Cannot reorder object literal containing spread properties");
+        }
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          if (!ts.isIdentifier(prop.name)) {
+            throw new Error("Cannot reorder shorthand object property without an identifier name");
+          }
+          propTextByKey.set(prop.name.text, prop.getText(tsSource));
+        } else if (ts.isPropertyAssignment(prop)) {
+          if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) {
+            throw new Error("Cannot reorder object literal with computed property names");
+          }
+          if (!isPureAstValueExpr(prop.initializer)) {
+            throw new Error(`Cannot safely reorder property '${prop.name.text}' because its value expression may have side effects`);
+          }
+          propTextByKey.set(prop.name.text, prop.getText(tsSource));
+        } else {
+          throw new Error("Cannot reorder object literal containing methods or accessors");
+        }
+      }
+      const expectedSet = new Set(fix.canonicalKeys);
+      if (
+        expectedSet.size !== propTextByKey.size
+        || fix.canonicalKeys.some((k) => !propTextByKey.has(k))
+      ) {
+        throw new Error("Returned object literal keys no longer match canonicalKeys");
+      }
+      const reordered = fix.canonicalKeys.map((k) => propTextByKey.get(k)!);
+      const rawText = targetObj.getText(tsSource);
+      const multiline = rawText.includes("\n");
+      const replacement = multiline
+        ? `{\n${reordered.map((entry) => `  ${entry},`).join("\n")}\n}`
+        : `{ ${reordered.join(", ")} }`;
+      content = `${original.slice(0, targetObj.getStart(tsSource))}${replacement}${original.slice(targetObj.end)}`;
+      break;
+    }
     default:
       throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
   }

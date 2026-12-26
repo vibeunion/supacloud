@@ -403,6 +403,10 @@ export interface ModuleFabricVerifyRule {
   readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;
   readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;
   readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
   readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
@@ -456,6 +460,10 @@ export interface ControllerFabricVerifyRule {
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
   readonly forbidSyncHeavyMedia?: boolean;
+  /** Forbid legacy non-AOT backend packages and CommonJS syntax (`SC4253`). */
+  readonly forbidLegacyAotPackages?: boolean;
+  /** Require monomorphic fixed-order returned object shapes and forbid `delete` mutations (`SC4254`). */
+  readonly requireMonomorphicAotShapes?: boolean;
   readonly requireRouteAuthzAspect?: boolean;
   readonly routeMethods?: readonly StaticAspectHttpMethod[];
   readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, "targets">[];

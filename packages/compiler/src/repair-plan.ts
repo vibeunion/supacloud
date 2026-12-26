@@ -91,6 +91,16 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
         return { readiness: "input-required", reason: "Supply the diagnostic code to remove from suppressDiagnostics." };
       }
       break;
+    case "replace_legacy_aot_import":
+      if (!fix.specifier?.trim()) {
+        return { readiness: "input-required", reason: "Supply the legacy module specifier to replace." };
+      }
+      break;
+    case "canonicalize_object_shape":
+      if (!Array.isArray(fix.canonicalKeys) || fix.canonicalKeys.length < 2) {
+        return { readiness: "input-required", reason: "Supply at least two canonical object keys to reorder." };
+      }
+      break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };
   }

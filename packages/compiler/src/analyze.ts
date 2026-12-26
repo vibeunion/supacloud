@@ -1715,6 +1715,8 @@ async function parseModuleFabric(
             "requireCacheGovernance",
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
+            "forbidLegacyAotPackages",
+            "requireMonomorphicAotShapes",
             "codeMetrics",
             "requireImplementContracts",
             "namingConventions",
@@ -1916,6 +1918,8 @@ async function parseModuleFabric(
       }
     }
     const forbidSyncHeavyMedia = booleanProp(verifyExpr, "forbidSyncHeavyMedia");
+    const forbidLegacyAotPackages = booleanProp(verifyExpr, "forbidLegacyAotPackages");
+    const requireMonomorphicAotShapes = booleanProp(verifyExpr, "requireMonomorphicAotShapes");
     let namingConventions: ModuleFabricVerifyNode["namingConventions"];
     const ncExpr = getProp(verifyExpr, "namingConventions");
     if (ncExpr) {
@@ -2081,6 +2085,8 @@ async function parseModuleFabric(
       ...(requireCacheGovernance !== undefined ? { requireCacheGovernance } : {}),
       ...(requireQueueGovernance !== undefined ? { requireQueueGovernance } : {}),
       ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
+      ...(forbidLegacyAotPackages !== undefined ? { forbidLegacyAotPackages } : {}),
+      ...(requireMonomorphicAotShapes !== undefined ? { requireMonomorphicAotShapes } : {}),
       ...(codeMetrics ? { codeMetrics } : {}),
       ...(requireImplementContracts ? { requireImplementContracts } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),

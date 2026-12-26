@@ -934,3 +934,34 @@ export {
 export { expandCanonicalTokenAliases } from "./di-resolution";
 export { KNOWN_ZERO_EVAL_PACKAGE_SHIMS } from "./zero-eval-package-shims";
 export type { ZeroEvalPackageShimSpec } from "./zero-eval-package-shims";
+export {
+  AOT_ES3_NATIVE_SHIM_REGISTRY,
+  AOT_ESM_FIRST_CONDITIONS,
+  AOT_SHIM_NAMESPACE,
+  AOT_WEBCRYPTO_NAMESPACE,
+  BACKEND_LEGACY_AOT_PACKAGE_CATALOG,
+  applyAotCompatSourceTransforms,
+  createAotCompatBundlerPlugin,
+  resolveAotNativeShimByPath,
+  resolveAotNativeShimBySpecifier,
+  scanLegacyAotPackageAndCjsViolations,
+  scanMonomorphicShapeViolations,
+} from "./aot-compat-registry";
+export type {
+  AotCompatAppliedRecord,
+  AotNativeShimSpec,
+  CreateAotCompatBundlerPluginOptions,
+  LegacyAotImportAutofixKind,
+  LegacyAotPackageAutofix,
+  LegacyAotPackageCategory,
+  LegacyAotPackageReplacementSpec,
+  LegacyAotViolation,
+  MonomorphicShapeViolation,
+  ScanLegacyAotPackageInput,
+  ScanMonomorphicShapeInput,
+} from "./aot-compat-registry";
+export { compileCanonicalObjectMaterializer } from "./typebox-aot";
+export type {
+  CanonicalObjectMaterializerOptions,
+  CompiledCanonicalObjectMaterializer,
+} from "./typebox-aot";
