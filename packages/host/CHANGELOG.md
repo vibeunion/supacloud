@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.12.0](https://github.com/vibeunion/supacloud/compare/host-v0.11.1...host-v0.12.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **compiler,host,sdk:** enforce 21 .aot.ts exports, host production startup gate, release-evidence zero-eval, and doctor --production ([#3582](https://github.com/vibeunion/supacloud/issues/3582)) ([b7213f6](https://github.com/vibeunion/supacloud/commit/b7213f671dec662e4cf13ee8531b0f6e63ea52ce))
+
+
+### Bug Fixes
+
+* **compiler,opsd,packages:** preserve .aot.ts types and resolve PR [#3571](https://github.com/vibeunion/supacloud/issues/3571) review findings ([#3572](https://github.com/vibeunion/supacloud/issues/3572)) ([fc1863a](https://github.com/vibeunion/supacloud/commit/fc1863ac3412e2ec541b3fa43b328d1bcc1c4edb))
+* **delivery,cli,web-console,docs:** align release AOT capability and delivery_tier schemas with two-mode PublishAot ([#3576](https://github.com/vibeunion/supacloud/issues/3576)) ([082877b](https://github.com/vibeunion/supacloud/commit/082877b89a66e4543594a04e62d110374f99e8ee))
+
+
+### Elegance & Refactoring
+
+* **compiler,cli,admin,docs:** retire hostTarget, balanced aotProfile, queue delayMs, and bare .env fallback ([#3583](https://github.com/vibeunion/supacloud/issues/3583)) ([246818b](https://github.com/vibeunion/supacloud/commit/246818bc91a745d5da3bf085899c8d21d161a7c0))
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.11.1](https://github.com/vibeunion/supacloud/compare/host-v0.11.0...host-v0.11.1) (2026-12-25)
 
 

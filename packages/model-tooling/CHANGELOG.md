@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.4.1...model-tooling-v0.5.0) (2026-12-26)
+
+
+### Features
+
+* **cli,admin:** converge CLIs on pure Rust by default with @supacloud/compiler bridge ([#3580](https://github.com/vibeunion/supacloud/issues/3580)) ([787c5dd](https://github.com/vibeunion/supacloud/commit/787c5dd2c0a61fe2f684b037fe7d8229d6443d23))
+
+
+### Bug Fixes
+
+* **db,compiler,opsd,model-tooling:** pool tsgo syntax sessions, close global/indirect zero-eval gaps, and align db-zenstack range ([#3586](https://github.com/vibeunion/supacloud/issues/3586)) ([69d9295](https://github.com/vibeunion/supacloud/commit/69d9295028df89740b52cc79a1f4ead63d37a57b))
+* **db,model-tooling,cli:** admit db-zenstack 0.12 in peer and starter dependency ranges ([#3588](https://github.com/vibeunion/supacloud/issues/3588)) ([59e538c](https://github.com/vibeunion/supacloud/commit/59e538ccbf24a2be9bf5cc7265c94a9ebf23b570))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.4.1](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.4.0...model-tooling-v0.4.1) (2026-12-24)
 
 

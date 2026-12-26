@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/vibeunion/supacloud/compare/approval-v0.5.1...approval-v0.6.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Elegance & Refactoring
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
 ## [0.5.1](https://github.com/vibeunion/supacloud/compare/approval-v0.5.0...approval-v0.5.1) (2026-12-25)
 
 

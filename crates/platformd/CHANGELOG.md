@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.173.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.172.2...management-api-v0.173.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **cli,admin:** converge CLIs on pure Rust by default with @supacloud/compiler bridge ([#3580](https://github.com/vibeunion/supacloud/issues/3580)) ([787c5dd](https://github.com/vibeunion/supacloud/commit/787c5dd2c0a61fe2f684b037fe7d8229d6443d23))
+* **ops,monitoring,ci:** production readiness gates, SLO metrics, soak harness, and weekly PG19 cloud drill ([#3581](https://github.com/vibeunion/supacloud/issues/3581)) ([db0f282](https://github.com/vibeunion/supacloud/commit/db0f28289ff4c60f1a5882807765aa7d981ad610))
+
+
+### Elegance & Refactoring
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.172.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.172.1...management-api-v0.172.2) (2026-12-25)
 
 

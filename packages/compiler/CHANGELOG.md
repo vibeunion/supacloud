@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.107.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.106.1...compiler-v0.107.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **compiler,app,docs:** backend AOT legacy package gate (SC4253), monomorphic shape governance (SC4254), ES3 shim zeroing, and AOT ratchets ([#3577](https://github.com/vibeunion/supacloud/issues/3577)) ([72088f1](https://github.com/vibeunion/supacloud/commit/72088f158fbf4da7f11ef7a0835861fd93b1396c))
+* **compiler,delivery,opsd:** static SQL row mappers, SC4108 AOT compat gate, Stage-2 PGO loop, and dynamic benchmark SVG scaling ([#3574](https://github.com/vibeunion/supacloud/issues/3574)) ([736f2d8](https://github.com/vibeunion/supacloud/commit/736f2d8e3a79e07c1a588a7135bd4febbb12e17e))
+* **compiler,host,sdk:** enforce 21 .aot.ts exports, host production startup gate, release-evidence zero-eval, and doctor --production ([#3582](https://github.com/vibeunion/supacloud/issues/3582)) ([b7213f6](https://github.com/vibeunion/supacloud/commit/b7213f671dec662e4cf13ee8531b0f6e63ea52ce))
+* **compiler,opsd,control-bff,cli:** two-mode .NET PublishAot, closed zero-eval shims, and auto hosted promotion ([#3575](https://github.com/vibeunion/supacloud/issues/3575)) ([33f641b](https://github.com/vibeunion/supacloud/commit/33f641bdad11945db6f7680c975543c040c8ca33))
+* **compiler,opsd,packages:** tiered Stage-2 AOT derivation and end-to-end .aot.ts type preservation ([#3571](https://github.com/vibeunion/supacloud/issues/3571)) ([e3b2fa7](https://github.com/vibeunion/supacloud/commit/e3b2fa7ca6dbbeee0d03adbb9a8ade61c03a536c))
+* **compiler:** add hybrid aot-compatible profile, hard/soft SC4108 split, CJS virtual shim interop, and explain-aot analyzer ([#3579](https://github.com/vibeunion/supacloud/issues/3579)) ([59ce516](https://github.com/vibeunion/supacloud/commit/59ce516e4eb9e8328877092e344f382cc6d6f80d))
+
+
+### Bug Fixes
+
+* **compiler,opsd,packages:** preserve .aot.ts types and resolve PR [#3571](https://github.com/vibeunion/supacloud/issues/3571) review findings ([#3572](https://github.com/vibeunion/supacloud/issues/3572)) ([fc1863a](https://github.com/vibeunion/supacloud/commit/fc1863ac3412e2ec541b3fa43b328d1bcc1c4edb))
+* **db,compiler,opsd,model-tooling:** pool tsgo syntax sessions, close global/indirect zero-eval gaps, and align db-zenstack range ([#3586](https://github.com/vibeunion/supacloud/issues/3586)) ([69d9295](https://github.com/vibeunion/supacloud/commit/69d9295028df89740b52cc79a1f4ead63d37a57b))
+* **delivery,cli,web-console,docs:** align release AOT capability and delivery_tier schemas with two-mode PublishAot ([#3576](https://github.com/vibeunion/supacloud/issues/3576)) ([082877b](https://github.com/vibeunion/supacloud/commit/082877b89a66e4543594a04e62d110374f99e8ee))
+* **platform,delivery:** close installer 0755 entrypoints, deployment-evidence refresh observer, Postgres tenant provisioning, and cloud e2e acceptance ([#3584](https://github.com/vibeunion/supacloud/issues/3584)) ([38d97e8](https://github.com/vibeunion/supacloud/commit/38d97e8ff06238a56611c6b1f0486c368960a393))
+* preserve typed sidecars in compatible delivery ([#3578](https://github.com/vibeunion/supacloud/issues/3578)) ([a44cd19](https://github.com/vibeunion/supacloud/commit/a44cd1930a3341f99d2d66c7b72a5616dcab9160))
+
+
+### Elegance & Refactoring
+
+* **compiler,cli,admin,docs:** retire hostTarget, balanced aotProfile, queue delayMs, and bare .env fallback ([#3583](https://github.com/vibeunion/supacloud/issues/3583)) ([246818b](https://github.com/vibeunion/supacloud/commit/246818bc91a745d5da3bf085899c8d21d161a7c0))
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.106.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.106.0...compiler-v0.106.1) (2026-12-26)
 
 

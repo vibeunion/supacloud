@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.26.0](https://github.com/vibeunion/supacloud/compare/supacloud-v0.25.1...supacloud-v0.26.0) (2026-12-26)
+
+
+### Features
+
+* **cli,admin:** converge CLIs on pure Rust by default with @supacloud/compiler bridge ([#3580](https://github.com/vibeunion/supacloud/issues/3580)) ([787c5dd](https://github.com/vibeunion/supacloud/commit/787c5dd2c0a61fe2f684b037fe7d8229d6443d23))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.25.1](https://github.com/vibeunion/supacloud/compare/supacloud-v0.25.0...supacloud-v0.25.1) (2026-12-25)
 
 

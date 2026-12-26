@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.65.0](https://github.com/vibeunion/supacloud/compare/app-v0.64.0...app-v0.65.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **compiler,app,docs:** backend AOT legacy package gate (SC4253), monomorphic shape governance (SC4254), ES3 shim zeroing, and AOT ratchets ([#3577](https://github.com/vibeunion/supacloud/issues/3577)) ([72088f1](https://github.com/vibeunion/supacloud/commit/72088f158fbf4da7f11ef7a0835861fd93b1396c))
+* **compiler,opsd,control-bff,cli:** two-mode .NET PublishAot, closed zero-eval shims, and auto hosted promotion ([#3575](https://github.com/vibeunion/supacloud/issues/3575)) ([33f641b](https://github.com/vibeunion/supacloud/commit/33f641bdad11945db6f7680c975543c040c8ca33))
+* **compiler,opsd,packages:** tiered Stage-2 AOT derivation and end-to-end .aot.ts type preservation ([#3571](https://github.com/vibeunion/supacloud/issues/3571)) ([e3b2fa7](https://github.com/vibeunion/supacloud/commit/e3b2fa7ca6dbbeee0d03adbb9a8ade61c03a536c))
+
+
+### Bug Fixes
+
+* **compiler,opsd,packages:** preserve .aot.ts types and resolve PR [#3571](https://github.com/vibeunion/supacloud/issues/3571) review findings ([#3572](https://github.com/vibeunion/supacloud/issues/3572)) ([fc1863a](https://github.com/vibeunion/supacloud/commit/fc1863ac3412e2ec541b3fa43b328d1bcc1c4edb))
+* **platform,delivery:** close installer 0755 entrypoints, deployment-evidence refresh observer, Postgres tenant provisioning, and cloud e2e acceptance ([#3584](https://github.com/vibeunion/supacloud/issues/3584)) ([38d97e8](https://github.com/vibeunion/supacloud/commit/38d97e8ff06238a56611c6b1f0486c368960a393))
+
+
+### Elegance & Refactoring
+
+* **compiler,cli,admin,docs:** retire hostTarget, balanced aotProfile, queue delayMs, and bare .env fallback ([#3583](https://github.com/vibeunion/supacloud/issues/3583)) ([246818b](https://github.com/vibeunion/supacloud/commit/246818bc91a745d5da3bf085899c8d21d161a7c0))
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.64.0](https://github.com/vibeunion/supacloud/compare/app-v0.63.0...app-v0.64.0) (2026-12-25)
 
 

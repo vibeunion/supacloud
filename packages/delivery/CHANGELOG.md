@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.47.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.3...delivery-v0.47.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569))
+
+### Features
+
+* **compiler,delivery,opsd:** static SQL row mappers, SC4108 AOT compat gate, Stage-2 PGO loop, and dynamic benchmark SVG scaling ([#3574](https://github.com/vibeunion/supacloud/issues/3574)) ([736f2d8](https://github.com/vibeunion/supacloud/commit/736f2d8e3a79e07c1a588a7135bd4febbb12e17e))
+
+
+### Bug Fixes
+
+* **delivery,cli,web-console,docs:** align release AOT capability and delivery_tier schemas with two-mode PublishAot ([#3576](https://github.com/vibeunion/supacloud/issues/3576)) ([082877b](https://github.com/vibeunion/supacloud/commit/082877b89a66e4543594a04e62d110374f99e8ee))
+* preserve typed sidecars in compatible delivery ([#3578](https://github.com/vibeunion/supacloud/issues/3578)) ([a44cd19](https://github.com/vibeunion/supacloud/commit/a44cd1930a3341f99d2d66c7b72a5616dcab9160))
+
+
+### Elegance & Refactoring
+
+* physically purge Elysia compatibility layers and legacy baggage ([#3569](https://github.com/vibeunion/supacloud/issues/3569)) ([dfc319e](https://github.com/vibeunion/supacloud/commit/dfc319e8a794d798fd23274c1941d679ea030f19))
+
+
+### Documentation
+
+* complete framework, usage, 236 SC diagnostics, crate/package READMEs, and environment guides ([#3573](https://github.com/vibeunion/supacloud/issues/3573)) ([b3d648a](https://github.com/vibeunion/supacloud/commit/b3d648aab3398bf92eb6c5a90d73d991a0f0ae59))
+
 ## [0.46.3](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.2...delivery-v0.46.3) (2026-12-25)
 
 
