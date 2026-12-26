@@ -934,11 +934,12 @@ export async function checkBunAotCompatibility(
  * Hardened Stage-2 node-local derived binary compiler.
  *
  * Operates exclusively on a Stage-1 immutable, SHA-256-verified, self-contained,
- * zero-eval `bundle/index.js` artifact inside an isolated empty sandbox directory
+ * zero-eval `bundle/index.js` or type-preserving `bundle/index.aot.ts` artifact inside
+ * an isolated empty sandbox directory
  * with scrubbed environment variables (zero secrets, zero `.env`, zero `node_modules`),
  * pinned Bun toolchain/ABI attestation, hard wall-clock timeout, and output size cap.
  * Never mutates or deletes the canonical Stage-1 `bundlePath` so profile switching and
- * instant rollback to `bundle/index.js` remain available at all times.
+ * instant rollback to the compatible `bundle/index.js` remain available at all times.
  */
 export async function compileDerivedDeliveryBinary(
   options: Stage2DerivedBinaryOptions,
@@ -951,6 +952,12 @@ export async function compileDerivedDeliveryBinary(
   });
   const mode: StandaloneBunCompileMode = resolvedTier.mode;
   const effectivePureAot = resolvedTier.pureAot;
+  if (mode === "aot" && !/\.aot\.ts$/iu.test(sourceBundlePath)) {
+    throw new StandaloneBunBinaryError(
+      "STAGE2_COMPILE_FAILED",
+      `Native AOT Stage-2 derivation requires the type-preserving '.aot.ts' bundle entrypoint; received '${sourceBundlePath}'.`,
+    );
+  }
   const bunBin = options.bunExecutable ?? process.execPath;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;

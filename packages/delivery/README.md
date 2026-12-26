@@ -2,7 +2,7 @@
 
 Canonical TypeScript delivery manifests, Release Saga v2 wire contracts (`supacloud.release-control.v2`), runtime compatibility epochs, immutable object inventories, verified frontend/application archive readers, and deployment evidence schemas shared between `@supacloud/compiler`, `@supacloud/cli`, `@supacloud/admin`, and the pure-Rust control/data plane (`crates/contracts`, `crates/opsd`, `crates/fs-authority`).
 
-See [Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md), [Local Delivery Builds](../compiler/DELIVERY.md), and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
+See [Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md), [Local Delivery Builds](../compiler/DELIVERY.md), and [Two-Mode AOT Governance](../../docs/architecture/tiered-aot-governance.md).
 
 ## Key Subpath Exports
 

@@ -16,7 +16,7 @@
 - [多租户控制与数据面架构](./architecture-multi-tenant.md) — `platformd` / `control-bff`、`opsd`（`:9110`）、`data-gateway`（`:9112`）、`worker-supervisor`（`:9114`）、Rust AI 网关与 JIT 数据库代理、Pingap 网关 Admin API、每租户 Postrust（`:310x`）/ GoTrue（`:410x`）与 `pg_hba.conf` `samerole` 隔离机制
 - [Rust 自治运维与 Release Saga（`supacloud.release-control.v2`）](./rust-ops-cutover.md) — 统一发布状态机、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、静态 musl 构建产物与停机切流操作单
 - [静态 DI、双层 AOT 代码生成与边界 AOP 规范](./architecture/static-aop.md) — 冻结运行期契约、Angular 风格构造器静态依赖注入语义、单态零反射代码生成与单一持久化 Command 边界
-- [三层 AOT 治理与 Stage-2 二进制派生规范](./architecture/tiered-aot-governance.md) — 纯 `bun-native` 三层 AOT 契约（`aotProfile: "balanced" | "strict"`）、21 个核心入口 `.aot.ts` 类型保留导出、`bundle/index.aot.ts`、`derive-binary --tier` 与 `opsd` Stage-2 节点沙箱派生
+- [双模式 AOT 治理与 Stage-2 二进制派生规范](./architecture/tiered-aot-governance.md) — 兼容模式 JSC 字节码与类型保留 Native AOT（必须提供 `bundle/index.aot.ts`）、`derive-binary --tier` 及 `opsd` Stage-2 节点沙箱派生
 - [Metalama 编译期 Fabric 对齐与架构上限](./architecture/metalama-alignment.md) — 项目/模块/传递式 Fabric、7 层特化度级联、DI 内置切面、Schema 契约代码生成、LSP Diff 预览 / `divorce` 物化，以及五项不再突破的硬架构上限
 - [PostgreSQL Database Contract 与双账本边界](./architecture/database-contract.md) — 模型无关的数据库契约、四类数据访问入口（`model-command`、`postrust-read`、`governed-sql`、`legacy-rpc`）及平台与业务命令账本隔离
 - [ZenStack v3 ZModel 与 Bun SQL 适配器架构](./architecture/zenstack-upgrade.md) — `@supacloud/db-zenstack` 分层、身份绑定只读与事务门面、`pg_proc` 强校验 SQL 函数桥接及 ZModel 策略向 PostgreSQL RLS 的确定性投射
@@ -43,7 +43,7 @@
 
 ## 5. 应用工程、Vibecoding 与数据库治理
 
-- [应用开发框架与原生宿主手册](./application-framework.md) — `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、Effect 错误契约、`app init` 四类模板与三级治理档位、分层 AOT 配置及 `@supacloud/testing`
+- [应用开发框架与原生宿主手册](./application-framework.md) — `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`（零 Elysia 原生 `Bun.serve`）、Effect 错误契约、`app init` 四类模板与治理配置、兼容/AOT 双模式及 `@supacloud/testing`
 - [Vibecoding 黄金路径与 AI 协作规范](./vibecoding-golden-paths.zh-CN.md) — `< 4 KB` `.supacloud/ai-digest.md` 上下文导航、`app context / verify --changed / doctor / fix / explain`、ZModel 全栈代码生成与每工作树 Standalone 闭环 ([English](./vibecoding-golden-paths.md))
 - [数据库治理、ZModel RLS 与环境晋级](./database-governance.md) — `@supacloud/db` 运行期与治理入口拆分、`db/modules.ts` 声明式目录、`.supacloud/db-governance.lock.json`、`FORCE ROW LEVEL SECURITY` 在线对账及本地至生产迁移晋级流
 - [兼容性、弃用诊断与自动退役策略](./compatibility-and-deprecation-policy.md) — 分层兼容窗口、已完成物理退役的 `SC9001`–`SC9009` 与常驻 `supacloud-compiler migrate --write` 自动迁移、Edge Runtime 双纪元窗口及网关零流量开关

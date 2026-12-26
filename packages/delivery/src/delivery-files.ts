@@ -19,6 +19,12 @@ export function inside(parent: string, path: string): boolean {
   return !isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`);
 }
 
+/** Returns true for immutable delivery object files, not application source. */
+export function isDeliveryArtifactPath(root: string, path: string): boolean {
+  const relativePath = relative(resolve(root), resolve(path)).split(sep).join("/");
+  return /(?:^|\/)delivery\/objects\/[0-9a-f]{64}(?:\/|$)/iu.test(relativePath);
+}
+
 export async function exists(path: string): Promise<boolean> {
   try { await lstat(path); return true; } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
@@ -150,7 +156,12 @@ export async function sourceInventory(root: string, output: string): Promise<Map
   async function visit(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
-      if (inside(output, path) || entry.name === "node_modules" || entry.name === ".git") continue;
+      if (
+        inside(output, path)
+        || isDeliveryArtifactPath(root, path)
+        || entry.name === "node_modules"
+        || entry.name === ".git"
+      ) continue;
       if (entry.isDirectory()) await visit(path);
       else if (/\.(?:[cm]?[jt]sx?|json)$/.test(entry.name)) {
         inputs.set(path, digest(await readOwned(root, path)));

@@ -368,9 +368,9 @@ fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
-/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation,
-/// and selects the optimal verified Stage-1 compilation source (`bundle/index.aot.ts` when
-/// `tier == NativeAot` and present, falling back to `obj.entrypoint` = `bundle/index.js`).
+/// and (for `native-aot`) 100% static `pureAot` invariants before Stage-2 derivation.
+/// Native AOT is intentionally fail-closed: it can only select the type-preserving
+/// `bundle/index.aot.ts` entrypoint and never falls back to `bundle/index.js`.
 pub fn select_stage2_bundle_source_for_tier(
     obj: &VerifiedExecutableObject,
     tier: ApplicationDeliveryTier,
@@ -455,15 +455,16 @@ pub fn select_stage2_bundle_source_for_tier(
     }
 
     if matches!(tier, ApplicationDeliveryTier::NativeAot) {
-        if let Some(aot_ts_bytes) = obj.files.get(OPTIONAL_AOT_TS_ENTRYPOINT) {
-            let aot_ts_source = std::str::from_utf8(aot_ts_bytes)
-                .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
-            verify_zero_eval_and_zero_elysia_js(aot_ts_source)?;
-            return Ok(Stage2SelectedSource {
-                source_entrypoint: OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
-                source_sha256: sha256_hex(aot_ts_bytes),
-            });
-        }
+        let Some(aot_ts_bytes) = obj.files.get(OPTIONAL_AOT_TS_ENTRYPOINT) else {
+            return Err("APPLICATION_DELIVERY_TIER_AOT_TS_REQUIRED".to_owned());
+        };
+        let aot_ts_source = std::str::from_utf8(aot_ts_bytes)
+            .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
+        verify_zero_eval_and_zero_elysia_js(aot_ts_source)?;
+        return Ok(Stage2SelectedSource {
+            source_entrypoint: OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            source_sha256: sha256_hex(aot_ts_bytes),
+        });
     }
 
     Ok(Stage2SelectedSource {
@@ -1339,11 +1340,15 @@ export function createCompiledModules(): CompiledApplicationModule[] {
 }
 export async function initializeApplication() {}
 "#;
-        let clean_obj = sample_object(
+        let mut clean_obj = sample_object(
             "console.log('pure bun-native');\n",
             Some(static_app_ts),
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        clean_obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            static_app_ts.as_bytes().to_vec(),
         );
         assert!(
             verify_stage2_bundle_for_tier(&clean_obj, ApplicationDeliveryTier::JsBundle).is_ok()
@@ -1399,7 +1404,7 @@ export async function initializeApplication() {}
     }
 
     #[test]
-    fn native_aot_prefers_verified_index_aot_ts_uses_shared_runtime_without_trim_and_falls_back_to_index_js(
+    fn native_aot_requires_verified_index_aot_ts_and_uses_shared_runtime_without_trim(
     ) {
         let typed_aot_ts = r#"
 interface OrderDto {
@@ -1542,23 +1547,18 @@ chmod 755 "$outfile"
         assert_eq!(cached_typed.source_entrypoint, "bundle/index.aot.ts");
         assert_eq!(cached_typed.cache_key, derived_typed.cache_key);
 
-        // 3. Object without `bundle/index.aot.ts` gracefully falls back to `bundle/index.js` (`work/index.js`) with a distinct cache key
+        // 3. Native AOT never falls back to the JavaScript bundle when the typed entrypoint is absent.
         let mut without_aot_ts = with_aot_ts;
         without_aot_ts.files.remove(OPTIONAL_AOT_TS_ENTRYPOINT);
-        let derived_fallback_js = derive_or_load_cached_stage2_binary(
+        let missing_typed = derive_or_load_cached_stage2_binary(
             &without_aot_ts,
             "api",
             ApplicationDeliveryTier::NativeAot,
             "1.5.0",
             &opts,
         )
-        .expect("derive native-aot fallback to index.js");
-        assert!(!derived_fallback_js.cache_hit);
-        assert_eq!(derived_fallback_js.source_entrypoint, "bundle/index.js");
-        assert_ne!(derived_fallback_js.cache_key, derived_typed.cache_key);
-        let fb_text = String::from_utf8(derived_fallback_js.binary_bytes).expect("utf8 script");
-        assert!(fb_text.contains("\\\"entry\\\":\\\"index.js\\\""));
-        assert!(fb_text.contains("\\\"typed\\\":false"));
+        .expect_err("native-aot must require index.aot.ts");
+        assert_eq!(missing_typed, "APPLICATION_DELIVERY_TIER_AOT_TS_REQUIRED");
     }
 
     #[test]
@@ -1620,11 +1620,15 @@ export function createCompiledModules() {
 }
 export async function initializeApplication() {}
 "#;
-        let obj = sample_object(
+        let mut obj = sample_object(
             "export const ok = 1;\n",
             Some(nested_fallback),
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             None,
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export const typed = 1;\n".to_vec(),
         );
         assert_eq!(
             verify_stage2_bundle_for_tier(&obj, ApplicationDeliveryTier::NativeAot),
@@ -1719,11 +1723,15 @@ printf "%s\n" "$@" > "$outfile"
         )
         .expect("write fake bun");
         fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).expect("chmod fake bun");
-        let obj = sample_object(
+        let mut obj = sample_object(
             "export const ok = 1;\n",
             None,
             Some(json!({ "executionPlan": { "host": { "adapter": "bun-native" } } })),
             Some(json!({ "summary": { "aotFallbackCount": 0 }, "aotFallbacks": [] })),
+        );
+        obj.files.insert(
+            OPTIONAL_AOT_TS_ENTRYPOINT.to_owned(),
+            b"export const typed: number = 1;\n".to_vec(),
         );
         let opts = Stage2DeriveOptions {
             derived_cache_root: tmp.path().join("cache"),
@@ -1752,7 +1760,7 @@ printf "%s\n" "$@" > "$outfile"
         assert!(native_args.lines().any(|l| l == "--minify"));
         assert!(!native_args.lines().any(|l| l == "--trim"));
         assert!(!native_args.lines().any(|l| l == "--minify-whitespace"));
-        assert!(native_args.lines().any(|l| l == "index.js"));
+        assert!(native_args.lines().any(|l| l == "index.aot.ts"));
     }
 
     #[test]

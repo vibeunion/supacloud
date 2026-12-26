@@ -23,4 +23,4 @@ cargo test --manifest-path crates/Cargo.toml -p supacloud-opsd --locked
 
 ## Related Specifications
 
-[Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md) · [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md) · [Rust Workspace Inventory](../README.md)
+[Rust Autonomous Operations & Release Saga](../../docs/rust-ops-cutover.md) · [Two-Mode AOT Governance](../../docs/architecture/tiered-aot-governance.md) · [Rust Workspace Inventory](../README.md)
