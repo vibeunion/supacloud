@@ -12,13 +12,20 @@ try {
   const request = parseDeliveryBundleRequest(JSON.parse(await Bun.stdin.text()));
   parent = request.parentPid;
   if (process.ppid !== parent) throw new Error("Bundle caller is no longer active.");
+  const compileOptions =
+    request.pureAot === true || request.emitAotTsEntrypoint === true
+      ? {
+          ...(request.pureAot === true ? { pureAot: true } : {}),
+          ...(request.emitAotTsEntrypoint === true ? { emitAotTsEntrypoint: true } : {}),
+        }
+      : undefined;
   const bundled = await bundleDeliveryTargetInProcess(
     request.name,
     request.code,
     request.project,
     request.generatedDirectory,
     request.options,
-    request.pureAot === true ? { pureAot: true } : undefined,
+    compileOptions,
   );
   const response: DeliveryBundleResponse = {
     ok: true,

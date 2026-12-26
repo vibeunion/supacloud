@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
 import { renderCompilerLlmsTxt } from "./agent-surface";
+import {
+  isHardAotRuntimeBlockerPackage,
+  lintAotDependencyCompatibility,
+} from "./aot-compat-lint";
 import {
   AOT_ES3_NATIVE_SHIM_REGISTRY,
   AOT_ESM_FIRST_CONDITIONS,
@@ -16,10 +21,23 @@ import {
   scanMonomorphicShapeViolations,
 } from "./aot-compat-registry";
 import { lintArchitectureRules } from "./architecture-governance";
-import { lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
+import {
+  defineSupacloudConfig,
+  lowerControllerFabricsFromGraph,
+  lowerModuleFabricsFromGraph,
+  resolveEffectiveAotGovernanceProfile,
+} from "./config";
+import { bundleDeliveryTargetInProcess } from "./delivery-bundle";
+import { bundleEdgeFunctionArtifact } from "./edge-bundle";
 import { applyDiagnosticFix } from "./fixes";
 import { checkGovernanceRatchet } from "./governance-ratchet";
 import type { AotCoverageReport } from "./route-schema-aot";
+import {
+  AOT_DELIVERY_TIERS,
+  compileDerivedDeliveryBinary,
+  explainBunAotSlowPaths,
+  parseBunAotExplainJsonOutput,
+} from "./standalone-binary";
 import { compileCanonicalObjectMaterializer } from "./typebox-aot";
 import type { ApplicationGraph } from "./types";
 import { verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
@@ -551,5 +569,263 @@ describe("AOT ecosystem compatibility, monomorphic shape governance, and ratchet
     expect(llmsTxt).toContain("Bun.password");
     expect(llmsTxt).toContain("jose");
     expect(llmsTxt).toContain("compileCanonicalObjectMaterializer");
+    expect(llmsTxt).toContain('publishAot: "compatible"');
+    expect(llmsTxt).toContain("aot-compatible");
+    expect(llmsTxt).toContain("explain-aot");
   });
+
+  test("5. Virtual ES3/ES5 shims support CommonJS require() and require.resolve() in Bun.build and edge-bundle", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "supacloud-aot-cjs-shims-"));
+    try {
+      const cjsEntry = join(tempDir, "cjs-entry.cjs");
+      writeFileSync(
+        cjsEntry,
+        [
+          'const bind = require("function-bind");',
+          'const hasOwn = require("hasown");',
+          'const objectKeys = require("object-keys");',
+          'const { Buffer: SafeBuf } = require("safe-buffer");',
+          'const bound = bind.call(function (y) { return this.x + y; }, { x: 40 });',
+          'module.exports = {',
+          '  bindType: typeof bind,',
+          '  bound: bound(2),',
+          '  hasOwn: hasOwn({ ok: true }, "ok"),',
+          '  keys: objectKeys({ a: 1, b: 2 }),',
+          '  bufHex: SafeBuf.from("hi").toString("hex"),',
+          '};',
+        ].join("\n"),
+        "utf8",
+      );
+
+      const built = await Bun.build({
+        entrypoints: [cjsEntry],
+        target: "bun",
+        format: "esm",
+        packages: "bundle",
+        splitting: false,
+        conditions: [...AOT_ESM_FIRST_CONDITIONS],
+        plugins: [createAotCompatBundlerPlugin({ baseDir: tempDir })],
+        throw: false,
+      });
+      expect(built.success).toBe(true);
+      const outFile = join(tempDir, "cjs-out.mjs");
+      writeFileSync(outFile, await built.outputs[0]!.text(), "utf8");
+      const loaded = (await import(pathToFileURL(outFile).href)) as { default: Record<string, unknown> };
+      expect(loaded.default["bindType"]).toBe("function");
+      expect(loaded.default["bound"]).toBe(42);
+      expect(loaded.default["hasOwn"]).toBe(true);
+      expect(loaded.default["keys"]).toEqual(["a", "b"]);
+      expect(loaded.default["bufHex"]).toBe("6869");
+
+      const edgeEntry = join(tempDir, "edge-fn.ts");
+      writeFileSync(
+        edgeEntry,
+        [
+          'import bind from "function-bind";',
+          'const cjsBind = require("function-bind") as typeof bind;',
+          'const cjsKeys = require("object-keys") as (obj: object) => string[];',
+          'const cjsHasOwn = require("hasown") as (obj: object, k: PropertyKey) => boolean;',
+          'export const probe = {',
+          '  sameType: typeof cjsBind === "function" && typeof bind === "function",',
+          '  bound: (cjsBind.call(function (this: { v: number }, n: number) { return this.v + n; }, { v: 10 }) as (n: number) => number)(5),',
+          '  keys: cjsKeys({ x: 1, y: 2 }),',
+          '  hasX: cjsHasOwn({ x: 1 }, "x"),',
+          '};',
+          "export default { fetch() { return new Response(JSON.stringify(probe)); } };",
+        ].join("\n"),
+        "utf8",
+      );
+      const edgeArtifact = await bundleEdgeFunctionArtifact({
+        entrypoint: edgeEntry,
+        cwd: tempDir,
+        slug: "cjs-shim-edge",
+        minify: false,
+        verifyZeroEval: true,
+      });
+      expect(edgeArtifact.zeroEvalVerified).toBe(true);
+      const edgeOut = join(tempDir, "edge-out.mjs");
+      writeFileSync(edgeOut, edgeArtifact.code, "utf8");
+      const edgeMod = (await import(pathToFileURL(edgeOut).href)) as {
+        default: { fetch: () => Response };
+      };
+      const edgePayload = (await edgeMod.default.fetch().json()) as Record<string, unknown>;
+      expect(edgePayload["sameType"]).toBe(true);
+      expect(edgePayload["bound"]).toBe(15);
+      expect(edgePayload["keys"]).toEqual(["x", "y"]);
+      expect(edgePayload["hasX"]).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("6. Hybrid aot-compatible profile, SC4108 split, Stage-1/Stage-2 derivation, explain-aot, and 3-step SC4230 ratchet", async () => {
+    // 6a. Config resolution & conflict checks
+    expect(resolveEffectiveAotGovernanceProfile({ publishAot: "compatible" })).toBe("aot-compatible");
+    expect(resolveEffectiveAotGovernanceProfile({ publishAot: "compatible", aotProfile: "aot-compatible" })).toBe("aot-compatible");
+    expect(() => resolveEffectiveAotGovernanceProfile({ publishAot: "compatible", aotProfile: "strict" })).toThrow(/conflicts/);
+    expect(() => resolveEffectiveAotGovernanceProfile({ publishAot: "compatible", aotProfile: "compatible" })).toThrow(/conflicts/);
+    expect(() => resolveEffectiveAotGovernanceProfile({ publishAot: true, aotProfile: "aot-compatible" })).toThrow(/conflicts/);
+    expect(() => resolveEffectiveAotGovernanceProfile({ publishAot: false, aotProfile: "aot-compatible" })).toThrow(/conflicts/);
+    expect(() => defineSupacloudConfig({ aotProfile: "aot-compatible", warnOnAotFallback: false })).toThrow(/aot-compatible/);
+    expect(() => defineSupacloudConfig({ aotProfile: "aot-compatible", pureAot: true })).toThrow(/requireStaticAot/);
+
+    // 6b. Hard-vs-soft SC4108 classification under aot-compatible
+    expect(isHardAotRuntimeBlockerPackage("ajv")).toBe(true);
+    expect(isHardAotRuntimeBlockerPackage("bcrypt")).toBe(true);
+    expect(isHardAotRuntimeBlockerPackage("depd")).toBe(true);
+    expect(isHardAotRuntimeBlockerPackage("node:vm")).toBe(true);
+    expect(isHardAotRuntimeBlockerPackage("reflect-metadata")).toBe(false);
+    expect(isHardAotRuntimeBlockerPackage("typeorm")).toBe(false);
+    expect(BACKEND_LEGACY_AOT_PACKAGE_CATALOG.find((p) => p.packageName === "bcrypt")?.aotBlockerKind).toBe("hard-runtime-blocker");
+    expect(BACKEND_LEGACY_AOT_PACKAGE_CATALOG.find((p) => p.packageName === "depd")?.aotBlockerKind).toBe("hard-runtime-blocker");
+    expect(BACKEND_LEGACY_AOT_PACKAGE_CATALOG.find((p) => p.packageName === "superagent")?.aotBlockerKind).toBe("soft-slow-path");
+
+    const tempDir = mkdtempSync(join(tmpdir(), "supacloud-hybrid-aot-"));
+    try {
+      writeFileSync(
+        join(tempDir, "deps.ts"),
+        [
+          'import Ajv from "ajv";',
+          'import bcrypt from "bcrypt";',
+          'import depd from "depd";',
+          'import vm from "node:vm";',
+          'import "reflect-metadata";',
+          'import { DataSource } from "typeorm";',
+          "export const used = [Ajv, bcrypt, depd, vm, DataSource];",
+        ].join("\n"),
+        "utf8",
+      );
+      const hybridDiags = await lintAotDependencyCompatibility({
+        graph: makeMinimalGraph(),
+        options: { rootDir: tempDir, outDir: join(tempDir, "out"), aotProfile: "aot-compatible" },
+      });
+      const sevByPkg = (pkg: string) => hybridDiags.find((d) => d.message.includes(`(${pkg})`))?.severity;
+      expect(sevByPkg("ajv")).toBe("error");
+      expect(sevByPkg("bcrypt")).toBe("error");
+      expect(sevByPkg("depd")).toBe("error");
+      expect(sevByPkg("node:vm")).toBe("error");
+      expect(sevByPkg("reflect-metadata")).toBe("warn");
+      expect(sevByPkg("typeorm")).toBe("warn");
+
+      // 6c. Stage-1 opportunistic bundle/index.aot.ts preserves fallback branch when pureAot: false
+      const hybridSource = [
+        "declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;",
+        "export const fallbackEnabled = typeof __SUPACLOUD_PURE_AOT__ === 'undefined' || __SUPACLOUD_PURE_AOT__ !== true;",
+        "export function runHybrid(flag: boolean): string {",
+        "  return flag ? `fallback:${String(fallbackEnabled)}` : 'ok';",
+        "}",
+        "console.log(runHybrid(true));",
+      ].join("\n");
+      const bundled = await bundleDeliveryTargetInProcess(
+        "hybrid-api",
+        hybridSource,
+        tempDir,
+        tempDir,
+        { version: 1 },
+        { pureAot: false, emitAotTsEntrypoint: true },
+      );
+      expect(bundled.files.has("bundle/index.js")).toBe(true);
+      expect(bundled.files.has("bundle/index.aot.ts")).toBe(true);
+      const aotTsBytes = bundled.files.get("bundle/index.aot.ts")!;
+      const aotTsText = new TextDecoder().decode(aotTsBytes);
+      expect(aotTsText).toContain("__SUPACLOUD_PURE_AOT__");
+
+      // 6d. Stage-2 aot-compatible binary compiles & runs with --aot and pureAot: false
+      expect(AOT_DELIVERY_TIERS["aot-compatible"]).toMatchObject({
+        tier: "aot-compatible",
+        publishAot: "compatible",
+        mode: "aot",
+        pureAot: false,
+        disallowCodeGenerationFromStrings: "strict",
+        stripFunctionSource: false,
+        verifyZeroEval: true,
+      });
+      const bundleFile = join(tempDir, "index.aot.ts");
+      writeFileSync(bundleFile, aotTsBytes);
+      const bundleSha = createHash("sha256").update(aotTsBytes).digest("hex");
+      const outfile = join(tempDir, "hybrid-bin");
+      const derived = await compileDerivedDeliveryBinary({
+        bundlePath: bundleFile,
+        expectedSha256: bundleSha,
+        outfile,
+        tier: "aot-compatible",
+      });
+      expect(derived.mode).toBe("aot");
+      expect(derived.tier).toBe("aot-compatible");
+      expect(derived.pureAot).toBe(false);
+      expect(derived.args).toContain("--aot");
+      expect(derived.args).toContain("--disallow-code-generation-from-strings=strict");
+      expect(derived.args).not.toContain("--no-compile-function-source");
+      const runChild = Bun.spawn([derived.outfile], { stdout: "pipe", stderr: "pipe" });
+      const [runOut, runErr, runCode] = await Promise.all([
+        new Response(runChild.stdout).text(),
+        new Response(runChild.stderr).text(),
+        runChild.exited,
+      ]);
+      expect(runCode).toBe(0);
+      expect(runErr).toBe("");
+      expect(runOut.trim()).toBe("fallback:true");
+
+      // 6e. parseBunAotExplainJsonOutput & live explainBunAotSlowPaths
+      const parsedSample = parseBunAotExplainJsonOutput(
+        [
+          "compiled binary in 120ms",
+          JSON.stringify({
+            accesses: { byName: 2, tested: 1, free: 1, testedSlotOnly: 0, provenWithoutAnyTest: 1, needNoFix: 0 },
+            dependencyAccesses: { byName: 0, tested: 0, free: 0, testedSlotOnly: 0, provenWithoutAnyTest: 0, needNoFix: 0 },
+            calls: { unknown: 0, guarded: 0, proven: 1 },
+            causes: 2,
+          }),
+          JSON.stringify({ rank: 2, level: "note", runs: "once", reason: "dep-cause", file: "node_modules/x/index.js", inDependency: true, message: "dep", function: "depFn" }),
+          JSON.stringify({ rank: 1, level: "note", runs: "per-call", reason: "unknown-object", file: "src/slow.ts", line: 4, column: 18, inDependency: false, message: "shape changed", why: "changed-shape", function: "slow" }),
+        ].join("\n"),
+        { includeDependencies: false, limit: 10 },
+      );
+      expect(parsedSample.totalCauses).toBe(2);
+      expect(parsedSample.appCausesCount).toBe(1);
+      expect(parsedSample.dependencyCausesCount).toBe(1);
+      expect(parsedSample.causes).toHaveLength(1);
+      expect(parsedSample.causes[0]?.functionName).toBe("slow");
+      expect(parsedSample.causes[0]?.reason).toBe("unknown-object");
+
+      const slowFile = join(tempDir, "slow-explain.ts");
+      writeFileSync(
+        slowFile,
+        [
+          "export function slow(obj: Record<string, unknown>, k: string) {",
+          "  delete obj[k];",
+          "  return (obj as { a?: number }).a ?? 0;",
+          "}",
+          "const input: Record<string, unknown> = JSON.parse(process.argv[2] ?? '{\"a\":1,\"b\":2}');",
+          "console.log(slow(input, process.argv[3] ?? 'b'));",
+        ].join("\n"),
+        "utf8",
+      );
+      const explainReport = await explainBunAotSlowPaths({
+        entrypoint: slowFile,
+        cwd: tempDir,
+        includeDependencies: false,
+        limit: 5,
+      });
+      expect(explainReport.ok).toBe(true);
+      expect(explainReport.totalCauses).toBeGreaterThanOrEqual(1);
+      expect(explainReport.causes.length).toBeGreaterThanOrEqual(1);
+      expect(explainReport.causes.some((c) => c.functionName === "slow" && c.why === "changed-shape")).toBe(true);
+
+      // 6f. 3-step SC4230 ratchet: compatible -> aot-compatible -> strict
+      const compatCfg = `export default { publishAot: false, aotProfile: "compatible" };`;
+      const hybridCfg = `export default { publishAot: "compatible", aotProfile: "aot-compatible" };`;
+      const strictCfg = `export default { publishAot: true, aotProfile: "strict" };`;
+      expect(checkGovernanceRatchet({ baseConfigSource: compatCfg, currentConfigSource: hybridCfg }).ok).toBe(true);
+      expect(checkGovernanceRatchet({ baseConfigSource: hybridCfg, currentConfigSource: strictCfg }).ok).toBe(true);
+      const downgradeStrictToHybrid = checkGovernanceRatchet({ baseConfigSource: strictCfg, currentConfigSource: hybridCfg });
+      expect(downgradeStrictToHybrid.ok).toBe(false);
+      expect(downgradeStrictToHybrid.diagnostics.some((d) => d.errorCode === "SC4230")).toBe(true);
+      const downgradeHybridToCompat = checkGovernanceRatchet({ baseConfigSource: hybridCfg, currentConfigSource: compatCfg });
+      expect(downgradeHybridToCompat.ok).toBe(false);
+      expect(downgradeHybridToCompat.diagnostics.some((d) => d.errorCode === "SC4230")).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

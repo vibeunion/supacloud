@@ -11,6 +11,7 @@ const requestSchema = Type.Object({
   generatedDirectory: Type.String(),
   options: DeliveryOptionsSchema,
   pureAot: Type.Optional(Type.Boolean()),
+  emitAotTsEntrypoint: Type.Optional(Type.Boolean()),
 }, closed);
 const responseSchema = Type.Union([
   Type.Object({

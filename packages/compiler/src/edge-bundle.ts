@@ -136,7 +136,7 @@ export function createEdgeRuntimePlugins(options: {
         const shim = resolveAotNativeShimBySpecifier(args.path);
         if (!shim) return undefined;
         return {
-          path: args.kind === "require-call" ? `${shim.id}:cjs` : shim.id,
+          path: args.kind === "require-call" || args.kind === "require-resolve" ? `${shim.id}:cjs` : shim.id,
           namespace: AOT_SHIM_NAMESPACE,
         };
       });

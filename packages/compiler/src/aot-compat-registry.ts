@@ -290,7 +290,7 @@ export function createAotCompatBundlerPlugin(
             target: args.path,
           });
           return {
-            path: args.kind === "require-call" ? `${shim.id}:cjs` : shim.id,
+            path: args.kind === "require-call" || args.kind === "require-resolve" ? `${shim.id}:cjs` : shim.id,
             namespace: AOT_SHIM_NAMESPACE,
           };
         }
@@ -388,6 +388,7 @@ export type LegacyAotImportAutofixKind =
 export interface LegacyAotPackageReplacementSpec {
   readonly packageName: string;
   readonly category: LegacyAotPackageCategory;
+  readonly aotBlockerKind: "hard-runtime-blocker" | "soft-slow-path";
   readonly replacement: string;
   readonly suggestion: string;
   readonly autofixKind?: LegacyAotImportAutofixKind;
@@ -397,30 +398,35 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "bcrypt",
     category: "native-addon",
+    aotBlockerKind: "hard-runtime-blocker",
     replacement: "Bun.password",
     suggestion: "Replace native C++ addon `bcrypt` with built-in `Bun.password.hash()` / `Bun.password.verify()`.",
   }),
   Object.freeze({
     packageName: "bcryptjs",
     category: "legacy-cjs-crypto",
+    aotBlockerKind: "soft-slow-path",
     replacement: "Bun.password",
     suggestion: "Replace slow CJS `bcryptjs` with built-in `Bun.password.hash()` / `Bun.password.verify()`.",
   }),
   Object.freeze({
     packageName: "argon2",
     category: "native-addon",
+    aotBlockerKind: "hard-runtime-blocker",
     replacement: "Bun.password",
     suggestion: "Replace native C++ addon `argon2` with built-in `Bun.password.hash(pw, { algorithm: 'argon2id' })`.",
   }),
   Object.freeze({
     packageName: "jsonwebtoken",
     category: "legacy-cjs-crypto",
+    aotBlockerKind: "soft-slow-path",
     replacement: "jose",
     suggestion: "Replace legacy CJS `jsonwebtoken` with Pure-ESM WebCrypto `jose` (`SignJWT` / `jwtVerify`).",
   }),
   Object.freeze({
     packageName: "uuid",
     category: "legacy-cjs-util",
+    aotBlockerKind: "soft-slow-path",
     replacement: "crypto.randomUUID() / Bun.randomUUIDv7()",
     suggestion: "Replace `uuid` with native `crypto.randomUUID()` or `Bun.randomUUIDv7()`.",
     autofixKind: "uuid-v4-to-webcrypto",
@@ -428,30 +434,35 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "cuid",
     category: "legacy-cjs-util",
+    aotBlockerKind: "soft-slow-path",
     replacement: "crypto.randomUUID() / Bun.randomUUIDv7()",
     suggestion: "Replace legacy `cuid` with native `crypto.randomUUID()` or `Bun.randomUUIDv7()`.",
   }),
   Object.freeze({
     packageName: "axios",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "fetch",
     suggestion: "Replace CJS-heavy `axios` with native `fetch` wrapped in governed Effect timeout/retry policies.",
   }),
   Object.freeze({
     packageName: "got",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "fetch",
     suggestion: "Replace `got` with native `fetch` wrapped in governed Effect timeout/retry policies.",
   }),
   Object.freeze({
     packageName: "superagent",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "fetch",
     suggestion: "Replace legacy CJS `superagent` with native `fetch` wrapped in governed Effect timeout/retry policies.",
   }),
   Object.freeze({
     packageName: "node-fetch",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "globalThis.fetch",
     suggestion: "Remove `node-fetch` polyfill and use built-in `globalThis.fetch`.",
     autofixKind: "fetch-polyfill-to-globalthis",
@@ -459,6 +470,7 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "cross-fetch",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "globalThis.fetch",
     suggestion: "Remove `cross-fetch` polyfill and use built-in `globalThis.fetch`.",
     autofixKind: "fetch-polyfill-to-globalthis",
@@ -466,6 +478,7 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "isomorphic-fetch",
     category: "legacy-cjs-http",
+    aotBlockerKind: "soft-slow-path",
     replacement: "globalThis.fetch",
     suggestion: "Remove `isomorphic-fetch` polyfill and use built-in `globalThis.fetch`.",
     autofixKind: "fetch-polyfill-to-globalthis",
@@ -473,6 +486,7 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "dotenv",
     category: "legacy-cjs-util",
+    aotBlockerKind: "soft-slow-path",
     replacement: "envSchema / supacloud.environments.json",
     suggestion: "Remove runtime `dotenv` file loading; declare variables via `envSchema` and static environment bindings.",
     autofixKind: "strip-dotenv-config",
@@ -480,54 +494,63 @@ export const BACKEND_LEGACY_AOT_PACKAGE_CATALOG: readonly LegacyAotPackageReplac
   Object.freeze({
     packageName: "ajv",
     category: "runtime-eval-schema",
+    aotBlockerKind: "hard-runtime-blocker",
     replacement: "typebox",
     suggestion: "Replace `new Function`-based `ajv` with `typebox` static schemas compiled via `typebox-aot`.",
   }),
   Object.freeze({
     packageName: "joi",
     category: "runtime-eval-schema",
+    aotBlockerKind: "soft-slow-path",
     replacement: "typebox",
     suggestion: "Replace polymorphic `joi` validators with `typebox` static schemas compiled via `typebox-aot`.",
   }),
   Object.freeze({
     packageName: "yup",
     category: "runtime-eval-schema",
+    aotBlockerKind: "soft-slow-path",
     replacement: "typebox",
     suggestion: "Replace polymorphic `yup` validators with `typebox` static schemas compiled via `typebox-aot`.",
   }),
   Object.freeze({
     packageName: "lodash",
     category: "legacy-cjs-util",
+    aotBlockerKind: "soft-slow-path",
     replacement: "ES2022+ builtins / lodash-es",
     suggestion: "Replace CJS `lodash` with native ES2022+ methods or Pure-ESM `lodash-es`.",
   }),
   Object.freeze({
     packageName: "moment",
     category: "legacy-cjs-util",
+    aotBlockerKind: "soft-slow-path",
     replacement: "Intl.DateTimeFormat / date-fns",
     suggestion: "Replace legacy CJS `moment` with `Intl.DateTimeFormat`, `Temporal`, or Pure-ESM `date-fns`.",
   }),
   Object.freeze({
     packageName: "ioredis",
     category: "external-state-client",
+    aotBlockerKind: "soft-slow-path",
     replacement: "READ_CACHE_STORE_PORT / RATE_LIMIT_STORE_PORT",
     suggestion: "Use platform-governed `READ_CACHE_STORE_PORT` / `RATE_LIMIT_STORE_PORT` (`pgredis`) instead of `ioredis`.",
   }),
   Object.freeze({
     packageName: "bull",
     category: "external-state-client",
+    aotBlockerKind: "soft-slow-path",
     replacement: "@Job (PGMQ)",
     suggestion: "Use governed `@Job` handlers backed by PGMQ instead of `bull`.",
   }),
   Object.freeze({
     packageName: "bullmq",
     category: "external-state-client",
+    aotBlockerKind: "soft-slow-path",
     replacement: "@Job (PGMQ)",
     suggestion: "Use governed `@Job` handlers backed by PGMQ instead of `bullmq`.",
   }),
   Object.freeze({
     packageName: "depd",
     category: "dynamic-eval",
+    aotBlockerKind: "hard-runtime-blocker",
     replacement: "native console.warn / compiler @Deprecated metadata",
     suggestion: "Replace `eval`/`new Function`-based `depd` with native `console.warn` or compiler `@Deprecated` metadata.",
   }),
@@ -638,6 +661,7 @@ export function scanLegacyAotPackageAndCjsViolations(
       catalogByPackage.set(pkg, {
         packageName: pkg,
         category: "legacy-cjs-util",
+        aotBlockerKind: "soft-slow-path",
         replacement,
         suggestion: `Replace forbidden package \`${pkg}\` with \`${replacement}\`.`,
       });

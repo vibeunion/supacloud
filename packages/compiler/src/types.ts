@@ -19,8 +19,11 @@ import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
-/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
-export type AotGovernanceProfile = "compatible" | "balanced" | "strict";
+/** Controlled pure `bun-native` AOT governance profile (`"compatible"` default, `"balanced"` alias, `"aot-compatible"` Hybrid Native AOT, `"strict"` full Native AOT contract). */
+export type AotGovernanceProfile = "compatible" | "aot-compatible" | "balanced" | "strict";
+
+/** `.NET <PublishAot>`-style setting (`false` JSC bytecode/JIT, `"compatible"` Hybrid Native AOT preserving zero-eval fallbacks, `true` strict pure Native AOT). */
+export type PublishAotSetting = boolean | "compatible";
 
 export type CompilerHostTarget = "bun-native";
 
@@ -1546,9 +1549,10 @@ export interface CompileOptions {
   /**
    * .NET `<PublishAot>`-style project contract toggle:
    * - `false` (default): `"compatible"` profile — runs Stage-1 monomorphic AOT codegen while permitting per-route zero-eval `Value.Check` fallback warnings (`SC4102`) for JSC FTL JIT execution.
+   * - `"compatible"`: `"aot-compatible"` Hybrid Native AOT profile — targets `--compile --aot --disallow-code-generation-from-strings=strict` with `bundle/index.aot.ts` emission while keeping zero-eval `Value.Check` fallback branches alive (`pureAot: false`) and downgrading soft slow-path dependencies in `SC4108` to warnings.
    * - `true`: `"strict"` Native AOT profile — enforces `requireStaticAot: true`, `omitRuntimeSchemas: true`, and `pureAot: true` (`__SUPACLOUD_PURE_AOT__=true` Feature Switch + `bundle/index.aot.ts` emission) at build/check time while keeping local `dev` on fast Bun JIT.
    */
-  publishAot?: boolean;
+  publishAot?: PublishAotSetting;
   /** Controlled pure `bun-native` AOT governance tier (`"compatible"` default, `"balanced"` alias, `"strict"` Native AOT contract). */
   aotProfile?: AotGovernanceProfile;
   /** Inject `--define __SUPACLOUD_PURE_AOT__=true` during Stage-1 delivery bundling to tree-shake runtime TypeBox `Value.Check`/`Value.Clean` fallbacks (enabled automatically when `publishAot === true` or `aotProfile === "strict"`). */
