@@ -1,7 +1,15 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { COMPILER_DIAGNOSTIC_CODES } from "../packages/compiler/src/validate.ts";
-import { TYPE_SAFETY_DIAGNOSTIC_CODES } from "../packages/compiler/src/type-safety.ts";
+import { ensureTargetPrepared } from "./check_public_api.ts";
+
+const SCRIPT_ROOT = resolve(import.meta.dir, "..");
+ensureTargetPrepared({
+  packageName: "@supacloud/compiler",
+  source: resolve(SCRIPT_ROOT, "packages/compiler/src/index.ts"),
+  snapshot: resolve(SCRIPT_ROOT, "packages/compiler/public-api.json"),
+});
+const { COMPILER_DIAGNOSTIC_CODES } = await import("../packages/compiler/src/validate.ts");
+const { TYPE_SAFETY_DIAGNOSTIC_CODES } = await import("../packages/compiler/src/type-safety.ts");
 
 interface DiagnosticEntry {
   code: string;

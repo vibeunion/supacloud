@@ -91,7 +91,7 @@
     {
       "name": "ApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
       "name": "AspectHttpErrorDetail",
@@ -117,6 +117,21 @@
       "name": "assertFeatureTransition",
       "kind": "value",
       "signature": "export declare function assertFeatureTransition<Spec extends FeatureTransitionSpec>(spec: Spec, state: string, event: string): Spec[\"states\"][number];"
+    },
+    {
+      "name": "assertNativeCommandGovernanceReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeCommandGovernanceReady(compiled: BunNativeCompiledModule, governance: BunNativeCommandGovernance | undefined, executor: BunNativeCommandExecutor | undefined): void;"
+    },
+    {
+      "name": "assertNativeProductionReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeProductionReady<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): void;"
+    },
+    {
+      "name": "assertProductionApplicationReady",
+      "kind": "value",
+      "signature": "export declare function assertNativeProductionReady<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): void;"
     },
     {
       "name": "assertResponseStatusDeclared",
@@ -171,7 +186,7 @@
     {
       "name": "BunNativeApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
       "name": "BunNativeAspect",
