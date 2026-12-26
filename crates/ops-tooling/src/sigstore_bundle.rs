@@ -625,23 +625,6 @@ mod tests {
             format!("{bin_sha}  supacloud-linux-amd64\n{web_sha}  web-console-build.tar.gz\n");
         let sums_sha = sha256_hex(sums.as_bytes());
 
-        let write_bundle = |manifest: &serde_json::Value| {
-            for (name, bytes) in [
-                ("supacloud-linux-amd64", bin_bytes.as_slice()),
-                ("web-console-build.tar.gz", web_bytes.as_slice()),
-                ("SHA256SUMS", sums.as_bytes()),
-                ("SUPACLOUD-RELEASE.attestation.jsonl", b"{}\n".as_slice()),
-                (
-                    "SUPACLOUD-RELEASE.json",
-                    serde_json::to_vec(manifest).unwrap().as_slice(),
-                ),
-            ] {
-                let p = mgmt.join(name);
-                fs::write(&p, bytes).unwrap();
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
-            }
-        };
-
         let manifest = serde_json::json!({
             "schemaVersion": 1,
             "repository": "vibeunion/supacloud",
