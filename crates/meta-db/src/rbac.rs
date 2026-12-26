@@ -94,7 +94,7 @@ const FAMILY_RULES: &[FamilyRule] = &[
         manage: "applications.manage",
     },
     FamilyRule {
-        prefixes: &["/auth/users", "/auth/generate_link"],
+        prefixes: &["/auth/users"],
         read: "users.read",
         manage: "users.manage",
     },
@@ -141,7 +141,7 @@ const FAMILY_RULES: &[FamilyRule] = &[
             "/config",
             "/gateway",
             "/secrets",
-            "/auth/template",
+            "/auth/templates",
             "/postrust",
             "/pgbouncer",
         ],
@@ -341,6 +341,24 @@ mod tests {
                 "proj1"
             ),
             Some("tenant.config.manage")
+        );
+        assert_eq!(
+            resolve_project_route_capability(
+                &Method::PUT,
+                "/v1/projects/proj1/auth/templates",
+                None,
+                "proj1"
+            ),
+            Some("tenant.config.manage")
+        );
+        assert_eq!(
+            resolve_project_route_capability(
+                &Method::POST,
+                "/v1/projects/proj1/auth/users/generate-link",
+                None,
+                "proj1"
+            ),
+            Some("users.manage")
         );
         assert!(collaborator_has_capability(
             CollaboratorRole::Viewer,

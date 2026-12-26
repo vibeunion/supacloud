@@ -41,7 +41,7 @@
     void (async () => {
       try {
         const response = await apiClient(
-          `/v1/projects/${encodeURIComponent(ref)}/auth/template`,
+          `/v1/projects/${encodeURIComponent(ref)}/auth/templates`,
           { signal: controller.signal },
         );
         if (!response.ok) throw new Error("Failed to load email templates");
@@ -73,7 +73,7 @@
     busy = true;
     try {
       const response = await apiClient(
-        `/v1/projects/${encodeURIComponent(ref)}/auth/template`,
+        `/v1/projects/${encodeURIComponent(ref)}/auth/templates`,
         { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
       );
       const payload: unknown = await response.json().catch(() => null);
@@ -95,7 +95,7 @@
     busy = true;
     try {
       const response = await apiClient(
-        `/v1/projects/${encodeURIComponent(ref)}/auth/template`,
+        `/v1/projects/${encodeURIComponent(ref)}/auth/templates`,
         { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
       );
       const payload: unknown = await response.json().catch(() => null);

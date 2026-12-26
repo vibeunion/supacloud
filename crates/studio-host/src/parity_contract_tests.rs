@@ -298,7 +298,7 @@ async fn restored_control_bff_routes_match_strict_client_contracts() {
     let (status, saved_tpl) = send_json(
         &base_url,
         "PUT",
-        &format!("/v1/projects/{PROJECT_REF}/auth/template"),
+        &format!("/v1/projects/{PROJECT_REF}/auth/templates"),
         &auth,
         Some(json!({
             "templates": {
@@ -318,7 +318,7 @@ async fn restored_control_bff_routes_match_strict_client_contracts() {
     let (status, reset_tpl) = send_json(
         &base_url,
         "DELETE",
-        &format!("/v1/projects/{PROJECT_REF}/auth/template"),
+        &format!("/v1/projects/{PROJECT_REF}/auth/templates"),
         &auth,
         None,
     )

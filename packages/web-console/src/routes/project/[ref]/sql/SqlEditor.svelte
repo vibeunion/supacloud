@@ -449,7 +449,7 @@
         queryToRun = `EXPLAIN (ANALYZE, COSTS, VERBOSE, FORMAT TEXT) ${rawSql}`;
       }
       const wrappedSql = wrapSqlWithRole(queryToRun, role);
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sql: wrappedSql, mode: "migration", query_id: queryId }),
@@ -516,7 +516,7 @@
     isCancelling = true;
     try {
       const response = await apiClient(
-        `/v1/projects/${runningQuery.projectRef}/database/sql/${encodeURIComponent(runningQuery.queryId)}/cancel`,
+        `/v1/projects/${runningQuery.projectRef}/database/query/${encodeURIComponent(runningQuery.queryId)}/cancel`,
         { method: "POST" },
       );
       await readDatabaseSqlCancellationResponse(response, runningQuery.queryId);

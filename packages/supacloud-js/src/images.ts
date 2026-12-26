@@ -279,7 +279,7 @@ export class SupaCloudImagesClient {
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = contentType;
     const qs = buildImageTransformQuery(options).toString();
-    const base = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/bytes`;
+    const base = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/bytes`;
     const url = qs ? `${base}?${qs}` : base;
 
     const response = await transport(url, {

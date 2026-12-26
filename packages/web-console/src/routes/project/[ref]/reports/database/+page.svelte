@@ -15,7 +15,7 @@
   const dbStatsQuery = createQuery(() => ({
     queryKey: ["database-stats", projectRef],
     queryFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -32,13 +32,14 @@
             pg_size_pretty(pg_database_size(datname)) as db_size
           FROM pg_stat_database
           WHERE datname = current_database();`,
+          mode: "read"
         }),
       });
       if (!res.ok) throw new Error("Failed to fetch DB stats");
       const data = await res.json();
       const dbStatsData = (data.rows || []) as Record<string, unknown>[];
 
-      const res2 = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res2 = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -55,6 +56,7 @@
             pg_size_pretty(pg_total_relation_size(relid)) as total_size
           FROM pg_stat_user_tables
           ORDER BY n_live_tup DESC LIMIT 30;`,
+          mode: "read"
         }),
       });
       if (!res2.ok) throw new Error("Failed to fetch table stats");

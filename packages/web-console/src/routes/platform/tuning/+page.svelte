@@ -94,7 +94,10 @@
     return literalValue.replaceAll("'", "''");
   }
 
-  async function runSql(sql: string): Promise<Record<string, unknown>[]> {
+  async function runSql(
+    sql: string,
+    mode: "read" | "admin" = "read",
+  ): Promise<Record<string, unknown>[]> {
     if (!projectRef || projectRef === "default") {
       await resolveProjectRef();
     }
@@ -102,10 +105,14 @@
       return [];
     }
     try {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql }),
+        body: JSON.stringify({
+          sql,
+          mode,
+          ...(mode === "admin" ? { admin: true } : {}),
+        }),
       });
       const data = (await res.json()) as { rows?: Record<string, unknown>[] };
       return data.rows || [];
@@ -165,7 +172,9 @@
       return;
     }
     stmts.push("SELECT pg_reload_conf();");
-    await runSql(stmts.join("\n"));
+    for (const stmt of stmts) {
+      await runSql(stmt, "admin");
+    }
     saveMsg = {
       tone: "info",
       text: `${$t("PlatformTuning.saved")} ${stmts.length - 1} ${$t("PlatformTuning.parameter_changes_and_reloaded_configuration")}`,

@@ -134,11 +134,14 @@
     }
   });
 
-  async function runDatabaseSql(sql: string): Promise<Array<Record<string, unknown>>> {
-    const response = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+  async function runDatabaseSql(
+    sql: string,
+    mode: "read" | "migration" = "read",
+  ): Promise<Array<Record<string, unknown>>> {
+    const response = await apiClient(`/v1/projects/${projectRef}/database/query`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sql }),
+      body: JSON.stringify({ sql, mode }),
     });
     const payload = (await response.json()) as {
       rows?: Array<Record<string, unknown>>;
@@ -233,7 +236,7 @@
     outboxError = "";
     outboxSuccess = "";
     try {
-      const replayedRows = await runDatabaseSql(replayPreviewResult.sql);
+      const replayedRows = await runDatabaseSql(replayPreviewResult.sql, "migration");
       outboxSuccess = `${$t("data_plane_governance.replay_succeeded")} (${replayedRows.length})`;
       await loadOutboxMetrics();
     } catch (cause) {
@@ -314,7 +317,7 @@
         table: selectedSoftTable,
         recordId,
       });
-      await runDatabaseSql(sql);
+      await runDatabaseSql(sql, "migration");
       softSuccess = `${$t("data_plane_governance.restore_succeeded")}: ${recordId}`;
       await inspectSoftDeletedRows();
     } catch (cause) {

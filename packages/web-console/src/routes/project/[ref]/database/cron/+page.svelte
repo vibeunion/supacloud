@@ -55,10 +55,10 @@
   const cronQuery = createQuery(() => ({
     queryKey: ["database_cron", projectRef],
     queryFn: async () => {
-      const extensionRes = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const extensionRes = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: CRON_EXTENSION_SQL }),
+        body: JSON.stringify({ sql: CRON_EXTENSION_SQL, mode: "read" }),
       });
       const extensionData = await extensionRes.json();
       if (!extensionRes.ok || extensionData.error) {
@@ -68,10 +68,10 @@
         return { jobs: [] as CronJob[], runs: [] as CronRun[], unavailable: "pg_cron 未安装" };
       }
 
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: JOBS_SQL }),
+        body: JSON.stringify({ sql: JOBS_SQL, mode: "read" }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);
@@ -79,10 +79,10 @@
 
       let runs: CronRun[] = [];
       try {
-        const res2 = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+        const res2 = await apiClient(`/v1/projects/${projectRef}/database/query`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sql: RUNS_SQL }),
+          body: JSON.stringify({ sql: RUNS_SQL, mode: "read" }),
         });
         const data2 = await res2.json();
         if (!data2.error) runs = (data2.rows || []) as CronRun[];
@@ -119,10 +119,10 @@
   const createJobMutation = createMutation(() => ({
     mutationFn: async () => {
       const sql = `SELECT cron.schedule('${newName.replace(/'/g, "''")}', '${newSchedule.replace(/'/g, "''")}', '${newCommand.replace(/'/g, "''")}');`;
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql }),
+        body: JSON.stringify({ sql, mode: "migration" }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);
@@ -152,10 +152,10 @@
   const deleteJobMutation = createMutation(() => ({
     mutationFn: async (jobId: number) => {
       const sql = `SELECT cron.unschedule(${jobId});`;
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql }),
+        body: JSON.stringify({ sql, mode: "migration" }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);

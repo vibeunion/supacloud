@@ -165,21 +165,10 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/v1/projects/{project_ref}/workspace-approvals/{approval_id}",
             get(plc::get_workspace_approval),
         )
-        // Auth aliases, JWT settings, OAuth clients, factors, generate_link, wechat, captcha
+        // Auth provider metadata, JWT settings, OAuth clients, wechat, captcha
         .route(
             "/v1/projects/_/auth/supported-providers",
             get(adp::get_supported_auth_providers),
-        )
-        .route(
-            "/v1/projects/{project_ref}/auth",
-            get(adp::get_auth_root_compat),
-        )
-        .route(
-            "/v1/projects/{project_ref}/auth/template",
-            get(adp::get_auth_template_alias)
-                .put(adp::put_auth_template_alias)
-                .patch(adp::put_auth_template_alias)
-                .delete(adp::delete_auth_template_alias),
         )
         .route(
             "/v1/projects/{project_ref}/auth/studio/providers",
@@ -236,14 +225,6 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             post(adp::post_auth_oauth_migrate),
         )
         .route(
-            "/v1/projects/{project_ref}/auth/factors/{factor_id}",
-            delete(adp::delete_auth_factor_compat),
-        )
-        .route(
-            "/v1/projects/{project_ref}/auth/generate_link",
-            post(adp::post_auth_generate_link_compat),
-        )
-        .route(
             "/v1/projects/{project_ref}/auth/wechat/miniprogram",
             post(adp::post_auth_wechat_variant),
         )
@@ -280,7 +261,7 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/v1/projects/{project_ref}/scheduled-functions/{schedule_id}/trigger",
             post(adp::post_scheduled_function_trigger),
         )
-        // Storage bucket items, storage config, vector alias
+        // Storage bucket items, canonical storage config, and project-scoped vector proxy
         .route(
             "/v1/projects/{project_ref}/storage/buckets/{bucket}",
             get(adp::storage_bucket_item_handler)
@@ -289,12 +270,10 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
                 .delete(adp::storage_bucket_item_handler),
         )
         .route(
-            "/v1/projects/{project_ref}/config/storage",
-            get(adp::storage_config_compat_handler).patch(adp::storage_config_compat_handler),
-        )
-        .route(
             "/v1/projects/{project_ref}/storage/config",
-            get(adp::storage_config_compat_handler).put(adp::storage_config_compat_handler),
+            get(adp::storage_config_compat_handler)
+                .put(adp::storage_config_compat_handler)
+                .patch(adp::storage_config_compat_handler),
         )
         .route(
             "/v1/projects/{project_ref}/storage/config/probe",
@@ -310,12 +289,8 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         )
         .route(
             "/v1/projects/{project_ref}/storage/vector/{operation}",
-            post(crate::auth_and_functions::proxy_storage_management_compat)
+            post(crate::auth_and_functions::proxy_project_storage_management)
                 .layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/v1/storage/vector/{operation}",
-            post(adp::storage_vector_compat_stub),
         )
         // Streaming Control-BFF -> Data-Gateway bridges
         .route(

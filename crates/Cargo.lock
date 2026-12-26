@@ -8339,6 +8339,7 @@ dependencies = [
  "http",
  "jiff",
  "jsonwebtoken 12.0.0",
+ "metrics",
  "p256",
  "parking_lot",
  "regex",

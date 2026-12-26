@@ -224,7 +224,7 @@ describe("HttpTransport retry policy", () => {
         globalThis.fetch = (async () => Response.json({ ok: true })) as unknown as typeof fetch;
 
         const response = await createTransport().postMultipart(
-            "/v1/storage/test/buckets/b/upload",
+            "/v1/projects/test/storage/buckets/b/upload",
             new FormData(),
             { timeoutMs: 36 * 60_000 },
         );

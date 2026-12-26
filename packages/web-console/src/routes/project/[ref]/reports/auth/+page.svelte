@@ -17,13 +17,14 @@
   const authStatsQuery = createQuery(() => ({
     queryKey: ["auth-stats", projectRef],
     queryFn: async () => {
-      const accessRes = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const accessRes = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sql: `SELECT
             has_schema_privilege(current_user, 'auth', 'USAGE') as schema_usage,
             has_table_privilege('auth.users', 'SELECT') as can_select;`,
+          mode: "read"
         }),
       });
       const accessData = await accessRes.json();
@@ -32,7 +33,7 @@
         return { stats: null, users: [] as Record<string, unknown>[] };
       }
 
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -44,6 +45,7 @@
             count(*) FILTER (WHERE last_sign_in_at > now() - interval '7 days') as logins_7d,
             count(*) FILTER (WHERE confirmed_at IS NOT NULL) as confirmed_users
           FROM auth.users;`,
+          mode: "read"
         }),
       });
       if (!res.ok) throw new Error("Failed to fetch auth stats");
@@ -51,13 +53,14 @@
       const rows = data.rows || [];
       const stats = rows.length > 0 ? rows[0] : null;
 
-      const res2 = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res2 = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sql: `SELECT id, email, created_at::text, last_sign_in_at::text,
                 confirmed_at IS NOT NULL as confirmed
                 FROM auth.users ORDER BY created_at DESC LIMIT 20;`,
+          mode: "read"
         }),
       });
       if (!res2.ok) throw new Error("Failed to fetch recent users");

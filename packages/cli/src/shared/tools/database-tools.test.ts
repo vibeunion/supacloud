@@ -383,10 +383,10 @@ describe("database migration helpers", () => {
     });
 
     test("preserves the SQL-backed, human-readable list_migrations behavior", async () => {
-        const posts: Array<{ path: string; body: { sql: string } }> = [];
+        const posts: Array<{ path: string; body: { sql: string; mode: string } }> = [];
         const callback = captureDatabaseTool({
             get: async () => { throw new Error("list_migrations must not use the inventory endpoint"); },
-            post: async (path: string, body: { sql: string }) => {
+            post: async (path: string, body: { sql: string; mode: string }) => {
                 posts.push({ path, body });
                 return {
                     ok: true,
@@ -399,7 +399,8 @@ describe("database migration helpers", () => {
         const response = await callback({ action: "list_migrations", ref: "proj" });
 
         expect(posts).toHaveLength(1);
-        expect(posts[0].path).toBe("/v1/projects/proj/database/sql");
+        expect(posts[0].path).toBe("/v1/projects/proj/database/query");
+        expect(posts[0].body.mode).toBe("read");
         expect(posts[0].body.sql).toContain("FROM schema_migrations");
         expect(response.content[0].text).toContain("📝 Migrations:");
     });
@@ -2206,7 +2207,7 @@ describe("database migration helpers", () => {
     });
 
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe("/v1/projects/proj/database/sql");
+    expect(posts[0].path).toBe("/v1/projects/proj/database/query");
     expect(posts[0].body.sql).toBe("CREATE TABLE public.items (id uuid);");
     expect(posts[0].body.mode).toBe("migration");
     expect(result.content[0].text).toContain("✅ Query OK. No rows returned.");

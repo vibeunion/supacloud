@@ -1,16 +1,24 @@
-//! Legacy `POST /v1/projects/{project_ref}/database/sql` compatibility route.
+//! Legacy `POST /v1/projects/{project_ref}/database/sql` compatibility route
+//! and shared typed PostgreSQL execution engine for `POST /v1/projects/{project_ref}/database/query`.
 //!
-//! The retired Management API exposed a single SQL route that accepted `{sql}`
-//! or `{query}` with `read | migration | admin` mode inference. Rust cutover
-//! replaced it with the SQL Studio `/database/query` stub, which broke the CLI
-//! `database query/list_tables/describe_columns`, FA deployment preflight and
-//! `migration push`. This module restores the legacy request/response contract
-//! and executes statements against the project's tenant database.
+//! First-party callers (`supacloud-cli`, `@supacloud/cli`, and `@supacloud/web-console`)
+//! now target canonical `POST /v1/projects/{project_ref}/database/query` with explicit
+//! execution modes (`read | migration | admin`). This compatibility endpoint remains
+//! governed under Layer-3 zero-usage retirement rules:
+//! - Prometheus counter: `supacloud_legacy_database_sql_requests_total`
+//! - HTTP headers: `Deprecation`, `Link`, and `Warning`
+//! - Operator switches: `SUPACLOUD_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED` and
+//!   `SUPACLOUD_LEGACY_DATABASE_SQL_ENABLED`
 
+use crate::legacy_api_governance::{
+    finalize_legacy_database_sql_response, is_legacy_database_sql_enabled,
+    is_legacy_database_sql_implicit_write_enabled, rejected_implicit_write_database_sql_response,
+    retired_legacy_database_sql_response,
+};
 use crate::project_migrations::{
     resolve_tenant_client, split_sql_statements, strip_outer_transaction,
 };
-use crate::sql_studio::classify_postgres_sql;
+use crate::sql_studio::{classify_postgres_sql, SqlClassification, SqlSafetyReport};
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -38,11 +46,21 @@ pub struct LegacySqlRequest {
     pub query_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SqlMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SqlExecutionMode {
     Read,
     Migration,
     Admin,
+}
+
+impl SqlExecutionMode {
+    pub(crate) fn as_label(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Migration => "migration",
+            Self::Admin => "admin",
+        }
+    }
 }
 
 struct StatementOutcome {
@@ -53,11 +71,11 @@ struct StatementOutcome {
     duration_ms: u64,
 }
 
-fn elapsed_ms(started: Instant) -> u64 {
+pub(crate) fn elapsed_ms(started: Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-fn first_keyword(sql: &str) -> String {
+pub(crate) fn first_keyword(sql: &str) -> String {
     sql.split_whitespace()
         .next()
         .unwrap_or("SQL")
@@ -65,47 +83,69 @@ fn first_keyword(sql: &str) -> String {
         .to_ascii_uppercase()
 }
 
-fn resolve_mode(body: &LegacySqlRequest, query: &str) -> SqlMode {
-    if let Some(raw) = body.mode.as_deref() {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "read" => return SqlMode::Read,
-            "migration" => return SqlMode::Migration,
-            "admin" => return SqlMode::Admin,
-            _ => {}
-        }
-    }
-    match classify_postgres_sql(query) {
-        Ok(report) if report.statement_count == 1 && report.is_read_only => SqlMode::Read,
-        _ => SqlMode::Migration,
-    }
+fn has_explicit_mode(body: &LegacySqlRequest) -> bool {
+    body.mode
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
 }
 
-fn validate_read_query(sql: &str) -> Result<String, Response> {
+fn resolve_legacy_mode(body: &LegacySqlRequest, query: &str) -> Result<SqlExecutionMode, Response> {
+    if let Some(raw) = body
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return match raw.to_ascii_lowercase().as_str() {
+            "read" => Ok(SqlExecutionMode::Read),
+            "migration" => Ok(SqlExecutionMode::Migration),
+            "admin" => Ok(SqlExecutionMode::Admin),
+            other => Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_SQL_MODE",
+                format!(
+                    "Unsupported SQL execution mode '{other}'; expected read, migration, or admin"
+                ),
+            )),
+        };
+    }
+    Ok(match classify_postgres_sql(query) {
+        Ok(report) if report.statement_count == 1 && report.is_read_only => SqlExecutionMode::Read,
+        _ => SqlExecutionMode::Migration,
+    })
+}
+
+pub(crate) fn validate_read_query(
+    sql: &str,
+    violation_status: StatusCode,
+    violation_code: &str,
+) -> Result<String, Response> {
     let statements = split_sql_statements(sql)
         .map_err(|err| json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", err))?;
     if statements.len() != 1 {
         return Err(sql_error(
             "MULTIPLE_SQL_STATEMENTS_NOT_SUPPORTED",
-            "SQL editor supports one statement at a time. Run each statement separately.",
-            400,
+            "Read-only SQL mode supports one statement at a time. Pass mode=migration for multi-statement batches.",
+            StatusCode::BAD_REQUEST.as_u16(),
         ));
     }
     let statement = statements[0].trim().to_owned();
     let keyword = first_keyword(&statement);
     if !matches!(keyword.as_str(), "SELECT" | "WITH" | "EXPLAIN" | "SHOW") {
         return Err(sql_error(
-            "42501",
-            "Read-only SQL endpoint only allows SELECT, WITH, EXPLAIN, or SHOW statements. Use the migration endpoint for schema/data changes.",
-            400,
+            violation_code,
+            "Read-only SQL mode only allows SELECT, WITH, EXPLAIN, or SHOW statements. Pass mode=migration for schema or data changes.",
+            violation_status.as_u16(),
         ));
     }
     let safety = classify_postgres_sql(&statement)
         .map_err(|err| json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", err))?;
     if !safety.is_read_only {
         return Err(sql_error(
-            "42501",
-            "Read-only SQL endpoint only allows SELECT, WITH, EXPLAIN, or SHOW statements. Use the migration endpoint for schema/data changes.",
-            400,
+            violation_code,
+            "Read-only SQL mode only allows SELECT, WITH, EXPLAIN, or SHOW statements. Pass mode=migration for schema or data changes.",
+            violation_status.as_u16(),
         ));
     }
     Ok(statement)
@@ -232,9 +272,10 @@ async fn execute_read_statement(
     let started = Instant::now();
     let keyword = first_keyword(statement);
     if matches!(keyword.as_str(), "SELECT" | "WITH") {
+        let trimmed = statement.trim().trim_end_matches(';').trim();
         let wrapped = format!(
             "SELECT COALESCE(jsonb_agg(row_to_json(_q)), '[]'::jsonb)::text, COUNT(*)::bigint \
-             FROM ({statement}) AS _q"
+             FROM ({trimmed}) AS _q"
         );
         let row = client.query_one(wrapped.as_str(), &[]).await?;
         let serialized: String = row.get(0);
@@ -291,7 +332,6 @@ async fn execute_batch_transaction(
         last = Some(outcome);
     }
     tx.commit().await?;
-    let last = last;
     Ok((
         last.as_ref()
             .map(|item| item.rows.clone())
@@ -300,6 +340,199 @@ async fn execute_batch_transaction(
         last.as_ref().map(|item| item.row_count).unwrap_or(0),
         summaries,
     ))
+}
+
+fn contains_ddl_statement(safety: Option<&SqlSafetyReport>, statements: &[String]) -> bool {
+    if let Some(report) = safety {
+        if report.classifications.iter().any(|cls| {
+            matches!(
+                cls,
+                SqlClassification::Ddl
+                    | SqlClassification::DestructiveDdl
+                    | SqlClassification::PrivilegeOrSession
+            )
+        }) {
+            return true;
+        }
+    }
+    statements.iter().any(|stmt| {
+        matches!(
+            first_keyword(stmt).as_str(),
+            "CREATE" | "ALTER" | "DROP" | "GRANT" | "REVOKE" | "COMMENT" | "SECURITY"
+        )
+    })
+}
+
+async fn maybe_notify_schema_reload(
+    client: &Object,
+    safety: Option<&SqlSafetyReport>,
+    statements: &[String],
+) -> Option<Value> {
+    if !contains_ddl_statement(safety, statements) {
+        return None;
+    }
+    let status = match client
+        .batch_execute("NOTIFY pgrst, 'reload schema'; NOTIFY supacloud_schema_reload;")
+        .await
+    {
+        Ok(()) => "notified",
+        Err(_) => "notification_failed",
+    };
+    Some(json!({
+        "ddl_committed": true,
+        "status": status,
+    }))
+}
+
+fn execution_statement_for_mode(
+    mode: SqlExecutionMode,
+    raw_statements: &[String],
+    original_sql: &str,
+) -> String {
+    if mode == SqlExecutionMode::Migration && raw_statements.len() == 1 {
+        let execution = strip_outer_transaction(raw_statements);
+        execution
+            .first()
+            .cloned()
+            .unwrap_or_else(|| original_sql.trim().to_owned())
+    } else {
+        original_sql.trim().to_owned()
+    }
+}
+
+pub(crate) fn verify_admin_sql_privileges(
+    principal: &AuthPrincipal,
+    admin_flag: Option<bool>,
+) -> Result<(), Response> {
+    if admin_flag != Some(true) {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "403",
+            "Admin SQL requires mode=admin and admin=true",
+        ));
+    }
+    if !matches!(
+        principal,
+        AuthPrincipal::Master | AuthPrincipal::Admin { .. }
+    ) {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "403",
+            "Admin privileges required",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn execute_governed_tenant_sql(
+    mut client: Object,
+    sql_query: &str,
+    mode: SqlExecutionMode,
+    safety: Option<&SqlSafetyReport>,
+    extra_envelope: Option<(&str, &SqlSafetyReport)>,
+    read_violation_status: StatusCode,
+    read_violation_code: &str,
+) -> Response {
+    let started = Instant::now();
+    let attach_envelope = |payload: &mut Value| {
+        if let Some((project_ref, report)) = extra_envelope {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("project_ref".to_owned(), json!(project_ref));
+                obj.insert("safety".to_owned(), json!(report));
+            }
+        }
+    };
+
+    if mode == SqlExecutionMode::Read {
+        let statement =
+            match validate_read_query(sql_query, read_violation_status, read_violation_code) {
+                Ok(statement) => statement,
+                Err(resp) => return resp,
+            };
+        return match execute_read_statement(&client, &statement).await {
+            Ok(outcome) => {
+                let mut payload = json!({
+                    "rows": outcome.rows,
+                    "rowCount": outcome.row_count,
+                    "command": outcome.command,
+                    "notices": [],
+                    "durationMs": elapsed_ms(started),
+                });
+                if let Some(fields) = outcome.fields {
+                    if let Some(object) = payload.as_object_mut() {
+                        object.insert("fields".to_owned(), json!(fields));
+                    }
+                }
+                attach_envelope(&mut payload);
+                Json(payload).into_response()
+            }
+            Err(err) => pg_error_response(&err, started),
+        };
+    }
+
+    let raw_statements = match split_sql_statements(sql_query) {
+        Ok(statements) => statements,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", err),
+    };
+    if raw_statements.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "42601", "Query is empty");
+    }
+    let stripped = strip_outer_transaction(&raw_statements);
+    if mode == SqlExecutionMode::Migration && (raw_statements.len() > 1 || stripped.len() > 1) {
+        if stripped.is_empty() {
+            return json_error(StatusCode::BAD_REQUEST, "42601", "Query is empty");
+        }
+        return match execute_batch_transaction(&mut client, &stripped).await {
+            Ok((rows, fields, row_count, statements)) => {
+                let schema_reload = maybe_notify_schema_reload(&client, safety, &stripped).await;
+                let mut payload = json!({
+                    "rows": rows,
+                    "rowCount": row_count,
+                    "command": "BATCH",
+                    "notices": [],
+                    "statements": statements,
+                    "durationMs": elapsed_ms(started),
+                });
+                if let Some(object) = payload.as_object_mut() {
+                    if let Some(fields) = fields {
+                        object.insert("fields".to_owned(), json!(fields));
+                    }
+                    if let Some(reload) = schema_reload {
+                        object.insert("schema_reload".to_owned(), reload);
+                    }
+                }
+                attach_envelope(&mut payload);
+                Json(payload).into_response()
+            }
+            Err(err) => pg_error_response(&err, started),
+        };
+    }
+
+    let statement = execution_statement_for_mode(mode, &raw_statements, sql_query);
+    let single_slice = std::slice::from_ref(&statement);
+    match execute_plain_statement(&client, &statement).await {
+        Ok(outcome) => {
+            let schema_reload = maybe_notify_schema_reload(&client, safety, single_slice).await;
+            let mut payload = json!({
+                "rows": outcome.rows,
+                "rowCount": outcome.row_count,
+                "command": outcome.command,
+                "notices": [],
+                "durationMs": elapsed_ms(started),
+            });
+            if let Some(object) = payload.as_object_mut() {
+                if let Some(fields) = outcome.fields {
+                    object.insert("fields".to_owned(), json!(fields));
+                }
+                if let Some(reload) = schema_reload {
+                    object.insert("schema_reload".to_owned(), reload);
+                }
+            }
+            attach_envelope(&mut payload);
+            Json(payload).into_response()
+        }
+        Err(err) => pg_error_response(&err, started),
+    }
 }
 
 pub async fn execute_project_sql(
@@ -315,135 +548,120 @@ pub async fn execute_project_sql(
             Ok((principal, _)) => principal,
             Err(resp) => return resp,
         };
+    if !is_legacy_database_sql_enabled() {
+        return retired_legacy_database_sql_response(&project_ref, None);
+    }
+
     let sql_query = body
         .query
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| body.sql.as_deref().filter(|value| !value.trim().is_empty()));
     let Some(sql_query) = sql_query else {
-        return json_error(StatusCode::BAD_REQUEST, "400", "query or sql is required");
+        let resp = json_error(StatusCode::BAD_REQUEST, "400", "query or sql is required");
+        return finalize_legacy_database_sql_response(resp, &project_ref, None, "invalid", false);
     };
-    let mode = resolve_mode(&body, sql_query);
-    if mode == SqlMode::Admin {
-        if body.admin != Some(true) {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "403",
-                "Admin SQL requires mode=admin and admin=true",
+    let mode = match resolve_legacy_mode(&body, sql_query) {
+        Ok(m) => m,
+        Err(resp) => {
+            return finalize_legacy_database_sql_response(
+                resp,
+                &project_ref,
+                None,
+                "invalid",
+                false,
             );
         }
-        if !matches!(
-            principal,
-            AuthPrincipal::Master | AuthPrincipal::Admin { .. }
-        ) {
-            return json_error(StatusCode::FORBIDDEN, "403", "Admin privileges required");
+    };
+    let implicit_write = !has_explicit_mode(&body) && mode != SqlExecutionMode::Read;
+    if implicit_write && !is_legacy_database_sql_implicit_write_enabled() {
+        return rejected_implicit_write_database_sql_response(&project_ref, mode.as_label());
+    }
+
+    if mode == SqlExecutionMode::Admin {
+        if let Err(resp) = verify_admin_sql_privileges(&principal, body.admin) {
+            return finalize_legacy_database_sql_response(
+                resp,
+                &project_ref,
+                None,
+                mode.as_label(),
+                implicit_write,
+            );
         }
     }
     let _ = body.query_id.as_deref();
+    let safety = classify_postgres_sql(sql_query).ok();
 
-    let started = Instant::now();
-    let mut client = match resolve_tenant_client(&state, &project_ref).await {
+    let client = match resolve_tenant_client(&state, &project_ref).await {
         Ok(client) => client,
-        Err(resp) => return resp,
+        Err(resp) => {
+            return finalize_legacy_database_sql_response(
+                resp,
+                &project_ref,
+                None,
+                mode.as_label(),
+                implicit_write,
+            );
+        }
     };
 
-    if mode == SqlMode::Read {
-        let statement = match validate_read_query(sql_query) {
-            Ok(statement) => statement,
-            Err(resp) => return resp,
-        };
-        return match execute_read_statement(&client, &statement).await {
-            Ok(outcome) => {
-                let mut payload = json!({
-                    "rows": outcome.rows,
-                    "rowCount": outcome.row_count,
-                    "command": outcome.command,
-                    "notices": [],
-                    "durationMs": elapsed_ms(started),
-                });
-                if let Some(fields) = outcome.fields {
-                    if let Some(object) = payload.as_object_mut() {
-                        object.insert("fields".to_owned(), json!(fields));
-                    }
-                }
-                Json(payload).into_response()
-            }
-            Err(err) => pg_error_response(&err, started),
-        };
-    }
-
-    let raw_statements = match split_sql_statements(sql_query) {
-        Ok(statements) => statements,
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, "SQL_PARSE_ERROR", err),
-    };
-    if raw_statements.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "42601", "Query is empty");
-    }
-    if mode == SqlMode::Migration && raw_statements.len() > 1 {
-        let execution_statements = strip_outer_transaction(&raw_statements);
-        if execution_statements.is_empty() {
-            return json_error(StatusCode::BAD_REQUEST, "42601", "Query is empty");
-        }
-        return match execute_batch_transaction(&mut client, &execution_statements).await {
-            Ok((rows, fields, row_count, statements)) => {
-                let mut payload = json!({
-                    "rows": rows,
-                    "rowCount": row_count,
-                    "command": "BATCH",
-                    "notices": [],
-                    "statements": statements,
-                    "durationMs": elapsed_ms(started),
-                });
-                if let Some(fields) = fields {
-                    if let Some(object) = payload.as_object_mut() {
-                        object.insert("fields".to_owned(), json!(fields));
-                    }
-                }
-                Json(payload).into_response()
-            }
-            Err(err) => pg_error_response(&err, started),
-        };
-    }
-    let statement = execution_statement_for_mode(mode, &raw_statements, sql_query);
-    match execute_plain_statement(&client, &statement).await {
-        Ok(outcome) => {
-            let mut payload = json!({
-                "rows": outcome.rows,
-                "rowCount": outcome.row_count,
-                "command": outcome.command,
-                "notices": [],
-                "durationMs": elapsed_ms(started),
-            });
-            if let Some(fields) = outcome.fields {
-                if let Some(object) = payload.as_object_mut() {
-                    object.insert("fields".to_owned(), json!(fields));
-                }
-            }
-            Json(payload).into_response()
-        }
-        Err(err) => pg_error_response(&err, started),
-    }
-}
-
-fn execution_statement_for_mode(
-    mode: SqlMode,
-    raw_statements: &[String],
-    original_sql: &str,
-) -> String {
-    if mode == SqlMode::Migration && raw_statements.len() == 1 {
-        let execution = strip_outer_transaction(raw_statements);
-        execution
-            .first()
-            .cloned()
-            .unwrap_or_else(|| original_sql.trim().to_owned())
-    } else {
-        original_sql.trim().to_owned()
-    }
+    let resp = execute_governed_tenant_sql(
+        client,
+        sql_query,
+        mode,
+        safety.as_ref(),
+        None,
+        StatusCode::BAD_REQUEST,
+        "42501",
+    )
+    .await;
+    finalize_legacy_database_sql_response(resp, &project_ref, None, mode.as_label(), implicit_write)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::legacy_api_governance::{
+        ENV_LEGACY_DATABASE_SQL_ENABLED, ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED,
+    };
+    use axum::body::to_bytes;
+    use supacloud_meta_db::{
+        ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn test_state() -> Arc<ControlBffState> {
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-test-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("{}://127.0.0.1:9", "http"),
+            format!("{}://127.0.0.1:9", "http"),
+        ))
+    }
+
+    fn master_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer master-test-token"),
+        );
+        headers
+    }
 
     #[test]
     fn infers_read_and_migration_modes_like_legacy_management_api() {
@@ -454,7 +672,10 @@ mod tests {
             admin: None,
             query_id: None,
         };
-        assert_eq!(resolve_mode(&read, "SELECT 1"), SqlMode::Read);
+        assert_eq!(
+            resolve_legacy_mode(&read, "SELECT 1").unwrap(),
+            SqlExecutionMode::Read
+        );
 
         let write = LegacySqlRequest {
             sql: Some("UPDATE public.todos SET done = true".to_owned()),
@@ -464,8 +685,8 @@ mod tests {
             query_id: None,
         };
         assert_eq!(
-            resolve_mode(&write, "UPDATE public.todos SET done = true"),
-            SqlMode::Migration
+            resolve_legacy_mode(&write, "UPDATE public.todos SET done = true").unwrap(),
+            SqlExecutionMode::Migration
         );
 
         let batch = LegacySqlRequest {
@@ -476,19 +697,40 @@ mod tests {
             query_id: None,
         };
         assert_eq!(
-            resolve_mode(&batch, "SELECT 1; SELECT 2;"),
-            SqlMode::Migration
+            resolve_legacy_mode(&batch, "SELECT 1; SELECT 2;").unwrap(),
+            SqlExecutionMode::Migration
         );
+
+        let invalid = LegacySqlRequest {
+            sql: Some("SELECT 1".to_owned()),
+            query: None,
+            mode: Some("unknown".to_owned()),
+            admin: None,
+            query_id: None,
+        };
+        assert!(resolve_legacy_mode(&invalid, "SELECT 1").is_err());
     }
 
     #[test]
     fn validates_read_only_statement_contract() {
-        let statement = validate_read_query("  SELECT id FROM public.todos; ").unwrap();
+        let statement = validate_read_query(
+            "  SELECT id FROM public.todos; ",
+            StatusCode::BAD_REQUEST,
+            "42501",
+        )
+        .unwrap();
         assert_eq!(statement, "SELECT id FROM public.todos");
-        assert!(validate_read_query("SELECT 1; SELECT 2;").is_err());
-        assert!(validate_read_query("DELETE FROM public.todos").is_err());
+        assert!(
+            validate_read_query("SELECT 1; SELECT 2;", StatusCode::BAD_REQUEST, "42501").is_err()
+        );
+        assert!(
+            validate_read_query("DELETE FROM public.todos", StatusCode::BAD_REQUEST, "42501")
+                .is_err()
+        );
         assert!(validate_read_query(
-            "WITH gone AS (DELETE FROM public.todos RETURNING *) SELECT * FROM gone"
+            "WITH gone AS (DELETE FROM public.todos RETURNING *) SELECT * FROM gone",
+            StatusCode::BAD_REQUEST,
+            "42501",
         )
         .is_err());
     }
@@ -509,5 +751,119 @@ mod tests {
             split_sql_statements("BEGIN; CREATE TABLE public.demo(id int); COMMIT;").unwrap();
         let execution = strip_outer_transaction(&statements);
         assert_eq!(execution, vec!["CREATE TABLE public.demo(id int)"]);
+    }
+
+    #[tokio::test]
+    async fn legacy_database_sql_emits_deprecation_headers_and_honors_kill_switches() {
+        let state = test_state();
+        let uri: Uri = "/v1/projects/proj_demo/database/sql".parse().unwrap();
+
+        // 1. Default enabled: stamps Deprecation, Link, and Warning headers.
+        let default_resp = {
+            let _guard = ENV_LOCK.lock().await;
+            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
+            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED);
+            execute_project_sql(
+                State(Arc::clone(&state)),
+                Path("proj_demo".to_owned()),
+                Method::POST,
+                uri.clone(),
+                master_headers(),
+                Json(LegacySqlRequest {
+                    sql: Some("SELECT 1".to_owned()),
+                    query: None,
+                    mode: Some("read".to_owned()),
+                    admin: None,
+                    query_id: None,
+                }),
+            )
+            .await
+        };
+        assert_eq!(
+            default_resp
+                .headers()
+                .get("deprecation")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            default_resp
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok()),
+            Some("</v1/projects/proj_demo/database/query>; rel=\"successor-version\"")
+        );
+        assert!(default_resp.headers().contains_key("warning"));
+
+        // 2. Implicit write disabled: omitted-mode mutating SQL fails closed with 403.
+        let implicit_blocked = {
+            let _guard = ENV_LOCK.lock().await;
+            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
+            std::env::set_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED, "false");
+            let fut = execute_project_sql(
+                State(Arc::clone(&state)),
+                Path("proj_demo".to_owned()),
+                Method::POST,
+                uri.clone(),
+                master_headers(),
+                Json(LegacySqlRequest {
+                    sql: Some("UPDATE public.todos SET done = true".to_owned()),
+                    query: None,
+                    mode: None,
+                    admin: None,
+                    query_id: None,
+                }),
+            );
+            let res = fut.await;
+            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED);
+            res
+        };
+        assert_eq!(implicit_blocked.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            implicit_blocked
+                .headers()
+                .get("deprecation")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        let body_bytes = to_bytes(implicit_blocked.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(
+            body_json["code"],
+            json!("LEGACY_SQL_IMPLICIT_WRITE_DISABLED")
+        );
+
+        // 3. Endpoint retired: fails closed with 410 Gone.
+        let retired_resp = {
+            let _guard = ENV_LOCK.lock().await;
+            std::env::set_var(ENV_LEGACY_DATABASE_SQL_ENABLED, "false");
+            let fut = execute_project_sql(
+                State(Arc::clone(&state)),
+                Path("proj_demo".to_owned()),
+                Method::POST,
+                uri,
+                master_headers(),
+                Json(LegacySqlRequest {
+                    sql: Some("SELECT 1".to_owned()),
+                    query: None,
+                    mode: Some("read".to_owned()),
+                    admin: None,
+                    query_id: None,
+                }),
+            );
+            let res = fut.await;
+            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
+            res
+        };
+        assert_eq!(retired_resp.status(), StatusCode::GONE);
+        let retired_bytes = to_bytes(retired_resp.into_body(), 64 * 1024).await.unwrap();
+        let retired_json: Value = serde_json::from_slice(&retired_bytes).unwrap();
+        assert_eq!(retired_json["code"], json!("LEGACY_DATABASE_SQL_RETIRED"));
+        assert_eq!(
+            retired_json["successor"],
+            json!("/v1/projects/proj_demo/database/query")
+        );
     }
 }

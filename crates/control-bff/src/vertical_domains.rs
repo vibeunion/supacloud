@@ -266,7 +266,10 @@ pub async fn upsert_vertical_collection_handler(
 }
 
 fn reject_retired_vertical_item(project_ref: &str, domain: &str, id: &str) -> Option<Response> {
-    if domain == "config" && id.eq_ignore_ascii_case("auth") {
+    if domain != "config" {
+        return None;
+    }
+    if id.eq_ignore_ascii_case("auth") {
         return Some(json_error(
             StatusCode::NOT_FOUND,
             "RETIRED_AUTH_CONFIG_ENDPOINT",
@@ -274,6 +277,23 @@ fn reject_retired_vertical_item(project_ref: &str, domain: &str, id: &str) -> Op
                 "Endpoint /v1/projects/{project_ref}/config/auth has been retired; use /v1/projects/{project_ref}/auth/config"
             ),
         ));
+    }
+    if id.eq_ignore_ascii_case("storage") {
+        let successor = format!("/v1/projects/{project_ref}/storage/config");
+        return Some(
+            (
+                StatusCode::GONE,
+                Json(json!({
+                    "error": "LEGACY_CONFIG_ROUTE_RETIRED",
+                    "code": "LEGACY_CONFIG_ROUTE_RETIRED",
+                    "message": format!(
+                        "Legacy /v1/projects/{project_ref}/config/storage alias has been retired; use {successor} instead."
+                    ),
+                    "successor": successor,
+                })),
+            )
+                .into_response(),
+        );
     }
     None
 }

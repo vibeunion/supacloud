@@ -39,9 +39,9 @@
   const policiesQuery = createQuery(() => ({
     queryKey: ["storage_policies", projectRef],
     queryFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: POLICIES_SQL })
+        body: JSON.stringify({ sql: POLICIES_SQL, mode: "read" })
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);

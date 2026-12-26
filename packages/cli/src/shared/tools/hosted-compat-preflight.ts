@@ -1722,7 +1722,7 @@ export async function runHostedCompatPreflight(options: {
             || sqlBucketLimits.size > 0;
         if (hasAnyDeclaredStorageLimit) {
             const storageCfgRes = await options.http
-                .get(`/v1/projects/${encodeURIComponent(options.projectRef)}/config/storage`)
+                .get(`/v1/projects/${encodeURIComponent(options.projectRef)}/storage/config`)
                 .catch(() => null);
             if (storageCfgRes?.ok && storageCfgRes.data && typeof storageCfgRes.data === "object" && !Array.isArray(storageCfgRes.data)) {
                 const cfgData = storageCfgRes.data as Record<string, unknown>;

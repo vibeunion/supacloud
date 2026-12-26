@@ -138,7 +138,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
             env: {},
             http: {
                 get: async <T>(path: string) => {
-                    if (path.endsWith("/config/storage")) {
+                    if (path.endsWith("/storage/config")) {
                         return okResult({
                             fileSizeLimit: 1_073_741_824,
                             customFileSizeLimit: null,
@@ -169,7 +169,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
             env: {},
             http: {
                 get: async <T>(path: string) => {
-                    if (path.endsWith("/config/storage")) {
+                    if (path.endsWith("/storage/config")) {
                         return okResult({
                             fileSizeLimit: 524_288_000,
                             customFileSizeLimit: null,
@@ -376,7 +376,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
         });
     });
 
-    test("ship converges project Storage fileSizeLimit from supabase/config.toml via PATCH /config/storage", async () => {
+    test("ship converges project Storage fileSizeLimit from supabase/config.toml via PATCH /storage/config", async () => {
         const dir = await makeTempProject();
         await mkdir(join(dir, "supabase"), { recursive: true });
         await writeFile(
@@ -387,7 +387,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
         const patches: Array<{ path: string; body: unknown }> = [];
         const fakeHttp = {
             get: async (path: string) => {
-                if (path === "/v1/projects/proj_demo/config/storage") {
+                if (path === "/v1/projects/proj_demo/storage/config") {
                     return okResult({
                         fileSizeLimit: 1_073_741_824,
                         customFileSizeLimit: null,
@@ -430,7 +430,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
         expect(shipRes.isError).not.toBe(true);
         expect(patches).toEqual([
             {
-                path: "/v1/projects/proj_demo/config/storage",
+                path: "/v1/projects/proj_demo/storage/config",
                 body: { fileSizeLimit: 1_073_741_824 },
             },
         ]);
@@ -464,7 +464,7 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
         let customLimit: number | null = null;
         const fakeHttp = {
             get: async (path: string) => {
-                if (path === "/v1/projects/proj_demo/config/storage") {
+                if (path === "/v1/projects/proj_demo/storage/config") {
                     return okResult({
                         fileSizeLimit: customLimit ?? 1_073_741_824,
                         customFileSizeLimit: customLimit,
@@ -496,7 +496,8 @@ describe("Unified Storage SSOT convergence & frontend public build env preservat
                 }
                 return { ok: false, status: 404, data: {} };
             },
-            patch: async (_path: string, body: Record<string, unknown>) => {
+            patch: async (path: string, body: Record<string, unknown>) => {
+                expect(path).toBe("/v1/projects/proj_demo/storage/config");
                 customLimit = (body.fileSizeLimit as number | null) ?? null;
                 return okResult({
                     fileSizeLimit: customLimit ?? 1_073_741_824,

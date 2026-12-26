@@ -178,7 +178,7 @@ async function templates(): Promise<void> {
     await eventually(() => assert.equal(requests.length, 1));
     edit(field("Email subject line"), "edited-after-send");
     assert.equal(submitted.confirmation?.subject, "submitted-subject-a");
-    assert.equal(requests[0]?.url, "/v1/projects/a/auth/template");
+    assert.equal(requests[0]?.url, "/v1/projects/a/auth/templates");
     page.params.ref = "b";
     await eventually(() => assert.equal(document.querySelector('input[placeholder="Email subject line"]'), null));
     await expand();

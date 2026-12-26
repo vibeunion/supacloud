@@ -43,7 +43,7 @@
 
   const enableMutation = createMutation(() => ({
     mutationFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

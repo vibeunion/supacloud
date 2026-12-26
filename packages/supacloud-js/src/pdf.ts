@@ -395,7 +395,7 @@ export class SupaCloudPdfClient {
     const headers = await this.resolveAuthHeaders(true);
     headers["content-type"] = "application/pdf";
 
-    const url = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/pdf/meta`;
+    const url = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/pdf/meta`;
     const response = await transport(url, {
       method: "POST",
       headers,
@@ -422,7 +422,7 @@ export class SupaCloudPdfClient {
 
     const params = buildPdfRenderQuery({ ...options, page: undefined });
     const qs = params.toString();
-    const base = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/pdf/page/${encodeURIComponent(String(page))}`;
+    const base = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/pdf/page/${encodeURIComponent(String(page))}`;
     const url = qs ? `${base}?${qs}` : base;
 
     const response = await transport(url, {
@@ -463,7 +463,7 @@ export class SupaCloudPdfClient {
     const pagesSpec = Array.isArray(pages) ? pages.join(",") : String(pages);
     const params = buildPdfRenderQuery({ ...options, page: undefined });
     params.set("pages", pagesSpec);
-    const url = `${this.managementBaseUrl}/v1/storage/${encodeURIComponent(this.options.projectRef)}/transform/pdf/pages?${params.toString()}`;
+    const url = `${this.managementBaseUrl}/v1/projects/${encodeURIComponent(this.options.projectRef)}/storage/transform/pdf/pages?${params.toString()}`;
 
     const response = await transport(url, {
       method: "POST",

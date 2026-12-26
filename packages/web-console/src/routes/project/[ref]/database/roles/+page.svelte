@@ -73,10 +73,10 @@
   const rolesQuery = createQuery(() => ({
     queryKey: ["database_roles", projectRef],
     queryFn: async () => {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: ROLES_SQL }),
+        body: JSON.stringify({ sql: ROLES_SQL, mode: "read" }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);
@@ -111,10 +111,10 @@
     if (newRolePassword) opts.push(`PASSWORD '${newRolePassword.replace(/'/g, "''")}'`);
     const sql = `CREATE ROLE "${newRoleName.trim()}" ${opts.join(" ")};`;
     try {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql }),
+        body: JSON.stringify({ sql, mode: "migration" }),
       });
       const data = await res.json();
       if (data.error) {
@@ -137,10 +137,10 @@
   async function deleteRole(rolename: string) {
     if (!confirm($t("Roles.delete_confirmation", { values: { name: rolename } }))) return;
     try {
-      const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
+      const res = await apiClient(`/v1/projects/${projectRef}/database/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: `DROP ROLE IF EXISTS "${rolename}";` }),
+        body: JSON.stringify({ sql: `DROP ROLE IF EXISTS "${rolename}";`, mode: "migration" }),
       });
       const data = await res.json();
       if (data.error) {

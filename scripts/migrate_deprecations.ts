@@ -84,6 +84,16 @@ function runtimeChecklistLines(): string[] {
     "     - Re-bundle affected functions with @supacloud/compiler (zero-eval) before bumping EDGE_RUNTIME_MIN_COMPAT_EPOCH.",
     "  4. Legacy Secret Envelope (enc:v1: -> enc:v2:):",
     "     - Re-encrypt remaining enc:v1: rows and verify zero rows remain before disabling v1 decryption.",
+    "  5. Legacy /v1/storage/* Control-Plane & Media-Transform Prefix:",
+    "     - Check Prometheus counter: supacloud_legacy_v1_storage_requests_total{outcome=\"served\"} == 0 over a full client/SDK cycle.",
+    "     - Retire via: SUPACLOUD_LEGACY_V1_STORAGE_ENABLED=false (returns 410 LEGACY_STORAGE_PREFIX_RETIRED; S3 protocol /v1/storage/{ref}/s3/* stays active).",
+    "  6. Legacy POST /v1/projects/{ref}/database/sql Endpoint:",
+    "     - Check Prometheus counter: supacloud_legacy_database_sql_requests_total{outcome=\"served\"} == 0.",
+    "     - Stage 1 (block implicit write inference): SUPACLOUD_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED=false",
+    "     - Stage 2 (retire endpoint after zero traffic): SUPACLOUD_LEGACY_DATABASE_SQL_ENABLED=false",
+    "  7. Physically Retired Transitional Control-Plane Aliases & Bare Management /functions/v1 Fallback:",
+    "     - Ensure external automation uses /v1/projects/{ref}/auth/templates, /v1/projects/{ref}/storage/config, /v1/projects/{ref}/auth/users/generate-link, /v1/projects/{ref}/auth/users/{user_id}/factors/{factor_id}, and /v1/projects/{ref}/storage/vector/{operation}.",
+    "     - Ensure Edge Function callers target the tenant data-plane API origin (endpoints.api.origin) rather than Management HTTP /functions/v1/*.",
   ];
 }
 

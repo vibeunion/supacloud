@@ -153,7 +153,7 @@
     deletingFactorId = factor.id;
     try {
       const response = await apiClient(
-        `/v1/projects/${encodeURIComponent(projectRef)}/auth/factors/${encodeURIComponent(factor.id)}`,
+        `/v1/projects/${encodeURIComponent(projectRef)}/auth/users/${encodeURIComponent(factor.user_id)}/factors/${encodeURIComponent(factor.id)}`,
         { method: "DELETE" },
       );
       const payload = await readPayload(response);

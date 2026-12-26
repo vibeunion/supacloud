@@ -234,7 +234,64 @@ pub async fn legacy_create_bucket(
     if !response.status().is_success() {
         return response;
     }
-    Json(json!({ "id": name.clone(), "name": name, "public": is_public })).into_response()
+    let now = now_iso();
+    Json(json!({
+        "id": name.clone(),
+        "name": name,
+        "public": is_public,
+        "revision": now,
+    }))
+    .into_response()
+}
+
+pub async fn legacy_bucket_item(
+    State(state): State<Arc<DataGatewayState>>,
+    Path((project_ref, bucket)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let role = match authorize_legacy_project(&state, &project_ref, &headers).await {
+        Ok(role) => role,
+        Err(resp) => return resp,
+    };
+    let effective_method = if method == Method::PATCH {
+        Method::PUT
+    } else {
+        method.clone()
+    };
+    let trimmed_rest = format!("bucket/{bucket}");
+    let response = super::routes::handle_bucket_routes(
+        &state,
+        effective_method,
+        &headers,
+        &project_ref,
+        role,
+        &trimmed_rest,
+        body,
+    )
+    .await;
+    if method == Method::GET && response.status().is_success() {
+        if let Ok(mut value) = response_json(response, 1024 * 1024).await {
+            let revision = value
+                .get("updated_at")
+                .or_else(|| value.get("created_at"))
+                .and_then(Value::as_str)
+                .unwrap_or("0")
+                .to_owned();
+            if let Some(obj) = value.as_object_mut() {
+                obj.entry("revision".to_owned())
+                    .or_insert_with(|| json!(revision));
+            }
+            return Json(value).into_response();
+        }
+        return json_code_error(
+            StatusCode::BAD_GATEWAY,
+            "502",
+            "Upstream storage bucket payload was invalid",
+        );
+    }
+    response
 }
 
 pub async fn legacy_list_files(

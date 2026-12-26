@@ -745,7 +745,7 @@ describe("Storage file upload", () => {
             expect(response.isError).toBeFalsy();
             expect(response.content[0].text).toContain("✅ File test-report.pdf");
             expect(response.content[0].text).toContain("uploaded to reports");
-            expect(postedPath).toBe("/v1/storage/project-ref/buckets/reports/upload");
+            expect(postedPath).toBe("/v1/projects/project-ref/storage/buckets/reports/upload");
             expect(postedFormData).toBeDefined();
             expect(postedFormData?.get("path")).toBe("test-report.pdf");
             expect(postedOptions?.timeoutMs).toBe(36 * 60_000);
@@ -785,7 +785,7 @@ describe("Storage file upload", () => {
 
             expect(response.isError).toBeFalsy();
             expect(response.content[0].text).toContain("✅ File custom/archive.bin");
-            expect(postedPath).toBe("/v1/storage/project-ref/buckets/backups/upload");
+            expect(postedPath).toBe("/v1/projects/project-ref/storage/buckets/backups/upload");
             expect(postedFormData).toBeDefined();
             expect(postedFormData?.get("path")).toBe("custom/archive.bin");
             expect(postedOptions?.timeoutMs).toBe(120_000);
