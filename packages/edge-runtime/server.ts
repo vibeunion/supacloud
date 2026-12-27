@@ -1677,12 +1677,12 @@ async function dispatchFunctionRequest(
   c: { params: Record<string, string>; headers: Record<string, string | undefined>; request: Request; set: { headers: Record<string, string | number | string[]> } },
   functionName: string,
 ) {
-  const projectRef = c.headers["x-project-ref"];
+  const projectRef = c.headers["x-supacloud-project-ref"];
   const authHeader = c.headers["authorization"] || null;
   const apikeyHeader = c.headers["apikey"] || null;
   if (!projectRef) {
     c.set.headers["x-relay-error"] = "true";
-    return badRequest("Missing x-project-ref");
+    return badRequest("Missing x-supacloud-project-ref");
   }
   if (!isSafeProjectRef(projectRef) || !isSafeFunctionSlug(functionName)) {
     c.set.headers["x-relay-error"] = "true";

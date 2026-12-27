@@ -367,7 +367,7 @@ pub async fn tus_options(
         h.insert(
             "access-control-allow-headers",
             HeaderValue::from_static(
-                "tus-resumable, upload-length, upload-metadata, upload-offset, content-type, authorization, apikey, x-project-ref, x-supacloud-project-ref, x-supabase-project, x-upsert",
+                "tus-resumable, upload-length, upload-metadata, upload-offset, content-type, authorization, apikey, x-supacloud-project-ref, x-supabase-project, x-upsert",
             ),
         );
     }

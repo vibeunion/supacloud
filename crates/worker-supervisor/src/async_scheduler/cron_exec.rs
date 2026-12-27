@@ -245,9 +245,7 @@ impl AsyncSchedulerRuntime {
                 .header("apikey", &service_role_key)
                 .header("authorization", format!("Bearer {service_role_key}"));
         }
-        req = req
-            .header("x-project-ref", &project_ref)
-            .header("x-supacloud-project-ref", &project_ref);
+        req = req.header("x-supacloud-project-ref", &project_ref);
 
         if req_method == reqwest::Method::POST {
             if let Some(body_val) = sched.get("body").filter(|b| !b.is_null()) {

@@ -28,6 +28,7 @@ pub const MAX_CUSTOM_GATEWAY_ROUTES: usize = 50;
 pub const MAX_CUSTOM_RATE_LIMIT_PATHS: usize = 20;
 
 const RESERVED_PROXY_HEADERS: &[&str] = &[
+    "x-supacloud-project-ref",
     "x-project-ref",
     "x-supabase-project",
     "x-supacloud-internal-auth",
@@ -1706,28 +1707,32 @@ mod tests {
         .expect_err("malformed application managed_upstream must fail");
         assert!(bad_managed.contains("application:<application_id>:<environment_id>:<target>"));
 
-        let mut bad_headers = BTreeMap::new();
-        bad_headers.insert("X-Project-Ref".to_owned(), "forged".to_owned());
-        let err = normalize_custom_gateway_route(CustomGatewayRouteDto {
-            id: "reserved-hdr".to_owned(),
-            hosts: vec!["fn.supacloud.local".to_owned()],
-            path: RoutePathField::Single("/*".to_owned()),
-            upstream: Some("127.0.0.1:9005".to_owned()),
-            managed_upstream: None,
-            upstream_tls_insecure_skip_verify: false,
-            static_root: None,
-            spa: None,
-            protocol: None,
-            redirect_to: None,
-            redirect_status: None,
-            rewrite_uri: None,
-            strip_prefix: None,
-            headers: Some(bad_headers),
-            cors: None,
-            priority: 0,
-            enabled: true,
-        })
-        .expect_err("reserved proxy header must fail");
+        for reserved_name in ["X-Project-Ref", "X-Supacloud-Project-Ref"] {
+            let mut bad_headers = BTreeMap::new();
+            bad_headers.insert(reserved_name.to_owned(), "forged".to_owned());
+            let err = normalize_custom_gateway_route(CustomGatewayRouteDto {
+                id: "reserved-hdr".to_owned(),
+                hosts: vec!["fn.supacloud.local".to_owned()],
+                path: RoutePathField::Single("/*".to_owned()),
+                upstream: Some("127.0.0.1:9005".to_owned()),
+                managed_upstream: None,
+                upstream_tls_insecure_skip_verify: false,
+                static_root: None,
+                spa: None,
+                protocol: None,
+                redirect_to: None,
+                redirect_status: None,
+                rewrite_uri: None,
+                strip_prefix: None,
+                headers: Some(bad_headers),
+                cors: None,
+                priority: 0,
+                enabled: true,
+            })
+            .expect_err("reserved proxy header must fail");
+            assert!(err.contains("reserved header"), "unexpected error: {err}");
+        }
+        let err = "reserved header";
         assert!(err.contains("reserved header"));
 
         let redirect_url = concat!("ht", "tps://www.supacloud.local{http.request.uri}").to_owned();

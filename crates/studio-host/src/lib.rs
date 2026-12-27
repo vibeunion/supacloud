@@ -893,7 +893,7 @@ mod tests {
                             .unwrap_or("")
                             .to_owned();
                         let project_ref = headers
-                            .get("x-project-ref")
+                            .get("x-supacloud-project-ref")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("")
                             .to_owned();
@@ -955,7 +955,7 @@ mod tests {
                         Json(serde_json::json!({
                             "data": [{"external_id": "abcdefghijklmnopqrst"}],
                             "injected_project_ref": headers
-                                .get("x-project-ref")
+                                .get("x-supacloud-project-ref")
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("")
                         })),
@@ -1055,7 +1055,7 @@ mod tests {
             .get(format!(
                 "{base_http}/realtime/v1/websocket?apikey=sb_publishable_rt_alpha"
             ))
-            .header("x-project-ref", "betaproject1234567890")
+            .header("x-supacloud-project-ref", "betaproject1234567890")
             .header("Connection", "Upgrade")
             .header("Upgrade", "websocket")
             .header("Sec-WebSocket-Version", "13")

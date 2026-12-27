@@ -5,7 +5,7 @@ async fn function_verify_jwt_false_skips_gateway_auth_and_forwards_x_ai_token() 
     let http = reqwest::Client::new();
     let upstream = Router::new().fallback(
         |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
-            assert_eq!(headers["x-project-ref"], PROJECT);
+            assert_eq!(headers["x-supacloud-project-ref"], PROJECT);
             assert_eq!(headers["x-supacloud-role"], "anon");
             assert_eq!(headers["x-ai-token"], "lims-secret-token");
             Json(json!({ "uri": uri.to_string(), "body": body }))

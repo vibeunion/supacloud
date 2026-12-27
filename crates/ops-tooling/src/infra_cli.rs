@@ -355,8 +355,8 @@ mod tests {
     #[test]
     fn systemd_unit_renderer_enforces_dedicated_env_file_and_blocks_legacy_config() {
         let spec = SystemdUnitRenderSpec {
-            name: "supacloud-worker".to_owned(),
-            description: Some("Worker Daemon".to_owned()),
+            name: "supacloud-worker-supervisor".to_owned(),
+            description: Some("Worker Supervisor Daemon".to_owned()),
             exec_start: "/usr/local/bin/supacloud-worker-supervisor".to_owned(),
             working_directory: Some("/opt/supacloud".to_owned()),
             env_file: None,

@@ -220,7 +220,7 @@ async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
     };
     let edge = Router::new().fallback(
         |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
-            assert_eq!(headers["x-project-ref"], PROJECT);
+            assert_eq!(headers["x-supacloud-project-ref"], PROJECT);
             assert_eq!(headers["x-supacloud-role"], "anon");
             assert_eq!(headers["authorization"], "Bearer user-session");
             assert_eq!(body, "payload");
@@ -288,11 +288,11 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
     let mut headers = HeaderMap::new();
     headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
     headers.insert(
-        "x-project-ref",
+        "x-supacloud-project-ref",
         HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
     );
     assert_eq!(
-        resolve_project_ref_header(&headers).expect("x-project-ref should resolve"),
+        resolve_project_ref_header(&headers).expect("x-supacloud-project-ref should resolve"),
         "vxmnblbzsxzutzrjntyu"
     );
 

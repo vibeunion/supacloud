@@ -609,25 +609,8 @@ sync_rust_ops_env_files() {
 }
 
 if [[ "$MODE" == "rollback" ]]; then
-    echo "=== [Rollback] Restoring emergency legacy-bun storage/wake fallback state (pgredis stays on Rust data-gateway) ==="
-    set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
-    set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "legacy-bun"
-    set_env_flag "SUPACLOUD_PG_WAKE_PROXY_ENGINE" "legacy-bun"
-    set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
-    if [[ -f "$WSUP_ENV_FILE" || "$MODE" == "dry-run" ]]; then
-        set_env_file_flag "$WSUP_ENV_FILE" "WORKER_SUPERVISOR_DISABLE_TCP" "0"
-    fi
-    if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
-        set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
-        set_env_file_flag "$EDGE_ENV_FILE" "LOCKS_DATA_GATEWAY_URL" ""
-    fi
-    run_step systemctl stop supacloud-opsd.service supacloud-worker-supervisor.service || true
-    run_step systemctl enable --now supacloud-data-gateway.service || true
-    run_step systemctl enable --now supacloud-storage-data-plane.service || true
-    run_step systemctl try-restart supacloud-edge-runtime.service || true
-    run_step systemctl restart supacloud.service
-    echo "=== [Rollback] Completed ==="
-    exit 0
+    echo "[ERROR] Legacy Bun data-gateway rollback (SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun and supacloud-storage-data-plane.service) has been physically retired. Roll back to a previous prebuilt Rust release tag via --release-tag <tag>." >&2
+    exit 1
 fi
 
 echo "=== Step 1/6: Install prebuilt GitHub Actions artifacts & run preflight (mode=${MODE}) ==="
@@ -704,7 +687,10 @@ if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
     set_env_file_flag "$EDGE_ENV_FILE" "WORKER_SUPERVISOR_UDS_PATH" "${WSUP_UDS_PATH}"
 fi
 run_step systemctl disable --now supacloud-pgredis-runtime.service || true
-run_step systemctl disable --now supacloud-storage-data-plane.service || true
+for retired_unit in supacloud-storage-data-plane.service supacloud-api.service supacloud-worker.service; do
+    run_step systemctl disable --now "$retired_unit" || true
+    run_step rm -f "/etc/systemd/system/${retired_unit}"
+done
 run_step systemctl try-restart supacloud-edge-runtime.service || true
 
 echo "=== Step 6/6: Lift quiesce barrier & reconcile Pingap routes onto Rust data-gateway (:9112) ==="
