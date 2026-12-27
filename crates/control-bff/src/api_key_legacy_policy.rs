@@ -1,4 +1,4 @@
-//! Control-plane telemetry, preflight verification, and policy toggle for retiring
+//! Control-plane telemetry, preflight verification, and direct cutover policy toggle for retiring
 //! legacy HS256 `anon` and `service_role` project API keys (`sec-1`).
 
 use crate::runtime_material::{
@@ -186,15 +186,6 @@ async fn evaluate_legacy_api_key_policy(
             code: "MISSING_OPAQUE_SECRET_KEY",
             hard: true,
             message: "Opaque sb_secret_* API key is not configured for this project.".to_owned(),
-        });
-    }
-    if !zero_observed_legacy_traffic {
-        blockers.push(LegacyApiKeyPolicyBlocker {
-            code: "ACTIVE_LEGACY_API_KEY_TRAFFIC",
-            hard: false,
-            message: format!(
-                "Observed {observed_legacy_uses_total} authenticated legacy HS256 API key requests for project '{project_ref}' on this control-plane node; migrate callers to sb_publishable_* / sb_secret_* or pass force=true after rotation."
-            ),
         });
     }
 
@@ -439,7 +430,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_api_key_policy_enforces_es256_jwt_keys_opaque_keys_and_traffic_gates() {
+    async fn legacy_api_key_policy_enforces_hard_es256_and_opaque_prereqs_and_allows_direct_cutover(
+    ) {
         let proj = "abcdefghijklmnopqrst";
         reset_legacy_api_key_uses_for_test(Some(proj));
 
@@ -546,7 +538,7 @@ mod tests {
         .await;
         assert_eq!(blocked_patch.status(), StatusCode::CONFLICT);
 
-        // 2. Configure ES256 JWT_KEYS, then record active legacy key traffic: soft blocker requires zero traffic or force=true.
+        // 2. Configure ES256 JWT_KEYS: even when legacy key telemetry is non-zero, direct cutover is immediately ready without gray-observation wait.
         std::fs::write(
             &env_path,
             format!(
@@ -561,32 +553,23 @@ mod tests {
             "supacloud_legacy_api_key_uses_total{{project_ref=\"{proj}\",role=\"anon\",surface=\"auth_broker\"}} 1"
         )));
 
-        let traffic_blocked = patch_project_legacy_api_key_policy(
+        let ready_resp = get_project_legacy_api_key_policy(
             State(Arc::clone(&state)),
             Path(proj.to_owned()),
-            Method::PATCH,
+            Method::GET,
             uri.clone(),
             headers.clone(),
-            Json(PatchLegacyApiKeyPolicyRequest {
-                legacy_api_keys_enabled: false,
-                force: false,
-            }),
         )
         .await;
-        assert_eq!(traffic_blocked.status(), StatusCode::CONFLICT);
-        let traffic_body: Value = serde_json::from_slice(
-            &to_bytes(traffic_blocked.into_body(), 64 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(traffic_body["code"], "LEGACY_API_KEY_RETIREMENT_BLOCKED");
-        assert_eq!(
-            traffic_body["policy"]["blockers"][0]["code"],
-            "ACTIVE_LEGACY_API_KEY_TRAFFIC"
-        );
+        assert_eq!(ready_resp.status(), StatusCode::OK);
+        let ready_body: Value =
+            serde_json::from_slice(&to_bytes(ready_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(ready_body["ready_to_retire"], true);
+        assert_eq!(ready_body["blockers"], json!([]));
+        assert_eq!(ready_body["checks"]["observed_legacy_uses_total"], 1);
 
-        // 3. Passing force=true (or zero traffic) retires legacy keys and writes SUPACLOUD_LEGACY_API_KEYS_ENABLED=false atomically.
+        // 3. Direct cutover (force=false) immediately retires legacy keys and writes SUPACLOUD_LEGACY_API_KEYS_ENABLED=false atomically.
         let applied = patch_project_legacy_api_key_policy(
             State(Arc::clone(&state)),
             Path(proj.to_owned()),
@@ -595,7 +578,7 @@ mod tests {
             headers,
             Json(PatchLegacyApiKeyPolicyRequest {
                 legacy_api_keys_enabled: false,
-                force: true,
+                force: false,
             }),
         )
         .await;
