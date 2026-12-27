@@ -348,10 +348,10 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       }>;
     };
 
-    expect(MIN_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.minSupportedEpochFloor);
-    expect(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.currentEpoch);
-    expect(MAX_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.maxEpoch);
-    expect([...EDGE_RUNTIME_COMPAT_FLAGS]).toEqual(vectors.supportedFlags);
+    expect(vectors.minSupportedEpochFloor).toBe(MIN_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.currentEpoch).toBe(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.maxEpoch).toBe(MAX_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.supportedFlags).toEqual([...EDGE_RUNTIME_COMPAT_FLAGS]);
 
     for (const testCase of vectors.admissionCases) {
       const window = resolveEdgeRuntimeCompatWindow({
