@@ -44,7 +44,7 @@ import { registerScheduledFunctionTools } from "./shared/tools/scheduled-functio
 import { registerMutationTools } from "./shared/tools/mutation-tools";
 import { registerReleaseTools } from "./shared/tools/release-tools";
 import { deployToolSchema, findDeployConfigRoot, registerDeployTools } from "./shared/tools/deploy-tools";
-import { registerGraduationTools } from "./shared/tools/graduation-tools";
+import { executeProjectZeroDowntimeSaga, registerGraduationTools } from "./shared/tools/graduation-tools";
 import { registerRemoteDevTools } from "./shared/tools/remote-dev-tools";
 import { registerLocalDevTools } from "./shared/tools/local-dev-tools";
 import { initializeProject, registerDeveloperExperienceTools } from "./shared/tools/developer-experience-tools";
@@ -884,6 +884,26 @@ function createCliTools(
                 isError: true,
                 content: [{ type: "text" as const, text: "Application release support is unavailable in this CLI context" }],
             }),
+        zeroDowntimeSaga: (sagaInput) => executeProjectZeroDowntimeSaga({
+            http,
+            projectRef: sagaInput.projectRef,
+            projectDir: sagaInput.configRoot,
+            environment: sagaInput.environment,
+            planOnly: sagaInput.planOnly,
+            backendOnly: sagaInput.backendOnly,
+            skipBuild: sagaInput.skipBuild,
+            allowDestructive: sagaInput.allowDestructive,
+            allowRemove: sagaInput.allowRemove,
+            ...(sagaInput.smokePath ? { smokePath: sagaInput.smokePath } : {}),
+            ...(sagaInput.apiSmokePath ? { apiSmokePath: sagaInput.apiSmokePath } : {}),
+            skipSmoke: sagaInput.skipSmoke,
+            json: sagaInput.json,
+            environmentVariables: context.environmentVariables,
+            pushMigrations,
+            deployFunction: advancedTools.edge_functions?.callback,
+            applySchedule: scheduledTools.scheduled_functions?.callback,
+            applyStorage: storageTools.storage?.callback,
+        }),
     })));
     assign(captureTools((server) => registerGatewayTools(server, http, {
         projectRef: context.projectRef || undefined,

@@ -26,6 +26,7 @@ const MAX_SOURCE_BYTES = 256 * 1024 * 1024;
 
 interface DeployConfig {
     defaultTarget?: string;
+    hasBackend?: boolean;
     environmentFrontendId?: string | null;
     application?: {
         id: string;
@@ -73,6 +74,21 @@ interface FrontendDeployment {
     deploymentUrl: string | null;
 }
 
+export interface ZeroDowntimeDeploySagaInput {
+    projectRef: string;
+    configRoot: string;
+    environment: string | null;
+    planOnly: boolean;
+    backendOnly: boolean;
+    skipBuild: boolean;
+    allowDestructive: boolean;
+    allowRemove: boolean;
+    smokePath?: string;
+    apiSmokePath?: string;
+    skipSmoke: boolean;
+    json: boolean;
+}
+
 interface DeployToolOptions {
     projectRef?: string;
     environment?: string | null;
@@ -86,6 +102,7 @@ interface DeployToolOptions {
         manifestPath?: string;
     };
     applicationRelease?: (args: Record<string, unknown>) => Promise<ToolResponse>;
+    zeroDowntimeSaga?: (input: ZeroDowntimeDeploySagaInput) => Promise<ToolResponse>;
 }
 
 interface ToolResponse {
@@ -179,6 +196,12 @@ export const deployToolSchema = {
     skip_build: optional(Type.Boolean(), "Use an existing output directory without building"),
     assets_only: optional(Type.Boolean(), "Publish only configured static assets; leave backend Functions, schedules and migrations unchanged"),
     backend: optional(Type.Boolean(), "Publish the application backend independently; do not build or activate frontend assets"),
+    plan_only: optional(Type.Boolean(), "Compute read-only zero-downtime deployment plan and plan_sha256 without mutating remote state"),
+    allow_destructive: optional(Type.Boolean(), "Allow destructive/contract SQL migrations during zero-downtime release (disables automatic rollback)"),
+    allow_remove: optional(Type.Boolean(), "Allow removing active Edge Functions omitted from backend.functions"),
+    smoke_path: optional(Type.String(), "Post-deploy frontend canary probe path (default: /)"),
+    api_smoke_path: optional(Type.String(), "Post-deploy API canary probe path"),
+    skip_smoke: optional(Type.Boolean(), "Skip post-deploy HTTP canary smoke checks"),
     create_site: optional(Type.Boolean(), "Automatically create a frontend deployment if none exists for the project"),
     status: optional(Type.String({ format: "uuid" }), "Read a backend deployment status without publishing"),
     format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
@@ -327,14 +350,16 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
     if (candidate === null) return {};
     const config = record(candidate);
     const frontend = record(config?.frontend);
+    const backend = record(config?.backend);
     const application = record(config?.application);
     const targetValues = record(config?.targets);
     const context = record(config?.context);
     if (!config || (config.frontend !== undefined && !frontend)
+        || (config.backend !== undefined && !backend)
         || (config.application !== undefined && !application)
         || (config.targets !== undefined && !targetValues)
         || (config.context !== undefined && !context)) {
-        throw new Error("supacloud.json must contain object-valued 'application', 'frontend' or 'targets' configuration. Run `supacloud deploy init` to configure frontend defaults.");
+        throw new Error("supacloud.json must contain object-valued 'application', 'backend', 'frontend' or 'targets' configuration. Run `supacloud deploy init` to configure frontend defaults.");
     }
     const explicitEnvironment = typeof environmentName === "string" && environmentName.trim()
         ? environmentName.trim()
@@ -417,6 +442,7 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
         defaultTarget: optionalText(config.defaultTarget, "defaultTarget"),
         ...(Object.keys(mergedPublicVars).length > 0 ? { publicVars: mergedPublicVars } : {}),
         ...(environmentFrontendId !== undefined ? { environmentFrontendId } : {}),
+        ...(backend ? { hasBackend: true } : {}),
         ...(parsedApplication === undefined ? {} : { application: parsedApplication }),
         targets: targetValues
             ? Object.fromEntries(Object.entries(targetValues).map(([name, value]) => (
@@ -1063,6 +1089,44 @@ export function registerDeployTools(
                     ...config.application, environmentId: options.environment || config.application.environmentId,
                 } : undefined;
             const legacyManifest = await hasProjectReleaseManifest(configRoot);
+            const useZeroDowntimeBackendSaga =
+                args.plan_only === true
+                || (config.hasBackend === true && !application?.id && args.assets_only !== true);
+            if (useZeroDowntimeBackendSaga && !legacyManifest) {
+                const runSaga = options.zeroDowntimeSaga ?? (async (sagaInput) => {
+                    const { executeProjectZeroDowntimeSaga } = await import("./graduation-tools");
+                    return executeProjectZeroDowntimeSaga({
+                        http,
+                        projectRef: sagaInput.projectRef,
+                        projectDir: sagaInput.configRoot,
+                        environment: sagaInput.environment,
+                        planOnly: sagaInput.planOnly,
+                        backendOnly: sagaInput.backendOnly,
+                        skipBuild: sagaInput.skipBuild,
+                        allowDestructive: sagaInput.allowDestructive,
+                        allowRemove: sagaInput.allowRemove,
+                        ...(sagaInput.smokePath ? { smokePath: sagaInput.smokePath } : {}),
+                        ...(sagaInput.apiSmokePath ? { apiSmokePath: sagaInput.apiSmokePath } : {}),
+                        skipSmoke: sagaInput.skipSmoke,
+                        json: sagaInput.json,
+                        environmentVariables: options.environmentVariables,
+                    });
+                });
+                return runSaga({
+                    projectRef,
+                    configRoot,
+                    environment: options.environment ?? null,
+                    planOnly: args.plan_only === true,
+                    backendOnly: args.backend === true,
+                    skipBuild: args.skip_build === true,
+                    allowDestructive: args.allow_destructive === true,
+                    allowRemove: args.allow_remove === true,
+                    ...(typeof args.smoke_path === "string" ? { smokePath: args.smoke_path } : {}),
+                    ...(typeof args.api_smoke_path === "string" ? { apiSmokePath: args.api_smoke_path } : {}),
+                    skipSmoke: args.skip_smoke === true,
+                    json: args.format === "json",
+                });
+            }
             const target = args.backend === true ? null : selectFrontendTarget(configRoot, config);
             const assetsOnly = args.assets_only === true || target !== null;
             if (assetsOnly) {

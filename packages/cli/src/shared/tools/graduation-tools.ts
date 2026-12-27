@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +15,8 @@ import {
     runShellBuildCommand,
 } from "./deploy-tools";
 import { collectFrontendManifest } from "./frontend-release-blobs";
+import { rollbackFrontendRelease } from "./frontend-release-control";
+import { deployFunctionManifest } from "./project-function-release";
 import {
     runHostedCompatPreflight,
     type HostedCompatBackendSchedule,
@@ -83,6 +86,23 @@ export interface DeployPlan {
         upload: "none" | "archive" | "unknown";
         state: "present" | "not_configured" | "unreadable";
     };
+    auto_rollback_eligible?: boolean;
+    plan_sha256?: string;
+}
+
+function canonicalizePlanJson(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalizePlanJson);
+    if (!value || typeof value !== "object") return value;
+    const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([key, item]) => key !== "plan_sha256" && item !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return Object.fromEntries(entries.map(([key, item]) => [key, canonicalizePlanJson(item)]));
+}
+
+export function computeDeployPlanSha256(plan: DeployPlan): string {
+    return createHash("sha256")
+        .update(JSON.stringify(canonicalizePlanJson(plan)), "utf8")
+        .digest("hex");
 }
 
 function stringList(value: unknown): string[] {
@@ -317,6 +337,8 @@ async function describeDeployPlan(input: {
                 : "unknown";
         }
     }
+    plan.auto_rollback_eligible = discovered.autoRollbackEligible ?? true;
+    plan.plan_sha256 = computeDeployPlanSha256(plan);
     return plan;
 }
 
@@ -909,8 +931,132 @@ async function convergeBackendSchedules(input: {
     }
 }
 
+interface PreDeployFunctionReleaseSnapshot {
+    activeReleaseId: string | null;
+    functions: Array<{ slug: string; version: string }>;
+}
+
+async function readPreDeployFunctionReleaseSnapshot(
+    http: HttpTransport,
+    projectRef: string,
+): Promise<PreDeployFunctionReleaseSnapshot | null> {
+    const res = await http
+        .get(`/v1/projects/${encodeURIComponent(projectRef)}/function-releases`, { maxJsonBytes: 256 * 1024 })
+        .catch(() => null);
+    const data = res?.ok ? record(res.data) : null;
+    if (!data || !Array.isArray(data.functions)) return null;
+    const functions: Array<{ slug: string; version: string }> = [];
+    for (const candidate of data.functions) {
+        const entry = record(candidate);
+        if (entry && typeof entry.slug === "string" && typeof entry.version === "string" && entry.slug && entry.version) {
+            functions.push({ slug: entry.slug, version: entry.version });
+        }
+    }
+    const activeReleaseId = typeof data.active_release_id === "string" ? data.active_release_id : null;
+    return { activeReleaseId, functions };
+}
+
+async function readPreDeployFrontendReleaseId(
+    http: HttpTransport,
+    projectRef: string,
+    deploymentId: string | undefined,
+): Promise<string | null> {
+    if (!deploymentId) return null;
+    const res = await http
+        .get(`/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments/${encodeURIComponent(deploymentId)}/active-release`, { maxJsonBytes: 256 * 1024 })
+        .catch(() => null);
+    const data = res?.ok ? record(res.data) : null;
+    const activeId = data?.["active_release_id"];
+    return typeof activeId === "string" && /^[0-9a-f]{64}$/.test(activeId) ? activeId : null;
+}
+
+interface SagaPointerRollbackReceipt {
+    triggered: boolean;
+    eligible: boolean;
+    frontend_rolled_back: boolean;
+    functions_rolled_back: boolean;
+    target_frontend_release_id: string | null;
+    target_function_release_id: string | null;
+    errors: string[];
+}
+
+async function attemptAutomaticPointerRollback(params: {
+    http: HttpTransport;
+    projectRef: string;
+    eligible: boolean;
+    beforeFunctions: PreDeployFunctionReleaseSnapshot | null;
+    functionsMutated: boolean;
+    frontendDeploymentId?: string;
+    beforeFrontendReleaseId: string | null;
+    afterFrontendReleaseId: string | null;
+}): Promise<SagaPointerRollbackReceipt> {
+    const receipt: SagaPointerRollbackReceipt = {
+        triggered: true,
+        eligible: params.eligible,
+        frontend_rolled_back: false,
+        functions_rolled_back: false,
+        target_frontend_release_id: params.beforeFrontendReleaseId,
+        target_function_release_id: params.beforeFunctions?.activeReleaseId ?? null,
+        errors: [],
+    };
+    if (!params.eligible) return receipt;
+
+    if (
+        params.frontendDeploymentId
+        && params.beforeFrontendReleaseId
+        && params.afterFrontendReleaseId
+        && params.beforeFrontendReleaseId !== params.afterFrontendReleaseId
+    ) {
+        try {
+            const rbRes = await rollbackFrontendRelease(
+                params.http,
+                params.projectRef,
+                params.frontendDeploymentId,
+                params.beforeFrontendReleaseId,
+            );
+            if (!rbRes.isError) {
+                receipt.frontend_rolled_back = true;
+            } else {
+                receipt.errors.push(rbRes.content.map((c) => c.text).join(" "));
+            }
+        } catch (err) {
+            receipt.errors.push(err instanceof Error ? err.message : String(err));
+        }
+    }
+
+    if (params.functionsMutated && params.beforeFunctions && params.beforeFunctions.functions.length > 0) {
+        try {
+            const currentStatus = await readPreDeployFunctionReleaseSnapshot(params.http, params.projectRef);
+            const expectedReleaseId = currentStatus?.activeReleaseId ?? null;
+            if (expectedReleaseId !== params.beforeFunctions.activeReleaseId) {
+                const rbFn = await params.http.postReleaseMutation(
+                    `/v1/projects/${encodeURIComponent(params.projectRef)}/function-releases`,
+                    {
+                        mutation_id: crypto.randomUUID(),
+                        expected_release_id: expectedReleaseId,
+                        allow_removed_functions: true,
+                        functions: params.beforeFunctions.functions
+                            .slice()
+                            .sort((a, b) => a.slug.localeCompare(b.slug)),
+                    },
+                    { timeoutMs: 2 * 60_000 },
+                );
+                if (rbFn.ok) {
+                    receipt.functions_rolled_back = true;
+                } else {
+                    receipt.errors.push(`function-releases rollback HTTP ${rbFn.status}`);
+                }
+            }
+        } catch (err) {
+            receipt.errors.push(err instanceof Error ? err.message : String(err));
+        }
+    }
+
+    return receipt;
+}
+
 async function runGraduationPipeline(input: {
-    mode: "preview" | "ship";
+    mode: "preview" | "ship" | "deploy";
     http: HttpTransport;
     targetRef: string;
     parentRef?: string;
@@ -921,6 +1067,8 @@ async function runGraduationPipeline(input: {
     skipBuild: boolean;
     skipFrontend: boolean;
     allowRemove: boolean;
+    allowDestructive?: boolean;
+    enforceExpandOnly?: boolean;
     smokePath: string;
     apiSmokePath?: string;
     skipSmoke: boolean;
@@ -932,13 +1080,33 @@ async function runGraduationPipeline(input: {
     applyStorage?: ToolInvocation;
     fetchFn: typeof fetch;
 }): Promise<Record<string, unknown>> {
+    const autoRollbackEligible =
+        input.allowDestructive === true ? false : (input.preflight.discovered.autoRollbackEligible ?? true);
+    if (
+        input.enforceExpandOnly === true
+        && input.allowDestructive !== true
+        && input.preflight.discovered.autoRollbackEligible === false
+    ) {
+        const rules = (input.preflight.discovered.destructiveDdlFindings ?? [])
+            .map((f) => `${f.file} [${f.ruleCode}]`)
+            .join(", ");
+        throw new Error(
+            `Zero-downtime deploy blocked destructive SQL migration(s): ${rules}. `
+            + "Split into Expand/Contract waves or pass --allow-destructive to disable automatic rollback.",
+        );
+    }
+
     const publicVars = await resolvePublicProjectBuildVars(
         input.http,
         input.targetRef,
-        ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+        ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY", "VITE_SUPABASE_PUBLISHABLE_KEY"],
     );
     const apiUrl = publicVars.VITE_SUPABASE_URL ?? null;
-    const anonKey = publicVars.VITE_SUPABASE_ANON_KEY ?? null;
+    const anonKey = publicVars.VITE_SUPABASE_PUBLISHABLE_KEY ?? publicVars.VITE_SUPABASE_ANON_KEY ?? null;
+    const beforeFunctionsSnapshot =
+        (input.preflight.discovered.functionsManaged && input.preflight.discovered.functionEntries.length > 0)
+            ? await readPreDeployFunctionReleaseSnapshot(input.http, input.targetRef)
+            : null;
 
     // 1. Push migrations if discovered
     let migrationsStatus: { pushed: boolean; count: number; output?: string } = {
@@ -1085,9 +1253,21 @@ async function runGraduationPipeline(input: {
             applySchedule: input.applySchedule,
         });
         if (!scheduleStatus.ok) {
+            const rollback = await attemptAutomaticPointerRollback({
+                http: input.http,
+                projectRef: input.targetRef,
+                eligible: autoRollbackEligible,
+                beforeFunctions: beforeFunctionsSnapshot,
+                functionsMutated: deployedFunctions.length > 0,
+                beforeFrontendReleaseId: null,
+                afterFrontendReleaseId: null,
+            });
             return {
                 ok: false,
-                phase: "schedules",
+                phase: rollback.functions_rolled_back ? "rolled_back" : "schedules",
+                rolled_back: rollback.functions_rolled_back,
+                auto_rollback_eligible: autoRollbackEligible,
+                rollback,
                 mode: input.mode,
                 ...(input.parentRef ? { parent_ref: input.parentRef } : {}),
                 target_ref: input.targetRef,
@@ -1119,6 +1299,7 @@ async function runGraduationPipeline(input: {
     }
 
     // 4. Build & publish frontend if discovered and not skipped
+    let beforeFrontendReleaseId: string | null = null;
     let frontendReceipt: {
         published: boolean;
         skipped?: boolean;
@@ -1140,6 +1321,11 @@ async function runGraduationPipeline(input: {
         const deployConfig = await readDeployConfig(input.projectDir, input.environment ?? undefined);
         if (deployConfig.environmentFrontendId !== null) {
             const frontendCfg = deployConfig.frontend;
+            beforeFrontendReleaseId = await readPreDeployFrontendReleaseId(
+                input.http,
+                input.targetRef,
+                frontendCfg?.id,
+            );
             const frontendRoot = frontendCfg?.root
                 ? resolve(input.projectDir, frontendCfg.root)
                 : input.preflight.discovered.frontendRoot
@@ -1176,7 +1362,7 @@ async function runGraduationPipeline(input: {
         }
     }
 
-    // 5. Smoke test
+    // 5. Smoke test + automatic pointer rollback when canary fails
     const smoke = await runHttpSmokeCheck({
         fetchFn: input.fetchFn,
         frontendUrl: frontendReceipt.deploymentUrl,
@@ -1187,8 +1373,29 @@ async function runGraduationPipeline(input: {
         skip: input.skipSmoke,
     });
 
+    let rollbackReceipt: SagaPointerRollbackReceipt | undefined;
+    if (!smoke.ok) {
+        rollbackReceipt = await attemptAutomaticPointerRollback({
+            http: input.http,
+            projectRef: input.targetRef,
+            eligible: autoRollbackEligible,
+            beforeFunctions: beforeFunctionsSnapshot,
+            functionsMutated: deployedFunctions.length > 0,
+            frontendDeploymentId: frontendReceipt.deploymentId,
+            beforeFrontendReleaseId,
+            afterFrontendReleaseId: frontendReceipt.releaseId,
+        });
+    }
+    const rolledBack = Boolean(
+        rollbackReceipt && (rollbackReceipt.frontend_rolled_back || rollbackReceipt.functions_rolled_back),
+    );
+
     return {
         ok: smoke.ok,
+        phase: smoke.ok ? "reconciled" : (rolledBack ? "rolled_back" : "rollback_required"),
+        rolled_back: rolledBack,
+        auto_rollback_eligible: autoRollbackEligible,
+        ...(rollbackReceipt ? { rollback: rollbackReceipt } : {}),
         mode: input.mode,
         ...(input.parentRef ? { parent_ref: input.parentRef } : {}),
         target_ref: input.targetRef,
@@ -1566,4 +1773,104 @@ export function registerGraduationTools(
             };
         },
     );
+}
+
+export async function executeProjectZeroDowntimeSaga(options: {
+    http: HttpTransport;
+    projectRef: string;
+    projectDir: string;
+    environment?: string | null;
+    planOnly: boolean;
+    backendOnly: boolean;
+    skipBuild: boolean;
+    allowDestructive: boolean;
+    allowRemove: boolean;
+    smokePath?: string;
+    apiSmokePath?: string;
+    skipSmoke: boolean;
+    json: boolean;
+    environmentVariables?: Readonly<Record<string, string>>;
+    pushMigrations?: ToolInvocation;
+    deployFunction?: ToolInvocation;
+    applySchedule?: ToolInvocation;
+    applyStorage?: ToolInvocation;
+    fetchFn?: typeof fetch;
+}): Promise<ToolResult> {
+    const fetchImpl = options.fetchFn ?? fetch;
+    const preflight = await runHostedCompatPreflight({
+        projectDir: options.projectDir,
+        environment: options.environment,
+        http: options.http,
+        projectRef: options.projectRef,
+        fetchFn: fetchImpl,
+    });
+    if (options.planOnly) {
+        const plan = await describeDeployPlan({
+            http: options.http,
+            projectDir: options.projectDir,
+            projectRef: options.projectRef,
+            environment: options.environment,
+            discovered: preflight.discovered,
+        });
+        return {
+            isError: !preflight.ok,
+            content: [{
+                type: "text",
+                text: options.json
+                    ? JSON.stringify({ ...preflight, plan, plan_sha256: plan.plan_sha256 }, null, 2)
+                    : formatPreflightReport(preflight) + formatDeployPlan(plan),
+            }],
+        };
+    }
+    if (!preflight.ok) {
+        return {
+            isError: true,
+            content: [{
+                type: "text",
+                text: options.json
+                    ? JSON.stringify({ ok: false, preflight }, null, 2)
+                    : formatPreflightReport(preflight),
+            }],
+        };
+    }
+
+    const defaultDeployFunction: ToolInvocation = (fnArgs) => {
+        const rec = isRecord(fnArgs) ? fnArgs : {};
+        if (rec.action === "deploy_manifest") {
+            return deployFunctionManifest(options.http, rec);
+        }
+        throw new Error("Edge Function deploy handler is unavailable in this CLI context");
+    };
+
+    const receipt = await runGraduationPipeline({
+        mode: "deploy",
+        http: options.http,
+        targetRef: options.projectRef,
+        projectDir: options.projectDir,
+        environment: options.environment,
+        preflight,
+        skipBuild: options.skipBuild,
+        skipFrontend: options.backendOnly,
+        allowRemove: options.allowRemove,
+        allowDestructive: options.allowDestructive,
+        enforceExpandOnly: true,
+        smokePath: options.smokePath && options.smokePath.trim() ? options.smokePath.trim() : "/",
+        ...(options.apiSmokePath && options.apiSmokePath.trim() ? { apiSmokePath: options.apiSmokePath.trim() } : {}),
+        skipSmoke: options.skipSmoke,
+        json: options.json,
+        environmentVariables: options.environmentVariables,
+        pushMigrations: options.pushMigrations,
+        deployFunction: options.deployFunction ?? defaultDeployFunction,
+        applySchedule: options.applySchedule,
+        applyStorage: options.applyStorage,
+        fetchFn: fetchImpl,
+    });
+
+    return {
+        isError: receipt.ok !== true,
+        content: [{
+            type: "text",
+            text: options.json ? JSON.stringify(receipt, null, 2) : formatGraduationReceiptText(receipt),
+        }],
+    };
 }

@@ -217,7 +217,7 @@ function extractPositionalCommandAndAction(args: readonly string[]): {
     };
 }
 
-function hasApplicationConfigInAncestors(startDir: string): boolean {
+function hasTsOrchestratedDeployConfigInAncestors(startDir: string, assetsOnly: boolean): boolean {
     if (process.env.SUPACLOUD_APPLICATION_ID?.trim()) {
         return true;
     }
@@ -232,16 +232,21 @@ function hasApplicationConfigInAncestors(startDir: string): boolean {
                 const parsed: unknown = JSON.parse(
                     filename.endsWith(".jsonc") ? stripJsoncComments(raw) : raw,
                 );
-                if (
-                    parsed !== null
-                    && typeof parsed === "object"
-                    && !Array.isArray(parsed)
-                    && "application" in parsed
-                    && parsed.application !== null
-                    && typeof parsed.application === "object"
-                    && !Array.isArray(parsed.application)
-                ) {
-                    return true;
+                if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+                    const hasApp =
+                        "application" in parsed
+                        && parsed.application !== null
+                        && typeof parsed.application === "object"
+                        && !Array.isArray(parsed.application);
+                    const hasBackend =
+                        !assetsOnly
+                        && "backend" in parsed
+                        && parsed.backend !== null
+                        && typeof parsed.backend === "object"
+                        && !Array.isArray(parsed.backend);
+                    if (hasApp || hasBackend) {
+                        return true;
+                    }
                 }
             } catch {
                 // Ignore malformed JSON here; main command parser surfaces detailed diagnostics.
@@ -291,12 +296,14 @@ export function isTsOwnedLocalProjectCliInvocation(
     }
     if (command === "deploy") {
         if (action === "init") return true;
+        if (args.some((a) => a === "--plan-only" || a === "--plan_only")) return true;
         const hasTargetFlag = args.some((a) => a === "--target" || a.startsWith("--target="));
         if (hasTargetFlag) return false;
+        const assetsOnly = args.some((a) => a === "--assets-only" || a === "--assets_only");
         const targetRoot = explicitRoot
             ? (isAbsolute(explicitRoot) ? explicitRoot : resolve(cwd, explicitRoot))
             : cwd;
-        return hasApplicationConfigInAncestors(targetRoot);
+        return hasTsOrchestratedDeployConfigInAncestors(targetRoot, assetsOnly);
     }
     return false;
 }
