@@ -89,9 +89,9 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  build-rust-ops:
+  compile-rust-ops-amd64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -101,31 +101,36 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl
 
-      - name: Ensure requested targets on pinned rust-toolchain.toml
+      - name: Ensure requested target on pinned rust-toolchain.toml
         run: |
           rustup show active-toolchain
-          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            rustup target add "$target"
-          done
+          rustup target add x86_64-unknown-linux-musl
 
-      - name: Install Linux cross tooling, Zig, cargo-zigbuild, and zstd
+      - name: Install Linux cross tooling, Zig, cargo-zigbuild, and protoc
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
-          sudo apt-get install -y binutils zstd protobuf-compiler
+          sudo apt-get install -y binutils protobuf-compiler
           bash scripts/ci/install_zigbuild.sh
+
+      - name: Restore amd64 musl cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-ops-musl-amd64
+          cache-on-failure: true
 
       - name: Sync Cargo.lock with the release package version
         run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
 
-      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64, static musl)
+      - name: Build amd64 Linux multicall release binary (static musl)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
         run: |
-          mkdir -p release-assets stage-amd64 stage-arm64
+          mkdir -p stage-amd64
           OUT_DIR=stage-amd64 \
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
@@ -133,6 +138,59 @@ jobs:
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             bash scripts/build_supacloud_rust_ops.sh
+          bash scripts/check_glibc_baseline.sh --require-static --max-glibc 2.28 \
+            stage-amd64/supacloud-platformd-linux-amd64
+
+      - name: Upload staged amd64 binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-ops-stage-amd64
+          path: stage-amd64/supacloud-platformd-linux-amd64
+          retention-days: 1
+          if-no-files-found: error
+
+  compile-rust-ops-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Ensure requested target on pinned rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: Install Linux cross tooling, Zig, cargo-zigbuild, and protoc
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y binutils protobuf-compiler
+          bash scripts/ci/install_zigbuild.sh
+
+      - name: Restore arm64 musl cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-ops-musl-arm64
+          cache-on-failure: true
+
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Build arm64 Linux multicall release binary (static musl)
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
+        run: |
+          mkdir -p stage-arm64
           OUT_DIR=stage-arm64 \
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
@@ -140,11 +198,57 @@ jobs:
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             bash scripts/build_supacloud_rust_ops.sh
+          bash scripts/check_glibc_baseline.sh --require-static --max-glibc 2.28 \
+            stage-arm64/supacloud-platformd-linux-arm64
+
+      - name: Upload staged arm64 binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-ops-stage-arm64
+          path: stage-arm64/supacloud-platformd-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  build-rust-ops:
+    needs: [compile-rust-ops-amd64, compile-rust-ops-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install binutils and zstd
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y binutils zstd
+
+      - name: Download staged amd64 binary
+        uses: actions/download-artifact@v8
+        with:
+          name: rust-ops-stage-amd64
+          path: stage-amd64
+
+      - name: Download staged arm64 binary
+        uses: actions/download-artifact@v8
+        with:
+          name: rust-ops-stage-arm64
+          path: stage-arm64
+
+      - name: Assemble dual-arch Linux multicall release bundles (amd64 + arm64, static musl)
+        run: |
+          chmod 0755 \
+            stage-amd64/supacloud-platformd-linux-amd64 \
+            stage-arm64/supacloud-platformd-linux-arm64
 
           bash scripts/check_glibc_baseline.sh --require-static --max-glibc 2.28 \
             stage-amd64/supacloud-platformd-linux-amd64 \
             stage-arm64/supacloud-platformd-linux-arm64
 
+          mkdir -p release-assets
           cp stage-amd64/supacloud-platformd-linux-amd64 release-assets/
           cp stage-arm64/supacloud-platformd-linux-arm64 release-assets/
           for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor supacloud-jit-gateway; do
