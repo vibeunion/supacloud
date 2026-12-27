@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.77.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.1...web-console-v0.77.2) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **gateway,security,control-bff,ops:** retire x-project-ref, legacy /v1/storage & /database/sql, runtime enc:v1, and gate HS256 API keys ([#3602](https://github.com/vibeunion/supacloud/issues/3602)) ([a1eedb6](https://github.com/vibeunion/supacloud/commit/a1eedb61eb4466e4dfd15094cd1e5bb421657d63))
+
 ## [0.77.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.0...web-console-v0.77.1) (2026-12-27)
 
 

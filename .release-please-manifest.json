@@ -1,11 +1,11 @@
 {
-  "packages/web-console": "0.77.1",
-  "packages/edge-runtime": "0.54.1",
+  "packages/web-console": "0.77.2",
+  "packages/edge-runtime": "0.54.2",
   "packages/query": "0.12.1",
   "packages/supacloud-js": "0.58.1",
-  "packages/cli": "0.161.1",
+  "packages/cli": "0.161.2",
   "packages/admin": "0.45.1",
-  "packages/supacloud": "0.26.0",
+  "packages/supacloud": "0.26.1",
   "packages/function-adapter": "0.13.0",
   "packages/contracts": "0.20.0",
   "packages/commands": "0.21.0",
@@ -20,5 +20,5 @@
   "packages/approval": "0.6.0",
   "packages/worker": "0.8.0",
   "packages/host": "0.12.0",
-  "crates/platformd": "0.173.0"
+  "crates/platformd": "0.173.1"
 }
