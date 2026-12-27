@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.107.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.107.1...compiler-v0.107.2) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **rust,cli,contracts,compiler,opsd:** converge Rust-TS boundaries, CLI routing, and golden contract vectors ([#3606](https://github.com/vibeunion/supacloud/issues/3606)) ([012e5dc](https://github.com/vibeunion/supacloud/commit/012e5dcb8e5d019ce4c4a35f1248ec31d4dd4f43))
+
 ## [0.107.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.107.0...compiler-v0.107.1) (2026-12-27)
 
 
