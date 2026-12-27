@@ -3702,7 +3702,7 @@ install_management_api() {
         abort_management_install_transaction "$management_transaction_dir" "$management_service_was_active" false 1
     fi
 
-    // 6. Execute database migration via supacloud binary itself. Older
+    # 6. Execute database migration via supacloud binary itself. Older
     # installations derived enc:v1 from MASTER_TOKEN; pass previous runtime key
     # (or legacy MASTER_TOKEN fallback) so init-db rewraps any enc:v1 rows to enc:v2.
     log_info "Initializing metadata database schema..."
