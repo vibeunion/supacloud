@@ -3478,7 +3478,6 @@ install_management_api() {
     if [[ -f "$MANAGEMENT_ENV_FILE" || -f "$MASTER_TOKEN_FILE" ]]; then
         existing_runtime_state="true"
     fi
-    local explicit_runtime_encryption_key="${SECRETS_ENCRYPTION_KEY:-}"
 
     # 3. Generate management credentials
     MASTER_TOKEN=$(supacloud_stable_secret "$MASTER_TOKEN_FILE" MASTER_TOKEN "$(openssl rand -hex 32)")
@@ -3707,13 +3706,26 @@ install_management_api() {
     # (or legacy MASTER_TOKEN fallback) so init-db rewraps any enc:v1 rows to enc:v2.
     log_info "Initializing metadata database schema..."
     local init_db_prev_key=""
+    local init_db_url="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta"
     if [[ -n "$existing_runtime_encryption_key" && "$existing_runtime_encryption_key" != "$SECRETS_ENCRYPTION_KEY" ]]; then
         init_db_prev_key="$existing_runtime_encryption_key"
     elif [[ -z "$existing_runtime_encryption_key" && "${#MASTER_TOKEN}" -ge 32 && "$MASTER_TOKEN" != "$SECRETS_ENCRYPTION_KEY" ]]; then
         init_db_prev_key="$MASTER_TOKEN"
     fi
+    # init-db rewraps v1 only. Never discard the old key with existing v2 data.
+    if [[ "$existing_runtime_state" == "true" && -n "$init_db_prev_key" ]]; then
+        local envelope_report
+        if ! envelope_report=$(DATABASE_URL="$init_db_url" \
+            SECRETS_ENCRYPTION_KEY="$SECRETS_ENCRYPTION_KEY" \
+            SECRETS_ENCRYPTION_KEY_PREVIOUS="$init_db_prev_key" \
+            "$staged_management_binary" migrate-secret-envelopes --dry-run --json) ||
+            ! jq -se 'length == 1 and .[0].total_failed == 0 and .[0].total_already_v2 == 0' <<<"$envelope_report" >/dev/null; then
+            log_error "Cannot rotate SECRETS_ENCRYPTION_KEY during installation: existing v2 secrets or failed verification. Keep the current key and rotate separately."
+            abort_management_install_transaction "$management_transaction_dir" "$management_service_was_active" false 1
+        fi
+    fi
     local init_db_status=0
-    DATABASE_URL="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta" \
+    DATABASE_URL="$init_db_url" \
     SECRETS_ENCRYPTION_KEY="$SECRETS_ENCRYPTION_KEY" \
     SECRETS_ENCRYPTION_KEY_PREVIOUS="$init_db_prev_key" \
     MASTER_TOKEN="$MASTER_TOKEN" \

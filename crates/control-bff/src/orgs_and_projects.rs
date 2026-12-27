@@ -1217,8 +1217,15 @@ pub async fn upsert_control_secret(
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
     };
     if let Some(ref pool) = state.meta_pool {
-        if let Ok(client) = pool.inner().get().await {
-            let _ = client
+        let Ok(client) = pool.inner().get().await else {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CONTROL_PLANE_DATABASE_UNAVAILABLE",
+                "Control-plane database unavailable",
+            );
+        };
+        if !matches!(
+            client
                 .execute(
                     "INSERT INTO public.project_control_secrets (project_ref, scope, name, value_encrypted, updated_at)
                      VALUES ($1, $2, $3, $4, NOW())
@@ -1226,7 +1233,14 @@ pub async fn upsert_control_secret(
                      DO UPDATE SET value_encrypted = EXCLUDED.value_encrypted, updated_at = NOW()",
                     &[&project_ref, &body.scope, &body.name, &enc],
                 )
-                .await;
+                .await,
+            Ok(1)
+        ) {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "CONTROL_SECRET_WRITE_FAILED",
+                "Failed to persist control secret",
+            );
         }
     }
     state
@@ -1448,6 +1462,52 @@ pub async fn build_offline_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn control_secret_write_does_not_fall_back_to_memory_on_database_failure() {
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, MetaDbPool, StudioSessionManager,
+        };
+
+        let pool = MetaDbPool::connect_lazy("postgresql://localhost/test", 1).unwrap();
+        pool.inner().close();
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-secret-token".to_owned()),
+            StudioSessionManager::new(Arc::new(InMemoryStudioSessionStore::new()), "admin", "test"),
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            Some(pool),
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef",
+            "edge-runtime",
+            "",
+            "",
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer master-secret-token".parse().unwrap(),
+        );
+        let response = upsert_control_secret(
+            State(Arc::clone(&state)),
+            Path("projapp".to_owned()),
+            Method::POST,
+            "/v1/projects/projapp/control-secrets".parse().unwrap(),
+            headers,
+            Json(UpsertControlSecretRequest {
+                scope: "webhook".to_owned(),
+                name: "signing_key".to_owned(),
+                value: "test-value".to_owned(),
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(state.mem.lock().control_secrets.is_empty());
+    }
 
     #[test]
     fn function_secret_prefix_matches_legacy_route_contract() {

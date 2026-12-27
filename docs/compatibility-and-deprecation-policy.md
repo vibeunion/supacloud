@@ -82,3 +82,11 @@ supacloud-compiler check --strict-deprecations
 - Former `POST /v1/projects/{ref}/database/sql` (& `/database/sql/{query_id}/cancel`) -> retired (`410 LEGACY_DATABASE_SQL_RETIRED` with RFC `Deprecation`/`Link`/`Warning` headers); use canonical `POST /v1/projects/{ref}/database/query` (& `/database/query/{query_id}/cancel`) with explicit `mode: "read" | "migration" | "admin"`.
 - Former `x-project-ref` internal routing header -> retired across `pingap-edge` and internal Rust/Bun gateways in favor of canonical `x-supacloud-project-ref` (external `x-project-ref` remains stripped on ingress forgery blocklists).
 - Former `enc:v1:` AES-256-GCM secret envelope -> automatically re-encrypted idempotently to `enc:v2:` HKDF-SHA256 + table/column/row AAD during `supacloud-meta-db init-db` (and `supacloud-platformd migrate-secret-envelopes --apply`); runtime secret resolvers enforce `enc:v2:` exclusively (`LegacyV1Retired`).
+
+### Host upgrade prerequisite
+
+`install.sh` runs `--init-db`. Keep `SECRETS_ENCRYPTION_KEY` unchanged if any `enc:v2:` data exists: the installer migrates `enc:v1:` but does not rotate existing `enc:v2:` records.
+
+Native online and offline `upgrade` instead run the staged binary's read-only `migrate-secret-envelopes --verify` before activation. Older upgrade runners lack this guard. Before using one, run the **target** binary's verifier manually with the service database, encryption and KMS environment.
+
+If `enc:v1:` remains, quiesce writers and back up both the control-plane database and `AI_GATEWAY_STATE_DIR` (default `/var/lib/supacloud/ai-gateway`). Use the target binary with the same environment to run `migrate-secret-envelopes --dry-run`, then `--apply` and `--verify`. Keep writers stopped until cutover. Resolve any decryption errors before proceeding.

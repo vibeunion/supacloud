@@ -107,18 +107,18 @@ pub fn parse_migrate_secret_envelopes_args(
         }
     }
 
-    let resolved_ai_dir = ai_gateway_dir.or_else(|| {
+    let resolved_ai_dir = ai_gateway_dir.unwrap_or_else(|| {
         std::env::var("AI_GATEWAY_STATE_DIR")
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("/var/lib/supacloud/ai-gateway"))
     });
 
     Ok(SecretEnvelopeMigrationArgs {
         mode: mode.unwrap_or(MigrationMode::DryRun),
-        ai_gateway_dir: resolved_ai_dir,
+        ai_gateway_dir: Some(resolved_ai_dir),
         skip_db,
         json_output,
     })
@@ -410,16 +410,18 @@ fn migrate_ai_gateway_dir_inner(
     stats: &mut TargetEnvelopeStats,
     errors: &mut Vec<String>,
 ) -> Result<(), String> {
-    if !dir.exists() {
+    if !dir.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("failed to read ai-gateway dir {}: {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-        .collect();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            paths.push(path);
+        }
+    }
     paths.sort();
 
     for path in paths {
@@ -428,9 +430,8 @@ fn migrate_ai_gateway_dir_inner(
         };
         let raw = fs::read_to_string(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
+        let mut doc = serde_json::from_str::<Value>(&raw)
+            .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
         let failed_before = stats.failed;
         let mut mutated = false;
 
