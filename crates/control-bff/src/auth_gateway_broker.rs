@@ -1401,7 +1401,10 @@ pub async fn proxy_auth_v1(
     };
 
     let explicit_ref = first_header_token(&headers, "x-supacloud-project-ref")
-        .or_else(|| first_header_token(&headers, "x-supabase-project"))
+        .filter(|s| !s.starts_with('_'))
+        .or_else(|| {
+            first_header_token(&headers, "x-supabase-project").filter(|s| !s.starts_with('_'))
+        })
         .or_else(|| extract_host_project_ref(&headers, &uri));
 
     let raw_apikey = first_header_token(&headers, "apikey");

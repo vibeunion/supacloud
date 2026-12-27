@@ -22,9 +22,6 @@ pub fn canonical_storage_successor_path(legacy_path: &str) -> String {
     if let Some(job_id) = legacy_path.strip_prefix("/v1/storage/migrate/") {
         return format!("/v1/platform/storage/migrate/{job_id}");
     }
-    if let Some(op) = legacy_path.strip_prefix("/v1/storage/vector/") {
-        return format!("/v1/projects/{{project_ref}}/storage/vector/{op}");
-    }
     if let Some(rest) = legacy_path.strip_prefix("/v1/storage/") {
         if let Some((project_ref, tail)) = rest.split_once('/') {
             let pref = project_ref.trim();

@@ -1,5 +1,14 @@
+import { timingSafeEqual } from "node:crypto";
 import { createLocalJWKSet, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
 import { allowsLegacyApiKeys } from "./tenant-env";
+
+function constantTimeTokenEquals(actual: string, expected: string | undefined): boolean {
+  if (!actual || !expected) return false;
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.byteLength !== expectedBuf.byteLength) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
 
 export const VERIFIED_JWT_SUB_HEADER = "x-supacloud-jwt-sub";
 
@@ -257,10 +266,18 @@ function projectKeySource(
   secrets: EdgeRuntimeProjectSecrets,
   token: string,
 ): "anon_key" | "service_role_key" | null {
-  if (token.startsWith("sb_publishable_") && token === secrets.publishableKey) return "anon_key";
-  if (token.startsWith("sb_secret_") && token === secrets.secretKey) return "service_role_key";
+  if (token.startsWith("sb_publishable_") && constantTimeTokenEquals(token, secrets.publishableKey)) {
+    return "anon_key";
+  }
+  if (token.startsWith("sb_secret_") && constantTimeTokenEquals(token, secrets.secretKey)) {
+    return "service_role_key";
+  }
   if (secrets.legacyApiKeysEnabled === false || !token) return null;
-  const role = token === secrets.anonKey ? "anon" : token === secrets.serviceRoleKey ? "service_role" : null;
+  const role = constantTimeTokenEquals(token, secrets.anonKey)
+    ? "anon"
+    : constantTimeTokenEquals(token, secrets.serviceRoleKey)
+    ? "service_role"
+    : null;
   if (!role) return null;
   // Only inspect claims after exact project-key equality. Non-JWT local
   // development keys have no embedded lifetime.

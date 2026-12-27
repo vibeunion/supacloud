@@ -5,13 +5,11 @@ use crate::server::DataGatewayState;
 use crate::storage_engine::{
     legacy_bucket_item, legacy_create_bucket, legacy_default_buckets, legacy_delete_file,
     legacy_delete_filename, legacy_download_file, legacy_get_migration, legacy_list_buckets,
-    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_render_public_image,
-    legacy_start_migration, legacy_storage_status, legacy_transform_object, legacy_upload_file,
-    legacy_vector_operation,
+    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_start_migration,
+    legacy_storage_status, legacy_transform_object, legacy_upload_file, legacy_vector_operation,
 };
-use axum::extract::{DefaultBodyLimit, Request};
-use axum::http::{HeaderValue, StatusCode};
-use axum::middleware::{from_fn, Next};
+use axum::extract::DefaultBodyLimit;
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -92,8 +90,8 @@ pub(crate) fn retired_legacy_v1_storage_gateway_response(legacy_path: &str) -> R
     resp
 }
 
-pub(crate) async fn enforce_legacy_v1_storage_governance(req: Request, _next: Next) -> Response {
-    retired_legacy_v1_storage_gateway_response(req.uri().path())
+pub(crate) async fn retired_legacy_v1_storage_tombstone(uri: Uri) -> Response {
+    retired_legacy_v1_storage_gateway_response(uri.path())
 }
 
 pub fn legacy_storage_compat_routes(
@@ -158,54 +156,69 @@ pub fn legacy_storage_compat_routes(
         );
 
     let legacy_governed = Router::new()
-        .route("/v1/storage/status", get(legacy_storage_status))
-        .route("/v1/storage/default/buckets", get(legacy_default_buckets))
+        .route(
+            "/v1/storage/status",
+            get(retired_legacy_v1_storage_tombstone),
+        )
+        .route(
+            "/v1/storage/default/buckets",
+            get(retired_legacy_v1_storage_tombstone),
+        )
         .route(
             "/v1/storage/{project_ref}/buckets",
-            get(legacy_list_buckets).post(legacy_create_bucket),
+            get(retired_legacy_v1_storage_tombstone).post(retired_legacy_v1_storage_tombstone),
+        )
+        .route(
+            "/v1/storage/{project_ref}/buckets/{bucket}",
+            get(retired_legacy_v1_storage_tombstone)
+                .put(retired_legacy_v1_storage_tombstone)
+                .patch(retired_legacy_v1_storage_tombstone)
+                .delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files",
-            get(legacy_list_files),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/content",
-            get(legacy_download_file).delete(legacy_delete_file),
+            get(retired_legacy_v1_storage_tombstone).delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/public-url",
-            get(legacy_public_url),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/preview",
-            post(legacy_preview_file),
+            post(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/{filename}",
-            delete(legacy_delete_filename),
+            delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/upload",
-            post(legacy_upload_file).layer(DefaultBodyLimit::disable()),
+            post(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/render/image/public/{bucket}/{*key}",
-            get(legacy_render_public_image),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/{operation}/{bucket}/{*key}",
-            get(legacy_transform_object),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/migrate",
-            post(legacy_start_migration).layer(DefaultBodyLimit::disable()),
+            post(retired_legacy_v1_storage_tombstone),
         )
-        .route("/v1/storage/migrate/{job_id}", get(legacy_get_migration))
+        .route(
+            "/v1/storage/migrate/{job_id}",
+            get(retired_legacy_v1_storage_tombstone),
+        )
         .route(
             "/v1/storage/{project_ref}/vector/{operation}",
-            post(legacy_vector_operation).layer(DefaultBodyLimit::disable()),
-        )
-        .layer(from_fn(enforce_legacy_v1_storage_governance));
+            post(retired_legacy_v1_storage_tombstone),
+        );
 
     router.merge(canonical).merge(legacy_governed)
 }

@@ -1,16 +1,74 @@
 use dashmap::DashMap;
 use jsonwebtoken::jwk::JwkSet;
+use parking_lot::Mutex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use supacloud_runtime_core::jwt::{
     claims_match_project_ref, UnifiedJwtVerifier, VerifiedJwtClaims,
 };
 use supacloud_runtime_core::security::constant_time_str_eq;
+
+type RealtimeLegacyUsageKey = (String, String);
+static REALTIME_LEGACY_API_KEY_USES: LazyLock<Mutex<BTreeMap<RealtimeLegacyUsageKey, u64>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn record_realtime_legacy_api_key_use(project_ref: &str, role: &str) {
+    let pref = project_ref.trim();
+    let role_trimmed = role.trim();
+    if pref.is_empty() || role_trimmed.is_empty() {
+        return;
+    }
+    let mut guard = REALTIME_LEGACY_API_KEY_USES.lock();
+    let count = guard
+        .entry((pref.to_owned(), role_trimmed.to_owned()))
+        .or_insert(0);
+    *count = count.saturating_add(1);
+}
+
+fn escape_prom_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn render_realtime_legacy_api_key_uses_prometheus() -> String {
+    let snapshot: Vec<(RealtimeLegacyUsageKey, u64)> = {
+        let guard = REALTIME_LEGACY_API_KEY_USES.lock();
+        guard
+            .iter()
+            .filter(|(_, c)| **c > 0)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
+    };
+    if snapshot.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(256 + snapshot.len() * 96);
+    out.push_str(
+        "# HELP supacloud_legacy_api_key_uses_total Authenticated requests still using legacy HS256 anon or service_role project API keys.\n",
+    );
+    out.push_str("# TYPE supacloud_legacy_api_key_uses_total counter\n");
+    for ((project_ref, role), count) in snapshot {
+        out.push_str(&format!(
+            "supacloud_legacy_api_key_uses_total{{project_ref=\"{}\",role=\"{}\",surface=\"realtime_gateway\"}} {count}\n",
+            escape_prom_label(&project_ref),
+            escape_prom_label(&role),
+        ));
+    }
+    out
+}
 
 pub type JwtClaims = VerifiedJwtClaims;
 
@@ -363,14 +421,16 @@ impl TenantRegistry {
             }
             if let Some(role) = classify_legacy_static_project_role(&claims) {
                 let live = read_live_tenant_env_material(tenant_ref);
-                let effective_legacy_enabled =
-                    tenant.legacy_api_keys_enabled && live.legacy_api_keys_enabled.unwrap_or(true);
+                let effective_legacy_enabled = live
+                    .legacy_api_keys_enabled
+                    .unwrap_or(tenant.legacy_api_keys_enabled);
                 if !effective_legacy_enabled {
                     return None;
                 }
                 if !matches_optional_registered_legacy_key(trimmed, role, tenant, &live) {
                     return None;
                 }
+                record_realtime_legacy_api_key_use(tenant_ref, role);
                 metrics::counter!(
                     "supacloud_legacy_api_key_uses_total",
                     "project_ref" => tenant_ref.to_owned(),
@@ -442,12 +502,10 @@ fn read_live_tenant_env_material(project_ref: &str) -> LiveTenantEnvMaterial {
     {
         return LiveTenantEnvMaterial::default();
     }
-    let Some(dir) = std::env::var_os("TENANT_CONFIG_DIR")
+    let dir = std::env::var_os("TENANT_CONFIG_DIR")
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
         .map(PathBuf::from)
-    else {
-        return LiveTenantEnvMaterial::default();
-    };
+        .unwrap_or_else(|| PathBuf::from("/etc/supabase/tenants"));
     let Ok(content) = std::fs::read_to_string(dir.join(format!("{project_ref}.env"))) else {
         return LiveTenantEnvMaterial::default();
     };

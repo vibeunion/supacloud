@@ -1411,10 +1411,13 @@ async function getProjectSecrets(
     }[];
     const detail = (await detailRes.json()) as {
       jwt_secret?: string;
-      config?: { auth?: {
-        oauth_server?: { jwt_jwks?: unknown };
-        third_party_auth?: unknown;
-      } };
+      config?: {
+        legacy_api_keys_enabled?: boolean;
+        auth?: {
+          oauth_server?: { jwt_jwks?: unknown };
+          third_party_auth?: unknown;
+        };
+      };
     };
     const authRuntime = (await authRuntimeRes.json()) as {
       mode?: "local" | "owner" | "shared";
@@ -1423,12 +1426,16 @@ async function getProjectSecrets(
       console.warn(`[verifyJwt] Refusing local fallback secrets for SupAuth dependent ${projectRef}`);
       return null;
     }
+    const effectiveLegacyApiKeysEnabled =
+      typeof detail.config?.legacy_api_keys_enabled === "boolean"
+        ? detail.config.legacy_api_keys_enabled
+        : legacyApiKeysEnabled;
 
     return {
       projectRef,
       publishableKey: keysArray?.find?.((k) => k.name === "publishable")?.api_key || "",
       secretKey: keysArray?.find?.((k) => k.name === "secret")?.api_key || "",
-      legacyApiKeysEnabled,
+      legacyApiKeysEnabled: effectiveLegacyApiKeysEnabled,
       anonKey: keysArray?.find?.((k) => k.name === "anon")?.api_key || "",
       serviceRoleKey:
         keysArray?.find?.((k) => k.name === "service_role")?.api_key || "",

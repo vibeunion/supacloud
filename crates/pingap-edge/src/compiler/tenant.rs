@@ -440,11 +440,7 @@ pub(super) fn compile_tenant_project(
             let _ = sroute.disable_compression;
 
             let headers = if sroute.preserve_host_header {
-                vec![
-                    "Host: $host".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]
+                super::standard_proxy_headers("$host", ref_id, "$host")
             } else {
                 fn_headers.clone()
             };

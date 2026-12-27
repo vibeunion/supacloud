@@ -37,7 +37,7 @@ Options:
   --write                Apply codemod edits to disk (preview / dry-run by default)
   --from-version <ver>   Optional source-format checkpoint start (e.g. 0.11.0)
   --to-version <ver>     Optional source-format checkpoint end (e.g. 0.15.0)
-  --runtime-checklist    Print P2 zero-usage runtime retirement checklist (Edge Epoch, Storage, API keys, Secrets)
+  --runtime-checklist    Print runtime direct-cutover & safety precondition checklist (Edge Epoch, Storage, API keys, Secrets)
   --json                 Print machine-readable JSON output
   --help, -h             Show this help`);
       process.exit(0);
@@ -82,7 +82,7 @@ function runtimeChecklistLines(): string[] {
     "  3. Retired Edge Runtime Compat Epoch (compat_epoch=1):",
     "     - worker-supervisor enforces min_compat_epoch >= 2 (COMPAT_EPOCH_RETIRED / HTTP 503 for compat_epoch < 2).",
     "  4. Retired Secret Envelope v1 (enc:v1: -> enc:v2:):",
-    "     - supacloud-meta-db init-db (and supacloud-ops-tooling migrate-secret-envelopes --apply) idempotently re-encrypts enc:v1: rows to enc:v2: with HKDF+AAD; runtime decryption accepts enc:v2: only.",
+    "     - supacloud-meta-db init-db (and supacloud-platformd migrate-secret-envelopes --apply) idempotently re-encrypts enc:v1: rows to enc:v2: with HKDF+AAD; runtime decryption accepts enc:v2: only.",
     "  5. Retired /v1/storage/* Non-S3 Prefix & POST /v1/projects/{ref}/database/sql:",
     "     - Non-S3 /v1/storage/* returns 410 LEGACY_STORAGE_PREFIX_RETIRED with Link successor headers (/v1/projects/{ref}/storage/*, /v1/platform/storage/*, /storage/v1/*); S3 protocol /v1/storage/{ref}/s3/* stays active.",
     "     - POST /v1/projects/{ref}/database/sql (& /cancel) returns 410 LEGACY_DATABASE_SQL_RETIRED; use POST /v1/projects/{ref}/database/query with explicit mode (read | migration | admin).",

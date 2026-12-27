@@ -440,9 +440,29 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
         .unwrap_or(default_rt)
         .trim_end_matches('/')
         .to_owned();
+    let control_token = std::env::var("REALTIME_CONTROL_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let secret = std::env::var("REALTIME_API_SECRET")
         .or_else(|_| std::env::var("JWT_SECRET"))
-        .map_err(|_| "REALTIME_API_SECRET or JWT_SECRET is required".to_owned())?;
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let token = if let Some(ctrl) = control_token {
+        ctrl
+    } else if let Some(ref sec) = secret {
+        sign_realtime_admin_jwt(sec)
+    } else {
+        return Err(
+            "REALTIME_CONTROL_TOKEN (or REALTIME_API_SECRET / JWT_SECRET) is required".to_owned(),
+        );
+    };
+    let enc_key = std::env::var("SECRETS_ENCRYPTION_KEY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 32);
+    let prev_enc_key = supacloud_runtime_core::security::previous_secrets_encryption_key_from_env();
 
     let (client, conn) = tokio_postgres::connect(&dsn, NoTls)
         .await
@@ -453,7 +473,9 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
 
     let rows = client
         .query(
-            "SELECT ref, db_name, db_user, db_password, jwt_secret,
+            "SELECT ref, db_name, db_user,
+                    db_password, db_password_encrypted,
+                    jwt_secret, jwt_secret_encrypted,
                     publishable_key, secret_key_hash, anon_key_hash, service_role_key_hash,
                     COALESCE(config, '{}'::jsonb) AS config
              FROM projects
@@ -470,14 +492,29 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"));
-    let token = sign_realtime_admin_jwt(&secret);
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
 
+    let decrypt_col = |enc_opt: Option<String>| -> Option<String> {
+        let raw = enc_opt.filter(|s| !s.trim().is_empty())?;
+        let key = enc_key.as_deref()?;
+        supacloud_runtime_core::security::decrypt_secret_envelope_v2_only(
+            raw.trim(),
+            key,
+            prev_enc_key.as_deref(),
+            None,
+        )
+        .ok()
+        .filter(|s| !s.is_empty())
+    };
+
     for row in rows {
         let project_ref: String = row.get("ref");
+        let tenant_env =
+            supacloud_fs_authority::tenant_env::read_tenant_env(&tenants_dir, &project_ref)
+                .unwrap_or_default();
         let db_name = row
             .get::<_, Option<String>>("db_name")
             .filter(|s| !s.is_empty())
@@ -486,19 +523,44 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
             .get::<_, Option<String>>("db_user")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("role_{project_ref}"));
-        let Some(db_password) = row
-            .get::<_, Option<String>>("db_password")
-            .filter(|s| !s.is_empty())
-        else {
+        let db_password = decrypt_col(row.get::<_, Option<String>>("db_password_encrypted"))
+            .or_else(|| {
+                row.get::<_, Option<String>>("db_password")
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                tenant_env
+                    .get("DB_PASSWORD")
+                    .or_else(|| tenant_env.get("PGPASSWORD"))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(db_password) = db_password else {
             continue;
         };
-        let jwt_secret = row
-            .get::<_, Option<String>>("jwt_secret")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| secret.clone());
+        let jwt_secret = decrypt_col(row.get::<_, Option<String>>("jwt_secret_encrypted"))
+            .or_else(|| {
+                row.get::<_, Option<String>>("jwt_secret")
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                tenant_env
+                    .get("JWT_SECRET")
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(jwt_secret) = jwt_secret else {
+            continue;
+        };
         let publishable_key = row
             .get::<_, Option<String>>("publishable_key")
-            .filter(|s| !s.trim().is_empty());
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                tenant_env
+                    .get("SUPABASE_PUBLISHABLE_KEY")
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
         let secret_key_hash = row
             .get::<_, Option<String>>("secret_key_hash")
             .filter(|s| !s.trim().is_empty());
@@ -509,9 +571,6 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
             .get::<_, Option<String>>("service_role_key_hash")
             .filter(|s| !s.trim().is_empty());
         let config: serde_json::Value = row.get("config");
-        let tenant_env =
-            supacloud_fs_authority::tenant_env::read_tenant_env(&tenants_dir, &project_ref)
-                .unwrap_or_default();
         let legacy_enabled = if tenant_env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED") {
             supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&tenant_env)
         } else {

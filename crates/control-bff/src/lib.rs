@@ -1039,31 +1039,31 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/transform/bytes",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/meta",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/page/{page}",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/pages",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/meta",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frame",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frames",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/status",
@@ -1077,6 +1077,13 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/storage/{project_ref}/buckets",
             get(auth_and_functions::proxy_storage_management_compat)
                 .post(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
+            "/v1/storage/{project_ref}/buckets/{bucket}",
+            get(auth_and_functions::proxy_storage_management_compat)
+                .put(auth_and_functions::proxy_storage_management_compat)
+                .patch(auth_and_functions::proxy_storage_management_compat)
+                .delete(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files",
@@ -1101,8 +1108,7 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/upload",
-            post(auth_and_functions::proxy_storage_management_compat)
-                .layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/v1/storage/{project_ref}/render/image/public/{bucket}/{*key}",
@@ -1122,8 +1128,7 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/vector/{operation}",
-            post(auth_and_functions::proxy_storage_management_compat)
-                .layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/storage/v1",

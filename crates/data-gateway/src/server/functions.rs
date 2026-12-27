@@ -276,12 +276,21 @@ pub(super) async fn handle_function_dispatch(
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
-        let maybe_encrypt = |plain: &str| -> String {
+        let maybe_encrypt = |plain: &str| -> Result<String, Response> {
             if let Some(ref key) = enc_key {
                 supacloud_runtime_core::security::encrypt_secret_envelope_v2(plain, key, None)
-                    .unwrap_or_else(|_| plain.to_owned())
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({
+                                "error_code": "TASK_CREDENTIAL_ENCRYPTION_FAILED",
+                                "message": format!("Failed to seal background task credential: {e}"),
+                            })),
+                        )
+                            .into_response()
+                    })
             } else {
-                plain.to_owned()
+                Ok(plain.to_owned())
             }
         };
 
@@ -307,13 +316,18 @@ pub(super) async fn handle_function_dispatch(
                 "apikey_kind".to_owned(),
                 Value::String(apikey_kind.to_owned()),
             );
-            auth_obj.insert("apikey".to_owned(), Value::String(maybe_encrypt(k_trim)));
+            let sealed_k = match maybe_encrypt(k_trim) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            auth_obj.insert("apikey".to_owned(), Value::String(sealed_k));
         }
         if let Some(a) = auth_header {
-            auth_obj.insert(
-                "authorization".to_owned(),
-                Value::String(maybe_encrypt(a.trim())),
-            );
+            let sealed_a = match maybe_encrypt(a.trim()) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            auth_obj.insert("authorization".to_owned(), Value::String(sealed_a));
         }
 
         let payload_utf8 = json!({

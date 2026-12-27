@@ -99,7 +99,9 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "reconcile-realtime-schema-privileges" => {
             Some(DaemonPersonality::ReconcileRealtimeSchemaPrivileges)
         }
-        "reconcile-realtime-tenants" => Some(DaemonPersonality::ReconcileRealtimeTenants),
+        "reconcile-realtime-tenants" | "supacloud-realtime-reconcile" => {
+            Some(DaemonPersonality::ReconcileRealtimeTenants)
+        }
         "geoip" => Some(DaemonPersonality::GeoIp),
         _ => None,
     }

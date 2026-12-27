@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use supacloud_opsd::tokio_postgres::{self, GenericClient, NoTls};
 use supacloud_runtime_core::security::{
     decrypt_envelope_v2_local, decrypt_secret_v1, encrypt_secret_envelope_v2,
-    local_kms_keyring_from_env, previous_secrets_encryption_key_from_env, EnvelopeContext,
-    ENC_V1_PREFIX, ENC_V2_PREFIX,
+    local_kms_keyring_for_explicit_material, local_kms_keyring_from_env,
+    previous_secrets_encryption_key_from_env, EnvelopeContext, ENC_V1_PREFIX, ENC_V2_PREFIX,
 };
 use uuid::Uuid;
 
@@ -222,7 +222,7 @@ impl KeyMaterialBundle {
             Ok(plain) => Ok(plain),
             Err(primary_err) => {
                 if let Some(ref prev) = self.previous_key {
-                    let prev_ring = local_kms_keyring_from_env(prev);
+                    let prev_ring = local_kms_keyring_for_explicit_material(prev);
                     if let Ok(plain) =
                         decrypt_envelope_v2_local(ciphertext, &prev_ring, Some(prev), expected_ctx)
                     {
@@ -251,13 +251,17 @@ impl KeyMaterialBundle {
     }
 }
 
+struct InspectValueSpec<'a> {
+    seal_ctx: Option<&'a EnvelopeContext>,
+    verify_ctx: Option<&'a EnvelopeContext>,
+    label: &'a str,
+}
+
 fn inspect_or_rewrap_value(
     raw: &str,
     mode: MigrationMode,
     keys: &KeyMaterialBundle,
-    seal_ctx: Option<&EnvelopeContext>,
-    verify_ctx: Option<&EnvelopeContext>,
-    label: &str,
+    spec: InspectValueSpec<'_>,
     stats: &mut TargetEnvelopeStats,
     errors: &mut Vec<String>,
 ) -> Option<String> {
@@ -265,9 +269,9 @@ fn inspect_or_rewrap_value(
     if trimmed.starts_with(ENC_V2_PREFIX) {
         stats.scanned_encrypted += 1;
         stats.already_v2 += 1;
-        if let Err(err) = keys.verify_v2(trimmed, verify_ctx) {
+        if let Err(err) = keys.verify_v2(trimmed, spec.verify_ctx) {
             stats.failed += 1;
-            errors.push(format!("{label}: {err}"));
+            errors.push(format!("{}: {err}", spec.label));
         }
         return None;
     }
@@ -282,20 +286,20 @@ fn inspect_or_rewrap_value(
             None
         }
         MigrationMode::DryRun => {
-            match keys.rewrap_v1_to_verified_v2(trimmed, seal_ctx, verify_ctx) {
+            match keys.rewrap_v1_to_verified_v2(trimmed, spec.seal_ctx, spec.verify_ctx) {
                 Ok(_) => {
                     stats.remaining_v1 += 1;
                 }
                 Err(err) => {
                     stats.remaining_v1 += 1;
                     stats.failed += 1;
-                    errors.push(format!("{label}: {err}"));
+                    errors.push(format!("{}: {err}", spec.label));
                 }
             }
             None
         }
         MigrationMode::Apply => {
-            match keys.rewrap_v1_to_verified_v2(trimmed, seal_ctx, verify_ctx) {
+            match keys.rewrap_v1_to_verified_v2(trimmed, spec.seal_ctx, spec.verify_ctx) {
                 Ok(v2_ct) => {
                     stats.migrated_to_v2 += 1;
                     Some(v2_ct)
@@ -303,7 +307,7 @@ fn inspect_or_rewrap_value(
                 Err(err) => {
                     stats.remaining_v1 += 1;
                     stats.failed += 1;
-                    errors.push(format!("{label}: {err}"));
+                    errors.push(format!("{}: {err}", spec.label));
                     None
                 }
             }
@@ -346,9 +350,7 @@ fn migrate_project_task_payload_inner(
     let Ok(mut root) = serde_json::from_str::<Value>(payload_raw) else {
         return None;
     };
-    let Some(auth_obj) = root.get_mut("auth").and_then(Value::as_object_mut) else {
-        return None;
-    };
+    let auth_obj = root.get_mut("auth").and_then(Value::as_object_mut)?;
     let mut mutated = false;
     for field in ["authorization", "apikey"] {
         let Some(current) = auth_obj
@@ -369,9 +371,11 @@ fn migrate_project_task_payload_inner(
             &current,
             mode,
             keys,
-            Some(&ctx),
-            None,
-            &label,
+            InspectValueSpec {
+                seal_ctx: Some(&ctx),
+                verify_ctx: None,
+                label: &label,
+            },
             stats,
             errors,
         ) {
@@ -427,6 +431,7 @@ fn migrate_ai_gateway_dir_inner(
         let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
+        let failed_before = stats.failed;
         let mut mutated = false;
 
         if let Some(upstreams) = doc.get_mut("upstreams").and_then(Value::as_array_mut) {
@@ -458,9 +463,11 @@ fn migrate_ai_gateway_dir_inner(
                         &cur,
                         mode,
                         keys,
-                        Some(&ctx),
-                        None,
-                        &label,
+                        InspectValueSpec {
+                            seal_ctx: Some(&ctx),
+                            verify_ctx: None,
+                            label: &label,
+                        },
                         stats,
                         errors,
                     ) {
@@ -496,9 +503,11 @@ fn migrate_ai_gateway_dir_inner(
                     &cur,
                     mode,
                     keys,
-                    Some(&ctx),
-                    None,
-                    &label,
+                    InspectValueSpec {
+                        seal_ctx: Some(&ctx),
+                        verify_ctx: None,
+                        label: &label,
+                    },
                     stats,
                     errors,
                 ) {
@@ -508,7 +517,7 @@ fn migrate_ai_gateway_dir_inner(
             }
         }
 
-        if mutated && mode == MigrationMode::Apply {
+        if mutated && stats.failed == failed_before && mode == MigrationMode::Apply {
             let tmp = dir.join(format!(".{stem}.json.tmp.{}", Uuid::new_v4().simple()));
             let mut encoded = serde_json::to_vec_pretty(&doc)
                 .map_err(|e| format!("failed to serialize {}: {e}", path.display()))?;
@@ -598,9 +607,11 @@ async fn migrate_database_tables<C: GenericClient>(
                     &val,
                     mode,
                     keys,
-                    Some(&ctx),
-                    None,
-                    &label,
+                    InspectValueSpec {
+                        seal_ctx: Some(&ctx),
+                        verify_ctx: None,
+                        label: &label,
+                    },
                     &mut stats,
                     errors,
                 ) {
@@ -646,9 +657,11 @@ async fn migrate_database_tables<C: GenericClient>(
                 &val,
                 mode,
                 keys,
-                Some(&ctx),
-                None,
-                &label,
+                InspectValueSpec {
+                    seal_ctx: Some(&ctx),
+                    verify_ctx: None,
+                    label: &label,
+                },
                 &mut stats,
                 errors,
             ) {
@@ -693,9 +706,11 @@ async fn migrate_database_tables<C: GenericClient>(
                 &val,
                 mode,
                 keys,
-                Some(&ctx),
-                Some(&ctx),
-                &label,
+                InspectValueSpec {
+                    seal_ctx: Some(&ctx),
+                    verify_ctx: Some(&ctx),
+                    label: &label,
+                },
                 &mut stats,
                 errors,
             ) {
@@ -749,9 +764,11 @@ async fn migrate_database_tables<C: GenericClient>(
                     &val,
                     mode,
                     keys,
-                    Some(&ctx),
-                    None,
-                    &label,
+                    InspectValueSpec {
+                        seal_ctx: Some(&ctx),
+                        verify_ctx: None,
+                        label: &label,
+                    },
                     &mut stats,
                     errors,
                 ) {
@@ -798,9 +815,11 @@ async fn migrate_database_tables<C: GenericClient>(
                 &val,
                 mode,
                 keys,
-                Some(&ctx),
-                None,
-                &label,
+                InspectValueSpec {
+                    seal_ctx: Some(&ctx),
+                    verify_ctx: None,
+                    label: &label,
+                },
                 &mut stats,
                 errors,
             ) {

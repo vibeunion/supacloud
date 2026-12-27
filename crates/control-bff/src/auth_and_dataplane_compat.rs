@@ -52,6 +52,7 @@ fn copy_forward_headers(src: &HeaderMap, dst_hop: u8) -> HeaderMap {
                 | "transfer-encoding"
                 | "upgrade"
                 | "x-supacloud-dataplane-hop"
+                | "x-project-ref"
         ) {
             continue;
         }
@@ -757,12 +758,15 @@ pub async fn proxy_dev_sessions_bridge(
     Path(project_ref): Path<String>,
     method: Method,
     uri: Uri,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Ok(hv) = HeaderValue::from_str(&project_ref) {
+        headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
     }
     let pq = uri
         .path_and_query()

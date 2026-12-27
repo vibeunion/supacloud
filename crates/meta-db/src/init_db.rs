@@ -750,6 +750,183 @@ async fn migrate_legacy_v1_envelopes_in_tx(
     Ok(migrated)
 }
 
+async fn has_unmigrated_legacy_secrets_in_tx(tx: &Transaction<'_>) -> Result<bool, InitDbError> {
+    let row = tx
+        .query_one(
+            "SELECT (
+                EXISTS (
+                    SELECT 1 FROM public.projects
+                    WHERE db_password IS NOT NULL
+                       OR jwt_secret IS NOT NULL
+                       OR anon_key IS NOT NULL
+                       OR service_role_key IS NOT NULL
+                       OR s3_secret_key IS NOT NULL
+                       OR COALESCE(db_password_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(jwt_secret_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(anon_key_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(service_role_key_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(secret_key_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(s3_secret_key_encrypted, '') LIKE 'enc:v1:%'
+                )
+                OR EXISTS (SELECT 1 FROM public.project_secrets WHERE value LIKE 'enc:v1:%')
+                OR EXISTS (SELECT 1 FROM public.project_control_secrets WHERE value_encrypted LIKE 'enc:v1:%')
+                OR EXISTS (
+                    SELECT 1 FROM public.project_webhooks
+                    WHERE COALESCE(secret_encrypted, '') LIKE 'enc:v1:%'
+                       OR COALESCE(previous_secret_encrypted, '') LIKE 'enc:v1:%'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM public.application_configuration_revisions
+                    WHERE encrypted_configuration LIKE 'enc:v1:%'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM public.project_tasks
+                    WHERE payload IS NOT NULL
+                      AND (
+                        COALESCE(payload->'auth'->>'authorization', '') LIKE 'enc:v1:%'
+                        OR COALESCE(payload->'auth'->>'apikey', '') LIKE 'enc:v1:%'
+                      )
+                )
+            ) AS needs_migration",
+            &[],
+        )
+        .await
+        .map_err(|e| InitDbError::Postgres(e.to_string()))?;
+    Ok(row.get::<_, bool>("needs_migration"))
+}
+
+fn migrate_ai_gateway_dir_v1_for_init_db(
+    dir: &std::path::Path,
+    secrets_key: &str,
+    legacy_key: Option<&str>,
+) -> Result<usize, InitDbError> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        InitDbError::Config(format!(
+            "failed to read AI_GATEWAY_STATE_DIR {}: {e}",
+            dir.display()
+        ))
+    })?;
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+
+    let mut migrated = 0usize;
+    for path in paths {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| InitDbError::Config(format!("failed to read {}: {e}", path.display())))?;
+        let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let mut file_migrated = 0usize;
+
+        if let Some(upstreams) = doc.get_mut("upstreams").and_then(Value::as_array_mut) {
+            for (idx, upstream) in upstreams.iter_mut().enumerate() {
+                let Some(obj) = upstream.as_object_mut() else {
+                    continue;
+                };
+                let up_id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned();
+                for key_field in ["apiKey", "api_key", "apiKeySecretRef", "api_key_secret_ref"] {
+                    let Some(cur) = obj
+                        .get(key_field)
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                    else {
+                        continue;
+                    };
+                    let ctx = EnvelopeContext {
+                        project_ref: Some(stem.to_owned()),
+                        scope: Some("ai_gateway".to_owned()),
+                        name: Some(format!("upstream:{up_id}:{idx}:{key_field}")),
+                        purpose: None,
+                    };
+                    if let Some(v2_ct) = rewrap_legacy_v1_to_v2_for_init_db(
+                        &cur,
+                        secrets_key,
+                        legacy_key,
+                        Some(&ctx),
+                    )
+                    .map_err(|e| {
+                        InitDbError::Config(format!(
+                            "failed to migrate ai_gateway({stem}).upstreams[{up_id}].{key_field}: {e}"
+                        ))
+                    })? {
+                        obj.insert(key_field.to_owned(), Value::String(v2_ct));
+                        file_migrated += 1;
+                    }
+                }
+            }
+        }
+
+        if let Some(hooks) = doc.get_mut("hooks").and_then(Value::as_object_mut) {
+            for hook_field in [
+                "internalToken",
+                "internal_token",
+                "internalTokenSecretRef",
+                "internal_token_secret_ref",
+            ] {
+                let Some(cur) = hooks
+                    .get(hook_field)
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                else {
+                    continue;
+                };
+                let ctx = EnvelopeContext {
+                    project_ref: Some(stem.to_owned()),
+                    scope: Some("ai_gateway".to_owned()),
+                    name: Some(format!("hooks:{hook_field}")),
+                    purpose: None,
+                };
+                if let Some(v2_ct) =
+                    rewrap_legacy_v1_to_v2_for_init_db(&cur, secrets_key, legacy_key, Some(&ctx))
+                        .map_err(|e| {
+                            InitDbError::Config(format!(
+                                "failed to migrate ai_gateway({stem}).hooks.{hook_field}: {e}"
+                            ))
+                        })?
+                {
+                    hooks.insert(hook_field.to_owned(), Value::String(v2_ct));
+                    file_migrated += 1;
+                }
+            }
+        }
+
+        if file_migrated > 0 {
+            let tmp = dir.join(format!(".{stem}.json.initdb.tmp"));
+            let mut encoded = serde_json::to_vec_pretty(&doc).map_err(|e| {
+                InitDbError::Config(format!("failed to serialize {}: {e}", path.display()))
+            })?;
+            encoded.push(b'\n');
+            std::fs::write(&tmp, encoded).map_err(|e| {
+                InitDbError::Config(format!("failed to write temp {}: {e}", tmp.display()))
+            })?;
+            std::fs::rename(&tmp, &path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                InitDbError::Config(format!(
+                    "failed to rename {} -> {}: {e}",
+                    tmp.display(),
+                    path.display()
+                ))
+            })?;
+            migrated += file_migrated;
+        }
+    }
+    Ok(migrated)
+}
+
 async fn ensure_migration_markers(tx: &Transaction<'_>) -> Result<(), InitDbError> {
     for key in [
         AUDIT_CHAIN_SEQUENCE_MIGRATION_KEY,
@@ -861,7 +1038,7 @@ pub async fn init_control_plane_database(cfg: &InitDbConfig) -> Result<InitDbRep
 
     ensure_migration_markers(&tx).await?;
 
-    let (opaque_keys_backfilled, plaintext_secrets_scrubbed, secret_envelopes_migrated) =
+    let (opaque_keys_backfilled, plaintext_secrets_scrubbed, mut secret_envelopes_migrated) =
         if let Some(ref sec_key) = cfg.secrets_encryption_key {
             let (backfilled, scrubbed) = backfill_opaque_keys_and_scrub_plaintext(
                 &tx,
@@ -877,6 +1054,11 @@ pub async fn init_control_plane_database(cfg: &InitDbConfig) -> Result<InitDbRep
             .await?;
             (backfilled, scrubbed, migrated)
         } else {
+            if has_unmigrated_legacy_secrets_in_tx(&tx).await? {
+                return Err(InitDbError::Config(
+                    "SECRETS_ENCRYPTION_KEY (>= 32 chars) is required to migrate legacy enc:v1 or plaintext secrets during init-db".to_owned(),
+                ));
+            }
             (0, 0, 0)
         };
 
@@ -927,6 +1109,22 @@ pub async fn init_control_plane_database(cfg: &InitDbConfig) -> Result<InitDbRep
     tx.commit()
         .await
         .map_err(|e| InitDbError::Postgres(e.to_string()))?;
+
+    if let Some(ref sec_key) = cfg.secrets_encryption_key {
+        let ai_dir = std::env::var("AI_GATEWAY_STATE_DIR")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/supacloud/ai-gateway"));
+        if ai_dir.exists() {
+            secret_envelopes_migrated += migrate_ai_gateway_dir_v1_for_init_db(
+                &ai_dir,
+                sec_key,
+                cfg.previous_secrets_encryption_key.as_deref(),
+            )?;
+        }
+    }
 
     Ok(InitDbReport {
         public_tables_verified,

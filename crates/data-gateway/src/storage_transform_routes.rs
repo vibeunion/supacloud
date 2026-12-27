@@ -65,39 +65,36 @@ pub fn legacy_storage_transform_routes(
     let legacy_governed = Router::new()
         .route(
             "/v1/storage/{project_ref}/transform/bytes",
-            post(transform_bytes).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/meta",
-            post(transform_pdf_meta).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/page/{page}",
-            post(transform_pdf_page).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/pages",
-            post(transform_pdf_pages).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/meta",
-            post(transform_video_meta).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frame",
-            post(transform_video_frame).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frames",
-            post(transform_video_frames).layer(DefaultBodyLimit::disable()),
+            post(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/image-transform/health",
-            get(image_transform_health),
-        )
-        .layer(axum::middleware::from_fn(
-            crate::legacy_storage_compat_routes::enforce_legacy_v1_storage_governance,
-        ));
+            get(crate::legacy_storage_compat_routes::retired_legacy_v1_storage_tombstone),
+        );
 
     router.merge(canonical).merge(legacy_governed)
 }

@@ -3702,14 +3702,22 @@ install_management_api() {
         abort_management_install_transaction "$management_transaction_dir" "$management_service_was_active" false 1
     fi
 
-    # 6. Execute database migration via supacloud binary itself. Older
-    # installations derived enc:v1 from MASTER_TOKEN; pass that value only to
-    # this one-shot migration when no independent key existed before upgrade.
+    // 6. Execute database migration via supacloud binary itself. Older
+    # installations derived enc:v1 from MASTER_TOKEN; pass previous runtime key
+    # (or legacy MASTER_TOKEN fallback) so init-db rewraps any enc:v1 rows to enc:v2.
     log_info "Initializing metadata database schema..."
-    export DATABASE_URL="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta"
+    local init_db_prev_key=""
+    if [[ -n "$existing_runtime_encryption_key" && "$existing_runtime_encryption_key" != "$SECRETS_ENCRYPTION_KEY" ]]; then
+        init_db_prev_key="$existing_runtime_encryption_key"
+    elif [[ -z "$existing_runtime_encryption_key" && "${#MASTER_TOKEN}" -ge 32 && "$MASTER_TOKEN" != "$SECRETS_ENCRYPTION_KEY" ]]; then
+        init_db_prev_key="$MASTER_TOKEN"
+    fi
     local init_db_status=0
+    DATABASE_URL="postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta" \
+    SECRETS_ENCRYPTION_KEY="$SECRETS_ENCRYPTION_KEY" \
+    SECRETS_ENCRYPTION_KEY_PREVIOUS="$init_db_prev_key" \
+    MASTER_TOKEN="$MASTER_TOKEN" \
     "$staged_management_binary" --init-db || init_db_status=$?
-    unset DATABASE_URL
     local rotation_checkpoint_status checkpoint_read_status=0
     rotation_checkpoint_status=$( \
         PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGDATABASE=supacloud_meta \

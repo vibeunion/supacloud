@@ -17,7 +17,10 @@ use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 use supacloud_runtime_core::security::system_time_to_ms;
 
-static LEGACY_API_KEY_USES: LazyLock<Mutex<BTreeMap<(String, String, String), u64>>> =
+type LegacyApiKeyUsageKey = (String, String, String);
+type LegacyApiKeyUsageMap = BTreeMap<LegacyApiKeyUsageKey, u64>;
+
+static LEGACY_API_KEY_USES: LazyLock<Mutex<LegacyApiKeyUsageMap>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 /// Records a verified request authenticated with a legacy HS256 `anon` or `service_role` key.
@@ -149,10 +152,23 @@ async fn evaluate_legacy_api_key_policy(
     };
 
     let now_secs = system_time_to_ms(SystemTime::now()) / 1000;
-    let es256_jwt_keys_active = authority_material
-        .as_ref()
-        .and_then(|auth| sign_es256_gotrue_service_token(auth, now_secs))
-        .is_some();
+    let authority_env_path = state.tenants_dir.join(format!("{authority_ref}.env"));
+    let authority_env_has_jwt_keys = if authority_env_path.exists() {
+        supacloud_fs_authority::tenant_env::read_tenant_env(&state.tenants_dir, &authority_ref)
+            .ok()
+            .is_some_and(|env| {
+                env.get("JWT_KEYS")
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+            })
+    } else {
+        true
+    };
+    let es256_jwt_keys_active = authority_env_has_jwt_keys
+        && authority_material
+            .as_ref()
+            .and_then(|auth| sign_es256_gotrue_service_token(auth, now_secs))
+            .is_some();
     let publishable_key_configured = project.publishable_key.starts_with("sb_publishable_");
     let secret_key_configured = project.secret_key.starts_with("sb_secret_")
         || project
@@ -212,6 +228,8 @@ fn upsert_tenant_env_legacy_flag(
     tenants_dir: &std::path::Path,
     project_ref: &str,
     enabled: bool,
+    publishable_key: Option<&str>,
+    secret_key: Option<&str>,
 ) -> Result<(), String> {
     if !supacloud_contracts::is_operational_project_ref(project_ref) || !tenants_dir.exists() {
         return Ok(());
@@ -225,20 +243,42 @@ fn upsert_tenant_env_legacy_flag(
     let flag_val = if enabled { "true" } else { "false" };
     let mut updated_lines = Vec::new();
     let mut replaced = false;
+    let mut has_pub = false;
+    let mut has_sec = false;
     for line in existing.lines() {
         let trimmed = line.trim_start();
-        if !trimmed.starts_with('#')
-            && trimmed
-                .split_once('=')
-                .is_some_and(|(k, _)| k.trim() == "SUPACLOUD_LEGACY_API_KEYS_ENABLED")
-        {
-            if !replaced {
-                updated_lines.push(format!("SUPACLOUD_LEGACY_API_KEYS_ENABLED={flag_val}"));
-                replaced = true;
+        if !trimmed.starts_with('#') {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key_name = k.trim();
+                let val_trimmed = v.trim().trim_matches('"').trim_matches('\'');
+                if key_name == "SUPACLOUD_LEGACY_API_KEYS_ENABLED" {
+                    if !replaced {
+                        updated_lines.push(format!("SUPACLOUD_LEGACY_API_KEYS_ENABLED={flag_val}"));
+                        replaced = true;
+                    }
+                    continue;
+                }
+                if key_name == "SUPABASE_PUBLISHABLE_KEY"
+                    && val_trimmed.starts_with("sb_publishable_")
+                {
+                    has_pub = true;
+                }
+                if key_name == "SUPABASE_SECRET_KEY" && val_trimmed.starts_with("sb_secret_") {
+                    has_sec = true;
+                }
             }
-            continue;
         }
         updated_lines.push(line.to_owned());
+    }
+    if !has_pub {
+        if let Some(pk) = publishable_key.filter(|k| k.starts_with("sb_publishable_")) {
+            updated_lines.push(format!("SUPABASE_PUBLISHABLE_KEY={pk}"));
+        }
+    }
+    if !has_sec {
+        if let Some(sk) = secret_key.filter(|k| k.starts_with("sb_secret_")) {
+            updated_lines.push(format!("SUPABASE_SECRET_KEY={sk}"));
+        }
     }
     if !replaced {
         updated_lines.push(format!("SUPACLOUD_LEGACY_API_KEYS_ENABLED={flag_val}"));
@@ -259,19 +299,77 @@ fn upsert_tenant_env_legacy_flag(
     Ok(())
 }
 
+async fn notify_dataplane_legacy_key_policy_change(state: &ControlBffState, project_ref: &str) {
+    let Some(token) = state
+        .master_token
+        .clone()
+        .or_else(|| std::env::var("MASTER_TOKEN").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+
+    let dgw_base = state.data_gateway_url.trim_end_matches('/');
+    if !dgw_base.is_empty() {
+        let _ = state
+            .http
+            .post(format!("{dgw_base}/internal/snapshot/reload"))
+            .header("x-supacloud-internal-auth", format!("Bearer {token}"))
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await;
+    }
+
+    let edge_internal = std::env::var("EDGE_RUNTIME_INTERNAL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let port = std::env::var("EDGE_RUNTIME_PORT")
+                .ok()
+                .and_then(|p| p.trim().parse::<u16>().ok())
+                .unwrap_or(9005);
+            format!("127.0.0.1:{port}")
+        });
+    let edge_url = if edge_internal.starts_with("http://") || edge_internal.starts_with("https://")
+    {
+        edge_internal
+    } else {
+        format!("http://{edge_internal}")
+    };
+    let _ = state
+        .http
+        .post(format!(
+            "{}/invalidate-env/{project_ref}",
+            edge_url.trim_end_matches('/')
+        ))
+        .bearer_auth(&token)
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await;
+}
+
 async fn persist_legacy_api_keys_enabled(
     state: &ControlBffState,
     project_ref: &str,
     enabled: bool,
 ) -> Result<(), Response> {
-    if let Err(err) = upsert_tenant_env_legacy_flag(&state.tenants_dir, project_ref, enabled) {
-        return Err(json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "TENANT_ENV_WRITE_FAILED",
-            err,
-        ));
-    }
+    let loaded = load_project_material(state, project_ref).await;
+    let previous_enabled = loaded
+        .as_ref()
+        .map(|m| m.legacy_api_keys_enabled)
+        .unwrap_or(true);
+    let pub_key_opt = loaded
+        .as_ref()
+        .map(|m| m.publishable_key.as_str())
+        .filter(|s| !s.is_empty());
+    let sec_key_opt = loaded
+        .as_ref()
+        .map(|m| m.secret_key.as_str())
+        .filter(|s| !s.is_empty());
 
+    // 1. Update PostgreSQL first so a DB outage never leaves disk `.env` ahead of control-plane truth.
     if let Some(ref pool) = state.meta_pool {
         let client = pool.inner().get().await.map_err(|e| {
             json_error(
@@ -299,20 +397,55 @@ async fn persist_legacy_api_keys_enabled(
             })?;
     }
 
-    let mut guard = state.mem.lock();
-    if let Some(proj) = guard.projects.get_mut(project_ref) {
-        proj.updated_at_iso = Some(now_utc_iso());
-        let mat = guard
-            .project_runtime_materials
-            .entry(project_ref.to_owned())
-            .or_default();
-        if !mat.config.is_object() {
-            mat.config = json!({});
+    // 2. Atomically update tenant `.env` on disk (rolling back DB flag if disk write fails).
+    if let Err(err) = upsert_tenant_env_legacy_flag(
+        &state.tenants_dir,
+        project_ref,
+        enabled,
+        pub_key_opt,
+        sec_key_opt,
+    ) {
+        if let Some(ref pool) = state.meta_pool {
+            if let Ok(client) = pool.inner().get().await {
+                let rollback = json!({ "legacy_api_keys_enabled": previous_enabled });
+                let _ = client
+                    .execute(
+                        "UPDATE public.projects
+                         SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb,
+                             updated_at = NOW()
+                         WHERE ref = $1 AND deleted_at IS NULL",
+                        &[&project_ref, &rollback],
+                    )
+                    .await;
+            }
         }
-        if let Some(obj) = mat.config.as_object_mut() {
-            obj.insert("legacy_api_keys_enabled".to_owned(), Value::Bool(enabled));
+        return Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "TENANT_ENV_WRITE_FAILED",
+            err,
+        ));
+    }
+
+    // 3. Synchronize in-memory material store.
+    {
+        let mut guard = state.mem.lock();
+        if let Some(proj) = guard.projects.get_mut(project_ref) {
+            proj.updated_at_iso = Some(now_utc_iso());
+            let mat = guard
+                .project_runtime_materials
+                .entry(project_ref.to_owned())
+                .or_default();
+            if !mat.config.is_object() {
+                mat.config = json!({});
+            }
+            if let Some(obj) = mat.config.as_object_mut() {
+                obj.insert("legacy_api_keys_enabled".to_owned(), Value::Bool(enabled));
+            }
         }
     }
+
+    // 4. Best-effort invalidate Edge Runtime tenant env cache & reload Data Gateway snapshot.
+    notify_dataplane_legacy_key_policy_change(state, project_ref).await;
     Ok(())
 }
 

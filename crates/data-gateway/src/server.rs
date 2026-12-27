@@ -560,9 +560,10 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
     if let Some(explicit) = headers
         .get("x-supacloud-project-ref")
         .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
     {
-        return Ok(explicit.trim().to_owned());
+        return Ok(explicit.to_owned());
     }
     if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
         let first_host = host.split(',').next().unwrap_or(host).trim();

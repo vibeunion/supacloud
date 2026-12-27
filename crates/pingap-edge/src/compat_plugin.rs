@@ -552,6 +552,9 @@ impl Plugin for SupacloudCompatPlugin {
             return Ok(RequestPluginResult::Skipped);
         }
 
+        // Unconditionally strip retired external `x-project-ref` header at ingress.
+        let _ = session.req_header_mut().remove_header("x-project-ref");
+
         let path = session.req_header().uri.path().to_owned();
         let query = session.req_header().uri.query().map(str::to_owned);
         let method = session.req_header().method.clone();

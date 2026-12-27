@@ -6,7 +6,6 @@ use crate::legacy_api_governance::retired_legacy_database_sql_response;
 use crate::project_migrations::{split_sql_statements, strip_outer_transaction};
 use crate::sql_studio::{classify_postgres_sql, SqlClassification, SqlSafetyReport};
 use crate::state::{authorize_project_route, json_error, ControlBffState};
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -470,7 +469,6 @@ pub async fn execute_project_sql(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    _body: Bytes,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
@@ -572,7 +570,6 @@ mod tests {
             Method::POST,
             uri.clone(),
             HeaderMap::new(),
-            Bytes::from_static(b"{}"),
         )
         .await;
         assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
@@ -583,7 +580,6 @@ mod tests {
             Method::POST,
             uri,
             master_headers(),
-            Bytes::from_static(b"{\"sql\":\"SELECT 1\"}"),
         )
         .await;
         assert_eq!(retired_resp.status(), StatusCode::GONE);

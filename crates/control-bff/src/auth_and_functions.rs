@@ -773,7 +773,7 @@ fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
         .get("x-supacloud-project-ref")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
     {
         return Some(explicit.to_owned());
     }
@@ -1047,10 +1047,10 @@ async fn forward_dataplane_to_gateway(
         .unwrap_or(uri.path());
     let target = format!("{base}{path_and_query}");
 
-    // The edge gateway stamps `X-Project-Ref` on routed requests, but the
-    // Host header is stripped before forwarding to data-gateway. Preserve the
-    // project context explicitly so data-gateway never falls back to parsing
-    // the internal upstream address (`127.0.0.1`) as a project reference.
+    // The edge gateway stamps `x-supacloud-project-ref` on routed requests, while
+    // `Host` is stripped before forwarding to data-gateway. Always strip incoming
+    // `x-project-ref` / `x-supacloud-project-ref` and re-stamp only when a real
+    // tenant `project_ref` is resolved.
     let mut req = state
         .proxy_http
         .request(method.clone(), &target)
@@ -1059,15 +1059,14 @@ async fn forward_dataplane_to_gateway(
     sanitize_proxy_request_headers(headers, &mut sanitized);
     for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
-        if lower == "x-supacloud-dataplane-hop"
-            || lower == "x-supacloud-internal-auth"
-            || lower == "x-supacloud-base-domain"
-        {
-            continue;
-        }
-        if project_ref.is_some()
-            && matches!(lower.as_str(), "x-project-ref" | "x-supacloud-project-ref")
-        {
+        if matches!(
+            lower.as_str(),
+            "x-supacloud-dataplane-hop"
+                | "x-supacloud-internal-auth"
+                | "x-supacloud-base-domain"
+                | "x-project-ref"
+                | "x-supacloud-project-ref"
+        ) {
             continue;
         }
         req = req.header(k, v);

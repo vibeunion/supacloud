@@ -64,7 +64,7 @@ pub struct AiUpstreamEntry {
     /// when persisted; prefer `api_key_secret_ref` in control-plane snapshots).
     #[serde(default)]
     pub api_key: String,
-    /// Preferred secret reference (`enc:v1:...`, `env:VAR`, `secret:name`) resolved
+    /// Preferred secret reference (`enc:v2:...`, `env:VAR`, `secret:name`) resolved
     /// through `SecretResolver` at dispatch time.
     #[serde(default)]
     pub api_key_secret_ref: Option<String>,
@@ -198,7 +198,7 @@ pub struct AiHookConfig {
     pub usage_webhook_url: Option<String>,
     #[serde(default)]
     pub internal_token: Option<String>,
-    /// Preferred secret reference (`enc:v1:...`, `env:VAR`, `secret:name`) for
+    /// Preferred secret reference (`enc:v2:...`, `env:VAR`, `secret:name`) for
     /// authenticating outbound project webhook invocations (`x-supacloud-hook-token`).
     #[serde(default)]
     pub internal_token_secret_ref: Option<String>,

@@ -643,6 +643,7 @@ async fn forward_upstream(
                 &tenant,
                 now_ms,
             );
+            headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
@@ -710,6 +711,7 @@ async fn forward_upstream(
                 &tenant,
                 now_ms,
             );
+            headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }

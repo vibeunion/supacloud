@@ -5,8 +5,7 @@
 # Usage:
 #   scripts/cutover_rust_ops.sh --dry-run [--disable-supervisor-tcp]
 #   sudo scripts/cutover_rust_ops.sh --apply --assets-dir /path/to/extracted-release-assets [--disable-supervisor-tcp]
-#   sudo scripts/cutover_rust_ops.sh --apply --release-tag management-api-v0.166.0 [--disable-supervisor-tcp]
-#   sudo scripts/cutover_rust_ops.sh --rollback
+#   sudo scripts/cutover_rust_ops.sh --apply --release-tag <published-release-tag> [--disable-supervisor-tcp]
 set -euo pipefail
 
 MODE="dry-run"
@@ -689,8 +688,9 @@ fi
 run_step systemctl disable --now supacloud-pgredis-runtime.service || true
 for retired_unit in supacloud-storage-data-plane.service supacloud-api.service supacloud-worker.service; do
     run_step systemctl disable --now "$retired_unit" || true
-    run_step rm -f "/etc/systemd/system/${retired_unit}"
+    run_step rm -f "${SYSTEMD_DIR}/${retired_unit}"
 done
+run_step systemctl daemon-reload
 run_step systemctl try-restart supacloud-edge-runtime.service || true
 
 echo "=== Step 6/6: Lift quiesce barrier & reconcile Pingap routes onto Rust data-gateway (:9112) ==="

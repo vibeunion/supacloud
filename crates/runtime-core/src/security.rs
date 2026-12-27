@@ -699,11 +699,25 @@ pub fn active_kms_key_spec_from_env(
     Ok((master, kid, ver))
 }
 
-pub fn local_kms_keyring_from_env(active_master: &str) -> HashMap<(String, u32), String> {
+pub fn local_kms_keyring_for_explicit_material(
+    explicit_master: &str,
+) -> HashMap<(String, u32), String> {
     let mut ring = HashMap::new();
-    let trimmed = active_master.trim();
-    if let Ok((master, kid, ver)) = active_kms_key_spec_from_env(trimmed) {
-        ring.insert((kid, ver), master);
+    let trimmed = explicit_master.trim();
+    if trimmed.len() >= 32 {
+        let kid = std::env::var("SUPACLOUD_KMS_KEY_ID")
+            .or_else(|_| std::env::var("KMS_KEY_ID"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "local-primary".to_owned());
+        let ver: u32 = std::env::var("SUPACLOUD_KMS_KEY_VERSION")
+            .or_else(|_| std::env::var("KMS_KEY_VERSION"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(1);
+        ring.insert((kid, ver), trimmed.to_owned());
     }
     if let Ok(raw_ring) = std::env::var("SUPACLOUD_KMS_HISTORICAL_KEYS") {
         if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw_ring) {
@@ -722,6 +736,14 @@ pub fn local_kms_keyring_from_env(active_master: &str) -> HashMap<(String, u32),
         }
     }
     ring
+}
+
+pub fn local_kms_keyring_from_env(active_master: &str) -> HashMap<(String, u32), String> {
+    let trimmed = active_master.trim();
+    if let Ok((master, _, _)) = active_kms_key_spec_from_env(trimmed) {
+        return local_kms_keyring_for_explicit_material(&master);
+    }
+    local_kms_keyring_for_explicit_material(trimmed)
 }
 
 pub fn encrypt_secret_envelope_v2(
@@ -748,7 +770,7 @@ pub fn decrypt_secret_envelope_v2_only(
             Ok(plain) => return Ok(plain),
             Err(primary_err) => {
                 if let Some(legacy) = legacy_key.map(str::trim).filter(|k| k.len() >= 32) {
-                    let legacy_ring = local_kms_keyring_from_env(legacy);
+                    let legacy_ring = local_kms_keyring_for_explicit_material(legacy);
                     if let Ok(plain) = decrypt_envelope_v2_local(
                         ciphertext,
                         &legacy_ring,

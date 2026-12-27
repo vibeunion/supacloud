@@ -713,25 +713,6 @@ pub async fn legacy_upload_file(
     }
 }
 
-pub async fn legacy_render_public_image(
-    State(state): State<Arc<DataGatewayState>>,
-    Path((project_ref, bucket, key)): Path<(String, String, String)>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    let render_rest = format!("image/public/{bucket}/{key}");
-    super::routes::handle_render_routes(
-        &state,
-        &Method::GET,
-        &headers,
-        &project_ref,
-        ApiPrincipalRole::Anon,
-        &render_rest,
-        query.as_deref(),
-    )
-    .await
-}
-
 fn query_with_defaults(query: Option<&str>, defaults: &[(&str, &str)]) -> String {
     let mut pairs: Vec<(String, String)> = query
         .map(|raw| {

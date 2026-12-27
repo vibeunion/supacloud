@@ -251,8 +251,8 @@ mod vector;
 pub use compat::{
     legacy_bucket_item, legacy_create_bucket, legacy_default_buckets, legacy_delete_file,
     legacy_delete_filename, legacy_download_file, legacy_get_migration, legacy_list_buckets,
-    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_render_public_image,
-    legacy_start_migration, legacy_storage_status, legacy_transform_object, legacy_upload_file,
+    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_start_migration,
+    legacy_storage_status, legacy_transform_object, legacy_upload_file,
 };
 pub use download::serve_native_object_download;
 pub use physical::checkout_tenant_pool_opt;

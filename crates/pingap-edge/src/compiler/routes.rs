@@ -458,6 +458,11 @@ pub(super) fn compile_application_activation(
                 host: Some(hosts.join(",")),
                 path: Some("/".to_owned()),
                 upstream: Some(up_name),
+                proxy_set_headers: Some(super::standard_proxy_headers(
+                    "$host",
+                    &app.project_ref,
+                    "$host",
+                )),
                 enable_reverse_proxy_headers: Some(true),
                 weight: Some(55_000),
                 remark: Some(format!("@id:{child_id}")),

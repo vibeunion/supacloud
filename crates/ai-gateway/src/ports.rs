@@ -4,7 +4,7 @@ use std::sync::Arc;
 use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
 use supacloud_runtime_core::security::{
     decrypt_secret_envelope_v2_only, encrypt_secret_envelope_v2, is_encrypted_secret,
-    previous_secrets_encryption_key_from_env,
+    previous_secrets_encryption_key_from_env, ENC_V1_PREFIX, ENC_V2_PREFIX,
 };
 use tokio::sync::Semaphore;
 
@@ -118,8 +118,13 @@ impl SecretResolver for DefaultSecretResolver {
 
     fn protect_for_storage(&self, raw: &str) -> Result<String, String> {
         let trimmed = raw.trim();
+        if trimmed.starts_with(ENC_V1_PREFIX) {
+            return Err(
+                "legacy enc:v1 secret envelope is retired; re-encrypt as enc:v2".to_owned(),
+            );
+        }
         if trimmed.is_empty()
-            || is_encrypted_secret(trimmed)
+            || trimmed.starts_with(ENC_V2_PREFIX)
             || trimmed.starts_with("env:")
             || trimmed.starts_with("secret:")
         {
@@ -407,6 +412,13 @@ mod tests {
             .resolve("proj-a", &legacy_v1)
             .expect_err("retired v1 must fail closed");
         assert!(err.contains("retired"), "unexpected error: {err}");
+        let write_err = resolver
+            .protect_for_storage(&legacy_v1)
+            .expect_err("retired v1 must not be persisted on write");
+        assert!(
+            write_err.contains("retired"),
+            "unexpected error: {write_err}"
+        );
 
         let from_ref = resolver
             .resolve("proj-a", "secret:openai_key")

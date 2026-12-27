@@ -28,8 +28,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_runtime_core::proxy_stream::sanitize_proxy_request_headers;
 use supacloud_runtime_core::security::{
-    decrypt_secret_envelope_v2_only, encrypt_secret_envelope_v2, is_encrypted_secret,
-    previous_secrets_encryption_key_from_env,
+    decrypt_secret_envelope_v2_only, decrypt_secret_v1, encrypt_secret_envelope_v2,
+    is_encrypted_secret, previous_secrets_encryption_key_from_env, EnvelopeContext, ENC_V1_PREFIX,
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -329,6 +329,7 @@ impl BackgroundTaskEngine {
         let engine_q = self.clone();
         let worker_q = worker.clone();
         tokio::spawn(async move {
+            engine_q.migrate_legacy_v1_task_envelopes().await;
             loop {
                 if engine_q.stopped.load(Ordering::Relaxed) {
                     break;
@@ -363,6 +364,57 @@ impl BackgroundTaskEngine {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
+    }
+
+    async fn migrate_legacy_v1_task_envelopes(&self) {
+        let Some(enc_key) = std::env::var("SECRETS_ENCRYPTION_KEY")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 32)
+        else {
+            return;
+        };
+        let prev_key = previous_secrets_encryption_key_from_env();
+        let Ok(db) = self.pool.get().await else {
+            return;
+        };
+        let Ok(rows) = db
+            .query(
+                "SELECT id::text, project_ref::text, payload::text
+                 FROM public.project_tasks
+                 WHERE payload IS NOT NULL
+                   AND (
+                     COALESCE(payload->'auth'->>'authorization', '') LIKE 'enc:v1:%'
+                     OR COALESCE(payload->'auth'->>'apikey', '') LIKE 'enc:v1:%'
+                   )
+                 ORDER BY id ASC",
+                &[],
+            )
+            .await
+        else {
+            return;
+        };
+        for row in rows {
+            let task_id: String = row.get(0);
+            let pref: Option<String> = row.get(1);
+            let raw_payload: String = row.get(2);
+            if let Some(rewrapped) = rewrap_standalone_task_payload_v1(
+                &task_id,
+                pref.as_deref(),
+                &raw_payload,
+                &enc_key,
+                prev_key.as_deref(),
+            ) {
+                let _ = db
+                    .execute(
+                        "UPDATE public.project_tasks
+                         SET payload = $2::text::jsonb, updated_at = NOW()
+                         WHERE id = $1::text::uuid",
+                        &[&task_id, &rewrapped],
+                    )
+                    .await;
+            }
+        }
     }
 
     async fn evaluate_cron_schedules(&self, aligned_ms: u64) {
@@ -735,7 +787,7 @@ impl BackgroundTaskEngine {
         sanitize_proxy_request_headers(headers, &mut sanitized);
         for (name, val) in &sanitized {
             let lower = name.as_str().to_ascii_lowercase();
-            if matches!(lower.as_str(), "authorization" | "apikey" | "cookie") {
+            if is_reserved_bg_task_header(&lower) {
                 continue;
             }
             if let Ok(vs) = val.to_str() {
@@ -747,8 +799,6 @@ impl BackgroundTaskEngine {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
-        let maybe_encrypt =
-            |plain: &str| -> String { protect_bg_task_auth_value(plain, enc_key.as_deref()) };
 
         let mut auth_obj = serde_json::Map::new();
         auth_obj.insert("invoker_role".to_owned(), Value::String(cred.role.clone()));
@@ -763,13 +813,36 @@ impl BackgroundTaskEngine {
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
-            auth_obj.insert(
-                "authorization".to_owned(),
-                Value::String(maybe_encrypt(a.trim())),
-            );
+            let sealed = match protect_bg_task_auth_value(a.trim(), enc_key.as_deref()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED",
+                            "message": msg,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            auth_obj.insert("authorization".to_owned(), Value::String(sealed));
         }
         if let Some(k) = headers.get("apikey").and_then(|v| v.to_str().ok()) {
-            auth_obj.insert("apikey".to_owned(), Value::String(maybe_encrypt(k.trim())));
+            let sealed = match protect_bg_task_auth_value(k.trim(), enc_key.as_deref()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "TASK_CREDENTIAL_ENCRYPTION_FAILED",
+                            "message": msg,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            auth_obj.insert("apikey".to_owned(), Value::String(sealed));
         }
 
         let task_id = Uuid::new_v4().to_string();
@@ -955,6 +1028,10 @@ async fn execute_claimed_task(
 
     if let Some(hdrs) = envelope.get("headers").and_then(Value::as_object) {
         for (k, v) in hdrs {
+            let lower = k.to_ascii_lowercase();
+            if is_reserved_bg_task_header(&lower) {
+                continue;
+            }
             if let Some(vs) = v.as_str() {
                 builder = builder.header(k.as_str(), vs);
             }
@@ -990,11 +1067,65 @@ async fn execute_claimed_task(
     Ok(resp.status().as_u16())
 }
 
-fn protect_bg_task_auth_value(plain: &str, enc_key: Option<&str>) -> String {
+fn is_reserved_bg_task_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "authorization"
+            | "apikey"
+            | "cookie"
+            | "x-project-ref"
+            | "x-supacloud-project-ref"
+            | "x-supacloud-worker-token"
+            | "x-supacloud-background-task"
+            | "x-supacloud-task-id"
+            | "x-supacloud-jwt-sub"
+            | "x-supacloud-internal-auth"
+    )
+}
+
+fn rewrap_standalone_task_payload_v1(
+    task_id: &str,
+    project_ref: Option<&str>,
+    payload_raw: &str,
+    enc_key: &str,
+    prev_key: Option<&str>,
+) -> Option<String> {
+    let mut root = serde_json::from_str::<Value>(payload_raw).ok()?;
+    let auth_obj = root.get_mut("auth").and_then(Value::as_object_mut)?;
+    let mut mutated = false;
+    for field in ["authorization", "apikey"] {
+        let Some(cur) = auth_obj
+            .get(field)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+        else {
+            continue;
+        };
+        if !cur.starts_with(ENC_V1_PREFIX) {
+            continue;
+        }
+        let plain = decrypt_secret_v1(&cur, enc_key)
+            .or_else(|e| prev_key.map_or(Err(e), |prev| decrypt_secret_v1(&cur, prev)))
+            .ok()?;
+        let ctx = EnvelopeContext {
+            project_ref: project_ref.filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+            scope: Some("project_tasks".to_owned()),
+            name: Some(format!("{task_id}:auth.{field}")),
+            purpose: None,
+        };
+        let v2 = encrypt_secret_envelope_v2(&plain, enc_key, Some(&ctx)).ok()?;
+        auth_obj.insert(field.to_owned(), Value::String(v2));
+        mutated = true;
+    }
+    mutated.then(|| serde_json::to_string(&root).ok()).flatten()
+}
+
+fn protect_bg_task_auth_value(plain: &str, enc_key: Option<&str>) -> Result<String, String> {
     if let Some(k) = enc_key {
-        encrypt_secret_envelope_v2(plain, k, None).unwrap_or_else(|_| plain.to_owned())
+        encrypt_secret_envelope_v2(plain, k, None)
+            .map_err(|e| format!("failed to encrypt background task credential: {e}"))
     } else {
-        plain.to_owned()
+        Ok(plain.to_owned())
     }
 }
 
@@ -1032,14 +1163,14 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef-standalone";
         let prev = "fedcba9876543210fedcba9876543210-standalone";
 
-        let v2 = protect_bg_task_auth_value("Bearer eyJ.v2.token", Some(key));
+        let v2 = protect_bg_task_auth_value("Bearer eyJ.v2.token", Some(key)).unwrap();
         assert!(v2.starts_with(ENC_V2_PREFIX));
         assert_eq!(
             resolve_bg_task_auth_value(&v2, Some(key), None).unwrap(),
             "Bearer eyJ.v2.token"
         );
 
-        let v2_rot = protect_bg_task_auth_value("sb_secret_rotated_bg", Some(prev));
+        let v2_rot = protect_bg_task_auth_value("sb_secret_rotated_bg", Some(prev)).unwrap();
         assert_eq!(
             resolve_bg_task_auth_value(&v2_rot, Some(key), Some(prev)).unwrap(),
             "sb_secret_rotated_bg"
@@ -1047,6 +1178,28 @@ mod tests {
 
         let v1_retired = encrypt_secret_v1("sb_secret_legacy_bg", prev).unwrap();
         assert!(resolve_bg_task_auth_value(&v1_retired, Some(key), Some(prev)).is_err());
+
+        let legacy_payload = json!({
+            "__supacloud_bg_envelope": true,
+            "auth": {
+                "authorization": v1_retired
+            }
+        })
+        .to_string();
+        let rewrapped_payload = rewrap_standalone_task_payload_v1(
+            "11111111-2222-3333-4444-555555555555",
+            Some("local"),
+            &legacy_payload,
+            key,
+            Some(prev),
+        )
+        .expect("rewrapped v1 payload");
+        let parsed: Value = serde_json::from_str(&rewrapped_payload).unwrap();
+        let authz_v2 = parsed["auth"]["authorization"].as_str().unwrap();
+        assert_eq!(
+            resolve_bg_task_auth_value(authz_v2, Some(key), None).unwrap(),
+            "sb_secret_legacy_bg"
+        );
     }
 
     #[test]
