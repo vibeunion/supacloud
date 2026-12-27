@@ -345,6 +345,7 @@ mod lifecycle;
 mod release;
 
 pub use config::{get_function_config, stage_function_version};
+pub(crate) use lifecycle::inspect_and_reactivate_project_functions_compat;
 pub use lifecycle::{
     delete_project_function, deploy_project_function, deploy_project_function_bundle,
     get_project_function, list_project_functions, patch_function_config,

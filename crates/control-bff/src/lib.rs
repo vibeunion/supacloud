@@ -5,12 +5,14 @@ pub mod auth_and_dataplane_compat;
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
 pub use api_key_legacy_policy::{record_legacy_api_key_use, render_legacy_api_key_uses_prometheus};
+pub use supacloud_contracts::render_compat_telemetry_prometheus;
 pub mod auth_surfaces;
 mod auth_template_store;
 pub mod compat_routes;
 pub mod database_sql;
 pub mod legacy_api_governance;
 pub mod orgs_and_projects;
+pub mod platform_cutover;
 pub mod platform_ops;
 pub mod project_ai_gateway;
 mod project_api_key_helpers;
@@ -448,6 +450,24 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         tag: "monitor",
         summary: "Get tenant runtime health summary",
     },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/platform/cutover-plan",
+        tag: "platform",
+        summary: "Compute deterministic multi-tenant telemetry admission plan for host cutover",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/platform/cutover",
+        tag: "platform",
+        summary: "Execute CAS-verified multi-tenant platform cutover and optional compat reactivation",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/platform/api-keys/retire-legacy",
+        tag: "security",
+        summary: "Retire legacy HS256 JWT project API keys behind ES256 and zero-traffic telemetry gates",
+    },
 ];
 
 pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
@@ -835,6 +855,18 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/platform/storage/image-transform/health",
             get(auth_and_functions::proxy_platform_image_transform_health),
+        )
+        .route(
+            "/v1/platform/cutover-plan",
+            get(platform_cutover::get_platform_cutover_plan),
+        )
+        .route(
+            "/v1/platform/cutover",
+            post(platform_cutover::apply_platform_cutover),
+        )
+        .route(
+            "/v1/platform/api-keys/retire-legacy",
+            post(platform_cutover::retire_platform_legacy_api_keys),
         )
         .route(
             "/v1/projects/{project_ref}/storage/s3/credentials",

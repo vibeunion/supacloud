@@ -1267,3 +1267,119 @@ pub async fn delete_project_function(
     }))
     .into_response()
 }
+
+/// Inspects active Edge Functions for `project_ref` against `min_supported_epoch` and optionally
+/// reactivates `auto_reactivatable` functions onto `target_epoch`.
+/// Returns `(auto_reactivatable_slugs, hard_blocked_slugs, reactivated_slugs)`.
+pub(crate) fn inspect_and_reactivate_project_functions_compat(
+    project_ref: &str,
+    min_supported_epoch: u32,
+    target_epoch: u32,
+    apply_reactivation: bool,
+) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    if !valid_project_ref(project_ref) {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    let root = functions_root();
+    let listed = collect_disk_functions(&root, project_ref)?;
+    let mut auto_reactivatable = Vec::new();
+    let mut hard_blocked = Vec::new();
+    let mut reactivated = Vec::new();
+
+    for item in listed {
+        let Some(slug) = item.get("slug").and_then(Value::as_str) else {
+            continue;
+        };
+        if !valid_function_slug(slug) {
+            continue;
+        }
+        let current = read_function_state(&root, project_ref, slug)?;
+        if current.absent {
+            continue;
+        }
+        let epoch = current
+            .config
+            .get("compat_epoch")
+            .and_then(Value::as_u64)
+            .map(|e| u32::try_from(e).unwrap_or(u32::MAX))
+            .unwrap_or(target_epoch);
+
+        let flags_valid = current
+            .config
+            .get("compat_flags")
+            .map(|flags| {
+                flags.is_null()
+                    || flags.as_array().is_some_and(|arr| {
+                        arr.iter().all(|v| {
+                            v.as_str().is_some_and(|flag| {
+                                supacloud_contracts::EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS
+                                    .contains(&flag)
+                            })
+                        })
+                    })
+            })
+            .unwrap_or(true);
+
+        if !flags_valid {
+            hard_blocked.push(slug.to_owned());
+            continue;
+        }
+        if epoch < min_supported_epoch {
+            auto_reactivatable.push(slug.to_owned());
+            if apply_reactivation {
+                let mut config = current
+                    .config
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_else(|| default_config().as_object().cloned().unwrap_or_default());
+                config.insert("compat_epoch".to_owned(), json!(target_epoch));
+                config.remove("activation_id");
+
+                let prev_gen = current
+                    .authority
+                    .as_ref()
+                    .map(|a| a.activation_generation)
+                    .unwrap_or(0);
+                let version_text = config
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "0".to_owned());
+                let artifact_sha = current
+                    .authority
+                    .as_ref()
+                    .and_then(|a| a.artifact_sha256.clone());
+                let new_authority = ActivationAuthority {
+                    schema: ACTIVATION_SCHEMA.to_owned(),
+                    activation_id: Uuid::new_v4().to_string(),
+                    activation_generation: prev_gen + 1,
+                    previous_activation_id: current
+                        .authority
+                        .as_ref()
+                        .map(|a| a.activation_id.clone()),
+                    target_state: "active".to_owned(),
+                    artifact_sha256: artifact_sha.clone(),
+                };
+                let project_dir = root.join(project_ref);
+                write_single_config_manifest(&project_dir, slug, &config, &new_authority)?;
+                sync_project_release_member(
+                    &root,
+                    project_ref,
+                    slug,
+                    Some(ReleaseMemberUpdate {
+                        config,
+                        authority: new_authority,
+                        version: version_text,
+                        artifact_sha,
+                    }),
+                )?;
+                reactivated.push(slug.to_owned());
+            }
+        }
+    }
+
+    auto_reactivatable.sort();
+    hard_blocked.sort();
+    reactivated.sort();
+    Ok((auto_reactivatable, hard_blocked, reactivated))
+}

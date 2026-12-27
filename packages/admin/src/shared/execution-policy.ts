@@ -21,11 +21,12 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         read: [
             "doctor", "metrics",
             "list_settings", "get_setting", "effective_settings",
-            "logs", "gc_plan", "upgrade_inspect",
+            "logs", "gc_plan", "upgrade_inspect", "cutover_plan",
             "list_backups", "list_logical_backups", "network", "list_orgs", "get_org",
         ],
         write: [
             "set_settings", "runtime_reconcile", "gc_apply", "upgrade_trigger",
+            "cutover_apply", "retire_legacy_keys",
             "db_switchover", "db_reload", "db_add_replica",
             "create_backup", "create_logical_backup", "restore_logical_backup", "update_network",
         ],
@@ -72,6 +73,8 @@ const REFLESS_WRITE_ACTIONS = new Set([
     "platform.runtime_reconcile",
     "platform.gc_apply",
     "platform.upgrade_trigger",
+    "platform.cutover_apply",
+    "platform.retire_legacy_keys",
     "platform.db_switchover",
     "platform.db_reload",
     "platform.db_add_replica",
@@ -83,6 +86,7 @@ const REFLESS_WRITE_ACTIONS = new Set([
 const SSH_PROJECT_REF_ACTIONS = new Set(["tenant_manage", "tenant_inspect", "tenant_diagnose"]);
 const PLATFORM_PROJECT_REF_ACTIONS = new Set([
     "runtime_reconcile",
+    "cutover_plan", "retire_legacy_keys",
     "list_backups", "create_backup",
     "list_logical_backups", "create_logical_backup", "restore_logical_backup",
     "network", "update_network",
@@ -130,7 +134,7 @@ export function executionMode(
     if ((moduleName === "project" || moduleName === "platform") && action === "service_control") {
         return serviceControlMode(args.service_action);
     }
-    if (moduleName === "platform" && action === "runtime_reconcile" && args.dry_run === true) {
+    if (moduleName === "platform" && (action === "runtime_reconcile" || action === "retire_legacy_keys") && args.dry_run === true) {
         return "read";
     }
     if (moduleName === "ssh" && action === "tenant_manage") {
