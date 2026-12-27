@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.77.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.0...web-console-v0.77.1) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **control-bff,data-gateway,cli,web-console,js:** govern and retire legacy control-plane storage, sql, auth, config, and functions routes ([#3594](https://github.com/vibeunion/supacloud/issues/3594)) ([0a995b2](https://github.com/vibeunion/supacloud/commit/0a995b2b763b15a8cdabaaf0f0291003cea1d747))
+
 ## [0.77.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.6...web-console-v0.77.0) (2026-12-26)
 
 

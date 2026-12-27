@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.12.0...db-zenstack-v0.12.1) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **db,compiler,scripts:** add zero-file-sink and canonical GUC ratchets and purge residual SC9009 JSDocs ([#3592](https://github.com/vibeunion/supacloud/issues/3592)) ([4b15de4](https://github.com/vibeunion/supacloud/commit/4b15de44a128ae2f2af148c4e6c8887ab59ce915))
+
 ## [0.12.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.11.2...db-zenstack-v0.12.0) (2026-12-26)
 
 
