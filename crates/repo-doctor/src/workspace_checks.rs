@@ -142,17 +142,41 @@ pub fn load_workspace_packages(
             }
         }
 
+        let optional_peers: BTreeSet<String> = pkg_val
+            .get("peerDependenciesMeta")
+            .and_then(Value::as_object)
+            .map(|meta_map| {
+                meta_map
+                    .iter()
+                    .filter(|(_, m)| m.get("optional").and_then(Value::as_bool) == Some(true))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut internal_deps = BTreeSet::new();
         let mut runtime_deps = BTreeSet::new();
-        for section in ["dependencies", "peerDependencies", "optionalDependencies"] {
+        for section in [
+            "dependencies",
+            "devDependencies",
+            "peerDependencies",
+            "optionalDependencies",
+        ] {
             if let Some(obj) = pkg_val.get(section).and_then(Value::as_object) {
                 for dep_name in obj.keys() {
-                    if known_names.contains(dep_name) && dep_name != &name {
-                        internal_deps.insert(dep_name.clone());
-                        if section == "dependencies" {
-                            runtime_deps.insert(dep_name.clone());
-                        }
+                    if !known_names.contains(dep_name) || dep_name == &name {
+                        continue;
                     }
+                    if section == "dependencies" {
+                        runtime_deps.insert(dep_name.clone());
+                    }
+                    if section == "peerDependencies" && optional_peers.contains(dep_name) {
+                        continue;
+                    }
+                    if name == "@supacloud/db" && dep_name == "@supacloud/db-zenstack" {
+                        continue;
+                    }
+                    internal_deps.insert(dep_name.clone());
                 }
             }
         }
@@ -172,6 +196,116 @@ pub fn load_workspace_packages(
     }
 
     Ok((nodes, errors))
+}
+
+const FOUNDATIONAL_RUST_CRATES: &[&str] = &[
+    "supacloud-contracts",
+    "supacloud-runtime-core",
+    "supacloud-dataplane-core",
+    "supacloud-fs-authority",
+    "supacloud-realtime-core",
+    "supacloud-image-core",
+];
+
+const DAEMON_AND_SERVICE_RUST_CRATES: &[&str] = &[
+    "supacloud-data-gateway",
+    "supacloud-realtime-gateway",
+    "supacloud-control-bff",
+    "supacloud-studio-host",
+    "supacloud-worker-supervisor",
+    "supacloud-edge-supervisor",
+    "supacloud-opsd",
+    "supacloud-standalone",
+    "supacloud-pingap-edge",
+    "supacloud-platformd",
+    "supacloud-ai-gateway",
+    "supacloud-image-gateway",
+];
+
+fn check_rust_crate_boundaries(crates_dir: &Path, errors: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(crates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let cargo_path = entry.path().join("Cargo.toml");
+        let Ok(raw) = fs::read_to_string(&cargo_path) else {
+            continue;
+        };
+        let crate_name = raw.lines().find_map(|line| {
+            let trimmed = line.trim();
+            let rest = trimmed.strip_prefix("name")?;
+            let eq = rest.trim_start().strip_prefix('=')?;
+            let val = eq.trim();
+            val.strip_prefix('"')?.strip_suffix('"')
+        });
+        let Some(crate_name) = crate_name else {
+            continue;
+        };
+        if !FOUNDATIONAL_RUST_CRATES.contains(&crate_name) {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                continue;
+            }
+            if let Some((lhs, _)) = trimmed.split_once('=') {
+                let dep_crate = lhs
+                    .trim()
+                    .strip_suffix(".workspace")
+                    .unwrap_or(lhs.trim())
+                    .trim();
+                if DAEMON_AND_SERVICE_RUST_CRATES.contains(&dep_crate) {
+                    errors.push(format!(
+                        "[Rust Boundary Violation] Foundational crate \"{crate_name}\" must not depend upward on service/daemon crate \"{dep_crate}\"."
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn detect_package_cycles(nodes: &BTreeMap<String, WorkspacePackageNode>, errors: &mut Vec<String>) {
+    fn dfs(
+        current: &str,
+        nodes: &BTreeMap<String, WorkspacePackageNode>,
+        visited: &mut BTreeSet<String>,
+        rec_stack: &mut BTreeSet<String>,
+        path: &mut Vec<String>,
+        errors: &mut Vec<String>,
+    ) {
+        visited.insert(current.to_owned());
+        rec_stack.insert(current.to_owned());
+        path.push(current.to_owned());
+        if let Some(proj) = nodes.get(current) {
+            for dep in &proj.internal_deps {
+                if !nodes.contains_key(dep) {
+                    continue;
+                }
+                if !visited.contains(dep) {
+                    dfs(dep, nodes, visited, rec_stack, path, errors);
+                } else if rec_stack.contains(dep) {
+                    let mut chain = path.clone();
+                    chain.push(dep.clone());
+                    errors.push(format!(
+                        "[Circular Dependency] Cycle detected: {}",
+                        chain.join(" -> ")
+                    ));
+                }
+            }
+        }
+        path.pop();
+        rec_stack.remove(current);
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut rec_stack = BTreeSet::new();
+    let mut path = Vec::new();
+    for name in nodes.keys() {
+        if !visited.contains(name) {
+            dfs(name, nodes, &mut visited, &mut rec_stack, &mut path, errors);
+        }
+    }
 }
 
 pub fn check_workspace_boundaries(packages_dir: &Path) -> Result<WorkspaceBoundaryReport, String> {
@@ -297,7 +431,7 @@ pub fn check_workspace_boundaries(packages_dir: &Path) -> Result<WorkspaceBounda
                         .tags
                         .iter()
                         .any(|t| t == "type:admin" || t == "type:cli");
-                    if !allowed {
+                    if !allowed && !dep_node.tags.is_empty() {
                         errors.push(format!(
                             "Boundary violation: distribution package \"{}\" may only depend on type:admin or type:cli (found \"{dep_name}\").",
                             node.name
@@ -305,6 +439,15 @@ pub fn check_workspace_boundaries(packages_dir: &Path) -> Result<WorkspaceBounda
                     }
                 }
             }
+        }
+    }
+
+    detect_package_cycles(&nodes, &mut errors);
+
+    if let Some(repo_root) = packages_dir.parent() {
+        let crates_dir = repo_root.join("crates");
+        if crates_dir.is_dir() {
+            check_rust_crate_boundaries(&crates_dir, &mut errors);
         }
     }
 

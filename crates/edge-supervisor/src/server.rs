@@ -34,6 +34,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const EDGE_SUPERVISOR_VERSION: &str = "0.50.0-rust";
 const MAX_DIGEST_CACHE_ENTRIES: usize = 2_048;
 
+fn default_edge_compat_epoch() -> u32 {
+    supacloud_contracts::CURRENT_EDGE_RUNTIME_COMPAT_EPOCH
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivatedEdgeFunctionSpec {
     pub project_ref: String,
@@ -41,6 +45,8 @@ pub struct ActivatedEdgeFunctionSpec {
     pub entrypoint_path: PathBuf,
     pub expected_sha256: String,
     pub verify_jwt: bool,
+    #[serde(default = "default_edge_compat_epoch")]
+    pub compat_epoch: u32,
     pub egress_policy: EdgeProjectEgressPolicy,
     pub auth_secrets: EdgeProjectAuthSecrets,
 }
@@ -115,6 +121,7 @@ pub struct EdgeSupervisorState {
     pub pool: Mutex<WorkerPoolScheduler>,
     pub otlp: Mutex<OtlpHttpBatchBuffer>,
     pub body_budget: BodyTransferBudget,
+    pub compat_window: supacloud_contracts::RuntimeCompatWindow,
     pub cgroup_dirs: Vec<PathBuf>,
     pub http_client: Client,
     pub total_dispatches: AtomicU64,
@@ -139,6 +146,8 @@ impl EdgeSupervisorState {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
+        let compat_window =
+            supacloud_contracts::RuntimeCompatWindow::from_env().unwrap_or_default();
 
         Self {
             functions_root,
@@ -150,6 +159,7 @@ impl EdgeSupervisorState {
             pool: Mutex::new(WorkerPoolScheduler::default()),
             otlp: Mutex::new(OtlpHttpBatchBuffer::default()),
             body_budget: BodyTransferBudget::default(),
+            compat_window,
             cgroup_dirs,
             http_client,
             total_dispatches: AtomicU64::new(0),
@@ -355,6 +365,21 @@ async fn activate_function_handler(
 ) -> Response {
     if !verify_internal_request(&state, &headers) {
         return unauthorized_internal_response();
+    }
+    if let Err(err) = state.compat_window.evaluate_epoch(spec.compat_epoch) {
+        let code = match err {
+            supacloud_contracts::CompatEpochError::Retired { .. } => "COMPAT_EPOCH_RETIRED",
+            supacloud_contracts::CompatEpochError::TooNew { .. } => "COMPAT_EPOCH_TOO_NEW",
+        };
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error": code,
+                "message": err.to_string(),
+            })),
+        )
+            .into_response();
     }
     match state.attest_cached(&spec.entrypoint_path, &spec.expected_sha256) {
         Ok(canon) => {
@@ -711,6 +736,7 @@ mod tests {
             entrypoint_path: fn_file,
             expected_sha256: digest,
             verify_jwt: true,
+            compat_epoch: supacloud_contracts::CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
             egress_policy: EdgeProjectEgressPolicy::default(),
             auth_secrets: EdgeProjectAuthSecrets {
                 project_ref: "p1".to_owned(),
@@ -720,6 +746,18 @@ mod tests {
                 required_issuer: None,
             },
         };
+
+        // Retired compat_epoch=1 must fail closed with 503 COMPAT_EPOCH_RETIRED
+        let mut retired_spec = spec.clone();
+        retired_spec.compat_epoch = 1;
+        let retired_act = client
+            .post(format!("{base}/internal/functions/activate"))
+            .header("x-supacloud-internal-auth", internal_tok)
+            .json(&retired_spec)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired_act.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // Unauthenticated internal activate must fail closed with 401
         let unauth_act = client

@@ -1,8 +1,6 @@
 //! `:9005` Edge Runtime Host Plane: scale-to-zero worker pool scheduler, SHA-256 bytecode cache
-//! verifier, authenticated per-tenant environment vault, body transfer budget enforcer, and OTLP batcher.
-//!
-//! Ports `packages/edge-runtime/{worker-pool,trusted-function-files,function-bytecode,tenant-env,body-transfer,otlp-exporter}.ts`.
-//! Those TypeScript modules remain authoritative until real-edge-node parity tests exist.
+//! verifier, authenticated per-tenant environment vault, `30 MiB` body transfer budget enforcer,
+//! and OTLP batcher fronting the local Bun JSC worker executor (`@supacloud/edge-runtime`).
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
 use ring::hmac;
@@ -14,8 +12,8 @@ use std::fs;
 use std::path::Path;
 use subtle::ConstantTimeEq;
 
-pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
-pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 20 * 1024 * 1024; // 20 MiB
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 30 * 1024 * 1024; // 30 MiB (aligned with data-gateway & edge-runtime-guide.md)
+pub const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 30 * 1024 * 1024; // 30 MiB
 
 const FORBIDDEN_TENANT_ENV_EXACT: &[&str] = &[
     "LD_PRELOAD",

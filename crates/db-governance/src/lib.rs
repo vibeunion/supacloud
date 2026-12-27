@@ -3,6 +3,7 @@
 pub mod codegen_reconcile;
 pub mod rls_rebac;
 pub mod sql_impact;
+pub mod ts_bridge;
 
 pub use codegen_reconcile::{
     emit_data_plane_ts_contracts, emit_rebac_v12_graph_bundle, parse_pg_tables_from_sql,

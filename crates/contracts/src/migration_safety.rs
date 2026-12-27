@@ -327,7 +327,18 @@ fn classify_ast_statement(
                 }
             }
         }
-        _ => {}
+        _ => {
+            if tokens.first().map(String::as_str) == Some("DROP")
+                && tokens.get(1).map(String::as_str) == Some("MATERIALIZED")
+            {
+                findings.push(DestructiveDdlFinding {
+                    statement_index,
+                    rule_code: "DESTRUCTIVE_DROP_MATERIALIZED".to_owned(),
+                    summary: "DROP MATERIALIZED VIEW breaks backward compatibility for active code"
+                        .to_owned(),
+                });
+            }
+        }
     }
 }
 
@@ -338,11 +349,16 @@ fn classify_fallback_tokens(
 ) {
     let first = tokens.first().map(String::as_str).unwrap_or("");
     let second = tokens.get(1).map(String::as_str).unwrap_or("");
-    if first == "DROP" && matches!(second, "DOMAIN" | "COLUMN") {
+    if first == "DROP" && matches!(second, "DOMAIN" | "COLUMN" | "MATERIALIZED") {
+        let summary_label = if second == "MATERIALIZED" {
+            "MATERIALIZED VIEW"
+        } else {
+            second
+        };
         findings.push(DestructiveDdlFinding {
             statement_index,
             rule_code: format!("DESTRUCTIVE_DROP_{second}"),
-            summary: format!("DROP {second} breaks backward compatibility for active code"),
+            summary: format!("DROP {summary_label} breaks backward compatibility for active code"),
         });
     } else if first == "TRUNCATE" {
         findings.push(DestructiveDdlFinding {
@@ -404,5 +420,45 @@ mod tests {
             unsafe_idx.destructive_findings[0].rule_code,
             "DESTRUCTIVE_DROP_INDEX_NON_CONCURRENT"
         );
+    }
+
+    #[test]
+    fn migration_rollback_safety_conforms_to_shared_golden_vectors() {
+        let raw = include_str!("../contracts/migration-rollback-safety.vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(raw).expect("valid migration-rollback-safety vectors json");
+        for case in doc["cases"].as_array().expect("cases array") {
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let batches: Vec<String> = case["batches"]
+                .as_array()
+                .expect("batches array")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let expected_eligible = case["autoRollbackEligible"].as_bool().unwrap();
+            let expected_codes: Vec<&str> = case["ruleCodes"]
+                .as_array()
+                .expect("ruleCodes array")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+
+            let actual = classify_migration_rollback_safety(&batches);
+            assert_eq!(
+                actual.auto_rollback_eligible, expected_eligible,
+                "vector '{name}' auto_rollback_eligible mismatch: {:?}",
+                actual.destructive_findings
+            );
+            let actual_codes: Vec<&str> = actual
+                .destructive_findings
+                .iter()
+                .map(|f| f.rule_code.as_str())
+                .collect();
+            assert_eq!(
+                actual_codes, expected_codes,
+                "vector '{name}' ruleCodes mismatch"
+            );
+        }
     }
 }

@@ -24,158 +24,34 @@ pub enum WorkerInstanceState {
     Quarantined,
 }
 
-pub const MIN_EDGE_RUNTIME_COMPAT_EPOCH: u32 = 2;
-pub const CURRENT_EDGE_RUNTIME_COMPAT_EPOCH: u32 = 2;
-pub const MAX_EDGE_RUNTIME_COMPAT_EPOCH: u32 = 1_000_000;
-pub const EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS: &[&str] = &[
-    "allow_shared_fetch_cache",
-    "strict_fetch_cache_mode",
-    "strict_fetch_redirect_error",
-    "strict_response_type",
-];
+pub use supacloud_contracts::{
+    CompatEpochError, RuntimeCompatWindow, CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+    EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS, MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+    MIN_EDGE_RUNTIME_COMPAT_EPOCH,
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RuntimeCompatWindow {
-    pub min_supported_epoch: u32,
-    pub max_supported_epoch: u32,
-    pub deprecated_below_epoch: u32,
+pub trait SupervisorCompatWindowExt {
+    fn check_admission(&self, compat_epoch: u32) -> Result<Option<String>, SupervisorError>;
 }
 
-impl Default for RuntimeCompatWindow {
-    fn default() -> Self {
-        Self {
-            min_supported_epoch: MIN_EDGE_RUNTIME_COMPAT_EPOCH,
-            max_supported_epoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-            deprecated_below_epoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-        }
-    }
-}
-
-fn parse_optional_epoch_value(raw: Option<&str>, env_name: &str) -> Result<Option<u32>, String> {
-    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let parsed = trimmed.parse::<u32>().map_err(|_| {
-        format!("{env_name} must be a positive integer compatibility epoch (got '{trimmed}')")
-    })?;
-    if parsed == 0 || parsed > MAX_EDGE_RUNTIME_COMPAT_EPOCH {
-        return Err(format!(
-            "{env_name} must be between 1 and {MAX_EDGE_RUNTIME_COMPAT_EPOCH} (got {parsed})"
-        ));
-    }
-    Ok(Some(parsed))
-}
-
-impl RuntimeCompatWindow {
-    pub fn new(
-        min_supported_epoch: u32,
-        max_supported_epoch: u32,
-        deprecated_below_epoch: u32,
-    ) -> Result<Self, String> {
-        if min_supported_epoch < MIN_EDGE_RUNTIME_COMPAT_EPOCH {
-            return Err(format!(
-                "min_supported_epoch ({min_supported_epoch}) cannot be below retired epoch floor ({MIN_EDGE_RUNTIME_COMPAT_EPOCH})"
-            ));
-        }
-        if max_supported_epoch > MAX_EDGE_RUNTIME_COMPAT_EPOCH {
-            return Err(format!(
-                "max_supported_epoch ({max_supported_epoch}) exceeds maximum ({MAX_EDGE_RUNTIME_COMPAT_EPOCH})"
-            ));
-        }
-        if min_supported_epoch > max_supported_epoch {
-            return Err(format!(
-                "min_supported_epoch ({min_supported_epoch}) cannot exceed max_supported_epoch ({max_supported_epoch})"
-            ));
-        }
-        if deprecated_below_epoch != 0
-            && (deprecated_below_epoch < min_supported_epoch
-                || deprecated_below_epoch > max_supported_epoch.saturating_add(1))
-        {
-            return Err(format!(
-                "deprecated_below_epoch ({deprecated_below_epoch}) must be 0 ('none') or lie within [{min_supported_epoch}, {}]",
-                max_supported_epoch.saturating_add(1)
-            ));
-        }
-        Ok(Self {
-            min_supported_epoch,
-            max_supported_epoch,
-            deprecated_below_epoch,
+impl SupervisorCompatWindowExt for RuntimeCompatWindow {
+    fn check_admission(&self, compat_epoch: u32) -> Result<Option<String>, SupervisorError> {
+        self.evaluate_epoch(compat_epoch).map_err(|err| match err {
+            CompatEpochError::TooNew {
+                requested,
+                max_supported,
+            } => SupervisorError::CompatEpochTooNew {
+                requested,
+                max_supported,
+            },
+            CompatEpochError::Retired {
+                requested,
+                min_supported,
+            } => SupervisorError::CompatEpochRetired {
+                requested,
+                min_supported,
+            },
         })
-    }
-
-    pub fn from_lookup<'a, F>(mut lookup: F) -> Result<Self, String>
-    where
-        F: FnMut(&str) -> Option<&'a str>,
-    {
-        let min_supported_epoch = parse_optional_epoch_value(
-            lookup("EDGE_RUNTIME_MIN_COMPAT_EPOCH"),
-            "EDGE_RUNTIME_MIN_COMPAT_EPOCH",
-        )?
-        .unwrap_or(MIN_EDGE_RUNTIME_COMPAT_EPOCH);
-        let max_supported_epoch = parse_optional_epoch_value(
-            lookup("EDGE_RUNTIME_MAX_COMPAT_EPOCH"),
-            "EDGE_RUNTIME_MAX_COMPAT_EPOCH",
-        )?
-        .unwrap_or(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
-        let deprecated_below_epoch = match lookup("EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(raw) if raw.eq_ignore_ascii_case("none") => 0,
-            raw => parse_optional_epoch_value(raw, "EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH")?
-                .unwrap_or_else(|| {
-                    CURRENT_EDGE_RUNTIME_COMPAT_EPOCH
-                        .max(min_supported_epoch)
-                        .min(max_supported_epoch)
-                }),
-        };
-        Self::new(
-            min_supported_epoch,
-            max_supported_epoch,
-            deprecated_below_epoch,
-        )
-    }
-
-    pub fn from_env() -> Result<Self, String> {
-        let min_raw = std::env::var("EDGE_RUNTIME_MIN_COMPAT_EPOCH").ok();
-        let max_raw = std::env::var("EDGE_RUNTIME_MAX_COMPAT_EPOCH").ok();
-        let dep_raw = std::env::var("EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH").ok();
-        Self::from_lookup(|key| match key {
-            "EDGE_RUNTIME_MIN_COMPAT_EPOCH" => min_raw.as_deref(),
-            "EDGE_RUNTIME_MAX_COMPAT_EPOCH" => max_raw.as_deref(),
-            "EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH" => dep_raw.as_deref(),
-            _ => None,
-        })
-    }
-
-    pub fn current_epoch(&self) -> u32 {
-        CURRENT_EDGE_RUNTIME_COMPAT_EPOCH
-            .max(self.min_supported_epoch.max(MIN_EDGE_RUNTIME_COMPAT_EPOCH))
-            .min(self.max_supported_epoch)
-    }
-
-    pub fn check_admission(&self, compat_epoch: u32) -> Result<Option<String>, SupervisorError> {
-        let effective_min = self.min_supported_epoch.max(MIN_EDGE_RUNTIME_COMPAT_EPOCH);
-        if compat_epoch > self.max_supported_epoch {
-            return Err(SupervisorError::CompatEpochTooNew {
-                requested: compat_epoch,
-                max_supported: self.max_supported_epoch,
-            });
-        }
-        if compat_epoch < effective_min {
-            return Err(SupervisorError::CompatEpochRetired {
-                requested: compat_epoch,
-                min_supported: effective_min,
-            });
-        }
-        if self.deprecated_below_epoch > 0 && compat_epoch < self.deprecated_below_epoch {
-            Ok(Some(format!(
-                "compat_epoch {compat_epoch} is deprecated below {}",
-                self.deprecated_below_epoch
-            )))
-        } else {
-            Ok(None)
-        }
     }
 }
 

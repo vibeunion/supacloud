@@ -180,16 +180,17 @@ fn discover_project_tables(project_root: &Path) -> Vec<DeclarativeTableRlsSpec> 
     specs
 }
 
-pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
-    let Some(action) = args.first().map(String::as_str) else {
+pub fn run_supacloud_db_cli(raw_args: &[String]) -> i32 {
+    let clean_args = crate::ts_bridge::strip_offline_rust_flag(raw_args);
+    let Some(action) = clean_args.first().map(String::as_str) else {
         eprintln!(
-            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file]"
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file] [--offline-rust]"
         );
         return 1;
     };
     if action == "--help" || action == "-h" {
         println!(
-            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file]"
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file] [--offline-rust]"
         );
         return 0;
     }
@@ -199,31 +200,31 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
     let mut observed_file: Option<PathBuf> = None;
     let mut out_file: Option<PathBuf> = None;
     let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
+    while i < clean_args.len() {
+        match clean_args[i].as_str() {
             "--root" => {
-                if let Some(v) = args.get(i + 1) {
+                if let Some(v) = clean_args.get(i + 1) {
                     root = PathBuf::from(v);
                     i += 2;
                     continue;
                 }
             }
             "--in" => {
-                if let Some(v) = args.get(i + 1) {
+                if let Some(v) = clean_args.get(i + 1) {
                     in_file = Some(PathBuf::from(v));
                     i += 2;
                     continue;
                 }
             }
             "--observed" => {
-                if let Some(v) = args.get(i + 1) {
+                if let Some(v) = clean_args.get(i + 1) {
                     observed_file = Some(PathBuf::from(v));
                     i += 2;
                     continue;
                 }
             }
             "--out" => {
-                if let Some(v) = args.get(i + 1) {
+                if let Some(v) = clean_args.get(i + 1) {
                     out_file = Some(PathBuf::from(v));
                     i += 2;
                     continue;
@@ -236,6 +237,24 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
             }
         }
         i += 1;
+    }
+
+    if !crate::ts_bridge::should_force_rust_db_engine(raw_args)
+        && in_file.is_none()
+        && observed_file.is_none()
+        && matches!(action, "assess" | "check" | "generate" | "emit-rls")
+    {
+        if let Some(code) = crate::ts_bridge::try_delegate_to_ts_db_cli(
+            &root,
+            &[
+                "node_modules/@supacloud/db/dist/source-contracts-cli.js",
+                "packages/db/dist/source-contracts-cli.js",
+                "packages/db/src/source-contracts-cli.ts",
+            ],
+            &clean_args,
+        ) {
+            return code;
+        }
     }
 
     match action {
@@ -352,6 +371,7 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "ok": true,
+                    "engine": "rust-sqlparser-offline-fallback",
                     "action": action,
                     "root": root,
                     "discoveredTables": tables,

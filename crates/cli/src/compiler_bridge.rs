@@ -152,6 +152,17 @@ pub fn resolve_supacloud_compiler(project_root: &Path) -> Result<ResolvedCompile
 }
 
 pub fn resolve_legacy_ts_cli(project_root: &Path) -> Option<ResolvedCompiler> {
+    // Hard loop-breaker: never bounce back into @supacloud/cli if we were already spawned
+    // from @supacloud/cli or if legacy delegation was explicitly suppressed.
+    if std::env::var("SUPACLOUD_FROM_TS_CLI")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true"))
+        || std::env::var("SUPACLOUD_NO_LEGACY_TS_CLI")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true"))
+    {
+        return None;
+    }
     if let Ok(explicit) = std::env::var("SUPACLOUD_TS_CLI_ENTRY") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -195,6 +206,7 @@ fn spawn_compiler_inherit(
         .current_dir(cwd)
         .env("SUPACLOUD_FORCE_LEGACY", "true")
         .env("SUPACLOUD_PREFER_NATIVE_CLI", "false")
+        .env("SUPACLOUD_FROM_TS_CLI", "1")
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -223,6 +235,7 @@ pub fn bundle_edge_function_via_compiler(
         .current_dir(project_root)
         .env("SUPACLOUD_FORCE_LEGACY", "true")
         .env("SUPACLOUD_PREFER_NATIVE_CLI", "false")
+        .env("SUPACLOUD_FROM_TS_CLI", "1")
         .output()
         .map_err(|e| format!("failed to invoke supacloud-compiler bundle-edge: {e}"))?;
     if !output.status.success() {
@@ -370,23 +383,31 @@ fn normalize_compiler_args(action: &str, rest: &[String]) -> Vec<String> {
 pub fn scaffold_minimal_app_native(root: &Path, name: &str) -> Result<Value, String> {
     fs::create_dir_all(root.join("src/features/health")).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("src/shared")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("generated")).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join(".supacloud")).map_err(|e| e.to_string())?;
 
+    let app_name_literal = serde_json::to_string(name).unwrap_or_else(|_| "\"my-app\"".to_owned());
     let files: &[(&str, String)] = &[
         (
             "package.json",
             serde_json::to_string_pretty(&json!({
                 "name": name,
+                "version": "0.0.0",
                 "private": true,
                 "type": "module",
+                "engines": { "bun": ">=1.5.0" },
                 "scripts": {
-                    "dev": "bun run src/application.ts",
-                    "check": "supacloud-compiler check . --strict",
                     "compile": "supacloud-compiler compile .",
+                    "check:generated": "supacloud-compiler check .",
+                    "typecheck": "bun check --no-script",
+                    "check": "bun run compile && bun run check:generated && bun run typecheck && bun run test",
+                    "dev": "bun run src/application.ts",
                     "test": "bun test"
                 },
                 "dependencies": {
                     "@supacloud/app": "latest",
+                    "@supacloud/commands": "latest",
+                    "@supacloud/contracts": "latest",
                     "@supacloud/host": "latest",
                     "@supabase/supabase-js": "^2.118.0",
                     "effect": "4.2.1",
@@ -398,7 +419,8 @@ pub fn scaffold_minimal_app_native(root: &Path, name: &str) -> Result<Value, Str
                     "typescript": "7.1.2"
                 }
             }))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+                + "\n",
         ),
         (
             "tsconfig.json",
@@ -406,42 +428,65 @@ pub fn scaffold_minimal_app_native(root: &Path, name: &str) -> Result<Value, Str
                 "compilerOptions": {
                     "target": "ES2022",
                     "module": "ESNext",
-                    "moduleResolution": "Bundler",
+                    "moduleResolution": "bundler",
                     "strict": true,
+                    "experimentalDecorators": true,
                     "skipLibCheck": true,
-                    "noEmit": true
+                    "noUncheckedIndexedAccess": true,
+                    "exactOptionalPropertyTypes": true,
+                    "noImplicitOverride": true,
+                    "noPropertyAccessFromIndexSignature": true,
+                    "noFallthroughCasesInSwitch": true,
+                    "forceConsistentCasingInFileNames": true,
+                    "useUnknownInCatchVariables": true,
+                    "noEmit": true,
+                    "types": ["bun"]
                 },
-                "include": ["src/**/*.ts", "generated/**/*.ts"]
+                "include": ["src/**/*.ts", "generated/**/*.ts", "supacloud.config.ts"]
             }))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+                + "\n",
         ),
+        ("bunfig.toml", "env = false\n".to_owned()),
         (
             "supacloud.config.ts",
-            "export default { strict: true, governance: \"starter\" };\n".to_owned(),
+            "import { defineSupacloudConfig } from \"@supacloud/compiler\";\n\nexport default defineSupacloudConfig({\n  governance: \"standard\",\n  publishAot: false,\n});\n".to_owned(),
+        ),
+        (
+            "generated/application.ts",
+            "// BOOTSTRAP ARTIFACT: `bun run compile` replaces this file.\nexport function createCompiledModules(): never {\n  throw new Error(\"Run bun run compile before starting the application\");\n}\n".to_owned(),
+        ),
+        (
+            "src/features/health/contracts.ts",
+            "import { t } from \"@supacloud/host\";\n\nexport const HealthResult = t.Object({ ok: t.Boolean() });\n".to_owned(),
         ),
         (
             "src/features/health/service.ts",
-            "export class HealthService {\n  status(): { readonly ok: true } {\n    return { ok: true };\n  }\n}\n".to_owned(),
+            "import { Effect } from \"effect\";\nimport { Injectable } from \"@supacloud/app/core\";\n\n@Injectable()\nexport class HealthService {\n  status(): Effect.Effect<{ readonly ok: boolean }, never, never> {\n    return Effect.succeed({ ok: true });\n  }\n}\n".to_owned(),
         ),
         (
             "src/features/health/controller.ts",
-            "import { HealthService } from \"./service\";\n\nexport class HealthController {\n  private readonly health = new HealthService();\n  check(): { readonly ok: true } {\n    return this.health.status();\n  }\n}\n".to_owned(),
+            "import { Effect } from \"effect\";\nimport { Controller, Get, Module } from \"@supacloud/app/core\";\nimport { HealthResult } from \"./contracts\";\nimport { HealthService } from \"./service\";\n\n@Controller(\"/health\")\nexport class HealthController {\n  constructor(private readonly healthService: HealthService) {}\n\n  @Get(\"/\", {\n    responses: { 200: HealthResult },\n    effect: { required: true, dependencies: [], errors: [], retry: \"none\" },\n  })\n  health(): Effect.Effect<{ readonly ok: boolean }, never, never> {\n    return this.healthService.status();\n  }\n}\n\n@Module({\n  name: \"health\",\n  tags: [\"type:feature\"],\n  controllers: [HealthController],\n  providers: [HealthService],\n})\nexport class HealthModule {}\n".to_owned(),
         ),
         (
             "src/features/health/index.ts",
-            "export { HealthController } from \"./controller\";\nexport { HealthService } from \"./service\";\n".to_owned(),
+            "export { HealthResult } from \"./contracts\";\nexport { HealthController, HealthModule } from \"./controller\";\nexport { HealthService } from \"./service\";\n".to_owned(),
         ),
         (
             "src/app.module.ts",
-            "export { HealthController, HealthService } from \"./features/health\";\n".to_owned(),
+            "import { Module } from \"@supacloud/app/core\";\nimport { HealthModule } from \"./features/health\";\n\n@Module({ name: \"application-root\", tags: [\"type:app\"], imports: [HealthModule] })\nexport class AppModule {}\n".to_owned(),
         ),
         (
             "src/application.ts",
-            "import { HealthController } from \"./app.module\";\n\nconst controller = new HealthController();\nconsole.log(JSON.stringify(controller.check()));\n".to_owned(),
+            format!(
+                "import {{\n  createApplication,\n  isApplicationHost,\n  type CommandGovernance,\n  type ExecutionObserver,\n}} from \"@supacloud/host\";\nimport {{ createCompiledModules }} from \"../generated/application\";\n\nexport interface AppAdapters {{\n  deps: Record<string, unknown>;\n  requestContext: (\n    request: Request,\n    context: unknown,\n    signal?: AbortSignal,\n  ) => unknown | Promise<unknown>;\n  commandGovernance: CommandGovernance;\n  onExecution?: ExecutionObserver;\n}}\n\nexport function createApp(adapters: AppAdapters) {{\n  const application: unknown = createApplication({{\n    deps: adapters.deps,\n    requestContext: adapters.requestContext,\n    commandGovernance: adapters.commandGovernance,\n    name: {app_name_literal},\n    modules: createCompiledModules(),\n    ...(adapters.onExecution === undefined ? {{}} : {{ onExecution: adapters.onExecution }}),\n  }});\n  if (!isApplicationHost(application)) {{\n    throw new Error(\"createApplication returned an invalid application host\");\n  }}\n  return application;\n}}\n"
+            ),
         ),
         (
             ".supacloud/ai-digest.md",
-            format!("# {name} — AI Context Digest\n\n- Entry: `src/application.ts`\n- Module root: `src/app.module.ts`\n- Slices: `src/features/health`\n"),
+            format!(
+                "# {name} — AI Context Digest\n\n- Entry: `src/application.ts` (`@supacloud/host` pure `bun-native`)\n- Module root: `src/app.module.ts` (`@supacloud/app/core`)\n- Slices: `src/features/health`\n"
+            ),
         ),
     ];
 

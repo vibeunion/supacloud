@@ -344,14 +344,90 @@ async function runUpdateCheckCommand(args: string[]): Promise<never> {
     process.exit(failed ? 1 : 0);
 }
 
-export function resolveNativeUmbrellaBinary(
-    target: Subcommand,
+const REMOTE_UMBRELLA_APP_ACTIONS = new Set([
+    "status", "evidence", "history", "logs", "deploy-plan", "diff", "configure",
+    "upload", "deploy", "rollback", "rollback-plan", "reconcile", "retire",
+    "preview", "previews", "preview-plan", "preview-create", "preview-list",
+    "preview-status", "preview-reconcile", "preview-cleanup", "preview-pr",
+    "promote", "promote-plan", "promote-status", "promote-reconcile",
+    "transfer", "transfer-plan",
+]);
+
+const LOCAL_UMBRELLA_DB_ACTIONS = new Set([
+    "generate", "check", "assess", "sql-impact", "sql_impact", "adopt", "infer",
+]);
+
+export const HOST_LIFECYCLE_SUBCOMMANDS = new Set([
+    "status",
+    "switch",
+    "preflight-db",
+    "rollback",
+    "cleanup",
+    "addon",
+    "preflight",
+    "doctor",
+    "install",
+    "test-db",
+    "upgrade",
+    "host-agent",
+]);
+
+function isLocalTsCliForwardedArgs(forwardedArgs: readonly string[]): boolean {
+    const positionals = forwardedArgs.filter((arg) => !arg.startsWith("-"));
+    const cmd = positionals[0];
+    const act = positionals[1];
+    if (cmd === "init") return true;
+    if (cmd === "app" && act && act !== "help") return !REMOTE_UMBRELLA_APP_ACTIONS.has(act);
+    if (cmd === "db" && act) return LOCAL_UMBRELLA_DB_ACTIONS.has(act);
+    return false;
+}
+
+export function resolveNativeSupacloudCtlBinary(
     env: Record<string, string | undefined> = process.env,
 ): { readonly command: string; readonly prefixArgs: readonly string[] } | null {
     if (env.SUPACLOUD_FORCE_LEGACY === "true") return null;
     const pref = env.SUPACLOUD_PREFER_NATIVE_UMBRELLA;
     if (pref === "false" || pref === "0") return null;
     if (pref !== "true" && pref !== "1" && env.NODE_ENV === "test") return null;
+
+    for (const explicit of [env.SUPACLOUD_PLATFORMD_BIN, env.SUPACLOUD_UMBRELLA_NATIVE_BIN]) {
+        if (explicit?.trim() && existsSync(explicit.trim())) {
+            return { command: explicit.trim(), prefixArgs: ["supacloudctl"] };
+        }
+    }
+    const here = dirname(fileURLToPath(import.meta.url));
+    const repoRoot = resolve(here, "../../..");
+    for (const candidate of [
+        resolve(repoRoot, "crates/target/release/supacloud-platformd"),
+        resolve(repoRoot, "crates/target/debug/supacloud-platformd"),
+        "/usr/local/bin/supacloud-platformd",
+        "/opt/supacloud/current/core/bin/supacloud-platformd",
+    ]) {
+        if (existsSync(candidate)) {
+            return { command: candidate, prefixArgs: ["supacloudctl"] };
+        }
+    }
+    const pathVar = env.PATH;
+    if (pathVar) {
+        for (const dir of pathVar.split(delimiter)) {
+            if (!dir) continue;
+            const multiPath = join(dir, "supacloud-platformd");
+            if (existsSync(multiPath)) return { command: multiPath, prefixArgs: ["supacloudctl"] };
+        }
+    }
+    return null;
+}
+
+export function resolveNativeUmbrellaBinary(
+    target: Subcommand,
+    env: Record<string, string | undefined> = process.env,
+    forwardedArgs: readonly string[] = [],
+): { readonly command: string; readonly prefixArgs: readonly string[] } | null {
+    if (env.SUPACLOUD_FORCE_LEGACY === "true") return null;
+    const pref = env.SUPACLOUD_PREFER_NATIVE_UMBRELLA;
+    if (pref === "false" || pref === "0") return null;
+    if (pref !== "true" && pref !== "1" && env.NODE_ENV === "test") return null;
+    if (target.bin === "supacloud" && isLocalTsCliForwardedArgs(forwardedArgs)) return null;
 
     const dedicatedName = target.bin === "supacloud-admin" ? "supacloud-admin" : "supacloud-cli";
     const subRole = target.bin === "supacloud-admin" ? "admin-cli" : "project-cli";
@@ -398,10 +474,11 @@ export function resolveNativeUmbrellaBinary(
 }
 
 async function dispatchSubcommand(target: Subcommand, forwardedArgs: string[]): Promise<void> {
-    const nativeTarget = resolveNativeUmbrellaBinary(target);
+    const nativeTarget = resolveNativeUmbrellaBinary(target, process.env, forwardedArgs);
     if (nativeTarget) {
         const childProcess = Bun.spawn([nativeTarget.command, ...nativeTarget.prefixArgs, ...forwardedArgs], {
             stdio: ["inherit", "inherit", "inherit"],
+            env: { ...process.env, SUPACLOUD_FROM_TS_CLI: "1" },
         });
         const exitCode = await childProcess.exited;
         process.exit(exitCode ?? 1);
@@ -429,6 +506,17 @@ async function run(args: string[]): Promise<void> {
     }
 
     if (subcommandName === "check-update") await runUpdateCheckCommand(args);
+
+    if (HOST_LIFECYCLE_SUBCOMMANDS.has(subcommandName)) {
+        const nativeCtl = resolveNativeSupacloudCtlBinary();
+        if (nativeCtl) {
+            const childProcess = Bun.spawn([nativeCtl.command, ...nativeCtl.prefixArgs, ...args], {
+                stdio: ["inherit", "inherit", "inherit"],
+            });
+            const exitCode = await childProcess.exited;
+            process.exit(exitCode ?? 1);
+        }
+    }
 
     const target = SUBCOMMANDS[subcommandName];
     if (!target) {

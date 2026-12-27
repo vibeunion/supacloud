@@ -46,7 +46,9 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   });
 
   test("resolves epoch 2 hardened defaults and marks current status", () => {
-    const resolved = resolveEdgeRuntimeCompat({ compat_epoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH });
+    const resolved = resolveEdgeRuntimeCompat({
+      compat_epoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+    });
     expect(resolved.compatEpoch).toBe(2);
     expect(resolved.explicitEpoch).toBe(true);
     expect(resolved.resolvedFlags).toEqual({
@@ -67,9 +69,9 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       }),
     ).toThrow(EdgeRuntimeCompatError);
 
-    expect(() =>
-      parseEdgeRuntimeCompatConfig({ compat_epoch: 1 }),
-    ).toThrow(/retired epoch floor/);
+    expect(() => parseEdgeRuntimeCompatConfig({ compat_epoch: 1 })).toThrow(
+      /retired epoch floor/,
+    );
 
     expect(() =>
       parseEdgeRuntimeCompatConfig({
@@ -126,7 +128,9 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(EdgeRuntimeCompatError);
-    expect((thrown as EdgeRuntimeCompatError).code).toBe("COMPAT_FLAGS_CONFLICT");
+    expect((thrown as EdgeRuntimeCompatError).code).toBe(
+      "COMPAT_FLAGS_CONFLICT",
+    );
   });
 
   test("blocks artifacts targeting a future compat_epoch above host maxSupportedEpoch", () => {
@@ -135,11 +139,16 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       maxSupportedEpoch: DEFAULT_HOST_MAX_SUPPORTED_COMPAT_EPOCH,
       currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
     });
-    const admission = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 3 }, window);
+    const admission = evaluateEdgeRuntimeCompatAdmission(
+      { compat_epoch: 3 },
+      window,
+    );
     expect(admission).toEqual({
       status: "blocked-safely",
       code: "COMPAT_EPOCH_TOO_NEW",
-      message: expect.stringContaining("exceeds this Edge Runtime host maximum (2)"),
+      message: expect.stringContaining(
+        "exceeds this Edge Runtime host maximum (2)",
+      ),
       requestedEpoch: 3,
       minSupportedEpoch: 2,
       maxSupportedEpoch: 2,
@@ -153,7 +162,10 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       currentEpoch: 2,
       deprecatedBelowEpoch: 2,
     });
-    const admission = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 1 }, window);
+    const admission = evaluateEdgeRuntimeCompatAdmission(
+      { compat_epoch: 1 },
+      window,
+    );
     expect(admission.status).toBe("blocked-safely");
     if (admission.status === "blocked-safely") {
       expect(admission.code).toBe("COMPAT_EPOCH_RETIRED");
@@ -180,13 +192,19 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       deprecatedBelowEpoch: 3,
     });
 
-    const retiredEpoch1 = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 1 }, epoch3Window);
+    const retiredEpoch1 = evaluateEdgeRuntimeCompatAdmission(
+      { compat_epoch: 1 },
+      epoch3Window,
+    );
     expect(retiredEpoch1.status).toBe("blocked-safely");
     if (retiredEpoch1.status === "blocked-safely") {
       expect(retiredEpoch1.code).toBe("COMPAT_EPOCH_RETIRED");
     }
 
-    const deprecatedEpoch2 = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 2 }, epoch3Window);
+    const deprecatedEpoch2 = evaluateEdgeRuntimeCompatAdmission(
+      { compat_epoch: 2 },
+      epoch3Window,
+    );
     expect(deprecatedEpoch2.status).toBe("compatible");
     if (deprecatedEpoch2.status === "compatible") {
       expect(deprecatedEpoch2.resolved.deprecationStatus).toBe("deprecated");
@@ -194,19 +212,27 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   });
 
   test("rejects host windows that advertise unimplemented future epochs", () => {
-    expect(() => resolveEdgeRuntimeCompatWindow({
-      minSupportedEpoch: 1,
-      maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-      currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-    })).toThrow(/retired epoch floor/);
-    expect(() => resolveEdgeRuntimeCompatWindow({
-      minSupportedEpoch: 2,
-      maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
-      currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
-    })).toThrow(/cannot exceed this Edge Runtime implementation/);
-    expect(() => edgeRuntimeCompatWindowFromEnv({
-      EDGE_RUNTIME_MAX_COMPAT_EPOCH: String(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1),
-    })).toThrow(EdgeRuntimeCompatError);
+    expect(() =>
+      resolveEdgeRuntimeCompatWindow({
+        minSupportedEpoch: 1,
+        maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+        currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+      }),
+    ).toThrow(/retired epoch floor/);
+    expect(() =>
+      resolveEdgeRuntimeCompatWindow({
+        minSupportedEpoch: 2,
+        maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
+        currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
+      }),
+    ).toThrow(/cannot exceed this Edge Runtime implementation/);
+    expect(() =>
+      edgeRuntimeCompatWindowFromEnv({
+        EDGE_RUNTIME_MAX_COMPAT_EPOCH: String(
+          CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
+        ),
+      }),
+    ).toThrow(EdgeRuntimeCompatError);
   });
 
   test("parses host window from environment and round-trips host descriptor", () => {
@@ -230,7 +256,9 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       deprecated_below_epoch: null,
       supported_flags: [...EDGE_RUNTIME_COMPAT_FLAGS],
     });
-    expect(parseEdgeRuntimeHostCompatDescriptor(descriptor)).toEqual(descriptor);
+    expect(parseEdgeRuntimeHostCompatDescriptor(descriptor)).toEqual(
+      descriptor,
+    );
   });
 
   test("round-trips camelCase DeliveryFunctionRuntimeCompat and snake_case EdgeRuntimeCompatConfig", () => {
@@ -253,11 +281,17 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   test("propagates and validates runtimeCompat in DeliveryOptions while keeping legacy configs untouched", () => {
     const legacy = parseDeliveryOptions({
       version: 1,
-      targets: [{
-        name: "hooks",
-        kind: "function",
-        function: { slug: "hooks", entrypoint: "src/hooks.ts", verifyJwt: false },
-      }],
+      targets: [
+        {
+          name: "hooks",
+          kind: "function",
+          function: {
+            slug: "hooks",
+            entrypoint: "src/hooks.ts",
+            verifyJwt: false,
+          },
+        },
+      ],
     });
     expect(legacy.targets?.[0]?.function).toEqual({
       slug: "hooks",
@@ -267,29 +301,45 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
 
     const configured = parseDeliveryOptions({
       version: 1,
-      runtimeCompat: { compatEpoch: 2, compatFlags: ["allow_shared_fetch_cache"] },
-      functions: [{
-        slug: "orders-fn",
-        modules: ["orders"],
-        entrypoint: "src/orders-fn.ts",
-        verifyJwt: true,
-      }],
-      targets: [{
-        name: "custom-fn",
-        kind: "function",
-        function: {
-          slug: "custom-fn",
-          entrypoint: "src/custom-fn.ts",
-          verifyJwt: false,
-          runtimeCompat: { compatEpoch: 2, compatFlags: ["strict_response_type"] },
+      runtimeCompat: {
+        compatEpoch: 2,
+        compatFlags: ["allow_shared_fetch_cache"],
+      },
+      functions: [
+        {
+          slug: "orders-fn",
+          modules: ["orders"],
+          entrypoint: "src/orders-fn.ts",
+          verifyJwt: true,
         },
-      }],
+      ],
+      targets: [
+        {
+          name: "custom-fn",
+          kind: "function",
+          function: {
+            slug: "custom-fn",
+            entrypoint: "src/custom-fn.ts",
+            verifyJwt: false,
+            runtimeCompat: {
+              compatEpoch: 2,
+              compatFlags: ["strict_response_type"],
+            },
+          },
+        },
+      ],
     });
-    expect(configured.targets?.find((t) => t.name === "orders-fn")?.function?.runtimeCompat).toEqual({
+    expect(
+      configured.targets?.find((t) => t.name === "orders-fn")?.function
+        ?.runtimeCompat,
+    ).toEqual({
       compatEpoch: 2,
       compatFlags: ["allow_shared_fetch_cache"],
     });
-    expect(configured.targets?.find((t) => t.name === "custom-fn")?.function?.runtimeCompat).toEqual({
+    expect(
+      configured.targets?.find((t) => t.name === "custom-fn")?.function
+        ?.runtimeCompat,
+    ).toEqual({
       compatEpoch: 2,
       compatFlags: ["strict_response_type"],
     });
@@ -313,5 +363,74 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
         },
       }),
     ).toThrow();
+  });
+
+  test("conforms to shared Rust/TS runtime-compat.vectors.json contract", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const {
+      CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+      EDGE_RUNTIME_COMPAT_FLAGS,
+      MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+      MIN_EDGE_RUNTIME_COMPAT_EPOCH,
+      evaluateEdgeRuntimeCompatAdmission,
+      resolveEdgeRuntimeCompatWindow,
+    } = await import("./runtime-compat");
+
+    const vectorsPath = resolve(
+      import.meta.dir,
+      "../../../crates/contracts/contracts/runtime-compat.vectors.json",
+    );
+    const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      minSupportedEpochFloor: number;
+      currentEpoch: number;
+      maxEpoch: number;
+      supportedFlags: string[];
+      admissionCases: Array<{
+        name: string;
+        window: {
+          minSupportedEpoch: number;
+          maxSupportedEpoch: number;
+          deprecatedBelowEpoch: number;
+        };
+        requestedEpoch: number;
+        expectedOutcome:
+          "retired" | "admitted_current" | "admitted_deprecated" | "too_new";
+      }>;
+    };
+
+    expect(vectors.minSupportedEpochFloor).toBe(MIN_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.currentEpoch).toBe(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.maxEpoch).toBe(MAX_EDGE_RUNTIME_COMPAT_EPOCH);
+    expect(vectors.supportedFlags).toEqual([...EDGE_RUNTIME_COMPAT_FLAGS]);
+
+    for (const testCase of vectors.admissionCases) {
+      const window =
+        testCase.window.maxSupportedEpoch <= CURRENT_EDGE_RUNTIME_COMPAT_EPOCH
+          ? resolveEdgeRuntimeCompatWindow({
+              minSupportedEpoch: testCase.window.minSupportedEpoch,
+              maxSupportedEpoch: testCase.window.maxSupportedEpoch,
+              deprecatedBelowEpoch: testCase.window.deprecatedBelowEpoch,
+            })
+          : {
+              minSupportedEpoch: testCase.window.minSupportedEpoch,
+              maxSupportedEpoch: testCase.window.maxSupportedEpoch,
+              currentEpoch: testCase.window.maxSupportedEpoch,
+              deprecatedBelowEpoch: testCase.window.deprecatedBelowEpoch,
+            };
+      const admission = evaluateEdgeRuntimeCompatAdmission(
+        { compat_epoch: testCase.requestedEpoch },
+        window,
+      );
+      const actualOutcome =
+        admission.status === "compatible"
+          ? admission.resolved.deprecationStatus === "deprecated"
+            ? "admitted_deprecated"
+            : "admitted_current"
+          : admission.code === "COMPAT_EPOCH_RETIRED"
+            ? "retired"
+            : "too_new";
+      expect(actualOutcome).toBe(testCase.expectedOutcome);
+    }
   });
 });
