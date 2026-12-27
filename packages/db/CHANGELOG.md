@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.1](https://github.com/vibeunion/supacloud/compare/db-v0.46.0...db-v0.46.1) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **db,compiler,scripts:** add zero-file-sink and canonical GUC ratchets and purge residual SC9009 JSDocs ([#3592](https://github.com/vibeunion/supacloud/issues/3592)) ([4b15de4](https://github.com/vibeunion/supacloud/commit/4b15de44a128ae2f2af148c4e6c8887ab59ce915))
+
 ## [0.46.0](https://github.com/vibeunion/supacloud/compare/db-v0.45.2...db-v0.46.0) (2026-12-26)
 
 

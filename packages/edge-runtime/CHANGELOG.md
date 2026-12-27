@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.54.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.54.0...edge-runtime-v0.54.1) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **worker-supervisor,edge-runtime,delivery,cli:** raise Edge min_compat_epoch to 2 and retire legacy-bun and epoch-1 compat_flags ([#3593](https://github.com/vibeunion/supacloud/issues/3593)) ([fbe5adc](https://github.com/vibeunion/supacloud/commit/fbe5adc90b4278ea65321dafe548976b7d9c37b2))
+
 ## [0.54.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.53.0...edge-runtime-v0.54.0) (2026-12-26)
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.107.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.107.0...compiler-v0.107.1) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **db,compiler,scripts:** add zero-file-sink and canonical GUC ratchets and purge residual SC9009 JSDocs ([#3592](https://github.com/vibeunion/supacloud/issues/3592)) ([4b15de4](https://github.com/vibeunion/supacloud/commit/4b15de44a128ae2f2af148c4e6c8887ab59ce915))
+* **worker-supervisor,edge-runtime,delivery,cli:** raise Edge min_compat_epoch to 2 and retire legacy-bun and epoch-1 compat_flags ([#3593](https://github.com/vibeunion/supacloud/issues/3593)) ([fbe5adc](https://github.com/vibeunion/supacloud/commit/fbe5adc90b4278ea65321dafe548976b7d9c37b2))
+
 ## [0.107.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.106.1...compiler-v0.107.0) (2026-12-26)
 
 
