@@ -38,6 +38,19 @@ pub(super) fn short_sha256(input: &str) -> String {
     hex_str[..8].to_owned()
 }
 
+pub(super) fn standard_proxy_headers(
+    host_header: &str,
+    project_ref: &str,
+    forwarded_host: &str,
+) -> Vec<String> {
+    vec![
+        format!("Host: {host_header}"),
+        format!("x-supacloud-project-ref: {project_ref}"),
+        format!("X-Forwarded-Host: {forwarded_host}"),
+        "X-Forwarded-Proto: $scheme".to_owned(),
+    ]
+}
+
 /// Legacy Caddy Syntax placeholders that may still be present in persisted
 /// custom gateway route headers are normalized to the exact Pingap dynamic
 /// header tags (`$host`, `$scheme`). Pingap only substitutes a header value
@@ -157,12 +170,7 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                 host: Some(master_hosts.join(",")),
                 path: Some("/api".to_owned()),
                 upstream: Some(mgmt_upstream.clone()),
-                proxy_set_headers: Some(vec![
-                    "Host: $host".to_owned(),
-                    "X-Project-Ref: _management".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]),
+                proxy_set_headers: Some(standard_proxy_headers("$host", "_management", "$host")),
                 enable_reverse_proxy_headers: Some(true),
                 plugins: Some(vec![
                     cors_plug.clone(),
@@ -182,12 +190,7 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                 host: Some(master_hosts.join(",")),
                 path: Some("/".to_owned()),
                 upstream: Some(mgmt_upstream.clone()),
-                proxy_set_headers: Some(vec![
-                    "Host: $host".to_owned(),
-                    "X-Project-Ref: _system".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]),
+                proxy_set_headers: Some(standard_proxy_headers("$host", "_system", "$host")),
                 enable_reverse_proxy_headers: Some(true),
                 plugins: Some(vec![cors_plug, mig_compress]),
                 weight: Some(10_000),
@@ -243,12 +246,7 @@ pub fn compile_world_to_pingap(world: &GatewayWorldState) -> Result<PingapConfig
                     host: Some(host),
                     path: Some("/".to_owned()),
                     upstream: Some(studio_up),
-                    proxy_set_headers: Some(vec![
-                        "Host: $host".to_owned(),
-                        "X-Project-Ref: _global".to_owned(),
-                        "X-Forwarded-Host: $host".to_owned(),
-                        "X-Forwarded-Proto: $scheme".to_owned(),
-                    ]),
+                    proxy_set_headers: Some(standard_proxy_headers("$host", "_global", "$host")),
                     enable_reverse_proxy_headers: Some(true),
                     plugins: Some(vec![mig_compress]),
                     weight: Some(17_000),

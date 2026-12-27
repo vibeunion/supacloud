@@ -587,26 +587,9 @@ pub async fn database_sql_cancel_handler(
     {
         return resp;
     }
-    if !crate::legacy_api_governance::is_legacy_database_sql_enabled() {
-        return crate::legacy_api_governance::retired_legacy_database_sql_response(
-            &project_ref,
-            Some(&query_id),
-        );
-    }
-    let resp = Json(json!({
-        "ok": true,
-        "project_ref": project_ref,
-        "query_id": query_id,
-        "cancelled": true,
-        "durationMs": 0,
-    }))
-    .into_response();
-    crate::legacy_api_governance::finalize_legacy_database_sql_response(
-        resp,
+    crate::legacy_api_governance::retired_legacy_database_sql_response(
         &project_ref,
         Some(&query_id),
-        "cancel",
-        false,
     )
 }
 

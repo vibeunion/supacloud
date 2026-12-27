@@ -1,23 +1,9 @@
-//! Legacy `POST /v1/projects/{project_ref}/database/sql` compatibility route
-//! and shared typed PostgreSQL execution engine for `POST /v1/projects/{project_ref}/database/query`.
-//!
-//! First-party callers (`supacloud-cli`, `@supacloud/cli`, and `@supacloud/web-console`)
-//! now target canonical `POST /v1/projects/{project_ref}/database/query` with explicit
-//! execution modes (`read | migration | admin`). This compatibility endpoint remains
-//! governed under Layer-3 zero-usage retirement rules:
-//! - Prometheus counter: `supacloud_legacy_database_sql_requests_total`
-//! - HTTP headers: `Deprecation`, `Link`, and `Warning`
-//! - Operator switches: `SUPACLOUD_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED` and
-//!   `SUPACLOUD_LEGACY_DATABASE_SQL_ENABLED`
+//! Shared typed PostgreSQL execution engine for `POST /v1/projects/{project_ref}/database/query`
+//! plus the `410 LEGACY_DATABASE_SQL_RETIRED` tombstone for retired
+//! `POST /v1/projects/{project_ref}/database/sql`.
 
-use crate::legacy_api_governance::{
-    finalize_legacy_database_sql_response, is_legacy_database_sql_enabled,
-    is_legacy_database_sql_implicit_write_enabled, rejected_implicit_write_database_sql_response,
-    retired_legacy_database_sql_response,
-};
-use crate::project_migrations::{
-    resolve_tenant_client, split_sql_statements, strip_outer_transaction,
-};
+use crate::legacy_api_governance::retired_legacy_database_sql_response;
+use crate::project_migrations::{split_sql_statements, strip_outer_transaction};
 use crate::sql_studio::{classify_postgres_sql, SqlClassification, SqlSafetyReport};
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::extract::{Path, State};
@@ -25,42 +11,17 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use deadpool_postgres::{Object, Transaction};
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Instant;
 use supacloud_meta_db::AuthPrincipal;
 use tokio_postgres::SimpleQueryMessage;
 
-#[derive(Debug, Deserialize)]
-pub struct LegacySqlRequest {
-    #[serde(default)]
-    pub sql: Option<String>,
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub admin: Option<bool>,
-    #[serde(default)]
-    pub query_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SqlExecutionMode {
     Read,
     Migration,
     Admin,
-}
-
-impl SqlExecutionMode {
-    pub(crate) fn as_label(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Migration => "migration",
-            Self::Admin => "admin",
-        }
-    }
 }
 
 struct StatementOutcome {
@@ -81,39 +42,6 @@ pub(crate) fn first_keyword(sql: &str) -> String {
         .unwrap_or("SQL")
         .trim_matches(|c: char| !c.is_ascii_alphabetic())
         .to_ascii_uppercase()
-}
-
-fn has_explicit_mode(body: &LegacySqlRequest) -> bool {
-    body.mode
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
-}
-
-fn resolve_legacy_mode(body: &LegacySqlRequest, query: &str) -> Result<SqlExecutionMode, Response> {
-    if let Some(raw) = body
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return match raw.to_ascii_lowercase().as_str() {
-            "read" => Ok(SqlExecutionMode::Read),
-            "migration" => Ok(SqlExecutionMode::Migration),
-            "admin" => Ok(SqlExecutionMode::Admin),
-            other => Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_SQL_MODE",
-                format!(
-                    "Unsupported SQL execution mode '{other}'; expected read, migration, or admin"
-                ),
-            )),
-        };
-    }
-    Ok(match classify_postgres_sql(query) {
-        Ok(report) if report.statement_count == 1 && report.is_read_only => SqlExecutionMode::Read,
-        _ => SqlExecutionMode::Migration,
-    })
 }
 
 pub(crate) fn validate_read_query(
@@ -541,96 +469,22 @@ pub async fn execute_project_sql(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<LegacySqlRequest>,
 ) -> Response {
-    let principal =
-        match authorize_project_route(&state, &method, &uri, &headers, &project_ref).await {
-            Ok((principal, _)) => principal,
-            Err(resp) => return resp,
-        };
-    if !is_legacy_database_sql_enabled() {
-        return retired_legacy_database_sql_response(&project_ref, None);
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
     }
-
-    let sql_query = body
-        .query
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| body.sql.as_deref().filter(|value| !value.trim().is_empty()));
-    let Some(sql_query) = sql_query else {
-        let resp = json_error(StatusCode::BAD_REQUEST, "400", "query or sql is required");
-        return finalize_legacy_database_sql_response(resp, &project_ref, None, "invalid", false);
-    };
-    let mode = match resolve_legacy_mode(&body, sql_query) {
-        Ok(m) => m,
-        Err(resp) => {
-            return finalize_legacy_database_sql_response(
-                resp,
-                &project_ref,
-                None,
-                "invalid",
-                false,
-            );
-        }
-    };
-    let implicit_write = !has_explicit_mode(&body) && mode != SqlExecutionMode::Read;
-    if implicit_write && !is_legacy_database_sql_implicit_write_enabled() {
-        return rejected_implicit_write_database_sql_response(&project_ref, mode.as_label());
-    }
-
-    if mode == SqlExecutionMode::Admin {
-        if let Err(resp) = verify_admin_sql_privileges(&principal, body.admin) {
-            return finalize_legacy_database_sql_response(
-                resp,
-                &project_ref,
-                None,
-                mode.as_label(),
-                implicit_write,
-            );
-        }
-    }
-    let _ = body.query_id.as_deref();
-    let safety = classify_postgres_sql(sql_query).ok();
-
-    let client = match resolve_tenant_client(&state, &project_ref).await {
-        Ok(client) => client,
-        Err(resp) => {
-            return finalize_legacy_database_sql_response(
-                resp,
-                &project_ref,
-                None,
-                mode.as_label(),
-                implicit_write,
-            );
-        }
-    };
-
-    let resp = execute_governed_tenant_sql(
-        client,
-        sql_query,
-        mode,
-        safety.as_ref(),
-        None,
-        StatusCode::BAD_REQUEST,
-        "42501",
-    )
-    .await;
-    finalize_legacy_database_sql_response(resp, &project_ref, None, mode.as_label(), implicit_write)
+    retired_legacy_database_sql_response(&project_ref, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::legacy_api_governance::{
-        ENV_LEGACY_DATABASE_SQL_ENABLED, ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED,
-    };
     use axum::body::to_bytes;
     use supacloud_meta_db::{
         ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
         MemoryAuditSink, StudioSessionManager,
     };
-
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn test_state() -> Arc<ControlBffState> {
         let sessions = StudioSessionManager::new(
@@ -661,54 +515,6 @@ mod tests {
             axum::http::HeaderValue::from_static("Bearer master-test-token"),
         );
         headers
-    }
-
-    #[test]
-    fn infers_read_and_migration_modes_like_legacy_management_api() {
-        let read = LegacySqlRequest {
-            sql: Some("SELECT 1".to_owned()),
-            query: None,
-            mode: None,
-            admin: None,
-            query_id: None,
-        };
-        assert_eq!(
-            resolve_legacy_mode(&read, "SELECT 1").unwrap(),
-            SqlExecutionMode::Read
-        );
-
-        let write = LegacySqlRequest {
-            sql: Some("UPDATE public.todos SET done = true".to_owned()),
-            query: None,
-            mode: None,
-            admin: None,
-            query_id: None,
-        };
-        assert_eq!(
-            resolve_legacy_mode(&write, "UPDATE public.todos SET done = true").unwrap(),
-            SqlExecutionMode::Migration
-        );
-
-        let batch = LegacySqlRequest {
-            sql: Some("SELECT 1; SELECT 2;".to_owned()),
-            query: None,
-            mode: Some("migration".to_owned()),
-            admin: None,
-            query_id: None,
-        };
-        assert_eq!(
-            resolve_legacy_mode(&batch, "SELECT 1; SELECT 2;").unwrap(),
-            SqlExecutionMode::Migration
-        );
-
-        let invalid = LegacySqlRequest {
-            sql: Some("SELECT 1".to_owned()),
-            query: None,
-            mode: Some("unknown".to_owned()),
-            admin: None,
-            query_id: None,
-        };
-        assert!(resolve_legacy_mode(&invalid, "SELECT 1").is_err());
     }
 
     #[test]
@@ -754,116 +560,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_database_sql_emits_deprecation_headers_and_honors_kill_switches() {
+    async fn legacy_database_sql_and_cancel_unconditionally_return_410_with_successor_links() {
         let state = test_state();
         let uri: Uri = "/v1/projects/proj_demo/database/sql".parse().unwrap();
 
-        // 1. Default enabled: stamps Deprecation, Link, and Warning headers.
-        let default_resp = {
-            let _guard = ENV_LOCK.lock().await;
-            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
-            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED);
-            execute_project_sql(
-                State(Arc::clone(&state)),
-                Path("proj_demo".to_owned()),
-                Method::POST,
-                uri.clone(),
-                master_headers(),
-                Json(LegacySqlRequest {
-                    sql: Some("SELECT 1".to_owned()),
-                    query: None,
-                    mode: Some("read".to_owned()),
-                    admin: None,
-                    query_id: None,
-                }),
-            )
-            .await
-        };
+        let unauth_resp = execute_project_sql(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri.clone(),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let retired_resp = execute_project_sql(
+            State(Arc::clone(&state)),
+            Path("proj_demo".to_owned()),
+            Method::POST,
+            uri,
+            master_headers(),
+        )
+        .await;
+        assert_eq!(retired_resp.status(), StatusCode::GONE);
         assert_eq!(
-            default_resp
+            retired_resp
                 .headers()
                 .get("deprecation")
                 .and_then(|v| v.to_str().ok()),
             Some("true")
         );
         assert_eq!(
-            default_resp
+            retired_resp
                 .headers()
                 .get("link")
                 .and_then(|v| v.to_str().ok()),
             Some("</v1/projects/proj_demo/database/query>; rel=\"successor-version\"")
         );
-        assert!(default_resp.headers().contains_key("warning"));
-
-        // 2. Implicit write disabled: omitted-mode mutating SQL fails closed with 403.
-        let implicit_blocked = {
-            let _guard = ENV_LOCK.lock().await;
-            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
-            std::env::set_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED, "false");
-            let fut = execute_project_sql(
-                State(Arc::clone(&state)),
-                Path("proj_demo".to_owned()),
-                Method::POST,
-                uri.clone(),
-                master_headers(),
-                Json(LegacySqlRequest {
-                    sql: Some("UPDATE public.todos SET done = true".to_owned()),
-                    query: None,
-                    mode: None,
-                    admin: None,
-                    query_id: None,
-                }),
-            );
-            let res = fut.await;
-            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED);
-            res
-        };
-        assert_eq!(implicit_blocked.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            implicit_blocked
-                .headers()
-                .get("deprecation")
-                .and_then(|v| v.to_str().ok()),
-            Some("true")
-        );
-        let body_bytes = to_bytes(implicit_blocked.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let body_json: Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(
-            body_json["code"],
-            json!("LEGACY_SQL_IMPLICIT_WRITE_DISABLED")
-        );
-
-        // 3. Endpoint retired: fails closed with 410 Gone.
-        let retired_resp = {
-            let _guard = ENV_LOCK.lock().await;
-            std::env::set_var(ENV_LEGACY_DATABASE_SQL_ENABLED, "false");
-            let fut = execute_project_sql(
-                State(Arc::clone(&state)),
-                Path("proj_demo".to_owned()),
-                Method::POST,
-                uri,
-                master_headers(),
-                Json(LegacySqlRequest {
-                    sql: Some("SELECT 1".to_owned()),
-                    query: None,
-                    mode: Some("read".to_owned()),
-                    admin: None,
-                    query_id: None,
-                }),
-            );
-            let res = fut.await;
-            std::env::remove_var(ENV_LEGACY_DATABASE_SQL_ENABLED);
-            res
-        };
-        assert_eq!(retired_resp.status(), StatusCode::GONE);
+        assert!(retired_resp.headers().contains_key("warning"));
         let retired_bytes = to_bytes(retired_resp.into_body(), 64 * 1024).await.unwrap();
         let retired_json: Value = serde_json::from_slice(&retired_bytes).unwrap();
         assert_eq!(retired_json["code"], json!("LEGACY_DATABASE_SQL_RETIRED"));
         assert_eq!(
             retired_json["successor"],
             json!("/v1/projects/proj_demo/database/query")
+        );
+
+        let cancel_resp = crate::project_database_compat::database_sql_cancel_handler(
+            State(state),
+            Path(("proj_demo".to_owned(), "q_42".to_owned())),
+            Method::POST,
+            "/v1/projects/proj_demo/database/sql/q_42/cancel"
+                .parse()
+                .unwrap(),
+            master_headers(),
+        )
+        .await;
+        assert_eq!(cancel_resp.status(), StatusCode::GONE);
+        assert_eq!(
+            cancel_resp
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok()),
+            Some("</v1/projects/proj_demo/database/query/q_42/cancel>; rel=\"successor-version\"")
         );
     }
 }

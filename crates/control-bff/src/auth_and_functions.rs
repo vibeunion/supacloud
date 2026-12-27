@@ -769,15 +769,13 @@ pub async fn delete_edge_function(
 }
 
 fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
-    for name in ["x-supacloud-project-ref", "x-project-ref"] {
-        if let Some(explicit) = headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(explicit.to_owned());
-        }
+    if let Some(explicit) = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
+    {
+        return Some(explicit.to_owned());
     }
     let host = headers.get("host").and_then(|v| v.to_str().ok())?;
     let hostname = host.split(':').next().unwrap_or(host).trim();
@@ -966,49 +964,22 @@ pub async fn proxy_platform_image_transform_health(
     forward_dataplane_to_gateway(&state, method, &uri, &headers, body, None, &[]).await
 }
 
-/// Deprecated Management API `/v1/storage/:ref/transform/*` & `/v1/storage/image-transform/health`
-/// compatibility proxy governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
-pub async fn proxy_storage_legacy_compat(
-    State(state): State<Arc<ControlBffState>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
-        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
-            uri.path(),
-            "control_bff_transform",
-        );
-    }
-    let project_ref = storage_legacy_project_ref(uri.path());
-    let resp =
-        forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await;
-    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
-        resp,
+/// Retired Management API `/v1/storage/:ref/transform/*` & `/v1/storage/image-transform/health`
+/// tombstone returning `410 LEGACY_STORAGE_PREFIX_RETIRED` with RFC successor headers.
+pub async fn proxy_storage_legacy_compat(uri: Uri) -> Response {
+    crate::legacy_api_governance::retired_legacy_v1_storage_response(
         uri.path(),
         "control_bff_transform",
     )
 }
 
-fn storage_legacy_project_ref(path: &str) -> Option<String> {
-    let rest = path.strip_prefix("/v1/storage/")?;
-    let (project_ref, _) = rest.split_once('/')?;
-    let candidate = project_ref.trim();
-    if candidate.is_empty() || candidate == "image-transform" {
-        return None;
-    }
-    Some(candidate.to_owned())
-}
-
-/// Deprecated Management API `/v1/storage/*` management compatibility proxy
-/// governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
+/// Retired Management API `/v1/storage/*` management tombstone returning
+/// `410 LEGACY_STORAGE_PREFIX_RETIRED` with RFC successor headers after authorization.
 pub async fn proxy_storage_management_compat(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Body,
 ) -> Response {
     let project_ref = storage_legacy_management_project_ref(uri.path());
     match project_ref.as_deref() {
@@ -1027,42 +998,16 @@ pub async fn proxy_storage_management_compat(
             }
         }
     }
-    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
-        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
-            uri.path(),
-            "control_bff_management",
-        );
-    }
-    let resp =
-        forward_storage_management_to_gateway(&state, method, &uri, &headers, body, project_ref)
-            .await;
-    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
-        resp,
+    crate::legacy_api_governance::retired_legacy_v1_storage_response(
         uri.path(),
         "control_bff_management",
     )
 }
 
-/// Deprecated `/v1/storage/:ref/render/image/public/*` public object render alias
-/// governed under `SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`.
-pub async fn proxy_storage_legacy_public_render(
-    State(state): State<Arc<ControlBffState>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if !crate::legacy_api_governance::is_legacy_v1_storage_enabled() {
-        return crate::legacy_api_governance::retired_legacy_v1_storage_response(
-            uri.path(),
-            "control_bff_public_render",
-        );
-    }
-    let project_ref = storage_legacy_management_project_ref(uri.path());
-    let resp =
-        forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await;
-    crate::legacy_api_governance::finalize_legacy_v1_storage_response(
-        resp,
+/// Retired `/v1/storage/:ref/render/image/public/*` public object render tombstone
+/// returning `410 LEGACY_STORAGE_PREFIX_RETIRED` with RFC successor headers.
+pub async fn proxy_storage_legacy_public_render(uri: Uri) -> Response {
+    crate::legacy_api_governance::retired_legacy_v1_storage_response(
         uri.path(),
         "control_bff_public_render",
     )
@@ -1102,10 +1047,10 @@ async fn forward_dataplane_to_gateway(
         .unwrap_or(uri.path());
     let target = format!("{base}{path_and_query}");
 
-    // The edge gateway stamps `X-Project-Ref` on routed requests, but the
-    // Host header is stripped before forwarding to data-gateway. Preserve the
-    // project context explicitly so data-gateway never falls back to parsing
-    // the internal upstream address (`127.0.0.1`) as a project reference.
+    // The edge gateway stamps `x-supacloud-project-ref` on routed requests, while
+    // `Host` is stripped before forwarding to data-gateway. Always strip incoming
+    // `x-project-ref` / `x-supacloud-project-ref` and re-stamp only when a real
+    // tenant `project_ref` is resolved.
     let mut req = state
         .proxy_http
         .request(method.clone(), &target)
@@ -1114,23 +1059,20 @@ async fn forward_dataplane_to_gateway(
     sanitize_proxy_request_headers(headers, &mut sanitized);
     for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
-        if lower == "x-supacloud-dataplane-hop"
-            || lower == "x-supacloud-internal-auth"
-            || lower == "x-supacloud-base-domain"
-        {
-            continue;
-        }
-        if project_ref.is_some()
-            && matches!(lower.as_str(), "x-project-ref" | "x-supacloud-project-ref")
-        {
+        if matches!(
+            lower.as_str(),
+            "x-supacloud-dataplane-hop"
+                | "x-supacloud-internal-auth"
+                | "x-supacloud-base-domain"
+                | "x-project-ref"
+                | "x-supacloud-project-ref"
+        ) {
             continue;
         }
         req = req.header(k, v);
     }
     if let Some(project_ref) = project_ref {
-        req = req
-            .header("x-supacloud-project-ref", &project_ref)
-            .header("x-project-ref", project_ref);
+        req = req.header("x-supacloud-project-ref", project_ref);
     }
     for (name, value) in extra_headers {
         req = req.header(name.as_str(), value.as_str());
@@ -1178,20 +1120,6 @@ mod tests {
     use axum::http::HeaderValue;
 
     #[test]
-    fn storage_legacy_project_ref_extracts_path_prefix() {
-        assert_eq!(
-            storage_legacy_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes")
-                .as_deref(),
-            Some("vxmnblbzsxzutzrjntyu")
-        );
-        assert_eq!(
-            storage_legacy_project_ref("/v1/storage/image-transform/health"),
-            None
-        );
-        assert_eq!(storage_legacy_project_ref("/v1/storage/"), None);
-    }
-
-    #[test]
     fn storage_legacy_management_project_ref_extracts_path_prefix() {
         assert_eq!(
             storage_legacy_management_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/buckets")
@@ -1213,7 +1141,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_storage_legacy_compat_forwards_transform_path_and_project_header() {
+    async fn proxy_project_storage_transform_forwards_canonical_path_and_project_header() {
         use axum::body::Bytes;
         use axum::routing::any;
         use axum::Router;
@@ -1223,12 +1151,12 @@ mod tests {
             MemoryAuditSink, StudioSessionManager,
         };
 
-        type CapturedStorageLegacyRequest = (String, Option<String>, Option<String>, Vec<u8>);
-        let captured: Arc<Mutex<Vec<CapturedStorageLegacyRequest>>> =
+        type CapturedStorageCanonicalRequest = (String, Option<String>, Option<String>, Vec<u8>);
+        let captured: Arc<Mutex<Vec<CapturedStorageCanonicalRequest>>> =
             Arc::new(Mutex::new(Vec::new()));
         let captured_for_route = Arc::clone(&captured);
         let upstream = Router::new().route(
-            "/v1/storage/{project_ref}/transform/{*rest}",
+            "/v1/projects/{project_ref}/storage/transform/{*rest}",
             any(move |uri: Uri, headers: HeaderMap, body: Bytes| {
                 let captured = Arc::clone(&captured_for_route);
                 async move {
@@ -1283,7 +1211,7 @@ mod tests {
 
         let response = reqwest::Client::new()
             .post(format!(
-                "http://{addr}/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes?width=640&format=png"
+                "http://{addr}/v1/projects/vxmnblbzsxzutzrjntyu/storage/transform/bytes?width=640&format=png"
             ))
             .bearer_auth("service-role-token")
             .header("content-type", "image/png")
@@ -1297,7 +1225,7 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(
             recorded[0].0,
-            "/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes"
+            "/v1/projects/vxmnblbzsxzutzrjntyu/storage/transform/bytes"
         );
         assert_eq!(recorded[0].1.as_deref(), Some("width=640&format=png"));
         assert_eq!(recorded[0].2.as_deref(), Some("vxmnblbzsxzutzrjntyu"));
@@ -1312,10 +1240,7 @@ mod tests {
             "x-project-ref",
             HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
         );
-        assert_eq!(
-            compat_project_ref(&headers).as_deref(),
-            Some("vxmnblbzsxzutzrjntyu")
-        );
+        assert_eq!(compat_project_ref(&headers), None);
 
         headers.insert(
             "x-supacloud-project-ref",
@@ -1375,15 +1300,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_v1_storage_proxies_emit_deprecation_headers_and_honor_kill_switch() {
-        use crate::legacy_api_governance::ENV_LEGACY_V1_STORAGE_ENABLED;
+    async fn legacy_v1_storage_tombstones_unconditionally_return_410_with_successor_links() {
         use axum::body::to_bytes;
         use supacloud_meta_db::{
             ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
             MemoryAuditSink, StudioSessionManager,
         };
-
-        static STORAGE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
         assert_eq!(
             canonical_project_storage_ref(
@@ -1422,57 +1344,69 @@ mod tests {
             HeaderValue::from_static("Bearer master-test-token"),
         );
 
-        let served_resp = {
-            let _guard = STORAGE_ENV_LOCK.lock().await;
-            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
-            proxy_storage_management_compat(
-                State(Arc::clone(&state)),
-                Method::GET,
-                "/v1/storage/status".parse().unwrap(),
-                headers.clone(),
-                Body::empty(),
-            )
-            .await
-        };
+        let unauth_mgmt = proxy_storage_management_compat(
+            State(Arc::clone(&state)),
+            Method::GET,
+            "/v1/storage/status".parse().unwrap(),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(unauth_mgmt.status(), StatusCode::UNAUTHORIZED);
+
+        let mgmt_resp = proxy_storage_management_compat(
+            State(state),
+            Method::GET,
+            "/v1/storage/status".parse().unwrap(),
+            headers,
+        )
+        .await;
+        assert_eq!(mgmt_resp.status(), StatusCode::GONE);
         assert_eq!(
-            served_resp
+            mgmt_resp
                 .headers()
                 .get("deprecation")
                 .and_then(|v| v.to_str().ok()),
             Some("true")
         );
         assert_eq!(
-            served_resp
+            mgmt_resp
                 .headers()
                 .get("link")
                 .and_then(|v| v.to_str().ok()),
             Some("</v1/platform/storage/status>; rel=\"successor-version\"")
         );
-        assert!(served_resp.headers().contains_key("warning"));
+        assert!(mgmt_resp.headers().contains_key("warning"));
 
-        let retired_resp = {
-            let _guard = STORAGE_ENV_LOCK.lock().await;
-            std::env::set_var(ENV_LEGACY_V1_STORAGE_ENABLED, "false");
-            let resp = proxy_storage_legacy_compat(
-                State(state),
-                Method::POST,
-                "/v1/storage/vxmnblbzsxzutzrjntyu/transform/pdf/meta"
-                    .parse()
-                    .unwrap(),
-                headers,
-                Body::empty(),
-            )
-            .await;
-            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
-            resp
-        };
-        assert_eq!(retired_resp.status(), StatusCode::GONE);
-        let bytes = to_bytes(retired_resp.into_body(), 64 * 1024).await.unwrap();
+        let transform_resp = proxy_storage_legacy_compat(
+            "/v1/storage/vxmnblbzsxzutzrjntyu/transform/pdf/meta"
+                .parse()
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(transform_resp.status(), StatusCode::GONE);
+        let bytes = to_bytes(transform_resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
         assert_eq!(
             body["successor"],
             "/v1/projects/vxmnblbzsxzutzrjntyu/storage/transform/pdf/meta"
+        );
+
+        let render_resp = proxy_storage_legacy_public_render(
+            "/v1/storage/vxmnblbzsxzutzrjntyu/render/image/public/avatars/logo.png"
+                .parse()
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(render_resp.status(), StatusCode::GONE);
+        assert_eq!(
+            render_resp
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok()),
+            Some("</storage/v1/render/image/public/avatars/logo.png>; rel=\"successor-version\"")
         );
     }
 
@@ -1623,7 +1557,7 @@ mod tests {
         // 4. Bare /functions/v1/* on Management HTTP fails closed (404 MANAGEMENT_FUNCTIONS_PREFIX_RETIRED).
         let mut fn_headers = headers;
         fn_headers.insert(
-            "x-project-ref",
+            "x-supacloud-project-ref",
             HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
         );
         let retired_fn = proxy_dataplane_compat(

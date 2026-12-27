@@ -599,7 +599,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
                 let get_buf = Arc::clone(&uploaded_for_get);
                 async move {
                     assert_eq!(headers["x-supacloud-role"], "service_role");
-                    assert_eq!(headers["x-project-ref"], PROJECT);
+                    assert_eq!(headers["x-supacloud-project-ref"], PROJECT);
                     let data = get_buf.lock().await.clone();
                     (
                         StatusCode::OK,
@@ -629,7 +629,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let unauth_tus = client
         .post(format!("{base}/storage/v1/upload/resumable"))
         .header("upload-length", "5")
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .send()
         .await
         .unwrap();
@@ -643,7 +643,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
             "upload-metadata",
             "bucketName YXZhdGFycw==,objectName ZmlsZS50eHQ=",
         )
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .header("apikey", "sb_publishable_demo")
         .send()
         .await
@@ -655,7 +655,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let patched = client
         .patch(format!("{base}{location}"))
         .header("upload-offset", "0")
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .header("apikey", "sb_publishable_demo")
         .body("hello")
         .send()
@@ -667,7 +667,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
 
     let head = client
         .head(format!("{base}{location}"))
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .header("apikey", "sb_publishable_demo")
         .send()
         .await
@@ -678,7 +678,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     // Signed URL creation returns relative /object/sign/... path + authenticated download works
     let signed = client
         .post(format!("{base}/storage/v1/object/sign/avatars/file.txt"))
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .header("apikey", "sb_publishable_demo")
         .json(&json!({"expiresIn": 60}))
         .send()
@@ -691,7 +691,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
 
     let dl = client
         .get(format!("{base}/storage/v1{signed_url}"))
-        .header("x-project-ref", PROJECT)
+        .header("x-supacloud-project-ref", PROJECT)
         .send()
         .await
         .unwrap();

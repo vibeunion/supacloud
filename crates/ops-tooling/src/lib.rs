@@ -25,6 +25,7 @@ pub mod pigsty_hba;
 pub mod production_gates;
 pub mod realtime_slot_isolation;
 pub mod release_manifest;
+pub mod secret_envelope_migration;
 pub mod self_host_env;
 pub mod sigstore_bundle;
 pub mod single_node_acceptance;

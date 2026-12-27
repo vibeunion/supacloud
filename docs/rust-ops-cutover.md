@@ -53,6 +53,6 @@ sudo bash scripts/cutover_rust_ops.sh --apply --release-tag <published-release-t
 # Option C: Air-gapped host cutover from extracted offline bundle binaries
 sudo bash scripts/cutover_rust_ops.sh --apply --assets-dir /opt/supacloud/rust-ops/bin
 
-# Emergency rollback to legacy proxy path if required during cutover validation
-sudo bash scripts/cutover_rust_ops.sh --rollback
+# Emergency rollback to a previous prebuilt Rust release tag if required during cutover validation
+sudo bash scripts/cutover_rust_ops.sh --apply --release-tag <previous-rust-release-tag>
 ```

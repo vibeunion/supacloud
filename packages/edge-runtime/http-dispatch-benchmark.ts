@@ -126,7 +126,7 @@ export async function benchmarkHttpDispatch(options: BenchmarkOptions) {
     const query = `io=${options.ioMs}&bytes=${options.responseBytes}`;
     const invoke = async () => {
       const response = await fetch(`${baseUrl}/functions/v1/bench?${query}`, {
-        headers: { "x-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
+        headers: { "x-supacloud-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
       });
       const body = await response.arrayBuffer();
       if (response.status !== 200) throw new Error(`dispatch failed with ${response.status}`);

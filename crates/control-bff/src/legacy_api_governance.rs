@@ -1,47 +1,13 @@
-//! Layer-3 zero-usage retirement governance for legacy control-plane & storage compatibility endpoints.
-//!
-//! Enforces Prometheus usage accounting, RFC-compliant HTTP deprecation headers
-//! (`Deprecation`, `Link`, `Warning`), and explicit operator kill switches
-//! (`SUPACLOUD_LEGACY_V1_STORAGE_ENABLED`, `SUPACLOUD_LEGACY_DATABASE_SQL_ENABLED`,
-//! and `SUPACLOUD_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED`).
+//! Direct retirement tombstones and RFC deprecation headers for retired legacy
+//! control-plane & storage compatibility endpoints (`/v1/storage/*` non-S3 routes
+//! and `POST /v1/projects/{ref}/database/sql`).
 
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-pub const ENV_LEGACY_V1_STORAGE_ENABLED: &str = "SUPACLOUD_LEGACY_V1_STORAGE_ENABLED";
-pub const ENV_LEGACY_DATABASE_SQL_ENABLED: &str = "SUPACLOUD_LEGACY_DATABASE_SQL_ENABLED";
-pub const ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED: &str =
-    "SUPACLOUD_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED";
-
-pub fn parse_operator_toggle(raw: Option<&str>, default_enabled: bool) -> bool {
-    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return default_enabled;
-    };
-    match trimmed.to_ascii_lowercase().as_str() {
-        "false" | "0" | "off" | "no" | "disabled" => false,
-        "true" | "1" | "on" | "yes" | "enabled" => true,
-        _ => default_enabled,
-    }
-}
-
-pub fn is_legacy_v1_storage_enabled() -> bool {
-    let raw = std::env::var(ENV_LEGACY_V1_STORAGE_ENABLED).ok();
-    parse_operator_toggle(raw.as_deref(), true)
-}
-
-pub fn is_legacy_database_sql_enabled() -> bool {
-    let raw = std::env::var(ENV_LEGACY_DATABASE_SQL_ENABLED).ok();
-    parse_operator_toggle(raw.as_deref(), true)
-}
-
-pub fn is_legacy_database_sql_implicit_write_enabled() -> bool {
-    let raw = std::env::var(ENV_LEGACY_DATABASE_SQL_IMPLICIT_WRITE_ENABLED).ok();
-    parse_operator_toggle(raw.as_deref(), true)
-}
-
-/// Maps a legacy `/v1/storage/*` path to its canonical `/v1/projects/{ref}/storage/*`,
+/// Maps a retired `/v1/storage/*` path to its canonical `/v1/projects/{ref}/storage/*`,
 /// `/v1/platform/storage/*`, or `/storage/v1/*` successor path.
 pub fn canonical_storage_successor_path(legacy_path: &str) -> String {
     match legacy_path {
@@ -55,9 +21,6 @@ pub fn canonical_storage_successor_path(legacy_path: &str) -> String {
     }
     if let Some(job_id) = legacy_path.strip_prefix("/v1/storage/migrate/") {
         return format!("/v1/platform/storage/migrate/{job_id}");
-    }
-    if let Some(op) = legacy_path.strip_prefix("/v1/storage/vector/") {
-        return format!("/v1/projects/{{project_ref}}/storage/vector/{op}");
     }
     if let Some(rest) = legacy_path.strip_prefix("/v1/storage/") {
         if let Some((project_ref, tail)) = rest.split_once('/') {
@@ -120,19 +83,6 @@ pub fn retired_legacy_v1_storage_response(legacy_path: &str, surface: &'static s
     resp
 }
 
-pub fn finalize_legacy_v1_storage_response(
-    mut resp: Response,
-    legacy_path: &str,
-    surface: &'static str,
-) -> Response {
-    record_legacy_v1_storage_request(surface, "served");
-    let successor = canonical_storage_successor_path(legacy_path);
-    let warning =
-        format!("Deprecated /v1/storage/* compatibility endpoint; migrate to {successor}");
-    stamp_deprecation_headers(&mut resp, &successor, &warning);
-    resp
-}
-
 pub fn canonical_database_query_path(project_ref: &str, cancel_query_id: Option<&str>) -> String {
     match cancel_query_id {
         Some(qid) => format!("/v1/projects/{project_ref}/database/query/{qid}/cancel"),
@@ -187,61 +137,10 @@ pub fn retired_legacy_database_sql_response(
     resp
 }
 
-pub fn rejected_implicit_write_database_sql_response(
-    project_ref: &str,
-    mode: &'static str,
-) -> Response {
-    record_legacy_database_sql_request(mode, true, "implicit_write_blocked");
-    let successor = canonical_database_query_path(project_ref, None);
-    let message = format!(
-        "Implicit write mode inference on POST /v1/projects/{project_ref}/database/sql is disabled; pass an explicit mode or migrate to {successor}"
-    );
-    let mut resp = (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "code": "LEGACY_SQL_IMPLICIT_WRITE_DISABLED",
-            "message": message,
-            "successor": successor,
-            "durationMs": 0,
-            "status": 403,
-        })),
-    )
-        .into_response();
-    stamp_deprecation_headers(&mut resp, &successor, &message);
-    resp
-}
-
-pub fn finalize_legacy_database_sql_response(
-    mut resp: Response,
-    project_ref: &str,
-    cancel_query_id: Option<&str>,
-    mode: &'static str,
-    implicit_write: bool,
-) -> Response {
-    record_legacy_database_sql_request(mode, implicit_write, "served");
-    let successor = canonical_database_query_path(project_ref, cancel_query_id);
-    let warning = format!(
-        "Deprecated endpoint: migrate to {successor} with an explicit mode (read | migration | admin)"
-    );
-    stamp_deprecation_headers(&mut resp, &successor, &warning);
-    resp
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_operator_toggles_deterministically() {
-        assert!(parse_operator_toggle(None, true));
-        assert!(!parse_operator_toggle(None, false));
-        for disabled in ["false", "FALSE", "0", "off", "no", "disabled", " false "] {
-            assert!(!parse_operator_toggle(Some(disabled), true));
-        }
-        for enabled in ["true", "TRUE", "1", "on", "yes", "enabled"] {
-            assert!(parse_operator_toggle(Some(enabled), false));
-        }
-    }
+    use axum::body::to_bytes;
 
     #[test]
     fn maps_legacy_storage_paths_to_canonical_successors() {
@@ -279,5 +178,41 @@ mod tests {
             canonical_storage_successor_path("/v1/storage/proj123/vector/query"),
             "/v1/projects/proj123/storage/vector/query"
         );
+    }
+
+    #[tokio::test]
+    async fn retired_responses_emit_410_gone_and_rfc_successor_headers() {
+        let storage_resp =
+            retired_legacy_v1_storage_response("/v1/storage/status", "control_bff_management");
+        assert_eq!(storage_resp.status(), StatusCode::GONE);
+        assert_eq!(
+            storage_resp
+                .headers()
+                .get("deprecation")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            storage_resp
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok()),
+            Some("</v1/platform/storage/status>; rel=\"successor-version\"")
+        );
+        let storage_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(storage_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(storage_json["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
+
+        let sql_resp = retired_legacy_database_sql_response("proj_demo", Some("q_1"));
+        assert_eq!(sql_resp.status(), StatusCode::GONE);
+        assert_eq!(
+            sql_resp.headers().get("link").and_then(|v| v.to_str().ok()),
+            Some("</v1/projects/proj_demo/database/query/q_1/cancel>; rel=\"successor-version\"")
+        );
+        let sql_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(sql_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(sql_json["code"], "LEGACY_DATABASE_SQL_RETIRED");
     }
 }

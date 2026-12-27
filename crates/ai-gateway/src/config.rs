@@ -64,7 +64,7 @@ pub struct AiUpstreamEntry {
     /// when persisted; prefer `api_key_secret_ref` in control-plane snapshots).
     #[serde(default)]
     pub api_key: String,
-    /// Preferred secret reference (`enc:v1:...`, `env:VAR`, `secret:name`) resolved
+    /// Preferred secret reference (`enc:v2:...`, `env:VAR`, `secret:name`) resolved
     /// through `SecretResolver` at dispatch time.
     #[serde(default)]
     pub api_key_secret_ref: Option<String>,
@@ -198,7 +198,7 @@ pub struct AiHookConfig {
     pub usage_webhook_url: Option<String>,
     #[serde(default)]
     pub internal_token: Option<String>,
-    /// Preferred secret reference (`enc:v1:...`, `env:VAR`, `secret:name`) for
+    /// Preferred secret reference (`enc:v2:...`, `env:VAR`, `secret:name`) for
     /// authenticating outbound project webhook invocations (`x-supacloud-hook-token`).
     #[serde(default)]
     pub internal_token_secret_ref: Option<String>,
@@ -875,7 +875,7 @@ mod tests {
         let disk_json = std::fs::read_to_string(dir.path().join("proj_enc.json")).unwrap();
         assert!(!disk_json.contains("sk-super-secret-plaintext"));
         assert!(!disk_json.contains("hook-secret-token"));
-        assert!(disk_json.contains("enc:v1:"));
+        assert!(disk_json.contains("enc:v2:"));
 
         let r2 = reg
             .upsert_config(

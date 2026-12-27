@@ -199,6 +199,21 @@ fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), Da
     Ok(())
 }
 
+fn live_tenant_legacy_api_keys_disabled(project_ref: &str) -> bool {
+    if !supacloud_contracts::is_operational_project_ref(project_ref) {
+        return false;
+    }
+    let dir = std::env::var_os("TENANT_CONFIG_DIR")
+        .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"));
+    let Ok(env) = supacloud_fs_authority::tenant_env::read_tenant_env(&dir, project_ref) else {
+        return false;
+    };
+    env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
+        && !supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env)
+}
+
 /// Only a signed, tenant-local registration grants an API key role. Legacy
 /// claims can invalidate a registration, never assign privileges.
 pub(crate) fn registered_api_key(
@@ -212,6 +227,11 @@ pub(crate) fn registered_api_key(
         if !constant_time_eq_bytes(digest.as_bytes(), entry.digest_sha256.as_bytes()) {
             continue;
         }
+        if !opaque && live_tenant_legacy_api_keys_disabled(&tenant.project_ref) {
+            return Err(DataGatewayError::Unauthorized(
+                "legacy HS256 project API keys are retired for this project".into(),
+            ));
+        }
         // These are the same registration IDs opsd filters on retirement.
         if entry.expires_at_ms.is_some_and(|exp| now_ms >= exp)
             || (!opaque
@@ -224,8 +244,12 @@ pub(crate) fn registered_api_key(
             ));
         }
         if !opaque {
-            metrics::counter!("supacloud_legacy_api_key_uses_total",
-                "project_ref" => tenant.project_ref.clone(), "role" => entry.role.as_claim_str())
+            metrics::counter!(
+                "supacloud_legacy_api_key_uses_total",
+                "project_ref" => tenant.project_ref.clone(),
+                "role" => entry.role.as_claim_str(),
+                "surface" => "data_gateway"
+            )
             .increment(1);
         }
         return Ok(Some(entry.role));
@@ -1024,7 +1048,7 @@ mod tests {
         let applied = registry.get_config("proj_snapshot").expect("config synced");
         assert_eq!(applied.revision, 5);
         assert_eq!(applied.rate_limit_rpm, 111);
-        assert!(applied.upstreams[0].api_key.starts_with("enc:v1:"));
+        assert!(applied.upstreams[0].api_key.starts_with("enc:v2:"));
         let persisted =
             std::fs::read_to_string(ai_state.join("proj_snapshot.json")).expect("persisted config");
         assert!(!persisted.contains("sk-snapshot-plaintext-secret"));

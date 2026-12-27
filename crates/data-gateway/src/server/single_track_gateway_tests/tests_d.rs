@@ -220,7 +220,7 @@ async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
     };
     let edge = Router::new().fallback(
         |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
-            assert_eq!(headers["x-project-ref"], PROJECT);
+            assert_eq!(headers["x-supacloud-project-ref"], PROJECT);
             assert_eq!(headers["x-supacloud-role"], "anon");
             assert_eq!(headers["authorization"], "Bearer user-session");
             assert_eq!(body, "payload");
@@ -288,11 +288,11 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
     let mut headers = HeaderMap::new();
     headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
     headers.insert(
-        "x-project-ref",
+        "x-supacloud-project-ref",
         HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
     );
     assert_eq!(
-        resolve_project_ref_header(&headers).expect("x-project-ref should resolve"),
+        resolve_project_ref_header(&headers).expect("x-supacloud-project-ref should resolve"),
         "vxmnblbzsxzutzrjntyu"
     );
 
@@ -628,7 +628,7 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
 
     let bytes_resp = client
         .post(format!(
-            "{gateway}/v1/storage/{PROJECT}/transform/bytes?width=4096&height=4096&resize=contain&format=png&quality=88"
+            "{gateway}/v1/projects/{PROJECT}/storage/transform/bytes?width=4096&height=4096&resize=contain&format=png&quality=88"
         ))
         .bearer_auth("sb_secret_demo_admin")
         .header("content-type", "image/png")
@@ -655,7 +655,9 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
     }
 
     let denied = client
-        .post(format!("{gateway}/v1/storage/{PROJECT}/transform/bytes"))
+        .post(format!(
+            "{gateway}/v1/projects/{PROJECT}/storage/transform/bytes"
+        ))
         .bearer_auth("sb_publishable_demo")
         .header("content-type", "image/png")
         .body("raw-image")
@@ -665,7 +667,9 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 
     let unauthenticated = client
-        .post(format!("{gateway}/v1/storage/{PROJECT}/transform/bytes"))
+        .post(format!(
+            "{gateway}/v1/projects/{PROJECT}/storage/transform/bytes"
+        ))
         .header("content-type", "image/png")
         .body("raw-image")
         .send()
@@ -675,7 +679,7 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
 
     let pdf_resp = client
         .post(format!(
-            "{gateway}/v1/storage/{PROJECT}/transform/pdf/page/2?dpi=200&maxWidth=1200&format=webp&quality=80"
+            "{gateway}/v1/projects/{PROJECT}/storage/transform/pdf/page/2?dpi=200&maxWidth=1200&format=webp&quality=80"
         ))
         .bearer_auth("sb_secret_demo_admin")
         .header("content-type", "application/pdf")
@@ -699,7 +703,7 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
 
     let bad_dpi = client
         .post(format!(
-            "{gateway}/v1/storage/{PROJECT}/transform/pdf/page/1?dpi=10"
+            "{gateway}/v1/projects/{PROJECT}/storage/transform/pdf/page/1?dpi=10"
         ))
         .bearer_auth("sb_secret_demo_admin")
         .header("content-type", "application/pdf")
@@ -710,7 +714,9 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
     assert_eq!(bad_dpi.status(), StatusCode::BAD_REQUEST);
 
     let health: Value = client
-        .get(format!("{gateway}/v1/storage/image-transform/health"))
+        .get(format!(
+            "{gateway}/v1/platform/storage/image-transform/health"
+        ))
         .send()
         .await
         .unwrap()
@@ -720,4 +726,16 @@ async fn legacy_management_storage_transform_routes_proxy_to_image_gateway() {
     assert_eq!(health["status"], "healthy");
     assert_eq!(health["engine"], "supacloud-image/rust");
     assert_eq!(health["media"]["pdfium_available"], true);
+
+    let retired_legacy = client
+        .post(format!("{gateway}/v1/storage/{PROJECT}/transform/bytes"))
+        .bearer_auth("sb_secret_demo_admin")
+        .header("content-type", "image/png")
+        .body("raw-image")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retired_legacy.status(), StatusCode::GONE);
+    let retired_payload: Value = retired_legacy.json().await.unwrap();
+    assert_eq!(retired_payload["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
 }

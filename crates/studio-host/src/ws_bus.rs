@@ -13,6 +13,7 @@ use supacloud_meta_db::{
     is_same_origin_studio_request, read_studio_session_token, AuthPrincipal,
     ControlPlaneAuthResolver,
 };
+use supacloud_runtime_core::security::constant_time_str_eq;
 use tokio::sync::broadcast;
 
 pub const MAX_CONNECTIONS_PER_PROJECT: usize = 200;
@@ -368,11 +369,13 @@ fn parse_tenant_env_keys(
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 ) {
     let mut publishable = None;
     let mut secret = None;
     let mut anon = None;
     let mut service_role = None;
+    let mut legacy_enabled = true;
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -390,10 +393,13 @@ fn parse_tenant_env_keys(
             "SUPABASE_SECRET_KEY" => secret = Some(v),
             "SUPABASE_ANON_KEY" => anon = Some(v),
             "SUPABASE_SERVICE_ROLE_KEY" => service_role = Some(v),
+            "SUPACLOUD_LEGACY_API_KEYS_ENABLED" => {
+                legacy_enabled = matches!(v.as_str(), "1" | "true");
+            }
             _ => {}
         }
     }
-    (publishable, secret, anon, service_role)
+    (publishable, secret, anon, service_role, legacy_enabled)
 }
 
 fn match_key_in_tenant_env(
@@ -405,29 +411,54 @@ fn match_key_in_tenant_env(
     if trimmed.is_empty() {
         return None;
     }
-    let (publishable, secret, anon, service_role) = parse_tenant_env_keys(content);
-    if publishable.as_deref() == Some(trimmed) {
+    let (publishable, secret, anon, service_role, legacy_enabled) = parse_tenant_env_keys(content);
+    if publishable
+        .as_deref()
+        .is_some_and(|expected| constant_time_str_eq(trimmed, expected))
+    {
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: false,
-            translated_jwt: anon,
+            translated_jwt: if legacy_enabled { anon } else { None },
         });
     }
-    if secret.as_deref() == Some(trimmed) {
+    if secret
+        .as_deref()
+        .is_some_and(|expected| constant_time_str_eq(trimmed, expected))
+    {
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: true,
-            translated_jwt: service_role,
+            translated_jwt: if legacy_enabled { service_role } else { None },
         });
     }
-    if anon.as_deref() == Some(trimmed) {
+    if !legacy_enabled {
+        return None;
+    }
+    if anon
+        .as_deref()
+        .is_some_and(|expected| constant_time_str_eq(trimmed, expected))
+    {
+        supacloud_control_bff::record_legacy_api_key_use(
+            project_ref,
+            "anon",
+            "studio_realtime_bridge",
+        );
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: false,
             translated_jwt: Some(trimmed.to_owned()),
         });
     }
-    if service_role.as_deref() == Some(trimmed) {
+    if service_role
+        .as_deref()
+        .is_some_and(|expected| constant_time_str_eq(trimmed, expected))
+    {
+        supacloud_control_bff::record_legacy_api_key_use(
+            project_ref,
+            "service_role",
+            "studio_realtime_bridge",
+        );
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: true,
@@ -473,11 +504,7 @@ fn resolve_realtime_api_key_owner(
 }
 
 fn resolve_realtime_explicit_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
-    for name in [
-        "x-project-ref",
-        "x-supacloud-project-ref",
-        "x-supabase-project",
-    ] {
+    for name in ["x-supacloud-project-ref", "x-supabase-project"] {
         if let Some(val) = headers
             .get(name)
             .and_then(|v| v.to_str().ok())
@@ -740,7 +767,9 @@ pub async fn get_realtime_v1_bridge(
 
     if let Some(ref pref) = project_ref {
         if let Ok(hv) = http::HeaderValue::from_str(pref) {
-            req_builder.headers_mut().insert("x-project-ref", hv);
+            req_builder
+                .headers_mut()
+                .insert("x-supacloud-project-ref", hv);
         }
         let tenant_host = build_realtime_tenant_host(pref, &state.config.base_domain);
         if let Ok(hv) = http::HeaderValue::from_str(&tenant_host) {
@@ -882,6 +911,24 @@ async fn proxy_realtime_ws_bidirectional(
     }
 }
 
+fn is_allowed_tenant_realtime_api_route(method: &Method, suffix: &str, tenant_ref: &str) -> bool {
+    if *method == Method::GET && suffix == "tenants" {
+        return true;
+    }
+    if *method == Method::POST && suffix == "broadcast" {
+        return true;
+    }
+    if let Some(rest) = suffix.strip_prefix("tenants/") {
+        if rest == tenant_ref {
+            return *method == Method::GET;
+        }
+        if let Some((target_id, sub)) = rest.split_once('/') {
+            return target_id == tenant_ref && !sub.is_empty();
+        }
+    }
+    false
+}
+
 pub async fn proxy_realtime_v1_api(
     State(state): State<Arc<StudioHostState>>,
     req: axum::http::Request<axum::body::Body>,
@@ -900,15 +947,15 @@ pub async fn proxy_realtime_v1_api(
         .as_deref()
         .and_then(|k| resolve_realtime_api_key_owner(tenants_dir, k));
 
-    // Authorize caller:
-    // 1. Direct REALTIME_CONTROL_TOKEN bearer/header
-    // 2. Control-plane Master/Admin/Project session or token
-    // 3. Tenant service_role / sb_secret_* key (matching explicit_ref when provided)
+    // Authorize caller and determine whether access is platform-wide or tenant-scoped:
+    // 1. Direct REALTIME_CONTROL_TOKEN bearer/header -> platform-wide
+    // 2. Control-plane Master/Admin session or token -> platform-wide
+    // 3. Control-plane Project principal or tenant service_role / sb_secret_* key -> strictly tenant-scoped
     let has_direct_control_tok = match (
         state.config.realtime_control_token.as_deref(),
         candidate_key.as_deref(),
     ) {
-        (Some(expected), Some(actual)) => expected == actual,
+        (Some(expected), Some(actual)) => constant_time_str_eq(actual, expected),
         _ => false,
     };
     let has_tenant_service_role = key_owner.as_ref().is_some_and(|owner| {
@@ -918,10 +965,12 @@ pub async fn proxy_realtime_v1_api(
                 .map(|exp| exp == owner.project_ref)
                 .unwrap_or(true)
     });
-    let control_auth_ok = if has_direct_control_tok || has_tenant_service_role {
-        true
-    } else {
-        state
+
+    let mut is_platform_caller = has_direct_control_tok;
+    let mut scoped_tenant_ref: Option<String> = None;
+
+    if !is_platform_caller {
+        match state
             .auth
             .resolve_request(
                 &parts.method,
@@ -931,9 +980,37 @@ pub async fn proxy_realtime_v1_api(
                 parts.uri.authority().map(|a| a.as_str()),
             )
             .await
-            .is_ok()
-    };
-    if !control_auth_ok {
+        {
+            Ok(AuthPrincipal::Master | AuthPrincipal::Admin { .. }) => {
+                is_platform_caller = true;
+            }
+            Ok(AuthPrincipal::Project { project_ref, .. }) => {
+                if explicit_ref
+                    .as_deref()
+                    .is_some_and(|exp| exp != project_ref)
+                {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": "FORBIDDEN",
+                            "message": "Project credential does not match target Realtime project_ref",
+                        })),
+                    )
+                        .into_response();
+                }
+                scoped_tenant_ref = Some(project_ref);
+            }
+            Err(_) => {
+                if let Some(ref owner) = key_owner {
+                    if has_tenant_service_role {
+                        scoped_tenant_ref = Some(owner.project_ref.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if !is_platform_caller && scoped_tenant_ref.is_none() {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -944,7 +1021,93 @@ pub async fn proxy_realtime_v1_api(
             .into_response();
     }
 
-    let project_ref = explicit_ref.or_else(|| key_owner.as_ref().map(|o| o.project_ref.clone()));
+    let mut buffered_override_body: Option<bytes::Bytes> = None;
+    let mut body_opt = Some(body);
+
+    if let Some(ref tenant_scope) = scoped_tenant_ref {
+        if !is_allowed_tenant_realtime_api_route(&parts.method, suffix, tenant_scope) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "FORBIDDEN",
+                    "message": "Tenant-scoped Realtime credential cannot access platform-wide or cross-tenant control routes",
+                })),
+            )
+                .into_response();
+        }
+        if parts.method == Method::POST && suffix == "broadcast" {
+            let incoming_body = body_opt.take().expect("request body");
+            let raw_bytes =
+                match axum::body::to_bytes(incoming_body, MAX_BROADCAST_SIZE_BYTES).await {
+                    Ok(b) => b,
+                    Err(_) => {
+                        return (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            Json(serde_json::json!({
+                                "error": "PAYLOAD_TOO_LARGE",
+                                "message": "Realtime broadcast payload exceeds maximum size",
+                            })),
+                        )
+                            .into_response();
+                    }
+                };
+            let mut payload_json: serde_json::Value = match serde_json::from_slice(&raw_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": "BAD_REQUEST",
+                            "message": "Realtime broadcast body must be valid JSON",
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            let Some(obj) = payload_json.as_object_mut() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "BAD_REQUEST",
+                        "message": "Realtime broadcast body must be a JSON object",
+                    })),
+                )
+                    .into_response();
+            };
+            for field in ["tenant_id", "tenant", "ref"] {
+                if let Some(val) = obj.get(field).and_then(serde_json::Value::as_str) {
+                    if val != tenant_scope {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({
+                                "error": "FORBIDDEN",
+                                "message": "Tenant-scoped Realtime credential cannot broadcast to another tenant",
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            if !obj.contains_key("tenant_id")
+                && !obj.contains_key("tenant")
+                && !obj.contains_key("ref")
+            {
+                obj.insert(
+                    "tenant_id".to_owned(),
+                    serde_json::Value::String(tenant_scope.clone()),
+                );
+                buffered_override_body = serde_json::to_vec(&payload_json)
+                    .ok()
+                    .map(bytes::Bytes::from);
+            } else {
+                buffered_override_body = Some(raw_bytes);
+            }
+        }
+    }
+
+    let project_ref = scoped_tenant_ref
+        .or(explicit_ref)
+        .or_else(|| key_owner.as_ref().map(|o| o.project_ref.clone()));
     let base = state.config.realtime_upstream_url.trim_end_matches('/');
     let mut target = if suffix.is_empty() {
         format!("{base}/api")
@@ -973,6 +1136,10 @@ pub async fn proxy_realtime_v1_api(
                 | "trailer"
                 | "transfer-encoding"
                 | "upgrade"
+                | "x-project-ref"
+                | "x-supacloud-project-ref"
+                | "x-supabase-project"
+                | "x-realtime-control-token"
         ) {
             continue;
         }
@@ -1007,14 +1174,18 @@ pub async fn proxy_realtime_v1_api(
         outbound = outbound.header(k, v);
     }
     if let Some(ref pref) = project_ref {
-        outbound = outbound.header("x-project-ref", pref);
+        outbound = outbound.header("x-supacloud-project-ref", pref);
     }
     if let Some(ref ctrl_tok) = state.config.realtime_control_token {
         outbound = outbound
             .header("authorization", format!("Bearer {ctrl_tok}"))
             .header("x-realtime-control-token", ctrl_tok);
     }
-    outbound = outbound.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+    if let Some(buf) = buffered_override_body {
+        outbound = outbound.body(buf);
+    } else if let Some(stream_body) = body_opt {
+        outbound = outbound.body(reqwest::Body::wrap_stream(stream_body.into_data_stream()));
+    }
 
     match outbound.send().await {
         Ok(resp) => {

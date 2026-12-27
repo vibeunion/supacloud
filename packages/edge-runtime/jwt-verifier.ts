@@ -1,5 +1,14 @@
+import { timingSafeEqual } from "node:crypto";
 import { createLocalJWKSet, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
 import { allowsLegacyApiKeys } from "./tenant-env";
+
+function constantTimeTokenEquals(actual: string, expected: string | undefined): boolean {
+  if (!actual || !expected) return false;
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.byteLength !== expectedBuf.byteLength) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
 
 export const VERIFIED_JWT_SUB_HEADER = "x-supacloud-jwt-sub";
 
@@ -195,14 +204,80 @@ async function verifyProjectServiceJwt(
   }
 }
 
+export type EdgeLegacyApiKeyUsageEntry = {
+  projectRef: string;
+  role: "anon" | "service_role";
+  surface: "edge_runtime";
+  count: number;
+};
+
+const edgeLegacyApiKeyUses = new Map<string, EdgeLegacyApiKeyUsageEntry>();
+
+function escapePrometheusLabelValue(raw: string): string {
+  return raw
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n");
+}
+
+function recordEdgeLegacyApiKeyUse(projectRef: string, role: "anon" | "service_role"): void {
+  const safeRef = projectRef.trim() || "default";
+  const key = `${safeRef}\u0000${role}`;
+  const existing = edgeLegacyApiKeyUses.get(key);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  edgeLegacyApiKeyUses.set(key, {
+    projectRef: safeRef,
+    role,
+    surface: "edge_runtime",
+    count: 1,
+  });
+}
+
+export function snapshotEdgeLegacyApiKeyUses(): EdgeLegacyApiKeyUsageEntry[] {
+  return Array.from(edgeLegacyApiKeyUses.values()).map((entry) => ({ ...entry }));
+}
+
+export function resetEdgeLegacyApiKeyUsesForTest(): void {
+  edgeLegacyApiKeyUses.clear();
+}
+
+export function renderEdgeLegacyApiKeyUsesPrometheus(): string {
+  if (edgeLegacyApiKeyUses.size === 0) return "";
+  const lines = [
+    "# HELP supacloud_legacy_api_key_uses_total Authenticated requests still using legacy HS256 anon or service_role project API keys.",
+    "# TYPE supacloud_legacy_api_key_uses_total counter",
+  ];
+  const sorted = Array.from(edgeLegacyApiKeyUses.values()).sort((a, b) =>
+    a.projectRef.localeCompare(b.projectRef) || a.role.localeCompare(b.role),
+  );
+  for (const entry of sorted) {
+    const pref = escapePrometheusLabelValue(entry.projectRef);
+    lines.push(
+      `supacloud_legacy_api_key_uses_total{project_ref="${pref}",role="${entry.role}",surface="edge_runtime"} ${entry.count}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function projectKeySource(
   secrets: EdgeRuntimeProjectSecrets,
   token: string,
 ): "anon_key" | "service_role_key" | null {
-  if (token.startsWith("sb_publishable_") && token === secrets.publishableKey) return "anon_key";
-  if (token.startsWith("sb_secret_") && token === secrets.secretKey) return "service_role_key";
+  if (token.startsWith("sb_publishable_") && constantTimeTokenEquals(token, secrets.publishableKey)) {
+    return "anon_key";
+  }
+  if (token.startsWith("sb_secret_") && constantTimeTokenEquals(token, secrets.secretKey)) {
+    return "service_role_key";
+  }
   if (secrets.legacyApiKeysEnabled === false || !token) return null;
-  const role = token === secrets.anonKey ? "anon" : token === secrets.serviceRoleKey ? "service_role" : null;
+  const role = constantTimeTokenEquals(token, secrets.anonKey)
+    ? "anon"
+    : constantTimeTokenEquals(token, secrets.serviceRoleKey)
+    ? "service_role"
+    : null;
   if (!role) return null;
   // Only inspect claims after exact project-key equality. Non-JWT local
   // development keys have no embedded lifetime.
@@ -215,6 +290,7 @@ function projectKeySource(
         typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) ||
         claims.exp <= Date.now() / 1000) return null;
   }
+  recordEdgeLegacyApiKeyUse(secrets.projectRef ?? "default", role);
   return role === "anon" ? "anon_key" : "service_role_key";
 }
 

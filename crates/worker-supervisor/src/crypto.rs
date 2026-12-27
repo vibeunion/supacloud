@@ -3,15 +3,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 pub use supacloud_runtime_core::security::{
     aes256_gcm_open_iv_tag_ct, aes256_gcm_seal_iv_tag_ct, canonical_envelope_aad,
-    constant_time_str_eq as constant_time_token_eq, decode_b64url_opt, decrypt_secret_v1,
-    derive_kek, encrypt_envelope_v2_local, encrypt_secret_v1, is_encrypted_secret, EnvelopeContext,
-    KmsEnvelopeHeader, SecretCryptoError, ENC_V1_PREFIX, ENC_V2_PREFIX,
+    constant_time_str_eq as constant_time_token_eq, decode_b64url_opt, derive_kek,
+    encrypt_envelope_v2_local, encrypt_secret_v1, is_encrypted_secret,
+    previous_secrets_encryption_key_from_env, EnvelopeContext, KmsEnvelopeHeader,
+    SecretCryptoError, ENC_V1_PREFIX, ENC_V2_PREFIX,
 };
 
 #[derive(Clone)]
 pub struct SecretDecryptor {
-    v1_key: Option<String>,
     local_kms_default_material: Option<String>,
+    local_kms_previous_material: Option<String>,
     local_keyring: HashMap<(String, u32), String>,
     external_kms_endpoint: Option<String>,
     external_kms_token: Option<String>,
@@ -20,16 +21,17 @@ pub struct SecretDecryptor {
 
 impl SecretDecryptor {
     pub fn from_env(http: reqwest::Client) -> Self {
-        let v1_key = std::env::var("SECRETS_ENCRYPTION_KEY")
+        let secrets_key = std::env::var("SECRETS_ENCRYPTION_KEY")
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
+        let local_kms_previous_material = previous_secrets_encryption_key_from_env();
         let kms_master = std::env::var("SUPACLOUD_KMS_MASTER_KEY")
             .or_else(|_| std::env::var("KMS_MASTER_KEY"))
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32)
-            .or_else(|| v1_key.clone());
+            .or(secrets_key);
 
         let active_kid = std::env::var("SUPACLOUD_KMS_KEY_ID")
             .or_else(|_| std::env::var("KMS_KEY_ID"))
@@ -72,8 +74,8 @@ impl SecretDecryptor {
             .filter(|s| !s.trim().is_empty());
 
         Self {
-            v1_key,
             local_kms_default_material: kms_master,
+            local_kms_previous_material,
             local_keyring,
             external_kms_endpoint,
             external_kms_token,
@@ -81,12 +83,12 @@ impl SecretDecryptor {
         }
     }
 
-    pub fn new_for_test(v1_key: &str, kid: &str, ver: u32, kms_material: &str) -> Self {
+    pub fn new_for_test(_v1_key: &str, kid: &str, ver: u32, kms_material: &str) -> Self {
         let mut local_keyring = HashMap::new();
         local_keyring.insert((kid.to_owned(), ver), kms_material.to_owned());
         Self {
-            v1_key: Some(v1_key.to_owned()),
             local_kms_default_material: Some(kms_material.to_owned()),
+            local_kms_previous_material: None,
             local_keyring,
             external_kms_endpoint: None,
             external_kms_token: None,
@@ -100,11 +102,7 @@ impl SecretDecryptor {
         expected_ctx: Option<&EnvelopeContext>,
     ) -> Result<String, SecretCryptoError> {
         if raw_value.starts_with(ENC_V1_PREFIX) {
-            let key = self
-                .v1_key
-                .as_deref()
-                .ok_or(SecretCryptoError::KeyNotConfigured)?;
-            return decrypt_secret_v1(raw_value, key);
+            return Err(SecretCryptoError::LegacyV1Retired);
         }
         if let Some(rest) = raw_value.strip_prefix(ENC_V2_PREFIX) {
             return self.decrypt_envelope_v2(rest, expected_ctx).await;
@@ -142,16 +140,14 @@ impl SecretDecryptor {
         }
 
         let expected_aad = canonical_envelope_aad(expected_ctx);
-        if let (Some(exp), Some(actual)) = (&expected_aad, &header.aad) {
-            if exp != actual {
-                return Err(SecretCryptoError::ContextMismatch);
-            }
+        if expected_aad.is_some() && header.aad != expected_aad {
+            return Err(SecretCryptoError::ContextMismatch);
         }
         let effective_aad = expected_aad.as_deref().or(header.aad.as_deref());
 
         let dek: [u8; 32] = match header.provider.as_str() {
             "local" | "local-keyring" => {
-                let material = self
+                let primary_material = self
                     .local_keyring
                     .get(&(header.kid.clone(), header.ver))
                     .or(self.local_kms_default_material.as_ref())
@@ -159,10 +155,22 @@ impl SecretDecryptor {
                         kid: header.kid.clone(),
                         ver: header.ver,
                     })?;
-                let kek = derive_kek(material, &header.kid, header.ver)?;
                 let edek_raw = decode_b64url_opt(&header.edek)
                     .ok_or(SecretCryptoError::MalformedPayload("invalid base64url"))?;
-                let unwrapped = aes256_gcm_open_iv_tag_ct(&kek, &edek_raw, effective_aad)?;
+                let unwrapped = match derive_kek(primary_material, &header.kid, header.ver)
+                    .and_then(|kek| aes256_gcm_open_iv_tag_ct(&kek, &edek_raw, effective_aad))
+                {
+                    Ok(bytes) => bytes,
+                    Err(primary_err) => {
+                        if let Some(prev) = self.local_kms_previous_material.as_deref() {
+                            let prev_kek = derive_kek(prev, &header.kid, header.ver)?;
+                            aes256_gcm_open_iv_tag_ct(&prev_kek, &edek_raw, effective_aad)
+                                .map_err(|_| primary_err)?
+                        } else {
+                            return Err(primary_err);
+                        }
+                    }
+                };
                 if unwrapped.len() != 32 {
                     return Err(SecretCryptoError::MalformedPayload(
                         "unwrapped DEK length != 32",

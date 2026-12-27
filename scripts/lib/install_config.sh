@@ -610,7 +610,7 @@ supacloud_secret_rotation_checkpoint_status() {
         return
     fi
     checkpoint_exists=$(psql -X -qAt \
-        -c "SELECT EXISTS (SELECT 1 FROM secret_encryption_checkpoints WHERE scheme = 'enc:v1' AND key_fingerprint = '${fingerprint}')") || return 1
+        -c "SELECT EXISTS (SELECT 1 FROM secret_encryption_checkpoints WHERE scheme = 'enc:v2' AND key_fingerprint = '${fingerprint}')") || return 1
     [[ "$checkpoint_exists" == "t" ]] && printf 'complete' || printf 'incomplete'
 }
 

@@ -2,27 +2,32 @@ use crate::usage::AiUsageEvent;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
-use supacloud_runtime_core::security::{decrypt_secret_v1, encrypt_secret_v1, is_encrypted_secret};
+use supacloud_runtime_core::security::{
+    decrypt_secret_envelope_v2_only, encrypt_secret_envelope_v2, is_encrypted_secret,
+    previous_secrets_encryption_key_from_env, ENC_V1_PREFIX, ENC_V2_PREFIX,
+};
 use tokio::sync::Semaphore;
 
-/// Port for resolving secret references (`enc:v1:...`, `env:VAR`, `secret:name`,
-/// or platform vault/KMS references) without storing plaintext secrets on disk.
+/// Port for resolving secret references (`enc:v2:...`, `env:VAR`, `secret:name`, or platform
+/// vault/KMS references) without storing plaintext secrets on disk.
 pub trait SecretResolver: Send + Sync {
     fn resolve(&self, project_ref: &str, raw_or_ref: &str) -> Result<String, String>;
 
-    /// Protects a secret before persisting to local disk (e.g. AES-256-GCM via
-    /// `SECRETS_ENCRYPTION_KEY`). Implementations without a master key may return
-    /// the original value unchanged or reject plaintext persistence.
+    /// Protects a secret before persisting to local disk (AES-256-GCM `enc:v2:` KMS envelope
+    /// via `SECRETS_ENCRYPTION_KEY` / `SUPACLOUD_KMS_MASTER_KEY`). Implementations without a
+    /// master key may return the original value unchanged or reject plaintext persistence.
     fn protect_for_storage(&self, raw: &str) -> Result<String, String> {
         Ok(raw.to_owned())
     }
 }
 
 /// Default platform secret resolver backed by `supacloud-runtime-core::security`
-/// (AES-256-GCM `enc:v1:` envelopes) plus `env:` and in-memory secret map support.
+/// (`enc:v2:` KMS envelopes with key-rotation support; retired `enc:v1:` fails closed)
+/// plus `env:` and in-memory secret map support.
 #[derive(Debug, Clone, Default)]
 pub struct DefaultSecretResolver {
     encryption_key: Option<String>,
+    previous_encryption_key: Option<String>,
     static_secrets: BTreeMap<String, String>,
 }
 
@@ -32,8 +37,10 @@ impl DefaultSecretResolver {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
+        let previous_encryption_key = previous_secrets_encryption_key_from_env();
         Self {
             encryption_key,
+            previous_encryption_key,
             static_secrets: BTreeMap::new(),
         }
     }
@@ -42,6 +49,14 @@ impl DefaultSecretResolver {
         let k = key.into();
         if k.len() >= 32 {
             self.encryption_key = Some(k);
+        }
+        self
+    }
+
+    pub fn with_previous_encryption_key(mut self, key: impl Into<String>) -> Self {
+        let k = key.into();
+        if k.len() >= 32 {
+            self.previous_encryption_key = Some(k);
         }
         self
     }
@@ -91,7 +106,11 @@ impl SecretResolver for DefaultSecretResolver {
                         .to_owned(),
                 );
             };
-            return decrypt_secret_v1(trimmed, key)
+            let prev = self
+                .previous_encryption_key
+                .clone()
+                .or_else(previous_secrets_encryption_key_from_env);
+            return decrypt_secret_envelope_v2_only(trimmed, key, prev.as_deref(), None)
                 .map_err(|e| format!("failed to decrypt secret: {e}"));
         }
         Ok(trimmed.to_owned())
@@ -99,8 +118,13 @@ impl SecretResolver for DefaultSecretResolver {
 
     fn protect_for_storage(&self, raw: &str) -> Result<String, String> {
         let trimmed = raw.trim();
+        if trimmed.starts_with(ENC_V1_PREFIX) {
+            return Err(
+                "legacy enc:v1 secret envelope is retired; re-encrypt as enc:v2".to_owned(),
+            );
+        }
         if trimmed.is_empty()
-            || is_encrypted_secret(trimmed)
+            || trimmed.starts_with(ENC_V2_PREFIX)
             || trimmed.starts_with("env:")
             || trimmed.starts_with("secret:")
         {
@@ -109,7 +133,8 @@ impl SecretResolver for DefaultSecretResolver {
         let Some(ref key) = self.encryption_key else {
             return Ok(trimmed.to_owned());
         };
-        encrypt_secret_v1(trimmed, key).map_err(|e| format!("failed to encrypt secret: {e}"))
+        encrypt_secret_envelope_v2(trimmed, key, None)
+            .map_err(|e| format!("failed to encrypt secret: {e}"))
     }
 }
 
@@ -293,6 +318,9 @@ impl BoundedAsyncExecutor {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
+    use supacloud_runtime_core::security::{
+        encrypt_envelope_v2_local, encrypt_secret_v1, ENC_V2_PREFIX,
+    };
 
     struct RecordingSink {
         events: Mutex<Vec<AiUsageEvent>>,
@@ -351,20 +379,46 @@ mod tests {
     }
 
     #[test]
-    fn default_secret_resolver_encrypts_and_decrypts_at_rest() {
-        let key = "0123456789abcdef0123456789abcdef";
+    fn default_secret_resolver_emits_v2_supports_rotation_and_rejects_retired_v1() {
+        let active_key = "0123456789abcdef0123456789abcdef";
+        let prev_key = "fedcba9876543210fedcba9876543210";
         let resolver = DefaultSecretResolver::default()
-            .with_encryption_key(key)
+            .with_encryption_key(active_key)
+            .with_previous_encryption_key(prev_key)
             .with_secret("proj-a:openai_key", "sk-from-vault");
 
         let protected = resolver
             .protect_for_storage("sk-plaintext-live")
-            .expect("encrypt");
+            .expect("encrypt v2");
+        assert!(protected.starts_with(ENC_V2_PREFIX));
         assert!(is_encrypted_secret(&protected));
         assert_ne!(protected, "sk-plaintext-live");
 
-        let resolved = resolver.resolve("proj-a", &protected).expect("decrypt");
+        let resolved = resolver.resolve("proj-a", &protected).expect("decrypt v2");
         assert_eq!(resolved, "sk-plaintext-live");
+
+        let rotated_v2 =
+            encrypt_envelope_v2_local("sk-rotated-v2-upstream", prev_key, "local-primary", 1, None)
+                .expect("v2 prev");
+        assert_eq!(
+            resolver
+                .resolve("proj-a", &rotated_v2)
+                .expect("decrypt rotated v2"),
+            "sk-rotated-v2-upstream"
+        );
+
+        let legacy_v1 = encrypt_secret_v1("sk-legacy-v1-upstream", prev_key).expect("v1");
+        let err = resolver
+            .resolve("proj-a", &legacy_v1)
+            .expect_err("retired v1 must fail closed");
+        assert!(err.contains("retired"), "unexpected error: {err}");
+        let write_err = resolver
+            .protect_for_storage(&legacy_v1)
+            .expect_err("retired v1 must not be persisted on write");
+        assert!(
+            write_err.contains("retired"),
+            "unexpected error: {write_err}"
+        );
 
         let from_ref = resolver
             .resolve("proj-a", "secret:openai_key")

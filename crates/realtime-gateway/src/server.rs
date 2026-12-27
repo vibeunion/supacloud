@@ -168,7 +168,7 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
-    format!(
+    let mut base = format!(
         "# HELP supacloud_realtime_connections Current active WebSocket connections\n\
          # TYPE supacloud_realtime_connections gauge\n\
          supacloud_realtime_connections {}\n\
@@ -205,7 +205,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.shape_hub.cdc_events_total(),
         state.shape_hub.snapshots_total(),
         state.hub.lagging_drops_total()
-    )
+    );
+    base.push_str(&crate::tenant::render_realtime_legacy_api_key_uses_prometheus());
+    base
 }
 
 async fn register_tenant(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
@@ -231,11 +233,16 @@ async fn register_tenant(State(state): State<AppState>, Json(payload): Json<Valu
         .into_response()
 }
 
-async fn list_tenants(State(state): State<AppState>) -> impl IntoResponse {
+async fn list_tenants(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let scoped_ref = extract_ws_header_project_ref(&headers).filter(|s| !s.starts_with('_'));
     let redacted: Vec<TenantConfig> = state
         .registry
         .list()
         .into_iter()
+        .filter(|tenant| match scoped_ref {
+            Some(target) => tenant.id == target || tenant.external_id.as_deref() == Some(target),
+            None => true,
+        })
         .map(|tenant| tenant.redacted())
         .collect();
     Json(redacted)
@@ -326,12 +333,36 @@ struct BroadcastBody {
 
 async fn api_broadcast(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<BroadcastBody>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Some(scoped_ref) =
+        extract_ws_header_project_ref(&headers).filter(|s| !s.starts_with('_'))
+    {
+        if body.tenant_id != scoped_ref {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "FORBIDDEN",
+                    "message": "Tenant-scoped Realtime credential cannot broadcast to another tenant",
+                })),
+            )
+                .into_response();
+        }
+    }
     state
         .hub
         .broadcast(None, &body.tenant_id, &body.topic, body.payload);
-    Json(json!({ "status": "broadcasted" }))
+    Json(json!({ "status": "broadcasted" })).into_response()
+}
+
+fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-supacloud-project-ref")
+        .or_else(|| headers.get("x-supabase-project"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
 }
 
 async fn ws_handler(
@@ -342,10 +373,7 @@ async fn ws_handler(
 ) -> Response {
     // Resolve project/tenant reference
     let apikey = query.apikey.clone().unwrap_or_default();
-    let header_ref = headers
-        .get("x-project-ref")
-        .or_else(|| headers.get("x-supabase-project"))
-        .and_then(|v| v.to_str().ok());
+    let header_ref = extract_ws_header_project_ref(&headers);
 
     let host_ref = headers
         .get("host")
@@ -1354,5 +1382,21 @@ mod tests {
             }
         }
         assert!(saw_revocation_err);
+    }
+
+    #[test]
+    fn ws_header_project_ref_prefers_canonical_x_supacloud_project_ref() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-supabase-project", "legacy-sb".parse().unwrap());
+        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
+
+        headers.insert("x-project-ref", "legacy-proj".parse().unwrap());
+        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
+
+        headers.insert("x-supacloud-project-ref", "canonical-proj".parse().unwrap());
+        assert_eq!(
+            extract_ws_header_project_ref(&headers),
+            Some("canonical-proj")
+        );
     }
 }

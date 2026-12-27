@@ -799,7 +799,7 @@ mod tests {
         assert!(parse_json_command(Some("[]"), "CRASH").is_err());
 
         let props = parse_systemd_properties(
-            "ControlGroup=/system.slice/supacloud-worker.service\n\
+            "ControlGroup=/system.slice/supacloud-worker-supervisor.service\n\
              CPUQuotaPerSecUSec=500ms\n\
              MemoryMax=268435456\n\
              MemorySwapMax=0\n\
@@ -810,7 +810,7 @@ mod tests {
         .unwrap();
 
         let ok = verify_cgroup_readback(
-            "supacloud-worker.service",
+            "supacloud-worker-supervisor.service",
             &props,
             "50000 100000\n",
             "268435456\n",
@@ -823,7 +823,7 @@ mod tests {
         assert!(ok.passed, "unexpected failures: {:?}", ok.failures);
 
         let bad = verify_cgroup_readback(
-            "supacloud-worker.service",
+            "supacloud-worker-supervisor.service",
             &props,
             "80000 100000\n",
             "268435456\n",

@@ -602,6 +602,8 @@ test.each([
     "proxy-authenticate",
     "forwarded",
     "x-forwarded-host",
+    "x-project-ref",
+    "X-Supacloud-Project-Ref",
 ])(
     "Scheduled Function rejects reserved header %s before HTTP dispatch",
     async (headerName) => {

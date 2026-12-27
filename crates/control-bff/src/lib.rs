@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+pub mod api_key_legacy_policy;
 pub mod auth_and_dataplane_compat;
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
+pub use api_key_legacy_policy::{record_legacy_api_key_use, render_legacy_api_key_uses_prometheus};
 pub mod auth_surfaces;
 mod auth_template_store;
 pub mod compat_routes;
@@ -144,6 +146,18 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/api-keys/rotate",
         tag: "security",
         summary: "Rotate project publishable and secret API keys",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/legacy-policy",
+        tag: "security",
+        summary: "Inspect legacy HS256 API key retirement readiness and blockers",
+    },
+    DocumentedBffRoute {
+        method: "patch",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/legacy-policy",
+        tag: "security",
+        summary: "Enable or retire project legacy HS256 API keys behind preflight gates",
     },
     DocumentedBffRoute {
         method: "get",
@@ -486,6 +500,11 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/api-keys/rotate",
             post(orgs_and_projects::rotate_project_api_keys),
+        )
+        .route(
+            "/v1/projects/{project_ref}/api-keys/legacy-policy",
+            get(api_key_legacy_policy::get_project_legacy_api_key_policy)
+                .patch(api_key_legacy_policy::patch_project_legacy_api_key_policy),
         )
         .route(
             "/v1/projects/{project_ref}/internal/runtime-env",
@@ -1020,31 +1039,31 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/transform/bytes",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/meta",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/page/{page}",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/pdf/pages",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/meta",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frame",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/{project_ref}/transform/video/frames",
-            post(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_legacy_compat),
         )
         .route(
             "/v1/storage/status",
@@ -1058,6 +1077,13 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/storage/{project_ref}/buckets",
             get(auth_and_functions::proxy_storage_management_compat)
                 .post(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
+            "/v1/storage/{project_ref}/buckets/{bucket}",
+            get(auth_and_functions::proxy_storage_management_compat)
+                .put(auth_and_functions::proxy_storage_management_compat)
+                .patch(auth_and_functions::proxy_storage_management_compat)
+                .delete(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files",
@@ -1082,8 +1108,7 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/upload",
-            post(auth_and_functions::proxy_storage_management_compat)
-                .layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/v1/storage/{project_ref}/render/image/public/{bucket}/{*key}",
@@ -1103,8 +1128,7 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/storage/{project_ref}/vector/{operation}",
-            post(auth_and_functions::proxy_storage_management_compat)
-                .layer(DefaultBodyLimit::disable()),
+            post(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
             "/storage/v1",

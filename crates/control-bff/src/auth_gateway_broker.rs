@@ -290,12 +290,22 @@ fn classify_project_credential(
     let now_ms = system_time_to_ms(SystemTime::now());
     if legacy_key_registered(project, candidate, "anon") {
         if active_legacy_key(project, candidate, "anon", now_ms) {
+            crate::api_key_legacy_policy::record_legacy_api_key_use(
+                &project.project_ref,
+                "anon",
+                "auth_broker",
+            );
             return Ok(CredentialRole::Anon);
         }
         return Err(());
     }
     if legacy_key_registered(project, candidate, "service_role") {
         if active_legacy_key(project, candidate, "service_role", now_ms) {
+            crate::api_key_legacy_policy::record_legacy_api_key_use(
+                &project.project_ref,
+                "service_role",
+                "auth_broker",
+            );
             return Ok(CredentialRole::ServiceRole);
         }
         return Err(());
@@ -722,7 +732,7 @@ async fn forward_raw_gotrue_http(
     }
     req = req
         .header("x-forwarded-for", "127.0.0.1")
-        .header("x-project-ref", upstream_project_ref);
+        .header("x-supacloud-project-ref", upstream_project_ref);
     if !matches!(method, Method::GET | Method::HEAD) {
         req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
     }
@@ -829,7 +839,7 @@ async fn execute_fenced_local_user_delete(
         .delete(&target)
         .header("authorization", format!("Bearer {admin_token}"))
         .header("apikey", admin_token)
-        .header("x-project-ref", project_ref)
+        .header("x-supacloud-project-ref", project_ref)
         .json(&json!({ "should_soft_delete": should_soft_delete }))
         .send()
         .await;
@@ -1022,7 +1032,7 @@ async fn broker_shared_gotrue_admin(
             .post(target_url)
             .header("authorization", format!("Bearer {admin_token}"))
             .header("apikey", admin_token)
-            .header("x-project-ref", &owner.project_ref)
+            .header("x-supacloud-project-ref", &owner.project_ref)
             .json(&Value::Object(payload))
             .send()
             .await
@@ -1071,7 +1081,7 @@ async fn broker_shared_gotrue_admin(
                     .get(format!("{gotrue_base}/admin/users/{existing_user_id}"))
                     .header("authorization", format!("Bearer {admin_token}"))
                     .header("apikey", admin_token)
-                    .header("x-project-ref", &owner.project_ref)
+                    .header("x-supacloud-project-ref", &owner.project_ref)
                     .send()
                     .await
                 {
@@ -1202,7 +1212,7 @@ async fn broker_shared_gotrue_admin(
             .post(target_url)
             .header("authorization", format!("Bearer {admin_token}"))
             .header("apikey", admin_token)
-            .header("x-project-ref", &owner.project_ref)
+            .header("x-supacloud-project-ref", &owner.project_ref)
             .json(&Value::Object(payload))
             .send()
             .await
@@ -1229,7 +1239,7 @@ async fn broker_shared_gotrue_admin(
                 .get(format!("{gotrue_base}/admin/users/{user_id}"))
                 .header("authorization", format!("Bearer {admin_token}"))
                 .header("apikey", admin_token)
-                .header("x-project-ref", &owner.project_ref)
+                .header("x-supacloud-project-ref", &owner.project_ref)
                 .send()
                 .await
             {
@@ -1305,7 +1315,7 @@ async fn broker_shared_gotrue_admin(
                 .get(format!("{gotrue_base}/admin/users/{user_id}"))
                 .header("authorization", format!("Bearer {admin_token}"))
                 .header("apikey", admin_token)
-                .header("x-project-ref", &owner.project_ref)
+                .header("x-supacloud-project-ref", &owner.project_ref)
                 .send()
                 .await
             {
@@ -1349,7 +1359,7 @@ async fn broker_shared_gotrue_admin(
                 .put(format!("{gotrue_base}/admin/users/{user_id}"))
                 .header("authorization", format!("Bearer {admin_token}"))
                 .header("apikey", admin_token)
-                .header("x-project-ref", &owner.project_ref)
+                .header("x-supacloud-project-ref", &owner.project_ref)
                 .json(&json!({ "user_metadata": next_meta }))
                 .send()
                 .await
@@ -1391,8 +1401,10 @@ pub async fn proxy_auth_v1(
     };
 
     let explicit_ref = first_header_token(&headers, "x-supacloud-project-ref")
-        .or_else(|| first_header_token(&headers, "x-project-ref"))
-        .or_else(|| first_header_token(&headers, "x-supabase-project"))
+        .filter(|s| !s.starts_with('_'))
+        .or_else(|| {
+            first_header_token(&headers, "x-supabase-project").filter(|s| !s.starts_with('_'))
+        })
         .or_else(|| extract_host_project_ref(&headers, &uri));
 
     let raw_apikey = first_header_token(&headers, "apikey");

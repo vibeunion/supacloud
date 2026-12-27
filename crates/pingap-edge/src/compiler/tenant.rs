@@ -63,12 +63,7 @@ pub(super) fn compile_tenant_project(
     let default_compress = b.ensure_compression_plugin(false);
     let migration_compress = b.ensure_compression_plugin(true);
 
-    let std_headers = vec![
-        "Host: $host".to_owned(),
-        format!("X-Project-Ref: {ref_id}"),
-        "X-Forwarded-Host: $host".to_owned(),
-        "X-Forwarded-Proto: $scheme".to_owned(),
-    ];
+    let std_headers = super::standard_proxy_headers("$host", ref_id, "$host");
 
     let use_dataplane = proj.active_data_plane == "dataplane" && proj.dataplane_port.is_some();
     let data_dial = if let (true, Some(dp_port)) = (use_dataplane, proj.dataplane_port) {
@@ -200,12 +195,7 @@ pub(super) fn compile_tenant_project(
                 None,
                 300,
             );
-            let wk_hdrs = vec![
-                "Host: $host".to_owned(),
-                format!("X-Project-Ref: {owner_ref}"),
-                "X-Forwarded-Host: $host".to_owned(),
-                "X-Forwarded-Proto: $scheme".to_owned(),
-            ];
+            let wk_hdrs = super::standard_proxy_headers("$host", &owner_ref, "$host");
             (
                 direct,
                 mgmt_upstream.to_owned(),
@@ -222,12 +212,7 @@ pub(super) fn compile_tenant_project(
                 300,
             );
             let host_hdr = ext.host_header.as_deref().unwrap_or("$host");
-            let hdrs = vec![
-                format!("Host: {host_hdr}"),
-                format!("X-Project-Ref: {ref_id}"),
-                format!("X-Forwarded-Host: {host_hdr}"),
-                "X-Forwarded-Proto: $scheme".to_owned(),
-            ];
+            let hdrs = super::standard_proxy_headers(host_hdr, ref_id, host_hdr);
             (up.clone(), up, hdrs.clone(), hdrs, true)
         } else {
             let up = b.register_upstream(
@@ -354,15 +339,8 @@ pub(super) fn compile_tenant_project(
         .rust_data_gateway_enabled
         .unwrap_or(world.env.rust_data_gateway_enabled);
     let canonical_api_host = format!("{ref_id}.api.{}", world.env.base_domain);
-    let mut fn_headers = vec![
-        format!("Host: {canonical_api_host}"),
-        format!("X-Project-Ref: {ref_id}"),
-        format!("X-Forwarded-Host: {canonical_api_host}"),
-        "X-Forwarded-Proto: $scheme".to_owned(),
-    ];
-    if use_rust_dg {
-        fn_headers.push(format!("x-supacloud-project-ref: {ref_id}"));
-    }
+    let fn_headers =
+        super::standard_proxy_headers(&canonical_api_host, ref_id, &canonical_api_host);
     let fn_primary = if use_rust_dg {
         b.register_upstream(
             &world.env.rust_data_gateway_internal,
@@ -462,11 +440,7 @@ pub(super) fn compile_tenant_project(
             let _ = sroute.disable_compression;
 
             let headers = if sroute.preserve_host_header {
-                vec![
-                    "Host: $host".to_owned(),
-                    "X-Forwarded-Host: $host".to_owned(),
-                    "X-Forwarded-Proto: $scheme".to_owned(),
-                ]
+                super::standard_proxy_headers("$host", ref_id, "$host")
             } else {
                 fn_headers.clone()
             };
@@ -503,15 +477,8 @@ pub(super) fn compile_tenant_project(
     }
 
     // Storage (/storage/v1/upload/resumable & /storage/v1)
-    let mut storage_headers = vec![
-        format!("Host: {canonical_api_host}"),
-        format!("X-Project-Ref: {ref_id}"),
-        format!("X-Forwarded-Host: {canonical_api_host}"),
-        "X-Forwarded-Proto: $scheme".to_owned(),
-    ];
-    if use_rust_dg {
-        storage_headers.push(format!("x-supacloud-project-ref: {ref_id}"));
-    }
+    let storage_headers =
+        super::standard_proxy_headers(&canonical_api_host, ref_id, &canonical_api_host);
     let storage_resumable_up = if use_rust_dg {
         b.register_upstream(
             &world.env.rust_data_gateway_internal,

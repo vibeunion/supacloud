@@ -309,7 +309,6 @@ fn apply_upstream_storage_auth(
     explicit_apikey: Option<&str>,
 ) -> reqwest::RequestBuilder {
     req = req
-        .header("x-project-ref", project_ref)
         .header("x-supacloud-project-ref", project_ref)
         .header("x-supacloud-role", role.as_claim_str())
         .header("x-supacloud-dataplane-hop", "1");

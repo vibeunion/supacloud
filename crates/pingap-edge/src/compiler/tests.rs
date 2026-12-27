@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::world::{
-    ApplicationActivationSpec, CustomGatewayRouteSpec, GatewayEnvironmentSpec, StreamingRouteSpec,
-    TenantProjectSpec,
+    ApplicationActivationSpec, ApplicationTargetRouteSpec, CustomGatewayRouteSpec,
+    GatewayEnvironmentSpec, StreamingRouteSpec, TenantProjectSpec,
 };
 
 fn minimal_world_with_custom_route(route: CustomGatewayRouteSpec) -> GatewayWorldState {
@@ -230,4 +230,65 @@ fn managed_application_upstream_resolves_blue_green_ports_and_fails_closed_when_
     verify_application_activation(&compiled_green, &green).expect("verify green active");
     verify_application_activation_absent(&compiled_green, &blue)
         .expect("blue port must be completely absent after green rotation");
+}
+
+#[test]
+fn canonical_x_supacloud_project_ref_is_emitted_everywhere_and_legacy_x_project_ref_is_retired() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec {
+        id: "custom-api".to_owned(),
+        hosts: vec!["demo.api.supacloud.internal".to_owned()],
+        paths: vec!["/custom/*".to_owned()],
+        upstream_dial: Some("127.0.0.1:19001".to_owned()),
+        enabled: true,
+        ..Default::default()
+    });
+    world.projects[0].streaming_routes = vec![StreamingRouteSpec {
+        id: "custom-host-stream".to_owned(),
+        hosts: vec!["stream.demo.supacloud.internal".to_owned()],
+        paths: vec!["/v1/chat/completions".to_owned()],
+        preserve_host_header: true,
+        disable_compression: true,
+        ..Default::default()
+    }];
+    world.applications = vec![ApplicationActivationSpec {
+        project_ref: "demo".to_owned(),
+        application_id: "web-app".to_owned(),
+        environment_id: "prod".to_owned(),
+        release_id: "c".repeat(64),
+        activation_id: "33333333-3333-4333-8333-333333333333".to_owned(),
+        targets: vec![ApplicationTargetRouteSpec {
+            target: "web".to_owned(),
+            hosts: vec!["app.demo.supacloud.internal".to_owned()],
+            port: 24501,
+        }],
+        target_ports: BTreeMap::new(),
+    }];
+
+    let compiled = compile_world_to_pingap(&world).expect("compile canonical-only headers");
+    let mut upstream_locations_checked = 0usize;
+    for (loc_name, loc) in &compiled.locations {
+        if loc.upstream.is_some() {
+            let hdrs = loc.proxy_set_headers.as_ref().unwrap_or_else(|| {
+                panic!("upstream location {loc_name} must set proxy_set_headers to prevent x-supacloud-project-ref spoofing")
+            });
+            assert!(
+                hdrs.iter()
+                    .any(|h| h.starts_with("x-supacloud-project-ref: ")),
+                "upstream location {loc_name} must stamp canonical x-supacloud-project-ref: {hdrs:?}"
+            );
+            upstream_locations_checked += 1;
+        }
+        if let Some(ref hdrs) = loc.proxy_set_headers {
+            assert!(
+                !hdrs
+                    .iter()
+                    .any(|h| h.to_ascii_lowercase().starts_with("x-project-ref:")),
+                "location {loc_name} must not emit retired legacy X-Project-Ref: {hdrs:?}"
+            );
+        }
+    }
+    assert!(
+        upstream_locations_checked > 0,
+        "expected upstream locations emitting canonical x-supacloud-project-ref headers"
+    );
 }

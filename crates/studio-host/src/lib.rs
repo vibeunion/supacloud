@@ -893,7 +893,7 @@ mod tests {
                             .unwrap_or("")
                             .to_owned();
                         let project_ref = headers
-                            .get("x-project-ref")
+                            .get("x-supacloud-project-ref")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("")
                             .to_owned();
@@ -955,7 +955,7 @@ mod tests {
                         Json(serde_json::json!({
                             "data": [{"external_id": "abcdefghijklmnopqrst"}],
                             "injected_project_ref": headers
-                                .get("x-project-ref")
+                                .get("x-supacloud-project-ref")
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("")
                         })),
@@ -1055,7 +1055,7 @@ mod tests {
             .get(format!(
                 "{base_http}/realtime/v1/websocket?apikey=sb_publishable_rt_alpha"
             ))
-            .header("x-project-ref", "betaproject1234567890")
+            .header("x-supacloud-project-ref", "betaproject1234567890")
             .header("Connection", "Upgrade")
             .header("Upgrade", "websocket")
             .header("Sec-WebSocket-Version", "13")
@@ -1136,5 +1136,39 @@ mod tests {
         let api_json: serde_json::Value = api_ok.json().await.unwrap();
         assert_eq!(api_json["injected_project_ref"], "abcdefghijklmnopqrst");
         assert_eq!(api_json["data"][0]["external_id"], "abcdefghijklmnopqrst");
+
+        // Cross-tenant & platform-mutating routes must fail closed (403) for tenant sb_secret_* keys.
+        let cross_tenant_get = client
+            .get(format!(
+                "{base_http}/realtime/v1/api/tenants/zzzzzzzzzzzzzzzzzzzz"
+            ))
+            .header("apikey", "sb_secret_rt_alpha")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_tenant_get.status(), 403);
+
+        let self_tenant_delete = client
+            .delete(format!(
+                "{base_http}/realtime/v1/api/tenants/abcdefghijklmnopqrst"
+            ))
+            .header("apikey", "sb_secret_rt_alpha")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(self_tenant_delete.status(), 403);
+
+        let cross_tenant_broadcast = client
+            .post(format!("{base_http}/realtime/v1/api/broadcast"))
+            .header("apikey", "sb_secret_rt_alpha")
+            .json(&serde_json::json!({
+                "tenant_id": "zzzzzzzzzzzzzzzzzzzz",
+                "topic": "room-1",
+                "payload": { "hello": "world" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_tenant_broadcast.status(), 403);
     }
 }

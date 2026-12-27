@@ -24,6 +24,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
 use supacloud_opsd::privileged_helpers::{
@@ -206,6 +207,50 @@ async fn validate_staged_management_binary(
                 binary.display()
             ));
         }
+    }
+    Ok(())
+}
+
+async fn verify_staged_secret_envelopes(
+    binary: &Path,
+    env: &UpgradeEnvironment,
+) -> Result<(), String> {
+    // Use the target runtime's reader and persisted keys, never the invoking shell's KMS settings.
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .args(["migrate-secret-envelopes", "--verify"])
+        .env_clear()
+        .env("DATABASE_URL", env.database_url()?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    for key in [
+        "SECRETS_ENCRYPTION_KEY",
+        "SECRETS_ENCRYPTION_KEY_PREVIOUS",
+        "PREVIOUS_SECRETS_ENCRYPTION_KEY",
+        "SUPACLOUD_KMS_MASTER_KEY",
+        "KMS_MASTER_KEY",
+        "SUPACLOUD_KMS_KEY_ID",
+        "KMS_KEY_ID",
+        "SUPACLOUD_KMS_KEY_VERSION",
+        "KMS_KEY_VERSION",
+        "SUPACLOUD_KMS_HISTORICAL_KEYS",
+        "AI_GATEWAY_STATE_DIR",
+    ] {
+        if let Some(value) = env.get(key) {
+            command.env(key, value);
+        }
+    }
+    let status = tokio::time::timeout(Duration::from_secs(120), command.status())
+        .await
+        .map_err(|_| "Secret envelope verification timed out before activation".to_owned())?
+        .map_err(|e| format!("Cannot start staged secret envelope verification: {e}"))?;
+    if !status.success() {
+        return Err(
+            "Upgrade blocked: run the target binary's migrate-secret-envelopes --verify with the service environment. Resolve key errors or back up and migrate legacy secrets before retrying."
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -736,6 +781,7 @@ async fn run_transaction(
     )?;
     state.management_staged = Some(staged_management.clone());
     validate_staged_management_binary(&staged_management, &state.target_version).await?;
+    verify_staged_secret_envelopes(&staged_management, env).await?;
 
     let broker_spec = systemd_unit_broker_spec();
     let staged_broker =

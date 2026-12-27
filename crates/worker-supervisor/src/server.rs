@@ -706,7 +706,6 @@ async fn forward_to_bun_worker_tcp(
         }
     }
     outbound = outbound
-        .header("x-project-ref", project_ref)
         .header("x-supacloud-project-ref", project_ref)
         .body(reqwest::Body::from(body));
     match outbound.send().await {
@@ -809,7 +808,6 @@ async fn forward_to_bun_worker(
                     forwarded.push((name.as_str(), value));
                 }
             }
-            forwarded.push(("x-project-ref", &project_ref));
             forwarded.push(("x-supacloud-project-ref", &project_ref));
             let body_bytes = match axum::body::to_bytes(body, 30 * 1024 * 1024).await {
                 Ok(bytes) => bytes,
@@ -928,7 +926,6 @@ async fn forward_to_bun_worker(
         }
     }
     outbound = outbound
-        .header("x-project-ref", &project_ref)
         .header("x-supacloud-project-ref", &project_ref)
         .body(reqwest::Body::from(body_bytes.to_vec()));
     match outbound.send().await {

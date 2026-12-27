@@ -44,6 +44,7 @@ import {
   normalizeJwtJwks,
   normalizeThirdPartyJwtPolicy,
   readEdgeRuntimeProjectSecrets,
+  renderEdgeLegacyApiKeyUsesPrometheus,
   verifyEdgeRuntimeJwtContext,
   withVerifiedJwtContext,
   type EdgeRuntimeProjectSecrets,
@@ -1410,10 +1411,13 @@ async function getProjectSecrets(
     }[];
     const detail = (await detailRes.json()) as {
       jwt_secret?: string;
-      config?: { auth?: {
-        oauth_server?: { jwt_jwks?: unknown };
-        third_party_auth?: unknown;
-      } };
+      config?: {
+        legacy_api_keys_enabled?: boolean;
+        auth?: {
+          oauth_server?: { jwt_jwks?: unknown };
+          third_party_auth?: unknown;
+        };
+      };
     };
     const authRuntime = (await authRuntimeRes.json()) as {
       mode?: "local" | "owner" | "shared";
@@ -1422,12 +1426,16 @@ async function getProjectSecrets(
       console.warn(`[verifyJwt] Refusing local fallback secrets for SupAuth dependent ${projectRef}`);
       return null;
     }
+    const effectiveLegacyApiKeysEnabled =
+      typeof detail.config?.legacy_api_keys_enabled === "boolean"
+        ? detail.config.legacy_api_keys_enabled
+        : legacyApiKeysEnabled;
 
     return {
       projectRef,
       publishableKey: keysArray?.find?.((k) => k.name === "publishable")?.api_key || "",
       secretKey: keysArray?.find?.((k) => k.name === "secret")?.api_key || "",
-      legacyApiKeysEnabled,
+      legacyApiKeysEnabled: effectiveLegacyApiKeysEnabled,
       anonKey: keysArray?.find?.((k) => k.name === "anon")?.api_key || "",
       serviceRoleKey:
         keysArray?.find?.((k) => k.name === "service_role")?.api_key || "",
@@ -1677,12 +1685,12 @@ async function dispatchFunctionRequest(
   c: { params: Record<string, string>; headers: Record<string, string | undefined>; request: Request; set: { headers: Record<string, string | number | string[]> } },
   functionName: string,
 ) {
-  const projectRef = c.headers["x-project-ref"];
+  const projectRef = c.headers["x-supacloud-project-ref"];
   const authHeader = c.headers["authorization"] || null;
   const apikeyHeader = c.headers["apikey"] || null;
   if (!projectRef) {
     c.set.headers["x-relay-error"] = "true";
-    return badRequest("Missing x-project-ref");
+    return badRequest("Missing x-supacloud-project-ref");
   }
   if (!isSafeProjectRef(projectRef) || !isSafeFunctionSlug(functionName)) {
     c.set.headers["x-relay-error"] = "true";
@@ -1864,9 +1872,11 @@ const app = createBunNativeRouter({ name: "supacloud-edge-runtime" })
       supacloud_edge_response_buffer_peak_bytes: responseBufferBudget.peak,
       supacloud_edge_response_buffer_budget_bytes: responseBufferBudget.limit,
     };
-    return Object.entries({ ...foreground, ...background, ...bytecode, ...processMetrics })
+    const baseLines = Object.entries({ ...foreground, ...background, ...bytecode, ...processMetrics })
       .map(([key, value]) => `${key} ${value}`)
       .join("\n");
+    const legacyKeyLines = renderEdgeLegacyApiKeyUsesPrometheus();
+    return legacyKeyLines ? `${baseLines}\n${legacyKeyLines}` : baseLines;
   })
 
   .post("/internal/function-activation/:ref/:slug/begin", async (c) => {

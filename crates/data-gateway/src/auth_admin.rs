@@ -92,6 +92,15 @@ impl AuthAdmin {
             {
                 return Err(StatusCode::UNAUTHORIZED);
             }
+            if field == "SUPABASE_SERVICE_ROLE_KEY" {
+                metrics::counter!(
+                    "supacloud_legacy_api_key_uses_total",
+                    "project_ref" => target.clone(),
+                    "role" => "service_role",
+                    "surface" => "data_gateway_auth_admin"
+                )
+                .increment(1);
+            }
             let port = env
                 .get("SUPACLOUD_INTERNAL_GOTRUE_PORT")
                 .and_then(|v| v.parse::<u16>().ok())
@@ -127,8 +136,8 @@ impl AuthAdmin {
         headers.insert(AUTHORIZATION, auth);
         headers.remove("apikey");
         headers.remove("x-supacloud-role");
+        headers.remove("x-project-ref");
         let project = HeaderValue::from_str(&project).map_err(|_| StatusCode::BAD_REQUEST)?;
-        headers.insert("x-project-ref", project.clone());
         headers.insert("x-supacloud-project-ref", project);
         Ok(port)
     }

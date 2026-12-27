@@ -7,6 +7,7 @@ use ring::hkdf::{KeyType, Salt, HKDF_SHA256};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -400,6 +401,8 @@ pub enum SecretCryptoError {
     KeyTooShort,
     #[error("Secret encryption key is not configured")]
     KeyNotConfigured,
+    #[error("Legacy enc:v1 secret envelope decryption is retired; run supacloud-platformd migrate-secret-envelopes --apply or init-db")]
+    LegacyV1Retired,
     #[error("Malformed encrypted secret payload: {0}")]
     MalformedPayload(&'static str),
     #[error("KMS key {kid} version {ver} is not available in keyring")]
@@ -410,6 +413,14 @@ pub enum SecretCryptoError {
     DecryptFailed,
     #[error("External KMS unwrap failed: {0}")]
     ExternalKmsFailed(String),
+}
+
+pub fn previous_secrets_encryption_key_from_env() -> Option<String> {
+    std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS")
+        .or_else(|_| std::env::var("PREVIOUS_SECRETS_ENCRYPTION_KEY"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 32)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -661,9 +672,190 @@ pub fn decrypt_envelope_v2_local(
     String::from_utf8(plain).map_err(|_| SecretCryptoError::MalformedPayload("invalid utf8"))
 }
 
+pub fn active_kms_key_spec_from_env(
+    fallback_v1_key: &str,
+) -> Result<(String, String, u32), SecretCryptoError> {
+    let master = std::env::var("SUPACLOUD_KMS_MASTER_KEY")
+        .or_else(|_| std::env::var("KMS_MASTER_KEY"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 32)
+        .unwrap_or_else(|| fallback_v1_key.trim().to_owned());
+    if master.len() < 32 {
+        return Err(SecretCryptoError::KeyTooShort);
+    }
+    let kid = std::env::var("SUPACLOUD_KMS_KEY_ID")
+        .or_else(|_| std::env::var("KMS_KEY_ID"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "local-primary".to_owned());
+    let ver: u32 = std::env::var("SUPACLOUD_KMS_KEY_VERSION")
+        .or_else(|_| std::env::var("KMS_KEY_VERSION"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&v| v >= 1)
+        .unwrap_or(1);
+    Ok((master, kid, ver))
+}
+
+pub fn local_kms_keyring_for_explicit_material(
+    explicit_master: &str,
+) -> HashMap<(String, u32), String> {
+    let mut ring = HashMap::new();
+    let trimmed = explicit_master.trim();
+    if trimmed.len() >= 32 {
+        let kid = std::env::var("SUPACLOUD_KMS_KEY_ID")
+            .or_else(|_| std::env::var("KMS_KEY_ID"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "local-primary".to_owned());
+        let ver: u32 = std::env::var("SUPACLOUD_KMS_KEY_VERSION")
+            .or_else(|_| std::env::var("KMS_KEY_VERSION"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(1);
+        ring.insert((kid, ver), trimmed.to_owned());
+    }
+    if let Ok(raw_ring) = std::env::var("SUPACLOUD_KMS_HISTORICAL_KEYS") {
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw_ring) {
+            for item in items {
+                let kid = item.get("keyId").and_then(Value::as_str).map(str::trim);
+                let ver = item.get("keyVersion").and_then(Value::as_u64);
+                let mat = item.get("material").and_then(Value::as_str).map(str::trim);
+                if let (Some(kid), Some(ver), Some(mat)) = (kid, ver, mat) {
+                    if !kid.is_empty() && ver >= 1 && mat.len() >= 32 {
+                        if let Ok(ver_u32) = u32::try_from(ver) {
+                            ring.insert((kid.to_owned(), ver_u32), mat.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ring
+}
+
+pub fn local_kms_keyring_from_env(active_master: &str) -> HashMap<(String, u32), String> {
+    let trimmed = active_master.trim();
+    if let Ok((master, _, _)) = active_kms_key_spec_from_env(trimmed) {
+        return local_kms_keyring_for_explicit_material(&master);
+    }
+    local_kms_keyring_for_explicit_material(trimmed)
+}
+
+pub fn encrypt_secret_envelope_v2(
+    plaintext: &str,
+    fallback_v1_or_master_key: &str,
+    ctx: Option<&EnvelopeContext>,
+) -> Result<String, SecretCryptoError> {
+    let (master, kid, ver) = active_kms_key_spec_from_env(fallback_v1_or_master_key)?;
+    encrypt_envelope_v2_local(plaintext, &master, &kid, ver, ctx)
+}
+
+/// Runtime secret envelope decryptor accepting `enc:v2:` KMS envelopes (with optional
+/// `legacy_key` fallback for key rotation) and plaintext passthrough.
+/// Unconditionally rejects retired `enc:v1:` ciphertexts with [`SecretCryptoError::LegacyV1Retired`].
+pub fn decrypt_secret_envelope_v2_only(
+    ciphertext: &str,
+    active_key: &str,
+    legacy_key: Option<&str>,
+    expected_ctx: Option<&EnvelopeContext>,
+) -> Result<String, SecretCryptoError> {
+    if ciphertext.starts_with(ENC_V2_PREFIX) {
+        let ring = local_kms_keyring_from_env(active_key);
+        match decrypt_envelope_v2_local(ciphertext, &ring, Some(active_key.trim()), expected_ctx) {
+            Ok(plain) => return Ok(plain),
+            Err(primary_err) => {
+                if let Some(legacy) = legacy_key.map(str::trim).filter(|k| k.len() >= 32) {
+                    let legacy_ring = local_kms_keyring_for_explicit_material(legacy);
+                    if let Ok(plain) = decrypt_envelope_v2_local(
+                        ciphertext,
+                        &legacy_ring,
+                        Some(legacy),
+                        expected_ctx,
+                    ) {
+                        return Ok(plain);
+                    }
+                }
+                return Err(primary_err);
+            }
+        }
+    }
+    if ciphertext.starts_with(ENC_V1_PREFIX) {
+        return Err(SecretCryptoError::LegacyV1Retired);
+    }
+    Ok(ciphertext.to_owned())
+}
+
 pub fn sign_webhook_hmac_sha256(secret: &str, timestamp_sec: i64, raw_body: &str) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     let signed_payload = format!("{timestamp_sec}.{raw_body}");
     let tag = hmac::sign(&key, signed_payload.as_bytes());
     format!("v1={}", hex::encode(tag.as_ref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTIVE_KEY: &str = "0123456789abcdef0123456789abcdef-active";
+    const LEGACY_KEY: &str = "fedcba9876543210fedcba9876543210-legacy";
+
+    #[test]
+    fn v2_only_runtime_decryptor_supports_aad_and_rotation_while_rejecting_v1() {
+        let ctx = EnvelopeContext {
+            project_ref: Some("proj_sec2".to_owned()),
+            scope: Some("webhook".to_owned()),
+            name: Some("webhook-001".to_owned()),
+            purpose: None,
+        };
+        let v2_ct = encrypt_secret_envelope_v2("whsec_v2_payload", ACTIVE_KEY, Some(&ctx))
+            .expect("v2 encrypt");
+        assert!(v2_ct.starts_with(ENC_V2_PREFIX));
+
+        assert_eq!(
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, Some(&ctx)).unwrap(),
+            "whsec_v2_payload"
+        );
+        assert_eq!(
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, None).unwrap(),
+            "whsec_v2_payload"
+        );
+
+        let rotated_v2 = encrypt_envelope_v2_local(
+            "whsec_rotated_v2_payload",
+            LEGACY_KEY,
+            "local-primary",
+            1,
+            Some(&ctx),
+        )
+        .expect("v2 legacy encrypt");
+        assert_eq!(
+            decrypt_secret_envelope_v2_only(&rotated_v2, ACTIVE_KEY, Some(LEGACY_KEY), Some(&ctx),)
+                .unwrap(),
+            "whsec_rotated_v2_payload"
+        );
+
+        let wrong_ctx = EnvelopeContext {
+            project_ref: Some("proj_other".to_owned()),
+            ..ctx.clone()
+        };
+        assert!(matches!(
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, Some(&wrong_ctx)),
+            Err(SecretCryptoError::ContextMismatch)
+        ));
+
+        let v1_ct = encrypt_secret_v1("legacy_v1_secret", LEGACY_KEY).expect("v1 encrypt");
+        assert_eq!(
+            decrypt_secret_v1(&v1_ct, LEGACY_KEY).unwrap(),
+            "legacy_v1_secret"
+        );
+        assert!(matches!(
+            decrypt_secret_envelope_v2_only(&v1_ct, ACTIVE_KEY, Some(LEGACY_KEY), None),
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
+    }
 }

@@ -1,38 +1,20 @@
 //! Canonical `/v1/projects/{project_ref}/storage/*` & `/v1/platform/storage/*` routes
-//! plus Layer-3 retirement-governed legacy `/v1/storage/*` compatibility routes.
+//! plus `410 GONE` retirement tombstones for legacy non-S3 `/v1/storage/*` paths.
 
 use crate::server::DataGatewayState;
 use crate::storage_engine::{
     legacy_bucket_item, legacy_create_bucket, legacy_default_buckets, legacy_delete_file,
     legacy_delete_filename, legacy_download_file, legacy_get_migration, legacy_list_buckets,
-    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_render_public_image,
-    legacy_start_migration, legacy_storage_status, legacy_transform_object, legacy_upload_file,
-    legacy_vector_operation,
+    legacy_list_files, legacy_preview_file, legacy_public_url, legacy_start_migration,
+    legacy_storage_status, legacy_transform_object, legacy_upload_file, legacy_vector_operation,
 };
-use axum::extract::{DefaultBodyLimit, Request};
-use axum::http::{HeaderValue, StatusCode};
-use axum::middleware::{from_fn, Next};
+use axum::extract::DefaultBodyLimit;
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use std::sync::Arc;
-
-pub const ENV_LEGACY_V1_STORAGE_ENABLED: &str = "SUPACLOUD_LEGACY_V1_STORAGE_ENABLED";
-
-pub(crate) fn is_legacy_v1_storage_enabled() -> bool {
-    let Ok(raw) = std::env::var(ENV_LEGACY_V1_STORAGE_ENABLED) else {
-        return true;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    !matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "false" | "0" | "off" | "no" | "disabled"
-    )
-}
 
 pub(crate) fn canonical_storage_successor_path(legacy_path: &str) -> String {
     match legacy_path {
@@ -85,50 +67,31 @@ fn stamp_storage_deprecation_headers(
     }
 }
 
-pub(crate) async fn apply_legacy_v1_storage_governance<F>(legacy_path: &str, inner: F) -> Response
-where
-    F: std::future::Future<Output = Response>,
-{
+pub(crate) fn retired_legacy_v1_storage_gateway_response(legacy_path: &str) -> Response {
     let successor = canonical_storage_successor_path(legacy_path);
-    if !is_legacy_v1_storage_enabled() {
-        metrics::counter!(
-            "supacloud_legacy_v1_storage_requests_total",
-            "surface" => "data_gateway",
-            "outcome" => "retired",
-        )
-        .increment(1);
-        let warning =
-            format!("Legacy /v1/storage/* endpoint has been retired; migrate to {successor}");
-        let mut resp = (
-            StatusCode::GONE,
-            Json(json!({
-                "code": "LEGACY_STORAGE_PREFIX_RETIRED",
-                "message": warning,
-                "successor": successor,
-                "status": 410,
-            })),
-        )
-            .into_response();
-        stamp_storage_deprecation_headers(&mut resp, &successor, &warning);
-        return resp;
-    }
-
     metrics::counter!(
         "supacloud_legacy_v1_storage_requests_total",
         "surface" => "data_gateway",
-        "outcome" => "served",
+        "outcome" => "retired",
     )
     .increment(1);
-    let mut resp = inner.await;
-    let warning =
-        format!("Deprecated /v1/storage/* compatibility endpoint; migrate to {successor}");
+    let warning = format!("Legacy /v1/storage/* endpoint has been retired; migrate to {successor}");
+    let mut resp = (
+        StatusCode::GONE,
+        Json(json!({
+            "code": "LEGACY_STORAGE_PREFIX_RETIRED",
+            "message": warning,
+            "successor": successor,
+            "status": 410,
+        })),
+    )
+        .into_response();
     stamp_storage_deprecation_headers(&mut resp, &successor, &warning);
     resp
 }
 
-pub(crate) async fn enforce_legacy_v1_storage_governance(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_owned();
-    apply_legacy_v1_storage_governance(&path, next.run(req)).await
+pub(crate) async fn retired_legacy_v1_storage_tombstone(uri: Uri) -> Response {
+    retired_legacy_v1_storage_gateway_response(uri.path())
 }
 
 pub fn legacy_storage_compat_routes(
@@ -193,54 +156,69 @@ pub fn legacy_storage_compat_routes(
         );
 
     let legacy_governed = Router::new()
-        .route("/v1/storage/status", get(legacy_storage_status))
-        .route("/v1/storage/default/buckets", get(legacy_default_buckets))
+        .route(
+            "/v1/storage/status",
+            get(retired_legacy_v1_storage_tombstone),
+        )
+        .route(
+            "/v1/storage/default/buckets",
+            get(retired_legacy_v1_storage_tombstone),
+        )
         .route(
             "/v1/storage/{project_ref}/buckets",
-            get(legacy_list_buckets).post(legacy_create_bucket),
+            get(retired_legacy_v1_storage_tombstone).post(retired_legacy_v1_storage_tombstone),
+        )
+        .route(
+            "/v1/storage/{project_ref}/buckets/{bucket}",
+            get(retired_legacy_v1_storage_tombstone)
+                .put(retired_legacy_v1_storage_tombstone)
+                .patch(retired_legacy_v1_storage_tombstone)
+                .delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files",
-            get(legacy_list_files),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/content",
-            get(legacy_download_file).delete(legacy_delete_file),
+            get(retired_legacy_v1_storage_tombstone).delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/public-url",
-            get(legacy_public_url),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/preview",
-            post(legacy_preview_file),
+            post(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/{filename}",
-            delete(legacy_delete_filename),
+            delete(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/upload",
-            post(legacy_upload_file).layer(DefaultBodyLimit::disable()),
+            post(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/render/image/public/{bucket}/{*key}",
-            get(legacy_render_public_image),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/{project_ref}/transform/{operation}/{bucket}/{*key}",
-            get(legacy_transform_object),
+            get(retired_legacy_v1_storage_tombstone),
         )
         .route(
             "/v1/storage/migrate",
-            post(legacy_start_migration).layer(DefaultBodyLimit::disable()),
+            post(retired_legacy_v1_storage_tombstone),
         )
-        .route("/v1/storage/migrate/{job_id}", get(legacy_get_migration))
+        .route(
+            "/v1/storage/migrate/{job_id}",
+            get(retired_legacy_v1_storage_tombstone),
+        )
         .route(
             "/v1/storage/{project_ref}/vector/{operation}",
-            post(legacy_vector_operation).layer(DefaultBodyLimit::disable()),
-        )
-        .layer(from_fn(enforce_legacy_v1_storage_governance));
+            post(retired_legacy_v1_storage_tombstone),
+        );
 
     router.merge(canonical).merge(legacy_governed)
 }
@@ -249,8 +227,6 @@ pub fn legacy_storage_compat_routes(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn maps_legacy_storage_paths_to_canonical_gateway_routes() {
@@ -275,40 +251,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn governance_middleware_stamps_headers_and_returns_410_when_disabled() {
-        let served = {
-            let _guard = ENV_LOCK.lock().await;
-            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
-            apply_legacy_v1_storage_governance("/v1/storage/status", async { "ok".into_response() })
-                .await
-        };
-        assert_eq!(served.status(), StatusCode::OK);
-        assert_eq!(
-            served
-                .headers()
-                .get("deprecation")
-                .and_then(|v| v.to_str().ok()),
-            Some("true")
-        );
-        assert_eq!(
-            served.headers().get("link").and_then(|v| v.to_str().ok()),
-            Some("</v1/platform/storage/status>; rel=\"successor-version\"")
-        );
-
-        let retired = {
-            let _guard = ENV_LOCK.lock().await;
-            std::env::set_var(ENV_LEGACY_V1_STORAGE_ENABLED, "0");
-            let res = apply_legacy_v1_storage_governance("/v1/storage/status", async {
-                "ok".into_response()
-            })
-            .await;
-            std::env::remove_var(ENV_LEGACY_V1_STORAGE_ENABLED);
-            res
-        };
-        assert_eq!(retired.status(), StatusCode::GONE);
-        let bytes = to_bytes(retired.into_body(), 64 * 1024).await.unwrap();
-        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(payload["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
-        assert_eq!(payload["successor"], "/v1/platform/storage/status");
+    async fn retired_gateway_middleware_unconditionally_returns_410_with_successor_links() {
+        for (legacy_path, expected_successor) in [
+            ("/v1/storage/status", "/v1/platform/storage/status"),
+            (
+                "/v1/storage/proj1/transform/bytes",
+                "/v1/projects/proj1/storage/transform/bytes",
+            ),
+            (
+                "/v1/storage/proj1/render/image/public/avatars/user.png",
+                "/storage/v1/render/image/public/avatars/user.png",
+            ),
+        ] {
+            let retired = retired_legacy_v1_storage_gateway_response(legacy_path);
+            assert_eq!(retired.status(), StatusCode::GONE);
+            assert_eq!(
+                retired
+                    .headers()
+                    .get("deprecation")
+                    .and_then(|v| v.to_str().ok()),
+                Some("true")
+            );
+            assert_eq!(
+                retired.headers().get("link").and_then(|v| v.to_str().ok()),
+                Some(format!("<{expected_successor}>; rel=\"successor-version\"").as_str())
+            );
+            let bytes = to_bytes(retired.into_body(), 64 * 1024).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["code"], "LEGACY_STORAGE_PREFIX_RETIRED");
+            assert_eq!(payload["successor"], expected_successor);
+        }
     }
 }

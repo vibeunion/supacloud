@@ -81,6 +81,7 @@ const FORBIDDEN_HEADER_NAMES = new Set([
     "upgrade",
     "via",
     "x-project-ref",
+    "x-supacloud-project-ref",
 ]);
 const SCHEDULE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;

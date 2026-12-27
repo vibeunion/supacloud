@@ -376,11 +376,7 @@ fn resolve_sdk_tenant(
     let raw_key = extract_header_api_key(headers);
 
     // 1. Explicit project ref header or Host subdomain
-    for name in [
-        "x-supacloud-project-ref",
-        "x-project-ref",
-        "x-supabase-project",
-    ] {
+    for name in ["x-supacloud-project-ref", "x-supabase-project"] {
         if let Some(pref) = headers
             .get(name)
             .and_then(|v| v.to_str().ok())
@@ -647,8 +643,8 @@ async fn forward_upstream(
                 &tenant,
                 now_ms,
             );
+            headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
-                headers.insert(HeaderName::from_static("x-project-ref"), hv.clone());
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
             if kind == "rest" {
@@ -715,8 +711,8 @@ async fn forward_upstream(
                 &tenant,
                 now_ms,
             );
+            headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
-                headers.insert(HeaderName::from_static("x-project-ref"), hv.clone());
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
             let env = read_tenant_env_map(tenants_dir, &tenant.project_ref);

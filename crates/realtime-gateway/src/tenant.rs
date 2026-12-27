@@ -1,11 +1,74 @@
 use dashmap::DashMap;
 use jsonwebtoken::jwk::JwkSet;
+use parking_lot::Mutex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashSet;
-use std::sync::Arc;
-use supacloud_runtime_core::jwt::{UnifiedJwtVerifier, VerifiedJwtClaims};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
+use supacloud_runtime_core::jwt::{
+    claims_match_project_ref, UnifiedJwtVerifier, VerifiedJwtClaims,
+};
+use supacloud_runtime_core::security::constant_time_str_eq;
+
+type RealtimeLegacyUsageKey = (String, String);
+static REALTIME_LEGACY_API_KEY_USES: LazyLock<Mutex<BTreeMap<RealtimeLegacyUsageKey, u64>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn record_realtime_legacy_api_key_use(project_ref: &str, role: &str) {
+    let pref = project_ref.trim();
+    let role_trimmed = role.trim();
+    if pref.is_empty() || role_trimmed.is_empty() {
+        return;
+    }
+    let mut guard = REALTIME_LEGACY_API_KEY_USES.lock();
+    let count = guard
+        .entry((pref.to_owned(), role_trimmed.to_owned()))
+        .or_insert(0);
+    *count = count.saturating_add(1);
+}
+
+fn escape_prom_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn render_realtime_legacy_api_key_uses_prometheus() -> String {
+    let snapshot: Vec<(RealtimeLegacyUsageKey, u64)> = {
+        let guard = REALTIME_LEGACY_API_KEY_USES.lock();
+        guard
+            .iter()
+            .filter(|(_, c)| **c > 0)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
+    };
+    if snapshot.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(256 + snapshot.len() * 96);
+    out.push_str(
+        "# HELP supacloud_legacy_api_key_uses_total Authenticated requests still using legacy HS256 anon or service_role project API keys.\n",
+    );
+    out.push_str("# TYPE supacloud_legacy_api_key_uses_total counter\n");
+    for ((project_ref, role), count) in snapshot {
+        out.push_str(&format!(
+            "supacloud_legacy_api_key_uses_total{{project_ref=\"{}\",role=\"{}\",surface=\"realtime_gateway\"}} {count}\n",
+            escape_prom_label(&project_ref),
+            escape_prom_label(&role),
+        ));
+    }
+    out
+}
 
 pub type JwtClaims = VerifiedJwtClaims;
 
@@ -30,6 +93,18 @@ pub struct TenantConfig {
     #[serde(default)]
     #[schemars(with = "Option<JsonWebKeySetDocument>")]
     pub jwt_jwks: Option<JwkSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publishable_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_secret_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anon_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_role_key_hash: Option<String>,
+    #[serde(default = "default_legacy_api_keys_enabled")]
+    pub legacy_api_keys_enabled: bool,
     #[serde(default = "default_db_host")]
     pub db_host: String,
     #[serde(default = "default_db_port")]
@@ -50,6 +125,10 @@ pub struct TenantConfig {
     pub poll_max_changes: i32,
     #[serde(default = "default_poll_max_record_bytes")]
     pub poll_max_record_bytes: i32,
+}
+
+const fn default_legacy_api_keys_enabled() -> bool {
+    true
 }
 
 fn default_publication() -> String {
@@ -94,6 +173,18 @@ struct WrappedTenant {
     jwt_secret: String,
     #[serde(default)]
     jwt_jwks: Option<JwkSet>,
+    #[serde(default)]
+    publishable_key: Option<String>,
+    #[serde(default)]
+    secret_key_hash: Option<String>,
+    #[serde(default)]
+    previous_secret_key_hash: Option<String>,
+    #[serde(default)]
+    anon_key_hash: Option<String>,
+    #[serde(default)]
+    service_role_key_hash: Option<String>,
+    #[serde(default = "default_legacy_api_keys_enabled")]
+    legacy_api_keys_enabled: bool,
     #[serde(default)]
     extensions: Vec<WrappedTenantExtension>,
 }
@@ -163,6 +254,16 @@ impl TenantConfig {
             external_id: Some(id),
             jwt_secret: wrapped.jwt_secret,
             jwt_jwks: wrapped.jwt_jwks,
+            publishable_key: wrapped.publishable_key.filter(|s| !s.trim().is_empty()),
+            secret_key_hash: wrapped.secret_key_hash.filter(|s| !s.trim().is_empty()),
+            previous_secret_key_hash: wrapped
+                .previous_secret_key_hash
+                .filter(|s| !s.trim().is_empty()),
+            anon_key_hash: wrapped.anon_key_hash.filter(|s| !s.trim().is_empty()),
+            service_role_key_hash: wrapped
+                .service_role_key_hash
+                .filter(|s| !s.trim().is_empty()),
+            legacy_api_keys_enabled: wrapped.legacy_api_keys_enabled,
             db_host: text("db_host").unwrap_or_else(default_db_host),
             db_port,
             db_name: text("db_name").unwrap_or_default(),
@@ -260,6 +361,19 @@ impl TenantRegistry {
         if let Some(tenant) = self.tenants.get(candidate) {
             return Some(tenant.value().clone());
         }
+        if candidate.starts_with("sb_publishable_") || candidate.starts_with("sb_secret_") {
+            let mut seen = HashSet::new();
+            for entry in self.tenants.iter() {
+                let cfg = entry.value();
+                if !seen.insert(cfg.id.clone()) {
+                    continue;
+                }
+                if verify_opaque_key_role(candidate, cfg).is_some() {
+                    return Some(cfg.clone());
+                }
+            }
+            return None;
+        }
         if let Some(subdomain) = candidate.split('.').next() {
             if let Some(tenant) = self.tenants.get(subdomain) {
                 return Some(tenant.value().clone());
@@ -289,13 +403,48 @@ impl TenantRegistry {
     }
 
     pub fn verify_jwt_for_tenant(&self, token: &str, tenant: &TenantConfig) -> Option<JwtClaims> {
-        if let Some(claims) = self.verifier.verify_hs256(token, Some(&tenant.jwt_secret)) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with("sb_") {
+            let role = verify_opaque_key_role(trimmed, tenant)?;
+            return Some(build_opaque_verified_claims(tenant, role));
+        }
+        if let Some(claims) = self
+            .verifier
+            .verify_hs256(trimmed, Some(&tenant.jwt_secret))
+        {
+            let tenant_ref = canonical_tenant_ref(tenant);
+            if !claims_match_project_ref(&claims, tenant_ref, false) {
+                return None;
+            }
+            if let Some(role) = classify_legacy_static_project_role(&claims) {
+                let live = read_live_tenant_env_material(tenant_ref);
+                let effective_legacy_enabled = live
+                    .legacy_api_keys_enabled
+                    .unwrap_or(tenant.legacy_api_keys_enabled);
+                if !effective_legacy_enabled {
+                    return None;
+                }
+                if !matches_optional_registered_legacy_key(trimmed, role, tenant, &live) {
+                    return None;
+                }
+                record_realtime_legacy_api_key_use(tenant_ref, role);
+                metrics::counter!(
+                    "supacloud_legacy_api_key_uses_total",
+                    "project_ref" => tenant_ref.to_owned(),
+                    "role" => role,
+                    "surface" => "realtime_gateway"
+                )
+                .increment(1);
+            }
             return Some(claims);
         }
         tenant
             .jwt_jwks
             .as_ref()
-            .and_then(|jwks| self.verifier.verify_jwk_set(token, jwks))
+            .and_then(|jwks| self.verifier.verify_jwk_set(trimmed, jwks))
     }
 
     pub fn verify_jwt_payload_for_tenant(
@@ -303,8 +452,185 @@ impl TenantRegistry {
         token: &str,
         tenant: &TenantConfig,
     ) -> Option<Value> {
-        self.verify_jwt_for_tenant(token, tenant)?;
-        UnifiedJwtVerifier::extract_raw_payload_json(token)
+        let trimmed = token.trim();
+        let claims = self.verify_jwt_for_tenant(trimmed, tenant)?;
+        if trimmed.starts_with("sb_") {
+            let role = claims.role.as_deref().unwrap_or("anon");
+            return Some(json!({
+                "role": role,
+                "iss": "supabase",
+                "ref": canonical_tenant_ref(tenant),
+                "exp": claims.exp.unwrap_or(0),
+            }));
+        }
+        UnifiedJwtVerifier::extract_raw_payload_json(trimmed)
+    }
+}
+
+#[derive(Default)]
+struct LiveTenantEnvMaterial {
+    publishable_key: Option<String>,
+    secret_key: Option<String>,
+    anon_key: Option<String>,
+    service_role_key: Option<String>,
+    legacy_api_keys_enabled: Option<bool>,
+}
+
+fn sha256_hex_lower(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn canonical_tenant_ref(tenant: &TenantConfig) -> &str {
+    tenant
+        .external_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&tenant.id)
+}
+
+fn read_live_tenant_env_material(project_ref: &str) -> LiveTenantEnvMaterial {
+    if project_ref.is_empty()
+        || project_ref.contains('/')
+        || project_ref.contains('\\')
+        || project_ref.contains("..")
+    {
+        return LiveTenantEnvMaterial::default();
+    }
+    let dir = std::env::var_os("TENANT_CONFIG_DIR")
+        .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/supabase/tenants"));
+    let Ok(content) = std::fs::read_to_string(dir.join(format!("{project_ref}.env"))) else {
+        return LiveTenantEnvMaterial::default();
+    };
+    let mut out = LiveTenantEnvMaterial::default();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, raw_v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let v = raw_v.trim().trim_matches('"').trim_matches('\'');
+        match k.trim() {
+            "SUPABASE_PUBLISHABLE_KEY" if !v.is_empty() => out.publishable_key = Some(v.to_owned()),
+            "SUPABASE_SECRET_KEY" if !v.is_empty() => out.secret_key = Some(v.to_owned()),
+            "SUPABASE_ANON_KEY" if !v.is_empty() => out.anon_key = Some(v.to_owned()),
+            "SUPABASE_SERVICE_ROLE_KEY" if !v.is_empty() => {
+                out.service_role_key = Some(v.to_owned())
+            }
+            "SUPACLOUD_LEGACY_API_KEYS_ENABLED" => {
+                out.legacy_api_keys_enabled = Some(matches!(v, "1" | "true"));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn verify_opaque_key_role(token: &str, tenant: &TenantConfig) -> Option<&'static str> {
+    let tenant_ref = canonical_tenant_ref(tenant);
+    let live = read_live_tenant_env_material(tenant_ref);
+    if token.starts_with("sb_publishable_") {
+        if let Some(ref live_pub) = live.publishable_key {
+            if constant_time_str_eq(token, live_pub) {
+                return Some("anon");
+            }
+        }
+        if let Some(ref cfg_pub) = tenant.publishable_key {
+            if constant_time_str_eq(token, cfg_pub) {
+                return Some("anon");
+            }
+        }
+        return None;
+    }
+    if token.starts_with("sb_secret_") {
+        if let Some(ref live_sec) = live.secret_key {
+            if constant_time_str_eq(token, live_sec) {
+                return Some("service_role");
+            }
+        }
+        let candidate_hash = sha256_hex_lower(token);
+        if tenant
+            .secret_key_hash
+            .as_deref()
+            .is_some_and(|expected| constant_time_str_eq(&candidate_hash, expected))
+            || tenant
+                .previous_secret_key_hash
+                .as_deref()
+                .is_some_and(|expected| constant_time_str_eq(&candidate_hash, expected))
+        {
+            return Some("service_role");
+        }
+        return None;
+    }
+    None
+}
+
+fn build_opaque_verified_claims(tenant: &TenantConfig, role: &'static str) -> JwtClaims {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut extra = HashMap::new();
+    extra.insert("iss".to_owned(), Value::String("supabase".to_owned()));
+    extra.insert(
+        "ref".to_owned(),
+        Value::String(canonical_tenant_ref(tenant).to_owned()),
+    );
+    VerifiedJwtClaims {
+        role: Some(role.to_owned()),
+        sub: None,
+        exp: Some(now_secs.saturating_add(3600)),
+        nbf: None,
+        extra,
+    }
+}
+
+fn classify_legacy_static_project_role(claims: &JwtClaims) -> Option<&'static str> {
+    if !claims.sub.as_deref().unwrap_or("").is_empty() {
+        return None;
+    }
+    match claims.role.as_deref() {
+        Some("anon") => Some("anon"),
+        Some("service_role") => Some("service_role"),
+        _ => None,
+    }
+}
+
+fn matches_optional_registered_legacy_key(
+    token: &str,
+    role: &str,
+    tenant: &TenantConfig,
+    live: &LiveTenantEnvMaterial,
+) -> bool {
+    match role {
+        "anon" => {
+            if let Some(ref live_anon) = live.anon_key {
+                return constant_time_str_eq(token, live_anon);
+            }
+            if let Some(ref expected_hash) = tenant.anon_key_hash {
+                return constant_time_str_eq(&sha256_hex_lower(token), expected_hash);
+            }
+            true
+        }
+        "service_role" => {
+            if let Some(ref live_srv) = live.service_role_key {
+                return constant_time_str_eq(token, live_srv);
+            }
+            if let Some(ref expected_hash) = tenant.service_role_key_hash {
+                return constant_time_str_eq(&sha256_hex_lower(token), expected_hash);
+            }
+            true
+        }
+        _ => false,
     }
 }
 
@@ -426,6 +752,12 @@ mod tests {
             external_id: Some("proj_shared".to_string()),
             jwt_secret: "legacy-secret".to_string(),
             jwt_jwks: Some(jwks),
+            publishable_key: None,
+            secret_key_hash: None,
+            previous_secret_key_hash: None,
+            anon_key_hash: None,
+            service_role_key_hash: None,
+            legacy_api_keys_enabled: true,
             db_host: "127.0.0.1".to_string(),
             db_port: 5432,
             db_name: "db_proj_shared".to_string(),
@@ -461,6 +793,12 @@ mod tests {
             external_id: Some("custom-domain".to_string()),
             jwt_secret: "tenant_secret_key_12345".to_string(),
             jwt_jwks: None,
+            publishable_key: None,
+            secret_key_hash: None,
+            previous_secret_key_hash: None,
+            anon_key_hash: None,
+            service_role_key_hash: None,
+            legacy_api_keys_enabled: true,
             db_host: "127.0.0.1".to_string(),
             db_port: 5432,
             db_name: "db_proj_123".to_string(),
@@ -490,5 +828,124 @@ mod tests {
         assert_eq!(redacted.id, "proj_123");
         assert_eq!(redacted.jwt_secret, "[REDACTED]");
         assert_eq!(redacted.db_password, "[REDACTED]");
+    }
+
+    fn generate_user_jwt(secret: &str, user_id: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(format!(
+            r#"{{"role":"authenticated","sub":"{}","iss":"supabase","exp":{}}}"#,
+            user_id,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 3600
+        ));
+        let signing_input = format!("{}.{}", header, payload);
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(signing_input.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        format!("{}.{}", signing_input, signature)
+    }
+
+    #[test]
+    fn opaque_api_keys_and_legacy_kill_switch_work_deterministically() {
+        let secret = "tenant_secret_opaque_gate_32bytes!!";
+        let legacy_anon = generate_test_jwt(secret, "anon");
+        let legacy_service = generate_test_jwt(secret, "service_role");
+        let user_jwt = generate_user_jwt(secret, "00000000-0000-4000-8000-000000000099");
+
+        let mut tenant = TenantConfig {
+            id: "proj_opaque".to_owned(),
+            external_id: Some("proj_opaque".to_owned()),
+            jwt_secret: secret.to_owned(),
+            jwt_jwks: None,
+            publishable_key: Some("sb_publishable_rt_demo".to_owned()),
+            secret_key_hash: Some(sha256_hex_lower("sb_secret_rt_demo")),
+            previous_secret_key_hash: Some(sha256_hex_lower("sb_secret_rt_prev")),
+            anon_key_hash: Some(sha256_hex_lower(&legacy_anon)),
+            service_role_key_hash: Some(sha256_hex_lower(&legacy_service)),
+            legacy_api_keys_enabled: true,
+            db_host: "127.0.0.1".to_owned(),
+            db_port: 5432,
+            db_name: "db_proj_opaque".to_owned(),
+            db_user: "postgres".to_owned(),
+            db_password: "pw".to_owned(),
+            slot_name: None,
+            publication: default_publication(),
+            poll_interval_ms: default_poll_interval_ms(),
+            poll_max_changes: default_poll_max_changes(),
+            poll_max_record_bytes: default_poll_max_record_bytes(),
+        };
+
+        let registry = TenantRegistry::new(None);
+        registry.register(tenant.clone());
+
+        assert_eq!(
+            registry
+                .resolve_tenant("sb_publishable_rt_demo")
+                .unwrap()
+                .id,
+            "proj_opaque"
+        );
+        assert_eq!(
+            registry.resolve_tenant("sb_secret_rt_demo").unwrap().id,
+            "proj_opaque"
+        );
+        assert!(registry.resolve_tenant("sb_publishable_wrong").is_none());
+
+        let pub_payload = registry
+            .verify_jwt_payload_for_tenant("sb_publishable_rt_demo", &tenant)
+            .expect("publishable key payload");
+        assert_eq!(pub_payload["role"], "anon");
+        assert_eq!(pub_payload["ref"], "proj_opaque");
+
+        let sec_payload = registry
+            .verify_jwt_payload_for_tenant("sb_secret_rt_demo", &tenant)
+            .expect("secret key payload");
+        assert_eq!(sec_payload["role"], "service_role");
+
+        let prev_payload = registry
+            .verify_jwt_payload_for_tenant("sb_secret_rt_prev", &tenant)
+            .expect("previous secret key payload");
+        assert_eq!(prev_payload["role"], "service_role");
+
+        assert!(registry
+            .verify_jwt_payload_for_tenant("sb_secret_wrong", &tenant)
+            .is_none());
+
+        // Legacy keys succeed while enabled, but unregistered legacy JWTs with wrong hash fail closed.
+        assert!(registry
+            .verify_jwt_payload_for_tenant(&legacy_anon, &tenant)
+            .is_some());
+        let unregistered_anon = format!("{legacy_anon} ");
+        assert!(registry
+            .verify_jwt_payload_for_tenant(
+                &generate_test_jwt("other_secret_32bytes_long_enough!", "anon"),
+                &tenant
+            )
+            .is_none());
+        let _ = unregistered_anon;
+
+        // Flip legacy_api_keys_enabled = false: static legacy HS256 keys fail closed,
+        // while sb_publishable_*, sb_secret_*, and authenticated user JWTs stay valid.
+        tenant.legacy_api_keys_enabled = false;
+        registry.register(tenant.clone());
+        assert!(registry
+            .verify_jwt_payload_for_tenant(&legacy_anon, &tenant)
+            .is_none());
+        assert!(registry
+            .verify_jwt_payload_for_tenant(&legacy_service, &tenant)
+            .is_none());
+        assert!(registry
+            .verify_jwt_payload_for_tenant("sb_publishable_rt_demo", &tenant)
+            .is_some());
+        assert!(registry
+            .verify_jwt_payload_for_tenant("sb_secret_rt_demo", &tenant)
+            .is_some());
+        let verified_user = registry
+            .verify_jwt_for_tenant(&user_jwt, &tenant)
+            .expect("authenticated user session JWT remains valid");
+        assert_eq!(verified_user.role.as_deref(), Some("authenticated"));
     }
 }

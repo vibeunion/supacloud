@@ -46,6 +46,7 @@ pub enum DaemonPersonality {
     Upgrade,
     TaskOutputRetention,
     MigrateTaskOutputJournal,
+    MigrateSecretEnvelopes,
     ReconcileRealtimeSchemaPrivileges,
     ReconcileRealtimeTenants,
     GeoIp,
@@ -94,10 +95,13 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "upgrade" => Some(DaemonPersonality::Upgrade),
         "task-output-retention" => Some(DaemonPersonality::TaskOutputRetention),
         "migrate-task-output-journal" => Some(DaemonPersonality::MigrateTaskOutputJournal),
+        "migrate-secret-envelopes" => Some(DaemonPersonality::MigrateSecretEnvelopes),
         "reconcile-realtime-schema-privileges" => {
             Some(DaemonPersonality::ReconcileRealtimeSchemaPrivileges)
         }
-        "reconcile-realtime-tenants" => Some(DaemonPersonality::ReconcileRealtimeTenants),
+        "reconcile-realtime-tenants" | "supacloud-realtime-reconcile" => {
+            Some(DaemonPersonality::ReconcileRealtimeTenants)
+        }
         "geoip" => Some(DaemonPersonality::GeoIp),
         _ => None,
     }
@@ -301,6 +305,10 @@ mod tests {
         assert_eq!(
             detect_personality("supacloud-platformd", Some("production-gate-runner")).unwrap(),
             (DaemonPersonality::ProductionGateRunner, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("migrate-secret-envelopes")).unwrap(),
+            (DaemonPersonality::MigrateSecretEnvelopes, true)
         );
         assert!(detect_personality("supacloud-platformd", Some("unknown")).is_err());
     }

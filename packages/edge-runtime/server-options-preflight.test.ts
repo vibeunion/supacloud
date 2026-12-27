@@ -192,7 +192,7 @@ describe("Edge Runtime default gateway-managed CORS", () => {
     const response = await fetch(`${defaultBaseUrl}/functions/v1/cors-guard/cases`, {
       method: "OPTIONS",
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         origin: ALLOWED_ORIGIN,
         "access-control-request-method": "POST",
         "access-control-request-headers": "authorization, x-example-client",
@@ -208,7 +208,7 @@ describe("Edge Runtime default gateway-managed CORS", () => {
   test("does not grant an origin rejected by the Function", async () => {
     const response = await fetch(`${defaultBaseUrl}/functions/v1/cors-guard`, {
       method: "OPTIONS",
-      headers: { "x-project-ref": PROJECT_REF, origin: "https://other.example.com" },
+      headers: { "x-supacloud-project-ref": PROJECT_REF, origin: "https://other.example.com" },
     });
     expect(response.status).toBe(204);
     expect(response.headers.get("x-preflight-handler")).toBe("function");
@@ -217,7 +217,7 @@ describe("Edge Runtime default gateway-managed CORS", () => {
 
   test("preserves explicit actual response headers", async () => {
     const response = await fetch(`${defaultBaseUrl}/functions/v1/cors-guard`, {
-      headers: { "x-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
+      headers: { "x-supacloud-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("access-control-allow-origin")).toBe(ALLOWED_ORIGIN);
@@ -227,7 +227,7 @@ describe("Edge Runtime default gateway-managed CORS", () => {
 
   test("does not add CORS headers to a Function without them", async () => {
     const response = await fetch(`${defaultBaseUrl}/functions/v1/no-cors`, {
-      headers: { "x-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
+      headers: { "x-supacloud-project-ref": PROJECT_REF, apikey: SERVICE_ROLE_KEY },
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
@@ -239,7 +239,7 @@ describe("Edge Runtime permissive Function CORS", () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/cors-guard/cases`, {
       method: "OPTIONS",
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         origin: ALLOWED_ORIGIN,
         "access-control-request-method": "POST",
         "access-control-request-headers": "authorization, x-example-client",
@@ -257,7 +257,7 @@ describe("Edge Runtime permissive Function CORS", () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/cors-guard/cases`, {
       method: "OPTIONS",
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         origin: "https://evil.example.com",
         "access-control-request-method": "POST",
         "access-control-request-headers": "authorization, x-example-client",
@@ -272,7 +272,7 @@ describe("Edge Runtime permissive Function CORS", () => {
   test("overrides restrictive origins but preserves custom exposed headers", async () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/cors-guard`, {
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         apikey: SERVICE_ROLE_KEY,
         origin: "https://other.example.com",
       },
@@ -289,7 +289,7 @@ describe("Edge Runtime permissive Function CORS", () => {
   test("adds wildcard CORS to a Function response without CORS headers", async () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/no-cors`, {
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         apikey: SERVICE_ROLE_KEY,
         origin: "https://other.example.com",
       },
@@ -305,7 +305,7 @@ describe("Edge Runtime permissive Function CORS", () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/no-cors`, {
       method: "OPTIONS",
       headers: {
-        "x-project-ref": PROJECT_REF,
+        "x-supacloud-project-ref": PROJECT_REF,
         origin: "null",
         "access-control-request-method": "PATCH",
         "access-control-request-headers": "authorization, x-custom-client",
@@ -320,7 +320,7 @@ describe("Edge Runtime permissive Function CORS", () => {
 
   test("does not bypass authentication on actual requests", async () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/no-cors`, {
-      headers: { "x-project-ref": PROJECT_REF, origin: "http://localhost:5173" },
+      headers: { "x-supacloud-project-ref": PROJECT_REF, origin: "http://localhost:5173" },
     });
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ msg: "Invalid JWT" });
@@ -330,7 +330,7 @@ describe("Edge Runtime permissive Function CORS", () => {
   test("preserves routing errors rather than treating unknown Functions as successful preflights", async () => {
     const response = await fetch(`${edgeBaseUrl}/functions/v1/missing`, {
       method: "OPTIONS",
-      headers: { "x-project-ref": PROJECT_REF, origin: ALLOWED_ORIGIN },
+      headers: { "x-supacloud-project-ref": PROJECT_REF, origin: ALLOWED_ORIGIN },
     });
     expect(response.status).toBe(404);
     expect(response.headers.get("access-control-allow-origin")).toBe("*");
