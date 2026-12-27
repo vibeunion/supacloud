@@ -4,6 +4,9 @@ import {
   VERIFIED_JWT_SUB_HEADER,
   normalizeJwtJwks,
   readEdgeRuntimeProjectSecrets,
+  renderEdgeLegacyApiKeyUsesPrometheus,
+  resetEdgeLegacyApiKeyUsesForTest,
+  snapshotEdgeLegacyApiKeyUses,
   withVerifiedJwtContext,
   verifyEdgeRuntimeJwt,
   verifyEdgeRuntimeJwtContext,
@@ -358,5 +361,45 @@ describe("verifyEdgeRuntimeJwt", () => {
     });
     expect(await verifyEdgeRuntimeJwt(secrets, "Bearer anon-key")).toBe(true);
     expect(await verifyEdgeRuntimeJwt(secrets, null, "service-role-key")).toBe(true);
+  });
+
+  test("records supacloud_legacy_api_key_uses_total only for active legacy keys and skips sb_* opaque keys", async () => {
+    resetEdgeLegacyApiKeyUsesForTest();
+    const jwtSecret = "legacy-secret-with-at-least-32-characters";
+    const anonLegacy = await new SignJWT({ role: "anon", ref: "proj_edge_telemetry" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime("5m")
+      .sign(new TextEncoder().encode(jwtSecret));
+    const serviceLegacy = await new SignJWT({ role: "service_role", ref: "proj_edge_telemetry" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime("5m")
+      .sign(new TextEncoder().encode(jwtSecret));
+    const secrets = readEdgeRuntimeProjectSecrets({
+      SUPACLOUD_AUTH_RUNTIME_MODE: "local",
+      SUPACLOUD_PROJECT_REF: "proj_edge_telemetry",
+      SUPABASE_ANON_KEY: anonLegacy,
+      SUPABASE_SERVICE_ROLE_KEY: serviceLegacy,
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_telemetry",
+      SUPABASE_SECRET_KEY: "sb_secret_telemetry",
+      JWT_SECRET: jwtSecret,
+    })!;
+
+    expect(await verifyEdgeRuntimeJwtContext(secrets, null, "sb_publishable_telemetry"))
+      .toEqual({ verified: true, source: "anon_key" });
+    expect(await verifyEdgeRuntimeJwtContext(secrets, "Bearer sb_secret_telemetry"))
+      .toEqual({ verified: true, source: "service_role_key" });
+    expect(snapshotEdgeLegacyApiKeyUses()).toEqual([]);
+    expect(renderEdgeLegacyApiKeyUsesPrometheus()).toBe("");
+
+    expect(await verifyEdgeRuntimeJwtContext(secrets, null, anonLegacy))
+      .toEqual({ verified: true, source: "anon_key" });
+    expect(await verifyEdgeRuntimeJwtContext(secrets, `Bearer ${serviceLegacy}`))
+      .toEqual({ verified: true, source: "service_role_key" });
+    expect(await verifyEdgeRuntimeJwtContext({ ...secrets, legacyApiKeysEnabled: false }, null, anonLegacy))
+      .toEqual({ verified: false, source: "none" });
+
+    const prom = renderEdgeLegacyApiKeyUsesPrometheus();
+    expect(prom).toContain('supacloud_legacy_api_key_uses_total{project_ref="proj_edge_telemetry",role="anon",surface="edge_runtime"} 1');
+    expect(prom).toContain('supacloud_legacy_api_key_uses_total{project_ref="proj_edge_telemetry",role="service_role",surface="edge_runtime"} 1');
   });
 });

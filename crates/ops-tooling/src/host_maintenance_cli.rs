@@ -453,7 +453,9 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
 
     let rows = client
         .query(
-            "SELECT ref, db_name, db_user, db_password, jwt_secret
+            "SELECT ref, db_name, db_user, db_password, jwt_secret,
+                    publishable_key, secret_key_hash, anon_key_hash, service_role_key_hash,
+                    COALESCE(config, '{}'::jsonb) AS config
              FROM projects
              WHERE deleted_at IS NULL AND (status IS NULL OR status <> 'deleted')
              ORDER BY ref",
@@ -464,6 +466,10 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
 
     let pg_host = std::env::var("PG_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let pg_port = std::env::var("PG_PORT").unwrap_or_else(|_| "5432".to_owned());
+    let tenants_dir = std::env::var_os("TENANT_CONFIG_DIR")
+        .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"));
     let token = sign_realtime_admin_jwt(&secret);
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -490,6 +496,30 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
             .get::<_, Option<String>>("jwt_secret")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| secret.clone());
+        let publishable_key = row
+            .get::<_, Option<String>>("publishable_key")
+            .filter(|s| !s.trim().is_empty());
+        let secret_key_hash = row
+            .get::<_, Option<String>>("secret_key_hash")
+            .filter(|s| !s.trim().is_empty());
+        let anon_key_hash = row
+            .get::<_, Option<String>>("anon_key_hash")
+            .filter(|s| !s.trim().is_empty());
+        let service_role_key_hash = row
+            .get::<_, Option<String>>("service_role_key_hash")
+            .filter(|s| !s.trim().is_empty());
+        let config: serde_json::Value = row.get("config");
+        let tenant_env =
+            supacloud_fs_authority::tenant_env::read_tenant_env(&tenants_dir, &project_ref)
+                .unwrap_or_default();
+        let legacy_enabled = if tenant_env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED") {
+            supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&tenant_env)
+        } else {
+            config
+                .get("legacy_api_keys_enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+        };
 
         let slot_name = format!(
             "supabase_realtime_replication_slot_{}",
@@ -500,6 +530,11 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
                 "name": project_ref,
                 "external_id": project_ref,
                 "jwt_secret": jwt_secret,
+                "publishable_key": publishable_key,
+                "secret_key_hash": secret_key_hash,
+                "anon_key_hash": anon_key_hash,
+                "service_role_key_hash": service_role_key_hash,
+                "legacy_api_keys_enabled": legacy_enabled,
                 "extensions": [{
                     "type": "postgres_cdc_rls",
                     "settings": {

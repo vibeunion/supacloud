@@ -44,6 +44,7 @@ import {
   normalizeJwtJwks,
   normalizeThirdPartyJwtPolicy,
   readEdgeRuntimeProjectSecrets,
+  renderEdgeLegacyApiKeyUsesPrometheus,
   verifyEdgeRuntimeJwtContext,
   withVerifiedJwtContext,
   type EdgeRuntimeProjectSecrets,
@@ -1864,9 +1865,11 @@ const app = createBunNativeRouter({ name: "supacloud-edge-runtime" })
       supacloud_edge_response_buffer_peak_bytes: responseBufferBudget.peak,
       supacloud_edge_response_buffer_budget_bytes: responseBufferBudget.limit,
     };
-    return Object.entries({ ...foreground, ...background, ...bytecode, ...processMetrics })
+    const baseLines = Object.entries({ ...foreground, ...background, ...bytecode, ...processMetrics })
       .map(([key, value]) => `${key} ${value}`)
       .join("\n");
+    const legacyKeyLines = renderEdgeLegacyApiKeyUsesPrometheus();
+    return legacyKeyLines ? `${baseLines}\n${legacyKeyLines}` : baseLines;
   })
 
   .post("/internal/function-activation/:ref/:slug/begin", async (c) => {

@@ -131,6 +131,10 @@ impl StudioMetricsCollector {
         out.push_str(&format!(
             "supacloud_studio_host_ws_connections {ws_connections}\n"
         ));
+        let legacy_key_metrics = supacloud_control_bff::render_legacy_api_key_uses_prometheus();
+        if !legacy_key_metrics.is_empty() {
+            out.push_str(&legacy_key_metrics);
+        }
         out
     }
 }

@@ -290,12 +290,22 @@ fn classify_project_credential(
     let now_ms = system_time_to_ms(SystemTime::now());
     if legacy_key_registered(project, candidate, "anon") {
         if active_legacy_key(project, candidate, "anon", now_ms) {
+            crate::api_key_legacy_policy::record_legacy_api_key_use(
+                &project.project_ref,
+                "anon",
+                "auth_broker",
+            );
             return Ok(CredentialRole::Anon);
         }
         return Err(());
     }
     if legacy_key_registered(project, candidate, "service_role") {
         if active_legacy_key(project, candidate, "service_role", now_ms) {
+            crate::api_key_legacy_policy::record_legacy_api_key_use(
+                &project.project_ref,
+                "service_role",
+                "auth_broker",
+            );
             return Ok(CredentialRole::ServiceRole);
         }
         return Err(());
