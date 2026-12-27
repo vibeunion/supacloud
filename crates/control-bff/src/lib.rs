@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+pub mod api_key_legacy_policy;
 pub mod auth_and_dataplane_compat;
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
+pub use api_key_legacy_policy::{record_legacy_api_key_use, render_legacy_api_key_uses_prometheus};
 pub mod auth_surfaces;
 mod auth_template_store;
 pub mod compat_routes;
@@ -144,6 +146,18 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/api-keys/rotate",
         tag: "security",
         summary: "Rotate project publishable and secret API keys",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/legacy-policy",
+        tag: "security",
+        summary: "Inspect legacy HS256 API key retirement readiness and blockers",
+    },
+    DocumentedBffRoute {
+        method: "patch",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/legacy-policy",
+        tag: "security",
+        summary: "Enable or retire project legacy HS256 API keys behind preflight gates",
     },
     DocumentedBffRoute {
         method: "get",
@@ -486,6 +500,11 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/api-keys/rotate",
             post(orgs_and_projects::rotate_project_api_keys),
+        )
+        .route(
+            "/v1/projects/{project_ref}/api-keys/legacy-policy",
+            get(api_key_legacy_policy::get_project_legacy_api_key_policy)
+                .patch(api_key_legacy_policy::patch_project_legacy_api_key_policy),
         )
         .route(
             "/v1/projects/{project_ref}/internal/runtime-env",

@@ -90,6 +90,18 @@ pub(crate) struct TenantRegistrationBody {
     #[serde(default)]
     #[schemars(with = "Option<JsonWebKeySetDocument>")]
     pub jwt_jwks: Option<JwkSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publishable_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_secret_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anon_key_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_role_key_hash: Option<String>,
+    #[serde(default)]
+    pub legacy_api_keys_enabled: Option<bool>,
     #[serde(default)]
     pub extensions: Vec<TenantRegistrationExtension>,
 }

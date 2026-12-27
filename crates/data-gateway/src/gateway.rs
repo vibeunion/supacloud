@@ -224,8 +224,12 @@ pub(crate) fn registered_api_key(
             ));
         }
         if !opaque {
-            metrics::counter!("supacloud_legacy_api_key_uses_total",
-                "project_ref" => tenant.project_ref.clone(), "role" => entry.role.as_claim_str())
+            metrics::counter!(
+                "supacloud_legacy_api_key_uses_total",
+                "project_ref" => tenant.project_ref.clone(),
+                "role" => entry.role.as_claim_str(),
+                "surface" => "data_gateway"
+            )
             .increment(1);
         }
         return Ok(Some(entry.role));

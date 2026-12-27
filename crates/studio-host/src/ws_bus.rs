@@ -368,11 +368,13 @@ fn parse_tenant_env_keys(
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 ) {
     let mut publishable = None;
     let mut secret = None;
     let mut anon = None;
     let mut service_role = None;
+    let mut legacy_enabled = true;
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -390,10 +392,13 @@ fn parse_tenant_env_keys(
             "SUPABASE_SECRET_KEY" => secret = Some(v),
             "SUPABASE_ANON_KEY" => anon = Some(v),
             "SUPABASE_SERVICE_ROLE_KEY" => service_role = Some(v),
+            "SUPACLOUD_LEGACY_API_KEYS_ENABLED" => {
+                legacy_enabled = matches!(v.as_str(), "1" | "true");
+            }
             _ => {}
         }
     }
-    (publishable, secret, anon, service_role)
+    (publishable, secret, anon, service_role, legacy_enabled)
 }
 
 fn match_key_in_tenant_env(
@@ -405,22 +410,30 @@ fn match_key_in_tenant_env(
     if trimmed.is_empty() {
         return None;
     }
-    let (publishable, secret, anon, service_role) = parse_tenant_env_keys(content);
+    let (publishable, secret, anon, service_role, legacy_enabled) = parse_tenant_env_keys(content);
     if publishable.as_deref() == Some(trimmed) {
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: false,
-            translated_jwt: anon,
+            translated_jwt: if legacy_enabled { anon } else { None },
         });
     }
     if secret.as_deref() == Some(trimmed) {
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: true,
-            translated_jwt: service_role,
+            translated_jwt: if legacy_enabled { service_role } else { None },
         });
     }
+    if !legacy_enabled {
+        return None;
+    }
     if anon.as_deref() == Some(trimmed) {
+        supacloud_control_bff::record_legacy_api_key_use(
+            project_ref,
+            "anon",
+            "studio_realtime_bridge",
+        );
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: false,
@@ -428,6 +441,11 @@ fn match_key_in_tenant_env(
         });
     }
     if service_role.as_deref() == Some(trimmed) {
+        supacloud_control_bff::record_legacy_api_key_use(
+            project_ref,
+            "service_role",
+            "studio_realtime_bridge",
+        );
         return Some(ResolvedRealtimeKey {
             project_ref: project_ref.to_owned(),
             is_service_role: true,

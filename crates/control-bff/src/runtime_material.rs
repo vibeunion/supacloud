@@ -518,13 +518,25 @@ fn resolve_shared_auth_issuer(owner: &LoadedProjectMaterial) -> String {
     format!("{}/auth/v1", resolve_project_api_url(owner))
 }
 
+fn resolve_effective_legacy_api_keys_enabled(
+    tenant_env: &BTreeMap<String, String>,
+    config: &Value,
+) -> bool {
+    if tenant_env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED") {
+        return legacy_api_keys_enabled(tenant_env);
+    }
+    config
+        .get("legacy_api_keys_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 pub(crate) async fn load_project_material(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Option<LoadedProjectMaterial> {
     let legacy = previous_secrets_key();
     let tenant_env = read_tenant_env(&state.tenants_dir, project_ref).unwrap_or_default();
-    let legacy_enabled = legacy_api_keys_enabled(&tenant_env);
     if let Some(ref pool) = state.meta_pool {
         if let Ok(client) = pool.inner().get().await {
             if let Ok(Some(row)) = client
@@ -632,9 +644,12 @@ pub(crate) async fn load_project_material(
                     site_url,
                     uri_allow_list,
                     api_url: read_nonempty_str(config.get("api_url")),
+                    legacy_api_keys_enabled: resolve_effective_legacy_api_keys_enabled(
+                        &tenant_env,
+                        &config,
+                    ),
                     config,
                     from_meta_db: true,
-                    legacy_api_keys_enabled: legacy_enabled,
                     tenant_env: tenant_env.clone(),
                 });
             }
@@ -705,9 +720,9 @@ pub(crate) async fn load_project_material(
         site_url,
         uri_allow_list,
         api_url: mat.api_url,
+        legacy_api_keys_enabled: resolve_effective_legacy_api_keys_enabled(&tenant_env, &config),
         config,
         from_meta_db: false,
-        legacy_api_keys_enabled: legacy_enabled,
         tenant_env,
     })
 }
