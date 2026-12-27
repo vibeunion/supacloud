@@ -68,6 +68,15 @@ pub(super) fn effective_secrets_key<S: AuthBrokerState>(state: &S) -> String {
     }
 }
 
+fn control_secret_envelope_context(project_ref: &str, scope: &str, name: &str) -> EnvelopeContext {
+    EnvelopeContext {
+        project_ref: Some(project_ref.to_owned()),
+        scope: Some(scope.to_owned()),
+        name: Some(name.to_owned()),
+        purpose: None,
+    }
+}
+
 pub(super) async fn read_control_secret_plain<S: AuthBrokerState>(
     state: &S,
     project_ref: &str,
@@ -75,6 +84,8 @@ pub(super) async fn read_control_secret_plain<S: AuthBrokerState>(
     name: &str,
 ) -> Option<String> {
     let key = effective_secrets_key(state);
+    let legacy_key = supacloud_meta_db::crypto::previous_secrets_encryption_key_from_env();
+    let ctx = control_secret_envelope_context(project_ref, scope, name);
     if let Some(pool) = state.meta_pool() {
         if let Ok(client) = pool.inner().get().await {
             if let Ok(Some(row)) = client
@@ -86,14 +97,21 @@ pub(super) async fn read_control_secret_plain<S: AuthBrokerState>(
                 .await
             {
                 let encrypted: String = row.get(0);
-                if let Ok(plain) = decrypt_secret_if_needed(&encrypted, &key, None) {
+                if let Ok(plain) = decrypt_secret_with_context_if_needed(
+                    &encrypted,
+                    &key,
+                    legacy_key.as_deref(),
+                    Some(&ctx),
+                ) {
                     return Some(plain);
                 }
             }
         }
     }
     let encrypted = state.read_control_secret_ciphertext_memory(project_ref, scope, name);
-    encrypted.and_then(|enc| decrypt_secret_if_needed(&enc, &key, None).ok())
+    encrypted.and_then(|enc| {
+        decrypt_secret_with_context_if_needed(&enc, &key, legacy_key.as_deref(), Some(&ctx)).ok()
+    })
 }
 
 pub(super) async fn write_control_secret<S: AuthBrokerState>(
@@ -104,7 +122,9 @@ pub(super) async fn write_control_secret<S: AuthBrokerState>(
     plain: &str,
 ) -> Result<(), String> {
     let key = effective_secrets_key(state);
-    let encrypted = encrypt_secret_if_needed(plain, &key).map_err(|e| e.to_string())?;
+    let ctx = control_secret_envelope_context(project_ref, scope, name);
+    let encrypted = encrypt_secret_with_context_if_needed(plain, &key, Some(&ctx))
+        .map_err(|e| e.to_string())?;
     state.write_control_secret_ciphertext_memory(project_ref, scope, name, encrypted.clone());
     if let Some(pool) = state.meta_pool() {
         if let Ok(client) = pool.inner().get().await {

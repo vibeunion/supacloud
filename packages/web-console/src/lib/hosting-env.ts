@@ -37,8 +37,11 @@ export class HostingEnvironmentConflictError extends Error {
   }
 }
 
+const HOSTING_REVISION_PATTERN =
+  /^(?:[a-f0-9]{64}|(?:rev|sha256|etag):[A-Za-z0-9._-]+|enc:v[12]:[A-Za-z0-9._-]+)$/;
+
 export function parseHostingEnvironmentRevision(value: unknown): string {
-  if (typeof value !== "string" || value.length > 256 || !/^enc:v1:[A-Za-z0-9_-]+$/.test(value)) return invalid();
+  if (typeof value !== "string" || value.length > 512 || !HOSTING_REVISION_PATTERN.test(value)) return invalid();
   return value;
 }
 

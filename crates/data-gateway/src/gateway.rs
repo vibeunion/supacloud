@@ -1028,7 +1028,7 @@ mod tests {
         let applied = registry.get_config("proj_snapshot").expect("config synced");
         assert_eq!(applied.revision, 5);
         assert_eq!(applied.rate_limit_rpm, 111);
-        assert!(applied.upstreams[0].api_key.starts_with("enc:v1:"));
+        assert!(applied.upstreams[0].api_key.starts_with("enc:v2:"));
         let persisted =
             std::fs::read_to_string(ai_state.join("proj_snapshot.json")).expect("persisted config");
         assert!(!persisted.contains("sk-snapshot-plaintext-secret"));
