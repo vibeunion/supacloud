@@ -398,9 +398,236 @@ pub fn classify_migration_rollback_safety(sql_batches: &[String]) -> MigrationSa
     }
 }
 
+pub const RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE: &str = "RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[schemars(deny_unknown_fields)]
+pub struct SqlRuntimeCompatFinding {
+    pub batch_index: usize,
+    pub statement_index: usize,
+    pub rule_code: String,
+    pub claim_field: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[schemars(deny_unknown_fields)]
+pub struct SqlRuntimeCompatClassification {
+    pub compatible: bool,
+    pub findings: Vec<SqlRuntimeCompatFinding>,
+}
+
+fn strip_sql_comments_preserving_literals_and_dollar_bodies(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    if i + 1 < len && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        if b == b'$' {
+            if let Some(tag_len) = parse_dollar_tag(&bytes[i..]) {
+                let tag = &bytes[i..i + tag_len];
+                out.push_str(&sql[i..i + tag_len]);
+                i += tag_len;
+                let inner_start = i;
+                let mut close_pos = None;
+                while i + tag_len <= len {
+                    if &bytes[i..i + tag_len] == tag {
+                        close_pos = Some(i);
+                        break;
+                    }
+                    i += 1;
+                }
+                match close_pos {
+                    Some(end) => {
+                        let inner_clean = strip_sql_comments_preserving_literals_and_dollar_bodies(
+                            &sql[inner_start..end],
+                        );
+                        out.push_str(&inner_clean);
+                        out.push_str(&sql[end..end + tag_len]);
+                        i = end + tag_len;
+                    }
+                    None => {
+                        let inner_clean = strip_sql_comments_preserving_literals_and_dollar_bodies(
+                            &sql[inner_start..],
+                        );
+                        out.push_str(&inner_clean);
+                        i = len;
+                    }
+                }
+                continue;
+            }
+        }
+        let ch = sql[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn scan_retired_jwt_claim_gucs(
+    uncommented_sql: &str,
+    batch_index: usize,
+    statement_index: usize,
+    findings: &mut Vec<SqlRuntimeCompatFinding>,
+) {
+    const NEEDLE: &str = "request.jwt.claim.";
+    let lower = uncommented_sql.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut search_from = 0usize;
+
+    while let Some(rel_idx) = lower[search_from..].find(NEEDLE) {
+        let match_start = search_from + rel_idx;
+        let field_start = match_start + NEEDLE.len();
+        let mut field_end = field_start;
+        while field_end < bytes.len()
+            && (bytes[field_end].is_ascii_alphanumeric()
+                || bytes[field_end] == b'_'
+                || bytes[field_end] == b'-')
+        {
+            field_end += 1;
+        }
+        if field_end > field_start {
+            let claim_field = uncommented_sql[field_start..field_end].to_owned();
+            findings.push(SqlRuntimeCompatFinding {
+                batch_index,
+                statement_index,
+                rule_code: RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE.to_owned(),
+                summary: format!(
+                    "Retired PostgREST v9 GUC 'request.jwt.claim.{claim_field}' detected; replace with (current_setting('request.jwt.claims', true)::jsonb ->> '{claim_field}') or auth.uid() / auth.jwt()"
+                ),
+                claim_field,
+            });
+        }
+        search_from = field_end.max(field_start + 1);
+    }
+}
+
+/// Inspects SQL migration batches (including inside PL/pgSQL `$$...$$` / `$tag$...$tag$` bodies
+/// and RLS policy expressions) for retired PostgREST/SupaCloud runtime GUCs such as
+/// `request.jwt.claim.<field>`, while ignoring SQL line and nested block comments.
+pub fn classify_sql_runtime_compat(sql_batches: &[String]) -> SqlRuntimeCompatClassification {
+    let mut findings = Vec::new();
+    let mut statement_index = 0usize;
+
+    for (batch_index, batch) in sql_batches.iter().enumerate() {
+        let raw_stmts = split_top_level_sql_statements(batch);
+        if raw_stmts.is_empty() {
+            let cleaned = strip_sql_comments_preserving_literals_and_dollar_bodies(batch);
+            scan_retired_jwt_claim_gucs(&cleaned, batch_index, statement_index, &mut findings);
+            continue;
+        }
+        for (raw_stmt, _) in raw_stmts {
+            let cleaned = strip_sql_comments_preserving_literals_and_dollar_bodies(&raw_stmt);
+            scan_retired_jwt_claim_gucs(&cleaned, batch_index, statement_index, &mut findings);
+            statement_index += 1;
+        }
+    }
+
+    SqlRuntimeCompatClassification {
+        compatible: findings.is_empty(),
+        findings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_runtime_compat_conforms_to_shared_golden_vectors() {
+        let raw = include_str!("../contracts/sql-runtime-compat.vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(raw).expect("valid sql-runtime-compat vectors json");
+        for case in doc["cases"].as_array().expect("cases array") {
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let batches: Vec<String> = case["batches"]
+                .as_array()
+                .expect("batches array")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let expected_compatible = case["compatible"].as_bool().unwrap();
+            let expected_codes: Vec<&str> = case["ruleCodes"]
+                .as_array()
+                .expect("ruleCodes array")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let expected_claims: Vec<&str> = case["claims"]
+                .as_array()
+                .expect("claims array")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+
+            let actual = classify_sql_runtime_compat(&batches);
+            assert_eq!(
+                actual.compatible, expected_compatible,
+                "vector '{name}' compatible mismatch: {:?}",
+                actual.findings
+            );
+            let actual_codes: Vec<&str> = actual
+                .findings
+                .iter()
+                .map(|f| f.rule_code.as_str())
+                .collect();
+            let actual_claims: Vec<&str> = actual
+                .findings
+                .iter()
+                .map(|f| f.claim_field.as_str())
+                .collect();
+            assert_eq!(actual_codes, expected_codes, "vector '{name}' ruleCodes mismatch");
+            assert_eq!(actual_claims, expected_claims, "vector '{name}' claims mismatch");
+        }
+    }
 
     #[test]
     fn sqlparser_ast_eliminates_token_bag_false_positives_and_catches_non_concurrent_drop_index() {

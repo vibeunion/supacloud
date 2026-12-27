@@ -1,0 +1,45 @@
+{
+  "schema": "supacloud.sql-runtime-compat-vectors.v1",
+  "cases": [
+    {
+      "name": "canonical_request_jwt_claims_jsonb_passes",
+      "batches": [
+        "CREATE POLICY tenant_isolation ON public.orders USING ((current_setting('request.jwt.claims', true)::jsonb ->> 'sub')::uuid = user_id);",
+        "CREATE OR REPLACE FUNCTION public.current_tenant_id() RETURNS uuid LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (current_setting('request.jwt.claims', true)::jsonb ->> 'tenant_id')::uuid; END; $$;"
+      ],
+      "compatible": true,
+      "ruleCodes": [],
+      "claims": []
+    },
+    {
+      "name": "retired_request_jwt_claim_inside_plpgsql_dollar_body_blocked",
+      "batches": [
+        "CREATE OR REPLACE FUNCTION public.legacy_actor_uid() RETURNS uuid LANGUAGE plpgsql STABLE AS $fn$\nBEGIN\n  -- request.jwt.claim.ignored_in_comment\n  RETURN nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;\nEND;\n$fn$;"
+      ],
+      "compatible": false,
+      "ruleCodes": ["RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD"],
+      "claims": ["sub"]
+    },
+    {
+      "name": "retired_request_jwt_claim_in_rls_policy_and_multiple_fields_blocked",
+      "batches": [
+        "/* request.jwt.claim.block_comment_ignored */\nCREATE POLICY legacy_role_check ON public.invoices USING (current_setting('request.jwt.claim.role', true) = 'authenticated' AND current_setting('request.jwt.claim.email', true) <> '');"
+      ],
+      "compatible": false,
+      "ruleCodes": [
+        "RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD",
+        "RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD"
+      ],
+      "claims": ["role", "email"]
+    },
+    {
+      "name": "escaped_quotes_and_nested_comments_do_not_false_positive",
+      "batches": [
+        "-- current_setting('request.jwt.claim.sub', true)\n/* outer /* request.jwt.claim.role */ still comment */\nSELECT 'safe literal' AS note;"
+      ],
+      "compatible": true,
+      "ruleCodes": [],
+      "claims": []
+    }
+  ]
+}

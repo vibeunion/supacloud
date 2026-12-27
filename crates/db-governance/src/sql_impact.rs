@@ -642,4 +642,82 @@ mod tests {
         assert_eq!(analysis.touches, vec!["relation:\"public\".\"orders\""]);
         assert_eq!(analysis.references, vec!["relation:\"public\".\"orders\""]);
     }
+
+    #[test]
+    fn catalog_deprecated_gucs_scanner_detects_prosrc_and_policy_offenders() {
+        let rows = vec![
+            CatalogSqlObjectRow {
+                object_kind: "function".to_owned(),
+                schema_name: "public".to_owned(),
+                object_name: "legacy_uid".to_owned(),
+                definition_sql: "BEGIN RETURN current_setting('request.jwt.claim.sub', true)::uuid; END;".to_owned(),
+            },
+            CatalogSqlObjectRow {
+                object_kind: "policy".to_owned(),
+                schema_name: "public".to_owned(),
+                object_name: "orders.safe_policy".to_owned(),
+                definition_sql: "(current_setting('request.jwt.claims', true)::jsonb ->> 'sub') <> ''".to_owned(),
+            },
+        ];
+        let offenders = inspect_catalog_deprecated_gucs(&rows);
+        assert_eq!(offenders.len(), 1);
+        assert_eq!(offenders[0].object_name, "legacy_uid");
+        assert_eq!(offenders[0].claim_field, "sub");
+    }
+}
+
+/// Read-only PostgreSQL 18 catalog query enumerating non-system `pg_proc.prosrc` and
+/// `pg_policies.{qual,with_check}` expressions that may reference retired PostgREST v9 GUCs.
+pub const CATALOG_DEPRECATED_GUCS_SQL: &str = r#"
+SELECT
+    'function'::text AS object_kind,
+    n.nspname::text AS schema_name,
+    p.proname::text AS object_name,
+    COALESCE(p.prosrc, '')::text AS definition_sql
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND p.prosrc ILIKE '%request.jwt.claim.%'
+UNION ALL
+SELECT
+    'policy'::text AS object_kind,
+    schemaname::text AS schema_name,
+    (tablename || '.' || policyname)::text AS object_name,
+    (COALESCE(qual, '') || E'\n' || COALESCE(with_check, ''))::text AS definition_sql
+FROM pg_catalog.pg_policies
+WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND (COALESCE(qual, '') ILIKE '%request.jwt.claim.%'
+       OR COALESCE(with_check, '') ILIKE '%request.jwt.claim.%')
+ORDER BY 1, 2, 3
+"#;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSqlObjectRow {
+    pub object_kind: String,
+    pub schema_name: String,
+    pub object_name: String,
+    pub definition_sql: String,
+}
+
+/// Evaluates catalog SQL definitions (function bodies and RLS policy quals) through
+/// `supacloud_contracts::classify_sql_runtime_compat` so comments inside `prosrc` never false-positive.
+pub fn inspect_catalog_deprecated_gucs(
+    rows: &[CatalogSqlObjectRow],
+) -> Vec<supacloud_contracts::CatalogDeprecatedGucOffender> {
+    let mut offenders = Vec::new();
+    for row in rows {
+        let classification =
+            supacloud_contracts::classify_sql_runtime_compat(std::slice::from_ref(&row.definition_sql));
+        for finding in classification.findings {
+            offenders.push(supacloud_contracts::CatalogDeprecatedGucOffender {
+                object_kind: row.object_kind.clone(),
+                schema_name: row.schema_name.clone(),
+                object_name: row.object_name.clone(),
+                claim_field: finding.claim_field,
+                rule_code: finding.rule_code,
+            });
+        }
+    }
+    offenders
 }

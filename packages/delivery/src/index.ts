@@ -311,3 +311,44 @@ export type {
   ExternalPostgresPreflightReport,
 } from "./offline-bundle";
 export * from "./frontend-archive";
+export {
+  RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE,
+  classifySqlRuntimeCompat,
+} from "./release-saga-contract";
+export type {
+  SqlRuntimeCompatFinding,
+  SqlRuntimeCompatClassification,
+} from "./release-saga-contract";
+export {
+  PLATFORM_CUTOVER_PLAN_SCHEMA,
+  PLATFORM_CUTOVER_RECEIPT_SCHEMA,
+  PLATFORM_LEGACY_KEY_RETIREMENT_RECEIPT_SCHEMA,
+  DEPRECATED_CONTRACT_SIGNALS,
+  DeprecatedContractSignalSchema,
+  DeprecatedSignalSummarySchema,
+  CatalogDeprecatedGucOffenderSchema,
+  TenantCutoverBlockerSchema,
+  TenantCutoverReadinessSchema,
+  PlatformCutoverPlanSchema,
+  PlatformCutoverApplyRequestSchema,
+  PlatformCutoverReceiptSchema,
+  PlatformRetireLegacyKeysProjectOutcomeSchema,
+  PlatformRetireLegacyKeysReceiptSchema,
+  computePlatformCutoverPlanSha256,
+  parsePlatformCutoverPlan,
+  parsePlatformCutoverApplyRequest,
+  parsePlatformCutoverReceipt,
+  parsePlatformRetireLegacyKeysReceipt,
+} from "./platform-cutover-plan";
+export type {
+  DeprecatedContractSignal,
+  DeprecatedSignalSummary,
+  CatalogDeprecatedGucOffender,
+  TenantCutoverBlocker,
+  TenantCutoverReadiness,
+  PlatformCutoverPlan,
+  PlatformCutoverApplyRequest,
+  PlatformCutoverReceipt,
+  PlatformRetireLegacyKeysProjectOutcome,
+  PlatformRetireLegacyKeysReceipt,
+} from "./platform-cutover-plan";
