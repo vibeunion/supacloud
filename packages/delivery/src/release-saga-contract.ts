@@ -886,8 +886,8 @@ export function tokenizeTopLevelSqlStatements(sql: string): string[][] {
           i += 1;
         }
       }
-      const ident = sql.slice(start, i).toUpperCase();
-      if (ident.length > 0) currentStmt.push(ident);
+      const ident = sql.slice(start, i);
+      if (ident.length > 0) currentStmt.push(`"${ident}"`);
       if (i < sql.length && sql[i] === "\"") i += 1;
       continue;
     }
@@ -910,6 +910,13 @@ export function tokenizeTopLevelSqlStatements(sql: string): string[][] {
         statements.push(currentStmt);
         currentStmt = [];
       }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "(" || ch === ")" || ch === ",") {
+      flushWord();
+      currentStmt.push(ch);
       i += 1;
       continue;
     }
@@ -944,6 +951,60 @@ function hasSubsequence(tokens: readonly string[], pattern: readonly string[]): 
   return false;
 }
 
+function splitTopLevelAlterTableClauses(tokens: readonly string[]): string[][] {
+  // Strip `ALTER TABLE [IF EXISTS] [ONLY] <table-name>` header before splitting comma-separated actions.
+  let idx = 2;
+  if (tokens[idx] === "IF" && tokens[idx + 1] === "EXISTS") idx += 2;
+  if (tokens[idx] === "ONLY") idx += 1;
+  // Advance past schema-qualified table tokens until we hit an ALTER TABLE action keyword.
+  const ACTION_STARTERS = new Set([
+    "ADD",
+    "DROP",
+    "ALTER",
+    "RENAME",
+    "VALIDATE",
+    "ENABLE",
+    "DISABLE",
+    "FORCE",
+    "NO",
+    "OWNER",
+    "SET",
+    "RESET",
+    "INHERIT",
+    "ATTACH",
+    "DETACH",
+    "REPLICA",
+    "CLUSTER",
+  ]);
+  while (idx < tokens.length && !ACTION_STARTERS.has(tokens[idx]!)) {
+    idx += 1;
+  }
+  const clauses: string[][] = [];
+  let current: string[] = [];
+  let parenDepth = 0;
+  for (let i = idx; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok === "(") {
+      parenDepth += 1;
+      current.push(tok);
+    } else if (tok === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current.push(tok);
+    } else if (tok === "," && parenDepth === 0) {
+      if (current.length > 0) {
+        clauses.push(current);
+        current = [];
+      }
+    } else {
+      current.push(tok);
+    }
+  }
+  if (current.length > 0) {
+    clauses.push(current);
+  }
+  return clauses;
+}
+
 const DESTRUCTIVE_DROP_TARGETS = new Set([
   "TABLE",
   "SCHEMA",
@@ -952,6 +1013,7 @@ const DESTRUCTIVE_DROP_TARGETS = new Set([
   "DOMAIN",
   "SEQUENCE",
   "MATERIALIZED",
+  "VIEW",
 ]);
 
 export function classifyMigrationRollbackSafety(
@@ -971,60 +1033,76 @@ export function classifyMigrationRollbackSafety(
           ruleCode: "DESTRUCTIVE_TRUNCATE",
           summary: "TRUNCATE mutates existing table rows irreversibly",
         });
+      } else if (first === "DROP" && second === "INDEX") {
+        if (!tokens.includes("CONCURRENTLY")) {
+          findings.push({
+            statementIndex,
+            ruleCode: "DESTRUCTIVE_DROP_INDEX_NON_CONCURRENT",
+            summary: "DROP INDEX without CONCURRENTLY acquires AccessExclusiveLock",
+          });
+        }
       } else if (first === "DROP" && DESTRUCTIVE_DROP_TARGETS.has(second)) {
+        const summaryLabel = second === "MATERIALIZED" ? "MATERIALIZED VIEW" : second;
         findings.push({
           statementIndex,
           ruleCode: `DESTRUCTIVE_DROP_${second}`,
-          summary: `DROP ${second} breaks backward compatibility for active code`,
+          summary: `DROP ${summaryLabel} breaks backward compatibility for active code`,
         });
       } else if (first === "ALTER" && second === "TABLE") {
-        if (
-          hasSubsequence(tokens, ["DROP", "COLUMN"])
-          || (
-            tokens.includes("DROP")
-            && !hasSubsequence(tokens, ["DROP", "CONSTRAINT"])
-            && !hasSubsequence(tokens, ["DROP", "DEFAULT"])
-            && !hasSubsequence(tokens, ["DROP", "NOT", "NULL"])
-          )
-        ) {
-          findings.push({
-            statementIndex,
-            ruleCode: "DESTRUCTIVE_ALTER_DROP_COLUMN",
-            summary: "ALTER TABLE ... DROP removes columns still read by previous code",
-          });
-        }
-        if (tokens.includes("RENAME")) {
-          findings.push({
-            statementIndex,
-            ruleCode: "DESTRUCTIVE_ALTER_RENAME",
-            summary: "ALTER TABLE ... RENAME breaks previous release queries immediately",
-          });
-        }
-        if (hasSubsequence(tokens, ["ALTER", "COLUMN"]) && tokens.includes("TYPE")) {
-          findings.push({
-            statementIndex,
-            ruleCode: "DESTRUCTIVE_ALTER_COLUMN_TYPE",
-            summary: "ALTER COLUMN ... TYPE mutates wire/storage representation",
-          });
-        }
-        if (hasSubsequence(tokens, ["SET", "NOT", "NULL"])) {
-          findings.push({
-            statementIndex,
-            ruleCode: "DESTRUCTIVE_SET_NOT_NULL",
-            summary: "ALTER COLUMN ... SET NOT NULL rejects inserts from rolled-back code",
-          });
-        }
-        if (
-          hasSubsequence(tokens, ["ADD", "COLUMN"])
-          && hasSubsequence(tokens, ["NOT", "NULL"])
-          && !tokens.includes("DEFAULT")
-          && !tokens.includes("GENERATED")
-        ) {
-          findings.push({
-            statementIndex,
-            ruleCode: "DESTRUCTIVE_ADD_NOT_NULL_WITHOUT_DEFAULT",
-            summary: "ADD COLUMN ... NOT NULL without DEFAULT breaks previous inserts",
-          });
+        for (const clause of splitTopLevelAlterTableClauses(tokens)) {
+          const op = clause[0] ?? "";
+          if (op === "RENAME") {
+            findings.push({
+              statementIndex,
+              ruleCode: "DESTRUCTIVE_ALTER_RENAME",
+              summary: "ALTER TABLE ... RENAME breaks previous release queries immediately",
+            });
+          } else if (op === "DROP") {
+            const target = clause[1] ?? "";
+            if (target !== "CONSTRAINT") {
+              findings.push({
+                statementIndex,
+                ruleCode: "DESTRUCTIVE_ALTER_DROP_COLUMN",
+                summary: "ALTER TABLE ... DROP removes columns still read by previous code",
+              });
+            }
+          } else if (op === "ALTER") {
+            let colHeaderEnd = 1;
+            if (clause[colHeaderEnd] === "COLUMN") colHeaderEnd += 1;
+            // Skip column identifier token
+            const subAction = clause.slice(colHeaderEnd + 1);
+            if (
+              subAction[0] === "TYPE"
+              || (subAction[0] === "SET" && subAction[1] === "DATA" && subAction[2] === "TYPE")
+            ) {
+              findings.push({
+                statementIndex,
+                ruleCode: "DESTRUCTIVE_ALTER_COLUMN_TYPE",
+                summary: "ALTER COLUMN ... TYPE mutates wire/storage representation",
+              });
+            } else if (subAction[0] === "SET" && subAction[1] === "NOT" && subAction[2] === "NULL") {
+              findings.push({
+                statementIndex,
+                ruleCode: "DESTRUCTIVE_SET_NOT_NULL",
+                summary: "ALTER COLUMN ... SET NOT NULL rejects inserts from rolled-back code",
+              });
+            }
+          } else if (op === "ADD") {
+            const secondKw = clause[1] ?? "";
+            if (secondKw !== "CONSTRAINT" && secondKw !== "PRIMARY" && secondKw !== "UNIQUE" && secondKw !== "FOREIGN" && secondKw !== "CHECK" && secondKw !== "EXCLUDE") {
+              if (
+                hasSubsequence(clause, ["NOT", "NULL"])
+                && !clause.includes("DEFAULT")
+                && !clause.includes("GENERATED")
+              ) {
+                findings.push({
+                  statementIndex,
+                  ruleCode: "DESTRUCTIVE_ADD_NOT_NULL_WITHOUT_DEFAULT",
+                  summary: "ADD COLUMN ... NOT NULL without DEFAULT breaks previous inserts",
+                });
+              }
+            }
+          }
         }
       }
       statementIndex += 1;

@@ -1,0 +1,57 @@
+{
+  "schema": "supacloud.migration-rollback-safety-vectors.v1",
+  "cases": [
+    {
+      "name": "expand_safe_comments_quotes_dollar_body_and_concurrent_drop_index",
+      "batches": [
+        "-- DROP TABLE in comment\n/* Nested /* DROP COLUMN */ block comment */\nCREATE TABLE IF NOT EXISTS public.audit_notes (\n  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),\n  \"type\" text DEFAULT 'DROP TABLE fake'\n);\nALTER TABLE public.audit_notes ADD COLUMN \"type\" text DEFAULT 'click', ALTER COLUMN id SET DEFAULT gen_random_uuid();\nDROP INDEX CONCURRENTLY IF EXISTS public.idx_audit_notes_legacy;\nCREATE OR REPLACE FUNCTION public.helper_fn() RETURNS void LANGUAGE plpgsql AS $fn$\nBEGIN\n  RAISE NOTICE 'TRUNCATE TABLE ignored inside dollar body';\nEND;\n$fn$;"
+      ],
+      "autoRollbackEligible": true,
+      "ruleCodes": []
+    },
+    {
+      "name": "destructive_multi_clause_add_not_null_without_default_not_masked_by_sibling_default",
+      "batches": [
+        "ALTER TABLE public.orders ADD COLUMN strict_col text NOT NULL, ADD COLUMN optional_col text DEFAULT 'ok';"
+      ],
+      "autoRollbackEligible": false,
+      "ruleCodes": [
+        "DESTRUCTIVE_ADD_NOT_NULL_WITHOUT_DEFAULT"
+      ]
+    },
+    {
+      "name": "destructive_drop_column_alter_type_set_not_null_rename_and_truncate",
+      "batches": [
+        "ALTER TABLE public.orders DROP COLUMN legacy_note;",
+        "ALTER TABLE public.orders ALTER COLUMN amount TYPE numeric(12,2);",
+        "ALTER TABLE public.orders ALTER COLUMN customer_id SET NOT NULL;",
+        "ALTER TABLE public.orders RENAME COLUMN old_code TO new_code;",
+        "TRUNCATE TABLE public.orders;"
+      ],
+      "autoRollbackEligible": false,
+      "ruleCodes": [
+        "DESTRUCTIVE_ALTER_DROP_COLUMN",
+        "DESTRUCTIVE_ALTER_COLUMN_TYPE",
+        "DESTRUCTIVE_SET_NOT_NULL",
+        "DESTRUCTIVE_ALTER_RENAME",
+        "DESTRUCTIVE_TRUNCATE"
+      ]
+    },
+    {
+      "name": "destructive_drop_objects_and_non_concurrent_drop_index",
+      "batches": [
+        "DROP INDEX public.idx_orders_blocking;",
+        "DROP VIEW public.v_orders;",
+        "DROP MATERIALIZED VIEW public.mv_orders;",
+        "DROP TABLE public.old_orders;"
+      ],
+      "autoRollbackEligible": false,
+      "ruleCodes": [
+        "DESTRUCTIVE_DROP_INDEX_NON_CONCURRENT",
+        "DESTRUCTIVE_DROP_VIEW",
+        "DESTRUCTIVE_DROP_MATERIALIZED",
+        "DESTRUCTIVE_DROP_TABLE"
+      ]
+    }
+  ]
+}

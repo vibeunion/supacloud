@@ -314,4 +314,62 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       }),
     ).toThrow();
   });
+
+  test("conforms to shared Rust/TS runtime-compat.vectors.json contract", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const {
+      CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+      EDGE_RUNTIME_COMPAT_FLAGS,
+      MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+      MIN_EDGE_RUNTIME_COMPAT_EPOCH,
+      evaluateEdgeRuntimeCompatAdmission,
+      resolveEdgeRuntimeCompatWindow,
+    } = await import("./runtime-compat");
+
+    const vectorsPath = resolve(
+      import.meta.dir,
+      "../../../crates/contracts/contracts/runtime-compat.vectors.json",
+    );
+    const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      minSupportedEpochFloor: number;
+      currentEpoch: number;
+      maxEpoch: number;
+      supportedFlags: string[];
+      admissionCases: Array<{
+        name: string;
+        window: {
+          minSupportedEpoch: number;
+          maxSupportedEpoch: number;
+          deprecatedBelowEpoch: number;
+        };
+        requestedEpoch: number;
+        expectedOutcome: "retired" | "admitted_current" | "admitted_deprecated" | "too_new";
+      }>;
+    };
+
+    expect(MIN_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.minSupportedEpochFloor);
+    expect(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.currentEpoch);
+    expect(MAX_EDGE_RUNTIME_COMPAT_EPOCH).toBe(vectors.maxEpoch);
+    expect([...EDGE_RUNTIME_COMPAT_FLAGS]).toEqual(vectors.supportedFlags);
+
+    for (const testCase of vectors.admissionCases) {
+      const window = resolveEdgeRuntimeCompatWindow({
+        minSupportedEpoch: testCase.window.minSupportedEpoch,
+        maxSupportedEpoch: testCase.window.maxSupportedEpoch,
+        deprecatedBelowEpoch: testCase.window.deprecatedBelowEpoch,
+      });
+      const admission = evaluateEdgeRuntimeCompatAdmission(
+        { compat_epoch: testCase.requestedEpoch },
+        window,
+      );
+      const actualOutcome =
+        admission.status === "compatible"
+          ? (admission.resolved.deprecationStatus === "deprecated"
+              ? "admitted_deprecated"
+              : "admitted_current")
+          : (admission.code === "COMPAT_EPOCH_RETIRED" ? "retired" : "too_new");
+      expect(actualOutcome).toBe(testCase.expectedOutcome);
+    }
+  });
 });

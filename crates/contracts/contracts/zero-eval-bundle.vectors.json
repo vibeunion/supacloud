@@ -1,0 +1,75 @@
+{
+  "schema": "supacloud.zero-eval-bundle-vectors.v1",
+  "cases": [
+    {
+      "name": "valid_builtin_imports_and_sql_from_inside_string_literal",
+      "code": "import { createHash } from 'node:crypto';\nimport { join } from 'path';\nconst sql = \"SELECT * FROM 'users' WHERE note = 'import \\\"evil\\\"'\";\nconst msg = `loaded from 'cache' ok`;\nexport const digest = createHash('sha256').update(join('a', sql, msg)).digest('hex');",
+      "expected": "ok"
+    },
+    {
+      "name": "valid_regex_with_quotes_and_commented_eval",
+      "code": "// eval('ignored')\n/* new Function('ignored') */\nconst re = /eval\\('ignored'\\)|\"unclosed/u;\nexport const ok = re.test('safe');",
+      "expected": "ok"
+    },
+    {
+      "name": "reject_direct_eval",
+      "code": "export const x = eval('1 + 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_indirect_comma_eval",
+      "code": "export const x = (0, eval)('1 + 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_computed_bracket_globalthis_eval",
+      "code": "export const x = globalThis['eval']('1 + 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_computed_bracket_globalthis_function_constructor",
+      "code": "const Fn = globalThis[\"Function\"];\nexport const f = new Fn('return 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_reflect_construct_function",
+      "code": "export const f = Reflect.construct(Function, ['a', 'return a']);",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_template_interpolated_eval",
+      "code": "export const s = `value=${eval('2+2')}`;",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_dynamic_import",
+      "code": "export async function load(p) { return await import(p); }",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_node_vm_import",
+      "code": "import vm from 'node:vm';\nexport const x = vm;",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_bun_ffi_import",
+      "code": "import { dlopen } from 'bun:ffi';\nexport const x = dlopen;",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_external_npm_package_reexport",
+      "code": "export { pad } from 'left-pad';",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_dynamic_require",
+      "code": "export function load(name) { return require(name); }",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_elysia_adapter_marker",
+      "code": "export const adapter = new ElysiaAdapter();",
+      "expected": "reject_elysia"
+    }
+  ]
+}

@@ -48,7 +48,7 @@ function readText(root: string, path: string): string {
 }
 
 function hasTrueProperty(source: string, property: string): boolean {
-  return new RegExp(`\\b${property}\\s*:\\s*true\\b`).test(source);
+  return new RegExp(`(?:"${property}"|\\b${property})\\s*:\\s*true\\b`).test(source);
 }
 
 export function checkStrictGovernance(root: string): string[] {
@@ -77,7 +77,9 @@ export function checkStrictGovernance(root: string): string[] {
   for (const path of [
     "packages/cli/src/shared/tools/app-starter.ts",
     "packages/cli/src/shared/tools/app-starter-templates.ts",
+    "crates/cli/src/compiler_bridge.rs",
   ]) {
+    if (!existsSync(resolve(root, path))) continue;
     const source = readText(root, path);
     for (const option of strictCompilerOptions) {
       if (!hasTrueProperty(source, option)) problems.push(`${path} must generate ${option}: true.`);

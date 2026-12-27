@@ -335,6 +335,54 @@ export async function checkAgentStructuralGuardrails(
     }
   }
 
+  // 6. Rust <-> TypeScript one-way CLI boundary & cross-language golden vector parity ratchets
+  const nativeCliPath = join(repoRoot, "packages/cli/src/native-cli.ts");
+  if (await fileExists(nativeCliPath)) {
+    const src = stripJsAndSqlComments(await readFile(nativeCliPath, "utf8"), "ts");
+    if (!src.includes("isTsOwnedLocalProjectCliInvocation") || !src.includes("SUPACLOUD_FROM_TS_CLI")) {
+      errors.push(
+        `[Rust/TS CLI Boundary] "packages/cli/src/native-cli.ts" must guard local TS-owned commands via isTsOwnedLocalProjectCliInvocation and propagate SUPACLOUD_FROM_TS_CLI=1 to prevent TS->Rust->TS subprocess loops.`,
+      );
+    }
+  }
+
+  const compilerBridgePath = join(repoRoot, "crates/cli/src/compiler_bridge.rs");
+  if (await fileExists(compilerBridgePath)) {
+    const src = await readFile(compilerBridgePath, "utf8");
+    if (!src.includes("SUPACLOUD_FROM_TS_CLI") || !src.includes("@supacloud/app/core") || !src.includes("defineSupacloudConfig")) {
+      errors.push(
+        `[Rust/TS CLI Boundary] "crates/cli/src/compiler_bridge.rs" must enforce SUPACLOUD_FROM_TS_CLI loop prevention and emit @supacloud/app/core + defineSupacloudConfig in scaffold_minimal_app_native.`,
+      );
+    }
+  }
+
+  const contractsDir = join(repoRoot, "crates/contracts/contracts");
+  if (await pathExists(contractsDir)) {
+    for (const vectorFile of [
+      "crates/contracts/contracts/migration-rollback-safety.vectors.json",
+      "crates/contracts/contracts/runtime-compat.vectors.json",
+      "crates/contracts/contracts/zero-eval-bundle.vectors.json",
+    ]) {
+      if (!(await fileExists(join(repoRoot, vectorFile)))) {
+        errors.push(
+          `[Cross-Language Contract Parity] Missing required Rust/TS golden vector file "${vectorFile}".`,
+        );
+      }
+    }
+  }
+
+  for (const opsScript of ["scripts/supacloudctl.sh", "scripts/postrust_watchdog.sh"]) {
+    const full = join(repoRoot, opsScript);
+    if (await fileExists(full)) {
+      const text = await readFile(full, "utf8");
+      if (!text.includes("SUPACLOUD_PREFER_RUST_OPS:-true")) {
+        errors.push(
+          `[Rust Ops Authority] "${opsScript}" must default to SUPACLOUD_PREFER_RUST_OPS:-true so installed supacloud-platformd remains the single host authority.`,
+        );
+      }
+    }
+  }
+
   return errors;
 }
 

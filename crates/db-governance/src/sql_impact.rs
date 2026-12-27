@@ -511,21 +511,40 @@ pub fn run_sql_impact_file(config_path: &Path) -> Result<serde_json::Value, Stri
     }))
 }
 
-pub fn run_sql_impact_cli(args: &[String]) -> i32 {
+pub fn run_sql_impact_cli(raw_args: &[String]) -> i32 {
+    let args = crate::ts_bridge::strip_offline_rust_flag(raw_args);
     let Some(first) = args.first() else {
-        eprintln!("Usage: supacloud-sql-impact <config.json> [--check]");
+        eprintln!("Usage: supacloud-sql-impact <config.json> [--check] [--offline-rust]");
         return 1;
     };
     if first == "--help" || first == "-h" {
-        println!("Usage: supacloud-sql-impact <config.json> [--check]");
+        println!("Usage: supacloud-sql-impact <config.json> [--check] [--offline-rust]");
         return 0;
     }
     if first.starts_with('-') || args[1..].iter().any(|a| a != "--check") {
-        eprintln!("Usage: supacloud-sql-impact <config.json> [--check]");
+        eprintln!("Usage: supacloud-sql-impact <config.json> [--check] [--offline-rust]");
         return 1;
     }
+    let cfg_path = Path::new(first);
+    let search_root = cfg_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !crate::ts_bridge::should_force_rust_db_engine(raw_args) {
+        if let Some(code) = crate::ts_bridge::try_delegate_to_ts_db_cli(
+            search_root,
+            &[
+                "node_modules/@supacloud/db/dist/sql-impact-cli.js",
+                "packages/db/dist/sql-impact-cli.js",
+                "packages/db/src/sql-impact-cli.ts",
+            ],
+            &args,
+        ) {
+            return code;
+        }
+    }
     let check_mode = args.iter().any(|a| a == "--check");
-    match run_sql_impact_file(Path::new(first)) {
+    match run_sql_impact_file(cfg_path) {
         Ok(report) => {
             println!(
                 "{}",

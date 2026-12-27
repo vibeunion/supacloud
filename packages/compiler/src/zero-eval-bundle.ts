@@ -56,6 +56,12 @@ const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN =
   /(?:(?:^|[^.\w$])(?:new\s+)?Function|\b(?:globalThis|global|window|self)\s*\.\s*Function|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\s*\))\s*\(/u;
 const DIRECT_EVAL_CALL_PATTERN =
   /(?:(?:^|[^.\w$])eval|\b(?:globalThis|global|window|self)\s*\.\s*eval|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?eval\s*\))\s*\(/u;
+const COMPUTED_GLOBAL_EVAL_PATTERN =
+  /\b(?:globalThis|global|window|self)\s*\[\s*(["'])eval\1\s*\]/u;
+const COMPUTED_GLOBAL_FUNCTION_PATTERN =
+  /\b(?:globalThis|global|window|self)\s*\[\s*(["'])Function\1\s*\]/u;
+const REFLECT_CONSTRUCT_FUNCTION_PATTERN =
+  /\bReflect\s*(?:\.\s*construct|\[\s*(["'])construct\1\s*\])\s*\(\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\b/u;
 const DYNAMIC_IMPORT_CALL_PATTERN = /(?:^|[^.\w$])import\s*\(/u;
 const DYNAMIC_REQUIRE_CALL_PATTERN = /(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]/u;
 const IMPORT_META_REQUIRE_DYNAMIC_PATTERN = /\bimport\.meta\.require\s*\(\s*[^"'\s)]/u;
@@ -365,14 +371,22 @@ export function verifySelfContainedZeroEvalBundle(
   const executableCode = stripJsCommentsAndStringPayloads(code);
 
   if (disallowEval) {
-    if (DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)) {
+    const commentFreeCode = stripJsComments(code);
+    if (
+      DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)
+      || REFLECT_CONSTRUCT_FUNCTION_PATTERN.test(commentFreeCode)
+      || COMPUTED_GLOBAL_FUNCTION_PATTERN.test(commentFreeCode)
+    ) {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_FUNCTION_CONSTRUCTOR",
         label,
         `Bundle '${label}' retains dynamic 'new Function(...)' code generation forbidden under verifyZeroEval`,
       );
     }
-    if (DIRECT_EVAL_CALL_PATTERN.test(executableCode)) {
+    if (
+      DIRECT_EVAL_CALL_PATTERN.test(executableCode)
+      || COMPUTED_GLOBAL_EVAL_PATTERN.test(commentFreeCode)
+    ) {
       throw new ZeroEvalBundleVerificationError(
         "DIRECT_EVAL_CALL",
         label,

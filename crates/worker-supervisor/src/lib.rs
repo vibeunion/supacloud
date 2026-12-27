@@ -244,8 +244,9 @@ mod tests {
         sign_webhook_payload, EnvelopeContext, SecretCryptoError, SecretDecryptor,
     };
     use crate::pool::{
-        BoxFuture, RuntimeCompatWindow, SupervisorError, WorkerInstanceState,
-        WorkerLifecycleDriver, WorkerPoolSupervisor, EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS,
+        BoxFuture, RuntimeCompatWindow, SupervisorCompatWindowExt, SupervisorError,
+        WorkerInstanceState, WorkerLifecycleDriver, WorkerPoolSupervisor,
+        EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS,
     };
     use crate::server::{build_supervisor_router, SupervisorHttpState, WORKER_SUPERVISOR_ROUTES};
     use serde_json::{json, Value};

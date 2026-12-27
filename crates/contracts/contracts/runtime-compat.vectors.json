@@ -1,0 +1,54 @@
+{
+  "schema": "supacloud.runtime-compat-vectors.v1",
+  "minSupportedEpochFloor": 2,
+  "currentEpoch": 2,
+  "maxEpoch": 1000000,
+  "supportedFlags": [
+    "allow_shared_fetch_cache",
+    "strict_fetch_cache_mode",
+    "strict_fetch_redirect_error",
+    "strict_response_type"
+  ],
+  "admissionCases": [
+    {
+      "name": "retired_epoch_1_rejected",
+      "window": {
+        "minSupportedEpoch": 2,
+        "maxSupportedEpoch": 2,
+        "deprecatedBelowEpoch": 2
+      },
+      "requestedEpoch": 1,
+      "expectedOutcome": "retired"
+    },
+    {
+      "name": "current_epoch_2_admitted_without_deprecation",
+      "window": {
+        "minSupportedEpoch": 2,
+        "maxSupportedEpoch": 2,
+        "deprecatedBelowEpoch": 2
+      },
+      "requestedEpoch": 2,
+      "expectedOutcome": "admitted_current"
+    },
+    {
+      "name": "sliding_window_n_minus_1_admitted_with_deprecation_warning",
+      "window": {
+        "minSupportedEpoch": 2,
+        "maxSupportedEpoch": 3,
+        "deprecatedBelowEpoch": 3
+      },
+      "requestedEpoch": 2,
+      "expectedOutcome": "admitted_deprecated"
+    },
+    {
+      "name": "future_epoch_above_host_max_rejected",
+      "window": {
+        "minSupportedEpoch": 2,
+        "maxSupportedEpoch": 3,
+        "deprecatedBelowEpoch": 3
+      },
+      "requestedEpoch": 4,
+      "expectedOutcome": "too_new"
+    }
+  ]
+}

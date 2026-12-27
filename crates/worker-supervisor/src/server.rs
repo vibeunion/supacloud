@@ -13,8 +13,9 @@ use crate::poller_wakeup::{
     pgmq_wakeup_channel, AdaptivePollerCoordinator, PollEvaluateRequest, WakeupSignalRequest,
 };
 use crate::pool::{
-    SupervisorError, WorkerPoolSupervisor, CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
-    EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS, MIN_EDGE_RUNTIME_COMPAT_EPOCH,
+    SupervisorCompatWindowExt, SupervisorError, WorkerPoolSupervisor,
+    CURRENT_EDGE_RUNTIME_COMPAT_EPOCH, EDGE_RUNTIME_SUPPORTED_COMPAT_FLAGS,
+    MIN_EDGE_RUNTIME_COMPAT_EPOCH,
 };
 use axum::{
     extract::{Path, RawQuery, State},

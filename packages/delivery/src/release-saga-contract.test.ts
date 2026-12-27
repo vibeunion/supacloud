@@ -203,6 +203,24 @@ describe("Rust <-> TypeScript release saga & data-plane contract parity", () => 
       "DESTRUCTIVE_ADD_NOT_NULL_WITHOUT_DEFAULT",
       "DESTRUCTIVE_TRUNCATE",
     ]);
+
+    const vectorsPath = resolve(
+      import.meta.dir,
+      "../../../crates/contracts/contracts/migration-rollback-safety.vectors.json",
+    );
+    const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      cases: Array<{
+        name: string;
+        batches: string[];
+        autoRollbackEligible: boolean;
+        ruleCodes: string[];
+      }>;
+    };
+    for (const vector of vectors.cases) {
+      const actual = classifyMigrationRollbackSafety(vector.batches);
+      expect(actual.autoRollbackEligible).toBe(vector.autoRollbackEligible);
+      expect(actual.destructiveFindings.map((f) => f.ruleCode)).toEqual(vector.ruleCodes);
+    }
   });
 
   test("DataPlaneSnapshot HMAC-SHA256 signing, background route matching, and cutover receipt parsing", () => {

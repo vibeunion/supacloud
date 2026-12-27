@@ -1,8 +1,8 @@
-//! Developer Toolchain for `supacloud-cli`: Vertical Slice & `pgmq` Job-Slice Scaffolder,
-//! Hosted-Compatibility Preflight, Lite -> Production Graduation Planner, and Frontend Release Manifest Builder.
+//! Zero-Node fallback Developer Toolchain for `supacloud-cli`: Vertical Slice & `pgmq` Job-Slice
+//! Scaffolder, Hosted-Compatibility Preflight, Lite -> Production Graduation Planner, and
+//! Frontend Release Manifest Builder.
 //!
-//! Ports `packages/cli/src/shared/tools/{app-tools,app-slice,app-job-slice,hosted-compat-preflight,graduation-tools,frontend-release-control}.ts`.
-//! Those TypeScript tools remain authoritative until parity tests exist for these ports.
+//! Emits Angular-free `@supacloud/app/core` static DI/Module slices aligned with `@supacloud/compiler`.
 
 use crate::jsonc_context::audit_public_build_env;
 use serde::{Deserialize, Serialize};
@@ -99,25 +99,44 @@ pub fn scaffold_vertical_slice(
         .map_err(|e| format!("failed to create '{}': {e}", slice_dir.display()))?;
 
     let service_ts = format!(
-        "export interface {pascal}Item {{\n  readonly id: string;\n  readonly createdAt: string;\n}}\n\n\
-         export class {pascal}Service {{\n  async list(): Promise<readonly {pascal}Item[]> {{\n    return [];\n  }}\n}}\n"
-    );
-    let controller_ts = format!(
-        "import {{ Controller, Get, Post, Permission }} from \"@supacloud/app\";\n\
-         import {{ {pascal}Service }} from \"./service\";\n\n\
-         @Controller(\"{slug}\")\n\
-         export class {pascal}Controller {{\n  \
-           private readonly service = new {pascal}Service();\n\n  \
-           @Permission(\"{perm_prefix}:read\")\n  \
-           @Get()\n  \
-           list() {{\n    return this.service.list();\n  }}\n\n  \
-           @Permission(\"{perm_prefix}:create\")\n  \
-           @Post()\n  \
-           create() {{\n    return {{ ok: true as const }};\n  }}\n\
+        "import {{ Effect }} from \"effect\";\n\
+         import {{ Injectable }} from \"@supacloud/app/core\";\n\n\
+         export interface {pascal}Item {{\n  readonly id: string;\n  readonly createdAt: string;\n}}\n\n\
+         @Injectable()\n\
+         export class {pascal}Service {{\n  \
+           list(): Effect.Effect<readonly {pascal}Item[], never, never> {{\n    \
+             return Effect.succeed([]);\n  \
+           }}\n\
          }}\n"
     );
+    let controller_ts = format!(
+        "import {{ Effect }} from \"effect\";\n\
+         import {{ Controller, Get, Module, Permission, Post }} from \"@supacloud/app/core\";\n\
+         import {{ {pascal}Service, type {pascal}Item }} from \"./service\";\n\n\
+         @Controller(\"/{slug}\")\n\
+         export class {pascal}Controller {{\n  \
+           constructor(private readonly service: {pascal}Service) {{}}\n\n  \
+           @Permission(\"{perm_prefix}:read\")\n  \
+           @Get(\"/\", {{ effect: {{ required: true, dependencies: [], errors: [], retry: \"none\" }} }})\n  \
+           list(): Effect.Effect<readonly {pascal}Item[], never, never> {{\n    \
+             return this.service.list();\n  \
+           }}\n\n  \
+           @Permission(\"{perm_prefix}:create\")\n  \
+           @Post(\"/\", {{ effect: {{ required: true, dependencies: [], errors: [], retry: \"none\" }} }})\n  \
+           create(): Effect.Effect<{{ readonly ok: true }}, never, never> {{\n    \
+             return Effect.succeed({{ ok: true as const }});\n  \
+           }}\n\
+         }}\n\n\
+         @Module({{\n  \
+           name: \"{slug}\",\n  \
+           tags: [\"type:feature\"],\n  \
+           controllers: [{pascal}Controller],\n  \
+           providers: [{pascal}Service],\n\
+         }})\n\
+         export class {pascal}Module {{}}\n"
+    );
     let index_ts = format!(
-        "export {{ {pascal}Controller }} from \"./controller\";\n\
+        "export {{ {pascal}Controller, {pascal}Module }} from \"./controller\";\n\
          export {{ {pascal}Service, type {pascal}Item }} from \"./service\";\n"
     );
 
@@ -143,11 +162,32 @@ pub fn scaffold_pgmq_job_slice(project_root: &Path, job_name: &str) -> Result<Ve
         .map_err(|e| format!("failed to create '{}': {e}", job_dir.display()))?;
 
     let handler_ts = format!(
-        "export interface {pascal}JobPayload {{\n  readonly tenantId: string;\n  readonly correlationId: string;\n}}\n\n\
+        "import {{ Effect }} from \"effect\";\n\
+         import {{ Job }} from \"@supacloud/app/core\";\n\
+         import {{ Type }} from \"typebox\";\n\n\
+         export const {pascal}JobInput = Type.Object({{\n  \
+           tenantId: Type.String({{ minLength: 1 }}),\n  \
+           correlationId: Type.String({{ minLength: 1 }}),\n\
+         }});\n\n\
+         export interface {pascal}JobPayload {{\n  \
+           readonly tenantId: string;\n  \
+           readonly correlationId: string;\n\
+         }}\n\n\
          export const {queue_name}_QUEUE = \"{queue_name}\" as const;\n\n\
-         export async function handle{pascal}Job(payload: {pascal}JobPayload): Promise<{{ readonly processed: true }}> {{\n  \
-           if (!payload.tenantId) throw new Error(\"Missing tenantId\");\n  \
-           return {{ processed: true }};\n\
+         @Job({{\n  \
+           name: \"{queue_name}.process\",\n  \
+           queue: {queue_name}_QUEUE,\n  \
+           mode: \"pgmq\",\n  \
+           idempotency: \"required\",\n  \
+           maxAttempts: 3,\n  \
+           timeoutSec: 60,\n  \
+           input: {pascal}JobInput,\n\
+         }})\n\
+         export class {pascal}Job {{\n  \
+           handle(payload: {pascal}JobPayload): Effect.Effect<{{ readonly processed: true }}, never, never> {{\n    \
+             void payload;\n    \
+             return Effect.succeed({{ processed: true as const }});\n  \
+           }}\n\
          }}\n"
     );
     let p = job_dir.join("handler.ts");

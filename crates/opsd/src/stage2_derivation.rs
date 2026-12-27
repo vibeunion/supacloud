@@ -5,7 +5,7 @@
 use crate::application_release::VerifiedExecutableObject;
 use crate::frontend_release::{canonical_json, sha256_hex};
 use crate::stage2_derivation_scanner::{
-    strip_js_comments_and_string_payloads, strip_js_comments_preserving_strings,
+    extract_static_js_specifiers_and_check_indirect_codegen, strip_js_comments_and_string_payloads,
 };
 use crate::tar_zst::is_lower_hex_sha256;
 use regex::Regex;
@@ -173,12 +173,6 @@ static IMPORT_META_REQUIRE_DYNAMIC_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DLOPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bdlopen\s*\(").expect("dlopen regex"));
-static STATIC_SPECIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?:\bfrom\s*|\bimport\s*|\b(?:__require|require)\s*\(\s*|\bimport\.meta\.require\s*\(\s*)(["'])([^"'\r\n]+)(["'])"#,
-    )
-    .expect("specifier regex")
-});
 static FALLBACK_BOUNDARY_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?:^|[,{\s])(?:body|params|query|headers|cookie|response|ndjson|sse|input|output)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)",
@@ -272,12 +266,10 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
         return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
     }
 
-    let comment_free = strip_js_comments_preserving_strings(source);
-    for caps in STATIC_SPECIFIER_RE.captures_iter(&comment_free) {
-        let open_q = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let spec = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-        let close_q = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-        if open_q != close_q || spec.is_empty() {
+    let specifiers = extract_static_js_specifiers_and_check_indirect_codegen(source)
+        .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
+    for spec in specifiers {
+        if spec.is_empty() {
             continue;
         }
         let lower = spec.to_ascii_lowercase();
@@ -287,7 +279,7 @@ pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
         ) || lower.ends_with(".node")
             || lower.contains(".node?")
             || lower.contains(".node#")
-            || !is_allowed_runtime_builtin(spec)
+            || !is_allowed_runtime_builtin(&spec)
         {
             return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
         }
