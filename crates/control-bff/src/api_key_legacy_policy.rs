@@ -231,15 +231,21 @@ fn upsert_tenant_env_legacy_flag(
     publishable_key: Option<&str>,
     secret_key: Option<&str>,
 ) -> Result<(), String> {
-    if !supacloud_contracts::is_operational_project_ref(project_ref) || !tenants_dir.exists() {
+    if !supacloud_contracts::is_operational_project_ref(project_ref) {
         return Ok(());
     }
-    let env_path = tenants_dir.join(format!("{project_ref}.env"));
-    if !env_path.exists() {
+    let filename = format!("{project_ref}.env");
+    let Some(bytes) = supacloud_fs_authority::read_confined_regular(
+        tenants_dir,
+        std::path::Path::new(""),
+        &filename,
+    )
+    .map_err(|e| format!("failed to read tenant env: {e}"))?
+    else {
         return Ok(());
-    }
-    let existing = std::fs::read_to_string(&env_path)
-        .map_err(|e| format!("failed to read tenant env {}: {e}", env_path.display()))?;
+    };
+    let existing =
+        std::str::from_utf8(&bytes).map_err(|_| "invalid tenant env encoding".to_owned())?;
     let flag_val = if enabled { "true" } else { "false" };
     let mut updated_lines = Vec::new();
     let mut replaced = false;
@@ -286,16 +292,13 @@ fn upsert_tenant_env_legacy_flag(
     let mut new_content = updated_lines.join("\n");
     new_content.push('\n');
 
-    let tmp_path = tenants_dir.join(format!(".{project_ref}.env.legacy-policy.tmp"));
-    std::fs::write(&tmp_path, new_content.as_bytes())
-        .map_err(|e| format!("failed to write temp tenant env: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp_path, &env_path)
-        .map_err(|e| format!("failed to atomically replace tenant env: {e}"))?;
+    supacloud_fs_authority::atomic_write_durable(
+        tenants_dir,
+        &filename,
+        new_content.as_bytes(),
+        0o600,
+    )
+    .map_err(|e| format!("failed to atomically replace tenant env: {e}"))?;
     Ok(())
 }
 
@@ -379,7 +382,7 @@ async fn persist_legacy_api_keys_enabled(
             )
         })?;
         let patch = json!({ "legacy_api_keys_enabled": enabled });
-        client
+        let updated = client
             .execute(
                 "UPDATE public.projects
                  SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb,
@@ -395,6 +398,13 @@ async fn persist_legacy_api_keys_enabled(
                     format!("failed to persist legacy API key policy: {e}"),
                 )
             })?;
+        if updated != 1 {
+            return Err(json_error(
+                StatusCode::NOT_FOUND,
+                "404",
+                "Project not found",
+            ));
+        }
     }
 
     // 2. Atomically update tenant `.env` on disk (rolling back DB flag if disk write fails).
