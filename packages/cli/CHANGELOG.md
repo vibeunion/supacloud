@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.161.3](https://github.com/vibeunion/supacloud/compare/cli-v0.161.2...cli-v0.161.3) (2026-12-27)
+
+
+### Elegance & Refactoring
+
+* **rust,cli,contracts,compiler,opsd:** converge Rust-TS boundaries, CLI routing, and golden contract vectors ([#3606](https://github.com/vibeunion/supacloud/issues/3606)) ([012e5dc](https://github.com/vibeunion/supacloud/commit/012e5dcb8e5d019ce4c4a35f1248ec31d4dd4f43))
+
 ## [0.161.2](https://github.com/vibeunion/supacloud/compare/cli-v0.161.1...cli-v0.161.2) (2026-12-27)
 
 
