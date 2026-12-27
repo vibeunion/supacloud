@@ -607,15 +607,6 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
             env_u32("AI_GATEWAY_PROXY_TIMEOUT_MS", 600_000),
         ) / 1000)
             .max(1) as u64,
-        legacy_x_project_ref_enabled: std::env::var("SUPACLOUD_LEGACY_X_PROJECT_REF_ENABLED")
-            .ok()
-            .map(|s| {
-                !matches!(
-                    s.trim().to_ascii_lowercase().as_str(),
-                    "false" | "0" | "no" | "off"
-                )
-            })
-            .unwrap_or(true),
     }
 }
 

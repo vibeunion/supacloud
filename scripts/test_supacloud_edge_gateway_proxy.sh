@@ -78,7 +78,7 @@ export default {
     return new Response([
       requestUrl.pathname,
       request.headers.get("host"),
-      request.headers.get("x-project-ref"),
+      request.headers.get("x-supacloud-project-ref"),
       request.headers.get("x-forwarded-host"),
       request.headers.get("x-forwarded-proto"),
       requestBody,
@@ -146,7 +146,7 @@ upstream = "edge_runtime"
 plugins = ["supauth_compat"]
 proxy_set_headers = [
   "Host: auth.edge.test",
-  "X-Project-Ref: $PROJECT_REF",
+  "x-supacloud-project-ref: $PROJECT_REF",
   "X-Forwarded-Host: auth.edge.test",
   "X-Forwarded-Proto: \$scheme",
 ]

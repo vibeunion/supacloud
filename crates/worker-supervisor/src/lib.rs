@@ -1233,7 +1233,6 @@ mod tests {
                 let uri = req.uri().to_string();
                 let proj = headers
                     .get("x-supacloud-project-ref")
-                    .or_else(|| headers.get("x-project-ref"))
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_owned();

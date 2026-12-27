@@ -958,7 +958,6 @@ async fn execute_claimed_task(
         .request(req_method, &target)
         .header("x-supacloud-worker-token", worker_token)
         .header("x-supacloud-project-ref", &worker.project_ref)
-        .header("x-project-ref", &worker.project_ref)
         .header("x-supacloud-background-task", "true")
         .header("x-supacloud-task-id", task_id);
 

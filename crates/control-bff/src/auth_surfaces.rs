@@ -412,8 +412,7 @@ pub async fn generate_auth_link(
     }
     let mut forward_headers = headers.clone();
     if let Ok(hv) = axum::http::HeaderValue::from_str(&project_ref) {
-        forward_headers.insert("x-supacloud-project-ref", hv.clone());
-        forward_headers.insert("x-project-ref", hv);
+        forward_headers.insert("x-supacloud-project-ref", hv);
     }
     let upstream_resp = crate::auth_and_dataplane_compat::proxy_data_gateway_streaming(
         &state,

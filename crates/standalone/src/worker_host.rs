@@ -488,7 +488,6 @@ async fn dispatch_function(
         .request(req_method, &target)
         .header("x-supacloud-worker-token", worker_token)
         .header("x-supacloud-project-ref", &state.project_ref)
-        .header("x-project-ref", &state.project_ref)
         .header("x-supacloud-role", &cred.role);
 
     for (k, v) in &headers {
@@ -674,8 +673,7 @@ async fn studio_proxy(
         .http
         .request(req_method, &target)
         .header("x-supacloud-worker-token", worker_token)
-        .header("x-supacloud-project-ref", &state.project_ref)
-        .header("x-project-ref", &state.project_ref);
+        .header("x-supacloud-project-ref", &state.project_ref);
     for (k, v) in &headers {
         let name = k.as_str();
         if name.eq_ignore_ascii_case("host")

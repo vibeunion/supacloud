@@ -337,7 +337,6 @@ async fn api_broadcast(
 fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-supacloud-project-ref")
-        .or_else(|| headers.get("x-project-ref"))
         .or_else(|| headers.get("x-supabase-project"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
@@ -1370,7 +1369,7 @@ mod tests {
         assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
 
         headers.insert("x-project-ref", "legacy-proj".parse().unwrap());
-        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-proj"));
+        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
 
         headers.insert("x-supacloud-project-ref", "canonical-proj".parse().unwrap());
         assert_eq!(

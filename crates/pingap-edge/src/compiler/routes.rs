@@ -226,7 +226,6 @@ pub(super) fn compile_custom_gateway_route(
         explicit_host.map_or("$host", String::as_str),
         project_ref,
         "$host",
-        world.env.legacy_x_project_ref_enabled,
     );
     for (k, v) in &normalized_headers {
         if !k.eq_ignore_ascii_case("host") {
@@ -295,11 +294,7 @@ pub(super) fn compile_custom_gateway_route(
     }
 }
 
-pub(super) fn compile_frontend_site(
-    b: &mut ConfigBuilder,
-    site: &FrontendSiteSpec,
-    legacy_x_project_ref_enabled: bool,
-) {
+pub(super) fn compile_frontend_site(b: &mut ConfigBuilder, site: &FrontendSiteSpec) {
     let hosts = b.record_hosts(&site.hosts);
     if hosts.is_empty() {
         return;
@@ -354,7 +349,6 @@ pub(super) fn compile_frontend_site(
                     "$host",
                     &site.project_ref,
                     "$host",
-                    legacy_x_project_ref_enabled,
                 )),
                 enable_reverse_proxy_headers: Some(true),
                 weight: Some(20_000),

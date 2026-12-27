@@ -128,7 +128,6 @@ impl AuthAdmin {
         headers.remove("apikey");
         headers.remove("x-supacloud-role");
         let project = HeaderValue::from_str(&project).map_err(|_| StatusCode::BAD_REQUEST)?;
-        headers.insert("x-project-ref", project.clone());
         headers.insert("x-supacloud-project-ref", project);
         Ok(port)
     }

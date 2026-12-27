@@ -769,15 +769,13 @@ pub async fn delete_edge_function(
 }
 
 fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
-    for name in ["x-supacloud-project-ref", "x-project-ref"] {
-        if let Some(explicit) = headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(explicit.to_owned());
-        }
+    if let Some(explicit) = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit.to_owned());
     }
     let host = headers.get("host").and_then(|v| v.to_str().ok())?;
     let hostname = host.split(':').next().unwrap_or(host).trim();
@@ -1128,9 +1126,7 @@ async fn forward_dataplane_to_gateway(
         req = req.header(k, v);
     }
     if let Some(project_ref) = project_ref {
-        req = req
-            .header("x-supacloud-project-ref", &project_ref)
-            .header("x-project-ref", project_ref);
+        req = req.header("x-supacloud-project-ref", project_ref);
     }
     for (name, value) in extra_headers {
         req = req.header(name.as_str(), value.as_str());
@@ -1312,10 +1308,7 @@ mod tests {
             "x-project-ref",
             HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
         );
-        assert_eq!(
-            compat_project_ref(&headers).as_deref(),
-            Some("vxmnblbzsxzutzrjntyu")
-        );
+        assert_eq!(compat_project_ref(&headers), None);
 
         headers.insert(
             "x-supacloud-project-ref",
@@ -1623,7 +1616,7 @@ mod tests {
         // 4. Bare /functions/v1/* on Management HTTP fails closed (404 MANAGEMENT_FUNCTIONS_PREFIX_RETIRED).
         let mut fn_headers = headers;
         fn_headers.insert(
-            "x-project-ref",
+            "x-supacloud-project-ref",
             HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
         );
         let retired_fn = proxy_dataplane_compat(

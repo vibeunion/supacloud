@@ -281,7 +281,7 @@ async fn round2_dynamic_release_background_routes_idempotency_gotrue_port_and_re
             Json(json!({
                 "gotrue": "tenant-local",
                 "apikey": headers.get("apikey").and_then(|v| v.to_str().ok()).unwrap_or(""),
-                "project": headers.get("x-project-ref").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                "project": headers.get("x-supacloud-project-ref").and_then(|v| v.to_str().ok()).unwrap_or(""),
             }))
         }),
     );

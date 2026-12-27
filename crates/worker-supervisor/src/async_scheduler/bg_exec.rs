@@ -506,7 +506,6 @@ impl AsyncSchedulerRuntime {
 
         req = req
             .header("x-supacloud-project-ref", &task.project_ref)
-            .header("x-project-ref", &task.project_ref)
             .header("x-supacloud-task-id", &task.id_str)
             .header("x-supacloud-background", "true")
             .header("x-supacloud-attempt", task.attempt.to_string())

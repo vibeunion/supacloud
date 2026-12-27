@@ -473,11 +473,7 @@ fn resolve_realtime_api_key_owner(
 }
 
 fn resolve_realtime_explicit_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
-    for name in [
-        "x-supacloud-project-ref",
-        "x-project-ref",
-        "x-supabase-project",
-    ] {
+    for name in ["x-supacloud-project-ref", "x-supabase-project"] {
         if let Some(val) = headers
             .get(name)
             .and_then(|v| v.to_str().ok())
@@ -742,8 +738,7 @@ pub async fn get_realtime_v1_bridge(
         if let Ok(hv) = http::HeaderValue::from_str(pref) {
             req_builder
                 .headers_mut()
-                .insert("x-supacloud-project-ref", hv.clone());
-            req_builder.headers_mut().insert("x-project-ref", hv);
+                .insert("x-supacloud-project-ref", hv);
         }
         let tenant_host = build_realtime_tenant_host(pref, &state.config.base_domain);
         if let Ok(hv) = http::HeaderValue::from_str(&tenant_host) {
@@ -1010,9 +1005,7 @@ pub async fn proxy_realtime_v1_api(
         outbound = outbound.header(k, v);
     }
     if let Some(ref pref) = project_ref {
-        outbound = outbound
-            .header("x-supacloud-project-ref", pref)
-            .header("x-project-ref", pref);
+        outbound = outbound.header("x-supacloud-project-ref", pref);
     }
     if let Some(ref ctrl_tok) = state.config.realtime_control_token {
         outbound = outbound
