@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
 use supacloud_runtime_core::security::{
-    decrypt_secret_dual_with_gate, encrypt_secret_envelope_v2, is_encrypted_secret,
+    decrypt_secret_envelope_v2_only, encrypt_secret_envelope_v2, is_encrypted_secret,
     previous_secrets_encryption_key_from_env,
 };
 use tokio::sync::Semaphore;
 
-/// Port for resolving secret references (`enc:v2:...`, legacy `enc:v1:...`, `env:VAR`,
-/// `secret:name`, or platform vault/KMS references) without storing plaintext secrets on disk.
+/// Port for resolving secret references (`enc:v2:...`, `env:VAR`, `secret:name`, or platform
+/// vault/KMS references) without storing plaintext secrets on disk.
 pub trait SecretResolver: Send + Sync {
     fn resolve(&self, project_ref: &str, raw_or_ref: &str) -> Result<String, String>;
 
@@ -22,8 +22,8 @@ pub trait SecretResolver: Send + Sync {
 }
 
 /// Default platform secret resolver backed by `supacloud-runtime-core::security`
-/// (`enc:v2:` KMS envelopes with gated `enc:v1:` dual-read fallback) plus `env:` and
-/// in-memory secret map support.
+/// (`enc:v2:` KMS envelopes with key-rotation support; retired `enc:v1:` fails closed)
+/// plus `env:` and in-memory secret map support.
 #[derive(Debug, Clone, Default)]
 pub struct DefaultSecretResolver {
     encryption_key: Option<String>,
@@ -110,14 +110,8 @@ impl SecretResolver for DefaultSecretResolver {
                 .previous_encryption_key
                 .clone()
                 .or_else(previous_secrets_encryption_key_from_env);
-            return decrypt_secret_dual_with_gate(
-                trimmed,
-                key,
-                prev.as_deref(),
-                None,
-                "ai_gateway",
-            )
-            .map_err(|e| format!("failed to decrypt secret: {e}"));
+            return decrypt_secret_envelope_v2_only(trimmed, key, prev.as_deref(), None)
+                .map_err(|e| format!("failed to decrypt secret: {e}"));
         }
         Ok(trimmed.to_owned())
     }
@@ -320,7 +314,7 @@ mod tests {
     use super::*;
     use parking_lot::Mutex;
     use supacloud_runtime_core::security::{
-        decrypt_secret_dual_with_gate_and_flag, encrypt_secret_v1, SecretCryptoError, ENC_V2_PREFIX,
+        encrypt_envelope_v2_local, encrypt_secret_v1, ENC_V2_PREFIX,
     };
 
     struct RecordingSink {
@@ -380,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn default_secret_resolver_emits_v2_and_dual_reads_legacy_v1_with_rotation() {
+    fn default_secret_resolver_emits_v2_supports_rotation_and_rejects_retired_v1() {
         let active_key = "0123456789abcdef0123456789abcdef";
         let prev_key = "fedcba9876543210fedcba9876543210";
         let resolver = DefaultSecretResolver::default()
@@ -398,25 +392,21 @@ mod tests {
         let resolved = resolver.resolve("proj-a", &protected).expect("decrypt v2");
         assert_eq!(resolved, "sk-plaintext-live");
 
-        // Legacy enc:v1: encrypted under previous key still resolves cleanly while v1 is enabled.
-        let legacy_v1 = encrypt_secret_v1("sk-legacy-v1-upstream", prev_key).expect("v1");
+        let rotated_v2 =
+            encrypt_envelope_v2_local("sk-rotated-v2-upstream", prev_key, "local-primary", 1, None)
+                .expect("v2 prev");
         assert_eq!(
             resolver
-                .resolve("proj-a", &legacy_v1)
-                .expect("dual-read v1"),
-            "sk-legacy-v1-upstream"
+                .resolve("proj-a", &rotated_v2)
+                .expect("decrypt rotated v2"),
+            "sk-rotated-v2-upstream"
         );
-        assert!(matches!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &legacy_v1,
-                active_key,
-                Some(prev_key),
-                None,
-                "ai_gateway",
-                false
-            ),
-            Err(SecretCryptoError::LegacyV1Retired)
-        ));
+
+        let legacy_v1 = encrypt_secret_v1("sk-legacy-v1-upstream", prev_key).expect("v1");
+        let err = resolver
+            .resolve("proj-a", &legacy_v1)
+            .expect_err("retired v1 must fail closed");
+        assert!(err.contains("retired"), "unexpected error: {err}");
 
         let from_ref = resolver
             .resolve("proj-a", "secret:openai_key")

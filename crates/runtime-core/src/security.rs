@@ -9,7 +9,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -402,7 +401,7 @@ pub enum SecretCryptoError {
     KeyTooShort,
     #[error("Secret encryption key is not configured")]
     KeyNotConfigured,
-    #[error("Legacy enc:v1 secret envelope decryption is retired (SUPACLOUD_LEGACY_SECRET_ENVELOPE_V1_ENABLED=false)")]
+    #[error("Legacy enc:v1 secret envelope decryption is retired; run supacloud-platformd migrate-secret-envelopes --apply or init-db")]
     LegacyV1Retired,
     #[error("Malformed encrypted secret payload: {0}")]
     MalformedPayload(&'static str),
@@ -414,40 +413,6 @@ pub enum SecretCryptoError {
     DecryptFailed,
     #[error("External KMS unwrap failed: {0}")]
     ExternalKmsFailed(String),
-}
-
-static SECRET_ENVELOPE_V1_DECRYPTS_TOTAL: AtomicU64 = AtomicU64::new(0);
-
-pub fn secret_envelope_v1_decrypts_total() -> u64 {
-    SECRET_ENVELOPE_V1_DECRYPTS_TOTAL.load(Ordering::Relaxed)
-}
-
-pub fn record_secret_envelope_v1_decrypt(component: &'static str) {
-    SECRET_ENVELOPE_V1_DECRYPTS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    metrics::counter!(
-        "supacloud_secret_envelope_v1_decrypts_total",
-        "component" => component
-    )
-    .increment(1);
-}
-
-pub fn parse_legacy_secret_envelope_v1_enabled(raw: Option<&str>) -> bool {
-    match raw.map(str::trim) {
-        Some(v)
-            if matches!(
-                v.to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            ) =>
-        {
-            false
-        }
-        _ => true,
-    }
-}
-
-pub fn legacy_secret_envelope_v1_enabled() -> bool {
-    let raw = std::env::var("SUPACLOUD_LEGACY_SECRET_ENVELOPE_V1_ENABLED").ok();
-    parse_legacy_secret_envelope_v1_enabled(raw.as_deref())
 }
 
 pub fn previous_secrets_encryption_key_from_env() -> Option<String> {
@@ -768,13 +733,14 @@ pub fn encrypt_secret_envelope_v2(
     encrypt_envelope_v2_local(plaintext, &master, &kid, ver, ctx)
 }
 
-pub fn decrypt_secret_dual_with_gate_and_flag(
+/// Runtime secret envelope decryptor accepting `enc:v2:` KMS envelopes (with optional
+/// `legacy_key` fallback for key rotation) and plaintext passthrough.
+/// Unconditionally rejects retired `enc:v1:` ciphertexts with [`SecretCryptoError::LegacyV1Retired`].
+pub fn decrypt_secret_envelope_v2_only(
     ciphertext: &str,
     active_key: &str,
     legacy_key: Option<&str>,
     expected_ctx: Option<&EnvelopeContext>,
-    component: &'static str,
-    v1_enabled: bool,
 ) -> Result<String, SecretCryptoError> {
     if ciphertext.starts_with(ENC_V2_PREFIX) {
         let ring = local_kms_keyring_from_env(active_key);
@@ -797,43 +763,9 @@ pub fn decrypt_secret_dual_with_gate_and_flag(
         }
     }
     if ciphertext.starts_with(ENC_V1_PREFIX) {
-        if !v1_enabled {
-            return Err(SecretCryptoError::LegacyV1Retired);
-        }
-        match decrypt_secret_v1(ciphertext, active_key.trim()) {
-            Ok(plain) => {
-                record_secret_envelope_v1_decrypt(component);
-                return Ok(plain);
-            }
-            Err(primary_err) => {
-                if let Some(legacy) = legacy_key.map(str::trim).filter(|k| k.len() >= 32) {
-                    if let Ok(plain) = decrypt_secret_v1(ciphertext, legacy) {
-                        record_secret_envelope_v1_decrypt(component);
-                        return Ok(plain);
-                    }
-                }
-                return Err(primary_err);
-            }
-        }
+        return Err(SecretCryptoError::LegacyV1Retired);
     }
     Ok(ciphertext.to_owned())
-}
-
-pub fn decrypt_secret_dual_with_gate(
-    ciphertext: &str,
-    active_key: &str,
-    legacy_key: Option<&str>,
-    expected_ctx: Option<&EnvelopeContext>,
-    component: &'static str,
-) -> Result<String, SecretCryptoError> {
-    decrypt_secret_dual_with_gate_and_flag(
-        ciphertext,
-        active_key,
-        legacy_key,
-        expected_ctx,
-        component,
-        legacy_secret_envelope_v1_enabled(),
-    )
 }
 
 pub fn sign_webhook_hmac_sha256(secret: &str, timestamp_sec: i64, raw_body: &str) -> String {
@@ -851,20 +783,7 @@ mod tests {
     const LEGACY_KEY: &str = "fedcba9876543210fedcba9876543210-legacy";
 
     #[test]
-    fn parses_legacy_v1_kill_switch_values() {
-        assert!(parse_legacy_secret_envelope_v1_enabled(None));
-        assert!(parse_legacy_secret_envelope_v1_enabled(Some("")));
-        assert!(parse_legacy_secret_envelope_v1_enabled(Some("true")));
-        assert!(parse_legacy_secret_envelope_v1_enabled(Some("1")));
-        assert!(!parse_legacy_secret_envelope_v1_enabled(Some("false")));
-        assert!(!parse_legacy_secret_envelope_v1_enabled(Some("FALSE")));
-        assert!(!parse_legacy_secret_envelope_v1_enabled(Some("0")));
-        assert!(!parse_legacy_secret_envelope_v1_enabled(Some("off")));
-        assert!(!parse_legacy_secret_envelope_v1_enabled(Some("no")));
-    }
-
-    #[test]
-    fn dual_read_handles_v2_aad_rotation_and_gated_v1_telemetry() {
+    fn v2_only_runtime_decryptor_supports_aad_and_rotation_while_rejecting_v1() {
         let ctx = EnvelopeContext {
             project_ref: Some("proj_sec2".to_owned()),
             scope: Some("webhook".to_owned()),
@@ -876,70 +795,44 @@ mod tests {
         assert!(v2_ct.starts_with(ENC_V2_PREFIX));
 
         assert_eq!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v2_ct,
-                ACTIVE_KEY,
-                None,
-                Some(&ctx),
-                "runtime_core_test",
-                false
-            )
-            .unwrap(),
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, Some(&ctx)).unwrap(),
             "whsec_v2_payload"
         );
         assert_eq!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v2_ct,
-                ACTIVE_KEY,
-                None,
-                None,
-                "runtime_core_test",
-                false
-            )
-            .unwrap(),
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, None).unwrap(),
             "whsec_v2_payload"
         );
+
+        let rotated_v2 = encrypt_envelope_v2_local(
+            "whsec_rotated_v2_payload",
+            LEGACY_KEY,
+            "local-primary",
+            1,
+            Some(&ctx),
+        )
+        .expect("v2 legacy encrypt");
+        assert_eq!(
+            decrypt_secret_envelope_v2_only(&rotated_v2, ACTIVE_KEY, Some(LEGACY_KEY), Some(&ctx),)
+                .unwrap(),
+            "whsec_rotated_v2_payload"
+        );
+
         let wrong_ctx = EnvelopeContext {
             project_ref: Some("proj_other".to_owned()),
             ..ctx.clone()
         };
         assert!(matches!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v2_ct,
-                ACTIVE_KEY,
-                None,
-                Some(&wrong_ctx),
-                "runtime_core_test",
-                true
-            ),
+            decrypt_secret_envelope_v2_only(&v2_ct, ACTIVE_KEY, None, Some(&wrong_ctx)),
             Err(SecretCryptoError::ContextMismatch)
         ));
 
         let v1_ct = encrypt_secret_v1("legacy_v1_secret", LEGACY_KEY).expect("v1 encrypt");
-        let before = secret_envelope_v1_decrypts_total();
         assert_eq!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v1_ct,
-                ACTIVE_KEY,
-                Some(LEGACY_KEY),
-                None,
-                "runtime_core_test",
-                true
-            )
-            .unwrap(),
+            decrypt_secret_v1(&v1_ct, LEGACY_KEY).unwrap(),
             "legacy_v1_secret"
         );
-        assert!(secret_envelope_v1_decrypts_total() > before);
-
         assert!(matches!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v1_ct,
-                ACTIVE_KEY,
-                Some(LEGACY_KEY),
-                None,
-                "runtime_core_test",
-                false
-            ),
+            decrypt_secret_envelope_v2_only(&v1_ct, ACTIVE_KEY, Some(LEGACY_KEY), None),
             Err(SecretCryptoError::LegacyV1Retired)
         ));
     }

@@ -4,8 +4,8 @@
 //!
 //! Provides 100% hosted contract parity with `supacloud-data-gateway` (`202 Accepted`,
 //! `x-supacloud-task-id`, `idempotency-key` deduplication, `SECRETS_ENCRYPTION_KEY`
-//! `enc:v2:` KMS envelope protection with gated `enc:v1:` dual-read) and
-//! `supacloud-worker-supervisor` (exponential backoff retries + scheduled cron dispatch).
+//! `enc:v2:` KMS envelope protection) and `supacloud-worker-supervisor` (exponential
+//! backoff retries + scheduled cron dispatch).
 
 use crate::project_state::ResolvedStandaloneCredential;
 use crate::worker_host::WorkerHostState;
@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_runtime_core::proxy_stream::sanitize_proxy_request_headers;
 use supacloud_runtime_core::security::{
-    decrypt_secret_dual_with_gate, encrypt_secret_envelope_v2, is_encrypted_secret,
+    decrypt_secret_envelope_v2_only, encrypt_secret_envelope_v2, is_encrypted_secret,
     previous_secrets_encryption_key_from_env,
 };
 use tokio::sync::Notify;
@@ -1011,7 +1011,7 @@ fn resolve_bg_task_auth_value(
             "encrypted background task credential requires SECRETS_ENCRYPTION_KEY".to_owned(),
         );
     };
-    decrypt_secret_dual_with_gate(val, k, prev_key, None, "standalone_bg_tasks")
+    decrypt_secret_envelope_v2_only(val, k, prev_key, None)
         .map_err(|e| format!("failed to decrypt background task credential: {e}"))
 }
 
@@ -1025,12 +1025,10 @@ pub fn legacy_unauthenticated_slugs(project_dir: &Path, functions_dir: &Path) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use supacloud_runtime_core::security::{
-        decrypt_secret_dual_with_gate_and_flag, encrypt_secret_v1, SecretCryptoError, ENC_V2_PREFIX,
-    };
+    use supacloud_runtime_core::security::{encrypt_secret_v1, ENC_V2_PREFIX};
 
     #[test]
-    fn bg_task_auth_envelope_emits_v2_dual_reads_v1_and_enforces_kill_switch() {
+    fn bg_task_auth_envelope_emits_v2_supports_rotation_and_rejects_retired_v1() {
         let key = "0123456789abcdef0123456789abcdef-standalone";
         let prev = "fedcba9876543210fedcba9876543210-standalone";
 
@@ -1041,22 +1039,14 @@ mod tests {
             "Bearer eyJ.v2.token"
         );
 
-        let v1_rot = encrypt_secret_v1("sb_secret_legacy_bg", prev).unwrap();
+        let v2_rot = protect_bg_task_auth_value("sb_secret_rotated_bg", Some(prev));
         assert_eq!(
-            resolve_bg_task_auth_value(&v1_rot, Some(key), Some(prev)).unwrap(),
-            "sb_secret_legacy_bg"
+            resolve_bg_task_auth_value(&v2_rot, Some(key), Some(prev)).unwrap(),
+            "sb_secret_rotated_bg"
         );
-        assert!(matches!(
-            decrypt_secret_dual_with_gate_and_flag(
-                &v1_rot,
-                key,
-                Some(prev),
-                None,
-                "standalone_bg_tasks",
-                false
-            ),
-            Err(SecretCryptoError::LegacyV1Retired)
-        ));
+
+        let v1_retired = encrypt_secret_v1("sb_secret_legacy_bg", prev).unwrap();
+        assert!(resolve_bg_task_auth_value(&v1_retired, Some(key), Some(prev)).is_err());
     }
 
     #[test]

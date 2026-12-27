@@ -432,17 +432,11 @@ mod tests {
             "Bearer plain-jwt"
         );
 
-        // enc:v1 round-trip ([iv(12) | tag(16) | ciphertext(N)]) + retirement kill-switch
+        // Retired enc:v1 fails closed at runtime while decrypt_secret_v1 stays available for one-shot migration
         let ct_v1 = encrypt_secret_v1("whsec_live_test_secret_123", v1_key).unwrap();
         assert!(ct_v1.starts_with("enc:v1:"));
-        assert_eq!(
-            decryptor.decrypt_if_needed(&ct_v1, None).await.unwrap(),
-            "whsec_live_test_secret_123"
-        );
         assert!(matches!(
-            decryptor
-                .decrypt_if_needed_with_v1_flag(&ct_v1, None, false)
-                .await,
+            decryptor.decrypt_if_needed(&ct_v1, None).await,
             Err(SecretCryptoError::LegacyV1Retired)
         ));
 
@@ -489,10 +483,14 @@ mod tests {
             Err(SecretCryptoError::ContextMismatch)
         ));
 
-        // Exact cross-language Node/Bun crypto vectors (AES-256-GCM [iv|tag|ct] + HKDF-SHA256 + sorted JSON AAD)
+        // Exact cross-language Node/Bun crypto vectors (runtime rejects retired v1; v2 envelope decrypts cleanly)
         let node_v1 = "enc:v1:AAECAwQFBgcICQoLKqzrmGQBx9IuhXpkJLqvaenesKVbJUcJPFi1_6FhSY81H5cgzB0";
+        assert!(matches!(
+            decryptor.decrypt_if_needed(node_v1, None).await,
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
         assert_eq!(
-            decryptor.decrypt_if_needed(node_v1, None).await.unwrap(),
+            supacloud_runtime_core::security::decrypt_secret_v1(node_v1, v1_key).unwrap(),
             "node-v1-secret-payload"
         );
         let node_v2 = "enc:v2:eyJ2IjoyLCJhbGciOiJhZXMtMjU2LWdjbSIsImtpZCI6ImxvY2FsLXByaW1hcnkiLCJ2ZXIiOjEsInByb3ZpZGVyIjoibG9jYWwiLCJlZGVrIjoiQUFFQ0F3UUZCZ2NJQ1FvTEgtcVpNTjlkdWJhNGEzQWdUV2w3S2ZwRHp6R0JQT0lscm9PMkxGNlpkeF90N0pnV1ZOTlhNc05YTmtvQ3FxZVoiLCJhYWQiOiJ7XCJuYW1lXCI6XCJ3ZWJob29rX3NpZ25pbmdfc2VjcmV0X2FiY1wiLFwicHJvamVjdFJlZlwiOlwidnhtbmJsYnpzeHp1dHpyam50eXVcIixcInNjb3BlXCI6XCJ3ZWJob29rXCJ9In0.AAECAwQFBgcICQoL3QwOX9ywdVBClSapAC9EDnbujRUwf-tkEtyT-Y43HJ_MT9PtagcD";
