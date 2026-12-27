@@ -32,8 +32,8 @@ use supacloud_ops_tooling::{
     backup_acceptance, branch_clone, control_plane_safety, doctor_health, fault_drill,
     host_install_upgrade, host_maintenance_cli, infra_cli, linux_acceptance, offline_bundle,
     offline_bundle_verify, pg_major_upgrade, pigsty_hba, production_gates, realtime_slot_isolation,
-    release_manifest, self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl,
-    upgrade_lock, worker_acceptance,
+    release_manifest, secret_envelope_migration, self_host_env, sigstore_bundle,
+    single_node_acceptance, supacloudctl, upgrade_lock, worker_acceptance,
 };
 
 fn role_for(personality: DaemonPersonality) -> &'static str {
@@ -459,6 +459,13 @@ fn main() {
             DaemonPersonality::ReconcileRealtimeSchemaPrivileges => {
                 exit_on_err(
                     host_maintenance_cli::run_reconcile_realtime_schema_privileges_cli().await,
+                );
+            }
+            #[cfg(feature = "role-ops-tooling")]
+            DaemonPersonality::MigrateSecretEnvelopes => {
+                exit_on_err(
+                    secret_envelope_migration::run_migrate_secret_envelopes_cli(&forwarded_args)
+                        .await,
                 );
             }
             #[cfg(feature = "role-ops-tooling")]

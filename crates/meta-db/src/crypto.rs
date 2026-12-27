@@ -2,10 +2,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use supacloud_runtime_core::security::{
-    decrypt_envelope_v2_local, decrypt_secret_v1, encrypt_secret_v1, is_encrypted_secret,
-    SecretCryptoError, ENC_V1_PREFIX, ENC_V2_PREFIX,
+    decrypt_secret_dual_with_gate, encrypt_secret_envelope_v2, is_encrypted_secret,
+    SecretCryptoError,
+};
+pub use supacloud_runtime_core::security::{
+    previous_secrets_encryption_key_from_env, EnvelopeContext,
 };
 
 pub const PUBLISHABLE_API_KEY_PREFIX: &str = "sb_publishable_";
@@ -49,8 +51,9 @@ pub fn is_opaque_api_key(key: &str) -> bool {
     key.starts_with(PUBLISHABLE_API_KEY_PREFIX) || key.starts_with(SECRET_API_KEY_PREFIX)
 }
 
-/// Computes the `enc:v1:` key fingerprint matching `secretEncryptionKeyFingerprint` in TypeScript:
-/// `SHA256("supacloud:enc:v1:\0" || encryption_key)`.
+/// Computes the stable secret encryption key fingerprint (`SHA256("supacloud:enc:v1:\0" || encryption_key)`).
+/// The domain separator is intentionally preserved across `enc:v2:` envelope migrations so existing
+/// `secret_encryption_checkpoints` and host `.env` identity locks remain backwards-compatible.
 pub fn secret_encryption_key_fingerprint(
     encryption_key: &str,
 ) -> Result<String, SecretCryptoError> {
@@ -79,60 +82,53 @@ pub fn validate_secrets_encryption_key<'a>(
     Ok(secrets_key)
 }
 
-/// Encrypts `value` as `enc:v1:<base64url(iv || tag || ciphertext)>` unless already `enc:v1:` or `enc:v2:`.
-pub fn encrypt_secret_if_needed(
+/// Encrypts `value` as an `enc:v2:` KMS envelope bound to `ctx` unless already `enc:v1:` or `enc:v2:`.
+pub fn encrypt_secret_with_context_if_needed(
     value: &str,
     encryption_key: &str,
+    ctx: Option<&EnvelopeContext>,
 ) -> Result<String, SecretCryptoError> {
     if is_encrypted_secret(value) {
         return Ok(value.to_owned());
     }
-    encrypt_secret_v1(value, encryption_key)
+    encrypt_secret_envelope_v2(value, encryption_key, ctx)
 }
 
-/// Decrypts an `enc:v1:` or `enc:v2:` secret using `active_key` with optional `legacy_key` fallback.
+/// Encrypts `value` as an `enc:v2:` KMS envelope unless already `enc:v1:` or `enc:v2:`.
+pub fn encrypt_secret_if_needed(
+    value: &str,
+    encryption_key: &str,
+) -> Result<String, SecretCryptoError> {
+    encrypt_secret_with_context_if_needed(value, encryption_key, None)
+}
+
+/// Decrypts an `enc:v2:` or gated `enc:v1:` secret with optional AAD `expected_ctx` and `legacy_key` fallback.
+/// Plaintext values without `enc:v1:` / `enc:v2:` prefixes are returned unchanged.
+pub fn decrypt_secret_with_context_if_needed(
+    value: &str,
+    active_key: &str,
+    legacy_key: Option<&str>,
+    expected_ctx: Option<&EnvelopeContext>,
+) -> Result<String, SecretCryptoError> {
+    decrypt_secret_dual_with_gate(value, active_key, legacy_key, expected_ctx, "meta_db")
+}
+
+/// Decrypts an `enc:v2:` or gated `enc:v1:` secret using `active_key` with optional `legacy_key` fallback.
 /// Plaintext values without `enc:v1:` / `enc:v2:` prefixes are returned unchanged.
 pub fn decrypt_secret_if_needed(
     value: &str,
     active_key: &str,
     legacy_key: Option<&str>,
 ) -> Result<String, SecretCryptoError> {
-    if value.starts_with(ENC_V1_PREFIX) {
-        match decrypt_secret_v1(value, active_key) {
-            Ok(plain) => return Ok(plain),
-            Err(primary_err) => {
-                if let Some(legacy) = legacy_key.filter(|k| k.len() >= 32) {
-                    if let Ok(plain) = decrypt_secret_v1(value, legacy) {
-                        return Ok(plain);
-                    }
-                }
-                return Err(primary_err);
-            }
-        }
-    }
-    if value.starts_with(ENC_V2_PREFIX) {
-        let empty_ring: HashMap<(String, u32), String> = HashMap::new();
-        match decrypt_envelope_v2_local(value, &empty_ring, Some(active_key), None) {
-            Ok(plain) => return Ok(plain),
-            Err(primary_err) => {
-                if let Some(legacy) = legacy_key.filter(|k| k.len() >= 32) {
-                    if let Ok(plain) =
-                        decrypt_envelope_v2_local(value, &empty_ring, Some(legacy), None)
-                    {
-                        return Ok(plain);
-                    }
-                }
-                return Err(primary_err);
-            }
-        }
-    }
-    Ok(value.to_owned())
+    decrypt_secret_with_context_if_needed(value, active_key, legacy_key, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use supacloud_runtime_core::security::{encrypt_envelope_v2_local, EnvelopeContext};
+    use supacloud_runtime_core::security::{
+        decrypt_secret_dual_with_gate_and_flag, encrypt_envelope_v2_local, encrypt_secret_v1,
+    };
 
     const ACTIVE_KEY: &str = "0123456789abcdef0123456789abcdef-active-key";
     const LEGACY_KEY: &str = "fedcba9876543210fedcba9876543210-legacy-key";
@@ -150,26 +146,66 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_v1_and_v2_secrets_with_legacy_fallback() {
-        let encrypted_v1 =
-            encrypt_secret_if_needed("super-secret-db-pass", ACTIVE_KEY).expect("encrypt v1");
-        assert!(encrypted_v1.starts_with("enc:v1:"));
+    fn emits_v2_envelopes_and_dual_reads_v1_and_v2_with_legacy_fallback() {
+        let encrypted_v2 =
+            encrypt_secret_if_needed("super-secret-db-pass", ACTIVE_KEY).expect("encrypt v2");
+        assert!(encrypted_v2.starts_with("enc:v2:"));
         // Idempotent when already encrypted
         assert_eq!(
-            encrypt_secret_if_needed(&encrypted_v1, ACTIVE_KEY).unwrap(),
-            encrypted_v1
+            encrypt_secret_if_needed(&encrypted_v2, ACTIVE_KEY).unwrap(),
+            encrypted_v2
         );
         assert_eq!(
-            decrypt_secret_if_needed(&encrypted_v1, ACTIVE_KEY, None).unwrap(),
+            decrypt_secret_if_needed(&encrypted_v2, ACTIVE_KEY, None).unwrap(),
             "super-secret-db-pass"
         );
 
-        // Legacy v1 fallback
+        // Context-bound control secret round-trip and mismatch enforcement
+        let ctx = EnvelopeContext {
+            project_ref: Some("proj_meta".to_owned()),
+            scope: Some("sms-provider".to_owned()),
+            name: Some("tencent_secret_key".to_owned()),
+            purpose: None,
+        };
+        let bound_v2 =
+            encrypt_secret_with_context_if_needed("sms-secret-123", ACTIVE_KEY, Some(&ctx))
+                .expect("encrypt bound v2");
+        assert!(bound_v2.starts_with("enc:v2:"));
+        assert_eq!(
+            decrypt_secret_with_context_if_needed(&bound_v2, ACTIVE_KEY, None, Some(&ctx)).unwrap(),
+            "sms-secret-123"
+        );
+        let mismatched_ctx = EnvelopeContext {
+            name: Some("other_secret".to_owned()),
+            ..ctx.clone()
+        };
+        assert!(matches!(
+            decrypt_secret_with_context_if_needed(
+                &bound_v2,
+                ACTIVE_KEY,
+                None,
+                Some(&mismatched_ctx)
+            ),
+            Err(SecretCryptoError::ContextMismatch)
+        ));
+
+        // Legacy v1 dual-read fallback + retirement gate
         let legacy_v1 = encrypt_secret_v1("rotated-secret", LEGACY_KEY).unwrap();
         assert_eq!(
             decrypt_secret_if_needed(&legacy_v1, ACTIVE_KEY, Some(LEGACY_KEY)).unwrap(),
             "rotated-secret"
         );
+        assert!(matches!(
+            decrypt_secret_dual_with_gate_and_flag(
+                &legacy_v1,
+                ACTIVE_KEY,
+                Some(LEGACY_KEY),
+                None,
+                "meta_db",
+                false
+            ),
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
 
         // Envelope v2 local + legacy fallback
         let legacy_v2 = encrypt_envelope_v2_local(

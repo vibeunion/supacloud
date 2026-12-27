@@ -432,13 +432,19 @@ mod tests {
             "Bearer plain-jwt"
         );
 
-        // enc:v1 round-trip ([iv(12) | tag(16) | ciphertext(N)])
+        // enc:v1 round-trip ([iv(12) | tag(16) | ciphertext(N)]) + retirement kill-switch
         let ct_v1 = encrypt_secret_v1("whsec_live_test_secret_123", v1_key).unwrap();
         assert!(ct_v1.starts_with("enc:v1:"));
         assert_eq!(
             decryptor.decrypt_if_needed(&ct_v1, None).await.unwrap(),
             "whsec_live_test_secret_123"
         );
+        assert!(matches!(
+            decryptor
+                .decrypt_if_needed_with_v1_flag(&ct_v1, None, false)
+                .await,
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
 
         // enc:v2 round-trip with canonical AAD binding
         let ctx = EnvelopeContext {
@@ -463,6 +469,13 @@ mod tests {
                 .unwrap(),
             "whsec_v2_envelope_secret_999"
         );
+        let ct_v2_no_aad =
+            encrypt_envelope_v2_local("whsec_v2_unbound", kms_master, "local-primary", 1, None)
+                .unwrap();
+        assert!(matches!(
+            decryptor.decrypt_if_needed(&ct_v2_no_aad, Some(&ctx)).await,
+            Err(SecretCryptoError::ContextMismatch)
+        ));
 
         // Wrong AAD context must fail with ContextMismatch
         let wrong_ctx = EnvelopeContext {

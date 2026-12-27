@@ -9,8 +9,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use supacloud_meta_db::crypto::{
-    encrypt_secret_if_needed, generate_publishable_api_key, generate_secret_api_key,
-    hash_secret_api_key,
+    encrypt_secret_if_needed, encrypt_secret_with_context_if_needed, generate_publishable_api_key,
+    generate_secret_api_key, hash_secret_api_key, EnvelopeContext,
 };
 use supacloud_meta_db::{PostgresProjectCatalogStore, ProjectCatalogEntry, ProjectCatalogStore};
 use supacloud_runtime_core::security::is_valid_project_ref;
@@ -1202,10 +1202,33 @@ pub async fn upsert_control_secret(
             "Unsupported control secret scope",
         );
     }
-    let enc = match encrypt_secret_if_needed(&body.value, &state.secrets_encryption_key) {
+    let ctx = EnvelopeContext {
+        project_ref: Some(project_ref.clone()),
+        scope: Some(body.scope.clone()),
+        name: Some(body.name.clone()),
+        purpose: None,
+    };
+    let enc = match encrypt_secret_with_context_if_needed(
+        &body.value,
+        &state.secrets_encryption_key,
+        Some(&ctx),
+    ) {
         Ok(v) => v,
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
     };
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            let _ = client
+                .execute(
+                    "INSERT INTO public.project_control_secrets (project_ref, scope, name, value_encrypted, updated_at)
+                     VALUES ($1, $2, $3, $4, NOW())
+                     ON CONFLICT (project_ref, scope, name)
+                     DO UPDATE SET value_encrypted = EXCLUDED.value_encrypted, updated_at = NOW()",
+                    &[&project_ref, &body.scope, &body.name, &enc],
+                )
+                .await;
+        }
+    }
     state
         .mem
         .lock()

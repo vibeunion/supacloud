@@ -875,7 +875,7 @@ mod tests {
         let disk_json = std::fs::read_to_string(dir.path().join("proj_enc.json")).unwrap();
         assert!(!disk_json.contains("sk-super-secret-plaintext"));
         assert!(!disk_json.contains("hook-secret-token"));
-        assert!(disk_json.contains("enc:v1:"));
+        assert!(disk_json.contains("enc:v2:"));
 
         let r2 = reg
             .upsert_config(

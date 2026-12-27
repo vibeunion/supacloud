@@ -4,8 +4,8 @@
 //!
 //! Provides 100% hosted contract parity with `supacloud-data-gateway` (`202 Accepted`,
 //! `x-supacloud-task-id`, `idempotency-key` deduplication, `SECRETS_ENCRYPTION_KEY`
-//! `encrypt_secret_v1` envelope protection) and `supacloud-worker-supervisor` (exponential
-//! backoff retries + scheduled cron dispatch).
+//! `enc:v2:` KMS envelope protection with gated `enc:v1:` dual-read) and
+//! `supacloud-worker-supervisor` (exponential backoff retries + scheduled cron dispatch).
 
 use crate::project_state::ResolvedStandaloneCredential;
 use crate::worker_host::WorkerHostState;
@@ -27,7 +27,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_runtime_core::proxy_stream::sanitize_proxy_request_headers;
-use supacloud_runtime_core::security::{decrypt_secret_v1, encrypt_secret_v1};
+use supacloud_runtime_core::security::{
+    decrypt_secret_dual_with_gate, encrypt_secret_envelope_v2, is_encrypted_secret,
+    previous_secrets_encryption_key_from_env,
+};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -744,13 +747,8 @@ impl BackgroundTaskEngine {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
-        let maybe_encrypt = |plain: &str| -> String {
-            if let Some(ref k) = enc_key {
-                encrypt_secret_v1(plain, k).unwrap_or_else(|_| plain.to_owned())
-            } else {
-                plain.to_owned()
-            }
-        };
+        let maybe_encrypt =
+            |plain: &str| -> String { protect_bg_task_auth_value(plain, enc_key.as_deref()) };
 
         let mut auth_obj = serde_json::Map::new();
         auth_obj.insert("invoker_role".to_owned(), Value::String(cred.role.clone()));
@@ -945,13 +943,7 @@ async fn execute_claimed_task(
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| s.len() >= 32);
-    let maybe_decrypt = |val: &str| -> String {
-        if let Some(ref k) = enc_key {
-            decrypt_secret_v1(val, k).unwrap_or_else(|_| val.to_owned())
-        } else {
-            val.to_owned()
-        }
-    };
+    let prev_key = previous_secrets_encryption_key_from_env();
 
     let mut builder = worker
         .http
@@ -970,7 +962,9 @@ async fn execute_claimed_task(
     }
     if let Some(auth) = envelope.get("auth").and_then(Value::as_object) {
         if let Some(authz) = auth.get("authorization").and_then(Value::as_str) {
-            builder = builder.header("authorization", maybe_decrypt(authz));
+            let resolved =
+                resolve_bg_task_auth_value(authz, enc_key.as_deref(), prev_key.as_deref())?;
+            builder = builder.header("authorization", resolved);
         } else if auth.get("invoker_role").and_then(Value::as_str) == Some("service_role") {
             builder = builder.header(
                 "authorization",
@@ -978,7 +972,8 @@ async fn execute_claimed_task(
             );
         }
         if let Some(ak) = auth.get("apikey").and_then(Value::as_str) {
-            builder = builder.header("apikey", maybe_decrypt(ak));
+            let resolved = resolve_bg_task_auth_value(ak, enc_key.as_deref(), prev_key.as_deref())?;
+            builder = builder.header("apikey", resolved);
         }
         if let Some(uid) = auth.get("invoker_user_id").and_then(Value::as_str) {
             builder = builder.header("x-supacloud-jwt-sub", uid);
@@ -995,6 +990,31 @@ async fn execute_claimed_task(
     Ok(resp.status().as_u16())
 }
 
+fn protect_bg_task_auth_value(plain: &str, enc_key: Option<&str>) -> String {
+    if let Some(k) = enc_key {
+        encrypt_secret_envelope_v2(plain, k, None).unwrap_or_else(|_| plain.to_owned())
+    } else {
+        plain.to_owned()
+    }
+}
+
+fn resolve_bg_task_auth_value(
+    val: &str,
+    enc_key: Option<&str>,
+    prev_key: Option<&str>,
+) -> Result<String, String> {
+    if !is_encrypted_secret(val) {
+        return Ok(val.to_owned());
+    }
+    let Some(k) = enc_key else {
+        return Err(
+            "encrypted background task credential requires SECRETS_ENCRYPTION_KEY".to_owned(),
+        );
+    };
+    decrypt_secret_dual_with_gate(val, k, prev_key, None, "standalone_bg_tasks")
+        .map_err(|e| format!("failed to decrypt background task credential: {e}"))
+}
+
 pub fn legacy_unauthenticated_slugs(project_dir: &Path, functions_dir: &Path) -> BTreeSet<String> {
     load_project_function_policies(project_dir, functions_dir)
         .into_iter()
@@ -1005,6 +1025,39 @@ pub fn legacy_unauthenticated_slugs(project_dir: &Path, functions_dir: &Path) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supacloud_runtime_core::security::{
+        decrypt_secret_dual_with_gate_and_flag, encrypt_secret_v1, SecretCryptoError, ENC_V2_PREFIX,
+    };
+
+    #[test]
+    fn bg_task_auth_envelope_emits_v2_dual_reads_v1_and_enforces_kill_switch() {
+        let key = "0123456789abcdef0123456789abcdef-standalone";
+        let prev = "fedcba9876543210fedcba9876543210-standalone";
+
+        let v2 = protect_bg_task_auth_value("Bearer eyJ.v2.token", Some(key));
+        assert!(v2.starts_with(ENC_V2_PREFIX));
+        assert_eq!(
+            resolve_bg_task_auth_value(&v2, Some(key), None).unwrap(),
+            "Bearer eyJ.v2.token"
+        );
+
+        let v1_rot = encrypt_secret_v1("sb_secret_legacy_bg", prev).unwrap();
+        assert_eq!(
+            resolve_bg_task_auth_value(&v1_rot, Some(key), Some(prev)).unwrap(),
+            "sb_secret_legacy_bg"
+        );
+        assert!(matches!(
+            decrypt_secret_dual_with_gate_and_flag(
+                &v1_rot,
+                key,
+                Some(prev),
+                None,
+                "standalone_bg_tasks",
+                false
+            ),
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
+    }
 
     #[test]
     fn parses_config_toml_and_release_json_background_routes_and_schedules() {

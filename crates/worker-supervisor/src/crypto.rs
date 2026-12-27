@@ -4,13 +4,16 @@ use std::collections::HashMap;
 pub use supacloud_runtime_core::security::{
     aes256_gcm_open_iv_tag_ct, aes256_gcm_seal_iv_tag_ct, canonical_envelope_aad,
     constant_time_str_eq as constant_time_token_eq, decode_b64url_opt, decrypt_secret_v1,
-    derive_kek, encrypt_envelope_v2_local, encrypt_secret_v1, is_encrypted_secret, EnvelopeContext,
-    KmsEnvelopeHeader, SecretCryptoError, ENC_V1_PREFIX, ENC_V2_PREFIX,
+    derive_kek, encrypt_envelope_v2_local, encrypt_secret_v1, is_encrypted_secret,
+    legacy_secret_envelope_v1_enabled, previous_secrets_encryption_key_from_env,
+    record_secret_envelope_v1_decrypt, EnvelopeContext, KmsEnvelopeHeader, SecretCryptoError,
+    ENC_V1_PREFIX, ENC_V2_PREFIX,
 };
 
 #[derive(Clone)]
 pub struct SecretDecryptor {
     v1_key: Option<String>,
+    v1_previous_key: Option<String>,
     local_kms_default_material: Option<String>,
     local_keyring: HashMap<(String, u32), String>,
     external_kms_endpoint: Option<String>,
@@ -24,6 +27,7 @@ impl SecretDecryptor {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
+        let v1_previous_key = previous_secrets_encryption_key_from_env();
         let kms_master = std::env::var("SUPACLOUD_KMS_MASTER_KEY")
             .or_else(|_| std::env::var("KMS_MASTER_KEY"))
             .ok()
@@ -73,6 +77,7 @@ impl SecretDecryptor {
 
         Self {
             v1_key,
+            v1_previous_key,
             local_kms_default_material: kms_master,
             local_keyring,
             external_kms_endpoint,
@@ -86,6 +91,7 @@ impl SecretDecryptor {
         local_keyring.insert((kid.to_owned(), ver), kms_material.to_owned());
         Self {
             v1_key: Some(v1_key.to_owned()),
+            v1_previous_key: None,
             local_kms_default_material: Some(kms_material.to_owned()),
             local_keyring,
             external_kms_endpoint: None,
@@ -99,12 +105,43 @@ impl SecretDecryptor {
         raw_value: &str,
         expected_ctx: Option<&EnvelopeContext>,
     ) -> Result<String, SecretCryptoError> {
+        self.decrypt_if_needed_with_v1_flag(
+            raw_value,
+            expected_ctx,
+            legacy_secret_envelope_v1_enabled(),
+        )
+        .await
+    }
+
+    pub async fn decrypt_if_needed_with_v1_flag(
+        &self,
+        raw_value: &str,
+        expected_ctx: Option<&EnvelopeContext>,
+        v1_enabled: bool,
+    ) -> Result<String, SecretCryptoError> {
         if raw_value.starts_with(ENC_V1_PREFIX) {
+            if !v1_enabled {
+                return Err(SecretCryptoError::LegacyV1Retired);
+            }
             let key = self
                 .v1_key
                 .as_deref()
                 .ok_or(SecretCryptoError::KeyNotConfigured)?;
-            return decrypt_secret_v1(raw_value, key);
+            match decrypt_secret_v1(raw_value, key) {
+                Ok(plain) => {
+                    record_secret_envelope_v1_decrypt("worker_supervisor");
+                    return Ok(plain);
+                }
+                Err(primary_err) => {
+                    if let Some(prev) = self.v1_previous_key.as_deref().filter(|k| k.len() >= 32) {
+                        if let Ok(plain) = decrypt_secret_v1(raw_value, prev) {
+                            record_secret_envelope_v1_decrypt("worker_supervisor");
+                            return Ok(plain);
+                        }
+                    }
+                    return Err(primary_err);
+                }
+            }
         }
         if let Some(rest) = raw_value.strip_prefix(ENC_V2_PREFIX) {
             return self.decrypt_envelope_v2(rest, expected_ctx).await;
@@ -142,10 +179,8 @@ impl SecretDecryptor {
         }
 
         let expected_aad = canonical_envelope_aad(expected_ctx);
-        if let (Some(exp), Some(actual)) = (&expected_aad, &header.aad) {
-            if exp != actual {
-                return Err(SecretCryptoError::ContextMismatch);
-            }
+        if expected_aad.is_some() && header.aad != expected_aad {
+            return Err(SecretCryptoError::ContextMismatch);
         }
         let effective_aad = expected_aad.as_deref().or(header.aad.as_deref());
 

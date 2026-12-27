@@ -2,27 +2,32 @@ use crate::usage::AiUsageEvent;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
-use supacloud_runtime_core::security::{decrypt_secret_v1, encrypt_secret_v1, is_encrypted_secret};
+use supacloud_runtime_core::security::{
+    decrypt_secret_dual_with_gate, encrypt_secret_envelope_v2, is_encrypted_secret,
+    previous_secrets_encryption_key_from_env,
+};
 use tokio::sync::Semaphore;
 
-/// Port for resolving secret references (`enc:v1:...`, `env:VAR`, `secret:name`,
-/// or platform vault/KMS references) without storing plaintext secrets on disk.
+/// Port for resolving secret references (`enc:v2:...`, legacy `enc:v1:...`, `env:VAR`,
+/// `secret:name`, or platform vault/KMS references) without storing plaintext secrets on disk.
 pub trait SecretResolver: Send + Sync {
     fn resolve(&self, project_ref: &str, raw_or_ref: &str) -> Result<String, String>;
 
-    /// Protects a secret before persisting to local disk (e.g. AES-256-GCM via
-    /// `SECRETS_ENCRYPTION_KEY`). Implementations without a master key may return
-    /// the original value unchanged or reject plaintext persistence.
+    /// Protects a secret before persisting to local disk (AES-256-GCM `enc:v2:` KMS envelope
+    /// via `SECRETS_ENCRYPTION_KEY` / `SUPACLOUD_KMS_MASTER_KEY`). Implementations without a
+    /// master key may return the original value unchanged or reject plaintext persistence.
     fn protect_for_storage(&self, raw: &str) -> Result<String, String> {
         Ok(raw.to_owned())
     }
 }
 
 /// Default platform secret resolver backed by `supacloud-runtime-core::security`
-/// (AES-256-GCM `enc:v1:` envelopes) plus `env:` and in-memory secret map support.
+/// (`enc:v2:` KMS envelopes with gated `enc:v1:` dual-read fallback) plus `env:` and
+/// in-memory secret map support.
 #[derive(Debug, Clone, Default)]
 pub struct DefaultSecretResolver {
     encryption_key: Option<String>,
+    previous_encryption_key: Option<String>,
     static_secrets: BTreeMap<String, String>,
 }
 
@@ -32,8 +37,10 @@ impl DefaultSecretResolver {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| s.len() >= 32);
+        let previous_encryption_key = previous_secrets_encryption_key_from_env();
         Self {
             encryption_key,
+            previous_encryption_key,
             static_secrets: BTreeMap::new(),
         }
     }
@@ -42,6 +49,14 @@ impl DefaultSecretResolver {
         let k = key.into();
         if k.len() >= 32 {
             self.encryption_key = Some(k);
+        }
+        self
+    }
+
+    pub fn with_previous_encryption_key(mut self, key: impl Into<String>) -> Self {
+        let k = key.into();
+        if k.len() >= 32 {
+            self.previous_encryption_key = Some(k);
         }
         self
     }
@@ -91,8 +106,18 @@ impl SecretResolver for DefaultSecretResolver {
                         .to_owned(),
                 );
             };
-            return decrypt_secret_v1(trimmed, key)
-                .map_err(|e| format!("failed to decrypt secret: {e}"));
+            let prev = self
+                .previous_encryption_key
+                .clone()
+                .or_else(previous_secrets_encryption_key_from_env);
+            return decrypt_secret_dual_with_gate(
+                trimmed,
+                key,
+                prev.as_deref(),
+                None,
+                "ai_gateway",
+            )
+            .map_err(|e| format!("failed to decrypt secret: {e}"));
         }
         Ok(trimmed.to_owned())
     }
@@ -109,7 +134,8 @@ impl SecretResolver for DefaultSecretResolver {
         let Some(ref key) = self.encryption_key else {
             return Ok(trimmed.to_owned());
         };
-        encrypt_secret_v1(trimmed, key).map_err(|e| format!("failed to encrypt secret: {e}"))
+        encrypt_secret_envelope_v2(trimmed, key, None)
+            .map_err(|e| format!("failed to encrypt secret: {e}"))
     }
 }
 
@@ -293,6 +319,9 @@ impl BoundedAsyncExecutor {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
+    use supacloud_runtime_core::security::{
+        decrypt_secret_dual_with_gate_and_flag, encrypt_secret_v1, SecretCryptoError, ENC_V2_PREFIX,
+    };
 
     struct RecordingSink {
         events: Mutex<Vec<AiUsageEvent>>,
@@ -351,20 +380,43 @@ mod tests {
     }
 
     #[test]
-    fn default_secret_resolver_encrypts_and_decrypts_at_rest() {
-        let key = "0123456789abcdef0123456789abcdef";
+    fn default_secret_resolver_emits_v2_and_dual_reads_legacy_v1_with_rotation() {
+        let active_key = "0123456789abcdef0123456789abcdef";
+        let prev_key = "fedcba9876543210fedcba9876543210";
         let resolver = DefaultSecretResolver::default()
-            .with_encryption_key(key)
+            .with_encryption_key(active_key)
+            .with_previous_encryption_key(prev_key)
             .with_secret("proj-a:openai_key", "sk-from-vault");
 
         let protected = resolver
             .protect_for_storage("sk-plaintext-live")
-            .expect("encrypt");
+            .expect("encrypt v2");
+        assert!(protected.starts_with(ENC_V2_PREFIX));
         assert!(is_encrypted_secret(&protected));
         assert_ne!(protected, "sk-plaintext-live");
 
-        let resolved = resolver.resolve("proj-a", &protected).expect("decrypt");
+        let resolved = resolver.resolve("proj-a", &protected).expect("decrypt v2");
         assert_eq!(resolved, "sk-plaintext-live");
+
+        // Legacy enc:v1: encrypted under previous key still resolves cleanly while v1 is enabled.
+        let legacy_v1 = encrypt_secret_v1("sk-legacy-v1-upstream", prev_key).expect("v1");
+        assert_eq!(
+            resolver
+                .resolve("proj-a", &legacy_v1)
+                .expect("dual-read v1"),
+            "sk-legacy-v1-upstream"
+        );
+        assert!(matches!(
+            decrypt_secret_dual_with_gate_and_flag(
+                &legacy_v1,
+                active_key,
+                Some(prev_key),
+                None,
+                "ai_gateway",
+                false
+            ),
+            Err(SecretCryptoError::LegacyV1Retired)
+        ));
 
         let from_ref = resolver
             .resolve("proj-a", "secret:openai_key")

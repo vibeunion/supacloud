@@ -24,7 +24,9 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
-use supacloud_meta_db::crypto::{decrypt_secret_if_needed, encrypt_secret_if_needed};
+use supacloud_meta_db::crypto::{
+    decrypt_secret_with_context_if_needed, encrypt_secret_with_context_if_needed, EnvelopeContext,
+};
 use supacloud_meta_db::MetaDbPool;
 
 pub const TENCENT_SMS_ENDPOINT: &str = "https://sms.tencentcloudapi.com/";

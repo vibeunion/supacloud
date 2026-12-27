@@ -278,7 +278,7 @@ pub(super) async fn handle_function_dispatch(
             .filter(|s| s.len() >= 32);
         let maybe_encrypt = |plain: &str| -> String {
             if let Some(ref key) = enc_key {
-                supacloud_runtime_core::security::encrypt_secret_v1(plain, key)
+                supacloud_runtime_core::security::encrypt_secret_envelope_v2(plain, key, None)
                     .unwrap_or_else(|_| plain.to_owned())
             } else {
                 plain.to_owned()

@@ -20,6 +20,15 @@ test("hosting detail preserves validated editable data and drops unrelated metad
   expect(result.env_vars.TOKEN).toBe("********");
   expect(parseHostingDetail({ ...detail(), build_command: "npm run check\nnpm run build" }, "a", "dep-a").build_command)
     .toBe("npm run check\nnpm run build");
+  const sha256Rev = "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b";
+  const v2Rev = "enc:v2:eyJ2IjoyLCJhbGciOiJhZXMtMjU2LWdjbSJ9.YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo";
+  const parsedV2 = parseHostingDetail(
+    { ...detail(), env_revision: sha256Rev, configuration_revision: v2Rev },
+    "a",
+    "dep-a",
+  );
+  expect(parsedV2.env_revision).toBe(sha256Rev);
+  expect(parsedV2.configuration_revision).toBe(v2Rev);
 });
 
 test("hosting detail rejects invalid identity, configuration and exposed environment values", () => {
