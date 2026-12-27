@@ -929,6 +929,24 @@ CREATE TABLE IF NOT EXISTS project_mutations (
   PRIMARY KEY (project_ref, mutation_id)
 );
 
+CREATE TABLE IF NOT EXISTS tenant_compat_telemetry_hourly (
+  project_ref VARCHAR(32) NOT NULL,
+  signal VARCHAR(64) NOT NULL CHECK (signal IN (
+    'legacy_header_x_project_ref_only',
+    'loopback_x_project_ref_only',
+    'legacy_jwt_api_key',
+    'legacy_mgmt_database_sql',
+    'legacy_mgmt_unscoped_storage'
+  )),
+  plane VARCHAR(32) NOT NULL,
+  bucket_hour TIMESTAMPTZ NOT NULL,
+  request_count BIGINT NOT NULL DEFAULT 0 CHECK (request_count >= 0),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (project_ref, signal, plane, bucket_hour)
+);
+CREATE INDEX IF NOT EXISTS idx_tenant_compat_telemetry_bucket_hour
+  ON tenant_compat_telemetry_hourly (bucket_hour DESC, project_ref);
+
 CREATE TABLE IF NOT EXISTS supaoauth_bff_proof_nonces (
   nonce VARCHAR(128) PRIMARY KEY,
   expires_at TIMESTAMPTZ NOT NULL,

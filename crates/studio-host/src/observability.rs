@@ -135,6 +135,10 @@ impl StudioMetricsCollector {
         if !legacy_key_metrics.is_empty() {
             out.push_str(&legacy_key_metrics);
         }
+        let compat_signal_metrics = supacloud_control_bff::render_compat_telemetry_prometheus();
+        if !compat_signal_metrics.is_empty() {
+            out.push_str(&compat_signal_metrics);
+        }
         out
     }
 }
