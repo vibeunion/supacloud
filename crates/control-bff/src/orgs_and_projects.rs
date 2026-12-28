@@ -1,3 +1,8 @@
+use crate::project_api_key_helpers::{
+    apply_grace_metadata_to_config, build_api_keys_list_payload, current_epoch_ms_u64,
+    extract_active_grace_expiry, sync_rotated_api_keys_to_tenant_env, RotateProjectApiKeysRequest,
+    DEFAULT_PUBLISHABLE_KEY_GRACE_PERIOD_SECS, MAX_PUBLISHABLE_KEY_GRACE_PERIOD_SECS,
+};
 use crate::state::{
     authorize_admin, authorize_project_route, json_error, now_utc_iso, ControlBffState,
     OrganizationItem, OrganizationMemberItem, OrganizationTeamItem, ProjectRuntimeMaterialRecord,
@@ -720,15 +725,50 @@ pub async fn get_project_api_keys(
     {
         return resp;
     }
+    let now_ms = current_epoch_ms_u64();
+    if let Some(ref pool) = state.meta_pool {
+        let Ok(client) = pool.inner().get().await else {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CONTROL_PLANE_DATABASE_UNAVAILABLE",
+                "Control-plane database unavailable",
+            );
+        };
+        match client
+            .query_opt(
+                "SELECT COALESCE(publishable_key, '') AS publishable_key,
+                        COALESCE(config, '{}'::jsonb) AS config
+                 FROM public.projects
+                 WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref],
+            )
+            .await
+        {
+            Ok(Some(row)) => {
+                let pub_key: String = row.get("publishable_key");
+                let cfg: serde_json::Value = row.get("config");
+                let grace_exp = extract_active_grace_expiry(&cfg, now_ms);
+                return Json(build_api_keys_list_payload(&pub_key, grace_exp)).into_response();
+            }
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, "404", "Project not found"),
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("Failed to load project API keys: {e}"),
+                );
+            }
+        }
+    }
     let guard = state.mem.lock();
     let Some((pub_key, _)) = guard.project_api_keys.get(&project_ref) else {
         return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
     };
-    Json(serde_json::json!([
-        { "name": "publishable", "api_key": pub_key, "type": "publishable" },
-        { "name": "secret", "api_key": "sb_secret_********", "type": "secret" }
-    ]))
-    .into_response()
+    let grace_exp = guard
+        .project_runtime_materials
+        .get(&project_ref)
+        .and_then(|mat| extract_active_grace_expiry(&mat.config, now_ms));
+    Json(build_api_keys_list_payload(pub_key, grace_exp)).into_response()
 }
 
 pub async fn rotate_project_api_keys(
@@ -737,11 +777,30 @@ pub async fn rotate_project_api_keys(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
     }
+    let grace_secs = if body.iter().all(u8::is_ascii_whitespace) {
+        DEFAULT_PUBLISHABLE_KEY_GRACE_PERIOD_SECS
+    } else {
+        match serde_json::from_slice::<RotateProjectApiKeysRequest>(&body) {
+            Ok(req) => req
+                .grace_period_seconds
+                .unwrap_or(DEFAULT_PUBLISHABLE_KEY_GRACE_PERIOD_SECS)
+                .min(MAX_PUBLISHABLE_KEY_GRACE_PERIOD_SECS),
+            Err(e) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "400",
+                    format!("Invalid key rotation payload: {e}"),
+                )
+            }
+        }
+    };
+
     let next_pub = match generate_publishable_api_key() {
         Ok(k) => k,
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
@@ -751,25 +810,198 @@ pub async fn rotate_project_api_keys(
         Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
     };
     let next_hash = hash_secret_api_key(&next_sec);
-    let mut guard = state.mem.lock();
-    let Some(project) = guard.projects.get_mut(&project_ref) else {
-        return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
-    };
-    project.secret_key_hash = Some(next_hash);
-    project.updated_at_iso = Some(now_utc_iso());
-    guard
-        .project_api_keys
-        .insert(project_ref.clone(), (next_pub.clone(), next_sec.clone()));
-    if let Some(mat) = guard.project_runtime_materials.get_mut(&project_ref) {
+    let now_ms = current_epoch_ms_u64();
+
+    if let Some(ref pool) = state.meta_pool {
+        let Ok(sec_enc) = encrypt_secret_if_needed(&next_sec, &state.secrets_encryption_key) else {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PROJECT_SECRET_ENCRYPTION_FAILED",
+                "Failed to encrypt rotated secret key",
+            );
+        };
+        let Ok(client) = pool.inner().get().await else {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CONTROL_PLANE_DATABASE_UNAVAILABLE",
+                "Control-plane database unavailable",
+            );
+        };
+        let prev_pub = match client
+            .query_opt(
+                "SELECT COALESCE(publishable_key, '') AS publishable_key
+                 FROM public.projects
+                 WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref],
+            )
+            .await
+        {
+            Ok(Some(row)) => row.get::<_, String>("publishable_key"),
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, "404", "Project not found"),
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("Failed to inspect existing project API keys: {e}"),
+                );
+            }
+        };
+        let grace_entry = if grace_secs > 0
+            && prev_pub.trim().starts_with("sb_publishable_")
+            && prev_pub.trim() != next_pub
+        {
+            Some((
+                supacloud_meta_db::crypto::sha256_hex(prev_pub.trim()),
+                now_ms.saturating_add(grace_secs.saturating_mul(1_000)),
+            ))
+        } else {
+            None
+        };
+        let update_res = if let Some((ref prev_sha, exp_ms)) = grace_entry {
+            let patch = serde_json::json!({
+                "previous_publishable_key_sha256": prev_sha,
+                "previous_publishable_key_expires_at_ms": exp_ms,
+            });
+            client
+                .execute(
+                    "UPDATE public.projects
+                     SET publishable_key = $2,
+                         secret_key_hash = $3,
+                         secret_key_encrypted = $4,
+                         config = COALESCE(config, '{}'::jsonb) || $5::jsonb,
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref, &next_pub, &next_hash, &sec_enc, &patch],
+                )
+                .await
+        } else {
+            client
+                .execute(
+                    "UPDATE public.projects
+                     SET publishable_key = $2,
+                         secret_key_hash = $3,
+                         secret_key_encrypted = $4,
+                         config = COALESCE(config, '{}'::jsonb)
+                                  - 'previous_publishable_key_sha256'
+                                  - 'previous_publishable_key_expires_at_ms',
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref, &next_pub, &next_hash, &sec_enc],
+                )
+                .await
+        };
+        match update_res {
+            Ok(0) => return json_error(StatusCode::NOT_FOUND, "404", "Project not found"),
+            Ok(_) => {
+                let _ = sync_rotated_api_keys_to_tenant_env(
+                    &state.tenants_dir,
+                    &project_ref,
+                    &next_pub,
+                    &next_sec,
+                    grace_entry.as_ref(),
+                );
+                let _ = client.batch_execute("NOTIFY supacloud_gateway_sync;").await;
+            }
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("Failed to persist rotated project API keys: {e}"),
+                );
+            }
+        }
+        {
+            let mut guard = state.mem.lock();
+            if let Some(project) = guard.projects.get_mut(&project_ref) {
+                project.secret_key_hash = Some(next_hash);
+                project.updated_at_iso = Some(now_utc_iso());
+            }
+            guard
+                .project_api_keys
+                .insert(project_ref.clone(), (next_pub.clone(), next_sec.clone()));
+            let mat = guard
+                .project_runtime_materials
+                .entry(project_ref.clone())
+                .or_default();
+            mat.publishable_key = next_pub.clone();
+            mat.secret_key = next_sec.clone();
+            apply_grace_metadata_to_config(&mut mat.config, grace_entry.as_ref());
+        }
+        crate::api_key_legacy_policy::notify_dataplane_legacy_key_policy_change(
+            &state,
+            &project_ref,
+        )
+        .await;
+        let mut payload = serde_json::json!({
+            "ref": project_ref,
+            "publishable_key": next_pub,
+            "secret_key": next_sec,
+        });
+        if let Some((_, exp_ms)) = grace_entry {
+            payload["previous_publishable_key_expires_at_ms"] = serde_json::json!(exp_ms);
+        }
+        return Json(payload).into_response();
+    }
+
+    let grace_entry = {
+        let mut guard = state.mem.lock();
+        let Some(project) = guard.projects.get_mut(&project_ref) else {
+            return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
+        };
+        project.secret_key_hash = Some(next_hash);
+        project.updated_at_iso = Some(now_utc_iso());
+        let prev_pub = guard
+            .project_api_keys
+            .get(&project_ref)
+            .map(|(pk, _)| pk.clone())
+            .or_else(|| {
+                guard
+                    .project_runtime_materials
+                    .get(&project_ref)
+                    .map(|m| m.publishable_key.clone())
+            })
+            .unwrap_or_default();
+        let grace_entry = if grace_secs > 0
+            && prev_pub.trim().starts_with("sb_publishable_")
+            && prev_pub.trim() != next_pub
+        {
+            Some((
+                supacloud_meta_db::crypto::sha256_hex(prev_pub.trim()),
+                now_ms.saturating_add(grace_secs.saturating_mul(1_000)),
+            ))
+        } else {
+            None
+        };
+        guard
+            .project_api_keys
+            .insert(project_ref.clone(), (next_pub.clone(), next_sec.clone()));
+        let mat = guard
+            .project_runtime_materials
+            .entry(project_ref.clone())
+            .or_default();
         mat.publishable_key = next_pub.clone();
         mat.secret_key = next_sec.clone();
-    }
-    Json(serde_json::json!({
+        apply_grace_metadata_to_config(&mut mat.config, grace_entry.as_ref());
+        grace_entry
+    };
+    let _ = sync_rotated_api_keys_to_tenant_env(
+        &state.tenants_dir,
+        &project_ref,
+        &next_pub,
+        &next_sec,
+        grace_entry.as_ref(),
+    );
+    crate::api_key_legacy_policy::notify_dataplane_legacy_key_policy_change(&state, &project_ref)
+        .await;
+    let mut payload = serde_json::json!({
         "ref": project_ref,
         "publishable_key": next_pub,
         "secret_key": next_sec,
-    }))
-    .into_response()
+    });
+    if let Some((_, exp_ms)) = grace_entry {
+        payload["previous_publishable_key_expires_at_ms"] = serde_json::json!(exp_ms);
+    }
+    Json(payload).into_response()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1552,5 +1784,157 @@ mod tests {
         assert_eq!(entries[0]["id"], "b2");
         assert_eq!(entries[1]["id"], "b1");
         assert!(load_project_backup_entries_from_root(tmp.path(), "../escape").is_empty());
+    }
+
+    #[tokio::test]
+    async fn rotate_project_api_keys_syncs_tenant_env_grace_hash_and_triggers_data_gateway_reload()
+    {
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        let reload_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&reload_hits);
+        let dgw_mock = Router::new().route(
+            "/internal/snapshot/reload",
+            post(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    let auth = headers
+                        .get("x-supacloud-internal-auth")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    assert_eq!(auth, "Bearer master-rotate-token");
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dgw_addr = listener.local_addr().unwrap();
+        let mock_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, dgw_mock).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project_ref = "rotatetest1234567890";
+        std::fs::write(
+            tmp.path().join(format!("{project_ref}.env")),
+            "SUPABASE_PUBLISHABLE_KEY=sb_publishable_initial_001\nSUPABASE_SECRET_KEY=sb_secret_initial_001\n",
+        )
+        .unwrap();
+
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-rotate-token".to_owned()),
+            StudioSessionManager::new(Arc::new(InMemoryStudioSessionStore::new()), "admin", "test"),
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let mut state_inner = ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef",
+            "edge-runtime",
+            format!("http://{dgw_addr}"),
+            "",
+        );
+        state_inner.tenants_dir = tmp.path().to_path_buf();
+        state_inner.master_token = Some("master-rotate-token".to_owned());
+        let state = Arc::new(state_inner);
+
+        let mut auth_headers = HeaderMap::new();
+        auth_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer master-rotate-token".parse().unwrap(),
+        );
+        let create_resp = create_project(
+            State(Arc::clone(&state)),
+            Method::POST,
+            "/v1/projects".parse().unwrap(),
+            auth_headers.clone(),
+            Json(CreateProjectRequest {
+                name: "Rotate Demo".to_owned(),
+                project_ref: Some(project_ref.to_owned()),
+                region: Some("local".to_owned()),
+            }),
+        )
+        .await;
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(create_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let orig_pub = created_json["publishable_key"].as_str().unwrap().to_owned();
+        let orig_pub_sha = supacloud_meta_db::crypto::sha256_hex(&orig_pub);
+
+        // 1. Default rotation keeps previous publishable key hash in grace window & reloads data-gateway
+        let rot_resp = rotate_project_api_keys(
+            State(Arc::clone(&state)),
+            Path(project_ref.to_owned()),
+            Method::POST,
+            format!("/v1/projects/{project_ref}/api-keys/rotate")
+                .parse()
+                .unwrap(),
+            auth_headers.clone(),
+            axum::body::Bytes::new(),
+        )
+        .await;
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rot_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(rot_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let rotated_pub = rot_json["publishable_key"].as_str().unwrap();
+        let rotated_sec = rot_json["secret_key"].as_str().unwrap();
+        assert_ne!(rotated_pub, orig_pub);
+        assert!(rot_json["previous_publishable_key_expires_at_ms"]
+            .as_u64()
+            .is_some());
+        assert_eq!(reload_hits.load(Ordering::SeqCst), 1);
+
+        let env_map =
+            supacloud_fs_authority::tenant_env::read_tenant_env(tmp.path(), project_ref).unwrap();
+        assert_eq!(
+            env_map.get("SUPABASE_PUBLISHABLE_KEY").map(String::as_str),
+            Some(rotated_pub)
+        );
+        assert_eq!(
+            env_map.get("SUPABASE_SECRET_KEY").map(String::as_str),
+            Some(rotated_sec)
+        );
+        assert_eq!(
+            env_map
+                .get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256")
+                .map(String::as_str),
+            Some(orig_pub_sha.as_str())
+        );
+
+        // 2. Explicit `grace_period_seconds: 0` immediately clears the previous grace hash
+        let rot_zero = rotate_project_api_keys(
+            State(Arc::clone(&state)),
+            Path(project_ref.to_owned()),
+            Method::POST,
+            format!("/v1/projects/{project_ref}/api-keys/rotate")
+                .parse()
+                .unwrap(),
+            auth_headers,
+            axum::body::Bytes::from_static(br#"{"grace_period_seconds":0}"#),
+        )
+        .await;
+        assert_eq!(rot_zero.status(), StatusCode::OK);
+        let env_map_zero =
+            supacloud_fs_authority::tenant_env::read_tenant_env(tmp.path(), project_ref).unwrap();
+        assert!(!env_map_zero.contains_key("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256"));
+        assert_eq!(reload_hits.load(Ordering::SeqCst), 2);
+
+        mock_handle.abort();
     }
 }

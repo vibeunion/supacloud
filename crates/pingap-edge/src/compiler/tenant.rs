@@ -37,7 +37,12 @@ pub(super) fn compile_tenant_project(
         .env
         .auth_runtime_owner_ref
         .as_deref()
-        .is_some_and(|owner| owner == ref_id);
+        .is_some_and(|owner| owner == ref_id)
+        || world.projects.iter().any(|p| {
+            p.shared_auth_authority_ref
+                .as_deref()
+                .is_some_and(|owner| owner == ref_id)
+        });
     let cors_origins: Vec<String> = if let Some(ref explicit) = proj.cors_origins_override {
         explicit.clone()
     } else {
@@ -80,6 +85,20 @@ pub(super) fn compile_tenant_project(
         }
     }
     let data_upstream = b.register_multi_upstream(&data_dials, world.env.rest_proxy_timeout_sec);
+    let use_rust_dg = proj
+        .rust_data_gateway_enabled
+        .unwrap_or(world.env.rust_data_gateway_enabled);
+    let opaque_data_upstream = if use_rust_dg {
+        b.register_upstream(
+            &world.env.rust_data_gateway_internal,
+            false,
+            false,
+            None,
+            world.env.rest_proxy_timeout_sec,
+        )
+    } else {
+        mgmt_upstream.to_owned()
+    };
 
     // REST (/rest/v1)
     let mut rest_compat = PluginConf::new();
@@ -93,7 +112,7 @@ pub(super) fn compile_tenant_project(
     );
     rest_compat.insert(
         "management_upstream".to_owned(),
-        TomlValue::String(mgmt_upstream.to_owned()),
+        TomlValue::String(opaque_data_upstream.clone()),
     );
     rest_compat.insert(
         "route_opaque_keys_to_management".to_owned(),
@@ -143,7 +162,7 @@ pub(super) fn compile_tenant_project(
     );
     gql_compat.insert(
         "management_upstream".to_owned(),
-        TomlValue::String(mgmt_upstream.to_owned()),
+        TomlValue::String(opaque_data_upstream.clone()),
     );
     gql_compat.insert(
         "route_opaque_keys_to_management".to_owned(),
@@ -178,24 +197,53 @@ pub(super) fn compile_tenant_project(
     );
 
     // Auth (/auth/v1) & Well-Known OIDC
-    let shared_auth_proxy = world
-        .env
-        .auth_runtime_owner_ref
-        .as_deref()
-        .is_some_and(|owner| owner != ref_id)
-        && owner_gotrue_port.is_some();
+    let effective_shared_owner_ref: Option<&str> = if proj.shared_auth_mode == Some(false) {
+        None
+    } else {
+        proj.shared_auth_authority_ref
+            .as_deref()
+            .filter(|owner| !owner.is_empty() && *owner != ref_id)
+            .or_else(|| {
+                world
+                    .env
+                    .auth_runtime_owner_ref
+                    .as_deref()
+                    .filter(|owner| !owner.is_empty() && *owner != ref_id)
+            })
+    };
+    let effective_owner_gotrue_port: Option<u16> = effective_shared_owner_ref
+        .and_then(|owner| {
+            world
+                .projects
+                .iter()
+                .find(|p| p.project_ref == owner)
+                .map(|p| p.gotrue_port)
+        })
+        .or_else(|| {
+            if effective_shared_owner_ref == world.env.auth_runtime_owner_ref.as_deref() {
+                owner_gotrue_port
+            } else {
+                None
+            }
+        });
+    let shared_auth_proxy = proj.shared_auth_mode == Some(true)
+        || (effective_shared_owner_ref.is_some() && effective_owner_gotrue_port.is_some());
 
     let (direct_auth_up, auth_up, auth_headers, well_known_headers, has_ext_auth) =
-        if let (true, Some(owner_port)) = (shared_auth_proxy, owner_gotrue_port) {
-            let owner_ref = world.env.auth_runtime_owner_ref.clone().unwrap_or_default();
-            let direct = b.register_upstream(
-                &format!("{}:{owner_port}", world.env.host_ip),
-                false,
-                false,
-                None,
-                300,
-            );
-            let wk_hdrs = super::standard_proxy_headers("$host", &owner_ref, "$host");
+        if shared_auth_proxy {
+            let owner_ref = effective_shared_owner_ref.unwrap_or(ref_id);
+            let direct = if let Some(owner_port) = effective_owner_gotrue_port {
+                b.register_upstream(
+                    &format!("{}:{owner_port}", world.env.host_ip),
+                    false,
+                    false,
+                    None,
+                    300,
+                )
+            } else {
+                mgmt_upstream.to_owned()
+            };
+            let wk_hdrs = super::standard_proxy_headers("$host", owner_ref, "$host");
             (
                 direct,
                 mgmt_upstream.to_owned(),
@@ -250,6 +298,45 @@ pub(super) fn compile_tenant_project(
         "route_auth_admin_user_delete_to_management".to_owned(),
         TomlValue::Boolean(true),
     );
+    if !has_ext_auth {
+        auth_compat.insert("guard_auth_v1_paths".to_owned(), TomlValue::Boolean(true));
+    }
+    if !shared_auth_proxy && !has_ext_auth {
+        auth_compat.insert(
+            "opaque_upstream".to_owned(),
+            TomlValue::String(opaque_data_upstream.clone()),
+        );
+        if let Some(ref pub_sha) = proj.publishable_key_sha256
+            && !pub_sha.is_empty()
+        {
+            auth_compat.insert(
+                "publishable_key_sha256".to_owned(),
+                TomlValue::String(pub_sha.clone()),
+            );
+            if let (Some(prev_sha), Some(prev_exp)) = (
+                proj.previous_publishable_key_sha256.as_ref(),
+                proj.previous_publishable_key_expires_at_ms,
+            ) && !prev_sha.is_empty()
+                && prev_exp > 0
+                && let Ok(exp_i64) = i64::try_from(prev_exp)
+            {
+                auth_compat.insert(
+                    "previous_publishable_key_sha256".to_owned(),
+                    TomlValue::String(prev_sha.clone()),
+                );
+                auth_compat.insert(
+                    "previous_publishable_key_expires_at_ms".to_owned(),
+                    TomlValue::Integer(exp_i64),
+                );
+            }
+        }
+        if proj.legacy_api_keys_enabled == Some(false) {
+            auth_compat.insert(
+                "reject_legacy_role_jwts".to_owned(),
+                TomlValue::Boolean(true),
+            );
+        }
+    }
     if !has_ext_auth || shared_auth_proxy {
         auth_compat.insert(
             "route_opaque_keys_to_management".to_owned(),
@@ -335,9 +422,6 @@ pub(super) fn compile_tenant_project(
     }
 
     // Edge Functions (/functions/v1)
-    let use_rust_dg = proj
-        .rust_data_gateway_enabled
-        .unwrap_or(world.env.rust_data_gateway_enabled);
     let canonical_api_host = format!("{ref_id}.api.{}", world.env.base_domain);
     let fn_headers =
         super::standard_proxy_headers(&canonical_api_host, ref_id, &canonical_api_host);

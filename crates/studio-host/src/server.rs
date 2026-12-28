@@ -287,14 +287,17 @@ pub async fn run_studio_host_with_ops(
     );
 
     let drain_state = Arc::clone(&state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            drain_state.set_draining(true);
-            tracing::info!("supacloud-studio-host entering graceful drain");
-        })
-        .await
-        .map_err(|e| format!("studio-host server error: {e}"))
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        drain_state.set_draining(true);
+        tracing::info!("supacloud-studio-host entering graceful drain");
+    })
+    .await
+    .map_err(|e| format!("studio-host server error: {e}"))
 }
 
 async fn shutdown_signal() {

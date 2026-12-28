@@ -95,6 +95,109 @@ pub fn append_upstream_response_headers(src: &HeaderMap, dst: &mut HeaderMap) {
     }
 }
 
+fn parse_forwarded_ip_token(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return Some(ip);
+    }
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        return Some(sock.ip());
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((ip_part, _)) = rest.split_once(']') {
+            if let Ok(ip) = ip_part.parse::<std::net::IpAddr>() {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+fn is_trusted_reverse_proxy_peer(peer_addr: Option<std::net::SocketAddr>) -> bool {
+    let Some(sock) = peer_addr else {
+        // In-process / UDS / local test harnesses omit TCP ConnectInfo.
+        return true;
+    };
+    let peer_ip = sock.ip();
+    if peer_ip.is_loopback() {
+        return true;
+    }
+    for env_key in ["SUPACLOUD_TRUSTED_PROXY_IPS", "DOCKER_HOST_IP"] {
+        if let Ok(raw) = std::env::var(env_key) {
+            for item in raw.split(',') {
+                if let Some(trusted_ip) = parse_forwarded_ip_token(item) {
+                    if trusted_ip == peer_ip {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Resolves the canonical client IP string to forward to upstream daemons (such
+/// as GoTrue and Postrust) without trusting spoofed headers from untrusted peers.
+///
+/// When the immediate peer socket is a trusted reverse proxy (loopback Pingap,
+/// UDS, or an explicitly configured `SUPACLOUD_TRUSTED_PROXY_IPS` / `DOCKER_HOST_IP`),
+/// validated `X-Real-IP` or left-most `X-Forwarded-For` values are preserved.
+/// Direct connections from untrusted remote peers ignore incoming forwarded headers
+/// and report the immediate socket IP.
+pub fn resolve_trusted_forwarded_client_ip(
+    headers: &HeaderMap,
+    peer_addr: Option<std::net::SocketAddr>,
+) -> String {
+    if !is_trusted_reverse_proxy_peer(peer_addr) {
+        return peer_addr
+            .map(|s| s.ip().to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_owned());
+    }
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_forwarded_ip_token)
+    {
+        return real_ip.to_string();
+    }
+    if let Some(xff_raw) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff_raw.split(',') {
+            if let Some(ip) = parse_forwarded_ip_token(part) {
+                return ip.to_string();
+            }
+        }
+    }
+    peer_addr
+        .map(|s| s.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_owned())
+}
+
+/// Resolves `http` or `https` from `X-Forwarded-Proto` only when the immediate
+/// peer is a trusted reverse proxy.
+pub fn resolve_trusted_forwarded_proto(
+    headers: &HeaderMap,
+    peer_addr: Option<std::net::SocketAddr>,
+) -> Option<&'static str> {
+    if !is_trusted_reverse_proxy_peer(peer_addr) {
+        return None;
+    }
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)?;
+    if proto.eq_ignore_ascii_case("https") {
+        Some("https")
+    } else if proto.eq_ignore_ascii_case("http") {
+        Some("http")
+    } else {
+        None
+    }
+}
+
 static SPOOL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn sanitize_spool_prefix(prefix: &str) -> String {
@@ -606,5 +709,50 @@ mod tests {
         assert!(matches!(item, Err(IdleTimeoutError::Stream(_))));
         assert!(!stream.is_timed_out());
         assert!(stream.next().await.is_none());
+    }
+
+    #[test]
+    fn trusted_forwarded_client_ip_preserves_loopback_proxy_headers_and_blocks_remote_spoofing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.42, 127.0.0.1"),
+        );
+        headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.42"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+
+        let loopback_peer = Some("127.0.0.1:54321".parse::<std::net::SocketAddr>().unwrap());
+        assert_eq!(
+            resolve_trusted_forwarded_client_ip(&headers, loopback_peer),
+            "203.0.113.42"
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_proto(&headers, loopback_peer),
+            Some("https")
+        );
+
+        let untrusted_remote_peer = Some(
+            "198.51.100.99:44112"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_client_ip(&headers, untrusted_remote_peer),
+            "198.51.100.99"
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_proto(&headers, untrusted_remote_peer),
+            None
+        );
+
+        let mut xff_only = HeaderMap::new();
+        xff_only.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("invalid, [2001:db8::9]:8443, 127.0.0.1"),
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_client_ip(&xff_only, loopback_peer),
+            "2001:db8::9"
+        );
     }
 }

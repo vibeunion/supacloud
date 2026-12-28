@@ -327,14 +327,34 @@ pub(crate) fn read_tenant_jwt_for_role(
     project_ref: &str,
     role: ApiPrincipalRole,
 ) -> Option<String> {
+    read_tenant_jwt_for_role_at(tenants_dir, project_ref, role, current_epoch_ms() / 1_000)
+}
+
+fn read_tenant_jwt_for_role_at(
+    tenants_dir: &std::path::Path,
+    project_ref: &str,
+    role: ApiPrincipalRole,
+    now_secs: u64,
+) -> Option<String> {
     let env = supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, project_ref).ok()?;
-    let key_name = match role {
-        ApiPrincipalRole::ServiceRole => "SUPABASE_SERVICE_ROLE_KEY",
-        ApiPrincipalRole::Anon | ApiPrincipalRole::Authenticated => "SUPABASE_ANON_KEY",
+    if supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env) {
+        let key_name = match role {
+            ApiPrincipalRole::ServiceRole => "SUPABASE_SERVICE_ROLE_KEY",
+            ApiPrincipalRole::Anon | ApiPrincipalRole::Authenticated => "SUPABASE_ANON_KEY",
+        };
+        if let Some(legacy_jwt) = env
+            .get(key_name)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !is_opaque_api_key(s))
+        {
+            return Some(legacy_jwt.to_owned());
+        }
+    }
+    let role_claim = match role {
+        ApiPrincipalRole::ServiceRole => "service_role",
+        ApiPrincipalRole::Anon | ApiPrincipalRole::Authenticated => "anon",
     };
-    env.get(key_name)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    crate::auth_admin::sign_role_token(&env, project_ref, role_claim, now_secs)
 }
 
 fn upstream_for<'a>(state: &'a DataGatewayState, kind: &str) -> &'a str {
@@ -444,13 +464,202 @@ fn verify_opaque_key_for_tenant(
     registered_api_key(tenant, key, now_ms)
 }
 
+fn is_admin_subpath(suffix: &str) -> bool {
+    suffix
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.eq_ignore_ascii_case("admin"))
+}
+
+fn normalize_admin_suffix(suffix: &str) -> String {
+    match suffix.split_once('/') {
+        Some((_admin_seg, rest)) => format!("admin/{rest}"),
+        None => "admin".to_owned(),
+    }
+}
+
+fn parse_admin_user_delete_uuid(suffix: &str) -> Option<uuid::Uuid> {
+    let trimmed = suffix.trim_end_matches('/');
+    let mut parts = trimmed.split('/');
+    if !parts.next()?.eq_ignore_ascii_case("admin") {
+        return None;
+    }
+    if !parts.next()?.eq_ignore_ascii_case("users") {
+        return None;
+    }
+    let id_str = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    uuid::Uuid::parse_str(id_str).ok()
+}
+
+fn jwt_claims_project_api_role(token: &str) -> bool {
+    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine;
+
+    let mut parts = token.trim().split('.');
+    let (Some(_hdr), Some(payload_b64), Some(_sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if payload_b64.is_empty() || payload_b64.len() > 8192 {
+        return false;
+    }
+    let Ok(bytes) = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .or_else(|_| URL_SAFE.decode(payload_b64))
+    else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    val.get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|r| matches!(r, "anon" | "service_role" | "supabase_admin"))
+}
+
+fn is_shared_auth_subordinate(
+    tenants_dir: &std::path::Path,
+    project_ref: &str,
+    env: Option<&BTreeMap<String, String>>,
+) -> bool {
+    if tenants_dir
+        .join(format!("{project_ref}_gotrue.shared"))
+        .try_exists()
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Some(map) = env else {
+        return false;
+    };
+    if map
+        .get("SUPACLOUD_AUTH_RUNTIME_MODE")
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("shared"))
+    {
+        return true;
+    }
+    map.get("SUPACLOUD_AUTH_AUTHORITY_REF")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .is_some_and(|authority_ref| authority_ref != project_ref)
+}
+
+fn validate_auth_v1_credentials(
+    tenant: &TenantDataPlaneProjection,
+    headers: &HeaderMap,
+    now_ms: u64,
+) -> Result<(), Response> {
+    let unauthorized = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "message": "Invalid API key" })),
+        )
+            .into_response()
+    };
+    if headers.get_all("apikey").iter().count() > 1
+        || headers
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter()
+            .count()
+            > 1
+    {
+        return Err(unauthorized());
+    }
+    if let Some(raw_ak) = headers.get("apikey") {
+        let ak = raw_ak.to_str().map_err(|_| unauthorized())?.trim();
+        if !ak.is_empty() {
+            match registered_api_key(tenant, ak, now_ms) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if crate::gateway::authenticate_credential(tenant, ak, None, now_ms).is_err()
+                        || !jwt_claims_project_api_role(ak)
+                    {
+                        return Err(unauthorized());
+                    }
+                }
+                Err(_) => return Err(unauthorized()),
+            }
+        }
+    }
+    if let Some(raw_auth) = headers.get(axum::http::header::AUTHORIZATION) {
+        let auth_str = raw_auth.to_str().map_err(|_| unauthorized())?.trim();
+        if let Some((scheme, rest)) = auth_str.split_once(' ') {
+            if scheme.eq_ignore_ascii_case("Bearer") {
+                let tok = rest.trim();
+                if !tok.is_empty() {
+                    match registered_api_key(tenant, tok, now_ms) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            if jwt_claims_project_api_role(tok)
+                                && crate::gateway::authenticate_credential(
+                                    tenant, tok, None, now_ms,
+                                )
+                                .is_err()
+                            {
+                                return Err(unauthorized());
+                            }
+                        }
+                        Err(_) => return Err(unauthorized()),
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn persist_data_gateway_deletion_fence(
+    pool: Option<&deadpool_postgres::Pool>,
+    project_ref: &str,
+    user_uuid: uuid::Uuid,
+    status: &str,
+    should_soft_delete: bool,
+    op_uuid: uuid::Uuid,
+) {
+    let Some(pool) = pool else {
+        return;
+    };
+    let Ok(client) = pool.get().await else {
+        return;
+    };
+    let req_id = op_uuid.to_string();
+    let _ = client
+        .execute(
+            "INSERT INTO project_user_deletion_fences
+               (project_ref, user_id, status, should_soft_delete, request_id, operation_id, operation_expires_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '5 minutes', NOW())
+             ON CONFLICT (project_ref, user_id)
+             DO UPDATE SET status = EXCLUDED.status,
+                           should_soft_delete = EXCLUDED.should_soft_delete,
+                           request_id = EXCLUDED.request_id,
+                           operation_id = EXCLUDED.operation_id,
+                           operation_expires_at = EXCLUDED.operation_expires_at,
+                           updated_at = NOW()",
+            &[
+                &project_ref,
+                &user_uuid,
+                &status,
+                &should_soft_delete,
+                &req_id,
+                &op_uuid,
+            ],
+        )
+        .await;
+}
+
 fn translate_opaque_headers(
     tenants_dir: &std::path::Path,
     headers: &mut HeaderMap,
     project_ref: &str,
     tenant: &TenantDataPlaneProjection,
     now_ms: u64,
+    strip_untranslated_opaque: bool,
 ) {
+    let now_secs = now_ms / 1_000;
     let mut translated_role: Option<ApiPrincipalRole> = None;
 
     if let Some(raw_apikey) = headers
@@ -462,10 +671,13 @@ fn translate_opaque_headers(
     {
         if let Ok(Some(role)) = registered_api_key(tenant, &raw_apikey, now_ms) {
             translated_role = Some(role);
-            if let Some(jwt) = read_tenant_jwt_for_role(tenants_dir, project_ref, role) {
+            if let Some(jwt) = read_tenant_jwt_for_role_at(tenants_dir, project_ref, role, now_secs)
+            {
                 if let Ok(hv) = HeaderValue::from_str(&jwt) {
                     headers.insert(HeaderName::from_static("apikey"), hv);
                 }
+            } else if strip_untranslated_opaque {
+                headers.remove("apikey");
             }
         }
     }
@@ -480,16 +692,22 @@ fn translate_opaque_headers(
     match auth_bearer {
         Some(tok) if is_opaque_api_key(&tok) => {
             if let Ok(Some(role)) = registered_api_key(tenant, &tok, now_ms) {
-                if let Some(jwt) = read_tenant_jwt_for_role(tenants_dir, project_ref, role) {
+                if let Some(jwt) =
+                    read_tenant_jwt_for_role_at(tenants_dir, project_ref, role, now_secs)
+                {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {jwt}")) {
                         headers.insert(axum::http::header::AUTHORIZATION, hv);
                     }
+                } else if strip_untranslated_opaque {
+                    headers.remove(axum::http::header::AUTHORIZATION);
                 }
             }
         }
         None => {
             if let Some(role) = translated_role {
-                if let Some(jwt) = read_tenant_jwt_for_role(tenants_dir, project_ref, role) {
+                if let Some(jwt) =
+                    read_tenant_jwt_for_role_at(tenants_dir, project_ref, role, now_secs)
+                {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {jwt}")) {
                         headers.insert(axum::http::header::AUTHORIZATION, hv);
                     }
@@ -510,8 +728,18 @@ async fn forward_upstream(
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let mut headers = parts.headers;
+    let peer_addr = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let client_ip = supacloud_runtime_core::proxy_stream::resolve_trusted_forwarded_client_ip(
+        &headers, peer_addr,
+    );
+    let forwarded_proto =
+        supacloud_runtime_core::proxy_stream::resolve_trusted_forwarded_proto(&headers, peer_addr);
+
     let suffix = path_suffix.trim_start_matches('/');
-    let admin = kind == "auth" && (suffix == "admin" || suffix.starts_with("admin/"));
+    let admin = kind == "auth" && is_admin_subpath(suffix);
     if method == Method::OPTIONS && (admin || matches!(kind, "rest" | "graphql" | "auth")) {
         return build_cors_preflight_response(&headers);
     }
@@ -528,6 +756,7 @@ async fn forward_upstream(
     let mut streaming_body: Option<Body> = Some(body);
     let mut db_route: Option<&'static str> = None;
     let mut fallback_primary_path: Option<String> = None;
+    let mut deletion_fence_ctx: Option<(String, uuid::Uuid, bool, uuid::Uuid)> = None;
 
     let (client, target_path) = if admin {
         let port = match state
@@ -538,7 +767,61 @@ async fn forward_upstream(
             Ok(port) => port,
             Err(status) => return status.into_response(),
         };
-        let path = build_target_for_base(&format!("http://127.0.0.1:{port}"), "auth", suffix, true);
+        let canonical_admin_suffix = normalize_admin_suffix(suffix);
+        if method == Method::DELETE {
+            if let Some(user_uuid) = parse_admin_user_delete_uuid(&canonical_admin_suffix) {
+                if let Some(pref) = headers
+                    .get("x-supacloud-project-ref")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+                {
+                    let mut soft_del = effective_query
+                        .as_deref()
+                        .and_then(|q| {
+                            url::form_urlencoded::parse(q.as_bytes())
+                                .find(|(k, _)| k == "should_soft_delete")
+                                .map(|(_, v)| v.eq_ignore_ascii_case("true"))
+                        })
+                        .unwrap_or(false);
+                    if let Some(b) = streaming_body.take() {
+                        match axum::body::to_bytes(b, 2 * 1024 * 1024).await {
+                            Ok(bytes) => {
+                                if !bytes.is_empty() {
+                                    if let Ok(Value::Object(obj)) =
+                                        serde_json::from_slice::<Value>(&bytes)
+                                    {
+                                        if let Some(flag) =
+                                            obj.get("should_soft_delete").and_then(Value::as_bool)
+                                        {
+                                            soft_del = flag;
+                                        }
+                                    }
+                                }
+                                buffered_body = Some(bytes);
+                            }
+                            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                        }
+                    }
+                    let op_uuid = uuid::Uuid::new_v4();
+                    persist_data_gateway_deletion_fence(
+                        state.control_db.as_ref(),
+                        &pref,
+                        user_uuid,
+                        "deleting",
+                        soft_del,
+                        op_uuid,
+                    )
+                    .await;
+                    deletion_fence_ctx = Some((pref, user_uuid, soft_del, op_uuid));
+                }
+            }
+        }
+        let path = build_target_for_base(
+            &format!("http://127.0.0.1:{port}"),
+            "auth",
+            &canonical_admin_suffix,
+            true,
+        );
         (&state.auth_admin.http, path)
     } else if matches!(kind, "rest" | "graphql") {
         let resolved = match resolve_sdk_tenant(state, &headers, now_ms) {
@@ -642,6 +925,7 @@ async fn forward_upstream(
                 &tenant.project_ref,
                 &tenant,
                 now_ms,
+                false,
             );
             headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
@@ -704,18 +988,32 @@ async fn forward_upstream(
         };
         if let Some((tenant, _)) = resolved {
             let tenants_dir = state.auth_admin.tenants_dir();
+            let env = read_tenant_env_map(tenants_dir, &tenant.project_ref);
+            if is_shared_auth_subordinate(tenants_dir, &tenant.project_ref, env.as_ref()) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "code": "SHARED_AUTH_BROKER_REQUIRED",
+                        "message": "Shared GoTrue subordinate tenants must route /auth/v1 through the tenant-scoped auth broker"
+                    })),
+                )
+                    .into_response();
+            }
+            if let Err(resp) = validate_auth_v1_credentials(&tenant, &headers, now_ms) {
+                return resp;
+            }
             translate_opaque_headers(
                 tenants_dir,
                 &mut headers,
                 &tenant.project_ref,
                 &tenant,
                 now_ms,
+                true,
             );
             headers.remove("x-project-ref");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
-            let env = read_tenant_env_map(tenants_dir, &tenant.project_ref);
             if let Some(gotrue_port) = read_tenant_gotrue_port(env.as_ref()) {
                 let path = build_target_for_base(
                     &format!("http://127.0.0.1:{gotrue_port}"),
@@ -772,6 +1070,19 @@ async fn forward_upstream(
     let can_replay_body = matches!(method, Method::GET | Method::HEAD) || buffered_body.is_some();
     let mut forwarded_headers = HeaderMap::new();
     sanitize_proxy_request_headers(&headers, &mut forwarded_headers);
+    forwarded_headers.remove("x-forwarded-for");
+    forwarded_headers.remove("x-real-ip");
+    forwarded_headers.remove("x-forwarded-proto");
+    if let Ok(ip_hv) = HeaderValue::from_str(&client_ip) {
+        forwarded_headers.insert(HeaderName::from_static("x-forwarded-for"), ip_hv.clone());
+        forwarded_headers.insert(HeaderName::from_static("x-real-ip"), ip_hv);
+    }
+    if let Some(proto) = forwarded_proto {
+        forwarded_headers.insert(
+            HeaderName::from_static("x-forwarded-proto"),
+            HeaderValue::from_static(proto),
+        );
+    }
 
     let build_request = |url: &str, body_opt: Option<Body>| -> reqwest::RequestBuilder {
         let mut outbound = client.request(method_obj.clone(), url);
@@ -813,6 +1124,26 @@ async fn forward_upstream(
         }
         Err(err) => Err(err),
     };
+
+    if let Some((ref pref, user_uuid, soft_del, op_uuid)) = deletion_fence_ctx {
+        let next_status = match send_res {
+            Ok(ref r)
+                if r.status().is_success() || r.status() == reqwest::StatusCode::NOT_FOUND =>
+            {
+                "deleted"
+            }
+            _ => "failed",
+        };
+        persist_data_gateway_deletion_fence(
+            state.control_db.as_ref(),
+            pref,
+            user_uuid,
+            next_status,
+            soft_del,
+            op_uuid,
+        )
+        .await;
+    }
 
     match send_res {
         Ok(resp) => {
@@ -887,21 +1218,38 @@ pub async fn proxy_auth_root(
     State(state): State<Arc<DataGatewayState>>,
     req: Request<Body>,
 ) -> Response {
-    let (path, query) = split_path(req.uri().path(), "/auth/v1");
+    let raw_uri_path = req.uri().path();
+    let raw_sub = raw_uri_path
+        .strip_prefix("/auth/v1")
+        .unwrap_or(raw_uri_path);
+    if (raw_sub.len() > 1 && raw_sub.contains("//")) || raw_sub.contains('\0') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "code": "INVALID_AUTH_PATH", "message": "Invalid auth path" })),
+        )
+            .into_response();
+    }
+    let (path, query) = split_path(raw_uri_path, "/auth/v1");
     // Route selection must not change when the upstream URL is normalized.
     if path
         .split('/')
         .next()
         .is_some_and(|segment| segment.contains('%'))
         || path.contains('\\')
+        || path.contains("//")
         || path.split('/').any(|segment| {
-            matches!(
-                segment.to_ascii_lowercase().as_str(),
-                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
-            )
+            segment.contains('\0')
+                || matches!(
+                    segment.to_ascii_lowercase().as_str(),
+                    "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+                )
         })
     {
-        return StatusCode::BAD_REQUEST.into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "code": "INVALID_AUTH_PATH", "message": "Invalid auth path" })),
+        )
+            .into_response();
     }
     let query = query.or_else(|| req.uri().query().map(str::to_owned));
     forward_upstream(&state, "auth", &path, query.as_deref(), req).await

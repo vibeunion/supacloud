@@ -31,6 +31,12 @@ fn minimal_world_with_custom_route(route: CustomGatewayRouteSpec) -> GatewayWorl
             allowed_ips: Vec::new(),
             extra_data_dials: Vec::new(),
             streaming_routes: Vec::new(),
+            publishable_key_sha256: None,
+            previous_publishable_key_sha256: None,
+            previous_publishable_key_expires_at_ms: None,
+            legacy_api_keys_enabled: None,
+            shared_auth_mode: None,
+            shared_auth_authority_ref: None,
         }],
         frontends: Vec::new(),
         applications: Vec::new(),
@@ -290,5 +296,118 @@ fn canonical_x_supacloud_project_ref_is_emitted_everywhere_and_legacy_x_project_
     assert!(
         upstream_locations_checked > 0,
         "expected upstream locations emitting canonical x-supacloud-project-ref headers"
+    );
+}
+
+#[test]
+fn local_auth_and_rest_opaque_keys_route_to_data_gateway_while_user_delete_and_shared_auth_keep_control_bff()
+ {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    world.env.rust_data_gateway_enabled = true;
+    world.env.rust_data_gateway_internal = "127.0.0.1:9112".to_owned();
+    world.env.management_api_internal = "127.0.0.1:9090".to_owned();
+    world.projects[0].publishable_key_sha256 = Some("a".repeat(64));
+    world.projects[0].previous_publishable_key_sha256 = Some("b".repeat(64));
+    world.projects[0].previous_publishable_key_expires_at_ms = Some(1_950_000_000_000);
+    world.projects[0].legacy_api_keys_enabled = Some(false);
+
+    let compiled = compile_world_to_pingap(&world).expect("compile data-plane decoupled world");
+
+    let rest_plug = compiled
+        .plugins
+        .get("plug_compat_proj_demo_rest")
+        .expect("rest compat plugin");
+    let rest_mgmt_up_name = rest_plug
+        .get("management_upstream")
+        .and_then(TomlValue::as_str)
+        .expect("rest management_upstream");
+    let rest_mgmt_up = compiled
+        .upstreams
+        .get(rest_mgmt_up_name)
+        .expect("rest opaque upstream");
+    assert_eq!(rest_mgmt_up.addrs, vec!["127.0.0.1:9112".to_owned()]);
+
+    let auth_plug = compiled
+        .plugins
+        .get("plug_compat_proj_demo_auth")
+        .expect("auth compat plugin");
+    assert_eq!(
+        auth_plug
+            .get("publishable_key_sha256")
+            .and_then(TomlValue::as_str),
+        Some("a".repeat(64).as_str())
+    );
+    assert_eq!(
+        auth_plug
+            .get("previous_publishable_key_sha256")
+            .and_then(TomlValue::as_str),
+        Some("b".repeat(64).as_str())
+    );
+    assert_eq!(
+        auth_plug
+            .get("previous_publishable_key_expires_at_ms")
+            .and_then(TomlValue::as_integer),
+        Some(1_950_000_000_000_i64)
+    );
+    assert_eq!(
+        auth_plug
+            .get("reject_legacy_role_jwts")
+            .and_then(TomlValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        auth_plug
+            .get("guard_auth_v1_paths")
+            .and_then(TomlValue::as_bool),
+        Some(true)
+    );
+
+    let auth_opaque_up_name = auth_plug
+        .get("opaque_upstream")
+        .and_then(TomlValue::as_str)
+        .expect("auth opaque_upstream");
+    assert_eq!(
+        compiled.upstreams.get(auth_opaque_up_name).unwrap().addrs,
+        vec!["127.0.0.1:9112".to_owned()]
+    );
+
+    let auth_delete_up_name = auth_plug
+        .get("management_upstream")
+        .and_then(TomlValue::as_str)
+        .expect("auth management_upstream for 2-phase delete fence");
+    assert_eq!(
+        compiled.upstreams.get(auth_delete_up_name).unwrap().addrs,
+        vec!["127.0.0.1:9090".to_owned()]
+    );
+
+    // Tenant-level `shared_auth_mode = Some(true)` (without global AUTH_RUNTIME_OWNER_REF)
+    // must disable direct edge GoTrue bypass and route `/auth/v1` strictly to control-bff (:9090).
+    world.projects[0].shared_auth_mode = Some(true);
+    world.projects[0].shared_auth_authority_ref = Some("ownerproj12345678901".to_owned());
+    let shared_compiled =
+        compile_world_to_pingap(&world).expect("compile tenant-level shared auth");
+    let shared_auth_plug = shared_compiled
+        .plugins
+        .get("plug_compat_proj_demo_auth")
+        .expect("shared auth compat plugin");
+    assert!(shared_auth_plug.get("publishable_key_sha256").is_none());
+    assert!(
+        shared_auth_plug
+            .get("previous_publishable_key_sha256")
+            .is_none()
+    );
+    assert!(shared_auth_plug.get("opaque_upstream").is_none());
+    assert!(shared_auth_plug.get("strip_prefix").is_none());
+    let shared_loc = shared_compiled
+        .locations
+        .get("loc_route_project_demo_auth")
+        .expect("shared auth location");
+    let shared_loc_up = shared_loc
+        .upstream
+        .as_deref()
+        .expect("shared auth upstream");
+    assert_eq!(
+        shared_compiled.upstreams.get(shared_loc_up).unwrap().addrs,
+        vec!["127.0.0.1:9090".to_owned()]
     );
 }

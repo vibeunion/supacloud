@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_contracts::{
     hash_opaque_api_key, is_function_slug, is_operational_project_ref, match_background_route,
-    ApiPrincipalRole, DataPlaneSnapshot, JwksRsaOrEcPublicKey, TenantDataPlaneProjection,
-    TenantServingStatus,
+    ApiPrincipalRole, DataPlaneSnapshot, JwksRsaOrEcPublicKey, OpaqueKeyDigestEntry,
+    TenantDataPlaneProjection, TenantServingStatus,
 };
 use supacloud_dataplane_core::auth_kernel::{constant_time_eq_bytes, is_opaque_api_key};
 use supacloud_fs_authority::SnapshotFileStore;
@@ -48,10 +48,82 @@ struct IndexedSnapshot {
     tenants: HashMap<String, Arc<TenantDataPlaneProjection>>,
 }
 
+fn overlay_tenant_env_opaque_keys(
+    tenants_dir: Option<&std::path::Path>,
+    projection: &mut TenantDataPlaneProjection,
+) {
+    let Some(dir) = tenants_dir else {
+        return;
+    };
+    if !is_operational_project_ref(&projection.project_ref) {
+        return;
+    }
+    let Ok(env) = supacloud_fs_authority::tenant_env::read_tenant_env(dir, &projection.project_ref)
+    else {
+        return;
+    };
+
+    if env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
+        && !supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env)
+    {
+        projection
+            .opaque_keys
+            .retain(|k| !matches!(k.key_id.as_str(), "anon" | "service_role"));
+    }
+
+    if let Some(raw_pub) = env.get("SUPABASE_PUBLISHABLE_KEY").map(|s| s.trim()) {
+        projection
+            .opaque_keys
+            .retain(|k| !(k.role == ApiPrincipalRole::Anon && k.key_id != "anon"));
+        if raw_pub.starts_with("sb_publishable_") && raw_pub.len() > "sb_publishable_".len() {
+            projection.opaque_keys.push(OpaqueKeyDigestEntry {
+                key_id: "publishable".to_owned(),
+                digest_sha256: hash_opaque_api_key(raw_pub),
+                role: ApiPrincipalRole::Anon,
+                expires_at_ms: None,
+            });
+        }
+    }
+
+    if let (Some(prev_sha), Some(prev_exp)) = (
+        env.get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())),
+        env.get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&exp| exp > 0),
+    ) {
+        projection
+            .opaque_keys
+            .retain(|k| k.key_id != "publishable_grace");
+        projection.opaque_keys.push(OpaqueKeyDigestEntry {
+            key_id: "publishable_grace".to_owned(),
+            digest_sha256: prev_sha,
+            role: ApiPrincipalRole::Anon,
+            expires_at_ms: Some(prev_exp),
+        });
+    }
+
+    if let Some(raw_sec) = env.get("SUPABASE_SECRET_KEY").map(|s| s.trim()) {
+        projection
+            .opaque_keys
+            .retain(|k| !(k.role == ApiPrincipalRole::ServiceRole && k.key_id != "service_role"));
+        if raw_sec.starts_with("sb_secret_") && raw_sec.len() > "sb_secret_".len() {
+            projection.opaque_keys.push(OpaqueKeyDigestEntry {
+                key_id: "secret".to_owned(),
+                digest_sha256: hash_opaque_api_key(raw_sec),
+                role: ApiPrincipalRole::ServiceRole,
+                expires_at_ms: None,
+            });
+        }
+    }
+}
+
 impl IndexedSnapshot {
-    fn from_snapshot(snap: DataPlaneSnapshot) -> Self {
+    fn from_snapshot(mut snap: DataPlaneSnapshot, tenants_dir: Option<&std::path::Path>) -> Self {
         let mut tenants = HashMap::with_capacity(snap.tenants.len());
-        for (project_ref, projection) in &snap.tenants {
+        for (project_ref, projection) in &mut snap.tenants {
+            overlay_tenant_env_opaque_keys(tenants_dir, projection);
             tenants.insert(project_ref.clone(), Arc::new(projection.clone()));
         }
         Self {
@@ -69,16 +141,38 @@ pub struct SnapshotRegistry {
     signing_key: Vec<u8>,
     active: ArcSwap<IndexedSnapshot>,
     ai_gateway_registry: Option<Arc<AiGatewayRegistry>>,
+    tenants_dir: Option<std::path::PathBuf>,
 }
 
 impl SnapshotRegistry {
     pub fn new(store: SnapshotFileStore, signing_key: Vec<u8>, initial: DataPlaneSnapshot) -> Self {
+        let default_tenants_dir = std::env::var_os("TENANT_CONFIG_DIR")
+            .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+            .map(std::path::PathBuf::from);
+        let active = ArcSwap::from_pointee(IndexedSnapshot::from_snapshot(
+            initial,
+            default_tenants_dir.as_deref(),
+        ));
         Self {
             store,
             signing_key,
-            active: ArcSwap::from_pointee(IndexedSnapshot::from_snapshot(initial)),
+            active,
             ai_gateway_registry: None,
+            tenants_dir: default_tenants_dir,
         }
+    }
+
+    /// Configures the tenant `.env` authority directory so `/internal/snapshot/reload`
+    /// overlays live rotated `sb_publishable_*` / `sb_secret_*` keys and grace digests
+    /// into the wait-free `ArcSwap` projection without per-request disk I/O.
+    pub fn with_tenants_dir(mut self, dir: std::path::PathBuf) -> Self {
+        let current_snap = (*self.current()).clone();
+        self.active = ArcSwap::from_pointee(IndexedSnapshot::from_snapshot(
+            current_snap,
+            Some(dir.as_path()),
+        ));
+        self.tenants_dir = Some(dir);
+        self
     }
 
     /// Binds the AI Gateway registry so every initial load and on-disk snapshot
@@ -104,8 +198,10 @@ impl SnapshotRegistry {
         if let Some(registry) = self.ai_gateway_registry.as_ref() {
             sync_ai_gateway_from_snapshot(&loaded, registry);
         }
-        self.active
-            .store(Arc::new(IndexedSnapshot::from_snapshot(loaded)));
+        self.active.store(Arc::new(IndexedSnapshot::from_snapshot(
+            loaded,
+            self.tenants_dir.as_deref(),
+        )));
         Ok(gen)
     }
 

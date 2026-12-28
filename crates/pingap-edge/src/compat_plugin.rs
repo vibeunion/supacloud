@@ -12,6 +12,8 @@
 //! - Function `5xx` headerless CORS error fallback (`cors_error_fallback = true`)
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use moka::sync::Cache;
@@ -24,20 +26,16 @@ use pingap_plugin::{get_hash_key, get_int_conf, get_str_conf, get_str_slice_conf
 use pingora::http::ResponseHeader;
 use pingora::proxy::Session;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
-
-static OPAQUE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^sb_(publishable|secret)_[A-Za-z0-9_-]+$").expect("opaque key regex")
-});
-
-static OPAQUE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Bearer\s+sb_(publishable|secret)_[A-Za-z0-9_-]+$")
-        .expect("opaque bearer regex")
-});
+use supacloud_dataplane_core::auth_kernel::{
+    OpaqueKeyKind, classify_opaque_key, constant_time_eq_str, is_opaque_api_key,
+    is_publishable_key, is_secret_key,
+};
 
 static GOTRUE_ADMIN_USER_DELETE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -67,6 +65,12 @@ pub struct SupacloudCompatPlugin {
     strip_prefix: Option<String>,
     rewrite_uri: Option<String>,
     management_upstream: Option<Arc<str>>,
+    opaque_upstream: Option<Arc<str>>,
+    publishable_key_sha256: Option<String>,
+    previous_publishable_key_sha256: Option<String>,
+    previous_publishable_key_expires_at_ms: Option<u64>,
+    guard_auth_v1_paths: bool,
+    reject_legacy_role_jwts: bool,
     route_opaque_keys_to_management: bool,
     route_openapi_root_to_management: bool,
     route_auth_admin_to_management: bool,
@@ -96,6 +100,18 @@ impl SupacloudCompatPlugin {
         let rewrite_uri = non_empty(get_str_conf(params, "rewrite_uri"));
         let management_upstream =
             non_empty(get_str_conf(params, "management_upstream")).map(Arc::<str>::from);
+        let opaque_upstream =
+            non_empty(get_str_conf(params, "opaque_upstream")).map(Arc::<str>::from);
+        let publishable_key_sha256 = non_empty(get_str_conf(params, "publishable_key_sha256"))
+            .map(|s| s.to_ascii_lowercase());
+        let previous_publishable_key_sha256 =
+            non_empty(get_str_conf(params, "previous_publishable_key_sha256"))
+                .map(|s| s.to_ascii_lowercase())
+                .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        let raw_prev_exp = get_int_conf(params, "previous_publishable_key_expires_at_ms");
+        let previous_publishable_key_expires_at_ms = u64::try_from(raw_prev_exp)
+            .ok()
+            .filter(|&exp| exp > 0 && previous_publishable_key_sha256.is_some());
 
         let raw_path_re = get_str_conf(params, "path_regex");
         let path_regex = if raw_path_re.is_empty() {
@@ -166,6 +182,12 @@ impl SupacloudCompatPlugin {
             strip_prefix,
             rewrite_uri,
             management_upstream,
+            opaque_upstream,
+            publishable_key_sha256,
+            previous_publishable_key_sha256,
+            previous_publishable_key_expires_at_ms,
+            guard_auth_v1_paths: get_bool_conf(params, "guard_auth_v1_paths"),
+            reject_legacy_role_jwts: get_bool_conf(params, "reject_legacy_role_jwts"),
             route_opaque_keys_to_management: get_bool_conf(
                 params,
                 "route_opaque_keys_to_management",
@@ -405,21 +427,280 @@ fn is_media_heavy_render_path(path: &str) -> bool {
         || path.starts_with("/render/video/")
 }
 
+fn extract_bearer_token_str(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.len() > 6
+        && trimmed[..6].eq_ignore_ascii_case("Bearer")
+        && trimmed.as_bytes()[6].is_ascii_whitespace()
+    {
+        let tok = trimmed[6..].trim();
+        if !tok.is_empty() {
+            return Some(tok);
+        }
+    }
+    None
+}
+
 fn has_opaque_api_key(session: &Session) -> bool {
     let headers = &session.req_header().headers;
-    if let Some(apikey) = headers.get("apikey").and_then(|v| v.to_str().ok())
-        && OPAQUE_KEY_RE.is_match(apikey.trim())
-    {
-        return true;
+    for val in headers.get_all("apikey") {
+        if let Ok(apikey) = val.to_str()
+            && is_opaque_api_key(apikey)
+        {
+            return true;
+        }
     }
-    if let Some(auth) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        && OPAQUE_BEARER_RE.is_match(auth.trim())
-    {
-        return true;
+    for val in headers.get_all(header::AUTHORIZATION) {
+        if let Ok(auth) = val.to_str()
+            && let Some(tok) = extract_bearer_token_str(auth)
+            && is_opaque_api_key(tok)
+        {
+            return true;
+        }
     }
     false
+}
+
+pub fn is_ambiguous_auth_subpath(normalized: &str) -> bool {
+    if !normalized.starts_with('/') || normalized.contains('\\') {
+        return true;
+    }
+    if normalized != "/" && normalized.contains("//") {
+        return true;
+    }
+    if normalized
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.contains('%'))
+    {
+        return true;
+    }
+    normalized.split('/').any(|seg| {
+        seg.contains('\0')
+            || matches!(
+                seg.to_ascii_lowercase().as_str(),
+                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+            )
+    })
+}
+
+pub fn is_auth_admin_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/auth/v1") else {
+        return false;
+    };
+    if !rest.starts_with('/') {
+        return false;
+    }
+    rest.trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.eq_ignore_ascii_case("admin"))
+}
+
+pub fn jwt_claims_project_api_role(token: &str) -> bool {
+    let trimmed = token.trim();
+    let mut parts = trimmed.split('.');
+    let (Some(_hdr), Some(payload_b64), Some(_sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if payload_b64.is_empty() || payload_b64.len() > 8192 {
+        return false;
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .or_else(|_| URL_SAFE.decode(payload_b64));
+    let Ok(bytes) = decoded else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    val.get("role")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|r| matches!(r, "anon" | "service_role" | "supabase_admin"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeAuthFastPathOutcome {
+    NotApplicable,
+    InvalidPath,
+    RejectUnauthorized,
+    DirectToGotrue {
+        strip_apikey: bool,
+        strip_authorization: bool,
+    },
+}
+
+fn matches_publishable_digest(
+    candidate: &str,
+    expected_sha: &str,
+    grace_publishable: Option<(&str, u64)>,
+    now_ms: u64,
+) -> bool {
+    let digest = hex::encode(Sha256::digest(candidate.as_bytes()));
+    let primary_ok = constant_time_eq_str(&digest, expected_sha);
+    let grace_ok = match grace_publishable {
+        Some((prev_sha, expires_at_ms)) if now_ms < expires_at_ms => {
+            constant_time_eq_str(&digest, prev_sha)
+        }
+        _ => false,
+    };
+    primary_ok || grace_ok
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub fn evaluate_edge_auth_v1_request(
+    method: &Method,
+    path: &str,
+    apikey_headers: &[&str],
+    auth_headers: &[&str],
+    guard_paths: bool,
+    reject_legacy_role_jwts: bool,
+    expected_publishable_sha256: Option<&str>,
+) -> EdgeAuthFastPathOutcome {
+    evaluate_edge_auth_v1_request_at(
+        method,
+        path,
+        apikey_headers,
+        auth_headers,
+        guard_paths,
+        reject_legacy_role_jwts,
+        expected_publishable_sha256,
+        None,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_edge_auth_v1_request_at(
+    method: &Method,
+    path: &str,
+    apikey_headers: &[&str],
+    auth_headers: &[&str],
+    guard_paths: bool,
+    reject_legacy_role_jwts: bool,
+    expected_publishable_sha256: Option<&str>,
+    grace_publishable_sha256: Option<(&str, u64)>,
+    now_ms: u64,
+) -> EdgeAuthFastPathOutcome {
+    if path != "/auth/v1" && !path.starts_with("/auth/v1/") {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    }
+    if guard_paths {
+        let raw_sub = path.strip_prefix("/auth/v1").unwrap_or(path);
+        let normalized = if raw_sub.is_empty() { "/" } else { raw_sub };
+        if is_ambiguous_auth_subpath(normalized) {
+            return EdgeAuthFastPathOutcome::InvalidPath;
+        }
+    }
+    if *method == Method::OPTIONS {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    }
+
+    if reject_legacy_role_jwts
+        && (apikey_headers
+            .iter()
+            .any(|ak| jwt_claims_project_api_role(ak))
+            || auth_headers
+                .iter()
+                .filter_map(|ah| extract_bearer_token_str(ah))
+                .any(jwt_claims_project_api_role))
+    {
+        return EdgeAuthFastPathOutcome::RejectUnauthorized;
+    }
+
+    if is_auth_admin_path(path) {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    }
+
+    if guard_paths || expected_publishable_sha256.is_some() {
+        let has_unknown_opaque = apikey_headers
+            .iter()
+            .any(|ak| classify_opaque_key(ak) == OpaqueKeyKind::UnknownOpaque)
+            || auth_headers
+                .iter()
+                .filter_map(|ah| extract_bearer_token_str(ah))
+                .any(|tok| classify_opaque_key(tok) == OpaqueKeyKind::UnknownOpaque);
+        if has_unknown_opaque {
+            return EdgeAuthFastPathOutcome::RejectUnauthorized;
+        }
+    }
+
+    let Some(expected_sha) = expected_publishable_sha256 else {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    };
+
+    let has_secret_key = apikey_headers.iter().any(|ak| is_secret_key(ak))
+        || auth_headers
+            .iter()
+            .filter_map(|ah| extract_bearer_token_str(ah))
+            .any(is_secret_key);
+    if has_secret_key {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    }
+
+    let has_pub_apikey = apikey_headers.iter().any(|ak| is_publishable_key(ak));
+    let has_pub_bearer = auth_headers
+        .iter()
+        .filter_map(|ah| extract_bearer_token_str(ah))
+        .any(is_publishable_key);
+    if !has_pub_apikey && !has_pub_bearer {
+        return EdgeAuthFastPathOutcome::NotApplicable;
+    }
+
+    if apikey_headers.len() > 1 || auth_headers.len() > 1 {
+        return EdgeAuthFastPathOutcome::RejectUnauthorized;
+    }
+
+    if let Some(&raw_ak) = apikey_headers.first() {
+        let ak = raw_ak.trim();
+        if is_publishable_key(ak) {
+            if !matches_publishable_digest(ak, expected_sha, grace_publishable_sha256, now_ms) {
+                return EdgeAuthFastPathOutcome::RejectUnauthorized;
+            }
+        } else {
+            return EdgeAuthFastPathOutcome::NotApplicable;
+        }
+    }
+
+    if let Some(&raw_ah) = auth_headers.first()
+        && let Some(bearer_tok) = extract_bearer_token_str(raw_ah)
+    {
+        if is_publishable_key(bearer_tok) {
+            if !matches_publishable_digest(
+                bearer_tok,
+                expected_sha,
+                grace_publishable_sha256,
+                now_ms,
+            ) {
+                return EdgeAuthFastPathOutcome::RejectUnauthorized;
+            }
+            return EdgeAuthFastPathOutcome::DirectToGotrue {
+                strip_apikey: !apikey_headers.is_empty(),
+                strip_authorization: true,
+            };
+        }
+        if is_opaque_api_key(bearer_tok) {
+            return EdgeAuthFastPathOutcome::RejectUnauthorized;
+        }
+        if jwt_claims_project_api_role(bearer_tok) {
+            return EdgeAuthFastPathOutcome::NotApplicable;
+        }
+    }
+
+    EdgeAuthFastPathOutcome::DirectToGotrue {
+        strip_apikey: !apikey_headers.is_empty(),
+        strip_authorization: false,
+    }
 }
 
 pub fn is_blocked_postrust_upstream_path(raw_path: &str) -> bool {
@@ -664,19 +945,128 @@ impl Plugin for SupacloudCompatPlugin {
             ));
         }
 
-        // 6. Dynamic management-api upstream routing (opaque keys, OpenAPI root, GoTrue admin)
-        if let Some(ref mgmt_up) = self.management_upstream {
+        // 6a. Edge GoTrue `/auth/v1` path guard & `sb_publishable_*` zero-hop fast path
+        let mut headers_mutated = false;
+        let mut auth_fast_pathed = false;
+        let enforce_auth_guards = self.guard_auth_v1_paths
+            || self.route_auth_admin_to_management
+            || self.route_auth_admin_user_delete_to_management
+            || self.publishable_key_sha256.is_some();
+        if enforce_auth_guards && (path == "/auth/v1" || path.starts_with("/auth/v1/")) {
+            let mut invalid_header_encoding = false;
+            let mut apikey_vals = Vec::new();
+            for val in session.req_header().headers.get_all("apikey") {
+                match val.to_str() {
+                    Ok(s) => apikey_vals.push(s.to_owned()),
+                    Err(_) => invalid_header_encoding = true,
+                }
+            }
+            let mut auth_vals = Vec::new();
+            for val in session.req_header().headers.get_all(header::AUTHORIZATION) {
+                match val.to_str() {
+                    Ok(s) => auth_vals.push(s.to_owned()),
+                    Err(_) => invalid_header_encoding = true,
+                }
+            }
+            if invalid_header_encoding {
+                return Ok(RequestPluginResult::Respond(
+                    HttpResponse::builder(StatusCode::UNAUTHORIZED)
+                        .body(Bytes::from_static(b"{\"message\":\"Invalid API key\"}"))
+                        .header((
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/json"),
+                        ))
+                        .no_store()
+                        .finish(),
+                ));
+            }
+            let ak_refs: Vec<&str> = apikey_vals.iter().map(String::as_str).collect();
+            let ah_refs: Vec<&str> = auth_vals.iter().map(String::as_str).collect();
+            let grace_pair = self
+                .previous_publishable_key_sha256
+                .as_deref()
+                .zip(self.previous_publishable_key_expires_at_ms);
+            match evaluate_edge_auth_v1_request_at(
+                &method,
+                &path,
+                &ak_refs,
+                &ah_refs,
+                enforce_auth_guards,
+                self.reject_legacy_role_jwts,
+                self.publishable_key_sha256.as_deref(),
+                grace_pair,
+                current_epoch_ms(),
+            ) {
+                EdgeAuthFastPathOutcome::InvalidPath => {
+                    return Ok(RequestPluginResult::Respond(
+                        HttpResponse::builder(StatusCode::BAD_REQUEST)
+                            .body(Bytes::from_static(
+                                b"{\"code\":\"INVALID_AUTH_PATH\",\"message\":\"Invalid auth path\"}",
+                            ))
+                            .header((
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            ))
+                            .no_store()
+                            .finish(),
+                    ));
+                }
+                EdgeAuthFastPathOutcome::RejectUnauthorized => {
+                    return Ok(RequestPluginResult::Respond(
+                        HttpResponse::builder(StatusCode::UNAUTHORIZED)
+                            .body(Bytes::from_static(b"{\"message\":\"Invalid API key\"}"))
+                            .header((
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            ))
+                            .no_store()
+                            .finish(),
+                    ));
+                }
+                EdgeAuthFastPathOutcome::DirectToGotrue {
+                    strip_apikey,
+                    strip_authorization,
+                } => {
+                    if strip_apikey {
+                        while session.req_header_mut().remove_header("apikey").is_some() {}
+                        headers_mutated = true;
+                    }
+                    if strip_authorization {
+                        while session
+                            .req_header_mut()
+                            .remove_header(&header::AUTHORIZATION)
+                            .is_some()
+                        {}
+                        headers_mutated = true;
+                    }
+                    auth_fast_pathed = true;
+                }
+                EdgeAuthFastPathOutcome::NotApplicable => {}
+            }
+        }
+
+        // 6b. Dynamic upstream routing (2-phase delete -> management, opaque/admin/OpenAPI -> data-gateway or management)
+        if !auth_fast_pathed {
+            let is_auth_admin_user_delete = self.route_auth_admin_user_delete_to_management
+                && method == Method::DELETE
+                && GOTRUE_ADMIN_USER_DELETE_RE.is_match(&path);
+            if is_auth_admin_user_delete && let Some(ref mgmt_up) = self.management_upstream {
+                ctx.upstream.name = mgmt_up.clone();
+                return Ok(RequestPluginResult::Continue);
+            }
+
             let is_openapi_root = self.route_openapi_root_to_management
                 && matches!(method, Method::GET | Method::HEAD)
                 && (path == "/rest/v1" || path == "/rest/v1/");
             let is_opaque = self.route_opaque_keys_to_management && has_opaque_api_key(session);
-            let is_auth_admin = self.route_auth_admin_to_management
-                && (path == "/auth/v1/admin" || path.starts_with("/auth/v1/admin/"));
-            let is_auth_admin_user_delete = self.route_auth_admin_user_delete_to_management
-                && method == Method::DELETE
-                && GOTRUE_ADMIN_USER_DELETE_RE.is_match(&path);
-            if is_openapi_root || is_opaque || is_auth_admin || is_auth_admin_user_delete {
-                ctx.upstream.name = mgmt_up.clone();
+            let is_auth_admin = self.route_auth_admin_to_management && is_auth_admin_path(&path);
+            if (is_openapi_root || is_opaque || is_auth_admin)
+                && let Some(target_up) = self
+                    .opaque_upstream
+                    .as_ref()
+                    .or(self.management_upstream.as_ref())
+            {
+                ctx.upstream.name = target_up.clone();
                 return Ok(RequestPluginResult::Continue);
             }
         }
@@ -724,6 +1114,9 @@ impl Plugin for SupacloudCompatPlugin {
                 session.req_header_mut().set_uri(parsed_uri);
                 return Ok(RequestPluginResult::Continue);
             }
+        }
+        if headers_mutated {
+            return Ok(RequestPluginResult::Continue);
         }
 
         Ok(RequestPluginResult::Skipped)
@@ -812,5 +1205,163 @@ mod tests {
         let escaped = rewrite_postrust_columns_query("columns=%22a%22%22b%22,%22c%22")
             .expect("escaped quote");
         assert_eq!(escaped, "columns=a%22b,c");
+    }
+
+    #[test]
+    fn edge_auth_v1_fast_path_verifies_publishable_key_preserves_user_jwt_and_guards_admin_paths() {
+        let valid_pub = "sb_publishable_live_edge_key_12345";
+        let expected_sha = hex::encode(Sha256::digest(valid_pub.as_bytes()));
+
+        // 1. Public login with apikey + Bearer sb_publishable_* -> strips both and dials GoTrue directly
+        let bearer_pub = format!("Bearer {valid_pub}");
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::POST,
+                "/auth/v1/token",
+                &[valid_pub],
+                &[&bearer_pub],
+                true,
+                true,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::DirectToGotrue {
+                strip_apikey: true,
+                strip_authorization: true,
+            }
+        );
+
+        // 2. Authenticated /auth/v1/user with valid sb_publishable_* + user session JWT -> strips apikey, preserves Authorization!
+        let user_payload = URL_SAFE_NO_PAD
+            .encode(br#"{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}"#);
+        let user_jwt = format!("eyJhbGciOiJFUzI1NiJ9.{user_payload}.sig");
+        let user_bearer = format!("Bearer {user_jwt}");
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::GET,
+                "/auth/v1/user",
+                &[valid_pub],
+                &[&user_bearer],
+                true,
+                true,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::DirectToGotrue {
+                strip_apikey: true,
+                strip_authorization: false,
+            }
+        );
+
+        // 3. Wrong sb_publishable_* key -> rejected immediately at Edge with 401
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::POST,
+                "/auth/v1/signup",
+                &["sb_publishable_wrong_tenant_key"],
+                &[],
+                true,
+                false,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::RejectUnauthorized
+        );
+
+        // 4. Ambiguous / encoded admin bypasses (/auth/v1/%61dmin, //, ..) -> rejected with 400
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::GET,
+                "/auth/v1/%61dmin/users",
+                &[valid_pub],
+                &[],
+                true,
+                false,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::InvalidPath
+        );
+        assert!(is_ambiguous_auth_subpath("//admin/users"));
+        assert!(is_ambiguous_auth_subpath("/users/../admin"));
+
+        // 5. Case-insensitive /auth/v1/Admin/* never takes the publishable fast-path
+        assert!(is_auth_admin_path("/auth/v1/admin"));
+        assert!(is_auth_admin_path("/auth/v1/Admin/users"));
+        assert!(!is_auth_admin_path("/auth/v1/token"));
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::GET,
+                "/auth/v1/Admin/users",
+                &[valid_pub],
+                &[],
+                true,
+                false,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::NotApplicable
+        );
+
+        // 6. Secret key (sb_secret_*) routes to opaque_upstream (:9112), never direct unauthenticated GoTrue
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::GET,
+                "/auth/v1/settings",
+                &["sb_secret_server_key_999"],
+                &[],
+                true,
+                true,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::NotApplicable
+        );
+
+        // 7. Retired legacy role JWTs (`anon` / `service_role`) rejected at Edge when legacy_api_keys_enabled = false
+        let anon_payload = URL_SAFE_NO_PAD.encode(br#"{"role":"anon","ref":"demo"}"#);
+        let legacy_anon_jwt = format!("eyJhbGciOiJIUzI1NiJ9.{anon_payload}.sig");
+        assert_eq!(
+            evaluate_edge_auth_v1_request(
+                &Method::GET,
+                "/auth/v1/settings",
+                &[&legacy_anon_jwt],
+                &[],
+                true,
+                true,
+                Some(&expected_sha),
+            ),
+            EdgeAuthFastPathOutcome::RejectUnauthorized
+        );
+
+        // 8. Grace-window previous publishable key is accepted before expiry and rejected at/after expiry
+        let rotated_prev_pub = "sb_publishable_previous_grace_key_001";
+        let prev_sha = hex::encode(Sha256::digest(rotated_prev_pub.as_bytes()));
+        let prev_bearer = format!("Bearer {rotated_prev_pub}");
+        assert_eq!(
+            evaluate_edge_auth_v1_request_at(
+                &Method::POST,
+                "/auth/v1/token",
+                &[rotated_prev_pub],
+                &[&prev_bearer],
+                true,
+                true,
+                Some(&expected_sha),
+                Some((&prev_sha, 2_000_000)),
+                1_999_999,
+            ),
+            EdgeAuthFastPathOutcome::DirectToGotrue {
+                strip_apikey: true,
+                strip_authorization: true,
+            }
+        );
+        assert_eq!(
+            evaluate_edge_auth_v1_request_at(
+                &Method::POST,
+                "/auth/v1/token",
+                &[rotated_prev_pub],
+                &[&prev_bearer],
+                true,
+                true,
+                Some(&expected_sha),
+                Some((&prev_sha, 2_000_000)),
+                2_000_000,
+            ),
+            EdgeAuthFastPathOutcome::RejectUnauthorized
+        );
     }
 }

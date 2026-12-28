@@ -319,6 +319,18 @@ pub struct TenantProjectSpec {
     pub extra_data_dials: Vec<String>,
     #[serde(default)]
     pub streaming_routes: Vec<StreamingRouteSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publishable_key_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_publishable_key_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_publishable_key_expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_api_keys_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_auth_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_auth_authority_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
