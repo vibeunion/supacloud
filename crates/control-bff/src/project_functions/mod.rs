@@ -5,7 +5,7 @@
 //! (`ship deploy`, `deploy_manifest`, `functions deploy`) still calls them, and
 //! the edge runtime reads the same on-disk manifests this module writes.
 
-use crate::auth_and_functions::bundle_function_source;
+use crate::auth_and_functions::{bundle_function_files, bundle_function_source};
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -108,6 +108,31 @@ fn valid_project_ref(value: &str) -> bool {
 
 fn valid_function_slug(value: &str) -> bool {
     is_safe_segment(value, true) && value != "_project-release"
+}
+
+fn validate_bundle_relative_path(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 512 {
+        return Err(format!("Invalid bundle file path length: {raw:?}"));
+    }
+    if raw.starts_with('/') || raw.contains('\\') || raw.contains('\0') {
+        return Err(format!("Unsafe bundle file path: {raw:?}"));
+    }
+    let trimmed = raw.strip_prefix("./").unwrap_or(raw);
+    if trimmed.is_empty() {
+        return Err(format!("Empty bundle file path: {raw:?}"));
+    }
+    let mut normalized = Vec::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(format!("Unsafe bundle file path segment in {raw:?}"));
+        }
+        normalized.push(segment);
+    }
+    let joined = normalized.join("/");
+    if joined == ".supacloud-entry.js" {
+        return Err("Bundle file path '.supacloud-entry.js' is reserved".to_owned());
+    }
+    Ok(joined)
 }
 
 fn is_uuid_v4(value: &str) -> bool {
@@ -321,8 +346,8 @@ mod release;
 
 pub use config::{get_function_config, stage_function_version};
 pub use lifecycle::{
-    delete_project_function, deploy_project_function, get_project_function, list_project_functions,
-    patch_function_config,
+    delete_project_function, deploy_project_function, deploy_project_function_bundle,
+    get_project_function, list_project_functions, patch_function_config,
 };
 pub use release::{get_function_release, get_function_release_mutation, publish_function_release};
 

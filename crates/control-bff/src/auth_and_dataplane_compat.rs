@@ -623,28 +623,6 @@ pub async fn get_function_source(
     .into_response()
 }
 
-pub async fn post_function_bundle(
-    State(state): State<Arc<ControlBffState>>,
-    Path((project_ref, slug)): Path<(String, String)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    Json(json!({
-        "ok": true,
-        "project_ref": project_ref,
-        "slug": slug,
-        "entrypoint": body.get("entrypoint").and_then(Value::as_str).unwrap_or("index.ts"),
-        "bundled": true,
-    }))
-    .into_response()
-}
-
 pub async fn post_scheduled_function_trigger(
     State(state): State<Arc<ControlBffState>>,
     Path((project_ref, schedule_id)): Path<(String, String)>,
