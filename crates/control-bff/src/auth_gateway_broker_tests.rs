@@ -1526,3 +1526,223 @@ async fn oauth_clients_management_routes_proxy_to_live_gotrue_with_es256_admin_t
     bff_handle.abort();
     mock_handle.abort();
 }
+
+#[tokio::test]
+async fn proxy_auth_v1_forwards_trusted_client_ip_and_blocks_untrusted_remote_spoofing() {
+    let captured: Arc<Mutex<Vec<(String, String, Option<String>)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+    let mock_gotrue = Router::new().route(
+        "/settings",
+        get(move |headers: HeaderMap| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                let xff = headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let real_ip = headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let proto = headers
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                cap.lock().push((xff, real_ip, proto));
+                Json(json!({ "ok": true }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let state = build_test_bff_state(None);
+    let project_ref = "clientiptestproj0001";
+    let keys = seed_project_in_state(
+        &state,
+        project_ref,
+        "client-ip-test-jwt-secret-0123456789",
+        None,
+        Some(loopback_url(mock_addr.port(), "")),
+        None,
+        None,
+        8100,
+        json!({}),
+    );
+
+    // 1. Loopback trusted reverse proxy (Pingap) -> real client IP & https proto are forwarded to GoTrue
+    let mut trusted_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("x-supacloud-project-ref", project_ref)
+        .header("apikey", &keys.publishable_key)
+        .header("x-forwarded-for", "203.0.113.77, 127.0.0.1")
+        .header("x-real-ip", "203.0.113.77")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    trusted_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(
+            "127.0.0.1:51234".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    let resp1 = proxy_auth_v1(State(Arc::clone(&state)), trusted_req).await;
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let (xff1, real1, proto1) = captured.lock().pop().expect("captured trusted call");
+    assert_eq!(xff1, "203.0.113.77");
+    assert_eq!(real1, "203.0.113.77");
+    assert_eq!(proto1.as_deref(), Some("https"));
+
+    // 2. Direct connection from an untrusted non-loopback peer -> spoofed XFF is ignored
+    let mut untrusted_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("x-supacloud-project-ref", project_ref)
+        .header("apikey", &keys.publishable_key)
+        .header("x-forwarded-for", "203.0.113.77")
+        .header("x-real-ip", "203.0.113.77")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    untrusted_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(
+            "198.51.100.88:50000"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        ));
+    let resp2 = proxy_auth_v1(State(Arc::clone(&state)), untrusted_req).await;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let (xff2, real2, proto2) = captured.lock().pop().expect("captured untrusted call");
+    assert_eq!(xff2, "198.51.100.88");
+    assert_eq!(real2, "198.51.100.88");
+    assert_eq!(proto2, None);
+
+    mock_handle.abort();
+}
+
+#[tokio::test]
+async fn proxy_auth_v1_accepts_grace_window_publishable_key_and_resolves_per_tenant_shared_marker()
+{
+    let seen_calls = Arc::new(parking_lot::Mutex::new(0usize));
+    let seen_clone = Arc::clone(&seen_calls);
+    let mock_gotrue = Router::new().route(
+        "/settings",
+        get(move || {
+            let counter = Arc::clone(&seen_clone);
+            async move {
+                *counter.lock() += 1;
+                Json(json!({ "external": { "email": true } }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let owner_ref = "ownerauth12345678901";
+    let sub_ref = "subshared12345678901";
+    // Per-tenant shared marker WITHOUT setting global `state.auth_runtime_owner_ref`
+    std::fs::write(
+        tmp.path().join(format!("{sub_ref}_gotrue.shared")),
+        format!("{owner_ref}\n"),
+    )
+    .unwrap();
+
+    let mut raw_state = build_test_bff_state(None);
+    if let Some(inner) = Arc::get_mut(&mut raw_state) {
+        inner.tenants_dir = tmp.path().to_path_buf();
+    }
+    let state = raw_state;
+    let _owner_keys = seed_project_in_state(
+        &state,
+        owner_ref,
+        "owner-jwt-secret-0123456789abcdef",
+        None,
+        Some(loopback_url(addr.port(), "")),
+        None,
+        None,
+        8101,
+        json!({}),
+    );
+    let sub_keys = seed_project_in_state(
+        &state,
+        sub_ref,
+        "sub-jwt-secret-0123456789abcdef01",
+        None,
+        None,
+        None,
+        None,
+        8102,
+        json!({}),
+    );
+    let old_pub = sub_keys.publishable_key.clone();
+
+    let (mode, resolved_owner) =
+        crate::runtime_material::resolve_auth_runtime_mode(&state, sub_ref);
+    assert_eq!(mode, crate::runtime_material::AuthRuntimeMode::Shared);
+    assert_eq!(resolved_owner, owner_ref);
+
+    // Rotate sub_ref keys with default grace period -> old publishable key still authenticates!
+    let mut admin_headers = HeaderMap::new();
+    admin_headers.insert(
+        axum::http::header::AUTHORIZATION,
+        "Bearer master-secret-token".parse().unwrap(),
+    );
+    let rot_res = crate::orgs_and_projects::rotate_project_api_keys(
+        State(Arc::clone(&state)),
+        axum::extract::Path(sub_ref.to_owned()),
+        Method::POST,
+        format!("/v1/projects/{sub_ref}/api-keys/rotate")
+            .parse()
+            .unwrap(),
+        admin_headers.clone(),
+        axum::body::Bytes::new(),
+    )
+    .await;
+    assert_eq!(rot_res.status(), StatusCode::OK);
+
+    let grace_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("apikey", &old_pub)
+        .body(Body::empty())
+        .unwrap();
+    let grace_resp = proxy_auth_v1(State(Arc::clone(&state)), grace_req).await;
+    assert_eq!(grace_resp.status(), StatusCode::OK);
+    assert_eq!(*seen_calls.lock(), 1);
+
+    // Rotate again with `grace_period_seconds: 0` -> previous key is immediately rejected with 401
+    let rot_zero = crate::orgs_and_projects::rotate_project_api_keys(
+        State(Arc::clone(&state)),
+        axum::extract::Path(sub_ref.to_owned()),
+        Method::POST,
+        format!("/v1/projects/{sub_ref}/api-keys/rotate")
+            .parse()
+            .unwrap(),
+        admin_headers,
+        axum::body::Bytes::from_static(br#"{"grace_period_seconds":0}"#),
+    )
+    .await;
+    assert_eq!(rot_zero.status(), StatusCode::OK);
+
+    let expired_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("apikey", &old_pub)
+        .body(Body::empty())
+        .unwrap();
+    let expired_resp = proxy_auth_v1(State(Arc::clone(&state)), expired_req).await;
+    assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+
+    mock_handle.abort();
+}

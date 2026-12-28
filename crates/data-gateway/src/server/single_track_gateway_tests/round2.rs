@@ -1047,3 +1047,299 @@ async fn storage_auth_verifies_hs256_user_jwt_with_tenant_env_secret() {
         Err(crate::gateway::DataGatewayError::Unauthorized(_))
     ));
 }
+
+#[tokio::test]
+async fn sdk_proxy_auth_v1_converges_case_insensitive_admin_es256_fallback_shared_guard_and_client_ip(
+) {
+    let tmp = TempDir::new().unwrap();
+    let x = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4";
+    let y = "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM";
+    let d = "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE";
+    let jwt_keys = serde_json::to_string(&vec![json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "alg": "ES256",
+        "use": "sig",
+        "key_ops": ["sign"],
+        "kid": "dg-ec-1",
+        "x": x,
+        "y": y,
+        "d": d,
+    })])
+    .unwrap();
+
+    let gotrue_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gotrue_port = gotrue_listener.local_addr().unwrap().port();
+    let gotrue_app = Router::new()
+        .route(
+            "/admin/users",
+            get(|headers: HeaderMap| async move {
+                Json(json!({
+                    "surface": "admin_users",
+                    "auth": headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    "xff": headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                }))
+            }),
+        )
+        .route(
+            "/settings",
+            get(|headers: HeaderMap| async move {
+                Json(json!({
+                    "surface": "settings",
+                    "apikey": headers.get("apikey").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    "auth": headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    "xff": headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    "real_ip": headers.get("x-real-ip").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    "proto": headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                }))
+            }),
+        );
+    let gotrue_handle = tokio::spawn(async move {
+        let _ = axum::serve(gotrue_listener, gotrue_app).await;
+    });
+
+    // Legacy HS256 keys are retired and omitted; only asymmetric ES256 JWT_KEYS is present.
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        format!(
+            "SUPACLOUD_AUTH_RUNTIME_MODE=local\nSUPACLOUD_AUTH_AUTHORITY_REF={PROJECT}\nSUPACLOUD_LEGACY_API_KEYS_ENABLED=false\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_demo\nSUPABASE_SECRET_KEY=sb_secret_demo_admin\nSUPACLOUD_INTERNAL_GOTRUE_PORT={gotrue_port}\nJWT_KEYS='{jwt_keys}'\n"
+        ),
+    )
+    .unwrap();
+
+    let state = test_gateway_state(&tmp, String::new());
+    let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let client = reqwest::Client::new();
+
+    // 1. Mixed-case `/auth/v1/Admin/users` cannot bypass AuthAdmin with a publishable key
+    let bypass_attempt = client
+        .get(format!("{gw}/auth/v1/Admin/users"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bypass_attempt.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid secret key on `/auth/v1/Admin/users` normalizes to `/admin/users` and exchanges ES256 service_role
+    let admin_ok: Value = client
+        .get(format!("{gw}/auth/v1/Admin/users"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_demo_admin")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(admin_ok["surface"], "admin_users");
+    let admin_jwt = admin_ok["auth"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .expect("ES256 admin bearer");
+    let decoded_admin = jsonwebtoken::decode::<Value>(
+        admin_jwt,
+        &jsonwebtoken::DecodingKey::from_ec_components(x, y).unwrap(),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    assert_eq!(decoded_admin.claims["role"], "service_role");
+    assert_eq!(decoded_admin.claims["ref"], PROJECT);
+
+    // 2. Non-admin `/auth/v1/settings` with retired legacy keys falls back to ES256 `anon` token
+    let settings_ok: Value = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let anon_jwt = settings_ok["apikey"].as_str().expect("minted ES256 anon");
+    let decoded_anon = jsonwebtoken::decode::<Value>(
+        anon_jwt,
+        &jsonwebtoken::DecodingKey::from_ec_components(x, y).unwrap(),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    assert_eq!(decoded_anon.claims["role"], "anon");
+    assert_eq!(decoded_anon.claims["ref"], PROJECT);
+
+    // 3. Unregistered/forged HS256 role JWT (`role: "service_role"`) is rejected with 401
+    let forged_role_jwt = legacy_key("service_role", current_epoch_ms() / 1000 + 600);
+    let forged_resp = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("authorization", format!("Bearer {forged_role_jwt}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Trusted loopback proxy forwards client IP/proto while untrusted remote peer cannot spoof XFF
+    let mut trusted_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("x-forwarded-for", "203.0.113.55, 127.0.0.1")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    trusted_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(
+            "127.0.0.1:52000".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    let trusted_res =
+        crate::sdk_proxy::proxy_auth_root(axum::extract::State(state.clone()), trusted_req).await;
+    assert_eq!(trusted_res.status(), StatusCode::OK);
+    let trusted_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(trusted_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(trusted_body["xff"], "203.0.113.55");
+    assert_eq!(trusted_body["real_ip"], "203.0.113.55");
+    assert_eq!(trusted_body["proto"], "https");
+
+    let mut untrusted_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("x-forwarded-for", "203.0.113.55")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    untrusted_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(
+            "198.51.100.44:53000"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        ));
+    let untrusted_res =
+        crate::sdk_proxy::proxy_auth_root(axum::extract::State(state.clone()), untrusted_req).await;
+    assert_eq!(untrusted_res.status(), StatusCode::OK);
+    let untrusted_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(untrusted_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(untrusted_body["xff"], "198.51.100.44");
+    assert_eq!(untrusted_body["real_ip"], "198.51.100.44");
+    assert_eq!(untrusted_body["proto"], "");
+
+    // 5. Shared-mode marker (`{PROJECT}_gotrue.shared`) fails closed on non-admin `/auth/v1/*` with 403
+    std::fs::write(tmp.path().join(format!("{PROJECT}_gotrue.shared")), b"1").unwrap();
+    let shared_blocked = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shared_blocked.status(), StatusCode::FORBIDDEN);
+    let shared_json: Value = shared_blocked.json().await.unwrap();
+    assert_eq!(shared_json["code"], "SHARED_AUTH_BROKER_REQUIRED");
+    std::fs::remove_file(tmp.path().join(format!("{PROJECT}_gotrue.shared"))).unwrap();
+
+    // 6. Dual-end key rotation reload (`/internal/snapshot/reload`) accepts both new & grace-window
+    //    publishable keys while immediately cutting over secret keys and honoring grace expiry.
+    let grace_sha = hash_opaque_api_key("sb_publishable_demo");
+    let future_exp = current_epoch_ms() + 120_000;
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        format!(
+            "SUPACLOUD_AUTH_RUNTIME_MODE=local\nSUPACLOUD_AUTH_AUTHORITY_REF={PROJECT}\nSUPACLOUD_LEGACY_API_KEYS_ENABLED=false\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_rotated_v2\nSUPABASE_SECRET_KEY=sb_secret_rotated_v2\nSUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256={grace_sha}\nSUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS={future_exp}\nSUPACLOUD_INTERNAL_GOTRUE_PORT={gotrue_port}\nJWT_KEYS='{jwt_keys}'\n"
+        ),
+    )
+    .unwrap();
+    let reload_res = client
+        .post(format!("{gw}/internal/snapshot/reload"))
+        .header(
+            "x-supacloud-internal-auth",
+            format!("Bearer {TEST_PGREDIS_SECRET}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reload_res.status(), StatusCode::OK);
+
+    // New publishable key works immediately
+    let new_pub_ok = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_rotated_v2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new_pub_ok.status(), StatusCode::OK);
+
+    // Previous publishable key ALSO works during grace window
+    let grace_pub_ok = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grace_pub_ok.status(), StatusCode::OK);
+
+    // Old secret key is revoked immediately while rotated secret key succeeds
+    let old_sec_denied = client
+        .get(format!("{gw}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_demo_admin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_sec_denied.status(), StatusCode::UNAUTHORIZED);
+
+    let new_sec_ok = client
+        .get(format!("{gw}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_rotated_v2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new_sec_ok.status(), StatusCode::OK);
+
+    // Once the grace timestamp expires, the previous publishable key is rejected with 401
+    let past_exp = current_epoch_ms().saturating_sub(1);
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        format!(
+            "SUPACLOUD_AUTH_RUNTIME_MODE=local\nSUPACLOUD_AUTH_AUTHORITY_REF={PROJECT}\nSUPACLOUD_LEGACY_API_KEYS_ENABLED=false\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_rotated_v2\nSUPABASE_SECRET_KEY=sb_secret_rotated_v2\nSUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256={grace_sha}\nSUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS={past_exp}\nSUPACLOUD_INTERNAL_GOTRUE_PORT={gotrue_port}\nJWT_KEYS='{jwt_keys}'\n"
+        ),
+    )
+    .unwrap();
+    let reload_expired = client
+        .post(format!("{gw}/internal/snapshot/reload"))
+        .header(
+            "x-supacloud-internal-auth",
+            format!("Bearer {TEST_PGREDIS_SECRET}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reload_expired.status(), StatusCode::OK);
+
+    let expired_pub_denied = client
+        .get(format!("{gw}/auth/v1/settings"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired_pub_denied.status(), StatusCode::UNAUTHORIZED);
+
+    gotrue_handle.abort();
+}

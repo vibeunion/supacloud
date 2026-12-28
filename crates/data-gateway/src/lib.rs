@@ -91,8 +91,12 @@ pub async fn run_data_gateway_from_env() {
         ai_http_client,
     ));
     let ai_gateway = Arc::clone(&ai_engine.registry);
+    let tenants_config_dir = std::env::var_os("TENANT_CONFIG_DIR")
+        .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+        .map_or_else(|| PathBuf::from("/etc/supabase/tenants"), PathBuf::from);
     let snapshots = Arc::new(
         gateway::SnapshotRegistry::new(snap_store, signing_key, initial_snapshot)
+            .with_tenants_dir(tenants_config_dir.clone())
             .with_ai_gateway_registry(Arc::clone(&ai_gateway)),
     );
 
@@ -191,11 +195,7 @@ pub async fn run_data_gateway_from_env() {
         auth_upstream_url: std::env::var("AUTH_UPSTREAM_URL")
             .or_else(|_| std::env::var("GOTRUE_UPSTREAM_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:9999".to_owned()),
-        auth_admin: auth_admin::AuthAdmin::new(
-            std::env::var_os("TENANT_CONFIG_DIR")
-                .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
-                .map_or_else(|| PathBuf::from("/etc/supabase/tenants"), PathBuf::from),
-        ),
+        auth_admin: auth_admin::AuthAdmin::new(tenants_config_dir),
         rest_upstream_url: std::env::var("REST_UPSTREAM_URL")
             .or_else(|_| std::env::var("POSTRUST_UPSTREAM_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned()),
@@ -253,9 +253,12 @@ pub async fn run_data_gateway_from_env() {
                 let cancel = lifecycle.child_token();
                 tracing::info!("SupaCloud Rust Storage Data-Plane compat listener active on http://{compat_addr_str}");
                 lifecycle.spawn(async move {
-                    let _ = axum::serve(compat_listener, compat_app)
-                        .with_graceful_shutdown(async move { cancel.cancelled().await })
-                        .await;
+                    let _ = axum::serve(
+                        compat_listener,
+                        compat_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    )
+                    .with_graceful_shutdown(async move { cancel.cancelled().await })
+                    .await;
                 });
             }
         }
@@ -283,10 +286,13 @@ pub async fn run_data_gateway_from_env() {
     }
     tracing::info!("SupaCloud Rust Data-Plane Gateway listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .unwrap();
 
     let _ = lifecycle.shutdown_and_drain(Duration::from_secs(5)).await;
 }

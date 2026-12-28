@@ -302,7 +302,10 @@ fn upsert_tenant_env_legacy_flag(
     Ok(())
 }
 
-async fn notify_dataplane_legacy_key_policy_change(state: &ControlBffState, project_ref: &str) {
+pub(crate) async fn notify_dataplane_legacy_key_policy_change(
+    state: &ControlBffState,
+    project_ref: &str,
+) {
     let Some(token) = state
         .master_token
         .clone()
@@ -436,7 +439,14 @@ async fn persist_legacy_api_keys_enabled(
         ));
     }
 
-    // 3. Synchronize in-memory material store.
+    // 3. Notify autonomous Pingap edge reconciler so `reject_legacy_role_jwts` updates immediately.
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            let _ = client.batch_execute("NOTIFY supacloud_gateway_sync;").await;
+        }
+    }
+
+    // 4. Synchronize in-memory material store.
     {
         let mut guard = state.mem.lock();
         if let Some(proj) = guard.projects.get_mut(project_ref) {
@@ -454,7 +464,7 @@ async fn persist_legacy_api_keys_enabled(
         }
     }
 
-    // 4. Best-effort invalidate Edge Runtime tenant env cache & reload Data Gateway snapshot.
+    // 5. Best-effort invalidate Edge Runtime tenant env cache & reload Data Gateway snapshot.
     notify_dataplane_legacy_key_policy_change(state, project_ref).await;
     Ok(())
 }

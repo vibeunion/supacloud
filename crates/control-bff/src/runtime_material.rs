@@ -97,11 +97,77 @@ pub fn resolve_auth_runtime_mode(
     state: &ControlBffState,
     project_ref: &str,
 ) -> (AuthRuntimeMode, String) {
-    match state.auth_runtime_owner_ref.as_deref() {
-        None => (AuthRuntimeMode::Local, project_ref.to_owned()),
-        Some(owner) if owner == project_ref => (AuthRuntimeMode::Owner, project_ref.to_owned()),
-        Some(owner) => (AuthRuntimeMode::Shared, owner.to_owned()),
+    if let Some(owner) = state.auth_runtime_owner_ref.as_deref() {
+        return if owner == project_ref {
+            (AuthRuntimeMode::Owner, project_ref.to_owned())
+        } else {
+            (AuthRuntimeMode::Shared, owner.to_owned())
+        };
     }
+
+    // Per-tenant shared GoTrue mode via `<ref>_gotrue.shared` marker or `<ref>.env`
+    let shared_marker = state
+        .tenants_dir
+        .join(format!("{project_ref}_gotrue.shared"));
+    if shared_marker.try_exists().unwrap_or(false) {
+        if let Ok(raw_owner) = std::fs::read_to_string(&shared_marker) {
+            let owner = raw_owner.trim();
+            if !owner.is_empty()
+                && owner != project_ref
+                && supacloud_runtime_core::security::is_valid_project_ref(owner)
+            {
+                return (AuthRuntimeMode::Shared, owner.to_owned());
+            }
+        }
+    }
+    if let Ok(env) = read_tenant_env(&state.tenants_dir, project_ref) {
+        let env_owner = env
+            .get("SUPACLOUD_AUTH_AUTHORITY_REF")
+            .map(|s| s.trim())
+            .filter(|s| {
+                !s.is_empty()
+                    && *s != project_ref
+                    && supacloud_runtime_core::security::is_valid_project_ref(s)
+            });
+        let env_shared = env
+            .get("SUPACLOUD_AUTH_RUNTIME_MODE")
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("shared"));
+        if let Some(owner) = env_owner {
+            return (AuthRuntimeMode::Shared, owner.to_owned());
+        }
+        if env_shared {
+            return (AuthRuntimeMode::Shared, project_ref.to_owned());
+        }
+    }
+
+    let guard = state.mem.lock();
+    if let Some(mat) = guard.project_runtime_materials.get(project_ref) {
+        if let Some(obj) = mat.config.as_object() {
+            let cfg_owner = obj
+                .get("auth_authority_ref")
+                .or_else(|| obj.get("auth_owner_ref"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && *s != project_ref
+                        && supacloud_runtime_core::security::is_valid_project_ref(s)
+                });
+            let cfg_shared = obj
+                .get("auth_runtime_mode")
+                .or_else(|| obj.get("auth_mode"))
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("shared"));
+            if let Some(owner) = cfg_owner {
+                return (AuthRuntimeMode::Shared, owner.to_owned());
+            }
+            if cfg_shared {
+                return (AuthRuntimeMode::Shared, project_ref.to_owned());
+            }
+        }
+    }
+
+    (AuthRuntimeMode::Local, project_ref.to_owned())
 }
 
 pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {

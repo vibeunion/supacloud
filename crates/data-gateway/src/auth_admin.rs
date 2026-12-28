@@ -107,7 +107,7 @@ impl AuthAdmin {
                 .filter(|p| *p != 0)
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             let token = if env.contains_key("JWT_KEYS") {
-                sign_service_token(&env, &target, now / 1000)
+                sign_role_token(&env, &target, "service_role", now / 1000)
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             } else {
                 // Pre-OIDC local Auth: only forward an already registered service credential.
@@ -165,7 +165,12 @@ fn admin_credential(headers: &HeaderMap) -> Result<String, StatusCode> {
     }
 }
 
-fn sign_service_token(env: &BTreeMap<String, String>, project: &str, now: u64) -> Option<String> {
+pub(crate) fn sign_role_token(
+    env: &BTreeMap<String, String>,
+    project: &str,
+    role: &str,
+    now: u64,
+) -> Option<String> {
     let keys = serde_json::from_str::<Vec<Value>>(env.get("JWT_KEYS")?).ok()?;
     let jwk = keys.iter().find(|j| {
         j["kty"] == "EC"
@@ -193,7 +198,7 @@ fn sign_service_token(env: &BTreeMap<String, String>, project: &str, now: u64) -
         .filter(|s| !s.is_empty())
         .cloned()
         .unwrap_or_else(|| format!("supacloud-{project}"));
-    let claims = json!({"role":"service_role", "ref":project, "iss":issuer.trim_end_matches('/'), "iat":now, "exp":now+300});
+    let claims = json!({"role":role, "ref":project, "iss":issuer.trim_end_matches('/'), "iat":now, "exp":now+300});
     let der = secret.to_pkcs8_der().ok()?;
     encode(&header, &claims, &EncodingKey::from_ec_der(der.as_bytes())).ok()
 }

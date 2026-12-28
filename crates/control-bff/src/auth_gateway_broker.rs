@@ -110,14 +110,70 @@ fn extract_host_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     None
 }
 
+fn active_grace_publishable_sha256(
+    config: &Value,
+    tenant_env: Option<&std::collections::BTreeMap<String, String>>,
+    now_ms: u64,
+) -> Option<String> {
+    if let Some(obj) = config.as_object() {
+        let sha = obj
+            .get("previous_publishable_key_sha256")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        let exp = obj
+            .get("previous_publishable_key_expires_at_ms")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            });
+        if let (Some(sha), Some(exp_ms)) = (sha, exp) {
+            if now_ms < exp_ms {
+                return Some(sha);
+            }
+        }
+    }
+    if let Some(env) = tenant_env {
+        let sha = env
+            .get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        let exp = env
+            .get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS")
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        if let (Some(sha), Some(exp_ms)) = (sha, exp) {
+            if now_ms < exp_ms {
+                return Some(sha);
+            }
+        }
+    }
+    None
+}
+
 async fn lookup_project_ref_by_credential(state: &ControlBffState, token: &str) -> Option<String> {
     if token.starts_with(PUBLISHABLE_API_KEY_PREFIX) {
+        let now_ms = system_time_to_ms(SystemTime::now());
+        let candidate_sha = sha256_hex(token);
         if let Some(ref pool) = state.meta_pool {
             if let Ok(client) = pool.inner().get().await {
                 if let Ok(Some(row)) = client
                     .query_opt(
                         "SELECT ref FROM projects WHERE publishable_key = $1 AND deleted_at IS NULL LIMIT 1",
                         &[&token],
+                    )
+                    .await
+                {
+                    return Some(row.get("ref"));
+                }
+                let now_ms_i64 = i64::try_from(now_ms).unwrap_or(i64::MAX);
+                if let Ok(Some(row)) = client
+                    .query_opt(
+                        "SELECT ref FROM projects
+                         WHERE deleted_at IS NULL
+                           AND lower(COALESCE(config->>'previous_publishable_key_sha256', '')) = $1
+                           AND COALESCE((config->>'previous_publishable_key_expires_at_ms')::bigint, 0) > $2
+                         LIMIT 1",
+                        &[&candidate_sha, &now_ms_i64],
                     )
                     .await
                 {
@@ -135,6 +191,11 @@ async fn lookup_project_ref_by_credential(state: &ControlBffState, token: &str) 
             if !mat.publishable_key.is_empty() && constant_time_str_eq(token, &mat.publishable_key)
             {
                 return Some(p_ref.clone());
+            }
+            if let Some(grace_sha) = active_grace_publishable_sha256(&mat.config, None, now_ms) {
+                if constant_time_str_eq(&candidate_sha, &grace_sha) {
+                    return Some(p_ref.clone());
+                }
             }
         }
         return None;
@@ -268,6 +329,18 @@ fn classify_project_credential(
         && constant_time_str_eq(candidate, &project.publishable_key)
     {
         return Ok(CredentialRole::Anon);
+    }
+    if candidate.starts_with(PUBLISHABLE_API_KEY_PREFIX) {
+        let now_ms = system_time_to_ms(SystemTime::now());
+        if let Some(grace_sha) =
+            active_grace_publishable_sha256(&project.config, Some(&project.tenant_env), now_ms)
+        {
+            let candidate_sha = sha256_hex(candidate);
+            if constant_time_str_eq(&candidate_sha, &grace_sha) {
+                return Ok(CredentialRole::Anon);
+            }
+        }
+        return Err(());
     }
     if !project.secret_key.is_empty() && constant_time_str_eq(candidate, &project.secret_key) {
         return Ok(CredentialRole::ServiceRole);
@@ -695,6 +768,8 @@ async fn forward_raw_gotrue_http(
     override_bearer: Option<&str>,
     upstream_project_ref: &str,
     public_host: &str,
+    client_ip: &str,
+    forwarded_proto: Option<&str>,
     body: Body,
 ) -> Response {
     let req_method =
@@ -730,8 +805,12 @@ async fn forward_raw_gotrue_http(
     if !public_host.is_empty() {
         req = req.header("x-forwarded-host", public_host);
     }
+    if let Some(proto) = forwarded_proto {
+        req = req.header("x-forwarded-proto", proto);
+    }
     req = req
-        .header("x-forwarded-for", "127.0.0.1")
+        .header("x-forwarded-for", client_ip)
+        .header("x-real-ip", client_ip)
         .header("x-supacloud-project-ref", upstream_project_ref);
     if !matches!(method, Method::GET | Method::HEAD) {
         req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
@@ -778,6 +857,7 @@ async fn forward_raw_gotrue_http(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_fenced_local_user_delete(
     state: &ControlBffState,
     project_ref: &str,
@@ -786,6 +866,8 @@ async fn execute_fenced_local_user_delete(
     body: &Bytes,
     gotrue_base: &str,
     admin_token: &str,
+    client_ip: &str,
+    forwarded_proto: Option<&str>,
 ) -> Response {
     let mut should_soft_delete = query_param_value(query, "should_soft_delete")
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -834,12 +916,18 @@ async fn execute_fenced_local_user_delete(
 
     let target =
         format!("{gotrue_base}/admin/users/{user_id}?should_soft_delete={should_soft_delete}");
-    let send_res = state
+    let mut del_req = state
         .http
         .delete(&target)
         .header("authorization", format!("Bearer {admin_token}"))
         .header("apikey", admin_token)
-        .header("x-supacloud-project-ref", project_ref)
+        .header("x-forwarded-for", client_ip)
+        .header("x-real-ip", client_ip)
+        .header("x-supacloud-project-ref", project_ref);
+    if let Some(proto) = forwarded_proto {
+        del_req = del_req.header("x-forwarded-proto", proto);
+    }
+    let send_res = del_req
         .json(&json!({ "should_soft_delete": should_soft_delete }))
         .send()
         .await;
@@ -930,10 +1018,21 @@ async fn broker_shared_gotrue_admin(
     owner: &LoadedProjectMaterial,
     gotrue_base: &str,
     admin_token: &str,
+    client_ip: &str,
+    forwarded_proto: Option<&str>,
     body: Bytes,
 ) -> Response {
     let trimmed = subpath.trim_end_matches('/');
     let protected_emails = collect_protected_admin_emails(state, owner);
+    let with_fwd = |rb: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        let rb = rb
+            .header("x-forwarded-for", client_ip)
+            .header("x-real-ip", client_ip);
+        match forwarded_proto {
+            Some(proto) => rb.header("x-forwarded-proto", proto),
+            None => rb,
+        }
+    };
     let project_api_url = resolve_project_api_url(project);
 
     // 1. POST /auth/v1/admin/generate_link
@@ -1027,15 +1126,17 @@ async fn broker_shared_gotrue_admin(
             .query_pairs_mut()
             .append_pair("redirect_to", &validated_redirect);
 
-        let resp = match state
-            .http
-            .post(target_url)
-            .header("authorization", format!("Bearer {admin_token}"))
-            .header("apikey", admin_token)
-            .header("x-supacloud-project-ref", &owner.project_ref)
-            .json(&Value::Object(payload))
-            .send()
-            .await
+        let resp = match with_fwd(
+            state
+                .http
+                .post(target_url)
+                .header("authorization", format!("Bearer {admin_token}"))
+                .header("apikey", admin_token)
+                .header("x-supacloud-project-ref", &owner.project_ref),
+        )
+        .json(&Value::Object(payload))
+        .send()
+        .await
         {
             Ok(r) => r,
             Err(_) => {
@@ -1207,15 +1308,17 @@ async fn broker_shared_gotrue_admin(
                 .append_pair("redirect_to", &validated_redirect);
         }
 
-        return match state
-            .http
-            .post(target_url)
-            .header("authorization", format!("Bearer {admin_token}"))
-            .header("apikey", admin_token)
-            .header("x-supacloud-project-ref", &owner.project_ref)
-            .json(&Value::Object(payload))
-            .send()
-            .await
+        return match with_fwd(
+            state
+                .http
+                .post(target_url)
+                .header("authorization", format!("Bearer {admin_token}"))
+                .header("apikey", admin_token)
+                .header("x-supacloud-project-ref", &owner.project_ref),
+        )
+        .json(&Value::Object(payload))
+        .send()
+        .await
         {
             Ok(resp) => {
                 let status =
@@ -1354,15 +1457,17 @@ async fn broker_shared_gotrue_admin(
                 );
             }
 
-            return match state
-                .http
-                .put(format!("{gotrue_base}/admin/users/{user_id}"))
-                .header("authorization", format!("Bearer {admin_token}"))
-                .header("apikey", admin_token)
-                .header("x-supacloud-project-ref", &owner.project_ref)
-                .json(&json!({ "user_metadata": next_meta }))
-                .send()
-                .await
+            return match with_fwd(
+                state
+                    .http
+                    .put(format!("{gotrue_base}/admin/users/{user_id}"))
+                    .header("authorization", format!("Bearer {admin_token}"))
+                    .header("apikey", admin_token)
+                    .header("x-supacloud-project-ref", &owner.project_ref),
+            )
+            .json(&json!({ "user_metadata": next_meta }))
+            .send()
+            .await
             {
                 Ok(resp) => {
                     let status = StatusCode::from_u16(resp.status().as_u16())
@@ -1390,11 +1495,22 @@ async fn broker_shared_gotrue_admin(
 /// Unified `/auth/v1` proxy & Tenant-Scoped Shared GoTrue Admin Broker.
 pub async fn proxy_auth_v1(
     State(state): State<Arc<ControlBffState>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Body,
+    req: axum::extract::Request,
 ) -> Response {
+    let (parts, body) = req.into_parts();
+    let method = parts.method;
+    let uri = parts.uri;
+    let headers = parts.headers;
+    let peer_addr = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let client_ip = supacloud_runtime_core::proxy_stream::resolve_trusted_forwarded_client_ip(
+        &headers, peer_addr,
+    );
+    let forwarded_proto =
+        supacloud_runtime_core::proxy_stream::resolve_trusted_forwarded_proto(&headers, peer_addr);
+
     let subpath = match normalize_auth_subpath(uri.path()) {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -1557,6 +1673,8 @@ pub async fn proxy_auth_v1(
                 &authority,
                 &gotrue_base,
                 &admin_token,
+                &client_ip,
+                forwarded_proto,
                 body_bytes,
             )
             .await;
@@ -1582,6 +1700,8 @@ pub async fn proxy_auth_v1(
                     &body_bytes,
                     &gotrue_base,
                     &admin_token,
+                    &client_ip,
+                    forwarded_proto,
                 )
                 .await;
             }
@@ -1601,6 +1721,8 @@ pub async fn proxy_auth_v1(
             Some(&admin_token),
             &authority.project_ref,
             &public_host,
+            &client_ip,
+            forwarded_proto,
             body,
         )
         .await;
@@ -1638,6 +1760,8 @@ pub async fn proxy_auth_v1(
         upstream_bearer.as_deref(),
         &authority.project_ref,
         &public_host,
+        &client_ip,
+        forwarded_proto,
         body,
     )
     .await

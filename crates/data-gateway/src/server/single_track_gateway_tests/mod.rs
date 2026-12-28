@@ -107,7 +107,9 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
     let ai_engine = Arc::new(AiGatewayEngine::default());
     let ai_gateway = Arc::clone(&ai_engine.registry);
     Arc::new(DataGatewayState {
-        snapshots: Arc::new(SnapshotRegistry::new(store, key, snap)),
+        snapshots: Arc::new(
+            SnapshotRegistry::new(store, key, snap).with_tenants_dir(tmp.path().to_owned()),
+        ),
         queue: Arc::new(NoopQueue),
         telemetry: Arc::new(TelemetryHub::new(64)),
         dev_sessions: Arc::new(DevSessionRegistry::default()),
