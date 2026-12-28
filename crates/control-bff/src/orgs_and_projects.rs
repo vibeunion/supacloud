@@ -1978,7 +1978,7 @@ mod tests {
             Arc::new(MemoryAuditSink::new()),
             "0123456789abcdef0123456789abcdef",
             "edge-runtime",
-            &format!("http://{dgw_addr}"),
+            format!("http://{dgw_addr}"),
             "",
         );
         state_inner.tenants_dir = tmp.path().to_path_buf();

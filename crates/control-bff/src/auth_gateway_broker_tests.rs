@@ -1529,8 +1529,8 @@ async fn oauth_clients_management_routes_proxy_to_live_gotrue_with_es256_admin_t
 
 #[tokio::test]
 async fn proxy_auth_v1_forwards_trusted_client_ip_and_blocks_untrusted_remote_spoofing() {
-    let captured: Arc<Mutex<Vec<(String, String, Option<String>)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    type CapturedHeaders = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
+    let captured: CapturedHeaders = Arc::new(Mutex::new(Vec::new()));
     let cap_clone = Arc::clone(&captured);
     let mock_gotrue = Router::new().route(
         "/settings",
