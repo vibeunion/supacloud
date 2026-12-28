@@ -463,7 +463,9 @@ pub async fn deploy_project_function(
         }
     }
     if let Some(expected_activation) = body.expected_activation_id.as_deref() {
-        if expected_activation != prev_activation_id {
+        let matches_uninitialized =
+            expected_activation == "legacy" && prev_activation_id == UNINITIALIZED_ACTIVATION_ID;
+        if expected_activation != prev_activation_id && !matches_uninitialized {
             return json_error(
                 StatusCode::CONFLICT,
                 "FUNCTION_ACTIVATION_CONFLICT",
@@ -636,6 +638,363 @@ pub async fn deploy_project_function(
         "active_version": version_text,
         "version": version_text,
         "artifact_sha256": artifact_sha256,
+        "config": Value::Object(receipt_config),
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeployProjectFunctionBundleRequest {
+    pub files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+    #[serde(default)]
+    pub minify: Option<bool>,
+    #[serde(default)]
+    pub expected_active_version: Option<String>,
+    #[serde(default)]
+    pub expected_activation_id: Option<String>,
+    #[serde(default)]
+    pub verify_jwt: Option<bool>,
+    #[serde(default)]
+    pub bytecode: Option<String>,
+    #[serde(default)]
+    pub compat_epoch: Option<u64>,
+    #[serde(default)]
+    pub compat_flags: Option<Value>,
+    #[serde(default)]
+    pub background_routes: Option<Value>,
+    #[serde(default)]
+    pub framework: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<Value>,
+    #[serde(default)]
+    pub limits: Option<Value>,
+}
+
+/// File-backed `POST /v1/projects/{project_ref}/functions/{slug}/bundle` for
+/// multi-file Edge Function bundles (entrypoint + companion static/helper files).
+pub async fn deploy_project_function_bundle(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<DeployProjectFunctionBundleRequest>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if !valid_project_ref(&project_ref) || !valid_function_slug(&slug) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Invalid project or function identity",
+        );
+    }
+    if body.files.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Bundle files map must not be empty",
+        );
+    }
+    let raw_entrypoint = body.entrypoint.as_deref().unwrap_or("index.ts");
+    let entrypoint = match validate_bundle_relative_path(raw_entrypoint) {
+        Ok(path) => path,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, "400", err),
+    };
+
+    let mut normalized_files = BTreeMap::new();
+    let mut total_bytes: usize = 0;
+    for (raw_path, content) in body.files {
+        let normalized = match validate_bundle_relative_path(&raw_path) {
+            Ok(path) => path,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, "400", err),
+        };
+        total_bytes = total_bytes.saturating_add(content.len());
+        if total_bytes > MAX_FUNCTION_CODE_BYTES {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "400",
+                "Function bundle exceeds maximum allowed size",
+            );
+        }
+        if normalized_files
+            .insert(normalized.clone(), content)
+            .is_some()
+        {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "400",
+                format!("Duplicate normalized bundle file path: {normalized}"),
+            );
+        }
+    }
+
+    let Some(entry_source) = normalized_files.get(&entrypoint).cloned() else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            format!("Bundle files map is missing entrypoint '{entrypoint}'"),
+        );
+    };
+    if entry_source.len() < 10 {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Function entrypoint source is too short",
+        );
+    }
+
+    let mut patch_map = Map::new();
+    if let Some(v) = body.verify_jwt {
+        patch_map.insert("verify_jwt".to_owned(), json!(v));
+    }
+    if let Some(v) = body.bytecode {
+        patch_map.insert("bytecode".to_owned(), json!(v));
+    }
+    if let Some(v) = body.compat_epoch {
+        patch_map.insert("compat_epoch".to_owned(), json!(v));
+    }
+    if let Some(v) = body.compat_flags {
+        patch_map.insert("compat_flags".to_owned(), v);
+    }
+    if let Some(v) = body.background_routes {
+        patch_map.insert("background_routes".to_owned(), v);
+    }
+    if let Some(v) = body.framework {
+        patch_map.insert("framework".to_owned(), json!(v));
+    }
+    if let Some(v) = body.capabilities {
+        patch_map.insert("capabilities".to_owned(), v);
+    }
+    if let Some(v) = body.limits {
+        patch_map.insert("limits".to_owned(), v);
+    }
+    let validated_patch = match validate_config_patch(&Value::Object(patch_map)) {
+        Ok(patch) => patch,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, "400", err),
+    };
+
+    let root = functions_root();
+    let current = match read_function_state(&root, &project_ref, &slug) {
+        Ok(state) => state,
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "FUNCTION_CONFIG_INVALID",
+                err,
+            )
+        }
+    };
+    let prev_active_version = observed_active_version(&current);
+    let prev_activation_id = public_activation_id(current.authority.as_ref());
+
+    if let Some(expected_version) = body.expected_active_version.as_deref() {
+        if expected_version != prev_active_version {
+            return json_error(
+                StatusCode::CONFLICT,
+                "FUNCTION_CAS_CONFLICT",
+                format!(
+                    "Function active version CAS conflict: expected {expected_version}, observed {prev_active_version}"
+                ),
+            );
+        }
+    }
+    if let Some(expected_activation) = body.expected_activation_id.as_deref() {
+        let matches_uninitialized =
+            expected_activation == "legacy" && prev_activation_id == UNINITIALIZED_ACTIVATION_ID;
+        if expected_activation != prev_activation_id && !matches_uninitialized {
+            return json_error(
+                StatusCode::CONFLICT,
+                "FUNCTION_ACTIVATION_CONFLICT",
+                format!(
+                    "Function activation CAS conflict: expected {expected_activation}, observed {prev_activation_id}"
+                ),
+            );
+        }
+    }
+
+    let (artifact_sha256, artifact_code, bundle_size_bytes) = match bundle_function_files(
+        &state.edge_runtime_bin,
+        &normalized_files,
+        &entrypoint,
+        body.minify.unwrap_or(false),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(err) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "BUNDLE_FAILED", err),
+    };
+
+    let mut config = if current.absent {
+        default_config().as_object().cloned().unwrap_or_default()
+    } else {
+        current
+            .config
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| default_config().as_object().cloned().unwrap_or_default())
+    };
+    config
+        .entry("verify_jwt".to_owned())
+        .or_insert(Value::Bool(true));
+    config
+        .entry("bytecode".to_owned())
+        .or_insert_with(|| json!("off"));
+    config
+        .entry("framework".to_owned())
+        .or_insert_with(|| json!("fetch"));
+    config
+        .entry("background_routes".to_owned())
+        .or_insert_with(|| json!([]));
+    for (key, value) in validated_patch {
+        config.insert(key, value);
+    }
+    config.remove("activation_id");
+    config.remove("entrypoint");
+
+    let version = next_function_version(&root, &project_ref, &slug, &current.config);
+    let version_text = version.to_string();
+    config.insert("version".to_owned(), json!(version_text));
+    let metadata = write_metadata_for_version(&version_text, &config, &artifact_sha256);
+
+    let version_root = root.join(&project_ref).join(".versions").join(&slug);
+    if let Err(err) = fs::create_dir_all(&version_root) {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FUNCTION_DEPLOY_FAILED",
+            format!("create version root failed: {err}"),
+        );
+    }
+    let final_dir = version_root.join(&version_text);
+    if final_dir.exists() {
+        return json_error(
+            StatusCode::CONFLICT,
+            "FUNCTION_VERSION_CONFLICT",
+            format!("Function version {version_text} already exists"),
+        );
+    }
+    let file_count = normalized_files.len();
+    let stage_dir = version_root.join(format!(".pending-{version_text}-{}", Uuid::new_v4()));
+    let write_result = (|| -> Result<(), String> {
+        let stage_src_dir = stage_dir.join("src");
+        fs::create_dir_all(&stage_src_dir).map_err(|e| format!("create stage dir failed: {e}"))?;
+        write_file_mode(&stage_dir.join("index.js"), artifact_code.as_bytes(), 0o644)?;
+        let content_name = format!("index.{}.js", &artifact_sha256[..16]);
+        write_file_mode(
+            &stage_dir.join(content_name),
+            artifact_code.as_bytes(),
+            0o444,
+        )?;
+        write_file_mode(
+            &stage_dir.join("index.src.ts"),
+            entry_source.as_bytes(),
+            0o644,
+        )?;
+        write_file_mode(
+            &stage_src_dir.join(".supacloud-entry.js"),
+            artifact_code.as_bytes(),
+            0o444,
+        )?;
+        for (rel_path, content) in &normalized_files {
+            if rel_path == &entrypoint {
+                continue;
+            }
+            let dest = stage_src_dir.join(rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create companion dir for {rel_path} failed: {e}"))?;
+            }
+            write_file_mode(&dest, content.as_bytes(), 0o644)?;
+        }
+        let metadata_bytes = serde_json::to_vec_pretty(&metadata)
+            .map_err(|e| format!("serialize version metadata failed: {e}"))?;
+        write_file_mode(
+            &stage_dir.join(VERSION_METADATA_FILE),
+            &metadata_bytes,
+            0o444,
+        )?;
+        fs::rename(&stage_dir, &final_dir)
+            .map_err(|e| format!("publish staged version failed: {e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FUNCTION_DEPLOY_FAILED",
+            err,
+        );
+    }
+
+    let previous_generation = current
+        .authority
+        .as_ref()
+        .map(|a| a.activation_generation)
+        .unwrap_or(0);
+    let new_activation_id = Uuid::new_v4().to_string();
+    let new_authority = ActivationAuthority {
+        schema: ACTIVATION_SCHEMA.to_owned(),
+        activation_id: new_activation_id.clone(),
+        activation_generation: previous_generation + 1,
+        previous_activation_id: current.authority.as_ref().map(|a| a.activation_id.clone()),
+        target_state: "active".to_owned(),
+        artifact_sha256: Some(artifact_sha256.clone()),
+    };
+
+    let project_dir = root.join(&project_ref);
+    if let Err(err) = write_single_config_manifest(&project_dir, &slug, &config, &new_authority) {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FUNCTION_ACTIVATE_FAILED",
+            err,
+        );
+    }
+    if let Err(err) = sync_project_release_member(
+        &root,
+        &project_ref,
+        &slug,
+        Some(ReleaseMemberUpdate {
+            config: config.clone(),
+            authority: new_authority.clone(),
+            version: version_text.clone(),
+            artifact_sha: Some(artifact_sha256.clone()),
+        }),
+    ) {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FUNCTION_RELEASE_SYNC_FAILED",
+            err,
+        );
+    }
+    prune_obsolete_function_versions(&root, &project_ref, &slug);
+
+    let mut receipt_config = config.clone();
+    receipt_config.insert("activation_id".to_owned(), json!(new_activation_id));
+    Json(json!({
+        "ok": true,
+        "success": true,
+        "project_ref": project_ref,
+        "slug": slug,
+        "entrypoint": entrypoint,
+        "bundled": true,
+        "files": file_count,
+        "previous_active_version": prev_active_version,
+        "expected_activation_id": body.expected_activation_id.unwrap_or(prev_activation_id),
+        "activation_id": new_activation_id,
+        "active_version": version_text,
+        "version": version_text,
+        "artifact_sha256": artifact_sha256,
+        "bundle_hash": artifact_sha256,
+        "bundle_size_bytes": bundle_size_bytes,
+        "verify_jwt": config.get("verify_jwt").and_then(Value::as_bool).unwrap_or(true),
+        "background_routes": config.get("background_routes").cloned().unwrap_or_else(|| json!([])),
+        "framework": config.get("framework").and_then(Value::as_str).unwrap_or("fetch"),
+        "capabilities": config.get("capabilities").cloned().unwrap_or_else(|| json!({})),
+        "limits": config.get("limits").cloned().unwrap_or_else(|| json!({})),
         "config": Value::Object(receipt_config),
     }))
     .into_response()

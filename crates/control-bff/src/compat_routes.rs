@@ -255,7 +255,8 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         )
         .route(
             "/v1/projects/{project_ref}/functions/{slug}/bundle",
-            post(adp::post_function_bundle),
+            post(crate::project_functions::deploy_project_function_bundle)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
         )
         .route(
             "/v1/projects/{project_ref}/scheduled-functions/{schedule_id}/trigger",

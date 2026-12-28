@@ -608,11 +608,31 @@ pub(crate) async fn bundle_function_source(
     edge_runtime_bin: &str,
     source_code: &str,
 ) -> Result<(String, String, usize), String> {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("index.ts".to_owned(), source_code.to_owned());
+    bundle_function_files(edge_runtime_bin, &files, "index.ts", false).await
+}
+
+pub(crate) async fn bundle_function_files(
+    edge_runtime_bin: &str,
+    files: &std::collections::BTreeMap<String, String>,
+    entrypoint: &str,
+    minify: bool,
+) -> Result<(String, String, usize), String> {
     let dir = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
-    let entry_path = dir.path().join("index.ts");
+    let src_dir = dir.path().join("src");
+    std::fs::create_dir_all(&src_dir).map_err(|e| format!("create bundle src dir failed: {e}"))?;
+    for (rel_path, content) in files {
+        let dest = src_dir.join(rel_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create bundle parent dir failed: {e}"))?;
+        }
+        std::fs::write(&dest, content)
+            .map_err(|e| format!("write bundle file {rel_path} failed: {e}"))?;
+    }
+    let entry_path = src_dir.join(entrypoint);
     let out_dir = dir.path().join("out");
-    std::fs::write(&entry_path, source_code)
-        .map_err(|e| format!("write entrypoint failed: {e}"))?;
 
     let mut cmd = if edge_runtime_bin.ends_with(".ts") {
         let mut c = tokio::process::Command::new("bun");
@@ -627,8 +647,11 @@ pub(crate) async fn bundle_function_source(
         .arg(&entry_path)
         .arg("--outdir")
         .arg(&out_dir);
+    if minify {
+        cmd.arg("--minify");
+    }
 
-    let output = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
         .await
         .map_err(|_| "supacloud-edge-runtime bundle-function timed out".to_owned())?
         .map_err(|e| format!("failed to spawn supacloud-edge-runtime bundle-function: {e}"))?;

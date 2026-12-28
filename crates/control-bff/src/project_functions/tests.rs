@@ -467,3 +467,161 @@ fn validate_config_patch_enforces_compat_epoch_floor_and_active_compat_flags() {
     .unwrap_err()
     .contains("mutually exclusive"));
 }
+
+#[tokio::test]
+async fn deploy_function_bundle_accepts_large_multifile_payload_and_enforces_cas_and_path_safety() {
+    let _guard = FUNCTIONS_ROOT_LOCK.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    std::env::set_var("SUPACLOUD_FUNCTIONS_DIR", root.path());
+
+    // Minimal fake edge-runtime executable implementing `bundle-function`.
+    let fake_bin = root.path().join("fake-edge-runtime.sh");
+    let script = r#"#!/bin/sh
+set -eu
+shift # bundle-function
+ENTRY=""
+OUTDIR=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --entrypoint) ENTRY="$2"; shift 2 ;;
+    --outdir) OUTDIR="$2"; shift 2 ;;
+    --minify) shift ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$OUTDIR"
+cp "$ENTRY" "$OUTDIR/index.js"
+SHA=$(shasum -a 256 "$OUTDIR/index.js" 2>/dev/null | awk '{print $1}' || sha256sum "$OUTDIR/index.js" | awk '{print $1}')
+SIZE=$(wc -c < "$OUTDIR/index.js" | tr -d ' ')
+printf '{"ok":true,"artifactPath":"%s/index.js","sha256":"%s","sizeBytes":%s,"zeroEvalVerified":true}\n' "$OUTDIR" "$SHA" "$SIZE"
+"#;
+    std::fs::write(&fake_bin, script).unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let state = {
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-secret-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::new()),
+                "0123456789abcdef0123456789abcdef-enc-key",
+                fake_bin.to_string_lossy().as_ref(),
+                "http://127.0.0.1:8080",
+                "http://127.0.0.1:9110",
+            )
+            .with_master_token(Some("master-secret-token".to_owned())),
+        )
+    };
+    let router = crate::build_control_bff_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/v1/projects/demo/functions/supauth/bundle");
+
+    // Payload > 2 MiB (Axum default limit) verifies DefaultBodyLimit override on /bundle.
+    let large_html = format!("<html>{}</html>", "a".repeat(2_300_000));
+    let entry_ts = "export default { fetch() { return new Response('supauth-ok'); } };";
+    let body = json!({
+        "files": {
+            "index.ts": entry_ts,
+            "admin-console/build/index.html": large_html,
+        },
+        "entrypoint": "index.ts",
+        "minify": false,
+        "verify_jwt": false,
+        "expected_active_version": "absent",
+        "expected_activation_id": "legacy",
+    });
+
+    let resp = client
+        .post(&url)
+        .header("authorization", "Bearer master-secret-token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let resp_json: Value = resp.json().await.unwrap();
+    assert_eq!(resp_json["success"], true);
+    assert_eq!(resp_json["bundled"], true);
+    assert_eq!(resp_json["version"], "1");
+    assert_eq!(resp_json["files"], 2);
+    assert_eq!(resp_json["verify_jwt"], false);
+    let first_activation_id = resp_json["activation_id"].as_str().unwrap().to_owned();
+
+    let v1_dir = root.path().join("demo/.versions/supauth/1");
+    assert_eq!(
+        std::fs::read_to_string(v1_dir.join("src/.supacloud-entry.js")).unwrap(),
+        entry_ts
+    );
+    assert_eq!(
+        std::fs::read_to_string(v1_dir.join("src/admin-console/build/index.html")).unwrap(),
+        large_html
+    );
+
+    // Stale CAS must return 409.
+    let conflict = client
+        .post(&url)
+        .header("authorization", "Bearer master-secret-token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+
+    // Path traversal must return 400.
+    let bad_path = json!({
+        "files": {
+            "index.ts": entry_ts,
+            "../escape.txt": "nope",
+        },
+        "entrypoint": "index.ts",
+        "expected_active_version": "1",
+        "expected_activation_id": first_activation_id,
+    });
+    let bad_resp = client
+        .post(&url)
+        .header("authorization", "Bearer master-secret-token")
+        .json(&bad_path)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Reserved internal entry overwrite must return 400.
+    let reserved = json!({
+        "files": {
+            "index.ts": entry_ts,
+            ".supacloud-entry.js": "evil",
+        },
+        "entrypoint": "index.ts",
+    });
+    let reserved_resp = client
+        .post(&url)
+        .header("authorization", "Bearer master-secret-token")
+        .json(&reserved)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reserved_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server.abort();
+    std::env::remove_var("SUPACLOUD_FUNCTIONS_DIR");
+}
