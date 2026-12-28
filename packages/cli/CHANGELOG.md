@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.162.0](https://github.com/vibeunion/supacloud/compare/cli-v0.161.3...cli-v0.162.0) (2026-12-28)
+
+
+### Features
+
+* **crates,packages,scripts:** converge Rust-TS boundaries, AST zero-eval scanner, and edge/CLI bridges ([#3614](https://github.com/vibeunion/supacloud/issues/3614)) ([6a62459](https://github.com/vibeunion/supacloud/commit/6a62459f3048d07afc43c6845871adc8b2645ab1))
+
 ## [0.161.3](https://github.com/vibeunion/supacloud/compare/cli-v0.161.2...cli-v0.161.3) (2026-12-27)
 
 
