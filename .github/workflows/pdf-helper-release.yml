@@ -51,6 +51,10 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Ensure requested target on pinned rust-toolchain.toml
+        if: ${{ runner.os == 'Linux' }}
+        run: rustup target add "${{ matrix.rust_target }}"
+
       - name: Check formatting, clippy, and tests
         working-directory: crates/pdf-helper
         run: |
