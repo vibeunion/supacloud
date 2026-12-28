@@ -13,21 +13,9 @@ path = "src/lib.rs"
 name = "supacloud-office-converter"
 path = "src/main.rs"
 
-[[bin]]
-name = "supacloud-openxml-helper"
-path = "src/bin/supacloud-openxml-helper.rs"
-
 [dependencies]
-base64.workspace = true
 office_oxide.workspace = true
-quick-xml.workspace = true
-regex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-zip.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 mimalloc.workspace = true

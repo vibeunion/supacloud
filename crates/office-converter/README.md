@@ -1,17 +1,17 @@
 # supacloud-office-converter (`crates/office-converter`)
 
-Sandboxed pure-Rust (`#![forbid(unsafe_code)]`) legacy Office-to-OOXML document converter and OpenXML helper library & CLIs (`supacloud-office-converter`, `supacloud-openxml-helper`).
+Sandboxed Rust legacy Office-to-OOXML document converter and OpenXML template renderer library & CLI (`supacloud-office-converter`).
 
 ## Responsibilities & Invariants
 
-- Provides bounded, zero-shell document format normalization and typed OpenXML report/template rendering (`template.rs`) plus full `.docx`/`.xlsx`/`.pptx` fill, validation, sanitization (macro stripping), extraction, and `.xlsx` export (`openxml/*`).
+- Provides bounded, zero-shell document format normalization and typed OpenXML report/template rendering (`template.rs`) for optional platform document processing workflows.
 
 ## Crate Metadata
 
 - **Cargo Package**: `supacloud-office-converter`
-- **Targets**: Library (`supacloud_office_converter`) + Binaries (`supacloud-office-converter`, `supacloud-openxml-helper`)
+- **Targets**: Library (`supacloud_office_converter`) + Binary (`supacloud-office-converter`)
 - **Internal Workspace Dependencies**: None (leaf foundation crate)
-- **Source Modules**: `src/lib.rs`, `src/main.rs`, `src/bin/supacloud-openxml-helper.rs`, `src/template.rs`, `src/openxml/*`
+- **Source Modules**: `src/lib.rs`, `src/main.rs`, `src/template.rs`
 
 ## Focused Verification
 

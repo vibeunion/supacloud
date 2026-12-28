@@ -66,7 +66,7 @@ if [[ -n "${PREBUILT_BIN:-}" ]]; then
         verify_sha256 "$PREBUILT_BIN" "$EXPECTED_SHA256"
     fi
     SOURCE_BIN="$PREBUILT_BIN"
-    echo "=> Installing prebuilt optional OpenXML helper (pure Rust static binary)..."
+    echo "=> Installing prebuilt optional OpenXML helper (zero .NET runtime required)..."
 elif [[ -n "${RELEASE_TAG:-}" ]]; then
     if [[ -z "${EXPECTED_SHA256:-}" ]]; then
         echo "EXPECTED_SHA256 is required when installing from RELEASE_TAG" >&2

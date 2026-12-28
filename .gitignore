@@ -106,7 +106,6 @@ crates/standalone/embedded/worker.scr1
 
 # SupaCloud Binaries
 bin/
-!crates/office-converter/src/bin/
 
 # SupaCloud Runtime Data (tenant instances)
 instances/

@@ -8941,15 +8941,9 @@ dependencies = [
 name = "supacloud-office-converter"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "mimalloc",
  "office_oxide",
- "quick-xml 0.42.0",
- "regex",
- "serde",
  "serde_json",
- "tempfile",
- "zip",
 ]
 
 [[package]]

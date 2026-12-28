@@ -4,16 +4,14 @@ on:
   push:
     branches: [main]
     paths:
-      - crates/office-converter/**
-      - crates/Cargo.toml
-      - crates/Cargo.lock
+      - tools/openxml-helper/**
       - scripts/build_supacloud_openxml.sh
       - scripts/install_supacloud_openxml.sh
       - .github/workflows/openxml-helper-release.yml
   workflow_dispatch:
     inputs:
       upload_release_tag:
-        description: Existing GitHub Release tag to attach prebuilt supacloud-openxml-helper binaries; leave blank for artifact-only validation
+        description: Existing GitHub Release tag to attach Native AOT artifacts; leave blank for artifact-only validation
         required: false
         default: ""
         type: string
@@ -33,13 +31,10 @@ jobs:
         include:
           - os: ubuntu-24.04
             rid: linux-x64
-            rust_target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
             rid: linux-arm64
-            rust_target: aarch64-unknown-linux-musl
           - os: macos-15
             rid: osx-arm64
-            rust_target: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -48,36 +43,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup .NET 10 SDK (CI only)
+        uses: actions/setup-dotnet@v6
         with:
-          targets: ${{ matrix.rust_target }}
+          dotnet-version: "10.0.x"
 
-      - name: Check formatting and clippy
-        working-directory: crates/office-converter
-        run: |
-          cargo fmt --package supacloud-office-converter -- --check
-          cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Install Zig and cargo-zigbuild (zero-glibc static musl)
+      - name: Install Native AOT linker dependencies on Linux
         if: ${{ runner.os == 'Linux' }}
-        run: bash scripts/ci/install_zigbuild.sh
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
 
-      - name: Build supacloud-openxml-helper
+      - name: Build Native AOT helper
         env:
+          RID: ${{ matrix.rid }}
           OUT_DIR: ${{ github.workspace }}/dist/openxml-${{ matrix.rid }}
-          SUPACLOUD_OPENXML_TARGET: ${{ matrix.rust_target }}
-          SUPACLOUD_USE_ZIGBUILD: ${{ runner.os == 'Linux' && 'true' || 'false' }}
         run: bash scripts/build_supacloud_openxml.sh
 
-      - name: Verify zero-glibc static ELF
-        if: ${{ runner.os == 'Linux' }}
-        run: bash scripts/check_glibc_baseline.sh --require-static "${{ github.workspace }}/dist/openxml-${{ matrix.rid }}/supacloud-openxml-helper"
-
-      - name: Run OpenXML smoke test against built binary
-        env:
-          SUPACLOUD_OPENXML_SMOKE_BIN: ${{ github.workspace }}/dist/openxml-${{ matrix.rid }}/supacloud-openxml-helper
-        run: cargo test --manifest-path crates/Cargo.toml -p supacloud-office-converter --test openxml_smoke --locked
+      - name: Run OpenXML SmokeTest against Native AOT binary
+        run: |
+          dotnet run --project tools/openxml-helper/SmokeTest/SupaCloud.OpenXmlHelper.SmokeTest.csproj -- \
+            "${{ github.workspace }}/dist/openxml-${{ matrix.rid }}/supacloud-openxml-helper"
 
       - name: Prepare release asset and checksum
         run: |
