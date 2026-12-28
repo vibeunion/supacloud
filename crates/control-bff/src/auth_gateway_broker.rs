@@ -1764,7 +1764,8 @@ pub(crate) async fn proxy_gotrue_oauth_clients_request(
         }
     };
 
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if status == StatusCode::NO_CONTENT {
         return Some(StatusCode::NO_CONTENT.into_response());
     }
