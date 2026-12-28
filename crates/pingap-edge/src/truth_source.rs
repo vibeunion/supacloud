@@ -1124,11 +1124,10 @@ pub fn apply_tenant_disk_runtime_markers(tenants_dir: &Path, projects: &mut [Ten
             env.get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS")
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .filter(|&exp| exp > 0),
-        ) {
-            if proj.publishable_key_sha256.as_deref() != Some(prev_sha.as_str()) {
-                proj.previous_publishable_key_sha256 = Some(prev_sha);
-                proj.previous_publishable_key_expires_at_ms = Some(prev_exp);
-            }
+        ) && proj.publishable_key_sha256.as_deref() != Some(prev_sha.as_str())
+        {
+            proj.previous_publishable_key_sha256 = Some(prev_sha);
+            proj.previous_publishable_key_expires_at_ms = Some(prev_exp);
         }
     }
 }

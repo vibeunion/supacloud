@@ -606,17 +606,16 @@ pub fn evaluate_edge_auth_v1_request_at(
         return EdgeAuthFastPathOutcome::NotApplicable;
     }
 
-    if reject_legacy_role_jwts {
-        if apikey_headers
+    if reject_legacy_role_jwts
+        && (apikey_headers
             .iter()
             .any(|ak| jwt_claims_project_api_role(ak))
             || auth_headers
                 .iter()
                 .filter_map(|ah| extract_bearer_token_str(ah))
-                .any(jwt_claims_project_api_role)
-        {
-            return EdgeAuthFastPathOutcome::RejectUnauthorized;
-        }
+                .any(jwt_claims_project_api_role))
+    {
+        return EdgeAuthFastPathOutcome::RejectUnauthorized;
     }
 
     if is_auth_admin_path(path) {
@@ -673,28 +672,28 @@ pub fn evaluate_edge_auth_v1_request_at(
         }
     }
 
-    if let Some(&raw_ah) = auth_headers.first() {
-        if let Some(bearer_tok) = extract_bearer_token_str(raw_ah) {
-            if is_publishable_key(bearer_tok) {
-                if !matches_publishable_digest(
-                    bearer_tok,
-                    expected_sha,
-                    grace_publishable_sha256,
-                    now_ms,
-                ) {
-                    return EdgeAuthFastPathOutcome::RejectUnauthorized;
-                }
-                return EdgeAuthFastPathOutcome::DirectToGotrue {
-                    strip_apikey: !apikey_headers.is_empty(),
-                    strip_authorization: true,
-                };
-            }
-            if is_opaque_api_key(bearer_tok) {
+    if let Some(&raw_ah) = auth_headers.first()
+        && let Some(bearer_tok) = extract_bearer_token_str(raw_ah)
+    {
+        if is_publishable_key(bearer_tok) {
+            if !matches_publishable_digest(
+                bearer_tok,
+                expected_sha,
+                grace_publishable_sha256,
+                now_ms,
+            ) {
                 return EdgeAuthFastPathOutcome::RejectUnauthorized;
             }
-            if jwt_claims_project_api_role(bearer_tok) {
-                return EdgeAuthFastPathOutcome::NotApplicable;
-            }
+            return EdgeAuthFastPathOutcome::DirectToGotrue {
+                strip_apikey: !apikey_headers.is_empty(),
+                strip_authorization: true,
+            };
+        }
+        if is_opaque_api_key(bearer_tok) {
+            return EdgeAuthFastPathOutcome::RejectUnauthorized;
+        }
+        if jwt_claims_project_api_role(bearer_tok) {
+            return EdgeAuthFastPathOutcome::NotApplicable;
         }
     }
 
