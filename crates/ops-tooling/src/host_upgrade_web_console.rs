@@ -833,9 +833,21 @@ mod tests {
 
         assert!(validate_web_console_archive_entries("./../index.html", "-rw-r--r--").is_err());
         assert!(validate_web_console_archive_entries("././index.html", "-rw-r--r--").is_err());
-        assert!(validate_web_console_archive_entries("assets/./app.js\nindex.html\n", "-rw-r--r--\n-rw-r--r--\n").is_err());
-        assert!(validate_web_console_archive_entries("./index.html\nindex.html\n", "-rw-r--r--\n-rw-r--r--\n").is_err());
-        assert!(validate_web_console_archive_entries("./\n./\n./index.html\n", "drwxr-xr-x\ndrwxr-xr-x\n-rw-r--r--\n").is_err());
+        assert!(validate_web_console_archive_entries(
+            "assets/./app.js\nindex.html\n",
+            "-rw-r--r--\n-rw-r--r--\n"
+        )
+        .is_err());
+        assert!(validate_web_console_archive_entries(
+            "./index.html\nindex.html\n",
+            "-rw-r--r--\n-rw-r--r--\n"
+        )
+        .is_err());
+        assert!(validate_web_console_archive_entries(
+            "./\n./\n./index.html\n",
+            "drwxr-xr-x\ndrwxr-xr-x\n-rw-r--r--\n"
+        )
+        .is_err());
 
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("build");

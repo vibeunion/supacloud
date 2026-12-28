@@ -374,8 +374,7 @@ const DEPENDENT_MULTICALL_SERVICES: &[&str] = &[
     "supacloud-jit-gateway.service",
 ];
 
-const WORKER_SUPERVISOR_UNIT_PATH: &str =
-    "/etc/systemd/system/supacloud-worker-supervisor.service";
+const WORKER_SUPERVISOR_UNIT_PATH: &str = "/etc/systemd/system/supacloud-worker-supervisor.service";
 const WORKER_SUPERVISOR_MIN_COMPAT_EPOCH_FLOOR: u32 = 2;
 
 /// Converges legacy `Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=<n>` values below the
@@ -386,17 +385,14 @@ fn converge_worker_supervisor_compat_epoch(unit_path: &Path) -> Result<bool, Str
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(err) => {
-            return Err(format!(
-                "inspect {}: {err}",
-                unit_path.display()
-            ));
+            return Err(format!("inspect {}: {err}", unit_path.display()));
         }
     };
     if !meta.file_type().is_file() || meta.file_type().is_symlink() {
         return Ok(false);
     }
-    let content = fs::read_to_string(unit_path)
-        .map_err(|e| format!("read {}: {e}", unit_path.display()))?;
+    let content =
+        fs::read_to_string(unit_path).map_err(|e| format!("read {}: {e}", unit_path.display()))?;
     let mut changed = false;
     let mut output = String::with_capacity(content.len());
     for segment in content.split_inclusive('\n') {
@@ -431,8 +427,7 @@ fn converge_worker_supervisor_compat_epoch(unit_path: &Path) -> Result<bool, Str
         unit_path.display(),
         Uuid::new_v4()
     ));
-    fs::write(&temp, output.as_bytes())
-        .map_err(|e| format!("write {}: {e}", temp.display()))?;
+    fs::write(&temp, output.as_bytes()).map_err(|e| format!("write {}: {e}", temp.display()))?;
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o644))
         .map_err(|e| format!("chmod {}: {e}", temp.display()))?;
     if let Err(err) = fs::rename(&temp, unit_path) {
