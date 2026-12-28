@@ -13,6 +13,7 @@ pub mod legacy_api_governance;
 pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod project_ai_gateway;
+mod project_api_key_helpers;
 pub mod project_applications;
 pub mod project_database_compat;
 pub mod project_frontend;
