@@ -72,6 +72,7 @@ pub struct EdgeReconcileCoordinator {
     state_dir: PathBuf,
     frontends_dir: PathBuf,
     applications_dir: PathBuf,
+    tenants_dir: PathBuf,
     database_url: Option<String>,
 }
 
@@ -90,6 +91,11 @@ impl EdgeReconcileCoordinator {
             std::env::var("SUPACLOUD_APPLICATION_STATE_DIR")
                 .unwrap_or_else(|_| "/var/supacloud/application-state".to_owned()),
         );
+        let tenants_dir = PathBuf::from(
+            std::env::var("TENANT_CONFIG_DIR")
+                .or_else(|_| std::env::var("SUPACLOUD_TENANTS_DIR"))
+                .unwrap_or_else(|_| "/etc/supabase/tenants".to_owned()),
+        );
         let database_url = std::env::var("DATABASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -101,6 +107,7 @@ impl EdgeReconcileCoordinator {
             state_dir,
             frontends_dir,
             applications_dir,
+            tenants_dir,
             database_url,
         }
     }
@@ -330,7 +337,7 @@ impl EdgeReconcileCoordinator {
             env.studio_port = overrides.studio_port;
         }
 
-        let (projects, global_custom_routes) = if let Some(ref dsn) = self.database_url {
+        let (mut projects, global_custom_routes) = if let Some(ref dsn) = self.database_url {
             query_active_projects(dsn, &env.base_domain)
                 .await
                 .map_err(|msg| ReconcileError {
@@ -341,6 +348,7 @@ impl EdgeReconcileCoordinator {
         } else {
             (Vec::new(), Vec::new())
         };
+        apply_tenant_disk_runtime_markers(&self.tenants_dir, &mut projects);
 
         let project_delivery: BTreeMap<String, DeliveryOptimizationSpec> = projects
             .iter()
@@ -632,7 +640,7 @@ async fn query_active_projects(
 
     let rows = client
         .query(
-            "SELECT ref, dataplane_port, postrust_port, config
+            "SELECT ref, dataplane_port, postrust_port, config, publishable_key
              FROM projects
              WHERE deleted_at IS NULL AND lower(status) IN ('active', 'creating')
              ORDER BY ref",
@@ -647,9 +655,15 @@ async fn query_active_projects(
         let col_dp_port: Option<i32> = row.try_get(1).ok().flatten();
         let col_pr_port: Option<i32> = row.try_get(2).ok().flatten();
         let cfg: Value = row.try_get(3).unwrap_or(Value::Null);
-        if let Some(spec) =
-            parse_project_row(&project_ref, col_pr_port, col_dp_port, &cfg, base_domain)
-        {
+        let col_pub_key: Option<String> = row.try_get(4).ok().flatten();
+        if let Some(spec) = parse_project_row_with_keys(
+            &project_ref,
+            col_pr_port,
+            col_dp_port,
+            col_pub_key.as_deref(),
+            &cfg,
+            base_domain,
+        ) {
             out.push(spec);
         }
     }
@@ -678,6 +692,24 @@ pub fn parse_project_row(
     project_ref: &str,
     col_postrust_port: Option<i32>,
     col_dataplane_port: Option<i32>,
+    raw_cfg: &Value,
+    base_domain: &str,
+) -> Option<TenantProjectSpec> {
+    parse_project_row_with_keys(
+        project_ref,
+        col_postrust_port,
+        col_dataplane_port,
+        None,
+        raw_cfg,
+        base_domain,
+    )
+}
+
+pub fn parse_project_row_with_keys(
+    project_ref: &str,
+    col_postrust_port: Option<i32>,
+    col_dataplane_port: Option<i32>,
+    col_publishable_key: Option<&str>,
     raw_cfg: &Value,
     base_domain: &str,
 ) -> Option<TenantProjectSpec> {
@@ -911,6 +943,37 @@ pub fn parse_project_row(
         }
     }
 
+    let publishable_key_sha256 = col_publishable_key
+        .or_else(|| obj.get("publishable_key").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|k| supacloud_dataplane_core::auth_kernel::is_publishable_key(k))
+        .map(|k| {
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(k.as_bytes()))
+        });
+    let raw_prev_sha = obj
+        .get("previous_publishable_key_sha256")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+    let raw_prev_exp = obj
+        .get("previous_publishable_key_expires_at_ms")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .filter(|&exp| exp > 0);
+    let (previous_publishable_key_sha256, previous_publishable_key_expires_at_ms) =
+        match (raw_prev_sha, raw_prev_exp) {
+            (Some(sha), Some(exp)) if publishable_key_sha256.as_deref() != Some(sha.as_str()) => {
+                (Some(sha), Some(exp))
+            }
+            _ => (None, None),
+        };
+    let legacy_api_keys_enabled = obj.get("legacy_api_keys_enabled").and_then(Value::as_bool);
+    let (shared_auth_mode, shared_auth_authority_ref) =
+        parse_tenant_shared_auth_config(project_ref, obj);
+
     Some(TenantProjectSpec {
         project_ref: project_ref.to_owned(),
         postrust_port,
@@ -932,7 +995,142 @@ pub fn parse_project_row(
         allowed_ips,
         extra_data_dials,
         streaming_routes,
+        publishable_key_sha256,
+        previous_publishable_key_sha256,
+        previous_publishable_key_expires_at_ms,
+        legacy_api_keys_enabled,
+        shared_auth_mode,
+        shared_auth_authority_ref,
     })
+}
+
+fn parse_tenant_shared_auth_config(
+    project_ref: &str,
+    obj: &serde_json::Map<String, Value>,
+) -> (Option<bool>, Option<String>) {
+    let auth_sub = obj.get("auth").and_then(Value::as_object);
+    let raw_mode = obj
+        .get("auth_runtime_mode")
+        .or_else(|| obj.get("auth_mode"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            auth_sub.and_then(|a| {
+                a.get("runtime_mode")
+                    .or_else(|| a.get("mode"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .map(str::trim);
+    let raw_authority = obj
+        .get("auth_authority_ref")
+        .or_else(|| obj.get("auth_owner_ref"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            auth_sub.and_then(|a| {
+                a.get("authority_ref")
+                    .or_else(|| a.get("owner_ref"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && supacloud_contracts::is_operational_project_ref(s));
+
+    let mut mode = match raw_mode {
+        Some(m) if m.eq_ignore_ascii_case("shared") => Some(true),
+        Some(m) if m.eq_ignore_ascii_case("local") || m.eq_ignore_ascii_case("owner") => {
+            Some(false)
+        }
+        _ => None,
+    };
+    let authority = raw_authority
+        .filter(|owner| *owner != project_ref)
+        .map(str::to_owned);
+    if authority.is_some() {
+        mode = Some(true);
+    }
+    (mode, authority)
+}
+
+/// Overlays per-tenant on-disk runtime markers (`<ref>_gotrue.shared` and `<ref>.env`)
+/// onto catalog project specs so tenant-level SupAuth shared mode, legacy key
+/// retirement, and grace-window publishable keys remain consistent with `opsd` and
+/// `data-gateway` even without global `AUTH_RUNTIME_OWNER_REF`.
+pub fn apply_tenant_disk_runtime_markers(tenants_dir: &Path, projects: &mut [TenantProjectSpec]) {
+    use sha2::{Digest, Sha256};
+
+    if !tenants_dir.is_dir() {
+        return;
+    }
+    for proj in projects {
+        let shared_marker = tenants_dir.join(format!("{}_gotrue.shared", proj.project_ref));
+        if shared_marker.try_exists().unwrap_or(false) {
+            proj.shared_auth_mode = Some(true);
+            if let Ok(raw_owner) = std::fs::read_to_string(&shared_marker) {
+                let owner = raw_owner.trim();
+                if !owner.is_empty()
+                    && owner != proj.project_ref
+                    && supacloud_contracts::is_operational_project_ref(owner)
+                {
+                    proj.shared_auth_authority_ref = Some(owner.to_owned());
+                }
+            }
+        }
+
+        let Ok(env) =
+            supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, &proj.project_ref)
+        else {
+            continue;
+        };
+
+        if let Some(mode_val) = env.get("SUPACLOUD_AUTH_RUNTIME_MODE").map(|s| s.trim()) {
+            if mode_val.eq_ignore_ascii_case("shared") {
+                proj.shared_auth_mode = Some(true);
+            } else if proj.shared_auth_mode.is_none()
+                && (mode_val.eq_ignore_ascii_case("local")
+                    || mode_val.eq_ignore_ascii_case("owner"))
+            {
+                proj.shared_auth_mode = Some(false);
+            }
+        }
+        if let Some(owner) = env
+            .get("SUPACLOUD_AUTH_AUTHORITY_REF")
+            .map(|s| s.trim())
+            .filter(|s| {
+                !s.is_empty()
+                    && *s != proj.project_ref
+                    && supacloud_contracts::is_operational_project_ref(s)
+            })
+        {
+            proj.shared_auth_mode = Some(true);
+            proj.shared_auth_authority_ref = Some(owner.to_owned());
+        }
+
+        if env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED") {
+            proj.legacy_api_keys_enabled = Some(
+                supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env),
+            );
+        }
+        if let Some(disk_pub) = env
+            .get("SUPABASE_PUBLISHABLE_KEY")
+            .map(|s| s.trim())
+            .filter(|k| supacloud_dataplane_core::auth_kernel::is_publishable_key(k))
+        {
+            proj.publishable_key_sha256 = Some(hex::encode(Sha256::digest(disk_pub.as_bytes())));
+        }
+        if let (Some(prev_sha), Some(prev_exp)) = (
+            env.get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_SHA256")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())),
+            env.get("SUPACLOUD_PREVIOUS_PUBLISHABLE_KEY_EXPIRES_AT_MS")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&exp| exp > 0),
+        ) {
+            if proj.publishable_key_sha256.as_deref() != Some(prev_sha.as_str()) {
+                proj.previous_publishable_key_sha256 = Some(prev_sha);
+                proj.previous_publishable_key_expires_at_ms = Some(prev_exp);
+            }
+        }
+    }
 }
 
 fn parse_rate_limit(obj: &serde_json::Map<String, Value>) -> Option<RateLimitWindowSpec> {
@@ -1672,5 +1870,63 @@ mod tests {
         assert_eq!(spec.targets[0].target, "api");
         assert_eq!(spec.targets[0].port, 39123);
         assert_eq!(spec.targets[0].hosts, vec!["app.example.test".to_owned()]);
+    }
+
+    #[test]
+    fn parses_grace_publishable_hash_and_tenant_level_shared_auth_from_config_and_disk() {
+        let prev_sha = "b".repeat(64);
+        let cfg = json!({
+            "postrust_port": 3101,
+            "gotrue_port": 4101,
+            "previous_publishable_key_sha256": prev_sha,
+            "previous_publishable_key_expires_at_ms": 1_900_000_000_000_u64,
+            "auth_runtime_mode": "shared",
+            "auth_authority_ref": "ownerproj12345678901"
+        });
+        let mut spec = parse_project_row_with_keys(
+            "subtenant12345678901",
+            Some(3101),
+            None,
+            Some("sb_publishable_active_key_1"),
+            &cfg,
+            "supacloud.local",
+        )
+        .expect("tenant spec");
+        assert_eq!(spec.shared_auth_mode, Some(true));
+        assert_eq!(
+            spec.shared_auth_authority_ref.as_deref(),
+            Some("ownerproj12345678901")
+        );
+        assert_eq!(
+            spec.previous_publishable_key_sha256.as_deref(),
+            Some(prev_sha.as_str())
+        );
+        assert_eq!(
+            spec.previous_publishable_key_expires_at_ms,
+            Some(1_900_000_000_000_u64)
+        );
+
+        // Disk marker & `.env` overlay also promote a local DB spec into tenant-level shared mode
+        spec.shared_auth_mode = None;
+        spec.shared_auth_authority_ref = None;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("subtenant12345678901_gotrue.shared"),
+            "ownerproj12345678901\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("subtenant12345678901.env"),
+            "SUPACLOUD_LEGACY_API_KEYS_ENABLED=false\n",
+        )
+        .unwrap();
+        let mut list = vec![spec];
+        apply_tenant_disk_runtime_markers(tmp.path(), &mut list);
+        assert_eq!(list[0].shared_auth_mode, Some(true));
+        assert_eq!(
+            list[0].shared_auth_authority_ref.as_deref(),
+            Some("ownerproj12345678901")
+        );
+        assert_eq!(list[0].legacy_api_keys_enabled, Some(false));
     }
 }
