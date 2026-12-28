@@ -112,6 +112,7 @@ export const OfflineArtifactDeliveryKindSchema = Type.Union([
   Type.Literal("systemd-template"),
   Type.Literal("addon-archive"),
   Type.Literal("repo-archive"),
+  Type.Literal("runtime-archive"),
 ]);
 export type OfflineArtifactDeliveryKind = Static<typeof OfflineArtifactDeliveryKindSchema>;
 

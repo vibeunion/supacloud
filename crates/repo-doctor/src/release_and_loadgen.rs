@@ -675,6 +675,33 @@ mod tests {
         )
         .unwrap();
 
+        for (dir, name, tags) in [
+            (
+                "edge-runtime",
+                "@supacloud/edge-runtime",
+                r#"["scope:runtime","type:runtime"]"#,
+            ),
+            (
+                "web-console",
+                "web-console",
+                r#"["scope:cloud","type:app"]"#,
+            ),
+            ("db", "@supacloud/db", r#"["scope:core","type:database"]"#),
+        ] {
+            let pdir = pkgs.join(dir);
+            fs::create_dir_all(&pdir).unwrap();
+            fs::write(
+                pdir.join("package.json"),
+                format!(r#"{{"name":"{name}","version":"1.0.0","exports":"./index.ts"}}"#),
+            )
+            .unwrap();
+            fs::write(
+                pdir.join("project.json"),
+                format!(r#"{{"name":"{name}","tags":{tags}}}"#),
+            )
+            .unwrap();
+        }
+
         let boundary = check_workspace_boundaries(&pkgs).unwrap();
         assert!(boundary.ok, "errors: {:?}", boundary.errors);
 
@@ -683,7 +710,12 @@ mod tests {
         assert_eq!(
             release.waves,
             vec![
-                vec!["@supacloud/contracts".to_owned()],
+                vec![
+                    "@supacloud/contracts".to_owned(),
+                    "@supacloud/db".to_owned(),
+                    "@supacloud/edge-runtime".to_owned(),
+                    "web-console".to_owned(),
+                ],
                 vec!["@supacloud/app".to_owned()]
             ]
         );

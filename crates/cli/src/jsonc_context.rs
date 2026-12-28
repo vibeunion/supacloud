@@ -346,17 +346,31 @@ pub struct LinkedProjectContext {
 }
 
 pub fn default_cli_home_dir() -> PathBuf {
-    for key in ["SUPACLOUD_CLI_HOME", "SUPACLOUD_CONFIG_DIR"] {
-        if let Ok(explicit) = std::env::var(key) {
-            let trimmed = explicit.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
-            }
+    if let Ok(explicit) = std::env::var("SUPACLOUD_CONFIG_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
     }
-    std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(".supacloud"))
-        .unwrap_or_else(|_| PathBuf::from(".supacloud"))
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("supacloud");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".config").join("supacloud");
+        }
+    }
+    if let Ok(explicit) = std::env::var("SUPACLOUD_CLI_HOME") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from(".config").join("supacloud")
 }
 
 fn read_bool_flag(val: Option<&str>) -> bool {
@@ -563,6 +577,28 @@ pub fn discover_project_context_with_flags(
                         }
                         if file_env_name.is_none() {
                             file_env_name = infer_config_default_env(&val);
+                        }
+                        if let (Some(def_env), Some(envs_map)) = (
+                            file_env_name.as_deref(),
+                            ctx_obj
+                                .and_then(|c| c.get("environments"))
+                                .or_else(|| val.get("environments"))
+                                .and_then(Value::as_object),
+                        ) {
+                            if let Some(def_entry) =
+                                lookup_case_insensitive_object_entry(envs_map, def_env)
+                            {
+                                if top_project_ref.is_none() {
+                                    top_project_ref = extract_str_field(
+                                        def_entry,
+                                        &["projectRef", "project_ref"],
+                                    );
+                                }
+                                if top_api_url.is_none() {
+                                    top_api_url =
+                                        extract_str_field(def_entry, &["apiUrl", "api_url"]);
+                                }
+                            }
                         }
                         project_config_json = Some(val);
                     }
@@ -797,33 +833,222 @@ pub fn enforce_project_write_policy(
     Ok(())
 }
 
-pub fn save_cli_token(home_dir: &Path, api_url: &str, token: &str) -> Result<(), String> {
-    fs::create_dir_all(home_dir).map_err(|e| e.to_string())?;
+fn write_private_json_file(target: &Path, body_val: &Value) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("invalid credential path {}", target.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    let _ = fs::set_permissions(home_dir, fs::Permissions::from_mode(0o700));
-    let target = home_dir.join("cli-auth.json");
-    let temp = home_dir.join(format!(".cli-auth.tmp-{}", Uuid::new_v4()));
-    let body = serde_json::to_vec_pretty(&serde_json::json!({
-        "apiUrl": api_url.trim_end_matches('/'),
-        "token": token.trim(),
-        "updatedAt": jiff::Timestamp::now().to_string(),
-    }))
-    .map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let temp = parent.join(format!(
+        ".{}.tmp-{}",
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("credentials.json"),
+        Uuid::new_v4()
+    ));
+    let body = serde_json::to_vec_pretty(body_val).map_err(|e| e.to_string())?;
 
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     opts.mode(0o600);
     let mut f = opts.open(&temp).map_err(|e| e.to_string())?;
-    f.write_all(&body)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
+    if let Err(err) = f.write_all(&body).and_then(|()| f.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.to_string());
+    }
     drop(f);
-    fs::rename(&temp, &target).map_err(|e| e.to_string())
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    fs::rename(&temp, target).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
+}
+
+fn read_credentials_store_json(path: &Path) -> Value {
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if val.is_object() {
+                return val;
+            }
+        }
+    }
+    serde_json::json!({ "version": 1, "profiles": {} })
+}
+
+pub fn save_cli_profile(
+    home_dir: &Path,
+    profile_name: &str,
+    api_url: &str,
+    token: &str,
+    project_ref: Option<&str>,
+    username: Option<&str>,
+    auth_kind: &str,
+) -> Result<(), String> {
+    let target = home_dir.join("credentials.json");
+    let mut doc = read_credentials_store_json(&target);
+    let obj = doc.as_object_mut().ok_or("invalid credentials store")?;
+    obj.insert("version".to_owned(), Value::from(1));
+    obj.insert(
+        "defaultProfile".to_owned(),
+        Value::String(profile_name.to_owned()),
+    );
+    let profiles = obj
+        .entry("profiles".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    let profiles_map = profiles
+        .as_object_mut()
+        .ok_or("credentials profiles field is not an object")?;
+    let mut entry = serde_json::Map::new();
+    entry.insert(
+        "apiUrl".to_owned(),
+        Value::String(api_url.trim_end_matches('/').to_owned()),
+    );
+    entry.insert(
+        "apiToken".to_owned(),
+        Value::String(token.trim().to_owned()),
+    );
+    entry.insert("scope".to_owned(), Value::String("project".to_owned()));
+    entry.insert("authKind".to_owned(), Value::String(auth_kind.to_owned()));
+    if let Some(pref) = project_ref.filter(|s| !s.trim().is_empty()) {
+        entry.insert(
+            "projectRef".to_owned(),
+            Value::String(pref.trim().to_owned()),
+        );
+    }
+    if let Some(u) = username.filter(|s| !s.trim().is_empty()) {
+        entry.insert("username".to_owned(), Value::String(u.trim().to_owned()));
+    }
+    entry.insert(
+        "updatedAt".to_owned(),
+        Value::String(jiff::Timestamp::now().to_string()),
+    );
+    profiles_map.insert(profile_name.to_owned(), Value::Object(entry));
+    write_private_json_file(&target, &doc)
+}
+
+pub fn remove_cli_profile(
+    home_dir: &Path,
+    profile_name: Option<&str>,
+    all: bool,
+) -> Result<bool, String> {
+    let target = home_dir.join("credentials.json");
+    if !target.exists() {
+        return Ok(false);
+    }
+    let mut doc = read_credentials_store_json(&target);
+    let Some(obj) = doc.as_object_mut() else {
+        return Ok(false);
+    };
+    if all {
+        obj.insert("profiles".to_owned(), serde_json::json!({}));
+        obj.remove("defaultProfile");
+        write_private_json_file(&target, &doc)?;
+        return Ok(true);
+    }
+    let default_name = obj
+        .get("defaultProfile")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let key = profile_name
+        .map(str::to_owned)
+        .or(default_name)
+        .unwrap_or_else(|| "default".to_owned());
+    let removed = obj
+        .get_mut("profiles")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|m| m.remove(&key).is_some());
+    if obj.get("defaultProfile").and_then(Value::as_str) == Some(key.as_str()) {
+        let next = obj
+            .get("profiles")
+            .and_then(Value::as_object)
+            .and_then(|m| m.keys().next().cloned());
+        match next {
+            Some(n) => {
+                obj.insert("defaultProfile".to_owned(), Value::String(n));
+            }
+            None => {
+                obj.remove("defaultProfile");
+            }
+        }
+    }
+    write_private_json_file(&target, &doc)?;
+    Ok(removed)
+}
+
+pub fn list_cli_profiles(home_dir: &Path) -> Vec<Value> {
+    let target = home_dir.join("credentials.json");
+    let doc = read_credentials_store_json(&target);
+    let default_profile = doc.get("defaultProfile").and_then(Value::as_str);
+    let mut out = Vec::new();
+    if let Some(map) = doc.get("profiles").and_then(Value::as_object) {
+        for (name, prof) in map {
+            let tok = prof
+                .get("apiToken")
+                .or_else(|| prof.get("token"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let preview: String = tok.chars().take(4).collect();
+            out.push(serde_json::json!({
+                "profile": name,
+                "isDefault": default_profile == Some(name.as_str()),
+                "apiUrl": prof.get("apiUrl").cloned().unwrap_or(Value::Null),
+                "projectRef": prof.get("projectRef").cloned().unwrap_or(Value::Null),
+                "username": prof.get("username").cloned().unwrap_or(Value::Null),
+                "authKind": prof.get("authKind").cloned().unwrap_or(Value::Null),
+                "tokenRedacted": format!("{preview}***"),
+                "updatedAt": prof.get("updatedAt").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+    out
+}
+
+pub fn save_cli_token(home_dir: &Path, api_url: &str, token: &str) -> Result<(), String> {
+    save_cli_profile(home_dir, "default", api_url, token, None, None, "token")
 }
 
 pub fn load_cli_token(home_dir: &Path) -> Option<(String, String)> {
     load_cli_token_for_env(home_dir, None)
+}
+
+fn read_token_from_file(path: &Path, preferred_env: Option<&str>) -> Option<(String, String)> {
+    let raw = fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    if let (Some(url), Some(tok)) = (
+        val.get("apiUrl")
+            .or_else(|| val.get("api_url"))
+            .and_then(Value::as_str),
+        val.get("apiToken")
+            .or_else(|| val.get("token"))
+            .or_else(|| val.get("api_token"))
+            .and_then(Value::as_str),
+    ) {
+        return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
+    }
+    let profiles = val.get("profiles").and_then(Value::as_object)?;
+    let active = val
+        .get("defaultProfile")
+        .or_else(|| val.get("activeEnv"))
+        .or_else(|| val.get("active_env"))
+        .and_then(Value::as_str);
+    let chosen = preferred_env
+        .and_then(|name| lookup_case_insensitive_object_entry(profiles, name))
+        .or_else(|| active.and_then(|name| profiles.get(name)))
+        .or_else(|| profiles.values().next())?;
+    let url = chosen
+        .get("apiUrl")
+        .or_else(|| chosen.get("api_url"))
+        .and_then(Value::as_str)?;
+    let tok = chosen
+        .get("apiToken")
+        .or_else(|| chosen.get("token"))
+        .or_else(|| chosen.get("api_token"))
+        .and_then(Value::as_str)?;
+    Some((url.trim_end_matches('/').to_owned(), tok.to_owned()))
 }
 
 pub fn load_cli_token_for_env(
@@ -839,52 +1064,15 @@ pub fn load_cli_token_for_env(
             return Some((url.trim_end_matches('/').to_owned(), tok.trim().to_owned()));
         }
     }
-    if let Ok(raw) = fs::read_to_string(home_dir.join("cli-auth.json")) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let (Some(url), Some(tok)) = (
-                val.get("apiUrl").and_then(Value::as_str),
-                val.get("token").and_then(Value::as_str),
-            ) {
-                return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
-            }
+    for rel in ["credentials.json", "cli-auth.json", "auth.json"] {
+        if let Some(hit) = read_token_from_file(&home_dir.join(rel), preferred_env) {
+            return Some(hit);
         }
     }
-    if let Ok(raw) = fs::read_to_string(home_dir.join("auth.json")) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let (Some(url), Some(tok)) = (
-                val.get("apiUrl")
-                    .or_else(|| val.get("api_url"))
-                    .and_then(Value::as_str),
-                val.get("token")
-                    .or_else(|| val.get("apiToken"))
-                    .or_else(|| val.get("api_token"))
-                    .and_then(Value::as_str),
-            ) {
-                return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
-            }
-            if let Some(profiles) = val.get("profiles").and_then(Value::as_object) {
-                let active = val
-                    .get("activeEnv")
-                    .or_else(|| val.get("active_env"))
-                    .and_then(Value::as_str);
-                let chosen = preferred_env
-                    .and_then(|name| lookup_case_insensitive_object_entry(profiles, name))
-                    .or_else(|| active.and_then(|name| profiles.get(name)))
-                    .or_else(|| profiles.values().next());
-                if let Some(prof) = chosen {
-                    if let (Some(url), Some(tok)) = (
-                        prof.get("apiUrl")
-                            .or_else(|| prof.get("api_url"))
-                            .and_then(Value::as_str),
-                        prof.get("token")
-                            .or_else(|| prof.get("apiToken"))
-                            .or_else(|| prof.get("api_token"))
-                            .and_then(Value::as_str),
-                    ) {
-                        return Some((url.trim_end_matches('/').to_owned(), tok.to_owned()));
-                    }
-                }
-            }
+    if let Ok(legacy_home) = std::env::var("SUPACLOUD_CLI_HOME") {
+        let p = PathBuf::from(legacy_home.trim()).join("cli-auth.json");
+        if let Some(hit) = read_token_from_file(&p, preferred_env) {
+            return Some(hit);
         }
     }
     None

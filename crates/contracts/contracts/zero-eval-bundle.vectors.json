@@ -70,6 +70,27 @@
       "name": "reject_elysia_adapter_marker",
       "code": "export const adapter = new ElysiaAdapter();",
       "expected": "reject_elysia"
+    },
+    {
+      "name": "valid_typescript_import_type_external_and_member_eval",
+      "filename": "index.aot.ts",
+      "code": "import type { OrderDto } from 'some-types-only-pkg';\nexport function run(client: OrderDto) { return client.eval('ok'); }",
+      "expected": "ok"
+    },
+    {
+      "name": "reject_hex_escaped_globalthis_eval",
+      "code": "export const x = globalThis[\"\\x65val\"]('1 + 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_template_literal_globalthis_function",
+      "code": "const Fn = globalThis[`Function`];\nexport const f = new Fn('return 1');",
+      "expected": "reject_zero_eval"
+    },
+    {
+      "name": "reject_destructured_globalthis_eval",
+      "code": "const { eval: runEval } = globalThis;\nexport const x = runEval('1 + 1');",
+      "expected": "reject_zero_eval"
     }
   ]
 }

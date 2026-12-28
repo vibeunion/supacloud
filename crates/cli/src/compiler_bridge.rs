@@ -319,10 +319,13 @@ fn is_remote_app_action(action: &str) -> bool {
             | "preview-status"
             | "preview-reconcile"
             | "preview-cleanup"
+            | "preview-pr"
             | "promote-plan"
             | "promote"
             | "promote-status"
             | "promote-reconcile"
+            | "transfer-plan"
+            | "transfer"
     )
 }
 
@@ -526,18 +529,47 @@ async fn run_remote_app_action(
 
     match action {
         "status" => outcome_to_result(http.get(&format!("{env_base}/runtime")).await),
-        "evidence" => outcome_to_result(http.get(&format!("{env_base}/evidence")).await),
+        "evidence" => outcome_to_result(http.get(&format!("{env_base}/deployment-evidence")).await),
         "history" => outcome_to_result(http.get(&format!("{env_base}/history")).await),
         "logs" => outcome_to_result(http.get(&format!("{env_base}/logs")).await),
         "rollback-plan" => {
             outcome_to_result(http.get(&format!("{env_base}/rollback-snapshot")).await)
         }
         "deploy-plan" | "diff" => {
-            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
-            outcome_to_result(
-                http.post(&format!("{env_base}/deploy-plan"), Some(&body))
-                    .await,
-            )
+            let mut params = Vec::new();
+            for (flags_list, key) in [
+                (&["--release_id", "--release-id"][..], "release_id"),
+                (
+                    &["--configuration_id", "--configuration-id"][..],
+                    "configuration_id",
+                ),
+                (
+                    &["--source_environment_id", "--source-environment-id"][..],
+                    "source_environment_id",
+                ),
+                (&["--source_ref", "--source-ref"][..], "source_ref"),
+            ] {
+                if let Some(v) = find_flag_value(sub_args, flags_list) {
+                    params.push(format!("{key}={}", encode_path_segment(&v)));
+                }
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            let endpoint = if action == "diff"
+                && find_flag_value(
+                    sub_args,
+                    &["--source_environment_id", "--source-environment-id"],
+                )
+                .is_some()
+            {
+                "promotion-plan"
+            } else {
+                "deploy-plan"
+            };
+            outcome_to_result(http.get(&format!("{env_base}/{endpoint}{qs}")).await)
         }
         "upload" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
@@ -569,23 +601,13 @@ async fn run_remote_app_action(
                 .map_err(|e| (1, format!("failed to read '{cfg_path}': {e}")))?;
             let body: Value =
                 serde_json::from_str(&raw).map_err(|e| (2, format!("invalid config JSON: {e}")))?;
-            let cfg_id = find_flag_value(sub_args, &["--configuration_id", "--configuration-id"])
-                .or_else(|| {
-                    body.get("configuration_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| "current".to_owned());
             outcome_to_result(
-                http.put(
-                    &format!("{env_base}/configurations/{}", encode_path_segment(&cfg_id)),
-                    Some(&body),
-                )
-                .await,
+                http.put(&format!("{env_base}/configuration"), Some(&body))
+                    .await,
             )
         }
-        "deploy" | "rollback" | "reconcile" | "retire" => {
-            let destructive = matches!(action, "rollback" | "retire");
+        "deploy" | "rollback" => {
+            let destructive = action == "rollback";
             enforce_project_write_policy(ctx, true, destructive, Some(&r), flags)
                 .map_err(|e| (1, e))?;
             let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
@@ -606,14 +628,32 @@ async fn run_remote_app_action(
                         obj.insert(key.to_owned(), Value::String(v));
                     }
                 }
+                if action == "rollback" {
+                    obj.entry("intent".to_owned())
+                        .or_insert_with(|| Value::String("rollback".to_owned()));
+                }
             }
-            let endpoint = match action {
-                "deploy" => "deployments",
-                other => other,
-            };
             outcome_to_result(
-                http.post(&format!("{env_base}/{endpoint}"), Some(&body))
+                http.post(&format!("{env_base}/activations"), Some(&body))
                     .await,
+            )
+        }
+        "reconcile" | "retire" => {
+            let destructive = action == "retire";
+            enforce_project_write_policy(ctx, true, destructive, Some(&r), flags)
+                .map_err(|e| (1, e))?;
+            let act_id = find_flag_value(sub_args, &["--activation_id", "--activation-id"])
+                .ok_or_else(|| (2, "missing --activation_id <uuid>".to_owned()))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!(
+                        "{env_base}/activations/{}/{action}",
+                        encode_path_segment(&act_id)
+                    ),
+                    Some(&body),
+                )
+                .await,
             )
         }
         "previews" | "preview-list" => {
@@ -641,23 +681,110 @@ async fn run_remote_app_action(
                 outcome_to_result(http.delete(&format!("{env_base}/previews/{enc_p}")).await)
             }
         }
-        "preview-plan" | "preview" | "preview-create" => {
-            if action != "preview-plan" {
-                enforce_project_write_policy(ctx, true, false, Some(&r), flags)
-                    .map_err(|e| (1, e))?;
+        "preview-plan" => {
+            let mut params = Vec::new();
+            for (flags_list, key) in [
+                (&["--release_id", "--release-id"][..], "release_id"),
+                (
+                    &["--configuration_id", "--configuration-id"][..],
+                    "configuration_id",
+                ),
+                (&["--branch_ref", "--branch-ref"][..], "branch_ref"),
+                (&["--data_mode", "--data-mode"][..], "data_mode"),
+                (&["--ttl_seconds", "--ttl-seconds"][..], "ttl_seconds"),
+            ] {
+                if let Some(v) = find_flag_value(sub_args, flags_list) {
+                    params.push(format!("{key}={}", encode_path_segment(&v)));
+                }
             }
-            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
-            let suffix = if action == "preview-plan" {
-                "previews/plan"
+            let qs = if params.is_empty() {
+                String::new()
             } else {
-                "previews"
+                format!("?{}", params.join("&"))
             };
+            outcome_to_result(http.get(&format!("{env_base}/preview-plan{qs}")).await)
+        }
+        "preview-pr" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(
-                http.post(&format!("{env_base}/{suffix}"), Some(&body))
+                http.post(&format!("{env_base}/preview-pull-requests"), Some(&body))
                     .await,
             )
         }
-        "promote-plan" | "promote" | "promote-status" | "promote-reconcile" => {
+        "preview" | "preview-create" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(&format!("{env_base}/previews"), Some(&body))
+                    .await,
+            )
+        }
+        "promote-plan" => {
+            let mut params = Vec::new();
+            for (flags_list, key) in [
+                (&["--source_ref", "--source-ref"][..], "source_ref"),
+                (
+                    &["--source_environment_id", "--source-environment-id"][..],
+                    "source_environment_id",
+                ),
+                (
+                    &["--configuration_id", "--configuration-id"][..],
+                    "configuration_id",
+                ),
+            ] {
+                if let Some(v) = find_flag_value(sub_args, flags_list) {
+                    params.push(format!("{key}={}", encode_path_segment(&v)));
+                }
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            outcome_to_result(http.get(&format!("{env_base}/promotion-plan{qs}")).await)
+        }
+        "transfer-plan" => {
+            let mut params = Vec::new();
+            for (flags_list, key) in [
+                (
+                    &[
+                        "--source_project_ref",
+                        "--source-project-ref",
+                        "--source_ref",
+                    ][..],
+                    "source_project_ref",
+                ),
+                (&["--release_id", "--release-id"][..], "release_id"),
+            ] {
+                if let Some(v) = find_flag_value(sub_args, flags_list) {
+                    params.push(format!("{key}={}", encode_path_segment(&v)));
+                }
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            outcome_to_result(
+                http.get(&format!(
+                    "/v1/projects/{enc_r}/applications/{enc_app}/release-transfer-plan{qs}"
+                ))
+                .await,
+            )
+        }
+        "transfer" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/applications/{enc_app}/release-transfers"),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
+        "promote" | "promote-status" | "promote-reconcile" => {
             if action == "promote-status" || action == "promote-reconcile" {
                 let mid = find_flag_value(sub_args, &["--mutation_id", "--mutation-id"])
                     .ok_or_else(|| (2, "missing --mutation_id <uuid>".to_owned()))?;
@@ -676,18 +803,11 @@ async fn run_remote_app_action(
                     )
                 }
             } else {
-                if action == "promote" {
-                    enforce_project_write_policy(ctx, true, true, Some(&r), flags)
-                        .map_err(|e| (1, e))?;
-                }
+                enforce_project_write_policy(ctx, true, true, Some(&r), flags)
+                    .map_err(|e| (1, e))?;
                 let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
-                let suffix = if action == "promote-plan" {
-                    "promotions/plan"
-                } else {
-                    "promotions"
-                };
                 outcome_to_result(
-                    http.post(&format!("{env_base}/{suffix}"), Some(&body))
+                    http.post(&format!("{env_base}/promotions"), Some(&body))
                         .await,
                 )
             }

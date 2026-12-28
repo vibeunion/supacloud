@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod template;
 
 use office_oxide::Document;

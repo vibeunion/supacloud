@@ -1,7 +1,12 @@
 //! `:9005` Axum Edge Runtime Supervisor, SHA-256 function bundle attestation, body budget enforcement,
-//! OTLP batch tracing, and demand-spawned scale-to-zero worker pool.
+//! OTLP batch tracing, filesystem discovery, and demand-spawned thin Bun worker supervision.
 
+use crate::control_routes;
 use crate::egress_policy::EdgeProjectEgressPolicy;
+use crate::fs_resolver::{
+    default_tenants_dir, is_activation_fenced, load_tenant_env_observation,
+    resolve_function_from_disk, ActivationFenceState, EnvObservation,
+};
 use crate::host_plane::{
     BodyTransferBudget, EdgeInvocationSpan, OtlpHttpBatchBuffer, WorkerPoolScheduler,
 };
@@ -12,16 +17,17 @@ use crate::jwt_verifier::{
 use crate::memory_pressure::{
     read_highest_pressure_snapshot, resolve_cgroup_v2_directories, MemoryAdmissionController,
 };
+use crate::worker_process::{ThinWorkerDispatchSpec, ThinWorkerSupervisor};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 pub const EDGE_SUPERVISOR_VERSION: &str = "0.50.0-rust";
 const MAX_DIGEST_CACHE_ENTRIES: usize = 2_048;
@@ -113,10 +120,17 @@ pub type ArtifactDigestCacheEntry = (Option<SystemTime>, u64, String);
 
 pub struct EdgeSupervisorState {
     pub functions_root: PathBuf,
+    pub tenants_dir: PathBuf,
     pub worker_upstream_url: Option<String>,
     pub internal_token: Option<String>,
+    pub instance_id: String,
+    pub module_epoch: AtomicU64,
+    pub foreground_generation: AtomicU64,
+    pub background_generation: AtomicU64,
     pub registry: Mutex<BTreeMap<(String, String), ActivatedEdgeFunctionSpec>>,
     pub digest_cache: Mutex<BTreeMap<PathBuf, ArtifactDigestCacheEntry>>,
+    pub env_cache: Mutex<BTreeMap<String, EnvObservation>>,
+    pub activation_fences: Mutex<BTreeMap<(String, String), ActivationFenceState>>,
     pub admission: Mutex<MemoryAdmissionController>,
     pub pool: Mutex<WorkerPoolScheduler>,
     pub otlp: Mutex<OtlpHttpBatchBuffer>,
@@ -124,6 +138,7 @@ pub struct EdgeSupervisorState {
     pub compat_window: supacloud_contracts::RuntimeCompatWindow,
     pub cgroup_dirs: Vec<PathBuf>,
     pub http_client: Client,
+    pub thin_worker: ThinWorkerSupervisor,
     pub total_dispatches: AtomicU64,
     pub rejected_memory: AtomicU64,
     pub rejected_auth: AtomicU64,
@@ -140,6 +155,7 @@ impl EdgeSupervisorState {
             .build()
             .expect("edge supervisor HTTP client");
         let internal_token = std::env::var("EDGE_SUPERVISOR_INTERNAL_TOKEN")
+            .or_else(|_| std::env::var("EDGE_RUNTIME_MASTER_KEY"))
             .or_else(|_| std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN"))
             .or_else(|_| std::env::var("SUPACLOUD_INTERNAL_AUTH_TOKEN"))
             .or_else(|_| std::env::var("MASTER_TOKEN"))
@@ -151,10 +167,17 @@ impl EdgeSupervisorState {
 
         Self {
             functions_root,
+            tenants_dir: default_tenants_dir(),
             worker_upstream_url,
             internal_token,
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            module_epoch: AtomicU64::new(1),
+            foreground_generation: AtomicU64::new(1),
+            background_generation: AtomicU64::new(1),
             registry: Mutex::new(BTreeMap::new()),
             digest_cache: Mutex::new(BTreeMap::new()),
+            env_cache: Mutex::new(BTreeMap::new()),
+            activation_fences: Mutex::new(BTreeMap::new()),
             admission: Mutex::new(MemoryAdmissionController::new()),
             pool: Mutex::new(WorkerPoolScheduler::default()),
             otlp: Mutex::new(OtlpHttpBatchBuffer::default()),
@@ -162,6 +185,7 @@ impl EdgeSupervisorState {
             compat_window,
             cgroup_dirs,
             http_client,
+            thin_worker: ThinWorkerSupervisor::new(),
             total_dispatches: AtomicU64::new(0),
             rejected_memory: AtomicU64::new(0),
             rejected_auth: AtomicU64::new(0),
@@ -171,6 +195,25 @@ impl EdgeSupervisorState {
     pub fn with_internal_token(mut self, token: Option<String>) -> Self {
         self.internal_token = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         self
+    }
+
+    pub fn with_tenants_dir(mut self, tenants_dir: PathBuf) -> Self {
+        self.tenants_dir = tenants_dir;
+        self
+    }
+
+    pub fn get_or_load_env(&self, project_ref: &str) -> EnvObservation {
+        let current_epoch = self.module_epoch.load(Ordering::Relaxed);
+        if let Some(obs) = self.env_cache.lock().get(project_ref).cloned() {
+            if obs.module_epoch == current_epoch {
+                return obs;
+            }
+        }
+        let obs = load_tenant_env_observation(&self.tenants_dir, project_ref, current_epoch);
+        self.env_cache
+            .lock()
+            .insert(project_ref.to_owned(), obs.clone());
+        obs
     }
 
     pub fn attest_cached(
@@ -249,19 +292,65 @@ impl Drop for WorkerLeaseGuard<'_> {
     }
 }
 
-fn verify_internal_request(state: &EdgeSupervisorState, headers: &HeaderMap) -> bool {
-    supacloud_runtime_core::security::verify_required_internal_request(
-        headers,
-        state.internal_token.as_deref(),
-    )
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    ab.len() == bb.len() && bool::from(ab.ct_eq(bb))
 }
 
-fn unauthorized_internal_response() -> Response {
+pub(crate) fn verify_internal_request(state: &EdgeSupervisorState, headers: &HeaderMap) -> bool {
+    if supacloud_runtime_core::security::verify_required_internal_request(
+        headers,
+        state.internal_token.as_deref(),
+    ) {
+        return true;
+    }
+    let Some(expected) = state.internal_token.as_deref() else {
+        return false;
+    };
+    if let Some(tok) = headers
+        .get("x-supacloud-internal-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        if ct_eq(tok.trim(), expected) {
+            return true;
+        }
+    }
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        let trimmed = auth.trim();
+        if trimmed.len() > 7
+            && trimmed[..7].eq_ignore_ascii_case("bearer ")
+            && ct_eq(trimmed[7..].trim(), expected)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn unauthorized_internal_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({ "ok": false, "error": "UNAUTHORIZED", "message": "Valid internal auth token required" })),
     )
         .into_response()
+}
+
+fn cors_preflight_response() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"),
+    );
+    headers.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static(
+            "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, range, x-upsert, x-client-info, cache-control, idempotency-key, x-request-id, traceparent, tracestate, baggage",
+        ),
+    );
+    headers.insert("access-control-max-age", HeaderValue::from_static("86400"));
+    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
@@ -275,9 +364,71 @@ pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
             post(activate_function_handler),
         )
         .route(
+            "/internal/background/cancel/{task_id}",
+            post(control_routes::cancel_background_handler),
+        )
+        .route(
+            "/internal/background/{project_ref}/{slug}",
+            any(background_invoke_handler),
+        )
+        .route(
+            "/internal/background/{project_ref}/{slug}/{*rest}",
+            any(background_invoke_wildcard_handler),
+        )
+        .route(
+            "/internal/runtime-activation-epoch",
+            get(control_routes::runtime_activation_epoch_handler),
+        )
+        .route(
+            "/internal/project-release-preheat/{project_ref}",
+            post(control_routes::project_release_preheat_handler),
+        )
+        .route(
+            "/internal/function-activation/{project_ref}/{slug}/status",
+            get(control_routes::function_activation_status_handler),
+        )
+        .route(
+            "/internal/function-activation/{project_ref}/{slug}/{action}",
+            post(control_routes::function_activation_action_handler),
+        )
+        .route(
+            "/internal/runtime-compat",
+            get(control_routes::runtime_compat_handler),
+        )
+        .route(
+            "/internal/runtime-env-observation/{project_ref}",
+            get(control_routes::runtime_env_observation_handler),
+        )
+        .route(
+            "/preheat/{project_ref}/{slug}",
+            post(control_routes::preheat_function_handler),
+        )
+        .route(
+            "/invalidate/{project_ref}/{slug}",
+            post(control_routes::invalidate_function_handler),
+        )
+        .route(
+            "/invalidate-env/{project_ref}",
+            post(control_routes::invalidate_env_handler),
+        )
+        .route("/functions/v1/{slug}", any(functions_v1_handler))
+        .route(
+            "/functions/v1/{slug}/{*rest}",
+            any(functions_v1_wildcard_handler),
+        )
+        .route(
+            "/dispatch/{project_ref}/{slug}",
+            any(invoke_project_function_handler),
+        )
+        .route(
+            "/dispatch/{project_ref}/{slug}/{*rest}",
+            any(invoke_project_function_wildcard_handler),
+        )
+        .route(
             "/{project_ref}/{slug}",
             any(invoke_project_function_handler),
         )
+        .route("/{slug}", any(bare_slug_handler))
         .with_state(state)
 }
 
@@ -300,6 +451,10 @@ async fn health_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl I
         status,
         Json(json!({
             "ok": !admission_state.blocked,
+            "status": if admission_state.blocked { "degraded" } else { "ok" },
+            "instanceId": state.instance_id,
+            "packageVersion": EDGE_SUPERVISOR_VERSION,
+            "sourceSha256": "rust-edge-supervisor",
             "service": "supacloud-edge-supervisor",
             "version": EDGE_SUPERVISOR_VERSION,
             "registered_functions": active_functions,
@@ -317,6 +472,7 @@ async fn pool_status_handler(
         return unauthorized_internal_response();
     }
     let (now_ms, _) = now_unix_ms_and_nano();
+    let thin_running = state.thin_worker.is_running().await;
     let mut pool = state.pool.lock();
     let evicted = pool.evict_idle(now_ms);
     (
@@ -325,6 +481,7 @@ async fn pool_status_handler(
             "ok": true,
             "evicted_idle_slots": evicted,
             "active_workers": pool.total_active_workers(),
+            "thin_worker_running": thin_running,
             "slots": pool.snapshot(),
         })),
     )
@@ -342,7 +499,13 @@ async fn otlp_flush_handler(
     (StatusCode::OK, Json(payload)).into_response()
 }
 
-async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+async fn metrics_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    headers: HeaderMap,
+) -> Response {
+    if state.internal_token.is_some() && !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
     let active_functions = state.registry.lock().len();
     let active_workers = state.pool.lock().total_active_workers();
     let body = format!(
@@ -356,6 +519,7 @@ async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl 
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
         body,
     )
+        .into_response()
 }
 
 async fn activate_function_handler(
@@ -397,12 +561,149 @@ async fn activate_function_handler(
     }
 }
 
+async fn bare_slug_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath(slug): AxumPath<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(project_ref) = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "NOT_FOUND" }))).into_response();
+    };
+    dispatch_function(state, project_ref, slug, method, uri, headers, body, false).await
+}
+
+async fn functions_v1_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath(slug): AxumPath<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method == Method::OPTIONS
+        && std::env::var("EDGE_FUNCTIONS_CORS_MODE").as_deref() != Ok("function")
+    {
+        return cors_preflight_response();
+    }
+    let Some(project_ref) = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "MISSING_PROJECT_REF", "message": "x-supacloud-project-ref header is required" })),
+        )
+            .into_response();
+    };
+    dispatch_function(state, project_ref, slug, method, uri, headers, body, false).await
+}
+
+async fn functions_v1_wildcard_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath((slug, _rest)): AxumPath<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    functions_v1_handler(State(state), AxumPath(slug), method, uri, headers, body).await
+}
+
 async fn invoke_project_function_handler(
     State(state): State<Arc<EdgeSupervisorState>>,
     AxumPath((project_ref, slug)): AxumPath<(String, String)>,
     method: Method,
+    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
+) -> Response {
+    dispatch_function(state, project_ref, slug, method, uri, headers, body, false).await
+}
+
+async fn invoke_project_function_wildcard_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath((project_ref, slug, _rest)): AxumPath<(String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    dispatch_function(state, project_ref, slug, method, uri, headers, body, false).await
+}
+
+async fn background_invoke_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath((project_ref, slug)): AxumPath<(String, String)>,
+    method: Method,
+    uri: Uri,
+    mut headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
+    if let Some(v) = headers.remove("x-supacloud-auth-authorization") {
+        headers.insert("authorization", v);
+    }
+    if let Some(v) = headers.remove("x-supacloud-auth-apikey") {
+        headers.insert("apikey", v);
+    }
+    dispatch_function(state, project_ref, slug, method, uri, headers, body, true).await
+}
+
+async fn background_invoke_wildcard_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath((project_ref, slug, _rest)): AxumPath<(String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    background_invoke_handler(
+        State(state),
+        AxumPath((project_ref, slug)),
+        method,
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+struct ResolvedTarget {
+    entrypoint_path: PathBuf,
+    project_root: PathBuf,
+    expected_sha256: String,
+    version: Option<String>,
+    verify_jwt: bool,
+    egress_policy: EdgeProjectEgressPolicy,
+    auth_secrets: EdgeProjectAuthSecrets,
+    from_disk: bool,
+    env: BTreeMap<String, String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_function(
+    state: Arc<EdgeSupervisorState>,
+    project_ref: String,
+    slug: String,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+    is_background: bool,
 ) -> Response {
     let (start_ms, start_nano) = now_unix_ms_and_nano();
     if let Err(err) = state.body_budget.check_request_len(body.len()) {
@@ -426,24 +727,92 @@ async fn invoke_project_function_handler(
             .into_response();
     }
 
-    let spec = state
-        .registry
+    let in_mem_fence = state
+        .activation_fences
         .lock()
         .get(&(project_ref.clone(), slug.clone()))
         .cloned();
-    let Some(spec) = spec else {
+    if is_activation_fenced(
+        &state.functions_root,
+        &project_ref,
+        &slug,
+        in_mem_fence.as_ref(),
+    ) {
         return (
-            StatusCode::NOT_FOUND,
+            StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
-                "error": "FUNCTION_NOT_FOUND",
-                "project_ref": project_ref,
-                "function": slug
+                "error": "Function activation in progress",
+                "code": "FUNCTION_ACTIVATION_FENCED"
             })),
         )
             .into_response();
+    }
+
+    let requested_version = headers
+        .get("x-supacloud-function-version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let target = if let Some(spec) = state
+        .registry
+        .lock()
+        .get(&(project_ref.clone(), slug.clone()))
+        .cloned()
+    {
+        ResolvedTarget {
+            entrypoint_path: spec.entrypoint_path,
+            project_root: state.functions_root.join(&project_ref),
+            expected_sha256: spec.expected_sha256,
+            version: None,
+            verify_jwt: spec.verify_jwt,
+            egress_policy: spec.egress_policy,
+            auth_secrets: spec.auth_secrets,
+            from_disk: false,
+            env: BTreeMap::new(),
+        }
+    } else {
+        let env_obs = state.get_or_load_env(&project_ref);
+        match resolve_function_from_disk(
+            &state.functions_root,
+            &project_ref,
+            &slug,
+            requested_version,
+            &env_obs.env,
+        ) {
+            Ok(Some(f)) => ResolvedTarget {
+                entrypoint_path: f.entrypoint_path,
+                project_root: f.project_root,
+                expected_sha256: f.expected_sha256,
+                version: f.version,
+                verify_jwt: f.verify_jwt,
+                egress_policy: f.egress_policy,
+                auth_secrets: f.auth_secrets,
+                from_disk: true,
+                env: env_obs.env,
+            },
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "error": "FUNCTION_NOT_FOUND",
+                        "project_ref": project_ref,
+                        "function": slug
+                    })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "BUNDLE_ATTESTATION_FAILED", "message": err })),
+                )
+                    .into_response();
+            }
+        }
     };
 
-    if let Err(err) = state.attest_cached(&spec.entrypoint_path, &spec.expected_sha256) {
+    if let Err(err) = state.attest_cached(&target.entrypoint_path, &target.expected_sha256) {
         return (
             StatusCode::CONFLICT,
             Json(json!({ "error": "BUNDLE_ATTESTATION_FAILED", "message": err })),
@@ -454,9 +823,12 @@ async fn invoke_project_function_handler(
     let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
     let apikey_hdr = headers.get("apikey").and_then(|v| v.to_str().ok());
     let token = extract_bearer_or_apikey(auth_hdr, apikey_hdr);
-    let auth_outcome = verify_edge_token(token, &spec.auth_secrets);
+    let auth_outcome = verify_edge_token(token, &target.auth_secrets);
 
-    if spec.verify_jwt && matches!(auth_outcome, EdgeJwtVerificationOutcome::Unverified) {
+    if !is_background
+        && target.verify_jwt
+        && matches!(auth_outcome, EdgeJwtVerificationOutcome::Unverified)
+    {
         state.rejected_auth.fetch_add(1, Ordering::Relaxed);
         return (
             StatusCode::UNAUTHORIZED,
@@ -482,57 +854,76 @@ async fn invoke_project_function_handler(
         } => Some(sub.clone()),
         _ => None,
     };
+    let task_id = headers
+        .get("x-supacloud-task-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let execution_id = uuid::Uuid::new_v4().to_string();
 
     state.total_dispatches.fetch_add(1, Ordering::Relaxed);
 
-    let resp = if let Some(worker_base) = &state.worker_upstream_url {
-        let target_url = format!(
-            "{}/{}/{}",
-            worker_base.trim_end_matches('/'),
-            project_ref,
-            slug
+    let force_spawn = matches!(
+        std::env::var("SUPACLOUD_EDGE_SPAWN_BUN").as_deref(),
+        Ok("1") | Ok("true")
+    );
+    let should_use_thin_worker = state.worker_upstream_url.is_none()
+        && (target.from_disk || force_spawn)
+        && ThinWorkerSupervisor::can_spawn();
+
+    let mut resp = if let Some(worker_base) = &state.worker_upstream_url {
+        forward_to_upstream(
+            &state,
+            worker_base,
+            &project_ref,
+            &slug,
+            method,
+            &headers,
+            body,
+            verified_sub.as_deref(),
+        )
+        .await
+    } else if should_use_thin_worker {
+        forward_to_thin_worker(
+            &state,
+            &project_ref,
+            &slug,
+            &target,
+            method,
+            &uri,
+            &headers,
+            body,
+            verified_sub.as_deref(),
+            is_background,
+            task_id,
+        )
+        .await
+    } else if is_background {
+        let payload = json!({
+            "ok": true,
+            "project_ref": project_ref,
+            "function": slug,
+            "supervisor": "rust-zero-idle"
+        });
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-supacloud-background-envelope",
+            HeaderValue::from_static("true"),
         );
-        let mut req = state
-            .http_client
-            .request(method, &target_url)
-            .body(body.to_vec());
-
-        for (name, value) in &headers {
-            if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
-                || name.as_str().eq_ignore_ascii_case("host")
-                || name
-                    .as_str()
-                    .eq_ignore_ascii_case("x-supacloud-internal-auth")
-            {
-                continue;
-            }
-            req = req.header(name, value);
-        }
-        if let Some(sub) = verified_sub {
-            req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
-        }
-
-        match req.send().await {
-            Ok(upstream) => {
-                let status = StatusCode::from_u16(upstream.status().as_u16())
-                    .unwrap_or(StatusCode::BAD_GATEWAY);
-                let bytes = upstream.bytes().await.unwrap_or_default();
-                if let Err(err) = state.body_budget.check_response_len(bytes.len()) {
-                    (
-                        StatusCode::BAD_GATEWAY,
-                        Json(json!({ "error": "WORKER_RESPONSE_TOO_LARGE", "message": err })),
-                    )
-                        .into_response()
-                } else {
-                    (status, bytes).into_response()
-                }
-            }
-            Err(err) => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "WORKER_DISPATCH_FAILED", "message": err.to_string() })),
-            )
-                .into_response(),
-        }
+        h.insert(
+            "x-supacloud-background-pool",
+            HeaderValue::from_static("true"),
+        );
+        (
+            StatusCode::OK,
+            h,
+            Json(json!({
+                "status": 200,
+                "headers": { "content-type": "application/json" },
+                "bodyText": payload.to_string(),
+                "logs": [],
+            })),
+        )
+            .into_response()
     } else {
         (
             StatusCode::OK,
@@ -546,6 +937,16 @@ async fn invoke_project_function_handler(
         )
             .into_response()
     };
+
+    if let Ok(hv) = HeaderValue::from_str(&execution_id) {
+        resp.headers_mut().insert("x-sb-execution-id", hv);
+    }
+    if let Some(ref ver) = target.version {
+        if let Ok(hv) = HeaderValue::from_str(ver) {
+            resp.headers_mut()
+                .insert("x-supacloud-function-version", hv);
+        }
+    }
 
     let (end_ms, end_nano) = now_unix_ms_and_nano();
     lease_guard.release(end_ms);
@@ -563,14 +964,198 @@ async fn invoke_project_function_handler(
     resp
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn forward_to_upstream(
+    state: &EdgeSupervisorState,
+    worker_base: &str,
+    project_ref: &str,
+    slug: &str,
+    method: Method,
+    headers: &HeaderMap,
+    body: Bytes,
+    verified_sub: Option<&str>,
+) -> Response {
+    let target_url = format!("{}/{project_ref}/{slug}", worker_base.trim_end_matches('/'));
+    let mut req = state
+        .http_client
+        .request(method, &target_url)
+        .body(body.to_vec());
+    for (name, value) in headers {
+        if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
+            || name.as_str().eq_ignore_ascii_case("host")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-internal-auth")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-internal-token")
+        {
+            continue;
+        }
+        req = req.header(name, value);
+    }
+    if let Some(sub) = verified_sub {
+        req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
+    }
+    match req.send().await {
+        Ok(upstream) => {
+            let status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let bytes = upstream.bytes().await.unwrap_or_default();
+            if let Err(err) = state.body_budget.check_response_len(bytes.len()) {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": "WORKER_RESPONSE_TOO_LARGE", "message": err })),
+                )
+                    .into_response()
+            } else {
+                (status, bytes).into_response()
+            }
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "WORKER_DISPATCH_FAILED", "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_to_thin_worker(
+    state: &EdgeSupervisorState,
+    project_ref: &str,
+    slug: &str,
+    target: &ResolvedTarget,
+    method: Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Bytes,
+    verified_sub: Option<&str>,
+    is_background: bool,
+    task_id: Option<String>,
+) -> Response {
+    let (base_url, worker_token) = match state.thin_worker.ensure_started().await {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "THIN_WORKER_UNAVAILABLE", "message": err })),
+            )
+                .into_response();
+        }
+    };
+    let spec = ThinWorkerDispatchSpec {
+        project_ref: project_ref.to_owned(),
+        slug: slug.to_owned(),
+        function_path: target.entrypoint_path.to_string_lossy().into_owned(),
+        project_root: target.project_root.to_string_lossy().into_owned(),
+        artifact_sha256: Some(target.expected_sha256.clone()),
+        function_version: target.version.clone(),
+        is_background,
+        task_id,
+        timeout_ms: None,
+        egress_policy: Some(target.egress_policy.clone()),
+        env: target.env.clone(),
+    };
+    let encoded_spec = match ThinWorkerSupervisor::encode_spec_header(&spec).await {
+        Ok(s) => s,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "SPEC_ENCODE_FAILED", "message": err })),
+            )
+                .into_response();
+        }
+    };
+    let original_path = uri
+        .path_and_query()
+        .map(|pq| pq.as_str().to_owned())
+        .unwrap_or_else(|| format!("/functions/v1/{slug}"));
+    let mut req = state
+        .http_client
+        .request(method, format!("{base_url}/_worker/dispatch"))
+        .header("x-supacloud-worker-token", worker_token)
+        .header("x-supacloud-worker-spec", encoded_spec)
+        .header("x-supacloud-original-path", original_path)
+        .body(body.to_vec());
+
+    for (name, value) in headers {
+        if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
+            || name.as_str().eq_ignore_ascii_case("host")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-internal-auth")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-internal-token")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-worker-token")
+            || name
+                .as_str()
+                .eq_ignore_ascii_case("x-supacloud-worker-spec")
+        {
+            continue;
+        }
+        req = req.header(name, value);
+    }
+    if let Some(sub) = verified_sub {
+        req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
+    }
+
+    match req.send().await {
+        Ok(upstream) => {
+            let status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut out_headers = HeaderMap::new();
+            for (k, v) in upstream.headers() {
+                if !matches!(
+                    k.as_str(),
+                    "transfer-encoding" | "connection" | "content-length"
+                ) {
+                    out_headers.insert(k.clone(), v.clone());
+                }
+            }
+            let bytes = upstream.bytes().await.unwrap_or_default();
+            if let Err(err) = state.body_budget.check_response_len(bytes.len()) {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": "WORKER_RESPONSE_TOO_LARGE", "message": err })),
+                )
+                    .into_response();
+            }
+            if is_background && !out_headers.contains_key("x-supacloud-background-envelope") {
+                out_headers.insert(
+                    "x-supacloud-background-envelope",
+                    HeaderValue::from_static("true"),
+                );
+                out_headers.insert(
+                    "x-supacloud-background-pool",
+                    HeaderValue::from_static("true"),
+                );
+            }
+            let _ = Value::Null;
+            (status, out_headers, bytes).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "THIN_WORKER_DISPATCH_FAILED", "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("bundle-function") {
+        return control_routes::run_bundle_function_cli(&args[1..]);
+    }
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
         println!("supacloud-edge-runtime {EDGE_SUPERVISOR_VERSION}");
         return 0;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage:\n  supacloud-edge-supervisor [--port <9005>] [--functions-dir <dir>] [--worker-upstream <url>]\n  supacloud-edge-supervisor --version"
+            "Usage:\n  supacloud-edge-supervisor [--port <9005>] [--functions-dir <dir>] [--worker-upstream <url>]\n  supacloud-edge-supervisor bundle-function --source-dir <dir> --entrypoint <file> --output <file>\n  supacloud-edge-supervisor --version"
         );
         return 0;
     }
@@ -582,6 +1167,7 @@ pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
         .unwrap_or(9005);
     let mut functions_dir = PathBuf::from(
         std::env::var("SUPACLOUD_FUNCTIONS_DIR")
+            .or_else(|_| std::env::var("EDGE_FUNCTIONS_DIR"))
             .unwrap_or_else(|_| "/var/lib/supacloud/functions".to_owned()),
     );
     let mut worker_upstream = std::env::var("SUPACLOUD_EDGE_JS_WORKER_URL").ok();
@@ -635,6 +1221,7 @@ pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
     let secret_bytes = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
         "EDGE_SUPERVISOR_INTERNAL_TOKEN",
         &[
+            "EDGE_RUNTIME_MASTER_KEY",
             "WORKER_SUPERVISOR_INTERNAL_TOKEN",
             "SUPACLOUD_INTERNAL_AUTH_TOKEN",
             "MASTER_TOKEN",
@@ -682,7 +1269,6 @@ mod tests {
         assert!(state.attest_cached(&fn_file, &d1).is_ok());
         assert_eq!(state.digest_cache.lock().len(), 1);
 
-        // Tamper with file length/contents -> cached digest must invalidate and reject!
         fs::write(
             &fn_file,
             b"export default { fetch() { return new Response('tampered-payload'); } };",
@@ -690,8 +1276,6 @@ mod tests {
         .unwrap();
         assert!(state.attest_cached(&fn_file, &d1).is_err());
 
-        // Acquire RAII lease and drop without explicit release -> in_flight_requests returns to 0
-        // immediately, and idle eviction scales active workers back to 0!
         {
             let _guard = WorkerLeaseGuard::acquire(&state, "p1", "fn", 1_000).unwrap();
             assert_eq!(state.pool.lock().snapshot()["p1/fn"].in_flight_requests, 1);
@@ -712,10 +1296,10 @@ mod tests {
         let digest = hex::encode(Sha256::digest(code_bytes));
 
         let internal_tok = "edge-internal-secret-token-32bytes";
-        let state = Arc::new(
-            EdgeSupervisorState::new(tmp.path().to_path_buf(), None)
-                .with_internal_token(Some(internal_tok.to_owned())),
-        );
+        let mut state = EdgeSupervisorState::new(tmp.path().to_path_buf(), None)
+            .with_internal_token(Some(internal_tok.to_owned()));
+        state.cgroup_dirs.clear();
+        let state = Arc::new(state);
         let app = build_edge_supervisor_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -747,7 +1331,6 @@ mod tests {
             },
         };
 
-        // Retired compat_epoch=1 must fail closed with 503 COMPAT_EPOCH_RETIRED
         let mut retired_spec = spec.clone();
         retired_spec.compat_epoch = 1;
         let retired_act = client
@@ -759,7 +1342,6 @@ mod tests {
             .unwrap();
         assert_eq!(retired_act.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-        // Unauthenticated internal activate must fail closed with 401
         let unauth_act = client
             .post(format!("{base}/internal/functions/activate"))
             .json(&spec)

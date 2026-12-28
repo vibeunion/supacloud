@@ -313,13 +313,32 @@ fn build_project_request(
             tier: AdminMutationTier::ReadOnly,
             target_id: None,
         }),
-        "endpoints" => Ok(RequestSpec {
-            method: "GET",
-            path: "/v1/projects/endpoints".to_owned(),
-            body: None,
-            tier: AdminMutationTier::ReadOnly,
-            target_id: None,
-        }),
+        "endpoints" => {
+            if flags.project_ref.is_some()
+                || find_flag_value(sub_args, &["--ref", "--project-ref"]).is_some()
+                || first_positional_after(sub_args, 1).is_some()
+            {
+                let r = resolve_project_ref(sub_args, flags, 1)?;
+                Ok(RequestSpec {
+                    method: "GET",
+                    path: format!(
+                        "/v1/projects/{}/endpoint/projection",
+                        encode_path_segment(&r)
+                    ),
+                    body: None,
+                    tier: AdminMutationTier::ReadOnly,
+                    target_id: None,
+                })
+            } else {
+                Ok(RequestSpec {
+                    method: "GET",
+                    path: "/v1/projects".to_owned(),
+                    body: None,
+                    tier: AdminMutationTier::ReadOnly,
+                    target_id: None,
+                })
+            }
+        }
         "get" => {
             let r = resolve_project_ref(sub_args, flags, 1)?;
             Ok(RequestSpec {
@@ -334,7 +353,10 @@ fn build_project_request(
             let r = resolve_project_ref(sub_args, flags, 1)?;
             Ok(RequestSpec {
                 method: "GET",
-                path: format!("/v1/projects/{}/endpoints", encode_path_segment(&r)),
+                path: format!(
+                    "/v1/projects/{}/endpoint/projection",
+                    encode_path_segment(&r)
+                ),
                 body: None,
                 tier: AdminMutationTier::ReadOnly,
                 target_id: None,
@@ -659,21 +681,38 @@ fn build_platform_request(
                 target_id: None,
             })
         }
-        "runtimes_reconcile" => Ok(RequestSpec {
+        "service_control" => {
+            let svc = find_flag_value(sub_args, &["--service"])
+                .ok_or_else(|| (2, "missing --service <name>".to_owned()))?;
+            let act = find_flag_value(sub_args, &["--action", "--op"])
+                .unwrap_or_else(|| "restart".to_owned());
+            Ok(RequestSpec {
+                method: "POST",
+                path: format!(
+                    "/v1/system/services/{}/{}",
+                    encode_path_segment(&svc),
+                    encode_path_segment(&act)
+                ),
+                body: Some(json!({})),
+                tier: AdminMutationTier::Mutating,
+                target_id: Some(svc),
+            })
+        }
+        "runtimes_reconcile" | "runtime_reconcile" => Ok(RequestSpec {
             method: "POST",
             path: "/v1/system/runtimes/reconcile".to_owned(),
             body: Some(parse_json_payload_arg(sub_args)?),
             tier: AdminMutationTier::Mutating,
             target_id: Some("runtimes".to_owned()),
         }),
-        "gc" => Ok(RequestSpec {
+        "gc" | "gc_plan" => Ok(RequestSpec {
             method: "GET",
             path: "/v1/system/gc".to_owned(),
             body: None,
             tier: AdminMutationTier::ReadOnly,
             target_id: None,
         }),
-        "gc_run" => Ok(RequestSpec {
+        "gc_run" | "gc_apply" => Ok(RequestSpec {
             method: "POST",
             path: "/v1/system/gc".to_owned(),
             body: Some(parse_json_payload_arg(sub_args)?),
@@ -695,7 +734,7 @@ fn build_platform_request(
                 target_id: Some("platform-upgrade".to_owned()),
             })
         }
-        "upgrade_status" => {
+        "upgrade_status" | "upgrade_inspect" => {
             let tx = find_flag_value(sub_args, &["--transaction-id", "--transaction_id", "--id"])
                 .or_else(|| first_positional_after(sub_args, 1))
                 .ok_or_else(|| (2, "missing --transaction-id <id>".to_owned()))?;
@@ -740,7 +779,7 @@ fn build_platform_request(
                 })
             }
         }
-        "switchover" => {
+        "switchover" | "db_switchover" => {
             let body = parse_json_payload_arg(sub_args)?;
             let target = body
                 .get("candidate")
@@ -755,7 +794,7 @@ fn build_platform_request(
                 target_id: Some(target),
             })
         }
-        "reload_node" => {
+        "reload_node" | "db_reload" => {
             let ip = find_flag_value(sub_args, &["--ip", "--node-ip"])
                 .ok_or_else(|| (2, "missing --ip <node-ip>".to_owned()))?;
             Ok(RequestSpec {
@@ -766,7 +805,7 @@ fn build_platform_request(
                 target_id: Some(ip),
             })
         }
-        "replicas" => {
+        "replicas" | "db_add_replica" => {
             let ip = find_flag_value(sub_args, &["--ip", "--node-ip"])
                 .ok_or_else(|| (2, "missing --ip <node-ip>".to_owned()))?;
             Ok(RequestSpec {
@@ -900,6 +939,26 @@ fn build_gateway_request(
             Ok(RequestSpec {
                 method: "POST",
                 path: format!("/v1/projects/{}/gateway/config", encode_path_segment(&r)),
+                body: Some(body),
+                tier: AdminMutationTier::Mutating,
+                target_id: Some(r),
+            })
+        }
+        "custom_hostname" => {
+            let r = resolve_project_ref(sub_args, flags, 1)?;
+            let mut body = parse_json_payload_arg(sub_args)?;
+            if let Some(host) = find_flag_value(
+                sub_args,
+                &["--custom_hostname", "--custom-hostname", "--hostname"],
+            ) {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.entry("hostname".to_owned())
+                        .or_insert_with(|| Value::String(host));
+                }
+            }
+            Ok(RequestSpec {
+                method: "POST",
+                path: format!("/v1/projects/{}/custom-hostname", encode_path_segment(&r)),
                 body: Some(body),
                 tier: AdminMutationTier::Mutating,
                 target_id: Some(r),
@@ -1069,17 +1128,17 @@ fn build_frontend_request(
             })
         }
         "rollback" => {
-            let path = if let Some(id) = find_flag_value(sub_args, &["--id", "--deployment-id"]) {
-                format!(
-                    "/v1/projects/{enc_r}/frontend/deployments/{}/rollback",
-                    encode_path_segment(&id)
-                )
-            } else {
-                format!("/v1/projects/{enc_r}/frontend/rollback")
-            };
+            let id = find_flag_value(sub_args, &["--id", "--deployment-id"])
+                .unwrap_or_else(|| "web".to_owned());
+            let rel_id = find_flag_value(sub_args, &["--release_id", "--release-id"])
+                .ok_or_else(|| (2, "missing --release_id".to_owned()))?;
             Ok(RequestSpec {
                 method: "POST",
-                path,
+                path: format!(
+                    "/v1/projects/{enc_r}/frontend/deployments/{}/releases/{}/activate",
+                    encode_path_segment(&id),
+                    encode_path_segment(&rel_id)
+                ),
                 body: Some(parse_json_payload_arg(sub_args)?),
                 tier: AdminMutationTier::Destructive,
                 target_id: Some(r),
@@ -1161,6 +1220,113 @@ pub async fn dispatch_control_plane_command(
             )
         })?;
 
+    let client = Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| (1, e.to_string()))?;
+
+    if cmd == "platform" && sub_args.first().map(String::as_str) == Some("doctor") {
+        let health_resp = client
+            .get(format!("{}/health", profile.api_url))
+            .bearer_auth(&profile.api_token)
+            .send()
+            .await
+            .map_err(|e| (1, redact_sensitive_text(&e.to_string())))?;
+        let health_ok = health_resp.status().is_success();
+        let health: Value = health_resp.json().await.unwrap_or(Value::Null);
+        let proj_resp = client
+            .get(format!("{}/v1/projects", profile.api_url))
+            .bearer_auth(&profile.api_token)
+            .send()
+            .await
+            .map_err(|e| (1, redact_sensitive_text(&e.to_string())))?;
+        let proj_ok = proj_resp.status().is_success();
+        let projects: Value = proj_resp.json().await.unwrap_or(Value::Null);
+        return Ok(json!({
+            "ok": health_ok && proj_ok,
+            "health": health,
+            "projects": projects,
+        }));
+    }
+
+    if cmd == "frontend"
+        && sub_args.first().map(String::as_str) == Some("rollback")
+        && find_flag_value(sub_args, &["--release_id", "--release-id"]).is_none()
+    {
+        let r = resolve_project_ref(sub_args, flags, 1)?;
+        authorize_admin_execution(
+            &env_name,
+            AdminMutationTier::Destructive,
+            Some(&r),
+            flags.yes,
+            flags.confirm_target.as_deref(),
+        )
+        .map_err(|e| (1, e))?;
+        let dep_id = find_flag_value(sub_args, &["--id", "--deployment-id"])
+            .unwrap_or_else(|| "web".to_owned());
+        let enc_r = encode_path_segment(&r);
+        let enc_id = encode_path_segment(&dep_id);
+        let snap_resp = client
+            .get(format!(
+                "{}/v1/projects/{enc_r}/frontend/deployments/{enc_id}/rollback-release",
+                profile.api_url
+            ))
+            .bearer_auth(&profile.api_token)
+            .send()
+            .await
+            .map_err(|e| (1, redact_sensitive_text(&e.to_string())))?;
+        let snap: Value = snap_resp.json().await.unwrap_or(Value::Null);
+        let prev_id = snap
+            .pointer("/previous_release/release_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    1,
+                    "no previous release found in rollback-release".to_owned(),
+                )
+            })?
+            .to_owned();
+        let mut body = parse_json_payload_arg(sub_args)?;
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(exp) = snap.get("active_activation_id").cloned() {
+                obj.entry("expected_activation_id").or_insert(exp);
+            }
+            if let Some(exp_rel) = snap
+                .pointer("/active_release/release_id")
+                .or_else(|| snap.get("active_release_id"))
+                .cloned()
+            {
+                obj.entry("expected_active_release_id").or_insert(exp_rel);
+            }
+        }
+        let act_resp = client
+            .post(format!(
+                "{}/v1/projects/{enc_r}/frontend/deployments/{enc_id}/releases/{}/activate",
+                profile.api_url,
+                encode_path_segment(&prev_id)
+            ))
+            .bearer_auth(&profile.api_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| (1, redact_sensitive_text(&e.to_string())))?;
+        let status = act_resp.status().as_u16();
+        let text = act_resp.text().await.unwrap_or_default();
+        let resp_val: Value = serde_json::from_str(&text).unwrap_or_else(
+            |_| json!({ "http_status": status, "raw": redact_sensitive_text(&text) }),
+        );
+        if status >= 400 {
+            return Err((
+                1,
+                format!(
+                    "HTTP {status}: {}",
+                    redact_sensitive_text(&resp_val.to_string())
+                ),
+            ));
+        }
+        return Ok(resp_val);
+    }
+
     let spec = match cmd {
         "project" => build_project_request(sub_args, flags)?,
         "platform" => build_platform_request(sub_args, flags)?,
@@ -1179,10 +1345,6 @@ pub async fn dispatch_control_plane_command(
     )
     .map_err(|e| (1, e))?;
 
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| (1, e.to_string()))?;
     let url = format!("{}{}", profile.api_url, spec.path);
     let mut req = match spec.method {
         "GET" => client.get(&url),

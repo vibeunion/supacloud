@@ -318,66 +318,102 @@ set_env_file_pairs() {
         done
         return 0
     fi
-    python3 - "$file" "$@" <<'PY'
-import os
-import re
-import sys
-import tempfile
-from pathlib import Path
+    local dir tmp_file pairs_file idx=0 count=0 k v esc found j
+    local -a keys=() lines=()
+    while [[ $# -gt 0 ]]; do
+        k="$1"
+        v="$2"
+        shift 2
+        if [[ ! "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "Invalid environment key: ${k}" >&2
+            return 1
+        fi
+        if [[ "$v" == *$'\n'* || "$v" == *$'\r'* ]]; then
+            echo "Environment value must be single-line" >&2
+            return 1
+        fi
+        esc="${v//\\/\\\\}"
+        esc="${esc//\"/\\\"}"
+        esc="${esc//\$/\\\$}"
+        esc="${esc//\`/\\\`}"
+        found=0
+        for (( j = 0; j < count; j++ )); do
+            if [[ "${keys[j]}" == "$k" ]]; then
+                lines[j]="${k}=\"${esc}\""
+                found=1
+                break
+            fi
+        done
+        if (( found == 0 )); then
+            keys[count]="$k"
+            lines[count]="${k}=\"${esc}\""
+            count=$((count + 1))
+        fi
+    done
 
-target = Path(sys.argv[1])
-pairs = sys.argv[2:]
-key_pattern = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
-
-def quote_systemd(val: str) -> str:
-    if "\n" in val or "\r" in val:
-        raise SystemExit("Environment value must be single-line")
-    esc = (
-        val.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("$", "\\$")
-        .replace("`", "\\`")
+    dir="$(dirname "$file")"
+    mkdir -p "$dir"
+    (
+        umask 077
+        tmp_file="$(mktemp "${dir}/.$(basename "$file").XXXXXX")"
+        pairs_file="$(mktemp "${dir}/.$(basename "$file").pairs.XXXXXX")"
+        trap 'rm -f "$tmp_file" "$pairs_file"' EXIT
+        if (( count == 0 )); then
+            if [[ -f "$file" ]]; then
+                cat "$file" > "$tmp_file"
+            else
+                : > "$tmp_file"
+            fi
+        else
+            for (( idx = 0; idx < count; idx++ )); do
+                printf '%s\n' "${lines[idx]}" >> "$pairs_file"
+            done
+            local src_file="/dev/null"
+            if [[ -f "$file" ]]; then
+                src_file="$file"
+            fi
+            awk '
+                NR == FNR {
+                    eq = index($0, "=")
+                    if (eq > 0) {
+                        k = substr($0, 1, eq - 1)
+                        if (!(k in desired)) {
+                            order[++n] = k
+                        }
+                        desired[k] = $0
+                    }
+                    next
+                }
+                {
+                    line = $0
+                    sub(/^[[:space:]]+/, "", line)
+                    sub(/^export[[:space:]]+/, "", line)
+                    if (match(line, /^[A-Za-z_][A-Za-z0-9_]*=/)) {
+                        k = substr(line, 1, RLENGTH - 1)
+                        if (k in desired) {
+                            if (!(k in emitted)) {
+                                print desired[k]
+                                emitted[k] = 1
+                            }
+                            next
+                        }
+                    }
+                    print $0
+                }
+                END {
+                    for (i = 1; i <= n; i++) {
+                        k = order[i]
+                        if (!(k in emitted)) {
+                            print desired[k]
+                        }
+                    }
+                }
+            ' "$pairs_file" "$src_file" > "$tmp_file"
+        fi
+        chmod 600 "$tmp_file"
+        mv -f "$tmp_file" "$file"
+        rm -f "$pairs_file"
     )
-    return f'"{esc}"'
-
-desired_lines = {}
-desired_order = []
-for idx in range(0, len(pairs), 2):
-    k, v = pairs[idx], pairs[idx + 1]
-    if k not in desired_lines:
-        desired_order.append(k)
-    desired_lines[k] = f"{k}={quote_systemd(v)}"
-
-existing = target.read_text().splitlines() if target.exists() else []
-merged = []
-emitted = set()
-for line in existing:
-    m = key_pattern.match(line)
-    k = m.group(1) if m else None
-    if k in desired_lines:
-        if k not in emitted:
-            merged.append(desired_lines[k])
-            emitted.add(k)
-        continue
-    merged.append(line)
-for k in desired_order:
-    if k not in emitted:
-        merged.append(desired_lines[k])
-
-target.parent.mkdir(parents=True, exist_ok=True)
-payload = "\n".join(merged) + ("\n" if merged else "")
-fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-try:
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(payload)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp_name, target)
-finally:
-    if os.path.exists(tmp_name):
-        os.unlink(tmp_name)
-PY
 }
 
 set_env_file_flag() {

@@ -199,6 +199,7 @@ pub fn run_supacloud_db_cli(raw_args: &[String]) -> i32 {
     let mut in_file: Option<PathBuf> = None;
     let mut observed_file: Option<PathBuf> = None;
     let mut out_file: Option<PathBuf> = None;
+    let mut write_migration = false;
     let mut i = 1;
     while i < clean_args.len() {
         match clean_args[i].as_str() {
@@ -230,7 +231,9 @@ pub fn run_supacloud_db_cli(raw_args: &[String]) -> i32 {
                     continue;
                 }
             }
-            "--write-migration" => {}
+            "--write-migration" => {
+                write_migration = true;
+            }
             other => {
                 eprintln!("Unknown option '{other}'");
                 return 1;
@@ -242,7 +245,16 @@ pub fn run_supacloud_db_cli(raw_args: &[String]) -> i32 {
     if !crate::ts_bridge::should_force_rust_db_engine(raw_args)
         && in_file.is_none()
         && observed_file.is_none()
-        && matches!(action, "assess" | "check" | "generate" | "emit-rls")
+        && matches!(
+            action,
+            "assess"
+                | "check"
+                | "generate"
+                | "emit-rls"
+                | "emit-rebac"
+                | "emit-ts-contracts"
+                | "reconcile"
+        )
     {
         if let Some(code) = crate::ts_bridge::try_delegate_to_ts_db_cli(
             &root,
@@ -255,6 +267,13 @@ pub fn run_supacloud_db_cli(raw_args: &[String]) -> i32 {
         ) {
             return code;
         }
+    }
+
+    if write_migration {
+        eprintln!(
+            "--write-migration is not supported in --offline-rust fallback mode; run with the @supacloud/db TS toolchain"
+        );
+        return 1;
     }
 
     match action {

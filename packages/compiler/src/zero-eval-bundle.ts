@@ -350,6 +350,30 @@ function scanJsImports(code: string, label?: string): Iterable<{ kind: string; p
   return scanner.scanImports(code);
 }
 
+function decodeJsLiteralEscapes(raw: string): string {
+  return raw
+    .replace(/\\u\{([0-9a-fA-F]+)\}/gu, (_m, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/gu, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/gu, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+const COMPUTED_GLOBAL_KEY_PATTERN =
+  /\b(?:globalThis|global|window|self)\s*\[\s*(["'`])((?:\\.|[^\\"'`])+)\1\s*\]/gu;
+const DESTRUCTURED_GLOBAL_EVAL_PATTERN =
+  /\b(?:const|let|var)\s*\{[^}]*\beval\b[^}]*\}\s*=\s*(?:globalThis|global|window|self)\b/u;
+const DESTRUCTURED_GLOBAL_FUNCTION_PATTERN =
+  /\b(?:const|let|var)\s*\{[^}]*\bFunction\b[^}]*\}\s*=\s*(?:globalThis|global|window|self)\b/u;
+
+function hasComputedGlobalCodegen(commentFreeCode: string, keyName: "eval" | "Function"): boolean {
+  COMPUTED_GLOBAL_KEY_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = COMPUTED_GLOBAL_KEY_PATTERN.exec(commentFreeCode)) !== null) {
+    const rawKey = match[2];
+    if (rawKey !== undefined && decodeJsLiteralEscapes(rawKey) === keyName) return true;
+  }
+  return false;
+}
+
 /**
  * Synchronously verifies that a JavaScript bundle is self-contained, free of
  * dynamic code evaluation (`eval` / `new Function` / `node:vm`), free of dynamic
@@ -376,6 +400,8 @@ export function verifySelfContainedZeroEvalBundle(
       DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)
       || REFLECT_CONSTRUCT_FUNCTION_PATTERN.test(commentFreeCode)
       || COMPUTED_GLOBAL_FUNCTION_PATTERN.test(commentFreeCode)
+      || hasComputedGlobalCodegen(commentFreeCode, "Function")
+      || DESTRUCTURED_GLOBAL_FUNCTION_PATTERN.test(commentFreeCode)
     ) {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_FUNCTION_CONSTRUCTOR",
@@ -386,6 +412,8 @@ export function verifySelfContainedZeroEvalBundle(
     if (
       DIRECT_EVAL_CALL_PATTERN.test(executableCode)
       || COMPUTED_GLOBAL_EVAL_PATTERN.test(commentFreeCode)
+      || hasComputedGlobalCodegen(commentFreeCode, "eval")
+      || DESTRUCTURED_GLOBAL_EVAL_PATTERN.test(commentFreeCode)
     ) {
       throw new ZeroEvalBundleVerificationError(
         "DIRECT_EVAL_CALL",

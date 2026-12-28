@@ -34,13 +34,40 @@ pub async fn run_admin_cli_with_dir(raw_args: &[String], config_dir: &Path) -> i
         println!("{SUPACLOUD_ADMIN_VERSION}");
         return 0;
     }
-    if raw_args.iter().any(|a| a == "--mcp" || a == "mcp") {
-        return run_admin_mcp_stdio(config_dir);
-    }
 
     let (flags, args) = extract_global_flags(raw_args);
     let cmd = args.first().map(String::as_str).unwrap_or("help");
-    match dispatch_command(cmd, &args[args.len().min(1)..], &flags, config_dir).await {
+    let sub_args = &args[args.len().min(1)..];
+
+    if cmd == "--mcp" {
+        return run_admin_mcp_stdio(config_dir);
+    }
+    if cmd == "mcp" {
+        let action = sub_args.first().map(String::as_str).unwrap_or("serve");
+        return match action {
+            "config" => {
+                let cfg = json!({
+                    "mcpServers": {
+                        "supacloud-admin": {
+                            "command": "supacloud-admin",
+                            "args": ["mcp", "serve"]
+                        }
+                    }
+                });
+                println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
+                0
+            }
+            "serve" => run_admin_mcp_stdio(config_dir),
+            other => {
+                eprintln!(
+                    "supacloud-admin error: unknown mcp action '{other}' (expected serve|config)"
+                );
+                2
+            }
+        };
+    }
+
+    match dispatch_command(cmd, sub_args, &flags, config_dir).await {
         Ok(val) => {
             if flags.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
@@ -74,7 +101,7 @@ async fn dispatch_command(
 
     match cmd {
         "help" | "--help" | "-h" => Ok(json!({
-            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  status [--env <env>]\n  login --api-url <url> --token <token> [--env <env>]\n  logout [--env <env>]\n  whoami [--env <env>]\n  host <add|list|use|remove>\n  bundle <pack|verify|plan-resume>\n  backup <plan-dump|plan-restore>\n  project <list|endpoints|get|project_endpoints|health|logs|api_keys|settings|update_settings|tasks|task_retry|services|service_status|service_action|network_restrictions|set_network_restrictions|create|bootstrap|pause|restore|restart|delete|render-env>\n  platform <status|health|doctor|system|settings|get_setting|effective_settings|set_settings|logs|runtimes_reconcile|gc|gc_run|upgrade_trigger|upgrade_status|backups|create_backup|switchover|reload_node|replicas|organizations|organization>\n  gateway <status|reload|routes|create_route|upsert_route|delete_route|config|certificate|set_certificate|issue_certificate|deploy_certificate|rebuild>\n  frontend <releases|deployments|get|create|delete|logs|add_domain|remove_domain|frameworks|rollback>\n  secrets <list|upsert|delete>\n  ssh <ping|versions|doctor|diagnose-plan|exec>\n  completion <bash|zsh|fish>\n  --mcp (run JSON-RPC 2.0 MCP stdio tool server)"
+            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  status [--env <env>]\n  login [--api-url <url>] [--token <token> | --token-stdin | --device] [--env <env>]\n  logout [--env <env> | --all]\n  whoami [--env <env> | --all]\n  host <add|list|use|remove>\n  bundle <pack|verify|plan-resume>\n  backup <plan-dump|plan-restore>\n  project <list|endpoints|get|project_endpoints|health|logs|api_keys|settings|update_settings|tasks|task_retry|services|service_status|service_action|network_restrictions|set_network_restrictions|create|bootstrap|pause|restore|restart|delete|render-env>\n  platform <status|health|doctor|system|settings|get_setting|effective_settings|set_settings|logs|service_control|runtimes_reconcile|gc|gc_run|upgrade_trigger|upgrade_status|backups|create_backup|switchover|reload_node|replicas|organizations|organization>\n  gateway <status|reload|routes|create_route|upsert_route|delete_route|config|custom_hostname|certificate|set_certificate|issue_certificate|deploy_certificate|rebuild>\n  frontend <releases|deployments|get|create|delete|logs|add_domain|remove_domain|frameworks|rollback>\n  secrets <list|upsert|delete>\n  ssh <ping|versions|doctor|diagnose-plan|exec>\n  completion <bash|zsh|fish>\n  mcp [serve|config]"
         })),
         "status" => build_status_report(&auth_store, &host_store, flags),
         "completion" => {
@@ -85,6 +112,10 @@ async fn dispatch_command(
         "login" => {
             let mut api_url: Option<String> = None;
             let mut token: Option<String> = None;
+            let use_stdin = sub_args
+                .iter()
+                .any(|a| a == "--token-stdin" || a == "--token_stdin");
+            let use_device = sub_args.iter().any(|a| a == "--device");
             let mut i = 0;
             while i < sub_args.len() {
                 match sub_args[i].as_str() {
@@ -104,10 +135,91 @@ async fn dispatch_command(
             }
             let url = api_url
                 .or_else(|| std::env::var("SUPACLOUD_API_URL").ok())
-                .ok_or_else(|| (2, "missing --api-url <url>".to_owned()))?;
-            let tok = token
-                .or_else(|| std::env::var("SUPACLOUD_API_TOKEN").ok())
-                .ok_or_else(|| (2, "missing --token <token>".to_owned()))?;
+                .ok_or_else(|| (2, "missing --api-url <url>".to_owned()))?
+                .trim_end_matches('/')
+                .to_owned();
+            let tok = if use_device {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| (1, e.to_string()))?;
+                let start: Value = client
+                    .post(format!("{url}/auth/cli/device"))
+                    .json(&json!({ "client": "supacloud-admin", "scope": "admin" }))
+                    .send()
+                    .await
+                    .map_err(|e| (1, format!("device login failed: {e}")))?
+                    .json()
+                    .await
+                    .map_err(|e| (1, e.to_string()))?;
+                let device_code = start
+                    .get("device_code")
+                    .or_else(|| start.get("deviceCode"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (1, format!("invalid device login response: {start}")))?
+                    .to_owned();
+                let user_code = start
+                    .get("user_code")
+                    .or_else(|| start.get("userCode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let verify_url = start
+                    .get("verification_uri_complete")
+                    .or_else(|| start.get("verification_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                eprintln!("Open {verify_url} and enter code: {user_code}");
+                let interval = start
+                    .get("interval")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2)
+                    .clamp(1, 10);
+                let mut found: Option<String> = None;
+                for _ in 0..60 {
+                    tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                    let resp = client
+                        .post(format!("{url}/auth/cli/device/poll"))
+                        .json(&json!({ "device_code": device_code }))
+                        .send()
+                        .await
+                        .map_err(|e| (1, e.to_string()))?;
+                    let st = resp.status().as_u16();
+                    let body: Value = resp.json().await.unwrap_or_default();
+                    if let Some(t) = body
+                        .get("token")
+                        .or_else(|| body.get("access_token"))
+                        .or_else(|| body.get("apiToken"))
+                        .and_then(Value::as_str)
+                    {
+                        found = Some(t.to_owned());
+                        break;
+                    }
+                    if st >= 400 && st != 428 {
+                        return Err((1, format!("device login failed (HTTP {st}): {body}")));
+                    }
+                }
+                found.ok_or_else(|| (1, "device login timed out".to_owned()))?
+            } else if use_stdin {
+                use std::io::Read;
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| (2, format!("failed reading token from stdin: {e}")))?;
+                let trimmed = buf.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err((2, "empty token received from stdin".to_owned()));
+                }
+                trimmed
+            } else {
+                token
+                    .or_else(|| std::env::var("SUPACLOUD_API_TOKEN").ok())
+                    .ok_or_else(|| {
+                        (
+                            2,
+                            "missing --token <token> (or --token-stdin / --device)".to_owned(),
+                        )
+                    })?
+            };
             let env_name = normalize_environment_name(flags.env.as_deref()).map_err(|e| (2, e))?;
             auth_store
                 .save_profile(&env_name, &url, &tok)
@@ -120,6 +232,29 @@ async fn dispatch_command(
             }))
         }
         "logout" => {
+            let all = sub_args.iter().any(|a| a == "--all");
+            if let Ok(Some((_, prof))) = auth_store.resolve_credentials(flags.env.as_deref()) {
+                if let Ok(client) = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                {
+                    let _ = client
+                        .post(format!("{}/auth/cli/logout", prof.api_url))
+                        .bearer_auth(&prof.api_token)
+                        .json(&json!({}))
+                        .send()
+                        .await;
+                }
+            }
+            if all {
+                let removed = auth_store.clear_all().map_err(|e| (1, e))?;
+                return Ok(json!({
+                    "ok": true,
+                    "all": true,
+                    "removed": removed,
+                    "message": "Cleared all admin credentials"
+                }));
+            }
             let env_name = normalize_environment_name(flags.env.as_deref()).map_err(|e| (2, e))?;
             let removed = auth_store.remove_profile(&env_name).map_err(|e| (1, e))?;
             Ok(json!({
@@ -130,6 +265,24 @@ async fn dispatch_command(
             }))
         }
         "whoami" => {
+            if sub_args.iter().any(|a| a == "--all") {
+                let data = auth_store.load().map_err(|e| (1, e))?;
+                let profiles: Vec<Value> = data
+                    .profiles
+                    .iter()
+                    .map(|(env, p)| {
+                        let preview: String = p.api_token.chars().take(4).collect();
+                        json!({
+                            "environment": env,
+                            "active": data.active_env.as_deref() == Some(env.as_str()),
+                            "api_url": p.api_url,
+                            "token_redacted": format!("{preview}***"),
+                            "updated_at": p.updated_at,
+                        })
+                    })
+                    .collect();
+                return Ok(json!({ "ok": true, "profiles": profiles }));
+            }
             let creds = auth_store
                 .resolve_credentials(flags.env.as_deref())
                 .map_err(|e| (1, e))?
@@ -289,12 +442,12 @@ async fn dispatch_command(
                     let mut i = 1;
                     while i < sub_args.len() {
                         match sub_args[i].as_str() {
-                            "--alias" => {
+                            "--alias" | "--name" => {
                                 alias = sub_args.get(i + 1).cloned();
                                 i += 2;
                                 continue;
                             }
-                            "--hostname" => {
+                            "--hostname" | "--host" => {
                                 hostname = sub_args.get(i + 1).cloned();
                                 i += 2;
                                 continue;
@@ -319,7 +472,7 @@ async fn dispatch_command(
                                 i += 2;
                                 continue;
                             }
-                            "--identity-file" => {
+                            "--identity-file" | "--key" => {
                                 identity_file = sub_args.get(i + 1).cloned();
                                 i += 2;
                                 continue;

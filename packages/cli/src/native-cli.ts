@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,6 +42,25 @@ const LOCAL_TS_DB_ACTIONS = new Set([
     "sql_impact",
     "adopt",
     "infer",
+    "context",
+    "lint",
+    "explain",
+    "module_check",
+    "operation-ownership",
+    "reverse",
+    "role_check",
+    "role_sql",
+]);
+
+const TS_ONLY_COMMANDS = new Set([
+    "init",
+    "dev",
+    "onboard",
+    "preview",
+    "config",
+    "env",
+    "permissions",
+    "pipeline",
 ]);
 
 const GLOBAL_VALUE_FLAGS = new Set([
@@ -50,6 +69,19 @@ const GLOBAL_VALUE_FLAGS = new Set([
     "--env-file",
     "--confirm-production",
     "--format",
+    "--ref",
+    "--project-ref",
+    "--project_ref",
+    "--project-dir",
+    "--project_dir",
+    "--cwd",
+    "--dir",
+    "--workdir",
+    "--url",
+    "--api-url",
+    "--profile",
+    "--lite_url",
+    "--lite-url",
 ]);
 
 const GLOBAL_BOOLEAN_FLAGS = new Set([
@@ -57,6 +89,72 @@ const GLOBAL_BOOLEAN_FLAGS = new Set([
     "--quiet",
     "-q",
 ]);
+
+function isNonJsExecutableCandidate(candidatePath: string, selfFilePath: string): boolean {
+    if (!existsSync(candidatePath)) return false;
+    try {
+        const realCandidate = realpathSync(candidatePath);
+        const realSelf = existsSync(selfFilePath) ? realpathSync(selfFilePath) : resolve(selfFilePath);
+        if (realCandidate === realSelf) return false;
+        if (/\.(?:[mc]?js|[mc]?ts)$/i.test(realCandidate)) return false;
+        const fd = openSync(realCandidate, "r");
+        try {
+            const buf = Buffer.alloc(128);
+            const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+            if (bytesRead >= 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+                const header = buf.subarray(0, bytesRead).toString("utf8");
+                const firstLine = header.split(/\r?\n/, 1)[0] ?? "";
+                if (/\b(?:node|bun|tsx|ts-node)\b/i.test(firstLine)) {
+                    return false;
+                }
+            }
+        } finally {
+            closeSync(fd);
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function stripJsoncComments(raw: string): string {
+    let out = "";
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        const next = raw[i + 1];
+        if (inString) {
+            out += ch;
+            if (escaped) {
+                escaped = false;
+            } else if (ch === "\\") {
+                escaped = true;
+            } else if (ch === "\"") {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === "\"") {
+            inString = true;
+            out += ch;
+            continue;
+        }
+        if (ch === "/" && next === "/") {
+            while (i < raw.length && raw[i] !== "\n") i += 1;
+            out += "\n";
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            i += 2;
+            while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+            i += 1;
+            continue;
+        }
+        out += ch;
+    }
+    return out.replace(/,\s*([}\]])/g, "$1");
+}
 
 function extractPositionalCommandAndAction(args: readonly string[]): {
     readonly command: string | undefined;
@@ -86,11 +184,24 @@ function extractPositionalCommandAndAction(args: readonly string[]): {
             continue;
         }
         if (
-            token.startsWith("--env=")
+            GLOBAL_BOOLEAN_FLAGS.has(token)
+            || token.startsWith("--env=")
             || token.startsWith("--env-file=")
             || token.startsWith("--confirm-production=")
             || token.startsWith("--format=")
-            || GLOBAL_BOOLEAN_FLAGS.has(token)
+            || token.startsWith("--ref=")
+            || token.startsWith("--project-ref=")
+            || token.startsWith("--project_ref=")
+            || token.startsWith("--project-dir=")
+            || token.startsWith("--project_dir=")
+            || token.startsWith("--cwd=")
+            || token.startsWith("--dir=")
+            || token.startsWith("--workdir=")
+            || token.startsWith("--url=")
+            || token.startsWith("--api-url=")
+            || token.startsWith("--profile=")
+            || token.startsWith("--lite_url=")
+            || token.startsWith("--lite-url=")
         ) {
             continue;
         }
@@ -107,13 +218,20 @@ function extractPositionalCommandAndAction(args: readonly string[]): {
 }
 
 function hasApplicationConfigInAncestors(startDir: string): boolean {
+    if (process.env.SUPACLOUD_APPLICATION_ID?.trim()) {
+        return true;
+    }
     let cur = resolve(startDir);
     const root = parse(cur).root;
     while (true) {
-        const cfgPath = join(cur, "supacloud.json");
-        if (existsSync(cfgPath)) {
+        for (const filename of ["supacloud.jsonc", "supacloud.json"]) {
+            const cfgPath = join(cur, filename);
+            if (!existsSync(cfgPath)) continue;
             try {
-                const parsed: unknown = JSON.parse(readFileSync(cfgPath, "utf8"));
+                const raw = readFileSync(cfgPath, "utf8");
+                const parsed: unknown = JSON.parse(
+                    filename.endsWith(".jsonc") ? stripJsoncComments(raw) : raw,
+                );
                 if (
                     parsed !== null
                     && typeof parsed === "object"
@@ -149,15 +267,27 @@ export function isTsOwnedLocalProjectCliInvocation(
 ): boolean {
     const { command, action, explicitRoot } = extractPositionalCommandAndAction(args);
     if (!command) return false;
+    if (TS_ONLY_COMMANDS.has(command)) return true;
+    if (command === "mcp") {
+        return (action === undefined || action === "serve") && !args.includes("--remote");
+    }
+    if (command === "login") {
+        const hasNonInteractive = args.some(
+            (a) =>
+                a === "--token"
+                || a.startsWith("--token=")
+                || a === "--token-stdin"
+                || a === "--token_stdin"
+                || a === "--device",
+        );
+        return !hasNonInteractive;
+    }
     if (command === "app") {
         if (!action || action === "help") return false;
         return !REMOTE_NATIVE_APP_ACTIONS.has(action);
     }
     if (command === "db") {
         return action !== undefined && LOCAL_TS_DB_ACTIONS.has(action);
-    }
-    if (command === "init") {
-        return true;
     }
     if (command === "deploy") {
         if (action === "init") return true;
@@ -185,13 +315,13 @@ export function shouldPreferNativeProjectCli(
     return true;
 }
 
-function findOnPath(name: string, env: NodeJS.ProcessEnv): string | null {
+function findOnPath(name: string, env: NodeJS.ProcessEnv, selfFilePath: string): string | null {
     const pathVar = env.PATH;
     if (!pathVar) return null;
     for (const dir of pathVar.split(delimiter)) {
         if (!dir) continue;
         const candidate = join(dir, name);
-        if (existsSync(candidate)) return candidate;
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) return candidate;
     }
     return null;
 }
@@ -200,13 +330,14 @@ export function resolveNativeProjectCliBinary(env: NodeJS.ProcessEnv = process.e
     readonly binaryPath: string;
     readonly prefixArgs: readonly string[];
 } | null {
+    const selfFilePath = fileURLToPath(import.meta.url);
     const explicit = env.SUPACLOUD_CLI_NATIVE_BIN?.trim();
-    if (explicit && existsSync(explicit)) {
+    if (explicit && isNonJsExecutableCandidate(explicit, selfFilePath)) {
         return { binaryPath: explicit, prefixArgs: [] };
     }
-    const here = dirname(fileURLToPath(import.meta.url));
+    const here = dirname(selfFilePath);
     const packageBin = resolve(here, "../bin/supacloud-cli");
-    if (existsSync(packageBin)) {
+    if (isNonJsExecutableCandidate(packageBin, selfFilePath)) {
         return { binaryPath: packageBin, prefixArgs: [] };
     }
     const repoRoot = resolve(here, "../../..");
@@ -215,11 +346,11 @@ export function resolveNativeProjectCliBinary(env: NodeJS.ProcessEnv = process.e
         resolve(repoRoot, "crates/target/debug/supacloud-cli"),
         resolve(repoRoot, "dist/supacloud-cli"),
     ]) {
-        if (existsSync(candidate)) {
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) {
             return { binaryPath: candidate, prefixArgs: [] };
         }
     }
-    const pathDedicated = findOnPath("supacloud-cli", env);
+    const pathDedicated = findOnPath("supacloud-cli", env, selfFilePath);
     if (pathDedicated) {
         return { binaryPath: pathDedicated, prefixArgs: [] };
     }
@@ -227,7 +358,7 @@ export function resolveNativeProjectCliBinary(env: NodeJS.ProcessEnv = process.e
         "/usr/local/bin/supacloud-cli",
         "/opt/supacloud/current/core/bin/supacloud-cli",
     ]) {
-        if (existsSync(candidate)) {
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) {
             return { binaryPath: candidate, prefixArgs: [] };
         }
     }
@@ -235,11 +366,11 @@ export function resolveNativeProjectCliBinary(env: NodeJS.ProcessEnv = process.e
         resolve(repoRoot, "crates/target/release/supacloud-platformd"),
         resolve(repoRoot, "crates/target/debug/supacloud-platformd"),
     ]) {
-        if (existsSync(candidate)) {
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) {
             return { binaryPath: candidate, prefixArgs: ["project-cli"] };
         }
     }
-    const pathMulti = findOnPath("supacloud-platformd", env);
+    const pathMulti = findOnPath("supacloud-platformd", env, selfFilePath);
     if (pathMulti) {
         return { binaryPath: pathMulti, prefixArgs: ["project-cli"] };
     }
@@ -247,7 +378,7 @@ export function resolveNativeProjectCliBinary(env: NodeJS.ProcessEnv = process.e
         "/usr/local/bin/supacloud-platformd",
         "/opt/supacloud/current/core/bin/supacloud-platformd",
     ]) {
-        if (existsSync(candidate)) {
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) {
             return { binaryPath: candidate, prefixArgs: ["project-cli"] };
         }
     }

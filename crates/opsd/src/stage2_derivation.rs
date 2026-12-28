@@ -5,10 +5,10 @@
 use crate::application_release::VerifiedExecutableObject;
 use crate::frontend_release::{canonical_json, sha256_hex};
 use crate::stage2_derivation_scanner::{
-    extract_static_js_specifiers_and_check_indirect_codegen, strip_js_comments_and_string_payloads,
+    generated_application_has_aot_fallbacks_ast, verify_self_contained_zero_eval_bundle,
+    ZeroEvalVerifyOptions,
 };
 use crate::tar_zst::is_lower_hex_sha256;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -17,7 +17,6 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -147,223 +146,14 @@ pub struct Stage2DerivedArtifact {
     pub binary_bytes: Vec<u8>,
 }
 
-static ELYSIA_MARKER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bElysiaAdapter\b").expect("elysia marker regex"));
-static DYNAMIC_FN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:(?:^|[^.\w$])(?:new\s+)?Function|\b(?:globalThis|global|window|self)\s*\.\s*Function|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\s*\))\s*\(",
-    )
-    .expect("dynamic fn regex")
-});
-static DIRECT_EVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:(?:^|[^.\w$])eval|\b(?:globalThis|global|window|self)\s*\.\s*eval|\(\s*0\s*,\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?eval\s*\))\s*\(",
-    )
-    .expect("eval regex")
-});
-static DYNAMIC_IMPORT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])import\s*\(").expect("dynamic import regex"));
-static DYNAMIC_REQUIRE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]"#)
-        .expect("dynamic require regex")
-});
-static IMPORT_META_REQUIRE_DYNAMIC_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\bimport\.meta\.require\s*\(\s*[^"'\s)]"#)
-        .expect("import meta require dynamic regex")
-});
-static DLOPEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bdlopen\s*\(").expect("dlopen regex"));
-static FALLBACK_BOUNDARY_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:^|[,{\s])(?:body|params|query|headers|cookie|response|ndjson|sse|input|output)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)",
-    )
-    .expect("fallback prop regex")
-});
-static MAP_PROP_START_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[,{\s])(?:responses|sse)\s*:\s*\{").expect("map prop start regex")
-});
-static MAP_TOP_LEVEL_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_$]+)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)"#)
-        .expect("map top level key regex")
-});
-
-fn is_allowed_runtime_builtin(specifier: &str) -> bool {
-    if specifier == "bun" || specifier.starts_with("bun:") {
-        return true;
-    }
-    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
-    matches!(
-        bare,
-        "assert"
-            | "assert/strict"
-            | "async_hooks"
-            | "buffer"
-            | "child_process"
-            | "cluster"
-            | "console"
-            | "constants"
-            | "crypto"
-            | "dgram"
-            | "diagnostics_channel"
-            | "dns"
-            | "dns/promises"
-            | "domain"
-            | "events"
-            | "fs"
-            | "fs/promises"
-            | "http"
-            | "http2"
-            | "https"
-            | "inspector"
-            | "inspector/promises"
-            | "module"
-            | "net"
-            | "os"
-            | "path"
-            | "path/posix"
-            | "path/win32"
-            | "perf_hooks"
-            | "process"
-            | "punycode"
-            | "querystring"
-            | "readline"
-            | "readline/promises"
-            | "repl"
-            | "stream"
-            | "stream/consumers"
-            | "stream/promises"
-            | "stream/web"
-            | "string_decoder"
-            | "sys"
-            | "test"
-            | "timers"
-            | "timers/promises"
-            | "tls"
-            | "trace_events"
-            | "tty"
-            | "url"
-            | "util"
-            | "util/types"
-            | "v8"
-            | "wasi"
-            | "worker_threads"
-            | "zlib"
-    )
-}
-
 pub fn verify_zero_eval_and_zero_elysia_js(source: &str) -> Result<(), String> {
-    let executable = strip_js_comments_and_string_payloads(source);
-    if ELYSIA_MARKER_RE.is_match(&executable) {
-        return Err("APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN".to_owned());
-    }
-    if DYNAMIC_FN_RE.is_match(&executable)
-        || DIRECT_EVAL_RE.is_match(&executable)
-        || DYNAMIC_IMPORT_RE.is_match(&executable)
-        || DYNAMIC_REQUIRE_RE.is_match(&executable)
-        || IMPORT_META_REQUIRE_DYNAMIC_RE.is_match(&executable)
-        || DLOPEN_RE.is_match(&executable)
-    {
-        return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
-    }
-
-    let specifiers = extract_static_js_specifiers_and_check_indirect_codegen(source)
-        .map_err(|_| "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())?;
-    for spec in specifiers {
-        if spec.is_empty() {
-            continue;
-        }
-        let lower = spec.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "vm" | "node:vm" | "vm/promises" | "node:vm/promises" | "bun:ffi"
-        ) || lower.ends_with(".node")
-            || lower.contains(".node?")
-            || lower.contains(".node#")
-            || !is_allowed_runtime_builtin(&spec)
-        {
-            return Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned());
-        }
-    }
-    Ok(())
-}
-
-fn is_allowed_non_fallback_ident(ident: &str) -> bool {
-    matches!(ident, "true" | "false" | "Record" | "unknown" | "undefined")
-        || ident.starts_with("__aot")
-}
-
-fn has_fallback_in_map_blocks(masked: &str) -> bool {
-    for mat in MAP_PROP_START_RE.find_iter(masked) {
-        let open_brace_idx = mat.end() - 1;
-        let bytes = masked.as_bytes();
-        let mut depth: usize = 0;
-        let mut close_brace_idx: Option<usize> = None;
-        for (offset, &b) in bytes[open_brace_idx..].iter().enumerate() {
-            if b == b'{' {
-                depth += 1;
-            } else if b == b'}' {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    close_brace_idx = Some(open_brace_idx + offset);
-                    break;
-                }
-            }
-        }
-        let Some(end_idx) = close_brace_idx else {
-            return true;
-        };
-        let body = &masked[open_brace_idx + 1..end_idx];
-        let mut entry_depth: usize = 0;
-        let mut entry_start: usize = 0;
-        for (idx, b) in body.bytes().enumerate() {
-            match b {
-                b'{' | b'[' | b'(' => entry_depth += 1,
-                b'}' | b']' | b')' => entry_depth = entry_depth.saturating_sub(1),
-                b',' if entry_depth == 0 => {
-                    let segment = &body[entry_start..idx];
-                    if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(segment) {
-                        let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                        if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
-                            return true;
-                        }
-                    }
-                    entry_start = idx + 1;
-                }
-                _ => {}
-            }
-        }
-        let tail = &body[entry_start..];
-        if let Some(caps) = MAP_TOP_LEVEL_KEY_RE.captures(tail) {
-            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
-                return true;
-            }
-        }
-    }
-    false
+    verify_self_contained_zero_eval_bundle(source, &ZeroEvalVerifyOptions::default())
+        .map(|_| ())
+        .map_err(|code| code.stage2_error_code().to_owned())
 }
 
 fn generated_application_has_aot_fallbacks(app_ts_source: &str) -> bool {
-    let start_marker = "export function createCompiledModules()";
-    let end_marker = "export async function initializeApplication";
-    let slice = match app_ts_source.find(start_marker) {
-        Some(start) => {
-            let tail = &app_ts_source[start..];
-            match tail.find(end_marker) {
-                Some(end) => &tail[..end],
-                None => tail,
-            }
-        }
-        None => app_ts_source,
-    };
-    let masked = strip_js_comments_and_string_payloads(slice);
-    for caps in FALLBACK_BOUNDARY_PROP_RE.captures_iter(&masked) {
-        let ident = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if !ident.is_empty() && !is_allowed_non_fallback_ident(ident) {
-            return true;
-        }
-    }
-    has_fallback_in_map_blocks(&masked)
+    generated_application_has_aot_fallbacks_ast(app_ts_source)
 }
 
 /// Validates that a Stage-1 `VerifiedExecutableObject` satisfies all zero-eval, zero-Elysia,
@@ -1578,8 +1368,6 @@ chmod 755 "$outfile"
     #[test]
     fn lexical_scanner_handles_multibyte_utf8_escapes_and_template_interpolations() {
         let src = "const s = \"\\中\"; const t = `prefix ${/* comment */ eval(x)} suffix`;";
-        let masked = strip_js_comments_and_string_payloads(src);
-        assert!(masked.contains("eval(x)"));
         assert_eq!(
             verify_zero_eval_and_zero_elysia_js(src),
             Err("APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED".to_owned())

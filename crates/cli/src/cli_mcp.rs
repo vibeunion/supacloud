@@ -1,17 +1,22 @@
 //! Native project-scoped `supacloud-cli` command router & MCP (`2024-11-05`) JSON-RPC 2.0 tool server.
 
+use crate::auth_commands::{
+    build_mcp_config_json, run_login_command, run_logout_command, run_open_command,
+    run_remote_mcp_stdio_proxy, run_whoami_command,
+};
 use crate::compiler_bridge::{resolve_supacloud_compiler, run_app_subcommand};
 use crate::control_plane::run_project_resource_command;
 use crate::frontend_deploy::run_project_deploy_command;
 use crate::jsonc_context::{
     audit_public_build_env, default_cli_home_dir, discover_project_context_with_flags,
-    extract_global_cli_flags, load_cli_token, save_cli_token,
+    extract_global_cli_flags, load_cli_token, parse_jsonc_value,
 };
 use crate::model_pull::run_model_subcommand;
 use crate::release_ops::{
     render_cli_completion, run_ai_command, run_deploy_init, run_edge_functions_command,
     run_lite_forwarding, run_release_command, run_remote_dev_command, run_workspace_command,
 };
+use crate::services_commands::run_services_command;
 use crate::toolchain::{
     build_frontend_release_manifest, build_graduation_plan, run_hosted_compat_preflight,
     scaffold_pgmq_job_slice, scaffold_vertical_slice,
@@ -53,26 +58,52 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
         println!("{SUPACLOUD_CLI_VERSION}");
         return 0;
     }
-    if raw_args.iter().any(|a| a == "--mcp" || a == "mcp") {
-        return run_project_mcp_stdio(cwd);
-    }
 
     let (flags, args) = extract_global_cli_flags(raw_args);
     let sub = args.first().map(String::as_str).unwrap_or("help");
     let sub_args = if args.len() > 1 { &args[1..] } else { &[] };
     let ctx = discover_project_context_with_flags(cwd, home_dir, &flags);
 
+    if sub == "--mcp" {
+        return run_project_mcp_stdio(cwd);
+    }
+    if sub == "mcp" {
+        let mcp_action = sub_args.first().map(String::as_str).unwrap_or("serve");
+        return match mcp_action {
+            "config" => {
+                let cfg = build_mcp_config_json(sub_args, &ctx, cwd);
+                println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
+                0
+            }
+            "serve" => {
+                if sub_args.iter().any(|a| a == "--remote") {
+                    run_remote_mcp_stdio_proxy(&ctx).await
+                } else {
+                    run_project_mcp_stdio(cwd)
+                }
+            }
+            other => {
+                eprintln!("Unknown mcp action: {other} (expected serve|config)");
+                2
+            }
+        };
+    }
+
     match sub {
         "help" | "--help" | "-h" => {
             println!(
                 "supacloud (pure Rust + @supacloud/compiler bridge)\n\nCommands:\n  \
                  status [--json]\n  \
-                 login --token <token> [--api-url <url>]\n  \
-                 link --project-ref <ref>\n  \
-                 project|projects <list|get|endpoints|health|logs|api_keys|settings|pause|restore|tasks|...>\n  \
+                 login [--token <token> | --token-stdin | --device] [--api-url <url>] [--profile <name>]\n  \
+                 logout [--profile <name> | --all]\n  \
+                 whoami [--profile <name> | --all]\n  \
+                 open [overview|sql|tables|database|auth|storage|functions|logs|hosting|settings|tasks] [--url_only]\n  \
+                 link --project-ref <ref> [--env <env>]\n  \
+                 project|projects <list|get|endpoints|health|logs|api_keys|settings|pause|restore|tasks|services|runtime_snapshot|service_control|...>\n  \
+                 services <list|inspect|control|logs|metrics|postrust_status|postrust_restart|auth_config|update_auth_config|storage_status|gateway_routes>\n  \
                  logs|tail [--log_type <type>] [--follow]\n  \
                  secrets|secret <list|upsert|delete>\n  \
-                 gateway <routes|create_route|upsert_route|delete_route|config|certificate|rebuild>\n  \
+                 gateway <routes|create_route|upsert_route|delete_route|config|custom_hostname|certificate|rebuild>\n  \
                  storage <status|config_get|config_probe|adoption_plan|adopt|buckets|bucket_*|limits_*|files>\n  \
                  edge_functions <list|get_config|config|deploy|deploy_manifest|activate|delete>\n  \
                  scheduled_functions|schedules <list|get|create|update|delete>\n  \
@@ -85,7 +116,7 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
                  auth|oauth_clients|queue|branch|task_events\n  \
                  workspace plan [--env <env>]\n  \
                  lite <start|stop|status|keys|migrate|...>\n  \
-                 app <compile|check|doctor|explain|context|init|generate|verify|deploy|...>\n  \
+                 app <compile|check|doctor|explain|context|init|generate|verify|deploy|transfer*|preview-pr|...>\n  \
                  slice <slice-name>\n  \
                  job-slice <job-name>\n  \
                  preflight\n  \
@@ -94,52 +125,20 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
                  env-audit [--env-file <.env>]\n  \
                  ai <show_skill|install_skill>\n  \
                  completion <bash|zsh|fish>\n  \
-                 mcp (start Model Context Protocol stdio tool server)"
+                 mcp [serve [--remote] | config]"
             );
             0
         }
-        "login" => {
-            let mut api_url = "http://127.0.0.1:8080".to_owned();
-            let mut token: Option<String> = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--api-url" | "--url" => {
-                        if let Some(u) = args.get(i + 1) {
-                            api_url = u.clone();
-                            i += 2;
-                            continue;
-                        }
-                    }
-                    "--token" => {
-                        token = args.get(i + 1).cloned();
-                        i += 2;
-                        continue;
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            let Some(tok) = token else {
-                eprintln!("Usage: supacloud-cli login --token <token> [--api-url <url>]");
-                return 2;
-            };
-            match save_cli_token(home_dir, &api_url, &tok) {
-                Ok(()) => {
-                    println!("{}", json!({ "ok": true, "apiUrl": api_url }));
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            }
-        }
+        "login" => print_outcome(run_login_command(sub_args, &ctx, &flags, home_dir).await),
+        "logout" => print_outcome(run_logout_command(sub_args, &ctx, &flags, home_dir).await),
+        "whoami" => print_outcome(run_whoami_command(sub_args, &ctx, &flags, home_dir).await),
+        "open" => print_outcome(run_open_command(sub_args, &ctx)),
+        "services" => print_outcome(run_services_command(sub_args, &ctx, &flags).await),
         "link" => {
             let mut project_ref: Option<String> = flags.project_ref.clone();
             let mut i = 1;
             while i < args.len() {
-                if args[i] == "--project-ref" || args[i] == "--ref" {
+                if args[i] == "--project-ref" || args[i] == "--project_ref" || args[i] == "--ref" {
                     project_ref = args.get(i + 1).cloned();
                     i += 2;
                     continue;
@@ -150,20 +149,55 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
                 eprintln!("Usage: supacloud-cli link --project-ref <ref>");
                 return 2;
             };
-            let dot_dir = cwd.join(".supacloud");
-            if let Err(e) = fs::create_dir_all(&dot_dir) {
-                eprintln!("{e}");
-                return 1;
+            let env_name = flags
+                .env
+                .clone()
+                .or_else(|| ctx.environment.clone())
+                .unwrap_or_else(|| "default".to_owned());
+            let cfg_path = if cwd.join("supacloud.jsonc").is_file() {
+                cwd.join("supacloud.jsonc")
+            } else {
+                cwd.join("supacloud.json")
+            };
+            let mut cfg_val = fs::read_to_string(&cfg_path)
+                .ok()
+                .and_then(|raw| parse_jsonc_value(&raw).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({ "schema": "supacloud.project-config.v1" }));
+            if let Some(root_obj) = cfg_val.as_object_mut() {
+                let context_val = root_obj
+                    .entry("context".to_owned())
+                    .or_insert_with(|| json!({}));
+                if let Some(ctx_obj) = context_val.as_object_mut() {
+                    ctx_obj.insert(
+                        "default_environment".to_owned(),
+                        Value::String(env_name.clone()),
+                    );
+                    let envs_val = ctx_obj
+                        .entry("environments".to_owned())
+                        .or_insert_with(|| json!({}));
+                    if let Some(envs_obj) = envs_val.as_object_mut() {
+                        envs_obj.insert(
+                            env_name.clone(),
+                            json!({
+                                "api_url": ctx.api_url,
+                                "project_ref": pref,
+                            }),
+                        );
+                    }
+                }
             }
-            let payload = json!({ "projectRef": pref });
             if let Err(e) = fs::write(
-                dot_dir.join("project.json"),
-                serde_json::to_vec_pretty(&payload).unwrap_or_default(),
+                &cfg_path,
+                serde_json::to_vec_pretty(&cfg_val).unwrap_or_default(),
             ) {
                 eprintln!("{e}");
                 return 1;
             }
-            println!("{payload}");
+            println!(
+                "{}",
+                json!({ "ok": true, "projectRef": pref, "environment": env_name, "configPath": cfg_path })
+            );
             0
         }
         "status" => {
@@ -643,7 +677,7 @@ fn run_project_mcp_stdio(cwd: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jsonc_context::parse_jsonc_value;
+    use crate::jsonc_context::{parse_jsonc_value, save_cli_token};
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
@@ -912,7 +946,7 @@ mod tests {
         let seen = server.await.unwrap();
         assert!(seen
             .iter()
-            .any(|l| l.starts_with("GET /v1/projects/vxmnblbzsxzutzrjntyu/endpoints ")));
+            .any(|l| l.starts_with("GET /v1/projects/vxmnblbzsxzutzrjntyu/endpoint/projection ")));
         assert!(seen
             .iter()
             .any(|l| l.starts_with("POST /v1/projects/vxmnblbzsxzutzrjntyu/secrets ")));
@@ -934,6 +968,32 @@ mod tests {
         assert!(seen.iter().any(|l| l.starts_with(&format!(
             "GET /v1/projects/vxmnblbzsxzutzrjntyu/releases/{mutation_id} "
         ))));
+    }
+
+    #[tokio::test]
+    async fn mcp_config_does_not_read_stdin_and_flag_value_mcp_does_not_hijack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!(
+            run_project_cli_in(
+                &args(&[
+                    "mcp",
+                    "config",
+                    "--local",
+                    "--project_dir",
+                    dir.to_str().unwrap()
+                ]),
+                dir,
+                dir
+            )
+            .await,
+            0
+        );
+        // Flag value "mcp" must not hijack stdin into MCP stdio server; secrets upsert fails cleanly on missing auth instead.
+        assert_eq!(
+            run_project_cli_in(&args(&["secrets", "upsert", "--set", "mcp"]), dir, dir).await,
+            1
+        );
     }
 
     #[cfg(unix)]

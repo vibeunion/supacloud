@@ -334,17 +334,44 @@ async fn handle_project(
     let enc_r = encode_path_segment(&r);
     match action {
         "get" => outcome_to_result(http.get(&format!("/v1/projects/{enc_r}")).await),
-        "endpoints" => {
-            outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/endpoints")).await)
-        }
+        "endpoints" => outcome_to_result(
+            http.get(&format!("/v1/projects/{enc_r}/endpoint/projection"))
+                .await,
+        ),
         "health" => outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/health")).await),
+        "services" => outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/services")).await),
+        "runtime_snapshot" => outcome_to_result(
+            http.get(&format!("/v1/projects/{enc_r}/runtime-snapshot"))
+                .await,
+        ),
+        "service_control" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let svc = find_flag_value(sub_args, &["--service"])
+                .ok_or_else(|| (2, "missing --service <name>".to_owned()))?;
+            let act = find_flag_value(sub_args, &["--action", "--op"])
+                .unwrap_or_else(|| "restart".to_owned());
+            outcome_to_result(
+                http.post(
+                    &format!(
+                        "/v1/projects/{enc_r}/services/{}/{}",
+                        encode_path_segment(&svc),
+                        encode_path_segment(&act)
+                    ),
+                    Some(&json!({})),
+                )
+                .await,
+            )
+        }
         "logs" => {
-            let log_type = find_flag_value(sub_args, &["--log_type", "--log-type", "--type"])
-                .unwrap_or_default();
+            let log_type = find_flag_value(
+                sub_args,
+                &["--log_type", "--log-type", "--type", "--service"],
+            )
+            .unwrap_or_default();
             let qs = if log_type.is_empty() {
-                String::new()
+                "?limit=200".to_owned()
             } else {
-                format!("?type={}", encode_path_segment(&log_type))
+                format!("?limit=200&service={}", encode_path_segment(&log_type))
             };
             outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/logs{qs}")).await)
         }
@@ -403,15 +430,15 @@ async fn handle_project(
         }
         "dlq" => outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/tasks/dlq")).await),
         "background_settings" => outcome_to_result(
-            http.get(&format!("/v1/projects/{enc_r}/background/settings"))
+            http.get(&format!("/v1/projects/{enc_r}/tasks/settings/background"))
                 .await,
         ),
         "update_background_settings" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(
-                http.put(
-                    &format!("/v1/projects/{enc_r}/background/settings"),
+                http.patch(
+                    &format!("/v1/projects/{enc_r}/tasks/settings/background"),
                     Some(&body),
                 )
                 .await,
@@ -430,17 +457,32 @@ async fn handle_logs(
     let r = require_project_ref(ctx, sub_args, 0)?;
     let enc_r = encode_path_segment(&r);
     let follow = cmd == "tail" || sub_args.iter().any(|a| a == "--follow" || a == "-f");
-    if follow {
-        return outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/tail")).await);
-    }
-    let log_type =
-        find_flag_value(sub_args, &["--log_type", "--log-type", "--type"]).unwrap_or_default();
+    let log_type = find_flag_value(
+        sub_args,
+        &["--log_type", "--log-type", "--type", "--service"],
+    )
+    .unwrap_or_default();
     let qs = if log_type.is_empty() {
-        String::new()
+        "?limit=200".to_owned()
     } else {
-        format!("?type={}", encode_path_segment(&log_type))
+        format!("?limit=200&service={}", encode_path_segment(&log_type))
     };
-    outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/logs{qs}")).await)
+    let path = format!("/v1/projects/{enc_r}/logs{qs}");
+    if follow && std::env::var("SUPACLOUD_LOG_POLL_ONCE").as_deref() != Ok("1") {
+        let max_polls: usize = find_flag_value(sub_args, &["--max-polls"])
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let mut last = Value::Null;
+        for idx in 0..max_polls {
+            last = outcome_to_result(http.get(&path).await)?;
+            if idx + 1 < max_polls {
+                println!("{}", serde_json::to_string(&last).unwrap_or_default());
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+        return Ok(last);
+    }
+    outcome_to_result(http.get(&path).await)
 }
 
 async fn handle_secrets(
@@ -558,6 +600,26 @@ async fn handle_gateway(
                     .await,
             )
         }
+        "custom_hostname" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            if let Some(host) = find_flag_value(
+                sub_args,
+                &["--custom_hostname", "--custom-hostname", "--hostname"],
+            ) {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.entry("hostname".to_owned())
+                        .or_insert_with(|| Value::String(host));
+                }
+            }
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/custom-hostname"),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
         "certificate" => outcome_to_result(
             http.get(&format!("/v1/projects/{enc_r}/gateway/certificate"))
                 .await,
@@ -625,7 +687,7 @@ async fn handle_storage(
                 .await,
             )
         }
-        "adoption_plan" => outcome_to_result(
+        "adoption_plan" | "config_adoption_plan" => outcome_to_result(
             http.get(&format!(
                 "/v1/projects/{enc_r}/storage/config/adoption-plan"
             ))
@@ -646,7 +708,7 @@ async fn handle_storage(
             http.get(&format!("/v1/projects/{enc_r}/storage/buckets"))
                 .await,
         ),
-        "bucket_get" => {
+        "bucket_get" | "get_bucket" => {
             let bucket = find_flag_value(sub_args, &["--bucket"])
                 .ok_or_else(|| (2, "missing --bucket <name>".to_owned()))?;
             outcome_to_result(
@@ -657,7 +719,7 @@ async fn handle_storage(
                 .await,
             )
         }
-        "bucket_create" => {
+        "bucket_create" | "create_bucket" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(
@@ -668,13 +730,20 @@ async fn handle_storage(
                 .await,
             )
         }
-        "bucket_update" => {
+        "bucket_update" | "update_bucket" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let bucket = find_flag_value(sub_args, &["--bucket"])
                 .ok_or_else(|| (2, "missing --bucket <name>".to_owned()))?;
-            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            if let Some(rev) =
+                find_flag_value(sub_args, &["--expected_revision", "--expected-revision"])
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("expected_revision".to_owned(), Value::String(rev));
+                }
+            }
             outcome_to_result(
-                http.put(
+                http.patch(
                     &format!(
                         "/v1/projects/{enc_r}/storage/buckets/{}",
                         encode_path_segment(&bucket)
@@ -684,13 +753,30 @@ async fn handle_storage(
                 .await,
             )
         }
-        "bucket_delete" => {
+        "bucket_delete" | "delete_bucket" => {
             enforce_project_write_policy(ctx, true, true, Some(&r), flags).map_err(|e| (1, e))?;
             let bucket = find_flag_value(sub_args, &["--bucket"])
                 .ok_or_else(|| (2, "missing --bucket <name>".to_owned()))?;
+            let mut params = Vec::new();
+            if let Some(rev) =
+                find_flag_value(sub_args, &["--expected_revision", "--expected-revision"])
+            {
+                params.push(format!("expected_revision={}", encode_path_segment(&rev)));
+            }
+            if sub_args
+                .iter()
+                .any(|a| a == "--require_empty" || a == "--require-empty")
+            {
+                params.push("require_empty=true".to_owned());
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
             outcome_to_result(
                 http.delete(&format!(
-                    "/v1/projects/{enc_r}/storage/buckets/{}",
+                    "/v1/projects/{enc_r}/storage/buckets/{}{qs}",
                     encode_path_segment(&bucket)
                 ))
                 .await,
@@ -776,7 +862,15 @@ async fn handle_schedules(
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let id = find_flag_value(sub_args, &["--id", "--schedule_id", "--schedule-id"])
                 .ok_or_else(|| (2, "missing --id <schedule-id>".to_owned()))?;
-            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            if let Some(ts) = find_flag_value(
+                sub_args,
+                &["--expected_updated_at", "--expected-updated-at"],
+            ) {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("expected_updated_at".to_owned(), Value::String(ts));
+                }
+            }
             outcome_to_result(
                 http.patch(&format!("{root}/{}", encode_path_segment(&id)), Some(&body))
                     .await,
@@ -893,8 +987,15 @@ async fn handle_frontend_remote(
             let id = dep_id.unwrap_or_else(|| "web".to_owned());
             let enc_id = encode_path_segment(&id);
             let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
-            let explicit_rel = find_flag_value(sub_args, &["--release_id", "--release-id"]);
-            if explicit_rel.is_none() && body.get("release_id").is_none() {
+            let explicit_rel = find_flag_value(sub_args, &["--release_id", "--release-id"])
+                .or_else(|| {
+                    body.get("release_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            let rel_id = if let Some(rel) = explicit_rel {
+                rel
+            } else {
                 let snap = outcome_to_result(
                     http.get(&format!(
                         "/v1/projects/{enc_r}/frontend/deployments/{enc_id}/rollback-release"
@@ -909,21 +1010,28 @@ async fn handle_frontend_remote(
                             1,
                             "no previous release found in rollback-release snapshot".to_owned(),
                         )
-                    })?;
+                    })?
+                    .to_owned();
                 if let Some(obj) = body.as_object_mut() {
-                    obj.insert("release_id".to_owned(), Value::String(prev_id.to_owned()));
                     if let Some(exp) = snap.get("active_activation_id").cloned() {
                         obj.entry("expected_activation_id").or_insert(exp);
                     }
+                    if let Some(exp_rel) = snap
+                        .pointer("/active_release/release_id")
+                        .or_else(|| snap.get("active_release_id"))
+                        .cloned()
+                    {
+                        obj.entry("expected_active_release_id").or_insert(exp_rel);
+                    }
                 }
-            } else if let Some(rel) = explicit_rel {
-                if let Some(obj) = body.as_object_mut() {
-                    obj.insert("release_id".to_owned(), Value::String(rel));
-                }
-            }
+                prev_id
+            };
             outcome_to_result(
                 http.post(
-                    &format!("/v1/projects/{enc_r}/frontend/deployments/{enc_id}/rollback"),
+                    &format!(
+                        "/v1/projects/{enc_r}/frontend/deployments/{enc_id}/releases/{}/activate",
+                        encode_path_segment(&rel_id)
+                    ),
                     Some(&body),
                 )
                 .await,
@@ -1037,15 +1145,37 @@ async fn handle_auth(
                 .await,
             )
         }
-        "config_get" => {
+        "config_get" | "get_config" | "settings" => {
             outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/auth/config")).await)
         }
-        "config_update" => {
+        "config_update" | "update_config" | "update_settings" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(
                 http.patch(&format!("/v1/projects/{enc_r}/auth/config"), Some(&body))
                     .await,
+            )
+        }
+        "wechat_mini" | "wechat_miniprogram" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/auth/wechat/miniprogram"),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
+        "wechat_open" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/auth/wechat/open"),
+                    Some(&body),
+                )
+                .await,
             )
         }
         other => Err((2, format!("unsupported auth action '{other}'"))),
@@ -1079,6 +1209,16 @@ async fn handle_oauth_clients(
             let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(http.post(&root, Some(&body)).await)
         }
+        "update" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let id = find_flag_value(sub_args, &["--client_id", "--client-id", "--id"])
+                .ok_or_else(|| (2, "missing --id <client-id>".to_owned()))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.patch(&format!("{root}/{}", encode_path_segment(&id)), Some(&body))
+                    .await,
+            )
+        }
         "delete" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let id = find_flag_value(sub_args, &["--client_id", "--client-id", "--id"])
@@ -1100,13 +1240,68 @@ async fn handle_queue(
 ) -> Result<Value, (i32, String)> {
     let action = sub_args.first().map(String::as_str).unwrap_or("list");
     let r = require_project_ref(ctx, sub_args, 1)?;
-    let root = format!("/v1/projects/{}/queues", encode_path_segment(&r));
+    let root = format!("/v1/projects/{}/tasks/queues", encode_path_segment(&r));
+    let queue_name = find_flag_value(sub_args, &["--queue", "--name"]);
     match action {
         "list" => outcome_to_result(http.get(&root).await),
         "create" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
             let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
             outcome_to_result(http.post(&root, Some(&body)).await)
+        }
+        "send" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let q = queue_name.ok_or_else(|| (2, "missing --queue <name>".to_owned()))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!("{root}/{}/messages", encode_path_segment(&q)),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
+        "read" | "pop" | "archive" | "purge" => {
+            enforce_project_write_policy(ctx, true, action == "purge", Some(&r), flags)
+                .map_err(|e| (1, e))?;
+            let q = queue_name.ok_or_else(|| (2, "missing --queue <name>".to_owned()))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(
+                    &format!("{root}/{}/{action}", encode_path_segment(&q)),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
+        "delete_msg" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let q = queue_name.ok_or_else(|| (2, "missing --queue <name>".to_owned()))?;
+            let msg_id = find_flag_value(sub_args, &["--msg_id", "--msg-id", "--id"])
+                .ok_or_else(|| (2, "missing --msg_id <id>".to_owned()))?;
+            outcome_to_result(
+                http.delete(&format!(
+                    "{root}/{}/messages/{}",
+                    encode_path_segment(&q),
+                    encode_path_segment(&msg_id)
+                ))
+                .await,
+            )
+        }
+        "delete" => {
+            enforce_project_write_policy(ctx, true, true, Some(&r), flags).map_err(|e| (1, e))?;
+            let q = queue_name.ok_or_else(|| (2, "missing --queue <name>".to_owned()))?;
+            outcome_to_result(
+                http.delete(&format!("{root}/{}", encode_path_segment(&q)))
+                    .await,
+            )
+        }
+        "dlq" => {
+            let q = queue_name.ok_or_else(|| (2, "missing --queue <name>".to_owned()))?;
+            outcome_to_result(
+                http.get(&format!("{root}/{}/dlq", encode_path_segment(&q)))
+                    .await,
+            )
         }
         other => Err((2, format!("unsupported queue action '{other}'"))),
     }
@@ -1134,6 +1329,14 @@ async fn handle_branch(
                 .ok_or_else(|| (2, "missing --branch <branch-ref>".to_owned()))?;
             outcome_to_result(
                 http.delete(&format!("{root}/{}", encode_path_segment(&br)))
+                    .await,
+            )
+        }
+        "promotion_plan" | "promote_plan" => {
+            let br = find_flag_value(sub_args, &["--branch", "--branch_ref", "--branch-ref"])
+                .ok_or_else(|| (2, "missing --branch <branch-ref>".to_owned()))?;
+            outcome_to_result(
+                http.get(&format!("{root}/{}/promote/plan", encode_path_segment(&br)))
                     .await,
             )
         }

@@ -291,6 +291,29 @@ describe("supacloud dispatcher", () => {
                     SUPACLOUD_PREFER_NATIVE_UMBRELLA: "true",
                 }),
             ).toEqual({ command: fakeCli, prefixArgs: [] });
+            expect(
+                resolveNativeUmbrellaBinary(
+                    SUBCOMMANDS.cli,
+                    {
+                        PATH: tempBinDir,
+                        NODE_ENV: "test",
+                        SUPACLOUD_PREFER_NATIVE_UMBRELLA: "true",
+                    },
+                    ["--ref", "demo", "app", "init"],
+                ),
+            ).toBeNull();
+
+            const bunShim = join(tempBinDir, "supacloud-cli-bun-shim");
+            writeFileSync(bunShim, "#!/usr/bin/env bun\nconsole.log('shim');\n");
+            chmodSync(bunShim, 0o755);
+            expect(
+                resolveNativeUmbrellaBinary(SUBCOMMANDS.cli, {
+                    SUPACLOUD_CLI_NATIVE_BIN: bunShim,
+                    PATH: "",
+                    NODE_ENV: "test",
+                    SUPACLOUD_PREFER_NATIVE_UMBRELLA: "true",
+                }),
+            ).toBeNull();
         } finally {
             rmSync(tempBinDir, { recursive: true, force: true });
         }
