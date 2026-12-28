@@ -1284,3 +1284,245 @@ async fn gotrue_admin_exchange_signs_es256_for_local_authority_and_honors_retire
     bff_handle.abort();
     mock_handle.abort();
 }
+
+#[tokio::test]
+async fn oauth_clients_management_routes_proxy_to_live_gotrue_with_es256_admin_token() {
+    type CapturedOAuthRequest = (String, String, Option<String>, Option<Value>);
+    let client_id = "bb855c77-b8e5-4bb1-acad-b943eeb9f150";
+    let captured: Arc<Mutex<Vec<CapturedOAuthRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+
+    let mock_router = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let cap = Arc::clone(&cap_clone);
+        async move {
+            let method = req.method().as_str().to_owned();
+            let path = req.uri().path().to_owned();
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024)
+                .await
+                .unwrap_or_default();
+            let body_json = if bytes.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<Value>(&bytes).ok()
+            };
+            cap.lock()
+                .push((method.clone(), path.clone(), auth, body_json.clone()));
+
+            if method == "GET" && path == "/admin/oauth/clients" {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "clients": [{
+                            "client_id": client_id,
+                            "client_name": "SupAuth Admin Console",
+                            "client_type": "public",
+                            "redirect_uris": ["https://auth.xai.xigu.team/admin"]
+                        }]
+                    })),
+                )
+                    .into_response();
+            }
+            if method == "GET" && path == format!("/admin/oauth/clients/{client_id}") {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "client_id": client_id,
+                        "client_name": "SupAuth Admin Console",
+                        "client_type": "public",
+                        "redirect_uris": ["https://auth.xai.xigu.team/admin"]
+                    })),
+                )
+                    .into_response();
+            }
+            if method == "POST" && path == "/admin/oauth/clients" {
+                let mut created = body_json.unwrap_or_else(|| json!({}));
+                created["client_id"] = json!(client_id);
+                return (StatusCode::CREATED, Json(created)).into_response();
+            }
+            if method == "PUT" && path == format!("/admin/oauth/clients/{client_id}") {
+                let mut updated = body_json.unwrap_or_else(|| json!({}));
+                updated["client_id"] = json!(client_id);
+                return (StatusCode::OK, Json(updated)).into_response();
+            }
+            if method == "POST"
+                && path == format!("/admin/oauth/clients/{client_id}/regenerate_secret")
+            {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "client_id": client_id,
+                        "client_secret": "sboas_rotated_secret"
+                    })),
+                )
+                    .into_response();
+            }
+            if method == "DELETE" && path == format!("/admin/oauth/clients/{client_id}") {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            (StatusCode::NOT_FOUND, Json(json!({ "msg": "not found" }))).into_response()
+        }
+    });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state = test_state_with_tenants_dir(tmp.path());
+    let owner_ref = "lhevaxecbonjjdbardgi";
+    let x = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4";
+    let y = "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM";
+    let d = "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE";
+    let signer = json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "alg": "ES256",
+        "use": "sig",
+        "key_ops": ["sign"],
+        "kid": "oauth-ec-1",
+        "x": x,
+        "y": y,
+        "d": d,
+    });
+    let keys = seed_project_in_state(
+        &state,
+        owner_ref,
+        "owner-jwt-secret-oauth-test-9999",
+        None,
+        Some(loopback_url(mock_addr.port(), "")),
+        Some("https://auth.xai.xigu.team".to_owned()),
+        None,
+        8100,
+        json!({}),
+    );
+    let jwt_keys = serde_json::to_string(&vec![signer]).unwrap();
+    write_tenant_auth_env(
+        tmp.path(),
+        owner_ref,
+        true,
+        Some(&keys.anon_key),
+        Some(&keys.service_role_key),
+        Some(&jwt_keys),
+        Some("https://auth.xai.xigu.team/auth/v1"),
+    );
+
+    let (base, bff_handle) = spawn_bff_server(Arc::clone(&state)).await;
+    let client = reqwest::Client::new();
+
+    // 1. List clients
+    let res = client
+        .get(format!("{base}/v1/projects/{owner_ref}/auth/oauth-clients"))
+        .header("authorization", "Bearer master-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let listed: Value = res.json().await.unwrap();
+    assert_eq!(listed["clients"][0]["client_id"], json!(client_id));
+
+    // Verify ES256 admin JWT was minted for GoTrue
+    let (_, _, auth_header, _) = captured.lock().last().cloned().unwrap();
+    let token = auth_header
+        .as_deref()
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .expect("bearer ES256 token");
+    let decoded = jsonwebtoken::decode::<Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_ec_components(x, y).unwrap(),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    assert_eq!(decoded.claims["role"], json!("service_role"));
+
+    // 2. Get single client
+    let res = client
+        .get(format!(
+            "{base}/v1/projects/{owner_ref}/auth/oauth-clients/{client_id}"
+        ))
+        .header("authorization", "Bearer master-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let got: Value = res.json().await.unwrap();
+    assert_eq!(got["client_name"], json!("SupAuth Admin Console"));
+
+    // 3. Create public client normalizes auth method & empty client_secret
+    let res = client
+        .post(format!("{base}/v1/projects/{owner_ref}/auth/oauth-clients"))
+        .header("authorization", "Bearer master-secret-token")
+        .json(&json!({
+            "client_name": "New Public App",
+            "client_type": "public",
+            "redirect_uris": ["https://app.xai.xigu.team/callback"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::CREATED);
+    let created: Value = res.json().await.unwrap();
+    assert_eq!(created["token_endpoint_auth_method"], json!("none"));
+    assert_eq!(created["client_secret"], json!(""));
+
+    // 4. PATCH forwards as PUT to GoTrue
+    let res = client
+        .patch(format!(
+            "{base}/v1/projects/{owner_ref}/auth/oauth-clients/{client_id}"
+        ))
+        .header("authorization", "Bearer master-secret-token")
+        .json(&json!({ "client_name": "Updated Admin Console" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let (put_method, put_path, _, _) = captured.lock().last().cloned().unwrap();
+    assert_eq!(put_method, "PUT");
+    assert_eq!(put_path, format!("/admin/oauth/clients/{client_id}"));
+
+    // 5. Regenerate secret forwards to /regenerate_secret
+    let res = client
+        .post(format!(
+            "{base}/v1/projects/{owner_ref}/auth/oauth-clients/{client_id}/regenerate-secret"
+        ))
+        .header("authorization", "Bearer master-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let regen: Value = res.json().await.unwrap();
+    assert_eq!(regen["client_secret"], json!("sboas_rotated_secret"));
+
+    // 6. Delete forwards to DELETE and preserves 204
+    let res = client
+        .delete(format!(
+            "{base}/v1/projects/{owner_ref}/auth/oauth-clients/{client_id}"
+        ))
+        .header("authorization", "Bearer master-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NO_CONTENT);
+
+    // 7. Invalid UUID client_id is rejected before hitting GoTrue
+    let count_before = captured.lock().len();
+    let res = client
+        .get(format!(
+            "{base}/v1/projects/{owner_ref}/auth/oauth-clients/not-a-uuid"
+        ))
+        .header("authorization", "Bearer master-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(captured.lock().len(), count_before);
+
+    bff_handle.abort();
+    mock_handle.abort();
+}

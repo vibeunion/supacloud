@@ -61,7 +61,7 @@ pub struct WebConsoleLinkActivationState {
     pub target: PathBuf,
 }
 
-fn normalize_archive_entry(entry: &str) -> Result<(String, bool), String> {
+fn normalize_archive_entry(entry: &str) -> Result<Option<(String, bool)>, String> {
     if entry.is_empty()
         || entry.len() > 1024
         || entry.chars().any(|ch| ch.is_control())
@@ -72,13 +72,26 @@ fn normalize_archive_entry(entry: &str) -> Result<(String, bool), String> {
             "Web Console archive contains an unsafe path: {entry}"
         ));
     }
-    let directory = entry.ends_with('/');
+    if entry == "." || entry == "./" {
+        return Ok(None);
+    }
+    let stripped = entry.strip_prefix("./").unwrap_or(entry);
+    if stripped.is_empty() || stripped.starts_with('/') {
+        return Err(format!(
+            "Web Console archive contains an unsafe path: {entry}"
+        ));
+    }
+    let directory = stripped.ends_with('/');
     let trimmed = if directory {
-        &entry[..entry.len() - 1]
+        &stripped[..stripped.len() - 1]
     } else {
-        entry
+        stripped
     };
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return Err(format!(
             "Web Console archive contains an unsafe path: {entry}"
         ));
@@ -94,7 +107,7 @@ fn normalize_archive_entry(entry: &str) -> Result<(String, bool), String> {
             }
         }
     }
-    Ok((trimmed.to_owned(), directory))
+    Ok(Some((trimmed.to_owned(), directory)))
 }
 
 pub fn validate_web_console_archive_entries(
@@ -104,8 +117,15 @@ pub fn validate_web_console_archive_entries(
     let mut directories = Vec::new();
     let mut files = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut saw_root_dir = false;
     for line in listed.lines().filter(|line| !line.is_empty()) {
-        let (relative, directory) = normalize_archive_entry(line)?;
+        let Some((relative, directory)) = normalize_archive_entry(line)? else {
+            if saw_root_dir {
+                return Err("Web Console archive contains duplicate entries".to_owned());
+            }
+            saw_root_dir = true;
+            continue;
+        };
         let normalized = if directory {
             format!("{relative}/")
         } else {
@@ -799,6 +819,47 @@ mod tests {
         )
         .is_err());
         assert!(validate_web_console_archive_entries("assets/a.js\n", "-rw-r--r--").is_err());
+    }
+
+    #[test]
+    fn validates_dot_slash_archive_entries_and_stages_dot_root_tarball() {
+        let inventory = validate_web_console_archive_entries(
+            "./\n./index.html\n./_app/\n./_app/app.js\n",
+            "drwxr-xr-x 0 0 0 0 Jan 1 00:00 ./\n-rw-r--r-- 0 0 0 1 Jan 1 00:00 ./index.html\ndrwxr-xr-x 0 0 0 0 Jan 1 00:00 ./_app/\n-rw-r--r-- 0 0 0 1 Jan 1 00:00 ./_app/app.js\n",
+        )
+        .unwrap();
+        assert_eq!(inventory.directories, vec!["_app"]);
+        assert_eq!(inventory.files, vec!["_app/app.js", "index.html"]);
+
+        assert!(validate_web_console_archive_entries("./../index.html", "-rw-r--r--").is_err());
+        assert!(validate_web_console_archive_entries("././index.html", "-rw-r--r--").is_err());
+        assert!(validate_web_console_archive_entries("assets/./app.js\nindex.html\n", "-rw-r--r--\n-rw-r--r--\n").is_err());
+        assert!(validate_web_console_archive_entries("./index.html\nindex.html\n", "-rw-r--r--\n-rw-r--r--\n").is_err());
+        assert!(validate_web_console_archive_entries("./\n./\n./index.html\n", "drwxr-xr-x\ndrwxr-xr-x\n-rw-r--r--\n").is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("build");
+        fs::create_dir_all(src.join("_app")).unwrap();
+        fs::write(src.join("index.html"), b"<html>ok</html>").unwrap();
+        fs::write(src.join("_app/app.js"), b"console.log(1);").unwrap();
+        let archive = tmp.path().join(WEB_CONSOLE_ASSET);
+        let status = Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .args(["-C"])
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let root = tmp.path().join("web-console");
+        let releases = root.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let owner = WebConsoleOwner::current().unwrap();
+        let staged = stage_web_console_archive(&archive, "0.77.2", &releases, owner).unwrap();
+        assert!(staged.release_dir.join("index.html").is_file());
+        assert!(staged.release_dir.join("_app/app.js").is_file());
     }
 
     #[test]

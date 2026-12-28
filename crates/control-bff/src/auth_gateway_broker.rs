@@ -1643,6 +1643,164 @@ pub async fn proxy_auth_v1(
     .await
 }
 
+/// Forwards `/v1/projects/{ref}/auth/oauth-clients*` requests to the project's
+/// live GoTrue `/admin/oauth/clients*` endpoint using an ES256 (or legacy
+/// service_role) admin token.
+///
+/// Returns `None` only in in-memory test configurations where neither `meta_pool`
+/// nor an explicit GoTrue URL/port is configured, allowing unit tests to keep
+/// using the in-memory `auth_oauth_clients` store.
+pub(crate) async fn proxy_gotrue_oauth_clients_request(
+    state: &ControlBffState,
+    project_ref: &str,
+    method: Method,
+    client_id: Option<&str>,
+    action_suffix: Option<&str>,
+    body: Option<Value>,
+) -> Option<Response> {
+    let mut project = match load_project_material(state, project_ref).await {
+        Some(material) => material,
+        None => {
+            state.meta_pool.as_ref()?;
+            return Some(json_error(
+                StatusCode::NOT_FOUND,
+                "PROJECT_NOT_FOUND",
+                "Project not found",
+            ));
+        }
+    };
+
+    let (auth_mode, authority_ref) = resolve_auth_runtime_mode(state, project_ref);
+    let authority = if auth_mode == AuthRuntimeMode::Shared {
+        let Some(mut owner) = load_project_material(state, &authority_ref).await else {
+            return Some(json_error(
+                StatusCode::BAD_GATEWAY,
+                "AUTH_OWNER_NOT_ACTIVE",
+                "Tenant backend not active",
+            ));
+        };
+        let _ = ensure_aligned_project_keys(state, &mut owner).await;
+        owner
+    } else {
+        let _ = ensure_aligned_project_keys(state, &mut project).await;
+        project
+    };
+
+    let Some(gotrue_base) = resolve_gotrue_base_url(&authority) else {
+        state.meta_pool.as_ref()?;
+        return Some(json_error(
+            StatusCode::BAD_GATEWAY,
+            "TENANT_BACKEND_NOT_ACTIVE",
+            "Tenant backend not active",
+        ));
+    };
+
+    if let Some(cid) = client_id {
+        if Uuid::parse_str(cid).is_err() {
+            return Some(json_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_OAUTH_CLIENT_ID",
+                "Invalid OAuth client ID",
+            ));
+        }
+    }
+
+    let Some(admin_token) = resolve_gotrue_admin_token(state, &authority) else {
+        return Some(json_error(
+            StatusCode::BAD_GATEWAY,
+            "TENANT_AUTH_UNAVAILABLE",
+            "GoTrue OAuth admin credentials unavailable",
+        ));
+    };
+
+    let target_url = match (client_id, action_suffix) {
+        (None, None) => format!("{gotrue_base}/admin/oauth/clients"),
+        (Some(cid), None) => format!("{gotrue_base}/admin/oauth/clients/{cid}"),
+        (Some(cid), Some(suffix)) => format!("{gotrue_base}/admin/oauth/clients/{cid}/{suffix}"),
+        (None, Some(suffix)) => format!("{gotrue_base}/admin/oauth/clients/{suffix}"),
+    };
+
+    let normalized_body = match (method.clone(), client_id, body) {
+        (Method::POST, None, Some(Value::Object(mut obj))) => {
+            let is_public = obj.get("client_type").and_then(Value::as_str) == Some("public")
+                || obj
+                    .get("token_endpoint_auth_method")
+                    .and_then(Value::as_str)
+                    == Some("none");
+            if is_public {
+                obj.insert(
+                    "token_endpoint_auth_method".to_owned(),
+                    Value::String("none".to_owned()),
+                );
+                obj.entry("client_secret".to_owned())
+                    .or_insert_with(|| Value::String(String::new()));
+            }
+            Some(Value::Object(obj))
+        }
+        (_, _, other) => other,
+    };
+
+    let req_method =
+        reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
+    let mut req = state
+        .proxy_http
+        .request(req_method, &target_url)
+        .header("authorization", format!("Bearer {admin_token}"))
+        .header("apikey", &admin_token)
+        .header("accept", "application/json")
+        .header("x-supacloud-project-ref", &authority.project_ref);
+    if let Some(payload) = normalized_body {
+        req = req.json(&payload);
+    }
+
+    let upstream = match req.send().await {
+        Ok(resp) => resp,
+        Err(_) => {
+            return Some(json_error(
+                StatusCode::BAD_GATEWAY,
+                "GOTRUE_OAUTH_ADMIN_UNAVAILABLE",
+                "GoTrue OAuth admin endpoint unavailable",
+            ));
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status == StatusCode::NO_CONTENT {
+        return Some(StatusCode::NO_CONTENT.into_response());
+    }
+
+    let bytes = match upstream.bytes().await {
+        Ok(b) => b,
+        Err(_) => {
+            return Some(json_error(
+                StatusCode::BAD_GATEWAY,
+                "GOTRUE_OAUTH_ADMIN_UNAVAILABLE",
+                "Failed to read GoTrue OAuth admin response",
+            ));
+        }
+    };
+
+    if bytes.is_empty() {
+        return Some(status.into_response());
+    }
+
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Array(arr)) if method == Method::GET && client_id.is_none() => {
+            Some((status, Json(json!({ "clients": arr }))).into_response())
+        }
+        Ok(parsed) => Some((status, Json(parsed)).into_response()),
+        Err(_) => Some(json_error(
+            if status.is_success() {
+                StatusCode::BAD_GATEWAY
+            } else {
+                status
+            },
+            "GOTRUE_OAUTH_ADMIN_INVALID_RESPONSE",
+            "GoTrue OAuth admin returned an unexpected response",
+        )),
+    }
+}
+
 #[cfg(test)]
 #[path = "auth_gateway_broker_tests.rs"]
 mod tests;

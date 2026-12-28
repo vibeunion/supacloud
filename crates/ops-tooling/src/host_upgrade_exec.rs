@@ -374,6 +374,74 @@ const DEPENDENT_MULTICALL_SERVICES: &[&str] = &[
     "supacloud-jit-gateway.service",
 ];
 
+const WORKER_SUPERVISOR_UNIT_PATH: &str =
+    "/etc/systemd/system/supacloud-worker-supervisor.service";
+const WORKER_SUPERVISOR_MIN_COMPAT_EPOCH_FLOOR: u32 = 2;
+
+/// Converges legacy `Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=<n>` values below the
+/// retired epoch floor (`2`) so `supacloud-worker-supervisor.service` does not panic
+/// after upgrading an existing host.
+fn converge_worker_supervisor_compat_epoch(unit_path: &Path) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(unit_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(format!(
+                "inspect {}: {err}",
+                unit_path.display()
+            ));
+        }
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Ok(false);
+    }
+    let content = fs::read_to_string(unit_path)
+        .map_err(|e| format!("read {}: {e}", unit_path.display()))?;
+    let mut changed = false;
+    let mut output = String::with_capacity(content.len());
+    for segment in content.split_inclusive('\n') {
+        let (line, newline) = match segment.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (segment, ""),
+        };
+        let trimmed = line.trim();
+        let raw_val = trimmed
+            .strip_prefix("Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=")
+            .or_else(|| trimmed.strip_prefix("Environment=\"EDGE_RUNTIME_MIN_COMPAT_EPOCH="))
+            .map(|v| v.trim().trim_end_matches('"'));
+        if let Some(val) = raw_val {
+            if let Ok(parsed) = val.parse::<u32>() {
+                if parsed < WORKER_SUPERVISOR_MIN_COMPAT_EPOCH_FLOOR {
+                    output.push_str(&format!(
+                        "Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH={WORKER_SUPERVISOR_MIN_COMPAT_EPOCH_FLOOR}"
+                    ));
+                    output.push_str(newline);
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        output.push_str(segment);
+    }
+    if !changed {
+        return Ok(false);
+    }
+    let temp = PathBuf::from(format!(
+        "{}.upgrade-{}",
+        unit_path.display(),
+        Uuid::new_v4()
+    ));
+    fs::write(&temp, output.as_bytes())
+        .map_err(|e| format!("write {}: {e}", temp.display()))?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("chmod {}: {e}", temp.display()))?;
+    if let Err(err) = fs::rename(&temp, unit_path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("replace {}: {err}", unit_path.display()));
+    }
+    Ok(true)
+}
+
 impl BinaryBackupState {
     fn new(target_path: &Path, run_id: &str) -> Self {
         let backup_path = PathBuf::from(format!("{}.bak-{run_id}", target_path.display()));
@@ -872,6 +940,7 @@ async fn run_transaction(
         return Err("Web Console activation state is unavailable".to_owned());
     }
 
+    let _ = converge_worker_supervisor_compat_epoch(Path::new(WORKER_SUPERVISOR_UNIT_PATH))?;
     reload_systemd_units().await?;
     restart_service(MANAGEMENT_SERVICE_UNIT).await?;
     let restart_edge = state.edge_service_installed;
@@ -971,5 +1040,23 @@ mod tests {
         );
         state.cleanup_backup();
         assert!(!state.backup_path.exists());
+    }
+
+    #[test]
+    fn converges_retired_worker_supervisor_compat_epoch_floor() {
+        let tmp = tempdir().unwrap();
+        let unit = tmp.path().join("supacloud-worker-supervisor.service");
+        assert!(!converge_worker_supervisor_compat_epoch(&unit).unwrap());
+
+        fs::write(
+            &unit,
+            "[Service]\nEnvironment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=1\nEnvironment=EDGE_RUNTIME_MAX_COMPAT_EPOCH=2\n",
+        )
+        .unwrap();
+        assert!(converge_worker_supervisor_compat_epoch(&unit).unwrap());
+        let updated = fs::read_to_string(&unit).unwrap();
+        assert!(updated.contains("Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=2\n"));
+        assert!(updated.contains("Environment=EDGE_RUNTIME_MAX_COMPAT_EPOCH=2\n"));
+        assert!(!converge_worker_supervisor_compat_epoch(&unit).unwrap());
     }
 }

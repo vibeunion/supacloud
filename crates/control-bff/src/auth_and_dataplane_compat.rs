@@ -396,6 +396,18 @@ pub async fn oauth_client_item_handler(
         return resp;
     }
     if method == Method::DELETE {
+        if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+            &state,
+            &project_ref,
+            Method::DELETE,
+            Some(&client_id),
+            None,
+            None,
+        )
+        .await
+        {
+            return resp;
+        }
         state
             .mem
             .lock()
@@ -407,7 +419,28 @@ pub async fn oauth_client_item_handler(
             .into_response();
     }
     if matches!(method, Method::PUT | Method::PATCH) {
-        let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let parsed: Value = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) | Err(_) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "400",
+                    "OAuth client update payload must be a JSON object",
+                );
+            }
+        };
+        if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+            &state,
+            &project_ref,
+            Method::PUT,
+            Some(&client_id),
+            None,
+            Some(parsed.clone()),
+        )
+        .await
+        {
+            return resp;
+        }
         state
             .mem
             .lock()
@@ -416,6 +449,18 @@ pub async fn oauth_client_item_handler(
             .or_default()
             .insert(client_id.clone(), parsed.clone());
         return Json(parsed).into_response();
+    }
+    if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+        &state,
+        &project_ref,
+        Method::GET,
+        Some(&client_id),
+        None,
+        None,
+    )
+    .await
+    {
+        return resp;
     }
     let found = state
         .mem

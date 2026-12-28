@@ -1320,6 +1320,18 @@ pub async fn list_oauth_clients(
     {
         return resp;
     }
+    if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+        &state,
+        &project_ref,
+        Method::GET,
+        None,
+        None,
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     let clients: Vec<Value> = state
         .mem
         .lock()
@@ -1339,6 +1351,25 @@ pub async fn create_oauth_client(
     Json(payload): Json<Value>,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if !payload.is_object() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "OAuth client payload must be an object",
+        );
+    }
+    if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+        &state,
+        &project_ref,
+        Method::POST,
+        None,
+        None,
+        Some(payload.clone()),
+    )
+    .await
     {
         return resp;
     }
@@ -1383,6 +1414,18 @@ pub async fn rotate_oauth_client_secret(
     {
         return resp;
     }
+    if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+        &state,
+        &project_ref,
+        Method::POST,
+        Some(&client_id),
+        Some("regenerate_secret"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     let mut guard = state.mem.lock();
     let Some(client) = guard
         .auth_oauth_clients
@@ -1417,6 +1460,18 @@ pub async fn delete_oauth_client(
     headers: HeaderMap,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
+        &state,
+        &project_ref,
+        Method::DELETE,
+        Some(&client_id),
+        None,
+        None,
+    )
+    .await
     {
         return resp;
     }
