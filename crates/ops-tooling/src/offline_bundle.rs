@@ -306,6 +306,10 @@ pub struct OfflineComponentEntry {
     pub size_bytes: u64,
     pub requires_db_backup: bool,
     pub supports_arm64_64k_page: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_stamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_endpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub systemd_unit: Option<String>,
 }
@@ -907,6 +911,8 @@ pub fn build_offline_bundle(
                     size_bytes,
                     requires_db_backup: risk == "class-b",
                     supports_arm64_64k_page: options.arm64_64k_page_verified,
+                    patch_stamp: None,
+                    health_endpoint: None,
                     systemd_unit: Some(spec.systemd_unit.to_owned()),
                 });
             }
@@ -984,6 +990,8 @@ pub fn build_offline_bundle(
                 size_bytes,
                 requires_db_backup: false,
                 supports_arm64_64k_page: options.arm64_64k_page_verified,
+                patch_stamp: None,
+                health_endpoint: None,
                 systemd_unit: None,
             });
         } else if options.kind == "patch" {
@@ -1020,6 +1028,8 @@ pub fn build_offline_bundle(
                 size_bytes,
                 requires_db_backup: risk == "class-b",
                 supports_arm64_64k_page: options.arm64_64k_page_verified,
+                patch_stamp: None,
+                health_endpoint: None,
                 systemd_unit: spec.map(|s| s.systemd_unit.to_owned()),
             });
         }

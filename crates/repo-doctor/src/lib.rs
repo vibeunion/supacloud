@@ -20,6 +20,7 @@ pub use soak_runner::{
     parse_key_prometheus_gauges, run_soak, SoakConfig, SoakReport, SoakWindowReport,
 };
 pub use workspace_checks::{
-    check_esm_package_policies, check_rust_file_line_caps, check_workspace_boundaries,
-    RustLineCapReport, WorkspaceBoundaryReport, MAX_RUST_SOURCE_FILE_LINES,
+    check_esm_package_policies, check_rust_file_line_caps, check_structural_guardrails,
+    check_workspace_boundaries, RustLineCapReport, WorkspaceBoundaryReport,
+    MAX_RUST_SOURCE_FILE_LINES,
 };

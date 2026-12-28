@@ -1,0 +1,180 @@
+{
+  "schema": "supacloud.workspace-boundaries.v1",
+  "packageTagRules": [
+    {
+      "sourceTag": "type:compiler",
+      "bannedDependenciesWithTags": ["type:runtime", "type:api", "type:app", "type:cli", "type:framework"],
+      "description": "Compiler must remain a pure AST analysis tool and cannot depend on runtime or app packages."
+    },
+    {
+      "sourceTag": "type:framework",
+      "bannedDependenciesWithTags": ["type:runtime", "type:api", "type:app", "type:cli", "type:compiler"],
+      "description": "Core framework metadata (@supacloud/app) must not depend on runtime, API, or compiler."
+    },
+    {
+      "sourceTag": "type:database",
+      "bannedDependenciesWithTags": ["type:runtime", "type:api", "type:app", "type:cli", "type:compiler"],
+      "description": "Database core (@supacloud/db) must not depend on runtime, API, or CLI."
+    },
+    {
+      "sourceTag": "type:client",
+      "bannedDependenciesWithTags": ["type:runtime", "type:api", "type:app", "type:cli", "type:admin"],
+      "description": "SDK client (@supacloud/js) must remain lightweight and cannot depend on server packages."
+    },
+    {
+      "sourceTag": "type:runtime",
+      "bannedDependenciesWithTags": ["type:cli", "type:app", "type:admin", "type:api", "type:compiler"],
+      "description": "Runtimes must not depend on UI, control-plane API, CLI, admin operations, or the compiler."
+    },
+    {
+      "sourceTag": "type:api",
+      "bannedDependenciesWithTags": ["type:app", "type:cli", "type:admin", "type:distribution", "type:compiler"],
+      "description": "Control-plane APIs may depend on platform libraries, but not UI, packaging, CLI, or compiler surfaces."
+    },
+    {
+      "sourceTag": "type:app",
+      "bannedDependenciesWithTags": ["type:api", "type:runtime", "type:database", "type:admin", "type:cli", "type:distribution", "type:compiler"],
+      "description": "Web applications consume client contracts and must not import server, database, packaging, or compiler surfaces."
+    },
+    {
+      "sourceTag": "type:distribution",
+      "onlyDependOnLibsWithTags": ["type:admin", "type:cli"],
+      "description": "The distribution package is a thin packaging facade over the supported admin and project CLI entrypoints."
+    }
+  ],
+  "requiredPackageTags": {
+    "@supacloud/edge-runtime": ["scope:runtime", "type:runtime"],
+    "web-console": ["scope:cloud", "type:app"],
+    "@supacloud/db": ["scope:core", "type:database"]
+  },
+  "excludedPeerDependencyEdges": [
+    {
+      "from": "@supacloud/db",
+      "to": "@supacloud/db-zenstack"
+    }
+  ],
+  "rustCrateBoundaries": {
+    "foundationalCrates": [
+      "supacloud-contracts",
+      "supacloud-runtime-core",
+      "supacloud-dataplane-core",
+      "supacloud-fs-authority",
+      "supacloud-realtime-core",
+      "supacloud-image-core"
+    ],
+    "daemonAndServiceCrates": [
+      "supacloud-data-gateway",
+      "supacloud-realtime-gateway",
+      "supacloud-control-bff",
+      "supacloud-studio-host",
+      "supacloud-worker-supervisor",
+      "supacloud-edge-supervisor",
+      "supacloud-opsd",
+      "supacloud-standalone",
+      "supacloud-pingap-edge",
+      "supacloud-platformd",
+      "supacloud-ai-gateway",
+      "supacloud-image-gateway"
+    ],
+    "maxSourceFileLines": 2000,
+    "legacyFfiExemptCrateDirs": [
+      "image-core",
+      "image-gateway",
+      "pdf-helper",
+      "realtime-gateway"
+    ]
+  },
+  "structuralGuardrails": {
+    "agentsMdMaxBytes": 7000,
+    "angularFreeApp": {
+      "entrypoints": [
+        "packages/app/src/index.ts",
+        "packages/app/src/core.ts",
+        "packages/app/src/http.ts"
+      ],
+      "forbiddenImportPrefixes": ["@angular/"],
+      "forbiddenImports": [
+        "@angular/core",
+        "node:async_hooks",
+        "./runtime",
+        "./runtime.js",
+        "./runtime.ts",
+        "./http_client",
+        "./http_client.js",
+        "./http_client.ts",
+        "./inject",
+        "./inject.js",
+        "./inject.ts",
+        "./bun",
+        "./bun.js",
+        "./bun.ts",
+        "./testing",
+        "./testing.js",
+        "./testing.ts"
+      ],
+      "forbiddenValueExports": [
+        "HttpClient",
+        "provideHttpClient",
+        "inject",
+        "TestBed",
+        "bootstrapBun"
+      ]
+    },
+    "forbiddenInterfaceFields": [
+      {
+        "file": "packages/host/src/bun-native.ts",
+        "interfaceName": "BunNativeApplicationOptions",
+        "fieldName": "injector"
+      }
+    ],
+    "commandLedgerSeparation": {
+      "bootstrapSqlFile": "crates/meta-db/sql/sql-modules/commands-public.sql",
+      "bootstrapForbiddenIdentifiers": ["execution_receipts", "execution_audit"],
+      "appSchemaTsFile": "packages/db/src/command-schema.ts",
+      "appForbiddenDdlTarget": "supacloud_commands.receipts"
+    },
+    "zenstackIsolatedDbFiles": {
+      "files": [
+        "packages/db/src/index.ts",
+        "packages/db/src/catalog.ts",
+        "packages/db/src/reconcile.ts",
+        "packages/db/src/policy-rls.ts",
+        "packages/db/src/lint.ts"
+      ],
+      "forbiddenImportPrefixes": ["@supacloud/db-zenstack/", "@zenstackhq/", "kysely/"],
+      "forbiddenImports": ["@supacloud/db-zenstack", "kysely"]
+    },
+    "requiredFileSubstrings": [
+      {
+        "tag": "Rust/TS CLI Boundary",
+        "file": "packages/cli/src/native-cli.ts",
+        "stripTsComments": true,
+        "requiredSubstrings": ["isTsOwnedLocalProjectCliInvocation", "SUPACLOUD_FROM_TS_CLI"]
+      },
+      {
+        "tag": "Rust/TS CLI Boundary",
+        "file": "crates/cli/src/compiler_bridge.rs",
+        "stripTsComments": false,
+        "requiredSubstrings": ["SUPACLOUD_FROM_TS_CLI", "@supacloud/app/core", "defineSupacloudConfig"]
+      },
+      {
+        "tag": "Rust Ops Authority",
+        "file": "scripts/supacloudctl.sh",
+        "stripTsComments": false,
+        "requiredSubstrings": ["SUPACLOUD_PREFER_RUST_OPS:-true"]
+      },
+      {
+        "tag": "Rust Ops Authority",
+        "file": "scripts/postrust_watchdog.sh",
+        "stripTsComments": false,
+        "requiredSubstrings": ["SUPACLOUD_PREFER_RUST_OPS:-true"]
+      }
+    ],
+    "requiredContractFiles": [
+      "crates/contracts/contracts/migration-rollback-safety.vectors.json",
+      "crates/contracts/contracts/runtime-compat.vectors.json",
+      "crates/contracts/contracts/workspace-boundaries.json",
+      "crates/contracts/contracts/zero-eval-bundle.vectors.json"
+    ]
+  }
+}

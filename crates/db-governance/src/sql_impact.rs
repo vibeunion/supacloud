@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlparser::ast::{
-    CreateFunctionBody, Expr, ObjectName, ObjectType, Query, SelectItem, SetExpr, Statement,
-    TableFactor, TableObject, TableWithJoins,
+    CreateFunctionBody, Expr, FromTable, ObjectName, ObjectType, Query, SelectItem, SetExpr,
+    Statement, TableFactor, TableObject, TableWithJoins,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
@@ -274,6 +274,33 @@ pub fn analyze_sql(sql: &str) -> Result<SqlAnalysis, String> {
                 }
             }
             Statement::Delete(del) => {
+                let from_tables = match &del.from {
+                    FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => {
+                        tables
+                    }
+                };
+                for twj in from_tables {
+                    walk_table_with_joins(twj, &mut references, &mut review);
+                    if let TableFactor::Table { name, .. } = &twj.relation {
+                        let parts = object_name_parts(name);
+                        if let Some(id) = format_qualified_object("relation", &parts, &mut review) {
+                            touches.insert(id.clone());
+                            references.insert(id);
+                        }
+                    }
+                }
+                for name in &del.tables {
+                    let parts = object_name_parts(name);
+                    if let Some(id) = format_qualified_object("relation", &parts, &mut review) {
+                        touches.insert(id.clone());
+                        references.insert(id);
+                    }
+                }
+                if let Some(using) = &del.using {
+                    for twj in using {
+                        walk_table_with_joins(twj, &mut references, &mut review);
+                    }
+                }
                 if let Some(sel) = &del.selection {
                     walk_expr(sel, &mut references, &mut review);
                 }
@@ -607,5 +634,12 @@ mod tests {
                 "relation:\"public\".\"invoice_summary_v\"".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn analyzes_delete_from_target_relation() {
+        let analysis = analyze_sql("DELETE FROM public.orders WHERE id = 1;").unwrap();
+        assert_eq!(analysis.touches, vec!["relation:\"public\".\"orders\""]);
+        assert_eq!(analysis.references, vec!["relation:\"public\".\"orders\""]);
     }
 }

@@ -29,11 +29,12 @@ and `examples/office-conversion-worker.ts`.
 ## Optional OpenXML Template Processing
 
 The independent `@supacloud/worker/openxml-template` entry point provides a
-default-off .NET 10 Native AOT (`DocumentFormat.OpenXml`) adapter for
-high-fidelity `.docx`/`.xlsx`/`.pptx` template filling and cell updates. It
-uses a short-lived helper process built in CI (zero `.NET` runtime required on
-hosts); the Worker still owns queue authorization, idempotency and private
-artifact publication. See [configuration and acceptance](../../docs/image-service-imgproxy-compatibility.zh-CN.md)
+default-off pure-Rust (`supacloud-openxml-helper` in `crates/office-converter`)
+adapter for high-fidelity `.docx`/`.xlsx`/`.pptx` template filling, validation,
+sanitization, extraction, and `.xlsx` export. It uses a short-lived static
+helper process built in CI (zero `.NET` runtime required on hosts); the Worker
+still owns queue authorization, idempotency and private artifact publication.
+See [configuration and acceptance](../../docs/image-service-imgproxy-compatibility.zh-CN.md)
 and `examples/openxml-template-worker.ts`. Run `bun run test:openxml-template`
 for focused local adapter tests.
 

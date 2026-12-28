@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export interface ProjectConfig {
   name: string;
@@ -20,78 +21,63 @@ export interface WorkspaceInventory {
   errors: string[];
 }
 
-export const WORKSPACE_BOUNDARY_RULES: BoundaryRule[] = [
-  {
-    sourceTag: "type:compiler",
-    bannedDependenciesWithTags: ["type:runtime", "type:api", "type:app", "type:cli", "type:framework"],
-    description: "Compiler must remain a pure AST analysis tool and cannot depend on runtime or app packages.",
-  },
-  {
-    sourceTag: "type:framework",
-    bannedDependenciesWithTags: ["type:runtime", "type:api", "type:app", "type:cli", "type:compiler"],
-    description: "Core framework metadata (@supacloud/app) must not depend on runtime, API, or compiler.",
-  },
-  {
-    sourceTag: "type:database",
-    bannedDependenciesWithTags: ["type:runtime", "type:api", "type:app", "type:cli", "type:compiler"],
-    description: "Database core (@supacloud/db) must not depend on runtime, API, or CLI.",
-  },
-  {
-    sourceTag: "type:client",
-    bannedDependenciesWithTags: ["type:runtime", "type:api", "type:app", "type:cli", "type:admin"],
-    description: "SDK client (@supacloud/js) must remain lightweight and cannot depend on server packages.",
-  },
-  {
-    sourceTag: "type:runtime",
-    bannedDependenciesWithTags: ["type:cli", "type:app", "type:admin", "type:api", "type:compiler"],
-    description: "Runtimes must not depend on UI, control-plane API, CLI, admin operations, or the compiler.",
-  },
-  {
-    sourceTag: "type:api",
-    bannedDependenciesWithTags: ["type:app", "type:cli", "type:admin", "type:distribution", "type:compiler"],
-    description: "Control-plane APIs may depend on platform libraries, but not UI, packaging, CLI, or compiler surfaces.",
-  },
-  {
-    sourceTag: "type:app",
-    bannedDependenciesWithTags: ["type:api", "type:runtime", "type:database", "type:admin", "type:cli", "type:distribution", "type:compiler"],
-    description: "Web applications consume client contracts and must not import server, database, packaging, or compiler surfaces.",
-  },
-  {
-    sourceTag: "type:distribution",
-    onlyDependOnLibsWithTags: ["type:admin", "type:cli"],
-    description: "The distribution package is a thin packaging facade over the supported admin and project CLI entrypoints.",
-  },
-];
+interface WorkspaceBoundariesContract {
+  readonly schema: string;
+  readonly packageTagRules: BoundaryRule[];
+  readonly requiredPackageTags: Record<string, string[]>;
+  readonly excludedPeerDependencyEdges: ReadonlyArray<{ readonly from: string; readonly to: string }>;
+  readonly rustCrateBoundaries: {
+    readonly foundationalCrates: readonly string[];
+    readonly daemonAndServiceCrates: readonly string[];
+    readonly maxSourceFileLines: number;
+    readonly legacyFfiExemptCrateDirs: readonly string[];
+  };
+  readonly structuralGuardrails: {
+    readonly agentsMdMaxBytes: number;
+    readonly angularFreeApp: {
+      readonly entrypoints: readonly string[];
+      readonly forbiddenImportPrefixes: readonly string[];
+      readonly forbiddenImports: readonly string[];
+      readonly forbiddenValueExports: readonly string[];
+    };
+    readonly forbiddenInterfaceFields: ReadonlyArray<{
+      readonly file: string;
+      readonly interfaceName: string;
+      readonly fieldName: string;
+    }>;
+    readonly commandLedgerSeparation: {
+      readonly bootstrapSqlFile: string;
+      readonly bootstrapForbiddenIdentifiers: readonly string[];
+      readonly appSchemaTsFile: string;
+      readonly appForbiddenDdlTarget: string;
+    };
+    readonly zenstackIsolatedDbFiles: {
+      readonly files: readonly string[];
+      readonly forbiddenImportPrefixes: readonly string[];
+      readonly forbiddenImports: readonly string[];
+    };
+    readonly requiredFileSubstrings: ReadonlyArray<{
+      readonly tag: string;
+      readonly file: string;
+      readonly stripTsComments: boolean;
+      readonly requiredSubstrings: readonly string[];
+    }>;
+    readonly requiredContractFiles: readonly string[];
+  };
+}
 
-const REQUIRED_PACKAGE_TAGS: Record<string, string[]> = {
-  "@supacloud/edge-runtime": ["scope:runtime", "type:runtime"],
-  "web-console": ["scope:cloud", "type:app"],
-  "@supacloud/db": ["scope:core", "type:database"],
-};
+const CONTRACT_PATH = resolve(import.meta.dir, "../crates/contracts/contracts/workspace-boundaries.json");
+const BOUNDARIES_CONTRACT: WorkspaceBoundariesContract = JSON.parse(
+  readFileSync(CONTRACT_PATH, "utf8"),
+) as WorkspaceBoundariesContract;
 
-const FOUNDATIONAL_RUST_CRATES = new Set([
-  "supacloud-contracts",
-  "supacloud-runtime-core",
-  "supacloud-dataplane-core",
-  "supacloud-fs-authority",
-  "supacloud-realtime-core",
-  "supacloud-image-core",
-]);
+export const WORKSPACE_BOUNDARY_RULES: BoundaryRule[] = BOUNDARIES_CONTRACT.packageTagRules;
 
-const DAEMON_AND_SERVICE_RUST_CRATES = new Set([
-  "supacloud-data-gateway",
-  "supacloud-realtime-gateway",
-  "supacloud-control-bff",
-  "supacloud-studio-host",
-  "supacloud-worker-supervisor",
-  "supacloud-edge-supervisor",
-  "supacloud-opsd",
-  "supacloud-standalone",
-  "supacloud-pingap-edge",
-  "supacloud-platformd",
-  "supacloud-ai-gateway",
-  "supacloud-image-gateway",
-]);
+const REQUIRED_PACKAGE_TAGS: Record<string, string[]> = BOUNDARIES_CONTRACT.requiredPackageTags;
+const EXCLUDED_PEER_EDGES = BOUNDARIES_CONTRACT.excludedPeerDependencyEdges;
+
+const FOUNDATIONAL_RUST_CRATES = new Set(BOUNDARIES_CONTRACT.rustCrateBoundaries.foundationalCrates);
+const DAEMON_AND_SERVICE_RUST_CRATES = new Set(BOUNDARIES_CONTRACT.rustCrateBoundaries.daemonAndServiceCrates);
 
 async function fileExists(path: string): Promise<boolean> {
   try {
@@ -111,47 +97,11 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
-export const AGENTS_MD_MAX_BYTES = 7000;
+export const AGENTS_MD_MAX_BYTES = BOUNDARIES_CONTRACT.structuralGuardrails.agentsMdMaxBytes;
 
-const ANGULAR_FREE_APP_ENTRIES = [
-  "packages/app/src/index.ts",
-  "packages/app/src/core.ts",
-  "packages/app/src/http.ts",
-] as const;
-
-const RUNTIME_ONLY_APP_MODULES = new Set([
-  "./runtime",
-  "./runtime.js",
-  "./runtime.ts",
-  "./http_client",
-  "./http_client.js",
-  "./http_client.ts",
-  "./inject",
-  "./inject.js",
-  "./inject.ts",
-  "./bun",
-  "./bun.js",
-  "./bun.ts",
-  "./testing",
-  "./testing.js",
-  "./testing.ts",
-]);
-
-const RUNTIME_ONLY_APP_EXPORTS = [
-  "HttpClient",
-  "provideHttpClient",
-  "inject",
-  "TestBed",
-  "bootstrapBun",
-] as const;
-
-const ZENSTACK_ISOLATED_DB_FILES = [
-  "packages/db/src/index.ts",
-  "packages/db/src/catalog.ts",
-  "packages/db/src/reconcile.ts",
-  "packages/db/src/policy-rls.ts",
-  "packages/db/src/lint.ts",
-] as const;
+const ANGULAR_FREE_APP_SPEC = BOUNDARIES_CONTRACT.structuralGuardrails.angularFreeApp;
+const ZENSTACK_ISOLATED_SPEC = BOUNDARIES_CONTRACT.structuralGuardrails.zenstackIsolatedDbFiles;
+const COMMAND_LEDGER_SPEC = BOUNDARIES_CONTRACT.structuralGuardrails.commandLedgerSeparation;
 
 function stripJsAndSqlComments(source: string, mode: "ts" | "sql"): string {
   const withoutBlocks = source.replace(/\/\*[\s\S]*?\*\//g, " ");
@@ -239,76 +189,77 @@ export async function checkAgentStructuralGuardrails(
   const maxBytes = options.maxAgentsMdBytes ?? AGENTS_MD_MAX_BYTES;
 
   // 1. @supacloud/app Angular-free entrypoints (., ./core, ./http)
-  for (const relPath of ANGULAR_FREE_APP_ENTRIES) {
+  for (const relPath of ANGULAR_FREE_APP_SPEC.entrypoints) {
     const fullPath = join(repoRoot, relPath);
     if (!(await fileExists(fullPath))) continue;
     const source = await readFile(fullPath, "utf8");
     const specifiers = extractModuleSpecifiers(source);
     for (const spec of specifiers) {
-      if (spec === "@angular/core" || spec.startsWith("@angular/") || spec === "node:async_hooks" || RUNTIME_ONLY_APP_MODULES.has(spec)) {
+      const forbiddenPrefix = ANGULAR_FREE_APP_SPEC.forbiddenImportPrefixes.some((p) => spec.startsWith(p));
+      const forbiddenExact = ANGULAR_FREE_APP_SPEC.forbiddenImports.includes(spec);
+      if (forbiddenPrefix || forbiddenExact) {
         errors.push(
           `[App Entrypoint Boundary] "${relPath}" imports "${spec}". Keep @supacloud/app, @supacloud/app/core, and @supacloud/app/http free of @angular/core and node:async_hooks; put Angular injector adapters in "packages/app/src/runtime.ts" (@supacloud/app/runtime) instead.`,
         );
       }
     }
     const exportedNames = extractNamedExports(source);
-    for (const forbidden of RUNTIME_ONLY_APP_EXPORTS) {
+    for (const forbidden of ANGULAR_FREE_APP_SPEC.forbiddenValueExports) {
       if (exportedNames.has(forbidden)) {
         errors.push(
-          `[App Entrypoint Boundary] "${relPath}" exports "${forbidden}". Export inject-based runtime APIs (${RUNTIME_ONLY_APP_EXPORTS.join(", ")}) only from "packages/app/src/runtime.ts" (@supacloud/app/runtime).`,
+          `[App Entrypoint Boundary] "${relPath}" exports "${forbidden}". Export inject-based runtime APIs (${ANGULAR_FREE_APP_SPEC.forbiddenValueExports.join(", ")}) only from "packages/app/src/runtime.ts" (@supacloud/app/runtime).`,
         );
       }
     }
   }
 
   // 2. createApplication options must never expose an `injector` field
-  for (const [relPath, iface] of [
-    ["packages/host/src/bun-native.ts", "BunNativeApplicationOptions"],
-  ] as const) {
-    const fullPath = join(repoRoot, relPath);
+  for (const fieldRule of BOUNDARIES_CONTRACT.structuralGuardrails.forbiddenInterfaceFields) {
+    const fullPath = join(repoRoot, fieldRule.file);
     if (!(await fileExists(fullPath))) continue;
-    const body = extractInterfaceBody(await readFile(fullPath, "utf8"), iface);
-    if (body && /(?:^|[;\n])\s*(?:readonly\s+)?injector\s*[?:]/m.test(body)) {
+    const body = extractInterfaceBody(await readFile(fullPath, "utf8"), fieldRule.interfaceName);
+    const fieldRe = new RegExp(`(?:^|[;\\n])\\s*(?:readonly\\s+)?${fieldRule.fieldName}\\s*[?:]`, "m");
+    if (body && fieldRe.test(body)) {
       errors.push(
-        `[Static DI Freeze] "${relPath}" (${iface}) declares an "injector" option. Do not expose runtime Angular injectors on createApplication; wire providers statically through @Module and compileApplication() in @supacloud/compiler.`,
+        `[Static DI Freeze] "${fieldRule.file}" (${fieldRule.interfaceName}) declares an "${fieldRule.fieldName}" option. Do not expose runtime Angular injectors on createApplication; wire providers statically through @Module and compileApplication() in @supacloud/compiler.`,
       );
     }
   }
 
   // 3. Two command ledgers stay separate (tenant bootstrap vs application execution ledger)
-  const bootstrapSqlPath = join(repoRoot, "crates/meta-db/sql/sql-modules/commands-public.sql");
+  const bootstrapSqlPath = join(repoRoot, COMMAND_LEDGER_SPEC.bootstrapSqlFile);
   if (await fileExists(bootstrapSqlPath)) {
-    const sql = stripJsAndSqlComments(await readFile(bootstrapSqlPath, "utf8"), "sql");
-    if (/\bexecution_receipts\b|\bexecution_audit\b/i.test(sql)) {
-      errors.push(
-        `[Command Ledger Boundary] "crates/meta-db/sql/sql-modules/commands-public.sql" references application ledger tables (execution_receipts / execution_audit). Keep tenant bootstrap "supacloud_commands.receipts" separate from application tables owned by "packages/db/src/command-schema.ts".`,
-      );
+    const sql = stripJsAndSqlComments(await readFile(bootstrapSqlPath, "utf8"), "sql").toLowerCase();
+    for (const ident of COMMAND_LEDGER_SPEC.bootstrapForbiddenIdentifiers) {
+      if (new RegExp(`\\b${ident.toLowerCase()}\\b`, "i").test(sql)) {
+        errors.push(
+          `[Command Ledger Boundary] "${COMMAND_LEDGER_SPEC.bootstrapSqlFile}" references application ledger tables (${COMMAND_LEDGER_SPEC.bootstrapForbiddenIdentifiers.join(" / ")}). Keep tenant bootstrap "${COMMAND_LEDGER_SPEC.appForbiddenDdlTarget}" separate from application tables owned by "${COMMAND_LEDGER_SPEC.appSchemaTsFile}".`,
+        );
+        break;
+      }
     }
   }
 
-  const appLedgerPath = join(repoRoot, "packages/db/src/command-schema.ts");
+  const appLedgerPath = join(repoRoot, COMMAND_LEDGER_SPEC.appSchemaTsFile);
   if (await fileExists(appLedgerPath)) {
     const tsSource = stripJsAndSqlComments(await readFile(appLedgerPath, "utf8"), "ts");
-    if (/\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?supacloud_commands\.receipts\b/i.test(tsSource)) {
+    const escapedTarget = COMMAND_LEDGER_SPEC.appForbiddenDdlTarget.replaceAll(".", "\\.");
+    if (new RegExp(`\\b(?:CREATE|ALTER|DROP)\\s+TABLE\\s+(?:IF\\s+(?:NOT\\s+)?EXISTS\\s+)?${escapedTarget}\\b`, "i").test(tsSource)) {
       errors.push(
-        `[Command Ledger Boundary] "packages/db/src/command-schema.ts" mutates tenant bootstrap table "supacloud_commands.receipts". Keep application "supacloud_commands.execution_receipts" / "execution_audit" separate from control-plane SQL in "crates/meta-db/sql/sql-modules/commands-public.sql".`,
+        `[Command Ledger Boundary] "${COMMAND_LEDGER_SPEC.appSchemaTsFile}" mutates tenant bootstrap table "${COMMAND_LEDGER_SPEC.appForbiddenDdlTarget}". Keep application "supacloud_commands.execution_receipts" / "execution_audit" separate from control-plane SQL in "${COMMAND_LEDGER_SPEC.bootstrapSqlFile}".`,
       );
     }
   }
 
   // 4. @supacloud/db catalog / RLS / lint files stay free of ZenStack & Kysely
-  for (const relPath of ZENSTACK_ISOLATED_DB_FILES) {
+  for (const relPath of ZENSTACK_ISOLATED_SPEC.files) {
     const fullPath = join(repoRoot, relPath);
     if (!(await fileExists(fullPath))) continue;
     const specifiers = extractModuleSpecifiers(await readFile(fullPath, "utf8"));
     for (const spec of specifiers) {
-      if (
-        spec === "@supacloud/db-zenstack"
-        || spec.startsWith("@supacloud/db-zenstack/")
-        || spec.startsWith("@zenstackhq/")
-        || spec === "kysely"
-        || spec.startsWith("kysely/")
-      ) {
+      const bannedPrefix = ZENSTACK_ISOLATED_SPEC.forbiddenImportPrefixes.some((p) => spec.startsWith(p));
+      const bannedExact = ZENSTACK_ISOLATED_SPEC.forbiddenImports.includes(spec);
+      if (bannedPrefix || bannedExact) {
         errors.push(
           `[Database Adapter Boundary] "${relPath}" imports "${spec}". Keep catalog, RLS, and SQL governance in @supacloud/db independent of ZenStack/Kysely; place ORM/policy adapter code in "packages/db-zenstack" (@supacloud/db-zenstack).`,
         );
@@ -336,48 +287,26 @@ export async function checkAgentStructuralGuardrails(
   }
 
   // 6. Rust <-> TypeScript one-way CLI boundary & cross-language golden vector parity ratchets
-  const nativeCliPath = join(repoRoot, "packages/cli/src/native-cli.ts");
-  if (await fileExists(nativeCliPath)) {
-    const src = stripJsAndSqlComments(await readFile(nativeCliPath, "utf8"), "ts");
-    if (!src.includes("isTsOwnedLocalProjectCliInvocation") || !src.includes("SUPACLOUD_FROM_TS_CLI")) {
-      errors.push(
-        `[Rust/TS CLI Boundary] "packages/cli/src/native-cli.ts" must guard local TS-owned commands via isTsOwnedLocalProjectCliInvocation and propagate SUPACLOUD_FROM_TS_CLI=1 to prevent TS->Rust->TS subprocess loops.`,
-      );
-    }
-  }
-
-  const compilerBridgePath = join(repoRoot, "crates/cli/src/compiler_bridge.rs");
-  if (await fileExists(compilerBridgePath)) {
-    const src = await readFile(compilerBridgePath, "utf8");
-    if (!src.includes("SUPACLOUD_FROM_TS_CLI") || !src.includes("@supacloud/app/core") || !src.includes("defineSupacloudConfig")) {
-      errors.push(
-        `[Rust/TS CLI Boundary] "crates/cli/src/compiler_bridge.rs" must enforce SUPACLOUD_FROM_TS_CLI loop prevention and emit @supacloud/app/core + defineSupacloudConfig in scaffold_minimal_app_native.`,
-      );
-    }
-  }
-
-  const contractsDir = join(repoRoot, "crates/contracts/contracts");
-  if (await pathExists(contractsDir)) {
-    for (const vectorFile of [
-      "crates/contracts/contracts/migration-rollback-safety.vectors.json",
-      "crates/contracts/contracts/runtime-compat.vectors.json",
-      "crates/contracts/contracts/zero-eval-bundle.vectors.json",
-    ]) {
-      if (!(await fileExists(join(repoRoot, vectorFile)))) {
+  for (const reqRule of BOUNDARIES_CONTRACT.structuralGuardrails.requiredFileSubstrings) {
+    const full = join(repoRoot, reqRule.file);
+    if (!(await fileExists(full))) continue;
+    const raw = await readFile(full, "utf8");
+    const text = reqRule.stripTsComments ? stripJsAndSqlComments(raw, "ts") : raw;
+    for (const needle of reqRule.requiredSubstrings) {
+      if (!text.includes(needle)) {
         errors.push(
-          `[Cross-Language Contract Parity] Missing required Rust/TS golden vector file "${vectorFile}".`,
+          `[${reqRule.tag}] "${reqRule.file}" is missing required guardrail token "${needle}".`,
         );
       }
     }
   }
 
-  for (const opsScript of ["scripts/supacloudctl.sh", "scripts/postrust_watchdog.sh"]) {
-    const full = join(repoRoot, opsScript);
-    if (await fileExists(full)) {
-      const text = await readFile(full, "utf8");
-      if (!text.includes("SUPACLOUD_PREFER_RUST_OPS:-true")) {
+  const contractsDir = join(repoRoot, "crates/contracts/contracts");
+  if (await pathExists(contractsDir)) {
+    for (const vectorFile of BOUNDARIES_CONTRACT.structuralGuardrails.requiredContractFiles) {
+      if (!(await fileExists(join(repoRoot, vectorFile)))) {
         errors.push(
-          `[Rust Ops Authority] "${opsScript}" must default to SUPACLOUD_PREFER_RUST_OPS:-true so installed supacloud-platformd remains the single host authority.`,
+          `[Cross-Language Contract Parity] Missing required Rust/TS contract file "${vectorFile}".`,
         );
       }
     }
@@ -462,12 +391,12 @@ export async function loadProjects(packagesDir: string): Promise<WorkspaceInvent
         ...(pkgJson.peerDependencies ?? {}),
         ...(pkgJson.optionalDependencies ?? {}),
       }),
-    ])].filter((name) => {
-      if (name in (pkgJson.peerDependencies ?? {}) && optionalPeers.includes(name)) return false;
+    ])].filter((depName) => {
+      if (depName in (pkgJson.peerDependencies ?? {}) && optionalPeers.includes(depName)) return false;
       // The required adapter is implemented on top of the core database
       // package. Keep the peer contract while excluding its false cycle from
       // the workspace boundary graph.
-      return !(pkgJson.name === "@supacloud/db" && name === "@supacloud/db-zenstack");
+      return !EXCLUDED_PEER_EDGES.some((edge) => edge.from === pkgJson.name && edge.to === depName);
     });
     projects.set(name, {
       name,

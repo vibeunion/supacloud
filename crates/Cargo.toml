@@ -177,6 +177,13 @@ lopdf = "0.48.0"
 pdf_oxide = "0.3.78"
 pdfium-render = "0.9.7"
 office_oxide = "0.1.17"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+oxc_allocator = "0.158.0"
+oxc_ast = "0.158.0"
+oxc_ast_visit = "0.158.0"
+oxc_parser = "0.158.0"
+oxc_span = "0.158.0"
 
 [profile.release]
 lto = "thin"

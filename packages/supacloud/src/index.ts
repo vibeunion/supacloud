@@ -8,7 +8,7 @@
  *
  * General distribution defaults to fully offline; checks npm latest dist-tag only when explicitly requested.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -372,11 +372,86 @@ export const HOST_LIFECYCLE_SUBCOMMANDS = new Set([
     "host-agent",
 ]);
 
+const UMBRELLA_VALUE_FLAGS = new Set([
+    "-e",
+    "--env",
+    "--env-file",
+    "--confirm-production",
+    "--confirm-target",
+    "--format",
+    "--root",
+    "-r",
+    "--ref",
+    "--project-ref",
+    "--project_ref",
+    "--project-dir",
+    "--project_dir",
+    "--cwd",
+    "--dir",
+    "--workdir",
+    "--url",
+    "--api-url",
+    "--profile",
+    "--lite_url",
+    "--lite-url",
+]);
+
+function isNonJsExecutableCandidate(candidatePath: string, selfFilePath: string): boolean {
+    if (!existsSync(candidatePath)) return false;
+    try {
+        const realCandidate = realpathSync(candidatePath);
+        const realSelf = existsSync(selfFilePath) ? realpathSync(selfFilePath) : resolve(selfFilePath);
+        if (realCandidate === realSelf) return false;
+        if (/\.(?:[mc]?js|[mc]?ts)$/i.test(realCandidate)) return false;
+        const fd = openSync(realCandidate, "r");
+        try {
+            const buf = Buffer.alloc(128);
+            const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+            if (bytesRead >= 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+                const header = buf.subarray(0, bytesRead).toString("utf8");
+                const firstLine = header.split(/\r?\n/, 1)[0] ?? "";
+                if (/\b(?:node|bun|tsx|ts-node)\b/i.test(firstLine)) {
+                    return false;
+                }
+            }
+        } finally {
+            closeSync(fd);
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function extractUmbrellaPositionals(args: readonly string[]): string[] {
+    const positionals: string[] = [];
+    for (let i = 0; i < args.length; i += 1) {
+        const token = args[i];
+        if (!token) continue;
+        if (token === "--") {
+            positionals.push(...args.slice(i + 1));
+            break;
+        }
+        if (UMBRELLA_VALUE_FLAGS.has(token)) {
+            i += 1;
+            continue;
+        }
+        if (token.startsWith("-")) continue;
+        positionals.push(token);
+    }
+    return positionals;
+}
+
 function isLocalTsCliForwardedArgs(forwardedArgs: readonly string[]): boolean {
-    const positionals = forwardedArgs.filter((arg) => !arg.startsWith("-"));
+    const positionals = extractUmbrellaPositionals(forwardedArgs);
     const cmd = positionals[0];
     const act = positionals[1];
-    if (cmd === "init") return true;
+    if (cmd === "init" || cmd === "dev" || cmd === "onboard" || cmd === "preview" || cmd === "config" || cmd === "env" || cmd === "permissions" || cmd === "pipeline") {
+        return true;
+    }
+    if (cmd === "mcp") {
+        return (act === undefined || act === "serve") && !forwardedArgs.includes("--remote");
+    }
     if (cmd === "app" && act && act !== "help") return !REMOTE_UMBRELLA_APP_ACTIONS.has(act);
     if (cmd === "db" && act) return LOCAL_UMBRELLA_DB_ACTIONS.has(act);
     return false;
@@ -390,12 +465,13 @@ export function resolveNativeSupacloudCtlBinary(
     if (pref === "false" || pref === "0") return null;
     if (pref !== "true" && pref !== "1" && env.NODE_ENV === "test") return null;
 
+    const selfFilePath = fileURLToPath(import.meta.url);
     for (const explicit of [env.SUPACLOUD_PLATFORMD_BIN, env.SUPACLOUD_UMBRELLA_NATIVE_BIN]) {
-        if (explicit?.trim() && existsSync(explicit.trim())) {
+        if (explicit?.trim() && isNonJsExecutableCandidate(explicit.trim(), selfFilePath)) {
             return { command: explicit.trim(), prefixArgs: ["supacloudctl"] };
         }
     }
-    const here = dirname(fileURLToPath(import.meta.url));
+    const here = dirname(selfFilePath);
     const repoRoot = resolve(here, "../../..");
     for (const candidate of [
         resolve(repoRoot, "crates/target/release/supacloud-platformd"),
@@ -403,7 +479,7 @@ export function resolveNativeSupacloudCtlBinary(
         "/usr/local/bin/supacloud-platformd",
         "/opt/supacloud/current/core/bin/supacloud-platformd",
     ]) {
-        if (existsSync(candidate)) {
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) {
             return { command: candidate, prefixArgs: ["supacloudctl"] };
         }
     }
@@ -412,7 +488,9 @@ export function resolveNativeSupacloudCtlBinary(
         for (const dir of pathVar.split(delimiter)) {
             if (!dir) continue;
             const multiPath = join(dir, "supacloud-platformd");
-            if (existsSync(multiPath)) return { command: multiPath, prefixArgs: ["supacloudctl"] };
+            if (isNonJsExecutableCandidate(multiPath, selfFilePath)) {
+                return { command: multiPath, prefixArgs: ["supacloudctl"] };
+            }
         }
     }
     return null;
@@ -429,35 +507,36 @@ export function resolveNativeUmbrellaBinary(
     if (pref !== "true" && pref !== "1" && env.NODE_ENV === "test") return null;
     if (target.bin === "supacloud" && isLocalTsCliForwardedArgs(forwardedArgs)) return null;
 
+    const selfFilePath = fileURLToPath(import.meta.url);
     const dedicatedName = target.bin === "supacloud-admin" ? "supacloud-admin" : "supacloud-cli";
     const subRole = target.bin === "supacloud-admin" ? "admin-cli" : "project-cli";
     const explicit = target.bin === "supacloud-admin"
         ? env.SUPACLOUD_ADMIN_NATIVE_BIN
         : env.SUPACLOUD_CLI_NATIVE_BIN;
-    if (explicit?.trim() && existsSync(explicit.trim())) {
+    if (explicit?.trim() && isNonJsExecutableCandidate(explicit.trim(), selfFilePath)) {
         return { command: explicit.trim(), prefixArgs: [] };
     }
     const umbrellaBin = env.SUPACLOUD_UMBRELLA_NATIVE_BIN?.trim();
-    if (umbrellaBin && existsSync(umbrellaBin)) {
+    if (umbrellaBin && isNonJsExecutableCandidate(umbrellaBin, selfFilePath)) {
         return { command: umbrellaBin, prefixArgs: [subRole] };
     }
 
-    const here = dirname(fileURLToPath(import.meta.url));
+    const here = dirname(selfFilePath);
     const localBin = resolve(here, `../bin/${dedicatedName}`);
-    if (existsSync(localBin)) return { command: localBin, prefixArgs: [] };
+    if (isNonJsExecutableCandidate(localBin, selfFilePath)) return { command: localBin, prefixArgs: [] };
 
     const repoRoot = resolve(here, "../../..");
     for (const candidate of [
         resolve(repoRoot, `crates/target/release/${dedicatedName}`),
         resolve(repoRoot, `crates/target/debug/${dedicatedName}`),
     ]) {
-        if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
+        if (isNonJsExecutableCandidate(candidate, selfFilePath)) return { command: candidate, prefixArgs: [] };
     }
     for (const multi of [
         resolve(repoRoot, "crates/target/release/supacloud-platformd"),
         resolve(repoRoot, "crates/target/debug/supacloud-platformd"),
     ]) {
-        if (existsSync(multi)) return { command: multi, prefixArgs: [subRole] };
+        if (isNonJsExecutableCandidate(multi, selfFilePath)) return { command: multi, prefixArgs: [subRole] };
     }
 
     const pathVar = env.PATH;
@@ -465,9 +544,9 @@ export function resolveNativeUmbrellaBinary(
         for (const dir of pathVar.split(delimiter)) {
             if (!dir) continue;
             const dedicatedPath = join(dir, dedicatedName);
-            if (existsSync(dedicatedPath)) return { command: dedicatedPath, prefixArgs: [] };
+            if (isNonJsExecutableCandidate(dedicatedPath, selfFilePath)) return { command: dedicatedPath, prefixArgs: [] };
             const multiPath = join(dir, "supacloud-platformd");
-            if (existsSync(multiPath)) return { command: multiPath, prefixArgs: [subRole] };
+            if (isNonJsExecutableCandidate(multiPath, selfFilePath)) return { command: multiPath, prefixArgs: [subRole] };
         }
     }
     return null;
@@ -476,9 +555,12 @@ export function resolveNativeUmbrellaBinary(
 async function dispatchSubcommand(target: Subcommand, forwardedArgs: string[]): Promise<void> {
     const nativeTarget = resolveNativeUmbrellaBinary(target, process.env, forwardedArgs);
     if (nativeTarget) {
+        const loopGuardEnv: NodeJS.ProcessEnv = target.bin === "supacloud-admin"
+            ? { ...process.env, SUPACLOUD_FROM_TS_ADMIN: "1" }
+            : { ...process.env, SUPACLOUD_FROM_TS_CLI: "1" };
         const childProcess = Bun.spawn([nativeTarget.command, ...nativeTarget.prefixArgs, ...forwardedArgs], {
             stdio: ["inherit", "inherit", "inherit"],
-            env: { ...process.env, SUPACLOUD_FROM_TS_CLI: "1" },
+            env: loopGuardEnv,
         });
         const exitCode = await childProcess.exited;
         process.exit(exitCode ?? 1);
@@ -516,6 +598,8 @@ async function run(args: string[]): Promise<void> {
             const exitCode = await childProcess.exited;
             process.exit(exitCode ?? 1);
         }
+        console.error(`❌ 宿主机运维子命令 '${subcommandName}' 需要安装原生二进制 supacloud-platformd（或宿主机脚本 /usr/local/bin/supacloudctl）。`);
+        process.exit(1);
     }
 
     const target = SUBCOMMANDS[subcommandName];

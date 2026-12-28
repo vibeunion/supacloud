@@ -1,6 +1,11 @@
 //! Private `0600` operator credential store, host inventory store, and production execution policy.
+//!
+//! Reads and writes unified TS-compatible `admin-credentials.json` and `admin-hosts.json` under
+//! `~/.config/supacloud` while maintaining read fallbacks to legacy `admin-auth.json` and
+//! legacy Rust host entries.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -10,18 +15,31 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub fn default_supacloud_config_dir() -> PathBuf {
-    for key in ["SUPACLOUD_ADMIN_HOME", "SUPACLOUD_CONFIG_DIR"] {
-        if let Ok(explicit) = std::env::var(key) {
-            let trimmed = explicit.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
-            }
+    if let Ok(explicit) = std::env::var("SUPACLOUD_CONFIG_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("supacloud");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".supacloud");
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".config").join("supacloud");
+        }
     }
-    PathBuf::from(".supacloud")
+    if let Ok(explicit) = std::env::var("SUPACLOUD_ADMIN_HOME") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from(".config").join("supacloud")
 }
 
 pub fn is_read_only_env() -> bool {
@@ -70,7 +88,7 @@ pub fn normalize_environment_name(raw: Option<&str>) -> Result<String, String> {
     }
 }
 
-fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+fn write_private_json_value(path: &Path, value: &Value) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid store path {}", path.display()))?;
@@ -116,23 +134,110 @@ pub struct AdminAuthStoreData {
     pub profiles: BTreeMap<String, AdminAuthProfile>,
 }
 
+fn parse_admin_auth_doc(val: &Value) -> Option<AdminAuthStoreData> {
+    let obj = val.as_object()?;
+    let active_env = obj
+        .get("defaultProfile")
+        .or_else(|| obj.get("active_env"))
+        .or_else(|| obj.get("activeEnv"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let raw_profiles = obj.get("profiles")?.as_object()?;
+    let mut profiles = BTreeMap::new();
+    for (k, v) in raw_profiles {
+        let api_url = v
+            .get("apiUrl")
+            .or_else(|| v.get("api_url"))
+            .and_then(Value::as_str)?
+            .trim_end_matches('/')
+            .to_owned();
+        let api_token = v
+            .get("apiToken")
+            .or_else(|| v.get("api_token"))
+            .or_else(|| v.get("token"))
+            .and_then(Value::as_str)?
+            .trim()
+            .to_owned();
+        if api_url.is_empty() || api_token.is_empty() {
+            continue;
+        }
+        let updated_at = v
+            .get("updatedAt")
+            .or_else(|| v.get("updated_at"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        profiles.insert(
+            k.clone(),
+            AdminAuthProfile {
+                api_url,
+                api_token,
+                updated_at,
+            },
+        );
+    }
+    Some(AdminAuthStoreData {
+        active_env,
+        profiles,
+    })
+}
+
 pub struct AdminAuthStore {
     path: PathBuf,
+    legacy_path: PathBuf,
 }
 
 impl AdminAuthStore {
     pub fn new(config_dir: &Path) -> Self {
         Self {
-            path: config_dir.join("admin-auth.json"),
+            path: config_dir.join("admin-credentials.json"),
+            legacy_path: config_dir.join("admin-auth.json"),
         }
     }
 
     pub fn load(&self) -> Result<AdminAuthStoreData, String> {
-        if !self.path.exists() {
-            return Ok(AdminAuthStoreData::default());
+        let mut candidates = vec![self.path.clone(), self.legacy_path.clone()];
+        if let Ok(legacy_home) = std::env::var("SUPACLOUD_ADMIN_HOME") {
+            let lh = PathBuf::from(legacy_home.trim());
+            if lh != self.path.parent().unwrap_or(Path::new("")) {
+                candidates.push(lh.join("admin-auth.json"));
+            }
         }
-        let raw = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).map_err(|e| format!("corrupt admin auth store: {e}"))
+        for cand in candidates {
+            if !cand.exists() {
+                continue;
+            }
+            let raw = fs::read_to_string(&cand).map_err(|e| e.to_string())?;
+            let val: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("corrupt admin auth store: {e}"))?;
+            if let Some(parsed) = parse_admin_auth_doc(&val) {
+                return Ok(parsed);
+            }
+        }
+        Ok(AdminAuthStoreData::default())
+    }
+
+    fn persist(&self, data: &AdminAuthStoreData) -> Result<(), String> {
+        let mut profiles_obj = serde_json::Map::new();
+        for (env_name, prof) in &data.profiles {
+            profiles_obj.insert(
+                env_name.clone(),
+                json!({
+                    "apiUrl": prof.api_url,
+                    "apiToken": prof.api_token,
+                    "scope": "admin",
+                    "environment": env_name,
+                    "updatedAt": prof.updated_at,
+                }),
+            );
+        }
+        let mut root = serde_json::Map::new();
+        root.insert("version".to_owned(), Value::from(1));
+        if let Some(ref active) = data.active_env {
+            root.insert("defaultProfile".to_owned(), Value::String(active.clone()));
+        }
+        root.insert("profiles".to_owned(), Value::Object(profiles_obj));
+        write_private_json_value(&self.path, &Value::Object(root))
     }
 
     pub fn save_profile(&self, env_name: &str, api_url: &str, token: &str) -> Result<(), String> {
@@ -154,7 +259,7 @@ impl AdminAuthStore {
                 updated_at: jiff::Timestamp::now().to_string(),
             },
         );
-        write_private_json(&self.path, &data)
+        self.persist(&data)
     }
 
     pub fn remove_profile(&self, env_name: &str) -> Result<bool, String> {
@@ -164,14 +269,22 @@ impl AdminAuthStore {
         if data.active_env.as_deref() == Some(env_norm.as_str()) {
             data.active_env = data.profiles.keys().next().cloned();
         }
-        write_private_json(&self.path, &data)?;
+        self.persist(&data)?;
         Ok(existed)
+    }
+
+    pub fn clear_all(&self) -> Result<bool, String> {
+        let data = self.load()?;
+        let had_any = !data.profiles.is_empty();
+        self.persist(&AdminAuthStoreData::default())?;
+        Ok(had_any)
     }
 
     pub fn resolve_credentials(
         &self,
         requested_env: Option<&str>,
     ) -> Result<Option<(String, AdminAuthProfile)>, String> {
+        // Explicitly reject SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY for platform admin operations.
         if let (Some(url), Ok(tok)) = (
             resolve_api_url_from_env(),
             std::env::var("SUPACLOUD_API_TOKEN"),
@@ -222,6 +335,62 @@ pub struct AdminHostStoreData {
     pub hosts: BTreeMap<String, AdminHostEntry>,
 }
 
+fn parse_admin_hosts_doc(val: &Value) -> Option<AdminHostStoreData> {
+    let obj = val.as_object()?;
+    let active_host = obj
+        .get("defaultHost")
+        .or_else(|| obj.get("active_host"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let raw_hosts = obj.get("hosts")?.as_object()?;
+    let mut hosts = BTreeMap::new();
+    for (alias, entry) in raw_hosts {
+        let hostname = entry
+            .get("host")
+            .or_else(|| entry.get("hostname"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)?;
+        let user = entry
+            .get("sshUser")
+            .or_else(|| entry.get("user"))
+            .and_then(Value::as_str)
+            .unwrap_or("root")
+            .to_owned();
+        let port = entry
+            .get("sshPort")
+            .or_else(|| entry.get("port"))
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(22);
+        let ssh_host_fingerprint = entry
+            .get("sshHostFingerprint")
+            .or_else(|| entry.get("ssh_host_fingerprint"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let identity_file = entry
+            .get("sshKey")
+            .or_else(|| entry.get("identity_file"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        hosts.insert(
+            alias.clone(),
+            AdminHostEntry {
+                alias: alias.clone(),
+                hostname,
+                port,
+                user,
+                ssh_host_fingerprint,
+                identity_file,
+            },
+        );
+    }
+    Some(AdminHostStoreData { active_host, hosts })
+}
+
 pub struct AdminHostStore {
     path: PathBuf,
 }
@@ -234,11 +403,54 @@ impl AdminHostStore {
     }
 
     pub fn load(&self) -> Result<AdminHostStoreData, String> {
-        if !self.path.exists() {
-            return Ok(AdminHostStoreData::default());
+        let mut candidates = vec![self.path.clone()];
+        if let Ok(legacy_home) = std::env::var("SUPACLOUD_ADMIN_HOME") {
+            let p = PathBuf::from(legacy_home.trim()).join("admin-hosts.json");
+            if p != self.path {
+                candidates.push(p);
+            }
         }
-        let raw = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).map_err(|e| format!("corrupt admin host store: {e}"))
+        for cand in candidates {
+            if !cand.exists() {
+                continue;
+            }
+            let raw = fs::read_to_string(&cand).map_err(|e| e.to_string())?;
+            let val: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("corrupt admin host store: {e}"))?;
+            if let Some(parsed) = parse_admin_hosts_doc(&val) {
+                return Ok(parsed);
+            }
+        }
+        Ok(AdminHostStoreData::default())
+    }
+
+    fn persist(&self, data: &AdminHostStoreData) -> Result<(), String> {
+        let mut hosts_obj = serde_json::Map::new();
+        for (alias, entry) in &data.hosts {
+            let mut h = serde_json::Map::new();
+            h.insert("host".to_owned(), Value::String(entry.hostname.clone()));
+            h.insert("sshUser".to_owned(), Value::String(entry.user.clone()));
+            h.insert("sshPort".to_owned(), Value::from(entry.port));
+            if let Some(ref key) = entry.identity_file {
+                h.insert("sshKey".to_owned(), Value::String(key.clone()));
+            }
+            h.insert(
+                "sshHostFingerprint".to_owned(),
+                Value::String(entry.ssh_host_fingerprint.clone()),
+            );
+            h.insert(
+                "updatedAt".to_owned(),
+                Value::String(jiff::Timestamp::now().to_string()),
+            );
+            hosts_obj.insert(alias.clone(), Value::Object(h));
+        }
+        let mut root = serde_json::Map::new();
+        root.insert("version".to_owned(), Value::from(1));
+        if let Some(ref active) = data.active_host {
+            root.insert("defaultHost".to_owned(), Value::String(active.clone()));
+        }
+        root.insert("hosts".to_owned(), Value::Object(hosts_obj));
+        write_private_json_value(&self.path, &Value::Object(root))
     }
 
     pub fn upsert_host(&self, entry: AdminHostEntry) -> Result<(), String> {
@@ -248,7 +460,7 @@ impl AdminHostStore {
             data.active_host = Some(entry.alias.clone());
         }
         data.hosts.insert(entry.alias.clone(), entry);
-        write_private_json(&self.path, &data)
+        self.persist(&data)
     }
 
     pub fn set_active(&self, alias: &str) -> Result<(), String> {
@@ -257,7 +469,7 @@ impl AdminHostStore {
             return Err(format!("unknown host alias '{alias}'"));
         }
         data.active_host = Some(alias.to_owned());
-        write_private_json(&self.path, &data)
+        self.persist(&data)
     }
 
     pub fn remove_host(&self, alias: &str) -> Result<bool, String> {
@@ -266,7 +478,7 @@ impl AdminHostStore {
         if data.active_host.as_deref() == Some(alias) {
             data.active_host = data.hosts.keys().next().cloned();
         }
-        write_private_json(&self.path, &data)?;
+        self.persist(&data)?;
         Ok(removed)
     }
 
@@ -360,7 +572,12 @@ pub fn authorize_admin_execution_with_read_only(
                         "destructive production operation missing target identifier".to_owned()
                     );
                 };
-                if confirmed_target != Some(expected) {
+                let matched = confirmed_target.is_some_and(|c| {
+                    c == expected
+                        || c == format!("platform:{expected}")
+                        || c == format!("host:{expected}")
+                });
+                if !matched {
                     return Err(format!(
                         "destructive production operation requires --confirm-target {expected}"
                     ));

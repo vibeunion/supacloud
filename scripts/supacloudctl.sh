@@ -8,12 +8,17 @@
 
 set -euo pipefail
 
-if [[ "${SUPACLOUD_PREFER_RUST_OPS:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" ]]; then
-  for _sc_bin in "${SUPACLOUD_PLATFORMD_BIN:-}" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
-    if [[ -n "$_sc_bin" && -x "$_sc_bin" ]]; then
-      exec "$_sc_bin" supacloudctl "$@"
-    fi
-  done
+if [[ "${SUPACLOUD_PREFER_RUST_OPS:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" && "${SUPACLOUD_FROM_RUST_CTL:-0}" != "1" ]]; then
+  case "${1:-}" in
+    install|upgrade) ;;
+    *)
+      for _sc_bin in "${SUPACLOUD_PLATFORMD_BIN:-}" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
+        if [[ -n "$_sc_bin" && -x "$_sc_bin" ]]; then
+          exec "$_sc_bin" supacloudctl "$@"
+        fi
+      done
+      ;;
+  esac
 fi
 
 SC_RELEASES_ROOT="${SUPACLOUD_RELEASES_ROOT:-/opt/supacloud}"

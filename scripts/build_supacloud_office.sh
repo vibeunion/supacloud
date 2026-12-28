@@ -17,7 +17,7 @@ source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
 
 TARGET="${SUPACLOUD_OFFICE_TARGET:-}"
 echo "=> Building supacloud-office-converter..."
-supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
+supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --bin supacloud-office-converter
 
 TARGET_BIN="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-office-converter")"
 if [[ ! -f "$TARGET_BIN" ]]; then

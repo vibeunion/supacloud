@@ -2,45 +2,41 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT_FILE="${SCRIPT_DIR}/tools/openxml-helper/SupaCloud.OpenXmlHelper.csproj"
+CRATE_DIR="${SCRIPT_DIR}/crates/office-converter"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
 
 mkdir -p "$OUT_DIR"
 
-if ! command -v dotnet >/dev/null 2>&1; then
-    echo "dotnet (.NET 10 SDK) is required only for local source builds of supacloud-openxml-helper." >&2
-    echo "For zero-.NET environments, install a prebuilt CI artifact with PREBUILT_BIN=/path/to/bin scripts/install_supacloud_openxml.sh." >&2
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo is required only for local source builds of supacloud-openxml-helper." >&2
+    echo "For zero-toolchain environments, install a prebuilt CI artifact with PREBUILT_BIN=/path/to/bin scripts/install_supacloud_openxml.sh." >&2
     exit 1
 fi
 
-detect_rid() {
-    local os arch
-    os="$(uname -s)"
-    arch="$(uname -m)"
-    case "${os}:${arch}" in
-        Linux:x86_64)   echo "linux-x64" ;;
-        Linux:aarch64|Linux:arm64) echo "linux-arm64" ;;
-        Darwin:arm64)   echo "osx-arm64" ;;
-        Darwin:x86_64)  echo "osx-x64" ;;
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
+
+TARGET="${SUPACLOUD_OPENXML_TARGET:-}"
+if [[ -z "$TARGET" && -n "${RID:-}" ]]; then
+    case "${RID}" in
+        linux-x64) TARGET="x86_64-unknown-linux-musl" ;;
+        linux-arm64) TARGET="aarch64-unknown-linux-musl" ;;
+        osx-arm64|osx-x64) TARGET="" ;;
         *)
-            echo "unsupported platform ${os}/${arch}; set RID explicitly" >&2
-            return 1
+            echo "unsupported RID '${RID}'; set SUPACLOUD_OPENXML_TARGET explicitly" >&2
+            exit 1
             ;;
     esac
-}
+fi
 
-TARGET_RID="${RID:-$(detect_rid)}"
-PUBLISH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/supacloud-openxml-publish-XXXXXX")"
-trap 'rm -rf "$PUBLISH_DIR"' EXIT
+echo "=> Building supacloud-openxml-helper (pure Rust)..."
+supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --bin supacloud-openxml-helper
 
-echo "=> Building supacloud-openxml-helper (${TARGET_RID}, Native AOT)..."
-dotnet publish "$PROJECT_FILE" \
-    -c Release \
-    -r "$TARGET_RID" \
-    /p:PublishAot=true \
-    -o "$PUBLISH_DIR"
+TARGET_BIN="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-openxml-helper")"
+if [[ ! -f "$TARGET_BIN" ]]; then
+    echo "Build output not found at ${TARGET_BIN}" >&2
+    exit 1
+fi
 
-install -m 0755 \
-    "${PUBLISH_DIR}/supacloud-openxml-helper" \
-    "${OUT_DIR}/supacloud-openxml-helper"
+install -m 0755 "$TARGET_BIN" "${OUT_DIR}/supacloud-openxml-helper"
 echo "=> Successfully built: ${OUT_DIR}/supacloud-openxml-helper"

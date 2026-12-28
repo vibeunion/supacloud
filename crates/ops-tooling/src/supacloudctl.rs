@@ -292,6 +292,23 @@ pub fn set_addon_enabled(
 }
 
 pub fn detect_database_mode(config_dir: &Path) -> String {
+    let install_env_path = config_dir.join("install.env");
+    if let Ok(raw) = fs::read_to_string(install_env_path) {
+        for line in raw.lines() {
+            if let Some(val) = line.trim().strip_prefix("SUPACLOUD_DEPLOYMENT_PROFILE=") {
+                let cleaned = val.trim().trim_matches('"').trim_matches('\'');
+                if cleaned == "external" {
+                    return "external".to_owned();
+                }
+            }
+            if let Some(val) = line.trim().strip_prefix("SUPACLOUD_DB_MODE=") {
+                let cleaned = val.trim().trim_matches('"').trim_matches('\'');
+                if !cleaned.is_empty() {
+                    return cleaned.to_owned();
+                }
+            }
+        }
+    }
     let env_path = config_dir.join("management-api.env");
     if let Ok(raw) = fs::read_to_string(env_path) {
         for line in raw.lines() {
@@ -310,6 +327,56 @@ pub fn detect_database_mode(config_dir: &Path) -> String {
         }
     }
     "bundled".to_owned()
+}
+
+fn find_supacloudctl_shell_script(paths: &SupacloudCtlPaths) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(explicit) = std::env::var("SUPACLOUD_CTL_SH") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("supacloudctl.sh"));
+            candidates.push(parent.join("../share/supacloud/supacloudctl.sh"));
+            candidates.push(parent.join("../../../scripts/supacloudctl.sh"));
+        }
+    }
+    candidates.push(paths.releases_root.join("current/bin/supacloudctl"));
+    candidates.push(PathBuf::from("/usr/local/bin/supacloudctl"));
+    candidates.push(PathBuf::from("scripts/supacloudctl.sh"));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn delegate_to_supacloudctl_sh(
+    paths: &SupacloudCtlPaths,
+    args: &[String],
+) -> Result<(), (i32, String)> {
+    let Some(script) = find_supacloudctl_shell_script(paths) else {
+        return Err((
+            1,
+            format!(
+                "subcommand '{}' requires scripts/supacloudctl.sh (set SUPACLOUD_CTL_SH to override)",
+                args.first().map(String::as_str).unwrap_or("unknown")
+            ),
+        ));
+    };
+    let status = std::process::Command::new("bash")
+        .arg(&script)
+        .args(args)
+        .env("SUPACLOUD_FROM_RUST_CTL", "1")
+        .status()
+        .map_err(|e| (1, format!("failed to execute {}: {e}", script.display())))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err((
+            status.code().unwrap_or(1),
+            format!("{} exited with status {}", script.display(), status),
+        ))
+    }
 }
 
 pub fn probe_postgres_tcp_reachability(
@@ -346,7 +413,7 @@ pub fn run_supacloudctl_cli(args: &[String]) -> Result<(), (i32, String)> {
     match sub {
         "help" | "--help" | "-h" => {
             println!(
-                "SupaCloud Air-Gapped Offline Lifecycle CLI (supacloudctl / sc)\n\nCommands:\n  status [--json]\n  preflight [--db-mode <bundled|external>] [--json]\n  test-db [--database-url <url> | --db-host <host> --db-port <port>]\n  addon <list|enable|disable> [addon-id]\n  rollback [--to <release-id>]\n  cleanup [--keep <N>] [--dry-run]"
+                "SupaCloud Air-Gapped Offline Lifecycle CLI (supacloudctl / sc)\n\nCommands:\n  status [--json]\n  preflight [--db-mode <bundled|external>] [--json]\n  doctor [--json]\n  install [options] (delegated to supacloudctl.sh)\n  upgrade [options] (delegated to supacloudctl.sh)\n  test-db [--database-url <url> | --db-host <host> --db-port <port>]\n  addon <list|install|enable|disable> [addon-id|archive]\n  switch [--to] <release-id>\n  rollback [--to <release-id>]\n  cleanup [--keep <N>] [--dry-run]"
             );
             Ok(())
         }
@@ -371,6 +438,32 @@ pub fn run_supacloudctl_cli(args: &[String]) -> Result<(), (i32, String)> {
             }
             Ok(())
         }
+        "doctor" => {
+            let st = collect_status(&paths);
+            let ok = st.os.supported_airgap;
+            let report = serde_json::json!({
+                "ok": ok,
+                "active_release": st.active_release,
+                "systemd_unit_installed": st.systemd_unit_installed,
+                "retained_releases": st.retained_releases.len(),
+                "database_mode": st.database_mode,
+                "os": st.os,
+                "addons_installed": st.addons.len(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| (1, e.to_string()))?
+            );
+            if ok {
+                Ok(())
+            } else {
+                Err((
+                    1,
+                    "host OS failed air-gapped baseline doctor check".to_owned(),
+                ))
+            }
+        }
+        "install" | "upgrade" => delegate_to_supacloudctl_sh(&paths, args),
         "preflight" => {
             let os = detect_host_os_profile();
             let mut db_mode = "bundled".to_owned();
@@ -454,6 +547,32 @@ pub fn run_supacloudctl_cli(args: &[String]) -> Result<(), (i32, String)> {
             println!("{{\"ok\":true,\"host\":\"{host}\",\"port\":{port}}}");
             Ok(())
         }
+        "switch" => {
+            let mut target: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--to" {
+                    target = args.get(i + 1).cloned();
+                    i += 2;
+                    continue;
+                } else if !args[i].starts_with('-') && target.is_none() {
+                    target = Some(args[i].clone());
+                }
+                i += 1;
+            }
+            let Some(target_rel) = target else {
+                return Err((
+                    2,
+                    "usage: supacloudctl switch [--to] <release-id>".to_owned(),
+                ));
+            };
+            let switched = atomic_switch_release(&paths, &target_rel).map_err(|e| (1, e))?;
+            println!(
+                "{{\"ok\":true,\"switched_to\":\"{target_rel}\",\"path\":\"{}\"}}",
+                switched.display()
+            );
+            Ok(())
+        }
         "rollback" => {
             let mut target: Option<String> = None;
             let mut i = 1;
@@ -530,6 +649,7 @@ pub fn run_supacloudctl_cli(args: &[String]) -> Result<(), (i32, String)> {
                     );
                     Ok(())
                 }
+                "install" => delegate_to_supacloudctl_sh(&paths, args),
                 "enable" | "disable" => {
                     let Some(addon_id) = args.get(2) else {
                         return Err((2, format!("usage: supacloudctl addon {action} <addon-id>")));
@@ -602,5 +722,17 @@ mod tests {
             list_retained_releases(&paths.releases_dir()),
             vec!["0.170.0".to_owned(), "0.171.0".to_owned()]
         );
+    }
+
+    #[test]
+    fn detects_external_database_mode_from_install_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(detect_database_mode(tmp.path()), "bundled");
+        fs::write(
+            tmp.path().join("install.env"),
+            "SUPACLOUD_DEPLOYMENT_PROFILE=\"external\"\n",
+        )
+        .unwrap();
+        assert_eq!(detect_database_mode(tmp.path()), "external");
     }
 }

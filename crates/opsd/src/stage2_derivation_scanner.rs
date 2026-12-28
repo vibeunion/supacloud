@@ -1,735 +1,624 @@
-const REGEX_PRECEDING_KEYWORDS: &[&str] = &[
-    "return",
-    "throw",
-    "case",
-    "delete",
-    "void",
-    "typeof",
-    "instanceof",
-    "in",
-    "of",
-    "new",
-    "yield",
-    "await",
-    "else",
-    "do",
-];
+//! AST-grade Stage-2 zero-eval, zero-Elysia, and `pureAot` fallback verifier powered by
+//! `oxc_parser` + `oxc_ast_visit` (`#![forbid(unsafe_code)]`).
+//!
+//! Replaces hand-rolled regex/lexical masking with full ECMAScript + TypeScript AST traversal
+//! so `bundle/index.js` and type-preserving `bundle/index.aot.ts` are verified fail-closed.
 
-fn try_mask_regex_literal(
-    source: &str,
-    slash_idx: usize,
-    mask_literals: bool,
-) -> Option<(usize, String)> {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut j = slash_idx + 1;
-    let mut in_char_class = false;
-    while j < len {
-        let b = bytes[j];
-        if b == b'\n' || b == b'\r' {
-            return None;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    BindingPattern, CallExpression, ComputedMemberExpression, ExportAllDeclaration,
+    ExportFromDeclaration, Expression, ImportDeclaration, ImportExpression, MemberExpression,
+    NewExpression, ObjectPropertyKind, PropertyKey, VariableDeclarator,
+};
+use oxc_ast_visit::{walk, Visit};
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+use std::collections::BTreeSet;
+
+const GLOBAL_RECEIVERS: &[&str] = &["globalThis", "global", "window", "self"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroEvalViolationCode {
+    DynamicFunctionConstructor,
+    DirectEvalCall,
+    VmCodegenImport,
+    DynamicImport,
+    NativeAddonLoad,
+    ExternalPackageImport,
+    ElysiaRuntimeAdapter,
+}
+
+impl ZeroEvalViolationCode {
+    #[allow(dead_code)]
+    pub fn as_ts_code(self) -> &'static str {
+        match self {
+            Self::DynamicFunctionConstructor => "DYNAMIC_FUNCTION_CONSTRUCTOR",
+            Self::DirectEvalCall => "DIRECT_EVAL_CALL",
+            Self::VmCodegenImport => "VM_CODEGEN_IMPORT",
+            Self::DynamicImport => "DYNAMIC_IMPORT",
+            Self::NativeAddonLoad => "NATIVE_ADDON_LOAD",
+            Self::ExternalPackageImport => "EXTERNAL_PACKAGE_IMPORT",
+            Self::ElysiaRuntimeAdapter => "ELYSIA_RUNTIME_ADAPTER",
         }
-        if b == b'\\' {
-            j += 1;
-            if j >= len || bytes[j] == b'\n' || bytes[j] == b'\r' {
-                return None;
-            }
-            let escaped = source[j..].chars().next()?;
-            j += escaped.len_utf8();
-            continue;
-        }
-        if b == b'[' {
-            in_char_class = true;
-            j += 1;
-            continue;
-        }
-        if b == b']' {
-            in_char_class = false;
-            j += 1;
-            continue;
-        }
-        if b == b'/' && !in_char_class {
-            let mut end = j + 1;
-            while end < len && bytes[end].is_ascii_alphabetic() {
-                end += 1;
-            }
-            if !mask_literals {
-                return Some((end, source[slash_idx..end].to_owned()));
-            }
-            let body_len = (j - slash_idx - 1).max(1);
-            let flags = std::str::from_utf8(&bytes[j + 1..end]).unwrap_or("");
-            return Some((end, format!("/{}/{flags}", " ".repeat(body_len))));
-        }
-        let ch = source[j..].chars().next()?;
-        j += ch.len_utf8();
     }
-    None
-}
 
-fn scan_js_lexically(source: &str, mask_literals: bool) -> String {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut template_brace_depths: Vec<usize> = Vec::new();
-    let mut brace_depth: usize = 0;
-    let mut prev_token = String::new();
-    let mut prev_word = String::new();
-    let mut i = 0;
-
-    let can_start_regex = |prev_tok: &str, prev_w: &str| -> bool {
-        if prev_tok.is_empty() {
-            return true;
+    pub fn stage2_error_code(self) -> &'static str {
+        match self {
+            Self::ElysiaRuntimeAdapter => "APPLICATION_DELIVERY_TIER_ELYSIA_FORBIDDEN",
+            _ => "APPLICATION_DELIVERY_TIER_ZERO_EVAL_REJECTED",
         }
-        if !prev_w.is_empty() {
-            return REGEX_PRECEDING_KEYWORDS.contains(&prev_w);
-        }
-        if prev_tok == "++" || prev_tok == "--" {
-            return false;
-        }
-        prev_tok.len() == 1 && "([{:;,=?!&|^~<>+-*%".contains(prev_tok)
-    };
-
-    let consume_template_body = |idx: &mut usize,
-                                 out_buf: &mut String,
-                                 prev_tok: &mut String,
-                                 prev_w: &mut String,
-                                 depths: &mut Vec<usize>,
-                                 b_depth: &mut usize| {
-        while *idx < len {
-            let c = bytes[*idx];
-            if c == b'\\' {
-                *idx += 1;
-                if *idx < len {
-                    let escaped = source[*idx..].chars().next().unwrap_or(' ');
-                    if mask_literals {
-                        out_buf.push(' ');
-                        out_buf.push(if escaped == '\n' { '\n' } else { ' ' });
-                    } else {
-                        out_buf.push('\\');
-                        out_buf.push(escaped);
-                    }
-                    *idx += escaped.len_utf8();
-                } else if mask_literals {
-                    out_buf.push(' ');
-                } else {
-                    out_buf.push('\\');
-                }
-                continue;
-            }
-            if c == b'`' {
-                out_buf.push('`');
-                *prev_tok = "`".to_owned();
-                prev_w.clear();
-                *idx += 1;
-                return;
-            }
-            if c == b'$' && bytes.get(*idx + 1) == Some(&b'{') {
-                out_buf.push_str("${");
-                *prev_tok = "{".to_owned();
-                prev_w.clear();
-                *idx += 2;
-                depths.push(*b_depth);
-                *b_depth += 1;
-                return;
-            }
-            let ch = source[*idx..].chars().next().unwrap_or(' ');
-            if mask_literals {
-                out_buf.push(if ch == '\n' { '\n' } else { ' ' });
-            } else {
-                out_buf.push(ch);
-            }
-            *idx += ch.len_utf8();
-        }
-    };
-
-    while i < len {
-        let ch_b = bytes[i];
-        let next_b = bytes.get(i + 1).copied();
-
-        if ch_b == b'/' && next_b == Some(b'/') {
-            out.push_str("  ");
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                let c = source[i..].chars().next().unwrap_or(' ');
-                out.push(' ');
-                i += c.len_utf8();
-            }
-            continue;
-        }
-        if ch_b == b'/' && next_b == Some(b'*') {
-            out.push_str("  ");
-            i += 2;
-            while i < len && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                    i += 1;
-                } else {
-                    let c = source[i..].chars().next().unwrap_or(' ');
-                    out.push(' ');
-                    i += c.len_utf8();
-                }
-            }
-            if i < len {
-                out.push_str("  ");
-                i += 2;
-            }
-            continue;
-        }
-        if ch_b == b'/'
-            && next_b != Some(b'/')
-            && next_b != Some(b'*')
-            && can_start_regex(&prev_token, &prev_word)
-        {
-            if let Some((next_idx, scanned)) = try_mask_regex_literal(source, i, mask_literals) {
-                out.push_str(&scanned);
-                prev_token = "/".to_owned();
-                prev_word.clear();
-                i = next_idx;
-                continue;
-            }
-        }
-        if ch_b == b'"' || ch_b == b'\'' {
-            let quote = ch_b as char;
-            out.push(quote);
-            i += 1;
-            while i < len {
-                let cur = bytes[i];
-                if cur == b'\\' {
-                    i += 1;
-                    if i < len {
-                        let escaped = source[i..].chars().next().unwrap_or(' ');
-                        if mask_literals {
-                            out.push(' ');
-                            out.push(if escaped == '\n' { '\n' } else { ' ' });
-                        } else {
-                            out.push('\\');
-                            out.push(escaped);
-                        }
-                        i += escaped.len_utf8();
-                    } else if mask_literals {
-                        out.push(' ');
-                    } else {
-                        out.push('\\');
-                    }
-                    continue;
-                }
-                if cur == ch_b {
-                    out.push(quote);
-                    i += 1;
-                    break;
-                }
-                let c = source[i..].chars().next().unwrap_or(' ');
-                if mask_literals {
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                } else {
-                    out.push(c);
-                }
-                i += c.len_utf8();
-            }
-            prev_token = quote.to_string();
-            prev_word.clear();
-            continue;
-        }
-        if ch_b == b'`' {
-            out.push('`');
-            i += 1;
-            consume_template_body(
-                &mut i,
-                &mut out,
-                &mut prev_token,
-                &mut prev_word,
-                &mut template_brace_depths,
-                &mut brace_depth,
-            );
-            continue;
-        }
-        if ch_b == b'{' {
-            brace_depth += 1;
-            out.push('{');
-            prev_token = "{".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b == b'}' {
-            brace_depth = brace_depth.saturating_sub(1);
-            if template_brace_depths.last().copied() == Some(brace_depth) {
-                template_brace_depths.pop();
-                out.push('}');
-                i += 1;
-                consume_template_body(
-                    &mut i,
-                    &mut out,
-                    &mut prev_token,
-                    &mut prev_word,
-                    &mut template_brace_depths,
-                    &mut brace_depth,
-                );
-                continue;
-            }
-            out.push('}');
-            prev_token = "}".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_whitespace() {
-            out.push(ch_b as char);
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_alphabetic() || ch_b == b'_' || ch_b == b'$' {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
-                i += 1;
-            }
-            let word = &source[start..i];
-            out.push_str(word);
-            prev_token = "id".to_owned();
-            prev_word = word.to_owned();
-            continue;
-        }
-        if (ch_b == b'+' && next_b == Some(b'+')) || (ch_b == b'-' && next_b == Some(b'-')) {
-            let op = &source[i..i + 2];
-            out.push_str(op);
-            prev_token = op.to_owned();
-            prev_word.clear();
-            i += 2;
-            continue;
-        }
-        let ch = source[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        prev_token = ch.to_string();
-        prev_word.clear();
-        i += ch.len_utf8();
     }
-    out
 }
 
-/// Strips JS comments without masking string literals so static import/require specifiers can be inspected.
-#[allow(dead_code)]
-pub(crate) fn strip_js_comments_preserving_strings(source: &str) -> String {
-    scan_js_lexically(source, false)
+#[derive(Debug, Clone, Copy)]
+pub struct ZeroEvalVerifyOptions {
+    pub disallow_eval: bool,
+    pub disallow_dynamic_import: bool,
+    pub disallow_native_addons: bool,
+    pub require_self_contained: bool,
+    pub disallow_elysia_adapter: bool,
 }
 
-/// Masks comments, regex literal bodies, and non-interpolated string characters with spaces
-/// while keeping `${...}` template expression payloads unmasked.
-pub(crate) fn strip_js_comments_and_string_payloads(source: &str) -> String {
-    scan_js_lexically(source, true)
+impl Default for ZeroEvalVerifyOptions {
+    fn default() -> Self {
+        Self {
+            disallow_eval: true,
+            disallow_dynamic_import: true,
+            disallow_native_addons: true,
+            require_self_contained: true,
+            disallow_elysia_adapter: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum JsLexToken {
-    Ident(String),
-    StringLit(String),
-    Punct(char),
+pub struct VerifiedZeroEvalBundleSummary {
+    pub runtime_imports: Vec<String>,
 }
 
-fn unescape_simple_js_string(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                match next {
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    '\\' | '\'' | '"' | '`' => out.push(next),
-                    other => out.push(other),
-                }
-            }
-        } else {
-            out.push(c);
+pub fn is_allowed_runtime_builtin(specifier: &str) -> bool {
+    if specifier == "bun" || specifier.starts_with("bun:") {
+        return true;
+    }
+    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
+    matches!(
+        bare,
+        "assert"
+            | "assert/strict"
+            | "async_hooks"
+            | "buffer"
+            | "child_process"
+            | "cluster"
+            | "console"
+            | "constants"
+            | "crypto"
+            | "dgram"
+            | "diagnostics_channel"
+            | "dns"
+            | "dns/promises"
+            | "domain"
+            | "events"
+            | "fs"
+            | "fs/promises"
+            | "http"
+            | "http2"
+            | "https"
+            | "inspector"
+            | "inspector/promises"
+            | "module"
+            | "net"
+            | "os"
+            | "path"
+            | "path/posix"
+            | "path/win32"
+            | "perf_hooks"
+            | "process"
+            | "punycode"
+            | "querystring"
+            | "readline"
+            | "readline/promises"
+            | "repl"
+            | "stream"
+            | "stream/consumers"
+            | "stream/promises"
+            | "stream/web"
+            | "string_decoder"
+            | "sys"
+            | "test"
+            | "timers"
+            | "timers/promises"
+            | "tls"
+            | "trace_events"
+            | "tty"
+            | "url"
+            | "util"
+            | "util/types"
+            | "v8"
+            | "wasi"
+            | "worker_threads"
+            | "zlib"
+    )
+}
+
+fn unwrap_expr<'a>(mut expr: &'a Expression<'a>) -> &'a Expression<'a> {
+    loop {
+        match expr {
+            Expression::ParenthesizedExpression(p) => expr = &p.expression,
+            Expression::TSAsExpression(a) => expr = &a.expression,
+            Expression::TSSatisfiesExpression(s) => expr = &s.expression,
+            Expression::TSNonNullExpression(n) => expr = &n.expression,
+            Expression::ChainExpression(c) => match &c.expression {
+                oxc_ast::ast::ChainElement::TSNonNullExpression(n) => expr = &n.expression,
+                _ => return expr,
+            },
+            _ => return expr,
         }
     }
-    out
 }
 
-/// Tokenizes JS/TS source into identifiers, string literals, and single-char punctuators while
-/// skipping comments and regex literals and descending into `${...}` template interpolations.
-pub(crate) fn tokenize_js_lexically(source: &str) -> Vec<JsLexToken> {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut tokens = Vec::new();
-    let mut template_brace_depths: Vec<usize> = Vec::new();
-    let mut brace_depth: usize = 0;
-    let mut prev_token = String::new();
-    let mut prev_word = String::new();
-    let mut i = 0;
-
-    let can_start_regex = |prev_tok: &str, prev_w: &str| -> bool {
-        if prev_tok.is_empty() {
-            return true;
+fn static_string_value<'a>(expr: &'a Expression<'a>) -> Option<&'a str> {
+    match unwrap_expr(expr) {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+            t.quasis[0].value.cooked.as_ref().and_then(|c| c.as_str())
         }
-        if !prev_w.is_empty() {
-            return REGEX_PRECEDING_KEYWORDS.contains(&prev_w);
-        }
-        if prev_tok == "++" || prev_tok == "--" {
-            return false;
-        }
-        prev_tok.len() == 1 && "([{:;,=?!&|^~<>+-*%".contains(prev_tok)
-    };
-
-    let consume_template_chunk = |idx: &mut usize,
-                                  toks: &mut Vec<JsLexToken>,
-                                  prev_tok: &mut String,
-                                  prev_w: &mut String,
-                                  depths: &mut Vec<usize>,
-                                  b_depth: &mut usize| {
-        while *idx < len {
-            let c = bytes[*idx];
-            if c == b'\\' {
-                *idx += 1;
-                if *idx < len {
-                    let escaped = source[*idx..].chars().next().unwrap_or(' ');
-                    *idx += escaped.len_utf8();
-                }
-                continue;
-            }
-            if c == b'`' {
-                toks.push(JsLexToken::Punct('`'));
-                *prev_tok = "`".to_owned();
-                prev_w.clear();
-                *idx += 1;
-                return;
-            }
-            if c == b'$' && bytes.get(*idx + 1) == Some(&b'{') {
-                toks.push(JsLexToken::Punct('{'));
-                *prev_tok = "{".to_owned();
-                prev_w.clear();
-                *idx += 2;
-                depths.push(*b_depth);
-                *b_depth += 1;
-                return;
-            }
-            let ch = source[*idx..].chars().next().unwrap_or(' ');
-            *idx += ch.len_utf8();
-        }
-    };
-
-    while i < len {
-        let ch_b = bytes[i];
-        let next_b = bytes.get(i + 1).copied();
-
-        if ch_b == b'/' && next_b == Some(b'/') {
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if ch_b == b'/' && next_b == Some(b'*') {
-            i += 2;
-            while i < len && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                i += 1;
-            }
-            if i < len {
-                i += 2;
-            }
-            continue;
-        }
-        if ch_b == b'/'
-            && next_b != Some(b'/')
-            && next_b != Some(b'*')
-            && can_start_regex(&prev_token, &prev_word)
-        {
-            if let Some((next_idx, _)) = try_mask_regex_literal(source, i, true) {
-                tokens.push(JsLexToken::Punct('/'));
-                prev_token = "/".to_owned();
-                prev_word.clear();
-                i = next_idx;
-                continue;
-            }
-        }
-        if ch_b == b'"' || ch_b == b'\'' {
-            let quote = ch_b;
-            i += 1;
-            let start = i;
-            let mut end = i;
-            while i < len {
-                let cur = bytes[i];
-                if cur == b'\\' {
-                    i += 1;
-                    if i < len {
-                        let escaped = source[i..].chars().next().unwrap_or(' ');
-                        i += escaped.len_utf8();
-                    }
-                    end = i;
-                    continue;
-                }
-                if cur == quote {
-                    end = i;
-                    i += 1;
-                    break;
-                }
-                let c = source[i..].chars().next().unwrap_or(' ');
-                i += c.len_utf8();
-                end = i;
-            }
-            tokens.push(JsLexToken::StringLit(unescape_simple_js_string(
-                &source[start..end],
-            )));
-            prev_token = (quote as char).to_string();
-            prev_word.clear();
-            continue;
-        }
-        if ch_b == b'`' {
-            tokens.push(JsLexToken::Punct('`'));
-            i += 1;
-            consume_template_chunk(
-                &mut i,
-                &mut tokens,
-                &mut prev_token,
-                &mut prev_word,
-                &mut template_brace_depths,
-                &mut brace_depth,
-            );
-            continue;
-        }
-        if ch_b == b'{' {
-            brace_depth += 1;
-            tokens.push(JsLexToken::Punct('{'));
-            prev_token = "{".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b == b'}' {
-            brace_depth = brace_depth.saturating_sub(1);
-            tokens.push(JsLexToken::Punct('}'));
-            if template_brace_depths.last().copied() == Some(brace_depth) {
-                template_brace_depths.pop();
-                i += 1;
-                consume_template_chunk(
-                    &mut i,
-                    &mut tokens,
-                    &mut prev_token,
-                    &mut prev_word,
-                    &mut template_brace_depths,
-                    &mut brace_depth,
-                );
-                continue;
-            }
-            prev_token = "}".to_owned();
-            prev_word.clear();
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if ch_b.is_ascii_alphabetic() || ch_b == b'_' || ch_b == b'$' {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
-                i += 1;
-            }
-            let word = &source[start..i];
-            tokens.push(JsLexToken::Ident(word.to_owned()));
-            prev_token = "id".to_owned();
-            prev_word = word.to_owned();
-            continue;
-        }
-        if (ch_b == b'+' && next_b == Some(b'+')) || (ch_b == b'-' && next_b == Some(b'-')) {
-            let op = &source[i..i + 2];
-            tokens.push(JsLexToken::Punct(ch_b as char));
-            tokens.push(JsLexToken::Punct(ch_b as char));
-            prev_token = op.to_owned();
-            prev_word.clear();
-            i += 2;
-            continue;
-        }
-        let ch = source[i..].chars().next().unwrap_or(' ');
-        tokens.push(JsLexToken::Punct(ch));
-        prev_token = ch.to_string();
-        prev_word.clear();
-        i += ch.len_utf8();
+        _ => None,
     }
-    tokens
 }
 
-/// Extracts static module specifiers (`import "x"`, `import ... from "x"`, `export ... from "x"`,
-/// `require("x")`, `__require("x")`, `import.meta.require("x")`) strictly from lexical tokens so
-/// SQL/prose string literals containing `from 'table'` never false-positive, and type-only
-/// `import type ... from "x"` / `export type ... from "x"` in `.aot.ts` are ignored.
-pub(crate) fn extract_static_js_specifiers_and_check_indirect_codegen(
-    source: &str,
-) -> Result<Vec<String>, ()> {
-    let tokens = tokenize_js_lexically(source);
-    let mut specifiers = Vec::new();
-    let len = tokens.len();
-    let mut i = 0;
+fn static_property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
+    match key {
+        PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+        PropertyKey::StringLiteral(s) => s.value.as_str(),
+        PropertyKey::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+            t.quasis[0].value.cooked.as_ref().and_then(|c| c.as_str())
+        }
+        _ => None,
+    }
+}
 
-    while i < len {
-        // 1. Computed global eval / Function: `(globalThis|global|window|self)["eval"|"Function"]`
-        if let JsLexToken::Ident(ref obj) = tokens[i] {
-            if matches!(obj.as_str(), "globalThis" | "global" | "window" | "self")
-                && tokens.get(i + 1) == Some(&JsLexToken::Punct('['))
-            {
-                if let Some(JsLexToken::StringLit(ref prop)) = tokens.get(i + 2) {
-                    if matches!(prop.as_str(), "eval" | "Function")
-                        && tokens.get(i + 3) == Some(&JsLexToken::Punct(']'))
-                    {
-                        return Err(());
-                    }
-                }
+fn is_vm_specifier(spec: &str) -> bool {
+    let lower = spec.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "vm" | "node:vm" | "vm/promises" | "node:vm/promises"
+    )
+}
+
+fn is_native_addon_specifier(spec: &str) -> bool {
+    let lower = spec.to_ascii_lowercase();
+    lower == "bun:ffi"
+        || lower.ends_with(".node")
+        || lower.contains(".node?")
+        || lower.contains(".node#")
+}
+
+struct ZeroEvalVisitor {
+    opts: ZeroEvalVerifyOptions,
+    global_aliases: BTreeSet<String>,
+    runtime_imports: BTreeSet<String>,
+    first_non_elysia: Option<ZeroEvalViolationCode>,
+    elysia_seen: bool,
+}
+
+impl ZeroEvalVisitor {
+    fn new(opts: ZeroEvalVerifyOptions) -> Self {
+        Self {
+            opts,
+            global_aliases: GLOBAL_RECEIVERS.iter().map(|s| (*s).to_owned()).collect(),
+            runtime_imports: BTreeSet::new(),
+            first_non_elysia: None,
+            elysia_seen: false,
+        }
+    }
+
+    fn record_violation(&mut self, code: ZeroEvalViolationCode) {
+        if code == ZeroEvalViolationCode::ElysiaRuntimeAdapter {
+            self.elysia_seen = true;
+        } else if self.first_non_elysia.is_none() {
+            self.first_non_elysia = Some(code);
+        }
+    }
+
+    fn is_global_expr(&self, expr: &Expression<'_>) -> bool {
+        matches!(
+            unwrap_expr(expr),
+            Expression::Identifier(id) if self.global_aliases.contains(id.name.as_str())
+        )
+    }
+
+    fn is_function_ref(&self, expr: &Expression<'_>) -> bool {
+        match unwrap_expr(expr) {
+            Expression::Identifier(id) => id.name.as_str() == "Function",
+            Expression::SequenceExpression(seq) => seq
+                .expressions
+                .last()
+                .is_some_and(|e| self.is_function_ref(e)),
+            Expression::StaticMemberExpression(m) => {
+                self.is_global_expr(&m.object) && m.property.name.as_str() == "Function"
             }
+            Expression::ComputedMemberExpression(m) => {
+                self.is_global_expr(&m.object)
+                    && static_string_value(&m.expression) == Some("Function")
+            }
+            Expression::ChainExpression(c) => match &c.expression {
+                oxc_ast::ast::ChainElement::StaticMemberExpression(m) => {
+                    self.is_global_expr(&m.object) && m.property.name.as_str() == "Function"
+                }
+                oxc_ast::ast::ChainElement::ComputedMemberExpression(m) => {
+                    self.is_global_expr(&m.object)
+                        && static_string_value(&m.expression) == Some("Function")
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 
-            // 2. `Reflect.construct(Function, ...)` or `Reflect["construct"](Function, ...)`
-            if obj == "Reflect" {
-                let args_open_idx = if tokens.get(i + 1) == Some(&JsLexToken::Punct('.'))
-                    && matches!(tokens.get(i + 2), Some(JsLexToken::Ident(m)) if m == "construct")
-                    && tokens.get(i + 3) == Some(&JsLexToken::Punct('('))
-                {
-                    Some(i + 3)
-                } else if tokens.get(i + 1) == Some(&JsLexToken::Punct('['))
-                    && matches!(tokens.get(i + 2), Some(JsLexToken::StringLit(m)) if m == "construct")
-                    && tokens.get(i + 3) == Some(&JsLexToken::Punct(']'))
-                    && tokens.get(i + 4) == Some(&JsLexToken::Punct('('))
-                {
-                    Some(i + 4)
-                } else {
-                    None
-                };
-                if let Some(open_idx) = args_open_idx {
-                    if matches!(tokens.get(open_idx + 1), Some(JsLexToken::Ident(t)) if t == "Function")
-                        || (matches!(tokens.get(open_idx + 1), Some(JsLexToken::Ident(g)) if matches!(g.as_str(), "globalThis" | "global" | "window" | "self"))
-                            && tokens.get(open_idx + 2) == Some(&JsLexToken::Punct('.'))
-                            && matches!(tokens.get(open_idx + 3), Some(JsLexToken::Ident(t)) if t == "Function"))
-                    {
-                        return Err(());
-                    }
+    fn is_eval_ref(&self, expr: &Expression<'_>) -> bool {
+        match unwrap_expr(expr) {
+            Expression::Identifier(id) => id.name.as_str() == "eval",
+            Expression::SequenceExpression(seq) => {
+                seq.expressions.last().is_some_and(|e| self.is_eval_ref(e))
+            }
+            Expression::StaticMemberExpression(m) => {
+                self.is_global_expr(&m.object) && m.property.name.as_str() == "eval"
+            }
+            Expression::ComputedMemberExpression(m) => {
+                self.is_global_expr(&m.object) && static_string_value(&m.expression) == Some("eval")
+            }
+            Expression::ChainExpression(c) => match &c.expression {
+                oxc_ast::ast::ChainElement::StaticMemberExpression(m) => {
+                    self.is_global_expr(&m.object) && m.property.name.as_str() == "eval"
+                }
+                oxc_ast::ast::ChainElement::ComputedMemberExpression(m) => {
+                    self.is_global_expr(&m.object)
+                        && static_string_value(&m.expression) == Some("eval")
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn is_import_meta_require(&self, expr: &Expression<'_>) -> bool {
+        match unwrap_expr(expr) {
+            Expression::StaticMemberExpression(m) if m.property.name.as_str() == "require" => {
+                matches!(unwrap_expr(&m.object), Expression::ImportMeta(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_reflect_construct(&self, expr: &Expression<'_>) -> bool {
+        match unwrap_expr(expr) {
+            Expression::StaticMemberExpression(m) => {
+                m.property.name.as_str() == "construct"
+                    && matches!(unwrap_expr(&m.object), Expression::Identifier(id) if id.name.as_str() == "Reflect")
+            }
+            Expression::ComputedMemberExpression(m) => {
+                static_string_value(&m.expression) == Some("construct")
+                    && matches!(unwrap_expr(&m.object), Expression::Identifier(id) if id.name.as_str() == "Reflect")
+            }
+            _ => false,
+        }
+    }
+
+    fn inspect_specifier(&mut self, spec: &str) {
+        if spec.is_empty() {
+            return;
+        }
+        if self.opts.disallow_native_addons && is_native_addon_specifier(spec) {
+            self.record_violation(ZeroEvalViolationCode::NativeAddonLoad);
+            return;
+        }
+        if self.opts.disallow_eval && is_vm_specifier(spec) {
+            self.record_violation(ZeroEvalViolationCode::VmCodegenImport);
+            return;
+        }
+        if is_allowed_runtime_builtin(spec) {
+            self.runtime_imports.insert(spec.to_owned());
+            return;
+        }
+        if self.opts.require_self_contained {
+            self.record_violation(ZeroEvalViolationCode::ExternalPackageImport);
+        }
+    }
+
+    fn inspect_require_call(&mut self, args: &[oxc_ast::ast::Argument<'_>]) {
+        if let Some(first) = args.first() {
+            if let Some(expr) = first.as_expression() {
+                if let Some(spec) = static_string_value(expr) {
+                    self.inspect_specifier(spec);
+                    return;
                 }
             }
         }
+        if self.opts.require_self_contained {
+            self.record_violation(ZeroEvalViolationCode::ExternalPackageImport);
+        }
+    }
 
-        // 3. Static `import` / `export` statements
-        if let JsLexToken::Ident(ref kw) = tokens[i] {
-            if kw == "import" || kw == "export" {
-                // Direct side-effect `import "spec"`
-                if kw == "import" {
-                    if let Some(JsLexToken::StringLit(ref spec)) = tokens.get(i + 1) {
-                        specifiers.push(spec.clone());
-                        i += 2;
-                        continue;
+    fn finish(self) -> Result<VerifiedZeroEvalBundleSummary, ZeroEvalViolationCode> {
+        if let Some(code) = self.first_non_elysia {
+            return Err(code);
+        }
+        if self.elysia_seen && self.opts.disallow_elysia_adapter {
+            return Err(ZeroEvalViolationCode::ElysiaRuntimeAdapter);
+        }
+        Ok(VerifiedZeroEvalBundleSummary {
+            runtime_imports: self.runtime_imports.into_iter().collect(),
+        })
+    }
+}
+
+impl<'a> Visit<'a> for ZeroEvalVisitor {
+    fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
+        if !decl.import_kind.is_type() {
+            if let Some(s) = decl.source.value.as_str() {
+                self.inspect_specifier(s);
+            } else if self.opts.require_self_contained {
+                self.record_violation(ZeroEvalViolationCode::ExternalPackageImport);
+            }
+        }
+        walk::walk_import_declaration(self, decl);
+    }
+
+    fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
+        if !decl.export_kind.is_type() {
+            if let Some(s) = decl.source.value.as_str() {
+                self.inspect_specifier(s);
+            } else if self.opts.require_self_contained {
+                self.record_violation(ZeroEvalViolationCode::ExternalPackageImport);
+            }
+        }
+        walk::walk_export_from_declaration(self, decl);
+    }
+
+    fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
+        if !decl.export_kind.is_type() {
+            if let Some(s) = decl.source.value.as_str() {
+                self.inspect_specifier(s);
+            } else if self.opts.require_self_contained {
+                self.record_violation(ZeroEvalViolationCode::ExternalPackageImport);
+            }
+        }
+        walk::walk_export_all_declaration(self, decl);
+    }
+
+    fn visit_import_expression(&mut self, expr: &ImportExpression<'a>) {
+        if self.opts.disallow_dynamic_import {
+            self.record_violation(ZeroEvalViolationCode::DynamicImport);
+        }
+        walk::walk_import_expression(self, expr);
+    }
+
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        if let Some(ref init) = decl.init {
+            if self.is_global_expr(init) {
+                match &decl.id {
+                    BindingPattern::BindingIdentifier(id) => {
+                        self.global_aliases.insert(id.name.as_str().to_owned());
                     }
-                }
-                // `import.meta.require("spec")`
-                if kw == "import"
-                    && tokens.get(i + 1) == Some(&JsLexToken::Punct('.'))
-                    && matches!(tokens.get(i + 2), Some(JsLexToken::Ident(m)) if m == "meta")
-                    && tokens.get(i + 3) == Some(&JsLexToken::Punct('.'))
-                    && matches!(tokens.get(i + 4), Some(JsLexToken::Ident(r)) if r == "require")
-                    && tokens.get(i + 5) == Some(&JsLexToken::Punct('('))
-                {
-                    if let Some(JsLexToken::StringLit(ref spec)) = tokens.get(i + 6) {
-                        if tokens.get(i + 7) == Some(&JsLexToken::Punct(')')) {
-                            specifiers.push(spec.clone());
-                            i += 8;
-                            continue;
-                        }
-                    }
-                    return Err(());
-                }
-
-                // Type-only `import type ... from "spec"` or `export type { ... } from "spec"` / `export type * from "spec"`
-                let is_type_only = matches!(tokens.get(i + 1), Some(JsLexToken::Ident(t)) if t == "type")
-                    && !matches!(tokens.get(i + 2), Some(JsLexToken::Ident(f)) if f == "from");
-
-                // Scan clause up to `;` or matching `from "spec"` (bounded within current brace nesting)
-                let mut j = i + 1;
-                let mut clause_brace_depth = 0usize;
-                let mut paren_depth = 0usize;
-                while j < len {
-                    match tokens[j] {
-                        JsLexToken::Punct('(') => {
-                            paren_depth += 1;
-                        }
-                        JsLexToken::Punct(')') => {
-                            paren_depth = paren_depth.saturating_sub(1);
-                        }
-                        JsLexToken::Punct('{') => {
-                            clause_brace_depth += 1;
-                        }
-                        JsLexToken::Punct('}') => {
-                            if clause_brace_depth == 0 {
-                                break;
-                            }
-                            clause_brace_depth -= 1;
-                        }
-                        JsLexToken::Punct(';') if clause_brace_depth == 0 && paren_depth == 0 => {
-                            break;
-                        }
-                        JsLexToken::Ident(ref id)
-                            if id == "from" && clause_brace_depth == 0 && paren_depth == 0 =>
-                        {
-                            if let Some(JsLexToken::StringLit(ref spec)) = tokens.get(j + 1) {
-                                if !is_type_only {
-                                    specifiers.push(spec.clone());
+                    BindingPattern::ObjectPattern(obj) if self.opts.disallow_eval => {
+                        for prop in &obj.properties {
+                            match static_property_key_name(&prop.key) {
+                                Some("eval") => {
+                                    self.record_violation(ZeroEvalViolationCode::DirectEvalCall)
                                 }
-                                i = j + 2;
-                                break;
+                                Some("Function") => self.record_violation(
+                                    ZeroEvalViolationCode::DynamicFunctionConstructor,
+                                ),
+                                _ => {}
                             }
                         }
-                        JsLexToken::Ident(ref id)
-                            if clause_brace_depth == 0
-                                && paren_depth == 0
-                                && j > i + 1
-                                && matches!(
-                                    id.as_str(),
-                                    "import"
-                                        | "export"
-                                        | "const"
-                                        | "let"
-                                        | "var"
-                                        | "function"
-                                        | "class"
-                                        | "async"
-                                        | "interface"
-                                ) =>
-                        {
-                            break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let callee = unwrap_expr(&call.callee);
+        if self.opts.disallow_eval {
+            if self.is_function_ref(callee) {
+                self.record_violation(ZeroEvalViolationCode::DynamicFunctionConstructor);
+            } else if self.is_eval_ref(callee) {
+                self.record_violation(ZeroEvalViolationCode::DirectEvalCall);
+            } else if self.is_reflect_construct(callee)
+                && call
+                    .arguments
+                    .first()
+                    .and_then(|a| a.as_expression())
+                    .is_some_and(|e| self.is_function_ref(e))
+            {
+                self.record_violation(ZeroEvalViolationCode::DynamicFunctionConstructor);
+            }
+        }
+
+        if self.opts.disallow_native_addons {
+            let is_dlopen = match callee {
+                Expression::Identifier(id) => id.name.as_str() == "dlopen",
+                Expression::StaticMemberExpression(m) => m.property.name.as_str() == "dlopen",
+                Expression::ComputedMemberExpression(m) => {
+                    static_string_value(&m.expression) == Some("dlopen")
+                }
+                _ => false,
+            };
+            if is_dlopen {
+                self.record_violation(ZeroEvalViolationCode::NativeAddonLoad);
+            }
+        }
+
+        let is_req = matches!(
+            callee,
+            Expression::Identifier(id) if matches!(id.name.as_str(), "require" | "__require")
+        ) || self.is_import_meta_require(callee);
+        if is_req {
+            self.inspect_require_call(&call.arguments);
+        }
+
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, expr: &NewExpression<'a>) {
+        if self.opts.disallow_eval && self.is_function_ref(&expr.callee) {
+            self.record_violation(ZeroEvalViolationCode::DynamicFunctionConstructor);
+        }
+        walk::walk_new_expression(self, expr);
+    }
+
+    fn visit_member_expression(&mut self, expr: &MemberExpression<'a>) {
+        if self.opts.disallow_eval {
+            match expr {
+                MemberExpression::StaticMemberExpression(m) if self.is_global_expr(&m.object) => {
+                    match m.property.name.as_str() {
+                        "eval" => self.record_violation(ZeroEvalViolationCode::DirectEvalCall),
+                        "Function" => {
+                            self.record_violation(ZeroEvalViolationCode::DynamicFunctionConstructor)
                         }
                         _ => {}
                     }
-                    j += 1;
                 }
-                if i <= j
-                    && j < len
-                    && matches!(tokens.get(i), Some(JsLexToken::Ident(k)) if k == kw)
-                {
-                    i += 1;
+                MemberExpression::ComputedMemberExpression(m) => {
+                    self.check_computed_global_member(m);
                 }
-                continue;
-            }
-
-            // 4. `require("spec")` or `__require("spec")` (not member call `foo.require(...)`)
-            if (kw == "require" || kw == "__require")
-                && (i == 0 || tokens.get(i - 1) != Some(&JsLexToken::Punct('.')))
-                && tokens.get(i + 1) == Some(&JsLexToken::Punct('('))
-            {
-                if let Some(JsLexToken::StringLit(ref spec)) = tokens.get(i + 2) {
-                    if tokens.get(i + 3) == Some(&JsLexToken::Punct(')')) {
-                        specifiers.push(spec.clone());
-                        i += 4;
-                        continue;
-                    }
-                }
-                return Err(());
+                _ => {}
             }
         }
-
-        i += 1;
+        walk::walk_member_expression(self, expr);
     }
 
-    Ok(specifiers)
+    fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.opts.disallow_elysia_adapter && ident.name.as_str() == "ElysiaAdapter" {
+            self.record_violation(ZeroEvalViolationCode::ElysiaRuntimeAdapter);
+        }
+        walk::walk_identifier_reference(self, ident);
+    }
+
+    fn visit_binding_identifier(&mut self, ident: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if self.opts.disallow_elysia_adapter && ident.name.as_str() == "ElysiaAdapter" {
+            self.record_violation(ZeroEvalViolationCode::ElysiaRuntimeAdapter);
+        }
+        walk::walk_binding_identifier(self, ident);
+    }
+}
+
+impl ZeroEvalVisitor {
+    fn check_computed_global_member(&mut self, m: &ComputedMemberExpression<'_>) {
+        if !self.is_global_expr(&m.object) {
+            return;
+        }
+        match static_string_value(&m.expression) {
+            Some("eval") => self.record_violation(ZeroEvalViolationCode::DirectEvalCall),
+            Some("Function") => {
+                self.record_violation(ZeroEvalViolationCode::DynamicFunctionConstructor)
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn verify_self_contained_zero_eval_bundle(
+    source: &str,
+    opts: &ZeroEvalVerifyOptions,
+) -> Result<VerifiedZeroEvalBundleSummary, ZeroEvalViolationCode> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::ts().with_module(true);
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+        return Err(ZeroEvalViolationCode::DirectEvalCall);
+    }
+    let mut visitor = ZeroEvalVisitor::new(*opts);
+    visitor.visit_program(&parsed.program);
+    visitor.finish()
+}
+
+fn is_allowed_non_fallback_ident(ident: &str) -> bool {
+    matches!(ident, "true" | "false" | "Record" | "unknown" | "undefined")
+        || ident.starts_with("__aot")
+}
+
+struct FallbackCheckVisitor {
+    found_fallback: bool,
+}
+
+impl<'a> Visit<'a> for FallbackCheckVisitor {
+    fn visit_object_expression(&mut self, obj: &oxc_ast::ast::ObjectExpression<'a>) {
+        if self.found_fallback {
+            return;
+        }
+        for prop_kind in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(prop) = prop_kind else {
+                continue;
+            };
+            let Some(key_name) = static_property_key_name(&prop.key) else {
+                continue;
+            };
+            if matches!(
+                key_name,
+                "body"
+                    | "params"
+                    | "query"
+                    | "headers"
+                    | "cookie"
+                    | "response"
+                    | "ndjson"
+                    | "sse"
+                    | "input"
+                    | "output"
+            ) {
+                if let Expression::Identifier(id) = unwrap_expr(&prop.value) {
+                    if !is_allowed_non_fallback_ident(id.name.as_str()) {
+                        self.found_fallback = true;
+                        return;
+                    }
+                }
+            }
+            if matches!(key_name, "responses" | "sse") {
+                if let Expression::ObjectExpression(map_obj) = unwrap_expr(&prop.value) {
+                    for inner in &map_obj.properties {
+                        if let ObjectPropertyKind::ObjectProperty(ip) = inner {
+                            if let Expression::Identifier(id) = unwrap_expr(&ip.value) {
+                                if !is_allowed_non_fallback_ident(id.name.as_str()) {
+                                    self.found_fallback = true;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_object_expression(self, obj);
+    }
+}
+
+pub(crate) fn generated_application_has_aot_fallbacks_ast(app_ts_source: &str) -> bool {
+    let start_marker = "export function createCompiledModules()";
+    let end_marker = "export async function initializeApplication";
+    let slice = match app_ts_source.find(start_marker) {
+        Some(start) => {
+            let tail = &app_ts_source[start..];
+            match tail.find(end_marker) {
+                Some(end) => &tail[..end],
+                None => tail,
+            }
+        }
+        None => app_ts_source,
+    };
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, slice, SourceType::ts().with_module(true)).parse();
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+        return true;
+    }
+    let mut visitor = FallbackCheckVisitor {
+        found_fallback: false,
+    };
+    visitor.visit_program(&parsed.program);
+    visitor.found_fallback
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ describe("Stage-1 (@supacloud/compiler) <-> Stage-2 (supacloud-opsd) zero-eval p
     const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
       cases: Array<{
         name: string;
+        filename?: string;
         code: string;
         expected: "ok" | "reject_zero_eval" | "reject_elysia";
       }>;
@@ -23,7 +24,9 @@ describe("Stage-1 (@supacloud/compiler) <-> Stage-2 (supacloud-opsd) zero-eval p
     for (const testCase of vectors.cases) {
       let actual: "ok" | "reject_zero_eval" | "reject_elysia" = "ok";
       try {
-        verifySelfContainedZeroEvalBundle(testCase.code, { label: `${testCase.name}.js` });
+        verifySelfContainedZeroEvalBundle(testCase.code, {
+          label: testCase.filename ?? `${testCase.name}.js`,
+        });
       } catch (err) {
         if (
           err instanceof ZeroEvalBundleVerificationError

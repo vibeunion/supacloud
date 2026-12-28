@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+
+pub mod openxml;
 pub mod template;
 
 use office_oxide::Document;

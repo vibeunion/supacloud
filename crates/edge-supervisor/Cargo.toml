@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 supacloud-contracts.workspace = true
+supacloud-fs-authority.workspace = true
 supacloud-runtime-core.workspace = true
 axum.workspace = true
 tokio.workspace = true

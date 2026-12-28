@@ -365,6 +365,8 @@ pub fn verify_offline_bundle_dir(
             "data-gateway",
             "image-gateway",
             "jit-gateway",
+            "opsd",
+            "worker-supervisor",
             "victoria-logs",
             "web-console",
         ] {
