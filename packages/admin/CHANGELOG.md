@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/admin-v0.45.1...admin-v0.46.0) (2026-12-28)
+
+
+### Features
+
+* **crates,packages,scripts:** converge Rust-TS boundaries, AST zero-eval scanner, and edge/CLI bridges ([#3614](https://github.com/vibeunion/supacloud/issues/3614)) ([6a62459](https://github.com/vibeunion/supacloud/commit/6a62459f3048d07afc43c6845871adc8b2645ab1))
+
 ## [0.45.1](https://github.com/vibeunion/supacloud/compare/admin-v0.45.0...admin-v0.45.1) (2026-12-27)
 
 
