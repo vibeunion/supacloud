@@ -259,10 +259,10 @@ async function handleInvalidate(req: Request): Promise<Response> {
   return jsonResponse({ ok: true, scope: "project", projectRef: spec.projectRef });
 }
 
-const server = Bun.serve({
+const server: ReturnType<typeof Bun.serve> = Bun.serve({
   hostname: HOST,
   port: Number.isFinite(PORT) && PORT >= 0 ? PORT : 0,
-  async fetch(req) {
+  async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/health") {
       return jsonResponse({
