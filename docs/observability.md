@@ -1,5 +1,7 @@
 # Observability, VictoriaLogs & Prometheus Metrics
 
+[English](observability.md) | [简体中文](observability.zh-CN.md)
+
 SupaCloud builds log persistence, Prometheus metrics, real-time SSE log tailing, and external log drains directly into the platform without depending on Supabase Analytics or Logflare.
 
 ## 1. Observability Stack & Scrape Topology

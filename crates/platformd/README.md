@@ -23,4 +23,4 @@ cargo test --manifest-path crates/Cargo.toml -p supacloud-platformd --locked
 
 ## Related Specifications
 
-[Rust Workspace Overview](../README.md) · [Rust Autonomous Operations](../../docs/rust-ops-cutover.md) · [Rust Workspace Inventory](../README.md)
+[Multi-Tenant Architecture](../../docs/architecture-multi-tenant.md) · [Rust Autonomous Operations](../../docs/rust-ops-cutover.md) · [Environment Reference](../../docs/environment-reference.md) · [Rust Workspace Inventory](../README.md)

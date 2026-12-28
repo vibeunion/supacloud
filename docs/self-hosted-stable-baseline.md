@@ -47,7 +47,7 @@ Other Linux distributions, `arm64` hosts, Podman single-node (`podman`), and Sta
 | SupaCloud Standalone (`crates/standalone`) | Separate bounded product | Single-project single-binary runtime with Unix-socket PostgreSQL and `SCR1` worker; not evidence for multi-project Full Platform acceptance |
 | Podman single-node and other OS/`arm64` paths | Deployment-specific / separate acceptance | Governed by [deployment-profiles.md](deployment-profiles.md) and [podman-cluster-migration.md](podman-cluster-migration.md) |
 | Offline air-gap bundles | Supported delivery mode | Ed25519-signed `linux-amd64` / `linux-arm64` `.run` and `.tar.xz` bundles; see [offline-airgap-delivery.md](offline-airgap-delivery.md) |
-| External project-scoped S3 storage | Deployment-specific / separate acceptance | Explicit per-project S3 binding with zero fallback to global storage; see [image-service-imgproxy-compatibility.zh-CN.md](image-service-imgproxy-compatibility.zh-CN.md) |
+| External project-scoped S3 storage | Deployment-specific / separate acceptance | Explicit per-project S3 binding with zero fallback to global storage; see [image-service-imgproxy-compatibility.md](image-service-imgproxy-compatibility.md) |
 | Zero-control-plane data-plane serving | Independent systemd cgroups | `supacloud-data-gateway` (`:9112`), `supacloud-worker-supervisor` (`:9114`), Postrust, and GoTrue serve active signed tenant snapshots without `PartOf=supacloud.service`; not a multi-host HA claim |
 | HA, multi-node scheduling, and multi-region failover | Out of scope for single-host baseline | Requires dedicated Patroni/cluster failover, capacity, and recovery drills |
 | Application framework, compiler, SDK, and AI tools | Optional development layer | Accelerates typed feature delivery; never required to provision or operate projects |
@@ -108,7 +108,7 @@ Merging a pull request is not a production deploy (合码≠上线). `docker/sel
 
 | Gate | Pass condition |
 | --- | --- |
-| Tenant secrets | `db_password`, `jwt_secret`, `anon_key`, `service_role_key`, and `s3_secret_key` are stored only in AES-256-GCM `*_encrypted` columns (`enc:v1:` / `enc:v2:`). Lookups use key hashes (`anon_key_hash`, `service_role_key_hash`, `secret_key_hash`). Startup migrates any residual plaintext, verifies decrypt round-trip, and clears plaintext columns. |
+| Tenant secrets | `db_password`, `jwt_secret`, `anon_key`, `service_role_key`, and `s3_secret_key` are stored only in AES-256-GCM `*_encrypted` columns (`enc:v2:` HKDF-SHA256 + AAD; legacy `enc:v1:` auto-rewrapped during `init-db`). Lookups use key hashes (`anon_key_hash`, `service_role_key_hash`, `secret_key_hash`). Startup migrates any residual plaintext, verifies decrypt round-trip, and clears plaintext columns. |
 | CONNECT | Provisioned project and branch databases `REVOKE CONNECT` from `PUBLIC` and `supabase_realtime_admin`. `role_<ref>` and `authenticator_<ref>` receive `CONNECT` only on `supa_<ref>`. |
 | HBA pairing | Pigsty `pg_hba.conf` admits loopback `authenticator_<ref>` and `role_<ref>` on `127.0.0.1/32` only when they belong to the `NOLOGIN` role named identically to the database (`db: samerole`), followed by an explicit reject rule for unpaired logins. |
 | Cluster LOGIN audit | `supabase_auth_admin` (GoTrue) and `supabase_admin` (Realtime CDC) retain cluster-wide names required upstream. `GET /v1/system/cluster-login-audit` reports active sessions without exposing passwords or SQL text. A leaked cluster password still opens tenant databases as those roles; audit is not isolation. |
@@ -142,7 +142,7 @@ Before cutting a platform release, run the local Rust control/data-plane contrac
 - `cargo run --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked -- production-readiness --root .`
 - `supacloud-doctor soak --url https://<host>/health --metrics-url https://<host>/metrics --duration-secs 259200 --window-secs 60`
 - `supacloud-platformd rust-ops-fault-drill` (7 verified stages including mid-saga crash fencing recovery, fail-closed tenant isolation, and noisy-neighbor GCRA fairness)
-- `supacloud-platformd production-gate-runner <gate2|gate3|gate4>` (emits `supacloud.production-gate-receipt.v1`; loopback/synthetic endpoints are honestly graded `locally_verified`, never `accepted_online`)
+- `supacloud-platformd production-gate-runner <gate2|gate3|gate4|realtime-traffic>` (emits `supacloud.production-gate-receipt.v1`; loopback/synthetic endpoints are honestly graded `locally_verified`, never `accepted_online`)
 
 Passing in-process Cargo, Bun, and loopback runner checks is pre-release verification only, not multi-tenant production host acceptance.
 

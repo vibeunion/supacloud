@@ -68,9 +68,9 @@
           "Durable Command receipt and audit"
         ],
         [
-          "Two-mode Stage-2 AOT",
+          "Three-tier Stage-2 AOT",
           "derive-binary --tier",
-          "compatible bytecode + FTL JIT",
+          "compatible / aot-compatible",
           "native-aot via index.aot.ts"
         ]
       ],
@@ -202,9 +202,9 @@
           "持久化 Command 回执与审计"
         ],
         [
-          "Stage-2 双模式派生",
+          "Stage-2 三档渐进派生",
           "derive-binary --tier",
-          "compatible 字节码 + FTL JIT",
+          "compatible / aot-compatible",
           "基于 index.aot.ts 的 native-aot"
         ]
       ],
@@ -336,9 +336,9 @@
           "Recibo y auditoría durable de Command"
         ],
         [
-          "Stage-2 AOT de dos modos",
+          "Stage-2 AOT de tres niveles",
           "derive-binary --tier",
-          "Bytecode compatible + FTL JIT",
+          "compatible / aot-compatible",
           "native-aot con index.aot.ts"
         ]
       ],

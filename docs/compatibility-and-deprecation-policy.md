@@ -1,5 +1,7 @@
 # Compatibility, Deprecation, and Auto-Retirement Policy
 
+[English](compatibility-and-deprecation-policy.md) | [简体中文](compatibility-and-deprecation-policy.zh-CN.md)
+
 SupaCloud governs backward compatibility by layer instead of applying a single
 calendar timer across static toolchains and long-lived self-hosted hosts.
 Every compatibility bridge must declare:
@@ -32,7 +34,7 @@ The first compiler deprecation wave (`SC9001`–`SC9009`, plus the transitional 
 | `SC9004` | `hostTarget` option & `@supacloud/elysia` | Pure `@supacloud/host` (`bun-native`; `hostTarget` retired) | `migrate-elysia-host-target` |
 | `SC9005` | `bundle-edge --legacy-allow-eval` | Unconditional `verifyZeroEval` zero-eval bundle gate | Remove flag and patch eval-emitting dependencies |
 | `SC9006` | `delivery.build.legacyAllowRuntimeEval` | Unconditional zero-eval Stage-1 `DeliveryObject` bundles | `remove-deprecated-compiler-config` |
-| `SC9007` | `openApi.snapshots: true` eager snapshots | On-demand `createOpenApiDocument()` | `remove-deprecated-compiler-config` |
+| `SC9007` | `openApi.snapshots: true` eager snapshots & `OPENAPI_JSON` | On-demand `createOpenApiDocument()` / `serializeOpenApiDocument()` | `remove-deprecated-compiler-config`, `openapi-json-to-serializer` |
 | `SC9008` | `databaseGovernance.rpcBoundary.legacy` | Governed `registry` / `catalog` SQL contracts | `remove-deprecated-compiler-config` |
 | `SC9009` | `permissions.syntax: "dot"` (`orders.approve`) | Unconditional colon syntax `resource:action` (`SC4032`) | `remove-deprecated-compiler-config` |
 
@@ -80,7 +82,7 @@ supacloud-compiler check --strict-deprecations
 - Former bare `/functions/v1/*` compatibility reverse-proxy fallback on Management HTTP (`control-bff` / `:8080`) -> physically retired (`404 MANAGEMENT_FUNCTIONS_PREFIX_RETIRED`); invoke Edge Functions exclusively via the project data-plane API origin (`/v1/projects/{ref}/endpoint/projection` -> `endpoints.api.origin` or explicit `functionsUrl`).
 - Former `/v1/storage/*` non-S3 control-plane & media-transform prefix -> retired (`410 LEGACY_STORAGE_PREFIX_RETIRED` with RFC `Deprecation`/`Link`/`Warning` headers); use canonical `/v1/projects/{ref}/storage/*`, `/v1/platform/storage/*`, and `/storage/v1/render/*` (active S3 data-plane `ANY /v1/storage/{ref}/s3/*` remains unchanged).
 - Former `POST /v1/projects/{ref}/database/sql` (& `/database/sql/{query_id}/cancel`) -> retired (`410 LEGACY_DATABASE_SQL_RETIRED` with RFC `Deprecation`/`Link`/`Warning` headers); use canonical `POST /v1/projects/{ref}/database/query` (& `/database/query/{query_id}/cancel`) with explicit `mode: "read" | "migration" | "admin"`.
-- Former `x-project-ref` internal routing header -> retired across `pingap-edge` and internal Rust/Bun gateways in favor of canonical `x-supacloud-project-ref` (external `x-project-ref` remains stripped on ingress forgery blocklists).
+- Former `x-project-ref` internal routing header (migrated automatically by `canonical-project-ref-header` in `supacloud-compiler migrate --write`) -> retired across `pingap-edge` and internal Rust/Bun gateways in favor of canonical `x-supacloud-project-ref` (external `x-project-ref` remains stripped on ingress forgery blocklists).
 - Former `enc:v1:` AES-256-GCM secret envelope -> automatically re-encrypted idempotently to `enc:v2:` HKDF-SHA256 + table/column/row AAD during `supacloud-meta-db init-db` (and `supacloud-platformd migrate-secret-envelopes --apply`); runtime secret resolvers enforce `enc:v2:` exclusively (`LegacyV1Retired`).
 
 ### Host upgrade prerequisite

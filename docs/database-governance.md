@@ -1,5 +1,7 @@
 # Database Governance, ZModel RLS & Environment Promotion
 
+[English](database-governance.md) | [简体中文](database-governance.zh-CN.md)
+
 SupaCloud governs PostgreSQL Row-Level Security (`ENABLE` + `FORCE ROW LEVEL SECURITY`), role/column grants, RPC catalogs, operation ownership, and forward SQL migrations as statically verified build artifacts rather than ad-hoc runtime scripts.
 
 For the underlying architectural decisions, see [architecture/database-contract.md](architecture/database-contract.md) and [architecture/zenstack-upgrade.md](architecture/zenstack-upgrade.md).

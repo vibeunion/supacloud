@@ -698,23 +698,28 @@ the bundle. HTTP modules require the generated `registerRoutes` callback; old
 route-array fallback has been removed. See [static route registration migration](../host/README.md#static-route-registration-migration)
 and [command boundary migration](../app/EXECUTION.md#command-boundary-migration-sc4029).
 
-## Two-Mode AOT Artifacts & Stage-2 Binary Derivation (`derive-binary --tier`)
+## Progressive Three-Tier AOT Artifacts, `derive-binary` & `explain-aot`
 
-Stage-1 `build-delivery` produces portable zero-eval JavaScript objects (`bundle/index.js`) plus a type-preserving `bundle/index.aot.ts` sidecar when the typed build succeeds. Compatible mode executes only `index.js`; `publishAot: true` (`aotProfile: "strict"`, or `pureAot: true`) additionally applies `__SUPACLOUD_PURE_AOT__` fallback pruning to the typed sidecar.
+Stage-1 `build-delivery` produces portable zero-eval JavaScript objects (`bundle/index.js`) plus a type-preserving `bundle/index.aot.ts` sidecar when the typed build succeeds. Compatible mode executes `index.js`; `publishAot: true` (`aotProfile: "strict"`, or `pureAot: true`) additionally applies `__SUPACLOUD_PURE_AOT__` fallback pruning to the typed sidecar.
 
-To derive a host-local standalone executable (`--tier <compatible|native-aot>` or `--publish-aot` / `--no-publish-aot`) from an attested Stage-1 bundle without re-reading project sources or `.env` files:
+To derive a host-local standalone executable (`--tier <compatible|aot-compatible|native-aot>` or `--publish-aot` / `--publish-aot=compatible` / `--no-publish-aot`, plus optional `--pgo-auto`, `--aot-order`, `--bytecode-order`, `--invariant-globalization`, `--trim-locales`, or `--external-sourcemap`) from an attested Stage-1 bundle without re-reading project sources or `.env` files:
 
 ```sh
-supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.js \
+supacloud-compiler derive-binary ./generated/delivery/objects/<objectId>/bundle/index.aot.ts \
   --expected-sha256 <64-hex-sha256> \
   --out ./dist/orders-api \
   --tier native-aot \
+  --pgo-auto \
   --json
+
+# Inspect ranked Bun 1.5 --compile --aot slow-path causes before promoting to strict
+supacloud-compiler explain-aot ./src/index.ts --app-only --limit 20 --json
 ```
 
 | Stage-2 Tier | Bun Compile Flags | Characteristics |
 | --- | --- | --- |
-| `compatible` (`--no-publish-aot`) | `--compile --bytecode --trim --format=esm` | Preserves JSC FTL JIT and zero-eval per-route TypeBox fallbacks |
+| `compatible` (`--no-publish-aot`) | `--compile --bytecode --trim --format=esm` | Cross-platform `--target` supported; preserves JSC FTL JIT and zero-eval per-route TypeBox fallbacks |
+| `aot-compatible` (`--publish-aot=compatible`) | `--compile --aot --trim --disallow-code-generation-from-strings=strict` (`pureAot: false`) | Same-ABI host only; hybrid Native AOT keeping zero-eval `Value.Check` fallbacks and soft JSC slow-paths alive while forbidding string codegen |
 | `native-aot` (`--publish-aot`) | `--compile --aot --trim --disallow-code-generation-from-strings=strict --no-compile-function-source --define __SUPACLOUD_PURE_AOT__=true` (or `--no-compile-runtime` without `--trim` on shared-runtime hosts) | Same-ABI host only; requires the verified type-preserving `bundle/index.aot.ts` and fails closed when it is missing or invalid |
 
-See [Two-Mode PublishAot Governance](../../docs/architecture/tiered-aot-governance.md) for full Stage-1/Stage-2 contracts, hosted `delivery_tier: "auto"` promotion, and `supacloud-opsd` node-local caching (`/var/supacloud/application-derived-cache`).
+See [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md) for full Stage-1/Stage-2 contracts, hosted `delivery_tier: "auto"` promotion, and `supacloud-opsd` node-local caching (`/var/supacloud/application-derived-cache`).

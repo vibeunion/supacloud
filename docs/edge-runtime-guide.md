@@ -1,5 +1,7 @@
 # Edge Runtime, Background Functions, Schedules & Realtime Guide
 
+[English](edge-runtime-guide.md) | [简体中文](edge-runtime-guide.zh-CN.md)
+
 SupaCloud separates synchronous low-latency HTTP execution (`@supacloud/edge-runtime`) from durable asynchronous background tasks, cron schedules, webhook delivery (`crates/worker-supervisor`), and Realtime WebSocket streaming (`crates/realtime-gateway`).
 
 ## 1. Synchronous Edge Runtime (`@supacloud/edge-runtime`)
@@ -37,7 +39,7 @@ queued -> running (fenced attempt in project_task_attempts)
             └─> dead_lettered (parked in DLQ when attempt == maxAttempts or non-retryable)
 ```
 
-- Task payloads at rest are encrypted with AES-256-GCM (`enc:v1:` / `enc:v2:`) and decrypted in memory by `worker-supervisor` right before worker dispatch.
+- Task payloads at rest are encrypted with `enc:v2:` AES-256-GCM (HKDF-SHA256 + table/column/row AAD; legacy `enc:v1:` envelopes are auto-rewrapped during `init-db`) and decrypted in memory by `worker-supervisor` right before worker dispatch.
 - Workers exceeding memory watermarks or uncooperative hard timeouts receive `SIGKILL` and transition the worker slot to `Quarantined` without crashing sibling tenants.
 - Progress events stream over WebSocket `/ws/tasks` (`@supacloud/js/task-events`), and terminal transitions optionally emit signed lifecycle webhooks.
 

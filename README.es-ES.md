@@ -194,10 +194,11 @@ contra Postrust y PostgreSQL RLS. En el carril compilado de aplicación,
 `@supacloud/app` declara módulos, controladores, comandos durables, jobs y
 aspectos estáticos; `@supacloud/compiler` aplica Fabrics de arquitectura
 (`SC1xxx`–`SC9xxx`) y emite fábricas monomórficas zero-eval, decodificadores
-TypeBox AOT, serializadores JSON de una pasada y clientes tipados;
+TypeBox AOT, serializadores JSON de una pasada, row mappers SQL estáticos y clientes tipados;
 `@supacloud/host` ejecuta los módulos directamente sobre `Bun.serve`
-con gobernanza `publishAot` de dos modos (`aotProfile`: `"compatible"` | `"strict"`) y derivación Stage-2 (`compatible` / `native-aot`, o `js-bundle` / `native-aot` / `auto` en plataforma). Ver
-[static-aop.md](docs/architecture/static-aop.md) y
+con gobernanza `publishAot` progresiva de tres niveles (`false` -> `"compatible"` -> `true` / `aotProfile`: `"compatible"` | `"aot-compatible"` | `"strict"`) y derivación Stage-2 (`compatible` / `aot-compatible` / `native-aot`, o `js-bundle` / `native-aot` / `auto` en plataforma). Ver
+[static-aop.md](docs/architecture/static-aop.md),
+[tiered-aot-governance.md](docs/architecture/tiered-aot-governance.md) y
 [metalama-alignment.md](docs/architecture/metalama-alignment.md).
 
 ### De la solicitud al almacenamiento aislado
@@ -209,7 +210,7 @@ la clave opaca `sb_*` y aplicar el contexto RLS del proyecto. Un proyecto
 vinculado dirige todos sus buckets lógicos a un único backend compatible con S3
 con endpoint, credenciales, bucket físico y prefijo raíz propios. Cualquier
 fallo devuelve error explícito sin recurrir al almacenamiento compartido; ver el
-[manual de almacenamiento y medios](docs/image-service-imgproxy-compatibility.zh-CN.md).
+[manual de almacenamiento y medios](docs/image-service-imgproxy-compatibility.md).
 
 <!-- section:benchmarks -->
 ## Benchmark de sobrecarga del framework
@@ -236,7 +237,7 @@ Todas las rutas validan el mismo contrato de entrada y sondas de borde antes de
 medir; se excluye el transporte crudo sin validación. Los datos proceden de
 [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json)
 y se actualizan mediante PR automático en CI tras publicar paquetes principales.
-Consulta [framework-performance-benchmark.zh-CN.md](docs/framework-performance-benchmark.zh-CN.md)
+Consulta [framework-performance-benchmark.md](docs/framework-performance-benchmark.md)
 y [benchmarks/framework-comparison/README.md](benchmarks/framework-comparison/README.md)
 para reproducirlo localmente. Las cifras miden solo sobrecarga HTTP loopback,
 sin base de datos, TLS, autenticación ni I/O de disco.
@@ -261,10 +262,10 @@ sin base de datos, TLS, autenticación ni I/O de disco.
 | --- | --- |
 | Visión general y límites | [Introducción al proyecto](docs/project-introduction.md) · [Baseline estable](docs/self-hosted-stable-baseline.md) · [SupaCloud frente a Supabase](docs/supacloud-vs-supabase.md) |
 | Arquitectura y plano Rust | [Arquitectura multi-tenant](docs/architecture-multi-tenant.md) · [Operaciones Rust y Release Saga](docs/rust-ops-cutover.md) · [AOP estático](docs/architecture/static-aop.md) · [Fabrics Metalama](docs/architecture/metalama-alignment.md) |
-| Instalación y operación | [Perfiles de despliegue](docs/deployment-profiles.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Operaciones de plataforma](docs/platform-operations.md) · [Actualización a PostgreSQL 19](docs/postgres-major-upgrade.md) |
+| Instalación y operación | [Perfiles de despliegue](docs/deployment-profiles.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Operaciones de plataforma](docs/platform-operations.md) · [Referencia de entorno](docs/environment-reference.md) · [Actualización a PostgreSQL 19](docs/postgres-major-upgrade.md) |
 | Aplicación y base de datos | [Rutas doradas Vibecoding](docs/vibecoding-golden-paths.md) · [Framework de aplicaciones](docs/application-framework.md) · [Gobernanza de base de datos](docs/database-governance.md) · [Códigos diagnósticos](docs/errors/README.md) |
 | Runtime, entrega y SDKs | [Guía CLI y MCP](docs/cli-guide.md) · [Edge Runtime y colas](docs/edge-runtime-guide.md) · [Alojamiento frontend](docs/frontend-hosting.md) · [Aprobaciones durables](docs/approval-durable.md) · [SDK @supacloud/js](docs/supacloud-js.md) |
-| Seguridad, caché y medios | [Auth y ReBAC v1.2](docs/authorization-boundary.md) · [Plano privado de caché](docs/pgredis-runtime.md) · [Storage y medios Candle](docs/image-service-imgproxy-compatibility.zh-CN.md) · [Observabilidad y SLOs](docs/observability.md) |
+| Seguridad, caché y medios | [Auth y ReBAC v1.2](docs/authorization-boundary.md) · [Plano privado de caché](docs/pgredis-runtime.md) · [Storage y medios Candle](docs/image-service-imgproxy-compatibility.md) · [Observabilidad y SLOs](docs/observability.md) |
 
 Explora el [centro completo de documentación](docs/README.md) para consultar todos los manuales oficiales.
 

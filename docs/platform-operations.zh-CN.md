@@ -14,7 +14,7 @@
 
 先核对 [setup.sh](../setup.sh) 与 [install.sh](../install.sh) 中的宿主机依赖与端口要求，按租户规模、WAL 保留窗口与 VictoriaLogs 日志量规划 CPU、内存与 NVMe/SSD 磁盘，并准备好泛域名/项目 DNS 解析、ACME 证书签发可达性（或自有证书）、运维凭据及异机备份目标。
 
-仓库中的 [config.env](../config.env) 提供默认参数模板；宿主机持久化安装参数保存在 `/etc/supabase/install.env`，控制面根信任锚点独立保存在权限 `0600` 的 `/etc/supabase/management-api.env`，严禁互相覆盖。
+仓库中的 [config.env](../config.env) 提供默认参数模板，全部守护进程、Stage-2 AOT、网关与 CLI 变量详见[环境变量与运行期配置参考手册](environment-reference.zh-CN.md)；宿主机持久化安装参数保存在 `/etc/supabase/install.env`，控制面根信任锚点独立保存在权限 `0600` 的 `/etc/supabase/management-api.env`，严禁互相覆盖。
 
 ## 带验签的引导安装
 
@@ -68,7 +68,7 @@ supacloud ai install_skill                  # Codex default
 supacloud ai install_skill --target claude  # or agents/project
 ```
 
-按[统一 CLI 与 MCP 参考手册](cli-guide.md)配好管理员凭据后，通过 `supacloud-admin` 执行平台与主机治理：
+按[统一 CLI 与 MCP 参考手册](cli-guide.zh-CN.md)配好管理员凭据后，通过 `supacloud-admin` 执行平台与主机治理：
 
 ```bash
 npx @supacloud/admin status
@@ -136,8 +136,8 @@ npx @supacloud/admin ssh upgrade \
 
 ## 数据面路由、备份恢复与可观测性
 
-- **Stage-2 应用二进制派生缓存**：当应用配置 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带有 `bundle/index.aot.ts` 且已核验 `pureAotCompatible` 产物自动晋升的 `auto`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）以 `--compile --aot --no-compile-runtime` 派生共享运行时 `.aot` 产物（通过 `bun --aot-program-file` 启动），并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[双模式 PublishAot 治理规范](architecture/tiered-aot-governance.md)）。
-- **单轨纯 Rust 数据面**：Pingap 将 REST/GraphQL 直连每租户 Postrust（`:310x`），Auth 直连 GoTrue（`:410x`），Realtime WebSocket 路由至 `supacloud-realtime-gateway`（`:4000`，详见 [Edge Runtime 手册](edge-runtime-guide.md#realtime-gateway-model)），并将 `/functions/v1*` 与 `/storage/v1*` 直接交由 `supacloud-data-gateway`（`127.0.0.1:9112`）与 `supacloud-worker-supervisor`（`127.0.0.1:9114`）承载。
+- **Stage-2 应用二进制派生缓存**：当应用配置 `delivery_tier`（`native-aot`，或在 Bun >= `1.5.0` 上针对带有 `bundle/index.aot.ts` 且已核验 `pureAotCompatible` 产物自动晋升的 `auto`）时，`supacloud-opsd` 在清空环境变量（`env_clear()`）的临时隔离沙箱中调用 `/opt/supacloud/bun/<version>/bun`（60 秒超时、256 MiB 体积上限）以 `--compile --aot --no-compile-runtime` 派生共享运行时 `.aot` 产物（通过 `bun --aot-program-file` 启动），并以 `0400` 权限落盘至内容寻址缓存 `/var/supacloud/application-derived-cache`，在 `platform gc_apply` 期间自动回收未引用历史制品（见[三档渐进式 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)）。
+- **单轨纯 Rust 数据面**：Pingap 将 REST/GraphQL 直连每租户 Postrust（`:310x`），Auth 直连 GoTrue（`:410x`），Realtime WebSocket 路由至 `supacloud-realtime-gateway`（`:4000`，详见 [Edge Runtime 手册](edge-runtime-guide.zh-CN.md#realtime-gateway-model)），并将 `/functions/v1*` 与 `/storage/v1*` 直接交由 `supacloud-data-gateway`（`127.0.0.1:9112`）与 `supacloud-worker-supervisor`（`127.0.0.1:9114`）承载。
 - **私有缓存与队列隔离**：`pgredis` 缓存与限流数据面内聚于 `supacloud-data-gateway`（见[私有缓存数据面手册](pgredis-runtime.md)），Edge Worker 仅注入短期请求作用域能力而不接触数据库凭据；PGMQ 为唯一平台队列。
 - **项目级 S3 零回退**：绑定外部 S3 的项目严格按 `projectRef` 隔离路由，后端故障直接报错，绝不静默回退共享存储（见[存储与 Candle 媒体服务手册](image-service-imgproxy-compatibility.zh-CN.md)）。
 - **备份演练与 SLO 监控**：将 `supacloud-opsd` 定时平台自动备份与 Pigsty `pgBackRest` 物理备份清册核验、异机恢复演练配合使用；VictoriaLogs 日志采集、Prometheus 指标与线上告警排查详见[可观测性手册](observability.md)与 [SLO 告警处置单](request-task-tracing.md)。

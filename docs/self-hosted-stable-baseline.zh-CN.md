@@ -108,7 +108,7 @@ Pingap 将已认证 REST 与只读 GraphQL 直接路由至每项目 Postrust（`
 
 | 验收项 | 通过条件 |
 | --- | --- |
-| 租户密钥 | `db_password`、`jwt_secret`、`anon_key`、`service_role_key` 和 `s3_secret_key` 只写入 AES-256-GCM 加密的 `*_encrypted` 列（`enc:v1:` / `enc:v2:`）。查询走哈希列（`anon_key_hash`、`service_role_key_hash`、`secret_key_hash`）。启动时自动迁移残留明文、校验解密往返并清空明文列。 |
+| 租户密钥 | `db_password`、`jwt_secret`、`anon_key`、`service_role_key` 和 `s3_secret_key` 只写入 AES-256-GCM 加密的 `*_encrypted` 列（运行期强制 `enc:v2:` HKDF-SHA256 + AAD，`init-db` 自动重加密历史 `enc:v1:`）。查询走哈希列（`anon_key_hash`、`service_role_key_hash`、`secret_key_hash`）。启动时自动迁移残留明文、校验解密往返并清空明文列。 |
 | CONNECT | 新建项目库与分支库对 `PUBLIC` 和 `supabase_realtime_admin` 执行 `REVOKE CONNECT`；`role_<ref>` 与 `authenticator_<ref>` 仅在各自的 `supa_<ref>` 上获得 `CONNECT`。 |
 | HBA 配对 | Pigsty `pg_hba.conf` 仅当 `authenticator_<ref>` / `role_<ref>` 属于与数据库同名的 `NOLOGIN` 角色成员（`db: samerole`）时才从 `127.0.0.1/32` 放行，随后显式拒绝未配对的本机登录。 |
 | 集群 LOGIN 审计 | `supabase_auth_admin`（GoTrue）与 `supabase_admin`（Realtime CDC）保留上游要求的集群级角色名。管理员通过 `GET /v1/system/cluster-login-audit` 审计活跃会话（不含密码与 SQL 文本）。集群密码一旦泄漏仍可访问各租户库；审计不是隔离。 |
@@ -142,7 +142,7 @@ PIGSTY_PATH="${PIGSTY_PATH:-$HOME/pigsty}" bash -c 'source ./install.sh && ensur
 - `cargo run --manifest-path crates/Cargo.toml -p supacloud-repo-doctor --locked -- production-readiness --root .`
 - `supacloud-doctor soak --url https://<host>/health --metrics-url https://<host>/metrics --duration-secs 259200 --window-secs 60`
 - `supacloud-platformd rust-ops-fault-drill`（7 阶段演练：含 Saga 执行中断崩溃租约接管、上游故障隔离与多租户嘈杂邻居限流防饿死）
-- `supacloud-platformd production-gate-runner <gate2|gate3|gate4>`（输出 `supacloud.production-gate-receipt.v1` 回执；本机回环或测试域名严格标记为 `locally_verified`，绝不虚报 `accepted_online`）
+- `supacloud-platformd production-gate-runner <gate2|gate3|gate4|realtime-traffic>`（输出 `supacloud.production-gate-receipt.v1` 回执；本机回环或测试域名严格标记为 `locally_verified`，绝不虚报 `accepted_online`）
 
 进程内契约测试与回环验收仅作为发版前置门禁，不替代真实多租户主机验收。
 

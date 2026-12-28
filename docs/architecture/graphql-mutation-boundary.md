@@ -1,5 +1,7 @@
 # ADR: GraphQL Read-Only Surface Policy & Mutation Boundary
 
+[English](graphql-mutation-boundary.md) | [简体中文](graphql-mutation-boundary.zh-CN.md)
+
 - **Status**: Accepted
 - **Owners**: `@supacloud/compiler`, `crates/data-gateway`, `crates/control-bff`, `@supacloud/commands`
 

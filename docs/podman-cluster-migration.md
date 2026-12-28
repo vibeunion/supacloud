@@ -1,5 +1,7 @@
 # Podman Single-Node Boundary & Cluster Handoff
 
+[English](podman-cluster-migration.md) | [简体中文](podman-cluster-migration.zh-CN.md)
+
 SupaCloud's `podman` deployment profile manages a single Linux host using systemd Quadlet units (`podman/self-host`). It is deliberately scoped to single-node operation; `scripts/lib/deployment_profile.sh` refuses to emulate a multi-node `cluster` profile with single-host Podman containers.
 
 ## 1. What the `podman` Single-Node Profile Owns
@@ -18,7 +20,7 @@ Prepare the target environment before scheduling cutover:
 
 1. **Accepted Database Provider**: A verified Pigsty `v4.7.0` / PostgreSQL 19 cluster (with `ensure_pigsty_tenant_hba_rule` applied) or an external HA PostgreSQL 19 cluster with `pgvector`, `pgmq`, and logical replication enabled.
 2. **Durable Object Storage**: Shared S3-compatible storage (or per-project S3 bindings) reachable from all target data-gateway and image-gateway nodes.
-3. **Secret Encryption Key Continuity**: Export and securely transfer `SECRETS_ENCRYPTION_KEY` (or KMS envelope configuration) so `enc:v1:` / `enc:v2:` tenant credentials decrypt cleanly on the target control plane.
+3. **Secret Encryption Key Continuity**: Export and securely transfer `SECRETS_ENCRYPTION_KEY` (or KMS envelope configuration) so `enc:v2:` HKDF-SHA256 + AAD tenant credentials decrypt cleanly on the target control plane (any historical `enc:v1:` rows are re-wrapped during `init-db`).
 
 ## 3. Quiesced Handoff Sequence
 

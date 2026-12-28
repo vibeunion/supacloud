@@ -1,5 +1,7 @@
 # Authentication, OAuth 2.1 / OIDC, China Auth & ReBAC v1.2 Manual
 
+[English](authorization-boundary.md) | [简体中文](authorization-boundary.zh-CN.md)
+
 SupaCloud enforces three distinct, fail-closed security planes: **Platform Collaborator RBAC**, **Project End-User Authentication (GoTrue `v2.200.0` / SupAuth)**, and **Object-Level Business Authorization (PostgreSQL RLS + Compile-Time ReBAC v1.2)**.
 
 ## 1. Three Non-Overlapping Security Planes
