@@ -860,12 +860,44 @@ pub(super) async fn execute_application_deploy(
     let expected_activation_opt = expected_activation_val.as_str().map(str::to_owned);
 
     let mut execution_performed = false;
+    let mut pre_cutover_snapshot_id: Option<String> = None;
     let activation_id = if action_str == "no-op" {
         plan.pointer("/current/activation_id")
             .and_then(Value::as_str)
             .unwrap_or(mutation_id)
             .to_owned()
     } else {
+        match invoke_deploy_pre_cutover_hook(
+            state,
+            DeployPreCutoverHookInput {
+                project_ref,
+                application_id,
+                environment_id,
+                release_id,
+                manifest_sha256: &manifest_sha256,
+                mutation_id,
+                ledger_digest: &before_ledger_digest,
+            },
+        )
+        .await
+        {
+            Ok(snap_opt) => {
+                pre_cutover_snapshot_id = snap_opt;
+            }
+            Err((status_code, failure_code, resp)) => {
+                complete_project_mutation_failure(
+                    state,
+                    &lease,
+                    false,
+                    false,
+                    &failure_code,
+                    status_code as i32,
+                )
+                .await;
+                return Err(resp);
+            }
+        }
+
         let mut child_act = Uuid::new_v4().to_string();
         while child_act == mutation_id
             || expected_activation_opt.as_deref() == Some(child_act.as_str())
@@ -882,6 +914,7 @@ pub(super) async fn execute_application_deploy(
                 "environment_id": environment_id,
                 "release_id": release_id,
                 "activation_id": child_act,
+                "backup_id": pre_cutover_snapshot_id,
             }),
             DEPLOY_LEASE_SECONDS,
         )
@@ -1076,6 +1109,7 @@ pub(super) async fn execute_application_deploy(
             "environment_id": environment_id,
             "release_id": release_id,
             "activation_id": activation_id,
+            "backup_id": pre_cutover_snapshot_id,
         }),
         DEPLOY_LEASE_SECONDS,
     )
@@ -1090,7 +1124,7 @@ pub(super) async fn execute_application_deploy(
         "manifest_sha256": manifest_sha256,
         "mutation_id": mutation_id,
         "plan_sha256": plan_sha256,
-        "backup_id": Value::Null,
+        "backup_id": pre_cutover_snapshot_id,
         "before_ledger_digest": before_ledger_digest,
         "after_ledger_digest": before_ledger_digest,
         "applied_versions": [],

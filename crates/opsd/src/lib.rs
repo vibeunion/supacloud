@@ -18,6 +18,7 @@ pub mod platform_maintenance;
 pub mod postrust_attestation;
 pub mod postrust_gate;
 pub mod postrust_watchdog;
+pub mod pre_cutover_hook;
 pub mod privileged_helpers;
 pub mod process_identity;
 pub mod process_supervisor;
