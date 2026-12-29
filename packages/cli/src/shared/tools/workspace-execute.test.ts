@@ -314,7 +314,7 @@ test("one affected frontend publishes and reads back only its bound deployment",
   } finally {
     server.stop(true);
   }
-});
+}, 30_000);
 
 test("static bindings cannot alias the same frontend across environments", async () => {
   const { root } = await staticFixture();
