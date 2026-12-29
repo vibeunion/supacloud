@@ -323,6 +323,16 @@ function stagePortablePostgresTree(sourcePgDir: string, stageDir: string): strin
 const POSTRUST_PREVIOUS_V1_BINARY_SHA256 =
   "917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760";
 
+function pinnedRustToolchain(repoRoot: string): string | undefined {
+  const toolchainPath = join(repoRoot, "rust-toolchain.toml");
+  if (!existsSync(toolchainPath)) return undefined;
+  const parsed = Bun.TOML.parse(readFileSync(toolchainPath, "utf8")) as {
+    toolchain?: { channel?: unknown };
+  };
+  const channel = parsed.toolchain?.channel;
+  return typeof channel === "string" && channel.trim() ? channel.trim() : undefined;
+}
+
 function buildPatchedPostrustFromPinnedSource(
   repoRoot: string,
   postrustPins: Record<string, string>,
@@ -376,7 +386,10 @@ function buildPatchedPostrustFromPinnedSource(
     buildArgs.push("--target", rustTargetTriple);
   }
   const isolatedTargetDir = join(workDir, "postrust-cargo-target");
-  runChecked(buildArgs, sourceDir, { CARGO_TARGET_DIR: isolatedTargetDir });
+  const buildEnv: NodeJS.ProcessEnv = { CARGO_TARGET_DIR: isolatedTargetDir };
+  const toolchain = process.env["RUSTUP_TOOLCHAIN"]?.trim() || pinnedRustToolchain(repoRoot);
+  if (toolchain) buildEnv["RUSTUP_TOOLCHAIN"] = toolchain;
+  runChecked(buildArgs, sourceDir, buildEnv);
 
   const built = rustTargetTriple
     ? join(isolatedTargetDir, rustTargetTriple, "release", "postrust")
@@ -532,7 +545,8 @@ function fetchVerifiedPinnedSidecars(
       result.gotrue = bin;
     }
   } else if (effectiveTarget === "darwin-arm64" || effectiveTarget === "darwin-x64") {
-    result.gotrue = discoverOrBuildDarwinGotrue(repoRoot, effectiveTarget, workDir);
+    const darwinGotrue = discoverOrBuildDarwinGotrue(repoRoot, effectiveTarget, workDir);
+    if (darwinGotrue) result.gotrue = darwinGotrue;
   }
 
   return result;
