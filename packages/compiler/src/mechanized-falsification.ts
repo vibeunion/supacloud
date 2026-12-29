@@ -613,7 +613,6 @@ export function runPropertyFalsification<T>(
         while (shrinkSteps < maxShrinkSteps) {
           let foundSmaller = false;
           for (const nextCandidate of options.shrink(current)) {
-            if (shrinkSteps >= maxShrinkSteps) break;
             const nextOutcome = normalizeOutcome(options.predicate(nextCandidate));
             if (!nextOutcome.ok) {
               current = nextCandidate;
