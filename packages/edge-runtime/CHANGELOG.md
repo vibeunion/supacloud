@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.55.0...edge-runtime-v0.55.1) (2026-12-29)
+
+
+### Elegance & Refactoring
+
+* replace hand-rolled implementations with mature libs and harden security ([#3620](https://github.com/vibeunion/supacloud/issues/3620)) ([1ddbeea](https://github.com/vibeunion/supacloud/commit/1ddbeea230ec507eae0e4552b0eea2637cc93667))
+
 ## [0.55.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.54.2...edge-runtime-v0.55.0) (2026-12-28)
 
 
