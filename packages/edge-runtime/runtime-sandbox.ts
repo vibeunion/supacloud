@@ -320,7 +320,9 @@ function installGuardedCodeConstructor(
   Object.defineProperty(originalConstructor.prototype, "constructor", {
     configurable: false,
     value: guardedConstructor,
-    writable: false,
+    // Keep strict-mode `fn.constructor = fn` shadowing valid; the inherited
+    // property must stay writable for assignment to create an own property.
+    writable: true,
   });
   if (originalConstructor === Function) {
     Object.defineProperty(globalThis, "Function", {
