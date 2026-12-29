@@ -45,4 +45,13 @@ describe("global CLI options", () => {
         expect(() => normalizeEnvironmentName("../prod")).toThrow("must match");
         expect(() => normalizeEnvironmentName("a".repeat(65))).toThrow("must match");
     });
+
+    test("stops extracting global options after -- option-terminator", () => {
+        expect(parseGlobalOptions([
+            "--env", "test", "database", "query", "--", "--env", "literal-sql",
+        ])).toEqual({
+            environmentName: "test",
+            args: ["database", "query", "--", "--env", "literal-sql"],
+        });
+    });
 });

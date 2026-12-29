@@ -998,4 +998,37 @@ describe("bun-native fast-path optimizations", () => {
       await app.destroy();
     }
   });
+
+  test("parseCookieHeader and parseCookies enforce RFC 6265 first-cookie-wins, quote unwrapping before %-decoding, URIError safety, and null prototype", async () => {
+    const { parseCookieHeader } = await import("./router");
+    const { parseCookies } = await import("./bun-native-core");
+
+    for (const parse of [parseCookieHeader, parseCookies]) {
+      const emptyNull = parse(null);
+      const emptyBlank = parse("   ");
+      expect(Object.getPrototypeOf(emptyNull)).toBeNull();
+      expect(Object.getPrototypeOf(emptyBlank)).toBeNull();
+      expect(Object.keys(emptyNull)).toEqual([]);
+      expect(Object.keys(emptyBlank)).toEqual([]);
+
+      // Fast path (no quotes or %)
+      const fast = parse("session=first; theme=dark; session=second; __proto__=safe; constructor=ok");
+      expect(Object.getPrototypeOf(fast)).toBeNull();
+      expect(fast["session"]).toBe("first");
+      expect(fast["theme"]).toBe("dark");
+      expect(fast["__proto__"]).toBe("safe");
+      expect(fast["constructor"]).toBe("ok");
+      expect(({} as Record<string, unknown>)["safe"]).toBeUndefined();
+
+      // RFC 6265 quote unwrapping BEFORE percent-decoding + URIError-safe fallback + first-cookie-wins
+      const complex = parse(
+        'token="hello%20world"; raw=%22keep%22; token="ignored"; bad=%E0%A4%A; =nokey; noequals',
+      );
+      expect(Object.getPrototypeOf(complex)).toBeNull();
+      expect(complex["token"]).toBe("hello world");
+      expect(complex["raw"]).toBe('"keep"');
+      expect(complex["bad"]).toBe("%E0%A4%A");
+      expect(Object.keys(complex)).toEqual(["token", "raw", "bad"]);
+    }
+  });
 });

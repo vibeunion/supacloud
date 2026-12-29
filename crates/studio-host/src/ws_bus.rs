@@ -371,35 +371,16 @@ fn parse_tenant_env_keys(
     Option<String>,
     bool,
 ) {
-    let mut publishable = None;
-    let mut secret = None;
-    let mut anon = None;
-    let mut service_role = None;
-    let mut legacy_enabled = true;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let v = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-        if v.is_empty() {
-            continue;
-        }
-        match k.trim() {
-            "SUPABASE_PUBLISHABLE_KEY" => publishable = Some(v),
-            "SUPABASE_SECRET_KEY" => secret = Some(v),
-            "SUPABASE_ANON_KEY" => anon = Some(v),
-            "SUPABASE_SERVICE_ROLE_KEY" => service_role = Some(v),
-            "SUPACLOUD_LEGACY_API_KEYS_ENABLED" => {
-                legacy_enabled = matches!(v.as_str(), "1" | "true");
-            }
-            _ => {}
-        }
-    }
-    (publishable, secret, anon, service_role, legacy_enabled)
+    let parsed = supacloud_fs_authority::tenant_env::parse_env_content(content);
+    let non_empty = |k: &str| parsed.get(k).filter(|v| !v.is_empty()).cloned();
+    let legacy_enabled = supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&parsed);
+    (
+        non_empty("SUPABASE_PUBLISHABLE_KEY"),
+        non_empty("SUPABASE_SECRET_KEY"),
+        non_empty("SUPABASE_ANON_KEY"),
+        non_empty("SUPABASE_SERVICE_ROLE_KEY"),
+        legacy_enabled,
+    )
 }
 
 fn match_key_in_tenant_env(

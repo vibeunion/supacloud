@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { parseEnv } from "node:util";
 import { Type } from "typebox";
 import { findProjectConfigFile, readJsoncObject } from "../jsonc";
 import { readLocalVarsFiles } from "../local-vars";
@@ -70,12 +71,12 @@ function unquote(value: string): string {
 }
 
 function parseEnvironment(content: string): Record<string, string> {
+    const parsed = parseEnv(content);
     const values: Record<string, string> = {};
-    for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("#")) continue;
-        const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-        if (match) values[match[1]] = unquote(match[2]);
+    for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string") {
+            values[key] = value;
+        }
     }
     return values;
 }

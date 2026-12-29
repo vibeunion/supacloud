@@ -8,6 +8,7 @@ use bytes::Bytes;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+use tokio_util::io::ReaderStream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NegotiatedEncoding {
@@ -16,37 +17,99 @@ enum NegotiatedEncoding {
     Identity,
 }
 
-fn parse_accept_encoding(headers: &HeaderMap) -> (bool, bool) {
-    let Some(raw) = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return (false, false);
-    };
-    let mut accepts_br = false;
-    let mut accepts_gzip = false;
-    for token in raw.split(',') {
-        let mut parts = token.trim().split(';');
-        let enc = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-        let mut q_zero = false;
-        for param in parts {
-            let p = param.trim().to_ascii_lowercase();
-            if let Some(q_val) = p.strip_prefix("q=") {
-                if q_val.trim().parse::<f32>().ok() == Some(0.0) {
-                    q_zero = true;
-                }
-            }
-        }
-        if q_zero {
-            continue;
-        }
-        match enc.as_str() {
-            "br" => accepts_br = true,
-            "gzip" | "x-gzip" => accepts_gzip = true,
-            _ => {}
+impl NegotiatedEncoding {
+    fn etag_suffix(self) -> &'static str {
+        match self {
+            Self::Brotli => "-br",
+            Self::Gzip => "-gzip",
+            Self::Identity => "",
         }
     }
-    (accepts_br, accepts_gzip)
+}
+
+/// Parses RFC 9110 §12.5.3 `Accept-Encoding` quality values (`q=0..=1`),
+/// returning candidate encodings ordered by descending `q` (tie-breaking
+/// `Brotli > Gzip > Identity`), and omitting any encoding with `q == 0`.
+fn negotiate_accept_encodings(headers: &HeaderMap) -> Vec<NegotiatedEncoding> {
+    let mut explicit_br: Option<f32> = None;
+    let mut explicit_gzip: Option<f32> = None;
+    let mut explicit_identity: Option<f32> = None;
+    let mut wildcard_q: Option<f32> = None;
+    let mut saw_any = false;
+
+    for hv in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(raw) = hv.to_str() else {
+            continue;
+        };
+        for token in raw.split(',') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            saw_any = true;
+            let mut parts = trimmed.split(';');
+            let enc = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let mut q = 1.0_f32;
+            let mut valid_q = true;
+            for param in parts {
+                let p = param.trim().to_ascii_lowercase();
+                if let Some(q_str) = p.strip_prefix("q=") {
+                    match q_str.trim().parse::<f32>() {
+                        Ok(parsed) if parsed.is_finite() && (0.0..=1.0).contains(&parsed) => {
+                            q = parsed;
+                        }
+                        _ => {
+                            valid_q = false;
+                        }
+                    }
+                }
+            }
+            if !valid_q {
+                continue;
+            }
+            match enc.as_str() {
+                "br" => explicit_br = Some(explicit_br.map_or(q, |prev| prev.max(q))),
+                "gzip" | "x-gzip" => {
+                    explicit_gzip = Some(explicit_gzip.map_or(q, |prev| prev.max(q)))
+                }
+                "identity" => {
+                    explicit_identity = Some(explicit_identity.map_or(q, |prev| prev.max(q)))
+                }
+                "*" => wildcard_q = Some(wildcard_q.map_or(q, |prev| prev.max(q))),
+                _ => {}
+            }
+        }
+    }
+
+    if !saw_any {
+        return vec![NegotiatedEncoding::Identity];
+    }
+
+    let q_br = explicit_br.or(wildcard_q).unwrap_or(0.0);
+    let q_gzip = explicit_gzip.or(wildcard_q).unwrap_or(0.0);
+    let q_identity = explicit_identity.or(wildcard_q).unwrap_or(0.0001);
+
+    let mut ranked: Vec<(NegotiatedEncoding, f32, u8)> = Vec::with_capacity(3);
+    if q_br > 0.0 {
+        ranked.push((NegotiatedEncoding::Brotli, q_br, 3));
+    }
+    if q_gzip > 0.0 {
+        ranked.push((NegotiatedEncoding::Gzip, q_gzip, 2));
+    }
+    if q_identity > 0.0 {
+        ranked.push((NegotiatedEncoding::Identity, q_identity, 1));
+    }
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.cmp(&a.2))
+    });
+
+    if ranked.is_empty() {
+        vec![NegotiatedEncoding::Identity]
+    } else {
+        ranked.into_iter().map(|(enc, _, _)| enc).collect()
+    }
 }
 
 fn has_fingerprinted_hash_segment(rel_path: &str) -> bool {
@@ -88,19 +151,12 @@ pub fn content_type_for_path(rel_path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json; charset=utf-8",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        "woff" => "font/woff",
-        "ttf" => "font/ttf",
-        "wasm" => "application/wasm",
         "txt" => "text/plain; charset=utf-8",
         "webmanifest" => "application/manifest+json; charset=utf-8",
-        _ => "application/octet-stream",
+        "avif" => "image/avif",
+        _ => mime_guess::from_path(rel_path)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
     }
 }
 
@@ -120,19 +176,22 @@ fn sanitize_relative_path(url_path: &str) -> Option<PathBuf> {
     Some(clean)
 }
 
-fn resolve_confined_regular_file(canonical_root: &Path, candidate: &Path) -> Option<PathBuf> {
-    let meta = std::fs::metadata(candidate).ok()?;
+async fn resolve_confined_regular_file(
+    canonical_root: &Path,
+    candidate: &Path,
+) -> Option<(PathBuf, std::fs::Metadata)> {
+    let meta = tokio::fs::metadata(candidate).await.ok()?;
     if !meta.is_file() {
         return None;
     }
-    let resolved = candidate.canonicalize().ok()?;
+    let resolved = tokio::fs::canonicalize(candidate).await.ok()?;
     if !resolved.starts_with(canonical_root) {
         return None;
     }
-    Some(resolved)
+    Some((resolved, meta))
 }
 
-fn compute_weak_etag(meta: &std::fs::Metadata) -> String {
+fn compute_weak_etag(meta: &std::fs::Metadata, encoding: NegotiatedEncoding) -> String {
     let mtime_ms = meta
         .modified()
         .ok()
@@ -140,54 +199,94 @@ fn compute_weak_etag(meta: &std::fs::Metadata) -> String {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let size = meta.len();
-    format!("W/\"{mtime_ms}-{size}\"")
+    let suffix = encoding.etag_suffix();
+    format!("W/\"{mtime_ms}-{size}{suffix}\"")
 }
 
+fn extract_etag_opaque_tag(raw_tag: &str) -> Option<&str> {
+    let trimmed = raw_tag.trim();
+    let without_weak = trimmed.strip_prefix("W/").unwrap_or(trimmed);
+    if without_weak.len() >= 2 && without_weak.starts_with('"') && without_weak.ends_with('"') {
+        Some(&without_weak[1..without_weak.len() - 1])
+    } else {
+        None
+    }
+}
+
+/// RFC 9110 §13.1.2 `If-None-Match` weak comparison across comma-separated entity-tags.
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    else {
+    let Some(target_opaque) = extract_etag_opaque_tag(etag) else {
         return false;
     };
-    let trimmed = raw.trim();
-    if trimmed == "*" {
-        return true;
+    for hv in headers.get_all(header::IF_NONE_MATCH) {
+        let Ok(raw) = hv.to_str() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            return true;
+        }
+        let mut in_quotes = false;
+        let mut escaped = false;
+        let mut start = 0usize;
+        for (idx, b) in trimmed.bytes().enumerate() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if in_quotes && b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if b == b'"' {
+                in_quotes = !in_quotes;
+            } else if b == b',' && !in_quotes {
+                if extract_etag_opaque_tag(&trimmed[start..idx]) == Some(target_opaque) {
+                    return true;
+                }
+                start = idx + 1;
+            }
+        }
+        if !in_quotes && extract_etag_opaque_tag(&trimmed[start..]) == Some(target_opaque) {
+            return true;
+        }
     }
-    trimmed.split(',').any(|part| part.trim() == etag)
+    false
 }
 
-fn serve_resolved_asset(
+async fn serve_resolved_asset(
     canonical_root: &Path,
     logical_rel_str: &str,
     method: &Method,
     headers: &HeaderMap,
 ) -> Option<Response> {
     let base_candidate = canonical_root.join(logical_rel_str);
-    let (accepts_br, accepts_gzip) = parse_accept_encoding(headers);
+    let candidates_order = negotiate_accept_encodings(headers);
 
-    let mut chosen: Option<(PathBuf, NegotiatedEncoding)> = None;
-    if accepts_br {
-        let br_candidate = PathBuf::from(format!("{}.br", base_candidate.display()));
-        if let Some(resolved) = resolve_confined_regular_file(canonical_root, &br_candidate) {
-            chosen = Some((resolved, NegotiatedEncoding::Brotli));
-        }
-    }
-    if chosen.is_none() && accepts_gzip {
-        let gz_candidate = PathBuf::from(format!("{}.gz", base_candidate.display()));
-        if let Some(resolved) = resolve_confined_regular_file(canonical_root, &gz_candidate) {
-            chosen = Some((resolved, NegotiatedEncoding::Gzip));
+    let mut chosen: Option<(PathBuf, std::fs::Metadata, NegotiatedEncoding)> = None;
+    for enc in candidates_order {
+        let candidate_path = match enc {
+            NegotiatedEncoding::Brotli => PathBuf::from(format!("{}.br", base_candidate.display())),
+            NegotiatedEncoding::Gzip => PathBuf::from(format!("{}.gz", base_candidate.display())),
+            NegotiatedEncoding::Identity => base_candidate.clone(),
+        };
+        if let Some((resolved, meta)) =
+            resolve_confined_regular_file(canonical_root, &candidate_path).await
+        {
+            chosen = Some((resolved, meta, enc));
+            break;
         }
     }
     if chosen.is_none() {
-        if let Some(resolved) = resolve_confined_regular_file(canonical_root, &base_candidate) {
-            chosen = Some((resolved, NegotiatedEncoding::Identity));
+        if let Some((resolved, meta)) =
+            resolve_confined_regular_file(canonical_root, &base_candidate).await
+        {
+            chosen = Some((resolved, meta, NegotiatedEncoding::Identity));
         }
     }
 
-    let (file_path, encoding) = chosen?;
-    let meta = std::fs::metadata(&file_path).ok()?;
-    let etag = compute_weak_etag(&meta);
+    let (file_path, meta, encoding) = chosen?;
+    let etag = compute_weak_etag(&meta, encoding);
     let cache_ctrl = cache_control_for_asset(logical_rel_str);
     let content_type = content_type_for_path(logical_rel_str);
 
@@ -200,16 +299,21 @@ fn serve_resolved_asset(
         return Some(resp);
     }
 
-    let body_bytes = if *method == Method::HEAD {
-        Bytes::new()
+    let body = if *method == Method::HEAD {
+        Body::from(Bytes::new())
     } else {
-        Bytes::from(std::fs::read(&file_path).ok()?)
+        let file = tokio::fs::File::open(&file_path).await.ok()?;
+        Body::from_stream(ReaderStream::new(file))
     };
 
-    let mut resp = Response::new(Body::from(body_bytes));
+    let mut resp = Response::new(body);
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&meta.len().to_string()).ok()?,
+    );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_ctrl));
     h.insert(header::ETAG, HeaderValue::from_str(&etag).ok()?);
     h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -286,7 +390,7 @@ pub async fn fallback_static_or_bff_handler(
         )
             .into_response();
     };
-    let Ok(canonical_root) = console_dir.canonicalize() else {
+    let Ok(canonical_root) = tokio::fs::canonicalize(console_dir).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
@@ -300,7 +404,8 @@ pub async fn fallback_static_or_bff_handler(
         clean_rel.to_string_lossy().into_owned()
     };
 
-    if let Some(resp) = serve_resolved_asset(&canonical_root, &rel_str, req.method(), req.headers())
+    if let Some(resp) =
+        serve_resolved_asset(&canonical_root, &rel_str, req.method(), req.headers()).await
     {
         return resp;
     }
@@ -319,10 +424,52 @@ pub async fn fallback_static_or_bff_handler(
 
     // Extensionless SPA route -> serve index.html with Cache-Control: no-cache
     if let Some(resp) =
-        serve_resolved_asset(&canonical_root, "index.html", req.method(), req.headers())
+        serve_resolved_asset(&canonical_root, "index.html", req.method(), req.headers()).await
     {
         return resp;
     }
 
     (StatusCode::NOT_FOUND, "Studio index.html not found").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negotiates_accept_encoding_by_rfc9110_q_weights_and_checks_weak_if_none_match() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0.9, br;q=0.4"),
+        );
+        assert_eq!(
+            negotiate_accept_encodings(&h),
+            vec![
+                NegotiatedEncoding::Gzip,
+                NegotiatedEncoding::Brotli,
+                NegotiatedEncoding::Identity,
+            ]
+        );
+
+        let mut forbid_br = HeaderMap::new();
+        forbid_br.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br;q=0, *;q=0.8"),
+        );
+        let order = negotiate_accept_encodings(&forbid_br);
+        assert!(!order.contains(&NegotiatedEncoding::Brotli));
+        assert_eq!(order.first(), Some(&NegotiatedEncoding::Gzip));
+
+        let mut inm = HeaderMap::new();
+        inm.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("W/\"old,tag\", \"1700000-512-br\""),
+        );
+        assert!(if_none_match_matches(&inm, "W/\"1700000-512-br\""));
+        assert!(!if_none_match_matches(&inm, "W/\"1700000-512-gzip\""));
+
+        assert_eq!(content_type_for_path("guide.pdf"), "application/pdf");
+        assert_eq!(content_type_for_path("clip.mp4"), "video/mp4");
+    }
 }

@@ -1142,4 +1142,19 @@ fn auto_delivery_tier_promotes_verified_native_aot_and_falls_back_safely() {
     assert!(
         decode_active_from_checkpoint(&bad_cp, "demo", "qualification", "production").is_none()
     );
+    assert!(!bun_semver_at_least("1.5.0-alpha.1", (1, 5, 0)));
+    assert!(!bun_semver_at_least("v1.5.0-rc.2", (1, 5, 0)));
+    assert!(bun_semver_at_least("1.5.0", (1, 5, 0)));
+    assert!(bun_semver_at_least("v1.5.0+build42", (1, 5, 0)));
+
+    let quoted_boundary = "bound;ary";
+    let quoted_body = format!(
+        "--{quoted_boundary}\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{{}}\r\n--{quoted_boundary}--\r\n"
+    );
+    let parsed_quoted = parse_multipart_upload(
+        &format!("multipart/form-data; boundary=\"{quoted_boundary}\""),
+        quoted_body.as_bytes(),
+    )
+    .expect("quoted boundary with semicolon");
+    assert_eq!(parsed_quoted["manifest"].content, b"{}");
 }

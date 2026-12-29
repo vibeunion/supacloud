@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { StreamMessageReader, StreamMessageWriter, type Message } from "vscode-jsonrpc/node";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
 import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
@@ -945,6 +947,7 @@ export class SupaCloudLanguageServer {
       }
 
       case "initialized":
+      case "$/cancelRequest":
         return null;
 
       case "shutdown":
@@ -1615,54 +1618,147 @@ export function encodeLspFrame(payload: unknown): Buffer {
   return Buffer.concat([header, body]);
 }
 
+const LSP_REQUEST_CANCELLED_CODE = -32800;
+
+export interface StdioJsonRpcSessionHandle {
+  writeMessage(payload: unknown): void;
+  dispose(): void;
+}
+
 /**
- * Starts the zero-dependency JSON-RPC 2.0 stdio LSP loop (`Content-Length` framing).
+ * Connects a sequential JSON-RPC 2.0 `Content-Length` stdio session powered by `vscode-jsonrpc/node`
+ * (`StreamMessageReader` + `StreamMessageWriter`) with `$/cancelRequest` tracking (`-32800`).
+ */
+export function connectStdioJsonRpcSession(input: {
+  readonly readable: Readable;
+  readonly writable: Writable;
+  readonly handleMessage: (message: JsonRpcRequest) => Promise<JsonRpcResponse | null>;
+  readonly onExit?: () => void;
+}): StdioJsonRpcSessionHandle {
+  const reader = new StreamMessageReader(input.readable, "utf-8");
+  const writer = new StreamMessageWriter(input.writable, "utf-8");
+  const cancelledIds = new Set<string | number>();
+  let closed = false;
+  let queue: Promise<void> = Promise.resolve();
+
+  const writeSafe = (payload: unknown): void => {
+    if (closed) return;
+    void writer.write(payload as Message).catch(() => {
+      // Ignore write failures after peer closes transport pipe.
+    });
+  };
+
+  const dispose = (): void => {
+    if (closed) return;
+    closed = true;
+    cancelledIds.clear();
+    reader.dispose();
+    writer.dispose();
+  };
+
+  reader.onClose(() => {
+    closed = true;
+  });
+  reader.onError(() => {
+    // Ignore malformed transport frames without crashing the stdio session.
+  });
+
+  reader.listen((rawMessage: Message) => {
+    if (closed || !rawMessage || typeof rawMessage !== "object") return;
+    const rec = rawMessage as unknown as Record<string, unknown>;
+    const method = rec["method"];
+    if (typeof method !== "string") return;
+
+    if (method === "$/cancelRequest") {
+      const params = rec["params"];
+      if (params && typeof params === "object") {
+        const cancelId = (params as Record<string, unknown>)["id"];
+        if (typeof cancelId === "string" || typeof cancelId === "number") {
+          cancelledIds.add(cancelId);
+        }
+      }
+      return;
+    }
+
+    const rawId = rec["id"];
+    const hasId = typeof rawId === "string" || typeof rawId === "number";
+    const id = hasId ? rawId : undefined;
+    const params = rec["params"];
+
+    queue = queue
+      .then(async () => {
+        if (closed) return;
+        if (id !== undefined && cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          writeSafe({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: LSP_REQUEST_CANCELLED_CODE,
+              message: "Request cancelled",
+            },
+          });
+          return;
+        }
+
+        const request: JsonRpcRequest = {
+          jsonrpc: "2.0",
+          ...(id !== undefined ? { id } : {}),
+          method,
+          ...(params !== undefined ? { params } : {}),
+        };
+        const response = await input.handleMessage(request);
+        if (closed) return;
+
+        if (id !== undefined && cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          writeSafe({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: LSP_REQUEST_CANCELLED_CODE,
+              message: "Request cancelled",
+            },
+          });
+          return;
+        }
+
+        if (response) {
+          writeSafe(response);
+        }
+        if (method === "exit") {
+          input.onExit?.();
+        }
+      })
+      .catch(() => {
+        // Keep sequential queue alive across unexpected handler errors.
+      });
+  });
+
+  return {
+    writeMessage: writeSafe,
+    dispose,
+  };
+}
+
+/**
+ * Starts the JSON-RPC 2.0 stdio LSP loop (`vscode-jsonrpc/node` `Content-Length` framing).
  */
 export function startStdioLanguageServer(options: SupaCloudLanguageServerOptions = {}): void {
+  let sessionHandle: StdioJsonRpcSessionHandle | null = null;
   const server = new SupaCloudLanguageServer({
     ...options,
     onNotification: (notification) => {
-      process.stdout.write(encodeLspFrame(notification));
+      sessionHandle?.writeMessage(notification);
     },
   });
 
-  let buffer = Buffer.alloc(0);
-
-  const processBuffer = async () => {
-    while (true) {
-      const headerEnd = buffer.indexOf("\r\n\r\n");
-      if (headerEnd === -1) break;
-      const headerText = buffer.subarray(0, headerEnd).toString("ascii");
-      const lengthMatch = headerText.match(/Content-Length:\s*(\d+)/i);
-      if (!lengthMatch) {
-        buffer = buffer.subarray(headerEnd + 4);
-        continue;
-      }
-      const contentLength = Number(lengthMatch[1]);
-      const frameEnd = headerEnd + 4 + contentLength;
-      if (buffer.byteLength < frameEnd) break;
-
-      const bodyJson = buffer.subarray(headerEnd + 4, frameEnd).toString("utf8");
-      buffer = buffer.subarray(frameEnd);
-
-      try {
-        const message = JSON.parse(bodyJson) as JsonRpcRequest;
-        const response = await server.handleMessage(message);
-        if (response) {
-          process.stdout.write(encodeLspFrame(response));
-        }
-        if (message.method === "exit") {
-          process.exit(0);
-        }
-      } catch (error) {
-        if (error instanceof SyntaxError) continue;
-      }
-    }
-  };
-
-  process.stdin.on("data", (chunk: Buffer | string) => {
-    const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-    buffer = Buffer.concat([buffer, incoming]);
-    void processBuffer();
+  sessionHandle = connectStdioJsonRpcSession({
+    readable: process.stdin,
+    writable: process.stdout,
+    handleMessage: (message) => server.handleMessage(message),
+    onExit: () => {
+      process.exit(0);
+    },
   });
 }

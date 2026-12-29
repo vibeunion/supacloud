@@ -3,6 +3,7 @@
 //! `supacloud-pingap-edge`: Autonomous Pingora + Pingap (`tls-rustls`) edge gateway
 //! personality for `supacloud-platformd` (`supacloud-edge-gateway`).
 
+pub mod acme_native;
 pub mod admin_plugin;
 pub mod compat_plugin;
 pub mod compiler;

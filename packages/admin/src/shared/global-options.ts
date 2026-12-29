@@ -1,3 +1,5 @@
+import { parseArgs } from "node:util";
+
 export interface GlobalAdminOptions {
     environmentName?: string;
     envFile?: string;
@@ -5,44 +7,19 @@ export interface GlobalAdminOptions {
     args: string[];
 }
 
-const GLOBAL_FLAGS = {
-    "--env": "environmentName",
-    "-e": "environmentName",
-    "--env-file": "envFile",
-    "--confirm-production": "confirmProduction",
+const GLOBAL_OPTION_SPECS = {
+    env: { key: "environmentName", canonicalFlag: "--env" },
+    "env-file": { key: "envFile", canonicalFlag: "--env-file" },
+    "confirm-production": { key: "confirmProduction", canonicalFlag: "--confirm-production" },
 } as const;
 
 const ENVIRONMENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-type GlobalOptionKey = typeof GLOBAL_FLAGS[keyof typeof GLOBAL_FLAGS];
+type GlobalOptionName = keyof typeof GLOBAL_OPTION_SPECS;
+type GlobalOptionKey = (typeof GLOBAL_OPTION_SPECS)[GlobalOptionName]["key"];
 
-interface ParsedGlobalArgument {
-    optionKey?: GlobalOptionKey;
-    optionValue?: string;
-    commandArgument?: string;
-    consumed: number;
-}
-
-function globalFlag(argument: string): keyof typeof GLOBAL_FLAGS | null {
-    return (Object.keys(GLOBAL_FLAGS) as Array<keyof typeof GLOBAL_FLAGS>)
-        .find((flag) => argument === flag || argument.startsWith(`${flag}=`)) ?? null;
-}
-
-function globalFlagValue(
-    args: string[],
-    index: number,
-    flag: string,
-): { flagValue: string; consumed: number } {
-    if (args[index].startsWith(`${flag}=`)) {
-        const inlineValue = args[index].slice(flag.length + 1);
-        if (!inlineValue) throw new Error(`${flag} requires a value`);
-        return { flagValue: inlineValue, consumed: 1 };
-    }
-    const followingValue = args[index + 1];
-    if (!followingValue || followingValue.startsWith("-")) {
-        throw new Error(`${flag} requires a value`);
-    }
-    return { flagValue: followingValue, consumed: 2 };
+function isGlobalOptionName(name: string): name is GlobalOptionName {
+    return Object.hasOwn(GLOBAL_OPTION_SPECS, name);
 }
 
 export function normalizeEnvironmentName(name: string): string {
@@ -51,22 +28,6 @@ export function normalizeEnvironmentName(name: string): string {
     }
     const normalized = name.toLowerCase();
     return normalized === "prod" || normalized === "production" ? "production" : normalized;
-}
-
-function parseGlobalArgument(
-    args: string[],
-    index: number,
-    selectedOptions: Partial<Record<GlobalOptionKey, string>>,
-): ParsedGlobalArgument {
-    const flag = globalFlag(args[index]);
-    if (!flag) return { commandArgument: args[index], consumed: 1 };
-    const optionKey = GLOBAL_FLAGS[flag];
-    if (selectedOptions[optionKey] !== undefined) {
-        const displayFlag = optionKey === "environmentName" ? "--env" : flag;
-        throw new Error(`${displayFlag} may be provided only once`);
-    }
-    const parsedFlag = globalFlagValue(args, index, flag);
-    return { optionKey, optionValue: parsedFlag.flagValue, consumed: parsedFlag.consumed };
 }
 
 function validateEnvironmentSelection(selectedOptions: Partial<Record<GlobalOptionKey, string>>): void {
@@ -79,15 +40,60 @@ function validateEnvironmentSelection(selectedOptions: Partial<Record<GlobalOpti
 export function parseGlobalAdminOptions(args: string[]): GlobalAdminOptions {
     const selectedOptions: Partial<Record<GlobalOptionKey, string>> = {};
     const commandArgs: string[] = [];
+    const forwardedUnknownOptionIndices = new Set<number>();
 
-    for (let index: number = 0; index < args.length;) {
-        const parsedArgument = parseGlobalArgument(args, index, selectedOptions);
-        if (parsedArgument.commandArgument !== undefined) {
-            commandArgs.push(parsedArgument.commandArgument);
-        } else if (parsedArgument.optionKey && parsedArgument.optionValue !== undefined) {
-            selectedOptions[parsedArgument.optionKey] = parsedArgument.optionValue;
+    const { tokens } = parseArgs({
+        args,
+        tokens: true,
+        strict: false,
+        options: {
+            env: { type: "string", short: "e" },
+            "env-file": { type: "string" },
+            "confirm-production": { type: "string" },
+        },
+    });
+
+    for (const token of tokens) {
+        if (token.kind === "option-terminator") {
+            commandArgs.push(...args.slice(token.index));
+            break;
         }
-        index += parsedArgument.consumed;
+        if (token.kind === "positional") {
+            commandArgs.push(token.value);
+            continue;
+        }
+        if (!isGlobalOptionName(token.name)) {
+            if (!forwardedUnknownOptionIndices.has(token.index)) {
+                forwardedUnknownOptionIndices.add(token.index);
+                const rawArg = args[token.index];
+                if (rawArg !== undefined) {
+                    commandArgs.push(rawArg);
+                }
+            }
+            continue;
+        }
+
+        const spec = GLOBAL_OPTION_SPECS[token.name];
+        if (selectedOptions[spec.key] !== undefined) {
+            throw new Error(`${spec.canonicalFlag} may be provided only once`);
+        }
+
+        const rawFlag = token.rawName;
+        let resolvedValue = typeof token.value === "string" ? token.value : undefined;
+        if (
+            rawFlag === "-e"
+            && token.inlineValue
+            && resolvedValue !== undefined
+            && args[token.index]?.startsWith("-e=")
+        ) {
+            resolvedValue = resolvedValue.slice(1);
+        }
+
+        if (!resolvedValue || (!token.inlineValue && resolvedValue.startsWith("-"))) {
+            throw new Error(`${rawFlag} requires a value`);
+        }
+
+        selectedOptions[spec.key] = resolvedValue;
     }
 
     validateEnvironmentSelection(selectedOptions);

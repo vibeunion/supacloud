@@ -4,6 +4,11 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import {
+    JSONRPCMessageSchema,
+    isJSONRPCNotification,
+    isJSONRPCRequest,
+} from "@modelcontextprotocol/sdk/types.js";
 import packageMetadata from "../../../package.json" with { type: "json" };
 import { resolveLiteCommand } from "./lite-cli-command";
 import { runHostedCompatPreflight } from "./hosted-compat-preflight";
@@ -2333,7 +2338,8 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
     }
 
     async function handleJsonRpcMessage(raw: unknown): Promise<Record<string, unknown> | null> {
-        if (!isRecord(raw) || raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
+        const parsedMessage = JSONRPCMessageSchema.safeParse(raw);
+        if (!parsedMessage.success) {
             return {
                 jsonrpc: "2.0",
                 id: isRecord(raw) && (typeof raw.id === "string" || typeof raw.id === "number") ? raw.id : null,
@@ -2341,16 +2347,27 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
             };
         }
 
-        const hasId = raw.id !== undefined && raw.id !== null;
-        const id = hasId ? (raw.id as string | number) : null;
-        const params = isRecord(raw.params) ? raw.params : {};
+        if (isJSONRPCNotification(parsedMessage.data)) {
+            return null;
+        }
 
-        if (!hasId || raw.method.startsWith("notifications/")) {
+        if (!isJSONRPCRequest(parsedMessage.data)) {
+            return {
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32600, message: "Invalid JSON-RPC 2.0 request" },
+            };
+        }
+
+        const { id, method } = parsedMessage.data;
+        const params = isRecord(parsedMessage.data.params) ? parsedMessage.data.params : {};
+
+        if (method.startsWith("notifications/")) {
             return null;
         }
 
         try {
-            switch (raw.method) {
+            switch (method) {
                 case "initialize":
                     return {
                         jsonrpc: "2.0",
@@ -2506,7 +2523,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                     return {
                         jsonrpc: "2.0",
                         id,
-                        error: { code: -32601, message: `Method not found: ${raw.method}` },
+                        error: { code: -32601, message: `Method not found: ${method}` },
                     };
             }
         } catch (err) {

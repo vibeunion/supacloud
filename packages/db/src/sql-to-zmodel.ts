@@ -7,6 +7,18 @@
  * Management API connection.
  */
 
+import type {
+  A_Const,
+  A_Expr,
+  AlterTableCmd,
+  ColumnDef,
+  Constraint,
+  CreatePolicyStmt,
+  IndexElem,
+  Node,
+  TypeName,
+} from "libpg-query";
+
 export interface SqlMigrationInputFile {
   readonly name: string;
   readonly sql: string;
@@ -35,13 +47,21 @@ export interface AdoptedZModelResult {
   readonly warnings: readonly string[];
 }
 
+type InternalDefaultVal =
+  | { readonly kind: "now" }
+  | { readonly kind: "uuid" }
+  | { readonly kind: "bool"; readonly value: boolean }
+  | { readonly kind: "number"; readonly raw: string }
+  | { readonly kind: "string"; readonly value: string };
+
 interface InternalColumnDef {
   name: string;
   pgType: string;
   array: boolean;
   nullable: boolean;
-  defaultExpr?: string;
+  defaultVal?: InternalDefaultVal;
   isPrimaryKey: boolean;
+  isUnique: boolean;
 }
 
 interface InternalFkDef {
@@ -51,13 +71,19 @@ interface InternalFkDef {
   readonly refColumns: readonly string[];
 }
 
+interface InternalIndexDef {
+  readonly name?: string;
+  readonly accessMethod: string;
+  readonly columns: readonly string[];
+}
+
 interface InternalPolicyDef {
   readonly name: string;
   readonly command: "select" | "insert" | "update" | "delete" | "all";
   readonly roles: readonly string[];
   readonly permissive: boolean;
-  readonly usingExpr?: string;
-  readonly checkExpr?: string;
+  readonly qualNode?: Node;
+  readonly checkNode?: Node;
   readonly rawSql: string;
 }
 
@@ -66,7 +92,9 @@ interface InternalTableDef {
   readonly table: string;
   readonly columns: Map<string, InternalColumnDef>;
   primaryKeyColumns: string[];
-  readonly foreignKeys: InternalFkDef[];
+  uniqueColumnGroups: string[][];
+  indexes: InternalIndexDef[];
+  foreignKeys: InternalFkDef[];
   readonly policies: Map<string, InternalPolicyDef>;
 }
 
@@ -95,21 +123,6 @@ function unquoteIdent(raw: string): string {
     return trimmed.slice(1, -1).replaceAll('""', '"');
   }
   return trimmed.toLowerCase();
-}
-
-function splitQualifiedName(raw: string, defaultSchema: string): { schema: string; name: string } {
-  const trimmed = raw.trim();
-  const dotMatch = /^("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\.("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)$/.exec(trimmed);
-  if (dotMatch) {
-    return {
-      schema: unquoteIdent(dotMatch[1]!),
-      name: unquoteIdent(dotMatch[2]!),
-    };
-  }
-  return {
-    schema: defaultSchema,
-    name: unquoteIdent(trimmed),
-  };
 }
 
 function pascalCase(raw: string): string {
@@ -155,197 +168,92 @@ function columnToFieldName(column: string): string {
   return /^[A-Za-z_]/.test(joined) ? joined : `f_${joined}`;
 }
 
-function stripSqlComments(sql: string): string {
-  let out = "";
-  let i = 0;
-  let singleQuote = false;
-  let doubleQuote = false;
-  let dollarTag: string | null = null;
+function extractStringNode(node: Node | undefined): string | null {
+  if (!node || !("String" in node)) return null;
+  return typeof node.String?.sval === "string" ? node.String.sval : null;
+}
 
-  while (i < sql.length) {
-    const ch = sql[i]!;
-    if (dollarTag !== null) {
-      if (sql.startsWith(dollarTag, i)) {
-        out += dollarTag;
-        i += dollarTag.length;
-        dollarTag = null;
-        continue;
-      }
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (singleQuote) {
-      out += ch;
-      if (ch === "'" && sql[i + 1] === "'") {
-        out += "'";
-        i += 2;
-        continue;
-      }
-      if (ch === "'") singleQuote = false;
-      i += 1;
-      continue;
-    }
-    if (doubleQuote) {
-      out += ch;
-      if (ch === '"' && sql[i + 1] === '"') {
-        out += '"';
-        i += 2;
-        continue;
-      }
-      if (ch === '"') doubleQuote = false;
-      i += 1;
-      continue;
-    }
-    if (ch === "-" && sql[i + 1] === "-") {
-      while (i < sql.length && sql[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && sql[i + 1] === "*") {
-      i += 2;
-      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === "$") {
-      const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (tagMatch) {
-        dollarTag = tagMatch[0]!;
-        out += dollarTag;
-        i += dollarTag.length;
-        continue;
-      }
-    }
-    if (ch === "'") singleQuote = true;
-    else if (ch === '"') doubleQuote = true;
-    out += ch;
-    i += 1;
+function extractNameList(nodes: readonly Node[] | undefined): string[] {
+  const out: string[] = [];
+  for (const node of nodes ?? []) {
+    const val = extractStringNode(node);
+    if (val !== null && val.length > 0) out.push(val);
   }
   return out;
 }
 
-function splitTopLevelSqlStatements(sql: string): string[] {
-  const cleaned = stripSqlComments(sql);
-  const stmts: string[] = [];
-  let start = 0;
+function roleNameFromNode(node: Node): string {
+  if ("RoleSpec" in node && node.RoleSpec) {
+    if (node.RoleSpec.roletype === "ROLESPEC_PUBLIC") return "public";
+    return node.RoleSpec.rolename ?? "public";
+  }
+  const str = extractStringNode(node);
+  return str ?? "public";
+}
+
+function stripLeadingSqlTrivia(sql: string): string {
   let i = 0;
-  let singleQuote = false;
-  let doubleQuote = false;
-  let parenDepth = 0;
-  let dollarTag: string | null = null;
-
-  while (i < cleaned.length) {
-    const ch = cleaned[i]!;
-    if (dollarTag !== null) {
-      if (cleaned.startsWith(dollarTag, i)) {
-        i += dollarTag.length;
-        dollarTag = null;
-        continue;
-      }
+  while (i < sql.length) {
+    const ch = sql[i]!;
+    if (/\s/.test(ch)) {
       i += 1;
       continue;
     }
-    if (singleQuote) {
-      if (ch === "'" && cleaned[i + 1] === "'") {
-        i += 2;
-        continue;
-      }
-      if (ch === "'") singleQuote = false;
-      i += 1;
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < sql.length && sql[i] !== "\n") i += 1;
       continue;
     }
-    if (doubleQuote) {
-      if (ch === '"' && cleaned[i + 1] === '"') {
-        i += 2;
-        continue;
+    if (ch === "/" && sql[i + 1] === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
       }
-      if (ch === '"') doubleQuote = false;
-      i += 1;
       continue;
     }
-    if (ch === "$") {
-      const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(cleaned.slice(i));
-      if (tagMatch) {
-        dollarTag = tagMatch[0]!;
-        i += dollarTag.length;
-        continue;
-      }
-    }
-    if (ch === "'") singleQuote = true;
-    else if (ch === '"') doubleQuote = true;
-    else if (ch === "(") parenDepth += 1;
-    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
-    else if (ch === ";" && parenDepth === 0) {
-      const piece = cleaned.slice(start, i).trim();
-      if (piece) stmts.push(piece);
-      start = i + 1;
-    }
-    i += 1;
+    break;
   }
-  const tail = cleaned.slice(start).trim();
-  if (tail) stmts.push(tail);
-  return stmts;
+  return sql.slice(i);
 }
 
-function splitTopLevelCommas(body: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let paren = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i]!;
-    if (quote) {
-      current += ch;
-      if (ch === quote && body[i + 1] === quote) {
-        current += quote;
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(") paren += 1;
-    else if (ch === ")" && paren > 0) paren -= 1;
-    else if (ch === "," && paren === 0) {
-      if (current.trim()) parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
+function extractRawStatementSql(buf: Buffer, stmtLocation?: number, stmtLen?: number): string {
+  const start = stmtLocation ?? 0;
+  const slice = stmtLen !== undefined && stmtLen > 0
+    ? buf.subarray(start, start + stmtLen).toString("utf8")
+    : buf.subarray(start).toString("utf8");
+  const withoutTrivia = stripLeadingSqlTrivia(slice).replace(/;\s*$/, "").trim();
+  return `${withoutTrivia};`;
 }
 
-function findMatchingParen(source: string, openIdx: number): number {
-  let depth = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = openIdx; i < source.length; i += 1) {
-    const ch = source[i]!;
-    if (quote) {
-      if (ch === quote && source[i + 1] === quote) {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
+function unwrapTypeCasts(node: Node | undefined): Node | undefined {
+  let cur = node;
+  while (cur && "TypeCast" in cur && cur.TypeCast?.arg) {
+    cur = cur.TypeCast.arg;
   }
-  return -1;
+  return cur;
+}
+
+function extractPgTypeFromTypeName(typeName: TypeName | undefined): { pgType: string; array: boolean } {
+  const rawNames = extractNameList(typeName?.names);
+  const names = rawNames.length >= 2 && rawNames[0]!.toLowerCase() === "pg_catalog"
+    ? rawNames.slice(1)
+    : rawNames;
+  let base = names[names.length - 1] ?? "text";
+  let array = (typeName?.arrayBounds?.length ?? 0) > 0;
+  if (!array && /^_[A-Za-z_][A-Za-z0-9_]*$/.test(base) && base.length > 1) {
+    array = true;
+    base = base.slice(1);
+  }
+  return { pgType: base, array };
 }
 
 function mapPgTypeToZModel(
@@ -370,7 +278,7 @@ function mapPgTypeToZModel(
   }
 
   const lower = unquoted.toLowerCase();
-  if (["int", "integer", "int4", "int2", "smallint", "serial", "serial4", "smallserial"].includes(lower)) {
+  if (["int", "integer", "int4", "int2", "smallint", "serial", "serial2", "serial4", "smallserial"].includes(lower)) {
     return { zType: "Int", isEnum: false, array };
   }
   if (["bigint", "int8", "bigserial", "serial8"].includes(lower)) {
@@ -391,212 +299,449 @@ function mapPgTypeToZModel(
   return { zType: "String", isEnum: false, array };
 }
 
+function extractConstFromAst(aConst: A_Const): InternalDefaultVal | undefined {
+  if (aConst.isnull) return undefined;
+  if (aConst.boolval !== undefined) {
+    return { kind: "bool", value: aConst.boolval.boolval ?? false };
+  }
+  if (aConst.ival !== undefined) {
+    return { kind: "number", raw: String(aConst.ival.ival ?? 0) };
+  }
+  if (aConst.fval !== undefined) {
+    return { kind: "number", raw: aConst.fval.fval ?? "0" };
+  }
+  if (aConst.sval !== undefined) {
+    return { kind: "string", value: aConst.sval.sval ?? "" };
+  }
+  return undefined;
+}
+
+function extractDefaultValFromAst(rawNode: Node | undefined): InternalDefaultVal | undefined {
+  const cur = unwrapTypeCasts(rawNode);
+  if (!cur) return undefined;
+
+  if ("A_Const" in cur && cur.A_Const) {
+    return extractConstFromAst(cur.A_Const);
+  }
+
+  if ("A_Expr" in cur && cur.A_Expr) {
+    const expr: A_Expr = cur.A_Expr;
+    const ops = extractNameList(expr.name);
+    if (!expr.lexpr && ops.length === 1 && (ops[0] === "-" || ops[0] === "+")) {
+      const inner = extractDefaultValFromAst(expr.rexpr);
+      if (inner?.kind === "number") {
+        const raw = ops[0] === "-" && !inner.raw.startsWith("-") ? `-${inner.raw}` : inner.raw;
+        return { kind: "number", raw };
+      }
+    }
+    return undefined;
+  }
+
+  if ("FuncCall" in cur && cur.FuncCall) {
+    const fc = cur.FuncCall;
+    if ((fc.args ?? []).length === 0) {
+      const names = extractNameList(fc.funcname);
+      const fn = names[names.length - 1]?.toLowerCase();
+      if (fn === "now" || fn === "transaction_timestamp" || fn === "statement_timestamp" || fn === "clock_timestamp") {
+        return { kind: "now" };
+      }
+      if (fn === "gen_random_uuid" || fn === "uuid_generate_v4") {
+        return { kind: "uuid" };
+      }
+    }
+    return undefined;
+  }
+
+  if ("SQLValueFunction" in cur && cur.SQLValueFunction) {
+    const op = cur.SQLValueFunction.op;
+    if (
+      op === "SVFOP_CURRENT_TIMESTAMP"
+      || op === "SVFOP_CURRENT_TIMESTAMP_N"
+      || op === "SVFOP_CURRENT_DATE"
+      || op === "SVFOP_LOCALTIMESTAMP"
+      || op === "SVFOP_LOCALTIMESTAMP_N"
+    ) {
+      return { kind: "now" };
+    }
+  }
+
+  return undefined;
+}
+
 function translateDefaultAttr(
-  defaultRaw: string | undefined,
+  defaultVal: InternalDefaultVal | undefined,
   zType: string,
   isEnum: boolean,
+  isArray: boolean,
 ): string | null {
-  if (!defaultRaw) return null;
-  const trimmed = defaultRaw.trim().replace(/::[A-Za-z0-9_."[\]\s]+$/g, "").trim();
-  const lower = trimmed.toLowerCase();
-  if (zType === "DateTime" && (/^now\s*\(\s*\)$/i.test(trimmed) || lower === "current_timestamp")) {
+  if (!defaultVal || isArray) return null;
+  if (defaultVal.kind === "now" && zType === "DateTime") {
     return "@default(now())";
   }
-  if (zType === "String" && /^(?:gen_random_uuid|uuid_generate_v4)\s*\(\s*\)$/i.test(trimmed)) {
+  if (defaultVal.kind === "uuid" && zType === "String") {
     return "@default(uuid())";
   }
-  if (zType === "Boolean" && (lower === "true" || lower === "false")) {
-    return `@default(${lower})`;
+  if (defaultVal.kind === "bool" && zType === "Boolean") {
+    return `@default(${defaultVal.value ? "true" : "false"})`;
   }
-  if ((zType === "Int" || zType === "Float" || zType === "BigInt") && /^-?\d+(?:\.\d+)?$/.test(trimmed)) {
-    return `@default(${trimmed})`;
+  if (defaultVal.kind === "number" && (zType === "Int" || zType === "Float" || zType === "BigInt")) {
+    return `@default(${defaultVal.raw})`;
   }
-  const strLit = /^'((?:''|[^'])*)'$/.exec(trimmed);
-  if (strLit) {
-    const val = strLit[1]!.replaceAll("''", "'");
-    if (isEnum && /^[A-Za-z_][A-Za-z0-9_]*$/.test(val)) {
-      return `@default(${val})`;
+  if (defaultVal.kind === "string") {
+    if (isEnum && /^[A-Za-z_][A-Za-z0-9_]*$/.test(defaultVal.value)) {
+      return `@default(${defaultVal.value})`;
     }
     if (zType === "String") {
-      return `@default(${JSON.stringify(val)})`;
+      return `@default(${JSON.stringify(defaultVal.value)})`;
     }
   }
   return null;
 }
 
-function parseColumnDefinition(entry: string): {
-  col: InternalColumnDef;
-  inlineFk?: { refSchema?: string; refTable: string; refColumn: string };
-} | null {
-  const headMatch = /^("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+([\s\S]+)$/.exec(entry.trim());
-  if (!headMatch) return null;
-  const name = unquoteIdent(headMatch[1]!);
-  const rest = headMatch[2]!.trim();
+function addUniqueGroupIfAbsent(groups: string[][], cols: readonly string[]): void {
+  if (cols.length < 2) return;
+  const sig = cols.join("\0");
+  if (!groups.some((g) => g.join("\0") === sig)) {
+    groups.push([...cols]);
+  }
+}
 
-  // Skip generated tsvector / vector columns managed by hybridSearch if needed, or extract base type
-  if (/\bgenerated\s+always\s+as\b/i.test(rest)) {
+function addIndexIfAbsent(indexes: InternalIndexDef[], candidate: InternalIndexDef): void {
+  if (candidate.columns.length === 0) return;
+  const sig = `${candidate.accessMethod}:${candidate.columns.join("\0")}`;
+  if (!indexes.some((idx) => `${idx.accessMethod}:${idx.columns.join("\0")}` === sig)) {
+    indexes.push(candidate);
+  }
+}
+
+function parseColumnDefAst(
+  colDef: ColumnDef,
+  defaultSchema: string,
+): {
+  readonly col: InternalColumnDef;
+  readonly inlineFks: readonly InternalFkDef[];
+} | null {
+  const name = colDef.colname;
+  if (!name) return null;
+
+  if (colDef.generated) {
     return null;
   }
 
-  const constraintIdx = rest.search(/\b(?:not\s+null|null|default|primary\s+key|unique|references|check|constraint)\b/i);
-  let rawType = (constraintIdx >= 0 ? rest.slice(0, constraintIdx) : rest).trim();
-  const modifiers = constraintIdx >= 0 ? rest.slice(constraintIdx) : "";
-  if (!rawType) return null;
+  let isPk = false;
+  let isUnique = false;
+  let hasNotNull = false;
+  let hasExplicitNull = false;
+  let isIdentity = Boolean(colDef.identity);
+  let defaultVal = extractDefaultValFromAst(colDef.raw_default);
+  const inlineFks: InternalFkDef[] = [];
 
-  let array = false;
-  if (rawType.endsWith("[]")) {
-    array = true;
-    rawType = rawType.slice(0, -2).trim();
+  for (const cNode of colDef.constraints ?? []) {
+    if (!("Constraint" in cNode) || !cNode.Constraint) continue;
+    const c: Constraint = cNode.Constraint;
+    if (c.contype === "CONSTR_GENERATED") {
+      return null;
+    }
+    if (c.contype === "CONSTR_PRIMARY") {
+      isPk = true;
+    } else if (c.contype === "CONSTR_UNIQUE") {
+      isUnique = true;
+    } else if (c.contype === "CONSTR_NOTNULL") {
+      hasNotNull = true;
+    } else if (c.contype === "CONSTR_NULL") {
+      hasExplicitNull = true;
+    } else if (c.contype === "CONSTR_IDENTITY") {
+      isIdentity = true;
+    } else if (c.contype === "CONSTR_DEFAULT") {
+      const parsedDefault = extractDefaultValFromAst(c.raw_expr);
+      if (parsedDefault !== undefined) {
+        defaultVal = parsedDefault;
+      }
+    } else if (c.contype === "CONSTR_FOREIGN" && c.pktable?.relname) {
+      const pkAttrs = extractNameList(c.pk_attrs);
+      inlineFks.push({
+        columns: [name],
+        refSchema: c.pktable.schemaname || defaultSchema,
+        refTable: c.pktable.relname,
+        refColumns: pkAttrs.length > 0 ? pkAttrs : ["id"],
+      });
+    }
   }
 
-  const isPk = /\bprimary\s+key\b/i.test(modifiers);
-  const isNotNull = isPk || /\bnot\s+null\b/i.test(modifiers) || /^(?:serial|bigserial|smallserial)$/i.test(rawType);
-  const defaultMatch = /\bdefault\s+((?:'(?:''|[^'])*'|\([^)]*\)|[^\s,])+)/i.exec(modifiers);
-  const refMatch = /\breferences\s+(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s*(?:\(\s*("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s*\))?/i.exec(modifiers);
+  const { pgType, array } = extractPgTypeFromTypeName(colDef.typeName);
+  const isSerial = /^(?:serial|serial2|serial4|serial8|smallserial|bigserial)$/i.test(pgType);
+  const isNotNull =
+    isPk
+    || isIdentity
+    || isSerial
+    || Boolean(colDef.is_not_null)
+    || (hasNotNull && !hasExplicitNull);
 
   return {
     col: {
       name,
-      pgType: rawType,
+      pgType,
       array,
       nullable: !isNotNull,
-      ...(defaultMatch?.[1] ? { defaultExpr: defaultMatch[1] } : {}),
+      ...(defaultVal !== undefined ? { defaultVal } : {}),
       isPrimaryKey: isPk,
+      isUnique,
     },
-    ...(refMatch
-      ? {
-          inlineFk: {
-            ...(refMatch[1] ? { refSchema: unquoteIdent(refMatch[1]) } : {}),
-            refTable: unquoteIdent(refMatch[2]!),
-            refColumn: refMatch[3] ? unquoteIdent(refMatch[3]) : "id",
-          },
-        }
-      : {}),
+    inlineFks,
   };
 }
 
-function stripOuterParens(expr: string): string {
-  let cur = expr.trim();
-  while (cur.startsWith("(") && cur.endsWith(")")) {
-    const close = findMatchingParen(cur, 0);
-    if (close === cur.length - 1) {
-      cur = cur.slice(1, -1).trim();
-    } else {
+function applyTableConstraintAst(
+  tableDef: InternalTableDef,
+  c: Constraint,
+  defaultSchema: string,
+): void {
+  if (c.contype === "CONSTR_PRIMARY") {
+    const pkCols = extractNameList(c.keys);
+    if (pkCols.length > 0) {
+      tableDef.primaryKeyColumns = pkCols;
+      for (const pkc of pkCols) {
+        const colObj = tableDef.columns.get(pkc);
+        if (colObj) {
+          colObj.isPrimaryKey = true;
+          colObj.nullable = false;
+        }
+      }
+    }
+    return;
+  }
+
+  if (c.contype === "CONSTR_UNIQUE") {
+    const uqCols = extractNameList(c.keys);
+    if (uqCols.length === 1) {
+      const colObj = tableDef.columns.get(uqCols[0]!);
+      if (colObj) colObj.isUnique = true;
+    } else if (uqCols.length > 1) {
+      addUniqueGroupIfAbsent(tableDef.uniqueColumnGroups, uqCols);
+    }
+    return;
+  }
+
+  if (c.contype === "CONSTR_FOREIGN" && c.pktable?.relname) {
+    const fkCols = extractNameList(c.fk_attrs);
+    if (fkCols.length > 0) {
+      const pkCols = extractNameList(c.pk_attrs);
+      tableDef.foreignKeys.push({
+        columns: fkCols,
+        refSchema: c.pktable.schemaname || defaultSchema,
+        refTable: c.pktable.relname,
+        refColumns: pkCols.length > 0 ? pkCols : ["id"],
+      });
+    }
+  }
+}
+
+function unwrapScalarInitPlanExpr(rawNode: Node | undefined): Node | undefined {
+  let cur = unwrapTypeCasts(rawNode);
+  while (
+    cur
+    && "SubLink" in cur
+    && cur.SubLink?.subLinkType === "EXPR_SUBLINK"
+    && cur.SubLink.subselect
+    && "SelectStmt" in cur.SubLink.subselect
+    && cur.SubLink.subselect.SelectStmt
+  ) {
+    const sel = cur.SubLink.subselect.SelectStmt;
+    if (
+      (sel.fromClause && sel.fromClause.length > 0)
+      || sel.whereClause
+      || (sel.groupClause && sel.groupClause.length > 0)
+      || sel.havingClause
+      || sel.withClause
+      || sel.larg
+      || sel.rarg
+      || !sel.targetList
+      || sel.targetList.length !== 1
+    ) {
       break;
     }
+    const target = sel.targetList[0]!;
+    if (!("ResTarget" in target) || !target.ResTarget?.val) {
+      break;
+    }
+    cur = unwrapTypeCasts(target.ResTarget.val);
   }
   return cur;
 }
 
-function splitTopLevelLogicalAnd(expr: string): string[] | null {
-  const unwrapped = stripOuterParens(expr);
-  const parts: string[] = [];
-  let start = 0;
-  let paren = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < unwrapped.length; i += 1) {
-    const ch = unwrapped[i]!;
-    if (quote) {
-      if (ch === quote && unwrapped[i + 1] === quote) {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "(") paren += 1;
-    else if (ch === ")" && paren > 0) paren -= 1;
-    else if (paren === 0) {
-      if (/^or\b/i.test(unwrapped.slice(i)) && (i === 0 || /\s|\)/.test(unwrapped[i - 1]!))) {
-        return null; // Do not naively flatten mixed top-level OR without full AST
-      }
-      if (/^and\b/i.test(unwrapped.slice(i)) && (i === 0 || /\s|\)/.test(unwrapped[i - 1]!))) {
-        parts.push(unwrapped.slice(start, i).trim());
-        i += 2;
-        start = i + 1;
-      }
-    }
-  }
-  parts.push(unwrapped.slice(start).trim());
-  return parts.filter(Boolean);
+function isAuthFuncCall(node: Node | undefined, fnName: "jwt" | "uid"): boolean {
+  if (!node || !("FuncCall" in node) || !node.FuncCall) return false;
+  if ((node.FuncCall.args ?? []).length !== 0) return false;
+  const parts = extractNameList(node.FuncCall.funcname).map((p) => p.toLowerCase());
+  return parts.length === 2 && parts[0] === "auth" && parts[1] === fnName;
 }
 
-function translateSimpleSqlAtomToZModel(
-  rawAtom: string,
+function collectPolicyConjunctsAst(node: Node): Node[] | null {
+  const cur = unwrapTypeCasts(node);
+  if (!cur) return null;
+  if ("BoolExpr" in cur && cur.BoolExpr) {
+    if (cur.BoolExpr.boolop !== "AND_EXPR") {
+      return null;
+    }
+    const out: Node[] = [];
+    for (const arg of cur.BoolExpr.args ?? []) {
+      const sub = collectPolicyConjunctsAst(arg);
+      if (!sub) return null;
+      out.push(...sub);
+    }
+    return out;
+  }
+  return [cur];
+}
+
+type PolicyAtomOperand =
+  | { readonly kind: "col"; readonly field: string }
+  | { readonly kind: "auth"; readonly claim: string }
+  | { readonly kind: "lit"; readonly literal: string };
+
+function parsePolicyEqOperandAst(
+  rawSide: Node | undefined,
+  tableName: string,
   colToField: ReadonlyMap<string, string>,
   authClaimsUsed: Set<string>,
-): { expr: string; requiresAuth: boolean } | null {
-  const atom = stripOuterParens(rawAtom);
-  if (/^true$/i.test(atom)) {
+): PolicyAtomOperand | null {
+  const node = unwrapScalarInitPlanExpr(rawSide);
+  if (!node) return null;
+
+  if (isAuthFuncCall(node, "uid")) {
+    authClaimsUsed.add("id");
+    return { kind: "auth", claim: "id" };
+  }
+
+  if ("A_Expr" in node && node.A_Expr && node.A_Expr.kind === "AEXPR_OP") {
+    const ops = extractNameList(node.A_Expr.name);
+    if (ops.length === 1 && ops[0] === "->>") {
+      const lhs = unwrapScalarInitPlanExpr(node.A_Expr.lexpr);
+      const rhs = unwrapScalarInitPlanExpr(node.A_Expr.rexpr);
+      if (isAuthFuncCall(lhs, "jwt") && rhs && "A_Const" in rhs && rhs.A_Const?.sval?.sval) {
+        const rawClaim = rhs.A_Const.sval.sval;
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawClaim)) {
+          const normClaim = rawClaim === "sub" ? "id" : rawClaim === "tenant_id" ? "tenantId" : rawClaim;
+          authClaimsUsed.add(normClaim);
+          return { kind: "auth", claim: normClaim };
+        }
+      }
+    }
+    if (!node.A_Expr.lexpr && ops.length === 1 && ops[0] === "-") {
+      const inner = unwrapScalarInitPlanExpr(node.A_Expr.rexpr);
+      if (inner && "A_Const" in inner && inner.A_Const) {
+        const c = extractConstFromAst(inner.A_Const);
+        if (c?.kind === "number") {
+          return { kind: "lit", literal: c.raw.startsWith("-") ? c.raw : `-${c.raw}` };
+        }
+      }
+    }
+    return null;
+  }
+
+  if ("A_Const" in node && node.A_Const) {
+    const c = extractConstFromAst(node.A_Const);
+    if (!c) return null;
+    if (c.kind === "bool") return { kind: "lit", literal: c.value ? "true" : "false" };
+    if (c.kind === "number") return { kind: "lit", literal: c.raw };
+    if (c.kind === "string") return { kind: "lit", literal: JSON.stringify(c.value) };
+    return null;
+  }
+
+  if ("ColumnRef" in node && node.ColumnRef) {
+    const fields = extractNameList(node.ColumnRef.fields);
+    if (fields.length === 1 || (fields.length === 2 && fields[0] === tableName)) {
+      const col = fields[fields.length - 1]!;
+      const mappedField = colToField.get(col);
+      if (mappedField) {
+        return { kind: "col", field: mappedField };
+      }
+    }
+  }
+
+  return null;
+}
+
+function translatePolicyConjunctAst(
+  rawAtom: Node,
+  tableName: string,
+  colToField: ReadonlyMap<string, string>,
+  authClaimsUsed: Set<string>,
+): { readonly expr: string; readonly requiresAuth: boolean } | null {
+  const atom = unwrapScalarInitPlanExpr(rawAtom);
+  if (!atom) return null;
+
+  if ("A_Const" in atom && atom.A_Const?.boolval?.boolval === true) {
     return { expr: "true", requiresAuth: false };
   }
-  // `(SELECT auth.jwt()) IS NOT NULL` or `auth.uid() IS NOT NULL`
-  if (/^(?:\(\s*select\s+)?auth\.(?:jwt|uid)\s*\(\s*\)\s*\)?\s+is\s+not\s+null$/i.test(atom)) {
-    return { expr: "auth() != null", requiresAuth: true };
-  }
 
-  // Reject anything containing subqueries/functions we cannot guarantee equivalent in ZModel
-  if (/\b(?:exists|from|join|case|coalesce|current_setting|pg_catalog)\b/i.test(atom)) {
+  if ("NullTest" in atom && atom.NullTest?.nulltesttype === "IS_NOT_NULL") {
+    const target = unwrapScalarInitPlanExpr(atom.NullTest.arg);
+    if (isAuthFuncCall(target, "jwt") || isAuthFuncCall(target, "uid")) {
+      return { expr: "auth() != null", requiresAuth: true };
+    }
     return null;
   }
 
-  // Match `<lhs> = <rhs>`
-  const eqMatch = /^([\s\S]+?)\s*=\s*([\s\S]+)$/.exec(atom);
-  if (!eqMatch) return null;
-  const parseSide = (sideRaw: string): { kind: "col"; field: string } | { kind: "auth"; claim: string } | { kind: "lit"; literal: string } | null => {
-    const s = stripOuterParens(sideRaw.replace(/::[A-Za-z0-9_."[\]\s]+$/g, "").trim());
-    if (/^(?:select\s+)?auth\.uid\s*\(\s*\)$/i.test(s)) {
-      authClaimsUsed.add("id");
-      return { kind: "auth", claim: "id" };
-    }
-    const jwtMatch = /^(?:select\s+)?\(?\s*auth\.jwt\s*\(\s*\)\s*->>\s*'([A-Za-z_][A-Za-z0-9_]*)'\s*\)?$/i.exec(s);
-    if (jwtMatch) {
-      const rawClaim = jwtMatch[1]!;
-      const normClaim = rawClaim === "sub" ? "id" : rawClaim === "tenant_id" ? "tenantId" : rawClaim;
-      authClaimsUsed.add(normClaim);
-      return { kind: "auth", claim: normClaim };
-    }
-    if (/^(?:true|false)$/i.test(s)) {
-      return { kind: "lit", literal: s.toLowerCase() };
-    }
-    if (/^-?\d+(?:\.\d+)?$/.test(s)) {
-      return { kind: "lit", literal: s };
-    }
-    const strMatch = /^'((?:''|[^'])*)'$/.exec(s);
-    if (strMatch) {
-      return { kind: "lit", literal: JSON.stringify(strMatch[1]!.replaceAll("''", "'")) };
-    }
-    const identMatch = /^(?:(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)$/.exec(s);
-    if (identMatch) {
-      const col = unquoteIdent(identMatch[1]!);
-      const field = colToField.get(col);
-      if (field) return { kind: "col", field };
-    }
-    return null;
-  };
+  if ("A_Expr" in atom && atom.A_Expr && atom.A_Expr.kind === "AEXPR_OP") {
+    const ops = extractNameList(atom.A_Expr.name);
+    if (ops.length !== 1 || ops[0] !== "=") return null;
+    const left = parsePolicyEqOperandAst(atom.A_Expr.lexpr, tableName, colToField, authClaimsUsed);
+    const right = parsePolicyEqOperandAst(atom.A_Expr.rexpr, tableName, colToField, authClaimsUsed);
+    if (!left || !right) return null;
+    const render = (op: PolicyAtomOperand): string => {
+      if (op.kind === "col") return op.field;
+      if (op.kind === "auth") return `auth().${op.claim}`;
+      return op.literal;
+    };
+    return {
+      expr: `${render(left)} == ${render(right)}`,
+      requiresAuth: left.kind === "auth" || right.kind === "auth",
+    };
+  }
 
-  const left = parseSide(eqMatch[1]!);
-  const right = parseSide(eqMatch[2]!);
-  if (!left || !right) return null;
+  return null;
+}
 
-  const renderSide = (side: NonNullable<ReturnType<typeof parseSide>>): string => {
-    if (side.kind === "col") return side.field;
-    if (side.kind === "auth") return `auth().${side.claim}`;
-    return side.literal;
-  };
-  const usesAuth = left.kind === "auth" || right.kind === "auth";
-  return {
-    expr: `${renderSide(left)} == ${renderSide(right)}`,
-    requiresAuth: usesAuth,
-  };
+function translatePolicyAstExprToZModel(
+  exprNode: Node,
+  isAuthOnly: boolean,
+  tableName: string,
+  colToField: ReadonlyMap<string, string>,
+  authClaimsUsed: Set<string>,
+): string | null {
+  const conjuncts = collectPolicyConjunctsAst(exprNode);
+  if (!conjuncts || conjuncts.length === 0) return null;
+
+  const tempClaims = new Set<string>();
+  const zParts: string[] = [];
+  let hasExplicitAuthNotNull = false;
+
+  for (const c of conjuncts) {
+    const translated = translatePolicyConjunctAst(c, tableName, colToField, tempClaims);
+    if (!translated) return null;
+    if (translated.expr === "auth() != null") {
+      hasExplicitAuthNotNull = true;
+    }
+    zParts.push(translated.expr);
+  }
+
+  for (const claim of tempClaims) {
+    authClaimsUsed.add(claim);
+  }
+
+  if (isAuthOnly && !hasExplicitAuthNotNull) {
+    const filtered = zParts.filter((p) => p !== "true");
+    zParts.length = 0;
+    zParts.push("auth() != null", ...filtered);
+  }
+
+  return zParts.join(" && ");
 }
 
 function tryTranslatePolicyToZModelAllow(
   policy: InternalPolicyDef,
+  tableName: string,
   colToField: ReadonlyMap<string, string>,
   authClaimsUsed: Set<string>,
 ): string | null {
@@ -606,32 +751,25 @@ function tryTranslatePolicyToZModelAllow(
   const isAuthOnly = !isAnonAllowed && rolesLower.includes("authenticated");
   if (!isAnonAllowed && !isAuthOnly) return null;
 
-  const rawExpr = policy.command === "insert"
-    ? policy.checkExpr
-    : policy.usingExpr && policy.checkExpr && stripOuterParens(policy.usingExpr) !== stripOuterParens(policy.checkExpr)
-      ? null
-      : (policy.usingExpr ?? policy.checkExpr);
-  if (!rawExpr) return null;
-
-  const conjuncts = splitTopLevelLogicalAnd(rawExpr);
-  if (!conjuncts || conjuncts.length === 0) return null;
-
-  const zParts: string[] = [];
-  let hasExplicitAuthNotNull = false;
-  for (const c of conjuncts) {
-    const translated = translateSimpleSqlAtomToZModel(c, colToField, authClaimsUsed);
-    if (!translated) return null;
-    if (translated.expr === "auth() != null") {
-      hasExplicitAuthNotNull = true;
-    }
-    zParts.push(translated.expr);
+  let zPredicate: string | null = null;
+  if (policy.command === "insert") {
+    if (!policy.checkNode) return null;
+    zPredicate = translatePolicyAstExprToZModel(policy.checkNode, isAuthOnly, tableName, colToField, authClaimsUsed);
+  } else if (policy.qualNode && policy.checkNode) {
+    const qualClaims = new Set<string>();
+    const checkClaims = new Set<string>();
+    const zQual = translatePolicyAstExprToZModel(policy.qualNode, isAuthOnly, tableName, colToField, qualClaims);
+    const zCheck = translatePolicyAstExprToZModel(policy.checkNode, isAuthOnly, tableName, colToField, checkClaims);
+    if (!zQual || !zCheck || zQual !== zCheck) return null;
+    for (const c of qualClaims) authClaimsUsed.add(c);
+    zPredicate = zQual;
+  } else {
+    const targetNode = policy.qualNode ?? policy.checkNode;
+    if (!targetNode) return null;
+    zPredicate = translatePolicyAstExprToZModel(targetNode, isAuthOnly, tableName, colToField, authClaimsUsed);
   }
 
-  if (isAuthOnly && !hasExplicitAuthNotNull) {
-    const filtered = zParts.filter((p) => p !== "true");
-    zParts.length = 0;
-    zParts.push("auth() != null", ...filtered);
-  }
+  if (!zPredicate) return null;
 
   const zOp =
     policy.command === "select"
@@ -640,88 +778,18 @@ function tryTranslatePolicyToZModelAllow(
         ? "create"
         : policy.command;
 
-  return `@@allow(${JSON.stringify(zOp)}, ${zParts.join(" && ")})`;
-}
-
-function parseCreatePolicyStatement(stmt: string, defaultSchema: string): {
-  tableKey: string;
-  policy: InternalPolicyDef;
-} | null {
-  const headerRe = /^create\s+policy\s+("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+on\s+((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s*([\s\S]*)$/i;
-  const m = headerRe.exec(stmt.trim());
-  if (!m) return null;
-  const policyName = unquoteIdent(m[1]!);
-  const target = splitQualifiedName(m[2]!, defaultSchema);
-  let rest = m[3]!.trim();
-
-  let permissive = true;
-  const asMatch = /^as\s+(permissive|restrictive)\b/i.exec(rest);
-  if (asMatch) {
-    permissive = asMatch[1]!.toLowerCase() === "permissive";
-    rest = rest.slice(asMatch[0].length).trim();
-  }
-
-  let command: InternalPolicyDef["command"] = "all";
-  const forMatch = /^for\s+(all|select|insert|update|delete)\b/i.exec(rest);
-  if (forMatch) {
-    command = forMatch[1]!.toLowerCase() as InternalPolicyDef["command"];
-    rest = rest.slice(forMatch[0].length).trim();
-  }
-
-  let roles: string[] = ["public"];
-  const toMatch = /^to\s+([\s\S]+?)(?=\busing\s*\(|\bwith\s+check\s*\(|$)/i.exec(rest);
-  if (toMatch) {
-    roles = toMatch[1]!
-      .split(",")
-      .map((r) => unquoteIdent(r))
-      .filter(Boolean);
-    rest = rest.slice(toMatch[0].length).trim();
-  }
-
-  let usingExpr: string | undefined;
-  let checkExpr: string | undefined;
-
-  const usingMatch = /^using\s*\(/i.exec(rest);
-  if (usingMatch) {
-    const openIdx = rest.indexOf("(");
-    const closeIdx = findMatchingParen(rest, openIdx);
-    if (closeIdx > openIdx) {
-      usingExpr = rest.slice(openIdx + 1, closeIdx).trim();
-      rest = rest.slice(closeIdx + 1).trim();
-    }
-  }
-
-  const checkMatch = /^with\s+check\s*\(/i.exec(rest);
-  if (checkMatch) {
-    const openIdx = rest.indexOf("(");
-    const closeIdx = findMatchingParen(rest, openIdx);
-    if (closeIdx > openIdx) {
-      checkExpr = rest.slice(openIdx + 1, closeIdx).trim();
-    }
-  }
-
-  return {
-    tableKey: `${target.schema}.${target.name}`,
-    policy: {
-      name: policyName,
-      command,
-      roles,
-      permissive,
-      ...(usingExpr !== undefined ? { usingExpr } : {}),
-      ...(checkExpr !== undefined ? { checkExpr } : {}),
-      rawSql: `${stmt.trim()};`,
-    },
-  };
+  return `@@allow(${JSON.stringify(zOp)}, ${zPredicate})`;
 }
 
 /**
  * Offline reverse-adoption engine: converts forward PostgreSQL migrations into
- * `zenstack/schema.zmodel` + lossless `db/policies/*.sql` files for complex SQL policies.
+ * `zenstack/schema.zmodel` + lossless `db/policies/*.sql` files for complex SQL policies
+ * using `libpg-query`'s PostgreSQL 18 parser AST.
  */
-export function adoptSqlMigrationsToZModel(
+export async function adoptSqlMigrationsToZModel(
   files: readonly SqlMigrationInputFile[],
   options: AdoptSqlToZModelOptions = {},
-): AdoptedZModelResult {
+): Promise<AdoptedZModelResult> {
   const defaultSchema = options.defaultSchema ?? "public";
   const datasourceEnv = options.datasourceUrlEnv ?? "DATABASE_URL";
 
@@ -730,6 +798,7 @@ export function adoptSqlMigrationsToZModel(
   const warnings: string[] = [];
 
   const ensureTable = (schema: string, table: string): InternalTableDef | null => {
+    if (!table) return null;
     if (IGNORED_SYSTEM_SCHEMAS.has(schema)) return null;
     if (schema === "public" && IGNORED_PUBLIC_TABLES.has(table)) return null;
     const key = `${schema}.${table}`;
@@ -740,6 +809,8 @@ export function adoptSqlMigrationsToZModel(
         table,
         columns: new Map(),
         primaryKeyColumns: [],
+        uniqueColumnGroups: [],
+        indexes: [],
         foreignKeys: [],
         policies: new Map(),
       };
@@ -748,17 +819,33 @@ export function adoptSqlMigrationsToZModel(
     return existing;
   };
 
+  let parseSql: ((query: string) => Promise<{ stmts?: Array<{ stmt?: Node; stmt_location?: number; stmt_len?: number }> }>) | undefined;
+
   for (const file of files) {
-    const statements = splitTopLevelSqlStatements(file.sql);
-    for (const stmt of statements) {
+    if (!file.sql.trim()) continue;
+    if (!parseSql) {
+      const mod = await import("libpg-query");
+      parseSql = mod.parse;
+    }
+
+    const buf = Buffer.from(file.sql, "utf8");
+    const parsed = await parseSql(file.sql);
+
+    for (const rawStmt of parsed.stmts ?? []) {
+      const stmt = rawStmt.stmt;
+      if (!stmt) continue;
+
       // 1. CREATE TYPE <name> AS ENUM (...)
-      const enumMatch = /^create\s+type\s+((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s+as\s+enum\s*\(([\s\S]*)\)$/i.exec(stmt);
-      if (enumMatch) {
-        const qName = splitQualifiedName(enumMatch[1]!, defaultSchema);
-        const vals = [...enumMatch[2]!.matchAll(/'((?:''|[^'])*)'/g)].map((m) => m[1]!.replaceAll("''", "'"));
+      if ("CreateEnumStmt" in stmt && stmt.CreateEnumStmt) {
+        const names = extractNameList(stmt.CreateEnumStmt.typeName);
+        if (names.length === 0) continue;
+        const enumSchema = names.length >= 2 ? names[names.length - 2]! : defaultSchema;
+        if (IGNORED_SYSTEM_SCHEMAS.has(enumSchema)) continue;
+        const enumName = names[names.length - 1]!;
+        const vals = extractNameList(stmt.CreateEnumStmt.vals);
         if (vals.length > 0) {
-          enums.set(qName.name.toLowerCase(), {
-            zName: pascalCase(qName.name),
+          enums.set(enumName.toLowerCase(), {
+            zName: pascalCase(enumName),
             values: vals,
           });
         }
@@ -766,126 +853,208 @@ export function adoptSqlMigrationsToZModel(
       }
 
       // 2. CREATE TABLE [IF NOT EXISTS] <name> (...)
-      const createTableHead = /^create\s+table\s+(?:if\s+not\s+exists\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s*\(/i.exec(stmt);
-      if (createTableHead) {
-        const target = splitQualifiedName(createTableHead[1]!, defaultSchema);
-        const tableDef = ensureTable(target.schema, target.name);
+      if ("CreateStmt" in stmt && stmt.CreateStmt?.relation?.relname) {
+        const schema = stmt.CreateStmt.relation.schemaname || defaultSchema;
+        const table = stmt.CreateStmt.relation.relname;
+        const tableDef = ensureTable(schema, table);
         if (!tableDef) continue;
-        const openParen = createTableHead[0].length - 1;
-        const closeParen = findMatchingParen(stmt, openParen);
-        if (closeParen < 0) continue;
-        const body = stmt.slice(openParen + 1, closeParen);
-        for (const item of splitTopLevelCommas(body)) {
-          const pkConstraint = /^(?:constraint\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?primary\s+key\s*\(([^)]+)\)/i.exec(item);
-          if (pkConstraint) {
-            const pkCols = pkConstraint[1]!.split(",").map((c) => unquoteIdent(c));
-            tableDef.primaryKeyColumns = pkCols;
-            for (const pkc of pkCols) {
-              const colObj = tableDef.columns.get(pkc);
-              if (colObj) {
-                colObj.isPrimaryKey = true;
-                colObj.nullable = false;
-              }
-            }
-            continue;
-          }
-          const fkConstraint = /^(?:constraint\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?foreign\s+key\s*\(([^)]+)\)\s*references\s+((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s*\(([^)]+)\)/i.exec(item);
-          if (fkConstraint) {
-            const cols = fkConstraint[1]!.split(",").map((c) => unquoteIdent(c));
-            const ref = splitQualifiedName(fkConstraint[2]!, defaultSchema);
-            const refCols = fkConstraint[3]!.split(",").map((c) => unquoteIdent(c));
-            tableDef.foreignKeys.push({
-              columns: cols,
-              refSchema: ref.schema,
-              refTable: ref.name,
-              refColumns: refCols,
-            });
-            continue;
-          }
-          if (/^(?:constraint|unique|check|exclude|like)\b/i.test(item)) {
-            continue;
-          }
-          const parsedCol = parseColumnDefinition(item);
-          if (parsedCol) {
-            tableDef.columns.set(parsedCol.col.name, parsedCol.col);
-            if (parsedCol.col.isPrimaryKey && !tableDef.primaryKeyColumns.includes(parsedCol.col.name)) {
-              tableDef.primaryKeyColumns.push(parsedCol.col.name);
-            }
-            if (parsedCol.inlineFk) {
-              tableDef.foreignKeys.push({
-                columns: [parsedCol.col.name],
-                refSchema: parsedCol.inlineFk.refSchema ?? defaultSchema,
-                refTable: parsedCol.inlineFk.refTable,
-                refColumns: [parsedCol.inlineFk.refColumn],
-              });
-            }
-          }
-        }
-        continue;
-      }
 
-      // 3. ALTER TABLE ... ADD/DROP COLUMN or ADD FOREIGN KEY
-      const alterMatch = /^alter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s+([\s\S]+)$/i.exec(stmt);
-      if (alterMatch) {
-        const target = splitQualifiedName(alterMatch[1]!, defaultSchema);
-        const tableDef = tables.get(`${target.schema}.${target.name}`);
-        if (!tableDef) continue;
-        for (const action of splitTopLevelCommas(alterMatch[2]!)) {
-          const addColMatch = /^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?([\s\S]+)$/i.exec(action);
-          if (addColMatch && !/^(?:constraint|primary|foreign|unique|check)\b/i.test(addColMatch[1]!.trim())) {
-            const parsedCol = parseColumnDefinition(addColMatch[1]!);
+        for (const elt of stmt.CreateStmt.tableElts ?? []) {
+          if ("ColumnDef" in elt && elt.ColumnDef) {
+            const parsedCol = parseColumnDefAst(elt.ColumnDef, defaultSchema);
             if (parsedCol) {
               tableDef.columns.set(parsedCol.col.name, parsedCol.col);
-              if (parsedCol.inlineFk) {
-                tableDef.foreignKeys.push({
-                  columns: [parsedCol.col.name],
-                  refSchema: parsedCol.inlineFk.refSchema ?? defaultSchema,
-                  refTable: parsedCol.inlineFk.refTable,
-                  refColumns: [parsedCol.inlineFk.refColumn],
-                });
+              if (parsedCol.col.isPrimaryKey && !tableDef.primaryKeyColumns.includes(parsedCol.col.name)) {
+                tableDef.primaryKeyColumns.push(parsedCol.col.name);
               }
+              tableDef.foreignKeys.push(...parsedCol.inlineFks);
             }
             continue;
           }
-          const dropColMatch = /^drop\s+(?:column\s+)?(?:if\s+exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)/i.exec(action);
-          if (dropColMatch) {
-            tableDef.columns.delete(unquoteIdent(dropColMatch[1]!));
-            continue;
+          if ("Constraint" in elt && elt.Constraint) {
+            applyTableConstraintAst(tableDef, elt.Constraint, defaultSchema);
           }
-          const addFkMatch = /^add\s+(?:constraint\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?foreign\s+key\s*\(([^)]+)\)\s*references\s+((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)\s*\(([^)]+)\)/i.exec(action);
-          if (addFkMatch) {
-            const cols = addFkMatch[1]!.split(",").map((c) => unquoteIdent(c));
-            const ref = splitQualifiedName(addFkMatch[2]!, defaultSchema);
-            const refCols = addFkMatch[3]!.split(",").map((c) => unquoteIdent(c));
-            tableDef.foreignKeys.push({
-              columns: cols,
-              refSchema: ref.schema,
-              refTable: ref.name,
-              refColumns: refCols,
+        }
+        continue;
+      }
+
+      // 3. ALTER TABLE ...
+      if ("AlterTableStmt" in stmt && stmt.AlterTableStmt?.relation?.relname) {
+        const schema = stmt.AlterTableStmt.relation.schemaname || defaultSchema;
+        const table = stmt.AlterTableStmt.relation.relname;
+        const tableDef = tables.get(`${schema}.${table}`);
+        if (!tableDef) continue;
+
+        for (const cmdNode of stmt.AlterTableStmt.cmds ?? []) {
+          if (!("AlterTableCmd" in cmdNode) || !cmdNode.AlterTableCmd) continue;
+          const cmd: AlterTableCmd = cmdNode.AlterTableCmd;
+          const sub = cmd.subtype;
+
+          if (sub === "AT_AddColumn" && cmd.def && "ColumnDef" in cmd.def && cmd.def.ColumnDef) {
+            const parsedCol = parseColumnDefAst(cmd.def.ColumnDef, defaultSchema);
+            if (parsedCol) {
+              tableDef.columns.set(parsedCol.col.name, parsedCol.col);
+              if (parsedCol.col.isPrimaryKey && !tableDef.primaryKeyColumns.includes(parsedCol.col.name)) {
+                tableDef.primaryKeyColumns.push(parsedCol.col.name);
+              }
+              tableDef.foreignKeys.push(...parsedCol.inlineFks);
+            }
+          } else if (sub === "AT_DropColumn" && cmd.name) {
+            const dropped = cmd.name;
+            tableDef.columns.delete(dropped);
+            tableDef.primaryKeyColumns = tableDef.primaryKeyColumns.filter((c) => c !== dropped);
+            tableDef.uniqueColumnGroups = tableDef.uniqueColumnGroups.filter((g) => !g.includes(dropped));
+            tableDef.indexes = tableDef.indexes.filter((idx) => !idx.columns.includes(dropped));
+            tableDef.foreignKeys = tableDef.foreignKeys.filter((fk) => !fk.columns.includes(dropped));
+          } else if (sub === "AT_AddConstraint" && cmd.def && "Constraint" in cmd.def && cmd.def.Constraint) {
+            applyTableConstraintAst(tableDef, cmd.def.Constraint, defaultSchema);
+          } else if (sub === "AT_AlterColumnType" && cmd.name && cmd.def && "ColumnDef" in cmd.def && cmd.def.ColumnDef) {
+            const existing = tableDef.columns.get(cmd.name);
+            if (existing) {
+              const { pgType, array } = extractPgTypeFromTypeName(cmd.def.ColumnDef.typeName);
+              existing.pgType = pgType;
+              existing.array = array;
+              if (cmd.def.ColumnDef.raw_default) {
+                const nextDefault = extractDefaultValFromAst(cmd.def.ColumnDef.raw_default);
+                if (nextDefault !== undefined) existing.defaultVal = nextDefault;
+              }
+            }
+          } else if (sub === "AT_SetNotNull" && cmd.name) {
+            const existing = tableDef.columns.get(cmd.name);
+            if (existing) existing.nullable = false;
+          } else if (sub === "AT_DropNotNull" && cmd.name) {
+            const existing = tableDef.columns.get(cmd.name);
+            if (existing && !existing.isPrimaryKey) existing.nullable = true;
+          } else if (sub === "AT_ColumnDefault" && cmd.name) {
+            const existing = tableDef.columns.get(cmd.name);
+            if (existing) {
+              if (cmd.def) {
+                const nextDefault = extractDefaultValFromAst(cmd.def);
+                if (nextDefault !== undefined) {
+                  existing.defaultVal = nextDefault;
+                } else {
+                  delete existing.defaultVal;
+                }
+              } else {
+                delete existing.defaultVal;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      // 4. CREATE [UNIQUE] INDEX ...
+      if ("IndexStmt" in stmt && stmt.IndexStmt?.relation?.relname) {
+        const idx = stmt.IndexStmt;
+        const schema = idx.relation?.schemaname || defaultSchema;
+        const table = idx.relation?.relname ?? "";
+        const tableDef = tables.get(`${schema}.${table}`);
+        if (!tableDef) continue;
+
+        const accessMethod = (idx.accessMethod || "btree").toLowerCase();
+        const unique = Boolean(idx.unique);
+        const colNames: string[] = [];
+        let hasExpression = false;
+
+        for (const param of idx.indexParams ?? []) {
+          if (!("IndexElem" in param) || !param.IndexElem) {
+            hasExpression = true;
+            break;
+          }
+          const elem: IndexElem = param.IndexElem;
+          if (typeof elem.name === "string" && elem.name.length > 0 && !elem.expr) {
+            colNames.push(elem.name);
+          } else {
+            hasExpression = true;
+            break;
+          }
+        }
+
+        if (!hasExpression && colNames.length > 0 && colNames.every((c) => tableDef.columns.has(c))) {
+          if (unique && !idx.whereClause) {
+            if (colNames.length === 1) {
+              const colObj = tableDef.columns.get(colNames[0]!);
+              if (colObj) colObj.isUnique = true;
+            } else {
+              addUniqueGroupIfAbsent(tableDef.uniqueColumnGroups, colNames);
+            }
+          } else if (!unique) {
+            addIndexIfAbsent(tableDef.indexes, {
+              ...(idx.idxname ? { name: idx.idxname } : {}),
+              accessMethod,
+              columns: colNames,
             });
           }
         }
         continue;
       }
 
-      // 4. DROP POLICY [IF EXISTS] <name> ON <table>
-      const dropPolMatch = /^drop\s+policy\s+(?:if\s+exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+on\s+((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*))?)/i.exec(stmt);
-      if (dropPolMatch) {
-        const polName = unquoteIdent(dropPolMatch[1]!);
-        const target = splitQualifiedName(dropPolMatch[2]!, defaultSchema);
-        tables.get(`${target.schema}.${target.name}`)?.policies.delete(polName);
+      // 5. DROP TABLE / DROP POLICY / DROP INDEX
+      if ("DropStmt" in stmt && stmt.DropStmt) {
+        const removeType = stmt.DropStmt.removeType;
+        if (removeType === "OBJECT_TABLE") {
+          for (const obj of stmt.DropStmt.objects ?? []) {
+            if (!("List" in obj) || !obj.List?.items) continue;
+            const parts = extractNameList(obj.List.items);
+            if (parts.length === 0) continue;
+            const schema = parts.length >= 2 ? parts[parts.length - 2]! : defaultSchema;
+            const table = parts[parts.length - 1]!;
+            tables.delete(`${schema}.${table}`);
+          }
+        } else if (removeType === "OBJECT_POLICY") {
+          for (const obj of stmt.DropStmt.objects ?? []) {
+            if (!("List" in obj) || !obj.List?.items) continue;
+            const parts = extractNameList(obj.List.items);
+            if (parts.length < 2) continue;
+            const schema = parts.length === 3 ? parts[0]! : defaultSchema;
+            const table = parts.length === 3 ? parts[1]! : parts[0]!;
+            const polName = parts.length === 3 ? parts[2]! : parts[1]!;
+            tables.get(`${schema}.${table}`)?.policies.delete(polName);
+          }
+        } else if (removeType === "OBJECT_INDEX") {
+          for (const obj of stmt.DropStmt.objects ?? []) {
+            if (!("List" in obj) || !obj.List?.items) continue;
+            const parts = extractNameList(obj.List.items);
+            const idxName = parts[parts.length - 1];
+            if (!idxName) continue;
+            for (const tbl of tables.values()) {
+              tbl.indexes = tbl.indexes.filter((idx) => idx.name !== idxName);
+            }
+          }
+        }
         continue;
       }
 
-      // 5. CREATE POLICY <name> ON <table> ...
-      if (/^create\s+policy\b/i.test(stmt)) {
-        const parsedPol = parseCreatePolicyStatement(stmt, defaultSchema);
-        if (parsedPol) {
-          const tableDef = tables.get(parsedPol.tableKey);
-          if (tableDef) {
-            tableDef.policies.set(parsedPol.policy.name, parsedPol.policy);
-          }
-        }
+      // 6. CREATE POLICY <name> ON <table> ...
+      if ("CreatePolicyStmt" in stmt && stmt.CreatePolicyStmt?.table?.relname) {
+        const cp: CreatePolicyStmt = stmt.CreatePolicyStmt;
+        const schema = cp.table?.schemaname || defaultSchema;
+        const table = cp.table!.relname!;
+        const tableDef = tables.get(`${schema}.${table}`);
+        if (!tableDef) continue;
+
+        const name = cp.policy_name || "";
+        if (!name) continue;
+        const rawCmd = (cp.cmd_name || "all").toLowerCase();
+        const command: InternalPolicyDef["command"] =
+          rawCmd === "select" || rawCmd === "insert" || rawCmd === "update" || rawCmd === "delete"
+            ? rawCmd
+            : "all";
+        const permissive = Boolean(cp.permissive);
+        const parsedRoles = (cp.roles ?? []).map(roleNameFromNode).filter(Boolean);
+        const roles = parsedRoles.length > 0 ? parsedRoles : ["public"];
+        const rawSql = extractRawStatementSql(buf, rawStmt.stmt_location, rawStmt.stmt_len);
+
+        tableDef.policies.set(name, {
+          name,
+          command,
+          roles,
+          permissive,
+          ...(cp.qual ? { qualNode: cp.qual } : {}),
+          ...(cp.with_check ? { checkNode: cp.with_check } : {}),
+          rawSql,
+        });
       }
     }
   }
@@ -998,14 +1167,18 @@ export function adoptSqlMigrationsToZModel(
     for (const col of tbl.columns.values()) {
       const fieldName = colMap.get(col.name)!;
       const mapped = mapPgTypeToZModel(col.pgType, enumNameMap);
-      const typeToken = `${mapped.zType}${mapped.array ? "[]" : mapped.zType && col.nullable && !pkCols.includes(col.name) ? "?" : ""}`;
+      const isArray = col.array || mapped.array;
+      const isSinglePk = pkCols.length === 1 && pkCols[0] === col.name;
+      const typeToken = `${mapped.zType}${isArray ? "[]" : mapped.zType && col.nullable && !pkCols.includes(col.name) ? "?" : ""}`;
       const attrs: string[] = [];
-      if (pkCols.length === 1 && pkCols[0] === col.name) {
+      if (isSinglePk) {
         attrs.push("@id");
+      } else if (col.isUnique) {
+        attrs.push("@unique");
       }
-      const defAttr = translateDefaultAttr(col.defaultExpr, mapped.zType, mapped.isEnum);
+      const defAttr = translateDefaultAttr(col.defaultVal, mapped.zType, mapped.isEnum, isArray);
       if (defAttr) attrs.push(defAttr);
-      if (col.name === "updated_at" && mapped.zType === "DateTime") {
+      if (col.name === "updated_at" && mapped.zType === "DateTime" && !isArray) {
         attrs.push("@updatedAt");
       }
       if (fieldName !== col.name) {
@@ -1023,9 +1196,29 @@ export function adoptSqlMigrationsToZModel(
       lines.push(`  ${rRel.fieldName} ${rRel.sourceModel}[]`);
     }
 
+    const pkSig = pkCols.join("\0");
     if (pkCols.length > 1) {
       const pkFields = pkCols.map((c) => colMap.get(c) ?? c);
       lines.push(`  @@id([${pkFields.join(", ")}])`);
+    }
+    const emittedUniqueSigs = new Set<string>(pkSig ? [pkSig] : []);
+    for (const uqGroup of tbl.uniqueColumnGroups) {
+      const sig = uqGroup.join("\0");
+      if (emittedUniqueSigs.has(sig)) continue;
+      emittedUniqueSigs.add(sig);
+      const uqFields = uqGroup.map((c) => colMap.get(c) ?? c);
+      lines.push(`  @@unique([${uqFields.join(", ")}])`);
+    }
+    for (const idx of tbl.indexes) {
+      if (idx.columns.length === 1) {
+        const onlyCol = tbl.columns.get(idx.columns[0]!);
+        if ((pkCols.length === 1 && pkCols[0] === idx.columns[0]) || onlyCol?.isUnique) {
+          continue;
+        }
+      }
+      if (emittedUniqueSigs.has(idx.columns.join("\0"))) continue;
+      const idxFields = idx.columns.map((c) => colMap.get(c) ?? c);
+      lines.push(`  @@index([${idxFields.join(", ")}])`);
     }
     if (tbl.schema !== "public") {
       lines.push(`  @@schema(${JSON.stringify(tbl.schema)})`);
@@ -1037,7 +1230,7 @@ export function adoptSqlMigrationsToZModel(
     let translatedPolicies = 0;
     const rawCustomSqlLines: string[] = [];
     for (const pol of tbl.policies.values()) {
-      const allowAttr = tryTranslatePolicyToZModelAllow(pol, colMap, authClaimsUsed);
+      const allowAttr = tryTranslatePolicyToZModelAllow(pol, tbl.table, colMap, authClaimsUsed);
       if (allowAttr) {
         lines.push(`  ${allowAttr}`);
         translatedPolicies += 1;

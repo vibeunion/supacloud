@@ -12,12 +12,10 @@
 //! - Function `5xx` headerless CORS error fallback (`cors_error_fallback = true`)
 
 use async_trait::async_trait;
-use base64::Engine;
-use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use bytes::Bytes;
+use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use moka::sync::Cache;
-use parking_lot::Mutex;
 use pingap_config::PluginConf;
 use pingap_core::{
     Ctx, HttpResponse, Plugin, PluginStep, RequestPluginResult, ResponsePluginResult,
@@ -28,10 +26,10 @@ use pingora::proxy::Session;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use supacloud_dataplane_core::auth_kernel::{
     OpaqueKeyKind, classify_opaque_key, constant_time_eq_str, is_opaque_api_key,
     is_publishable_key, is_secret_key,
@@ -90,7 +88,7 @@ pub struct SupacloudCompatPlugin {
     security_refresh_per_min: usize,
     security_api_per_min: usize,
     media_heavy_limits: Vec<RateWindowRule>,
-    buckets: Cache<String, Arc<Mutex<VecDeque<Instant>>>>,
+    buckets: Cache<String, Arc<DefaultDirectRateLimiter>>,
 }
 
 impl SupacloudCompatPlugin {
@@ -239,23 +237,17 @@ impl SupacloudCompatPlugin {
         if max_events == 0 {
             return true;
         }
-        let ring = self
-            .buckets
-            .get_with(key, || Arc::new(Mutex::new(VecDeque::new())));
-        let now = Instant::now();
-        let mut guard = ring.lock();
-        while let Some(&front) = guard.front() {
-            if now.saturating_duration_since(front) >= window {
-                guard.pop_front();
-            } else {
-                break;
-            }
-        }
-        if guard.len() >= max_events {
-            return false;
-        }
-        guard.push_back(now);
-        true
+        let burst = NonZeroU32::new(u32::try_from(max_events).unwrap_or(u32::MAX).max(1))
+            .expect("non-zero burst");
+        let limiter = self.buckets.get_with(key, || {
+            let period_ns = (window.as_nanos() / u128::from(burst.get())).max(1);
+            let period = Duration::from_nanos(u64::try_from(period_ns).unwrap_or(u64::MAX));
+            let quota = Quota::with_period(period)
+                .unwrap_or_else(|| Quota::per_second(burst))
+                .allow_burst(burst);
+            Arc::new(RateLimiter::direct(quota))
+        });
+        limiter.check().is_ok()
     }
 
     fn client_ip_key(session: &Session, ctx: &Ctx) -> String {
@@ -382,42 +374,26 @@ fn non_empty(val: String) -> Option<String> {
 }
 
 fn normalize_ip_bucket_key(raw: &str) -> String {
-    if let Ok(sock) = std::net::SocketAddr::from_str(raw) {
-        return match sock.ip() {
+    let trimmed = raw.trim();
+    let parsed_ip = std::net::SocketAddr::from_str(trimmed)
+        .map(|sock| sock.ip())
+        .or_else(|_| std::net::IpAddr::from_str(trimmed));
+    if let Ok(ip) = parsed_ip {
+        return match ip.to_canonical() {
             std::net::IpAddr::V4(v4) => v4.to_string(),
-            std::net::IpAddr::V6(v6) => {
-                let segs = v6.segments();
-                format!(
-                    "{:x}:{:x}:{:x}:{:x}::/64",
-                    segs[0], segs[1], segs[2], segs[3]
-                )
-            }
+            std::net::IpAddr::V6(v6) => ipnet::Ipv6Net::new(v6, 64)
+                .map(|net| net.trunc().to_string())
+                .unwrap_or_else(|_| v6.to_string()),
         };
     }
-    if let Ok(ip) = std::net::IpAddr::from_str(raw) {
-        return match ip {
-            std::net::IpAddr::V4(v4) => v4.to_string(),
-            std::net::IpAddr::V6(v6) => {
-                let segs = v6.segments();
-                format!(
-                    "{:x}:{:x}:{:x}:{:x}::/64",
-                    segs[0], segs[1], segs[2], segs[3]
-                )
-            }
-        };
-    }
-    raw.to_owned()
+    trimmed.to_owned()
 }
 
 fn extract_query_param(query: Option<&str>, target_key: &str) -> Option<String> {
     let q = query?;
-    for pair in q.split('&') {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        if k == target_key {
-            return Some(percent_decode(v).unwrap_or_else(|_| v.to_owned()));
-        }
-    }
-    None
+    url::form_urlencoded::parse(q.as_bytes())
+        .find(|(k, _)| k == target_key)
+        .map(|(_, v)| v.into_owned())
 }
 
 fn is_media_heavy_render_path(path: &str) -> bool {
@@ -499,28 +475,7 @@ pub fn is_auth_admin_path(path: &str) -> bool {
 }
 
 pub fn jwt_claims_project_api_role(token: &str) -> bool {
-    let trimmed = token.trim();
-    let mut parts = trimmed.split('.');
-    let (Some(_hdr), Some(payload_b64), Some(_sig), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    if payload_b64.is_empty() || payload_b64.len() > 8192 {
-        return false;
-    }
-    let decoded = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .or_else(|_| URL_SAFE.decode(payload_b64));
-    let Ok(bytes) = decoded else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    val.get("role")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|r| matches!(r, "anon" | "service_role" | "supabase_admin"))
+    supacloud_dataplane_core::auth_kernel::jwt_claims_project_api_role(token)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -764,31 +719,6 @@ pub fn rewrite_postrust_columns_query(raw_query: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-fn percent_decode(input: &str) -> Result<String, ()> {
-    percent_decode_plus_preserved(input)
-}
-
-fn percent_decode_plus_preserved(input: &str) -> Result<String, ()> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(());
-            }
-            let hi = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
-            let lo = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| ())
 }
 
 fn cors_origin_matches(pattern: &str, origin: &str) -> bool {
@@ -1182,6 +1112,8 @@ pub fn register_supacloud_compat_plugin() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     #[test]
     fn postrust_blocked_paths_and_columns_unquoting_match_ts_guard() {
@@ -1363,5 +1295,32 @@ mod tests {
             ),
             EdgeAuthFastPathOutcome::RejectUnauthorized
         );
+    }
+
+    #[test]
+    fn canonicalizes_ipv4_mapped_ipv6_buckets_enforces_governor_gcra_and_rejects_empty_jwt_sigs() {
+        assert_eq!(normalize_ip_bucket_key("::ffff:203.0.113.5"), "203.0.113.5");
+        assert_eq!(
+            normalize_ip_bucket_key("[::ffff:198.51.100.7]:54321"),
+            "198.51.100.7"
+        );
+        assert_eq!(
+            normalize_ip_bucket_key("2001:db8:abcd:12:9999:8888:7777:6666"),
+            "2001:db8:abcd:12::/64"
+        );
+        assert_eq!(
+            extract_query_param(Some("foo=1&apikey=sb_publishable_abc%2F1&bar=2"), "apikey")
+                .as_deref(),
+            Some("sb_publishable_abc/1")
+        );
+
+        let anon_payload = URL_SAFE_NO_PAD.encode(br#"{"role":"anon","ref":"demo"}"#);
+        let empty_sig = format!("eyJhbGciOiJIUzI1NiJ9.{anon_payload}.");
+        assert!(!jwt_claims_project_api_role(&empty_sig));
+
+        let plugin = SupacloudCompatPlugin::new(&PluginConf::new()).unwrap();
+        assert!(plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
+        assert!(plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
+        assert!(!plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
     }
 }

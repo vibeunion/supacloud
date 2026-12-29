@@ -26,8 +26,8 @@ use std::fs;
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 use supacloud_dataplane_core::storage_helpers::{
-    build_download_disposition_header, mime_matches_allowlist, parse_rfc9110_byte_range,
-    unpack_multipart_upload, validate_and_normalize_object_key, validate_storage_bucket_id,
+    build_download_disposition_header, mime_matches_allowlist, parse_cache_control_seconds_or_raw,
+    parse_rfc9110_byte_range, validate_and_normalize_object_key, validate_storage_bucket_id,
     ImageTransformSpec,
 };
 use supacloud_dataplane_core::storage_protocol::StorageTokenCodec;
@@ -143,25 +143,73 @@ pub(crate) fn storage_err(status: StatusCode, error: &str, message: impl Into<St
     )
 }
 
+pub fn storage_cors_layer() -> tower_http::cors::CorsLayer {
+    use axum::http::header::{
+        AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
+        CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, RANGE,
+    };
+    use axum::http::HeaderName;
+    use tower_http::cors::{Any, CorsLayer};
+
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers([
+            AUTHORIZATION,
+            HeaderName::from_static("apikey"),
+            CONTENT_TYPE,
+            CACHE_CONTROL,
+            HeaderName::from_static("x-upsert"),
+            HeaderName::from_static("x-client-info"),
+            RANGE,
+            IF_NONE_MATCH,
+            HeaderName::from_static("tus-resumable"),
+            HeaderName::from_static("upload-length"),
+            HeaderName::from_static("upload-offset"),
+            HeaderName::from_static("upload-metadata"),
+            HeaderName::from_static("upload-defer-length"),
+            HeaderName::from_static("upload-concat"),
+        ])
+        .expose_headers([
+            CONTENT_RANGE,
+            CONTENT_LENGTH,
+            CONTENT_DISPOSITION,
+            ETAG,
+            LOCATION,
+            HeaderName::from_static("tus-resumable"),
+            HeaderName::from_static("tus-version"),
+            HeaderName::from_static("tus-extension"),
+            HeaderName::from_static("tus-max-size"),
+            HeaderName::from_static("upload-offset"),
+            HeaderName::from_static("upload-length"),
+        ])
+}
+
 pub(crate) fn with_storage_cors(mut resp: Response) -> Response {
     let h = resp.headers_mut();
-    h.insert("access-control-allow-origin", HeaderValue::from_static("*"));
-    h.insert(
-        "access-control-allow-methods",
-        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"),
-    );
-    h.insert(
-        "access-control-allow-headers",
+    h.entry("access-control-allow-origin")
+        .or_insert_with(|| HeaderValue::from_static("*"));
+    h.entry("access-control-allow-methods").or_insert_with(|| {
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
+    });
+    h.entry("access-control-allow-headers").or_insert_with(|| {
         HeaderValue::from_static(
             "authorization, apikey, content-type, cache-control, x-upsert, x-client-info, range, if-none-match, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat",
-        ),
-    );
-    h.insert(
-        "access-control-expose-headers",
+        )
+    });
+    h.entry("access-control-expose-headers").or_insert_with(|| {
         HeaderValue::from_static(
             "content-range, content-length, content-disposition, etag, location, tus-resumable, tus-version, tus-extension, tus-max-size, upload-offset, upload-length",
-        ),
-    );
+        )
+    });
     resp
 }
 
@@ -286,14 +334,6 @@ pub(crate) async fn authorize_storage_operation(
         }
     }
     Ok(())
-}
-
-pub(crate) struct TempSpoolFile(pub PathBuf);
-
-impl Drop for TempSpoolFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 static IMAGE_TRANSFORM_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
@@ -481,42 +521,128 @@ pub(crate) async fn stream_body_to_storage(
     let mut cache_control = headers
         .get(axum::http::header::CACHE_CONTROL)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("max-age=").or(Some(s)))
-        .unwrap_or("3600")
-        .to_owned();
+        .and_then(parse_cache_control_seconds_or_raw)
+        .unwrap_or_else(|| "3600".to_owned());
 
     let spool_dir = state.storage_root.join(".upload-spool");
-    let _ = tokio::fs::create_dir_all(&spool_dir).await;
-    let spool_path = spool_dir.join(format!("{}.upload", Uuid::new_v4()));
-    let spool_guard = TempSpoolFile(spool_path);
+    let spool_guard =
+        supacloud_runtime_core::proxy_stream::TempSpoolFile::create_sync(&spool_dir, "upload")
+            .map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolError",
+                    e.to_string(),
+                )
+            })?;
 
-    let mut file = tokio::fs::File::create(&spool_guard.0).await.map_err(|e| {
-        storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SpoolError",
-            e.to_string(),
-        )
-    })?;
-    let mut total = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res
-            .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string()))?;
-        total = total.saturating_add(chunk.len() as u64);
-        if total > state.max_object_bytes {
-            return Err(storage_err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "EntityTooLarge",
-                "The object exceeded the maximum allowed size",
-            ));
-        }
-        file.write_all(&chunk).await.map_err(|e| {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(spool_guard.path())
+        .await
+        .map_err(|e| {
             storage_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolWriteError",
+                "SpoolError",
                 e.to_string(),
             )
         })?;
+
+    let mut effective_ct = raw_ct.clone();
+    if raw_ct
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        let boundary = multer::parse_boundary(&raw_ct).map_err(|e| {
+            storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidMultipart",
+                format!("Invalid multipart boundary: {e}"),
+            )
+        })?;
+        let mut multipart = multer::Multipart::new(body.into_data_stream(), boundary);
+        let mut found_payload = false;
+        while let Some(field) = multipart.next_field().await.map_err(|e| {
+            storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidMultipart",
+                format!("Invalid multipart payload: {e}"),
+            )
+        })? {
+            let name_lc = field.name().unwrap_or("").trim().to_ascii_lowercase();
+            let has_filename = field.file_name().is_some();
+            if name_lc == "cachecontrol" || name_lc == "cache_control" {
+                if let Ok(text) = field.text().await {
+                    if let Some(parsed) = parse_cache_control_seconds_or_raw(&text) {
+                        cache_control = parsed;
+                    }
+                }
+                continue;
+            }
+            if found_payload || !(has_filename || name_lc == "file" || name_lc.is_empty()) {
+                continue;
+            }
+            found_payload = true;
+            if let Some(ct) = field
+                .content_type()
+                .map(|m| m.as_ref().trim().to_owned())
+                .filter(|s| !s.is_empty())
+            {
+                effective_ct = ct;
+            }
+            let mut field = field;
+            let mut total = 0u64;
+            while let Some(chunk) = field.chunk().await.map_err(|e| {
+                storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string())
+            })? {
+                total = total.saturating_add(chunk.len() as u64);
+                if total > state.max_object_bytes {
+                    return Err(storage_err(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "EntityTooLarge",
+                        "The object exceeded the maximum allowed size",
+                    ));
+                }
+                file.write_all(&chunk).await.map_err(|e| {
+                    storage_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "SpoolWriteError",
+                        e.to_string(),
+                    )
+                })?;
+            }
+        }
+        if !found_payload {
+            return Err(storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidMultipart",
+                "Multipart upload did not contain a file part",
+            ));
+        }
+    } else {
+        let mut total = 0u64;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| {
+                storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string())
+            })?;
+            total = total.saturating_add(chunk.len() as u64);
+            if total > state.max_object_bytes {
+                return Err(storage_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "EntityTooLarge",
+                    "The object exceeded the maximum allowed size",
+                ));
+            }
+            file.write_all(&chunk).await.map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolWriteError",
+                    e.to_string(),
+                )
+            })?;
+        }
     }
     file.flush().await.map_err(|e| {
         storage_err(
@@ -527,39 +653,12 @@ pub(crate) async fn stream_body_to_storage(
     })?;
     drop(file);
 
-    let mut effective_ct = raw_ct.clone();
-    if raw_ct
-        .to_ascii_lowercase()
-        .starts_with("multipart/form-data")
-        && total <= 64 * 1024 * 1024
-    {
-        if let Ok(raw_bytes) = tokio::fs::read(&spool_guard.0).await {
-            if let Some((unpacked, inner_ct, inner_cc)) =
-                unpack_multipart_upload(&raw_ct, &raw_bytes)
-            {
-                tokio::fs::write(&spool_guard.0, &unpacked)
-                    .await
-                    .map_err(|e| {
-                        storage_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "SpoolWriteError",
-                            e.to_string(),
-                        )
-                    })?;
-                effective_ct = inner_ct;
-                if let Some(cc) = inner_cc {
-                    cache_control = cc;
-                }
-            }
-        }
-    }
-
     commit_staged_file_to_storage(
         state,
         cred,
         bucket,
         clean_key,
-        &spool_guard.0,
+        spool_guard.path(),
         &effective_ct,
         &cache_control,
         upsert,
@@ -1689,5 +1788,7 @@ pub fn build_local_storage_router(state: Arc<LocalStorageState>) -> Router {
             any(handle_object_rw).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
         );
 
-    attach_tus_and_signed_routes(base).with_state(state)
+    attach_tus_and_signed_routes(base)
+        .layer(storage_cors_layer())
+        .with_state(state)
 }

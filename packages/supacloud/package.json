@@ -33,8 +33,9 @@
     "directory": "packages/supacloud"
   },
   "dependencies": {
+    "@supacloud/admin": "^0.46.0",
     "@supacloud/cli": "^0.162.0",
-    "@supacloud/admin": "^0.46.0"
+    "semver": "^7.8.6"
   },
   "overrides": {
     "deepmerge-ts": "8.0.2",
@@ -42,6 +43,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
+    "@types/semver": "^7.8.0",
     "typescript": "7.1.2"
   }
 }

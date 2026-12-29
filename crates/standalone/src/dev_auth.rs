@@ -17,10 +17,9 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use dashmap::DashMap;
 use deadpool_postgres::Pool;
 use ring::pbkdf2;
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,8 +30,16 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const PBKDF2_ITERS: u32 = 100_000;
+const OTP_TTL_SECS: u64 = 300;
+const MAX_OTP_VERIFY_ATTEMPTS: u8 = 5;
 const OAUTH_CODE_TTL_SECS: u64 = 300;
 const LITE_OIDC_KEY_ID: &str = "lite-oidc-es256-1";
+
+#[derive(Debug, Clone)]
+pub struct PendingOtpEntry {
+    pub code: String,
+    pub failed_attempts: u8,
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingOAuthCode {
@@ -48,7 +55,7 @@ pub struct PendingOAuthCode {
 }
 
 pub struct OidcEs256Signer {
-    key_pair: EcdsaKeyPair,
+    encoding_key: jsonwebtoken::EncodingKey,
     jwks: Value,
 }
 
@@ -79,29 +86,15 @@ impl OidcEs256Signer {
                 }
             ]
         });
-        Ok(Self { key_pair, jwks })
+        let encoding_key = jsonwebtoken::EncodingKey::from_ec_der(pkcs8.as_ref());
+        Ok(Self { encoding_key, jwks })
     }
 
     pub fn sign_id_token(&self, claims: &Value) -> Result<String, String> {
-        let header = json!({
-            "alg": "ES256",
-            "typ": "JWT",
-            "kid": LITE_OIDC_KEY_ID,
-        });
-        let header_b64 = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&header).map_err(|e| format!("failed to encode JWT header: {e}"))?,
-        );
-        let claims_b64 = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(claims).map_err(|e| format!("failed to encode JWT claims: {e}"))?,
-        );
-        let signing_input = format!("{header_b64}.{claims_b64}");
-        let rng = SystemRandom::new();
-        let sig = self
-            .key_pair
-            .sign(&rng, signing_input.as_bytes())
-            .map_err(|_| "failed to sign ES256 id_token".to_owned())?;
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.as_ref());
-        Ok(format!("{signing_input}.{sig_b64}"))
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some(LITE_OIDC_KEY_ID.to_owned());
+        jsonwebtoken::encode(&header, claims, &self.encoding_key)
+            .map_err(|e| format!("failed to sign ES256 id_token: {e}"))
     }
 }
 
@@ -111,9 +104,10 @@ pub struct DevAuthState {
     pub secrets: ProjectSecrets,
     pub external_auth_upstream: Option<String>,
     pub gotrue: Option<ManagedGotrueChild>,
-    pub pending_otps: DashMap<String, String>,
-    pub pending_oauth_codes: DashMap<String, PendingOAuthCode>,
-    pub registered_oauth_clients: DashMap<String, Value>,
+    pub pending_otps: moka::sync::Cache<String, PendingOtpEntry>,
+    otp_lock: parking_lot::Mutex<()>,
+    pub pending_oauth_codes: moka::sync::Cache<String, PendingOAuthCode>,
+    pub registered_oauth_clients: moka::sync::Cache<String, Value>,
     pub oidc_signer: OidcEs256Signer,
     pub http: reqwest::Client,
     #[cfg(test)]
@@ -137,13 +131,59 @@ impl DevAuthState {
             secrets: upgraded,
             external_auth_upstream,
             gotrue,
-            pending_otps: DashMap::new(),
-            pending_oauth_codes: DashMap::new(),
-            registered_oauth_clients: DashMap::new(),
+            pending_otps: moka::sync::Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(std::time::Duration::from_secs(OTP_TTL_SECS))
+                .build(),
+            otp_lock: parking_lot::Mutex::new(()),
+            pending_oauth_codes: moka::sync::Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(std::time::Duration::from_secs(OAUTH_CODE_TTL_SECS))
+                .build(),
+            registered_oauth_clients: moka::sync::Cache::builder()
+                .max_capacity(4_096)
+                .time_to_idle(std::time::Duration::from_secs(86_400))
+                .build(),
             oidc_signer,
             http,
             #[cfg(test)]
             test_in_memory_users: false,
+        }
+    }
+
+    pub fn issue_otp(&self, key: String, code: String) {
+        let _guard = self.otp_lock.lock();
+        self.pending_otps.insert(
+            key,
+            PendingOtpEntry {
+                code,
+                failed_attempts: 0,
+            },
+        );
+    }
+
+    pub fn verify_and_consume_otp(&self, lookup_key: &str, token: &str) -> bool {
+        use subtle::ConstantTimeEq as _;
+        if token.is_empty() {
+            return false;
+        }
+        let _guard = self.otp_lock.lock();
+        let Some(mut entry) = self.pending_otps.get(lookup_key) else {
+            return false;
+        };
+        let matches = token.len() == entry.code.len()
+            && bool::from(token.as_bytes().ct_eq(entry.code.as_bytes()));
+        if matches {
+            self.pending_otps.invalidate(lookup_key);
+            true
+        } else {
+            entry.failed_attempts = entry.failed_attempts.saturating_add(1);
+            if entry.failed_attempts >= MAX_OTP_VERIFY_ATTEMPTS {
+                self.pending_otps.invalidate(lookup_key);
+            } else {
+                self.pending_otps.insert(lookup_key.to_owned(), entry);
+            }
+            false
         }
     }
 
@@ -194,27 +234,23 @@ pub struct AuthUserView {
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
-    let rng = SystemRandom::new();
-    let mut salt = [0u8; 16];
-    rng.fill(&mut salt)
-        .map_err(|_| "RNG unavailable".to_owned())?;
-    let mut out = [0u8; 32];
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        NonZeroU32::new(PBKDF2_ITERS).expect("non-zero"),
-        &salt,
-        password.as_bytes(),
-        &mut out,
-    );
-    Ok(format!(
-        "pbkdf2_sha256${}${}${}",
-        PBKDF2_ITERS,
-        hex::encode(salt),
-        hex::encode(out)
-    ))
+    bcrypt::hash(password, bcrypt::DEFAULT_COST)
+        .map_err(|e| format!("failed to hash password with bcrypt: {e}"))
 }
 
 pub fn verify_password(password: &str, encoded: &str) -> bool {
+    if encoded.starts_with("$2a$") || encoded.starts_with("$2b$") || encoded.starts_with("$2y$") {
+        return bcrypt::verify(password, encoded).unwrap_or(false);
+    }
+    if encoded.starts_with("$argon2") {
+        use argon2::{Argon2, PasswordHash, PasswordVerifier as _};
+        let Ok(parsed) = PasswordHash::new(encoded) else {
+            return false;
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
     let parts: Vec<&str> = encoded.split('$').collect();
     if parts.len() != 4 || parts[0] != "pbkdf2_sha256" {
         return false;
@@ -225,6 +261,7 @@ pub fn verify_password(password: &str, encoded: &str) -> bool {
     let (Ok(salt), Ok(expected)) = (hex::decode(parts[2]), hex::decode(parts[3])) else {
         return false;
     };
+    let _ = PBKDF2_ITERS;
     pbkdf2::verify(
         pbkdf2::PBKDF2_HMAC_SHA256,
         iters,
@@ -647,7 +684,7 @@ async fn auth_otp(State(state): State<Arc<DevAuthState>>, req: Request) -> Respo
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "123456".to_owned());
-    state.pending_otps.insert(key, code);
+    state.issue_otp(key, code);
     with_auth_cors(Json(json!({ "message_id": Uuid::new_v4().to_string() })).into_response())
 }
 
@@ -679,16 +716,7 @@ async fn auth_verify_otp(State(state): State<Arc<DevAuthState>>, req: Request) -
     let Some(lookup_key) = email.clone().or_else(|| phone.clone()) else {
         return with_auth_cors(StatusCode::BAD_REQUEST.into_response());
     };
-    let default_code = std::env::var("SUPACLOUD_DEV_OTP_CODE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "123456".to_owned());
-    let expected = state
-        .pending_otps
-        .remove(&lookup_key)
-        .map(|(_, c)| c)
-        .unwrap_or(default_code);
-    if token.is_empty() || token != expected {
+    if !state.verify_and_consume_otp(&lookup_key, token) {
         return with_auth_cors(
             (
                 StatusCode::FORBIDDEN,
@@ -1388,9 +1416,6 @@ async fn oauth_authorize(
     let issuer_origin = request_public_origin(req.headers());
 
     let now = current_unix_secs();
-    state
-        .pending_oauth_codes
-        .retain(|_, v| v.expires_at_unix > now);
     state.pending_oauth_codes.insert(
         code.clone(),
         PendingOAuthCode {
@@ -1561,7 +1586,7 @@ async fn oauth_token(State(state): State<Arc<DevAuthState>>, req: Request) -> Re
         );
     };
 
-    let Some((_, pending)) = state.pending_oauth_codes.remove(code) else {
+    let Some(pending) = state.pending_oauth_codes.remove(code) else {
         return with_no_store(
             (
                 StatusCode::BAD_REQUEST,
@@ -1777,180 +1802,10 @@ pub fn build_dev_auth_router(state: Arc<DevAuthState>) -> Router {
         .route("/auth/v1/admin/users", any(admin_list_or_create_users))
         .route("/auth/v1/admin/users/{id}", any(admin_single_user))
         .route("/auth/v1/{*rest}", any(fallback_auth_upstream))
+        .layer(crate::gotrue_host::auth_cors_layer())
         .with_state(state)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
-
-    fn make_test_auth_state() -> Arc<DevAuthState> {
-        let mut cfg = deadpool_postgres::Config::new();
-        cfg.host = Some("127.0.0.1".to_owned());
-        cfg.port = Some(1);
-        cfg.dbname = Some("unused_test_db".to_owned());
-        cfg.user = Some("postgres".to_owned());
-        let pool = cfg
-            .create_pool(
-                Some(deadpool_postgres::Runtime::Tokio1),
-                tokio_postgres::NoTls,
-            )
-            .expect("lazy pool creation succeeds");
-        let secrets = ProjectSecrets {
-            project_ref: "local".to_owned(),
-            jwt_secret: "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            control_token: "ctrl_test_token".to_owned(),
-            publishable_key: String::new(),
-            secret_key: String::new(),
-        };
-        let mut state = DevAuthState::new(pool, secrets, None, None, reqwest::Client::new());
-        state.test_in_memory_users = true;
-        Arc::new(state)
-    }
-
-    #[test]
-    fn pbkdf2_password_hash_verifies_and_rejects_wrong_password() {
-        let h = hash_password("correct-horse-battery-staple").unwrap();
-        assert!(verify_password("correct-horse-battery-staple", &h));
-        assert!(!verify_password("wrong-password", &h));
-    }
-
-    #[tokio::test]
-    async fn oidc_pkce_loopback_flow_verifies_s256_challenge_one_time_code_and_es256_jwks() {
-        let state = make_test_auth_state();
-        let app = build_dev_auth_router(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-
-        // 1. OIDC Discovery & JWKS
-        let disc_resp = client
-            .get(format!("{base}/auth/v1/.well-known/openid-configuration"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(disc_resp.status(), StatusCode::OK);
-        let disc_json: Value = disc_resp.json().await.unwrap();
-        assert_eq!(disc_json["issuer"], format!("{base}/auth/v1"));
-        assert_eq!(
-            disc_json["authorization_endpoint"],
-            format!("{base}/auth/v1/oauth/authorize")
-        );
-
-        let jwks_resp = client
-            .get(format!("{base}/auth/v1/.well-known/jwks.json"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(jwks_resp.status(), StatusCode::OK);
-        let jwks_json: Value = jwks_resp.json().await.unwrap();
-        let jwk = &jwks_json["keys"][0];
-        assert_eq!(jwk["alg"], "ES256");
-
-        // 2. Dynamic client registration
-        let reg_resp = client
-            .post(format!("{base}/auth/v1/oauth/clients/register"))
-            .json(&json!({
-                "client_id": "fa-web-smoke-client",
-                "client_name": "FA Web Built Smoke",
-                "redirect_uris": ["http://127.0.0.1:4173/auth/callback"],
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(reg_resp.status(), StatusCode::CREATED);
-
-        // 3. PKCE S256 Authorization Code Request
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk_supacloud_pkce";
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let authz_url = format!(
-            "{base}/auth/v1/oauth/authorize?response_type=code&client_id=fa-web-smoke-client&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=xyz123&nonce=n_456&login_hint=operator%40xigu.test",
-            url::form_urlencoded::byte_serialize(b"http://127.0.0.1:4173/auth/callback").collect::<String>(),
-            challenge,
-        );
-        let authz_resp = client.get(&authz_url).send().await.unwrap();
-        assert_eq!(authz_resp.status(), StatusCode::FOUND);
-        let loc = authz_resp
-            .headers()
-            .get(axum::http::header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let loc_url = url::Url::parse(loc).unwrap();
-        let qp: HashMap<String, String> = loc_url.query_pairs().into_owned().collect();
-        assert_eq!(qp.get("state").map(String::as_str), Some("xyz123"));
-        let code = qp.get("code").expect("authorization code present").clone();
-
-        // 4. Token exchange with valid PKCE verifier
-        let form_body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "authorization_code")
-            .append_pair("code", &code)
-            .append_pair("client_id", "fa-web-smoke-client")
-            .append_pair("redirect_uri", "http://127.0.0.1:4173/auth/callback")
-            .append_pair("code_verifier", verifier)
-            .finish();
-        let token_resp = client
-            .post(format!("{base}/auth/v1/oauth/token"))
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(token_resp.status(), StatusCode::OK);
-        let token_json: Value = token_resp.json().await.unwrap();
-        let access_token = token_json["access_token"].as_str().unwrap();
-        let id_token = token_json["id_token"].as_str().unwrap();
-
-        // Cryptographically verify ES256 id_token against published JWKS coordinates!
-        let parts: Vec<&str> = id_token.split('.').collect();
-        assert_eq!(parts.len(), 3);
-        let x_bytes = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap();
-        let y_bytes = URL_SAFE_NO_PAD.decode(jwk["y"].as_str().unwrap()).unwrap();
-        let mut uncompressed = Vec::with_capacity(65);
-        uncompressed.push(0x04);
-        uncompressed.extend_from_slice(&x_bytes);
-        uncompressed.extend_from_slice(&y_bytes);
-        let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
-        let signing_input = format!("{}.{}", parts[0], parts[1]);
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &uncompressed)
-            .verify(signing_input.as_bytes(), &sig_bytes)
-            .expect("ES256 id_token verifies against JWKS");
-        let id_claims: Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
-        assert_eq!(id_claims["aud"], "fa-web-smoke-client");
-        assert_eq!(id_claims["nonce"], "n_456");
-        assert_eq!(id_claims["email"], "operator@xigu.test");
-
-        // 5. Replay of consumed code must fail closed with 400 invalid_grant
-        let replay_resp = client
-            .post(format!("{base}/auth/v1/oauth/token"))
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
-
-        // 6. UserInfo endpoint succeeds with minted access_token
-        let ui_resp = client
-            .get(format!("{base}/auth/v1/oauth/userinfo"))
-            .header("authorization", format!("Bearer {access_token}"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ui_resp.status(), StatusCode::OK);
-        let ui_json: Value = ui_resp.json().await.unwrap();
-        assert_eq!(ui_json["email"], "operator@xigu.test");
-
-        srv.abort();
-    }
-}
+#[path = "dev_auth_tests.rs"]
+mod tests;

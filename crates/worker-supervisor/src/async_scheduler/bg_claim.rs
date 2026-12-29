@@ -18,8 +18,20 @@ use uuid::Uuid;
 
 impl AsyncSchedulerRuntime {
     pub(super) async fn run_bg_listen_loop(self: Arc<Self>) {
-        let mut backoff_ms = 500_u64;
-        while !self.stop_flag.load(Ordering::Relaxed) {
+        use backon::{BackoffBuilder, ExponentialBuilder};
+
+        let make_backoff = || {
+            ExponentialBuilder::default()
+                .with_min_delay(Duration::from_millis(500))
+                .with_max_delay(Duration::from_secs(10))
+                .without_max_times()
+                .with_jitter()
+                .build()
+        };
+        let mut backoff = make_backoff();
+        let cancel_tok = self.lifecycle.token();
+
+        while !self.stop_flag.load(Ordering::Relaxed) && !cancel_tok.is_cancelled() {
             match tokio_postgres::connect(&self.cfg.database_url, NoTls).await {
                 Ok((client, mut conn)) => {
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -44,10 +56,14 @@ impl AsyncSchedulerRuntime {
                         .await
                         .is_ok()
                     {
-                        backoff_ms = 500;
+                        backoff = make_backoff();
                         self.bg_wake.notify_one();
                         while !self.stop_flag.load(Ordering::Relaxed) {
-                            match rx.recv().await {
+                            let recv_item = tokio::select! {
+                                _ = cancel_tok.cancelled() => break,
+                                msg = rx.recv() => msg,
+                            };
+                            match recv_item {
                                 Some(Ok(note)) => {
                                     let payload = note.payload();
                                     let Ok(parsed) = serde_json::from_str::<Value>(payload) else {
@@ -77,8 +93,15 @@ impl AsyncSchedulerRuntime {
                     debug!("background LISTEN connect failed (will retry): {err}");
                 }
             }
-            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-            backoff_ms = (backoff_ms * 2).min(10_000);
+            if self.stop_flag.load(Ordering::Relaxed) || cancel_tok.is_cancelled() {
+                break;
+            }
+            let delay = backoff.next().unwrap_or(Duration::from_secs(10));
+            tokio::select! {
+                _ = cancel_tok.cancelled() => break,
+                _ = self.bg_wake.notified(), if self.stop_flag.load(Ordering::Relaxed) => break,
+                _ = tokio::time::sleep(delay) => {}
+            }
         }
     }
 

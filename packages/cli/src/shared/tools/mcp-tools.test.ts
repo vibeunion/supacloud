@@ -120,3 +120,71 @@ test("runRemoteMcpStdioBridge proxies JSON-RPC with bearer token and session tra
         server.stop(true);
     }
 });
+
+test("runRemoteMcpStdioBridge emits chunked multi-line SSE events immediately before stream close", async () => {
+    let releaseStreamClose!: () => void;
+    const streamCloseGate = new Promise<void>((resolve) => {
+        releaseStreamClose = resolve;
+    });
+    let firstEventReady!: () => void;
+    const firstEventObserved = new Promise<void>((resolve) => {
+        firstEventReady = resolve;
+    });
+
+    const encoder = new TextEncoder();
+    let streamWasClosed = false;
+    const customFetch = (async () => {
+        const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+                // Split multi-line data: fields mid-line across chunks
+                controller.enqueue(encoder.encode("event: message\ndata: {\n"));
+                controller.enqueue(encoder.encode('data:   "jsonrpc": "2.0",\n'));
+                controller.enqueue(encoder.encode('data:   "id": 42,\n'));
+                controller.enqueue(encoder.encode('data:   "result": { "streamed": true }\n'));
+                controller.enqueue(encoder.encode("data: }\n\n"));
+                await streamCloseGate;
+                controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+                controller.close();
+                streamWasClosed = true;
+            },
+        });
+        return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+    }) as unknown as typeof fetch;
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const emittedLines: string[] = [];
+
+    output.on("data", (chunk) => {
+        const text = chunk.toString("utf8").trim();
+        if (text) {
+            emittedLines.push(text);
+            firstEventReady();
+        }
+    });
+
+    const bridgeDone = runRemoteMcpStdioBridge(context, {
+        fetchImpl: customFetch,
+        input,
+        output,
+    });
+
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 42, method: "tools/call" })}\n`);
+
+    await firstEventObserved;
+    // Proof that event was emitted BEFORE the ReadableStream closed!
+    expect(streamWasClosed).toBe(false);
+    expect(emittedLines).toHaveLength(1);
+    expect(JSON.parse(emittedLines[0]!)).toEqual({
+        jsonrpc: "2.0",
+        id: 42,
+        result: { streamed: true },
+    });
+
+    releaseStreamClose();
+    input.end();
+    await bridgeDone;
+});

@@ -1,4 +1,5 @@
-import { deflateSync, inflateSync } from "node:zlib";
+import pixelmatch from "pixelmatch";
+import { PNG } from "pngjs";
 
 export interface PreviewSnapshotMetadata {
     readonly name: string;
@@ -55,56 +56,21 @@ export interface PreviewSnapshotComparison {
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
-const CRC32_TABLE = (() => {
-    const table = new Uint32Array(256);
-    for (let i = 0; i < 256; i += 1) {
-        let c = i;
-        for (let k = 0; k < 8; k += 1) {
-            c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-        }
-        table[i] = c >>> 0;
-    }
-    return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-    let crc = 0xffffffff;
-    for (let i = 0; i < bytes.length; i += 1) {
-        crc = (CRC32_TABLE[(crc ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8);
-    }
-    return (crc ^ 0xffffffff) >>> 0;
-}
-
-function makePngChunk(type: string, data: Uint8Array): Uint8Array {
-    const out = new Uint8Array(12 + data.length);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, data.length, false);
-    for (let i = 0; i < 4; i += 1) {
-        out[4 + i] = type.charCodeAt(i);
-    }
-    out.set(data, 8);
-    const crcInput = out.subarray(4, 8 + data.length);
-    view.setUint32(8 + data.length, crc32(crcInput), false);
-    return out;
-}
-
-function paethPredictor(a: number, b: number, c: number): number {
-    const p = a + b - c;
-    const pa = Math.abs(p - a);
-    const pb = Math.abs(p - b);
-    const pc = Math.abs(p - c);
-    if (pa <= pb && pa <= pc) return a;
-    if (pb <= pc) return b;
-    return c;
-}
-
 /**
- * Reads PNG IHDR width/height directly without external image decoding dependencies.
+ * Reads PNG width/height via `pngjs` with fast IHDR header fallback for header-only buffers.
  */
 export function readPngDimensions(buf: Uint8Array): { readonly width: number; readonly height: number } | null {
     if (buf.length < 24) return null;
     for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
         if (buf[i] !== PNG_SIGNATURE[i]) return null;
+    }
+    try {
+        const parsed = PNG.sync.read(Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength));
+        if (parsed.width > 0 && parsed.height > 0) {
+            return { width: parsed.width, height: parsed.height };
+        }
+    } catch {
+        // Fall back to 24-byte IHDR inspection when only the PNG header is provided.
     }
     if (buf[12] !== 0x49 || buf[13] !== 0x48 || buf[14] !== 0x44 || buf[15] !== 0x52) {
         return null;
@@ -116,7 +82,8 @@ export function readPngDimensions(buf: Uint8Array): { readonly width: number; re
 }
 
 /**
- * Decodes an 8-bit non-interlaced PNG (color types 0, 2, 4, 6) to tightly packed RGBA pixels.
+ * Decodes any valid PNG (including palette/indexed colorType 3, 1/2/4/8/16-bit, Adam7 interlaced, and tRNS)
+ * into tightly packed 8-bit RGBA pixels via `pngjs`.
  */
 export function decodePngRgba(
     buf: Uint8Array,
@@ -125,207 +92,38 @@ export function decodePngRgba(
     for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
         if (buf[i] !== PNG_SIGNATURE[i]) return null;
     }
-
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    let offset = 8;
-    let width = 0;
-    let height = 0;
-    let colorType = -1;
-    const idatChunks: Uint8Array[] = [];
-    let sawIhdr = false;
-    let sawIend = false;
-
-    while (offset + 12 <= buf.length) {
-        const length = view.getUint32(offset, false);
-        const type = String.fromCharCode(
-            buf[offset + 4] ?? 0,
-            buf[offset + 5] ?? 0,
-            buf[offset + 6] ?? 0,
-            buf[offset + 7] ?? 0,
-        );
-        const dataStart = offset + 8;
-        const dataEnd = dataStart + length;
-        if (dataEnd + 4 > buf.length) return null;
-
-        if (type === "IHDR") {
-            if (length !== 13) return null;
-            width = view.getUint32(dataStart, false);
-            height = view.getUint32(dataStart + 4, false);
-            const bitDepth = buf[dataStart + 8] ?? 0;
-            colorType = buf[dataStart + 9] ?? 0;
-            const compression = buf[dataStart + 10] ?? 0;
-            const filter = buf[dataStart + 11] ?? 0;
-            const interlace = buf[dataStart + 12] ?? 0;
-            if (
-                width === 0
-                || height === 0
-                || bitDepth !== 8
-                || compression !== 0
-                || filter !== 0
-                || interlace !== 0
-            ) {
-                return null;
-            }
-            sawIhdr = true;
-        } else if (type === "IDAT") {
-            idatChunks.push(buf.subarray(dataStart, dataEnd));
-        } else if (type === "IEND") {
-            sawIend = true;
-            break;
-        }
-
-        offset = dataEnd + 4;
-    }
-
-    if (!sawIhdr || !sawIend || idatChunks.length === 0) return null;
-
-    const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0;
-    if (bpp === 0) return null;
-
-    let totalIdatLen = 0;
-    for (const part of idatChunks) totalIdatLen += part.length;
-    const compressed = new Uint8Array(totalIdatLen);
-    let writePos = 0;
-    for (const part of idatChunks) {
-        compressed.set(part, writePos);
-        writePos += part.length;
-    }
-
-    let raw: Uint8Array;
     try {
-        raw = new Uint8Array(inflateSync(compressed));
+        const png = PNG.sync.read(Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength));
+        const expectedBytes = png.width * png.height * 4;
+        if (png.width <= 0 || png.height <= 0 || png.data.byteLength < expectedBytes) {
+            return null;
+        }
+        const rgba = new Uint8Array(expectedBytes);
+        rgba.set(new Uint8Array(png.data.buffer, png.data.byteOffset, expectedBytes));
+        return { width: png.width, height: png.height, data: rgba };
     } catch {
         return null;
     }
-
-    const rowBytes = width * bpp;
-    const expectedLen = height * (1 + rowBytes);
-    if (raw.length < expectedLen) return null;
-
-    const rgba = new Uint8Array(width * height * 4);
-    let prevRow = new Uint8Array(rowBytes);
-    let currRow = new Uint8Array(rowBytes);
-
-    for (let y = 0; y < height; y += 1) {
-        const scanStart = y * (1 + rowBytes);
-        const filterType = raw[scanStart] ?? 0;
-        const rowOffset = scanStart + 1;
-
-        for (let i = 0; i < rowBytes; i += 1) {
-            const rawByte = raw[rowOffset + i] ?? 0;
-            const a = i >= bpp ? (currRow[i - bpp] ?? 0) : 0;
-            const b = prevRow[i] ?? 0;
-            const c = i >= bpp ? (prevRow[i - bpp] ?? 0) : 0;
-            let recon: number;
-            switch (filterType) {
-                case 0:
-                    recon = rawByte;
-                    break;
-                case 1:
-                    recon = rawByte + a;
-                    break;
-                case 2:
-                    recon = rawByte + b;
-                    break;
-                case 3:
-                    recon = rawByte + ((a + b) >>> 1);
-                    break;
-                case 4:
-                    recon = rawByte + paethPredictor(a, b, c);
-                    break;
-                default:
-                    return null;
-            }
-            currRow[i] = recon & 0xff;
-        }
-
-        const dstRow = y * width * 4;
-        if (bpp === 4) {
-            rgba.set(currRow, dstRow);
-        } else if (bpp === 3) {
-            for (let x = 0; x < width; x += 1) {
-                const s = x * 3;
-                const d = dstRow + x * 4;
-                rgba[d] = currRow[s] ?? 0;
-                rgba[d + 1] = currRow[s + 1] ?? 0;
-                rgba[d + 2] = currRow[s + 2] ?? 0;
-                rgba[d + 3] = 255;
-            }
-        } else if (bpp === 2) {
-            for (let x = 0; x < width; x += 1) {
-                const s = x * 2;
-                const d = dstRow + x * 4;
-                const luma = currRow[s] ?? 0;
-                rgba[d] = luma;
-                rgba[d + 1] = luma;
-                rgba[d + 2] = luma;
-                rgba[d + 3] = currRow[s + 1] ?? 255;
-            }
-        } else {
-            for (let x = 0; x < width; x += 1) {
-                const d = dstRow + x * 4;
-                const luma = currRow[x] ?? 0;
-                rgba[d] = luma;
-                rgba[d + 1] = luma;
-                rgba[d + 2] = luma;
-                rgba[d + 3] = 255;
-            }
-        }
-
-        const swap = prevRow;
-        prevRow = currRow;
-        currRow = swap;
-    }
-
-    return { width, height, data: rgba };
 }
 
 /**
- * Encodes tightly packed RGBA pixels into an 8-bit RGBA PNG buffer.
+ * Encodes tightly packed RGBA pixels into an 8-bit RGBA PNG buffer via `pngjs`.
  */
 export function encodePngRgba(width: number, height: number, rgba: Uint8Array): Uint8Array {
     const rowBytes = width * 4;
-    if (width <= 0 || height <= 0 || rgba.length < height * rowBytes) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || rgba.length < height * rowBytes) {
         throw new Error(`Invalid RGBA dimensions (${width}x${height}, bytes=${rgba.length})`);
     }
-    const raw = new Uint8Array(height * (1 + rowBytes));
-    for (let y = 0; y < height; y += 1) {
-        const dst = y * (1 + rowBytes);
-        raw[dst] = 0; // filter None
-        const srcStart = y * rowBytes;
-        raw.set(rgba.subarray(srcStart, srcStart + rowBytes), dst + 1);
-    }
-
-    const ihdr = new Uint8Array(13);
-    const ihdrView = new DataView(ihdr.buffer);
-    ihdrView.setUint32(0, width, false);
-    ihdrView.setUint32(4, height, false);
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 6; // RGBA
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-
-    const compressed = new Uint8Array(deflateSync(raw));
-    const ihdrChunk = makePngChunk("IHDR", ihdr);
-    const idatChunk = makePngChunk("IDAT", compressed);
-    const iendChunk = makePngChunk("IEND", new Uint8Array(0));
-
-    const totalLen = PNG_SIGNATURE.length + ihdrChunk.length + idatChunk.length + iendChunk.length;
-    const png = new Uint8Array(totalLen);
-    let pos = 0;
-    png.set(PNG_SIGNATURE, pos);
-    pos += PNG_SIGNATURE.length;
-    png.set(ihdrChunk, pos);
-    pos += ihdrChunk.length;
-    png.set(idatChunk, pos);
-    pos += idatChunk.length;
-    png.set(iendChunk, pos);
-    return png;
+    const png = new PNG({ width, height });
+    png.data.set(rgba.subarray(0, height * rowBytes));
+    const encoded = PNG.sync.write(png);
+    const out = new Uint8Array(encoded.byteLength);
+    out.set(new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength));
+    return out;
 }
 
 /**
- * Computes pixel-level visual diff metrics and a highlighted PNG overlay between two PNG screenshots.
+ * Computes perceptual pixel-level visual diff metrics and a highlighted PNG overlay between two PNG screenshots via `pixelmatch`.
  */
 export function diffPngBuffers(
     baselinePng: Uint8Array,
@@ -333,6 +131,7 @@ export function diffPngBuffers(
     options?: { readonly channelThreshold?: number; readonly maxDiffRatio?: number },
 ): PixelDiffResult {
     const channelThreshold = Math.max(0, Math.min(255, Math.trunc(options?.channelThreshold ?? 16)));
+    const threshold = Math.max(0, Math.min(1, channelThreshold / 255));
     const base = decodePngRgba(baselinePng);
     const curr = decodePngRgba(currentPng);
     if (!base || !curr) {
@@ -363,42 +162,20 @@ export function diffPngBuffers(
     }
 
     const totalPixels = base.width * base.height;
-    let diffPixels = 0;
     const diffRgba = new Uint8Array(totalPixels * 4);
-
-    for (let i = 0; i < totalPixels; i += 1) {
-        const idx = i * 4;
-        const r1 = base.data[idx] ?? 0;
-        const g1 = base.data[idx + 1] ?? 0;
-        const b1 = base.data[idx + 2] ?? 0;
-        const a1 = base.data[idx + 3] ?? 0;
-
-        const r2 = curr.data[idx] ?? 0;
-        const g2 = curr.data[idx + 1] ?? 0;
-        const b2 = curr.data[idx + 2] ?? 0;
-        const a2 = curr.data[idx + 3] ?? 0;
-
-        const maxDelta = Math.max(
-            Math.abs(r1 - r2),
-            Math.abs(g1 - g2),
-            Math.abs(b1 - b2),
-            Math.abs(a1 - a2),
-        );
-
-        if (maxDelta > channelThreshold) {
-            diffPixels += 1;
-            diffRgba[idx] = 255;
-            diffRgba[idx + 1] = 48;
-            diffRgba[idx + 2] = 96;
-            diffRgba[idx + 3] = 255;
-        } else {
-            const dimmed = Math.round((0.299 * r2 + 0.587 * g2 + 0.114 * b2) * 0.25);
-            diffRgba[idx] = dimmed;
-            diffRgba[idx + 1] = dimmed;
-            diffRgba[idx + 2] = dimmed;
-            diffRgba[idx + 3] = 255;
-        }
-    }
+    const diffPixels = pixelmatch(
+        base.data,
+        curr.data,
+        diffRgba,
+        base.width,
+        base.height,
+        {
+            threshold,
+            includeAA: true,
+            alpha: 0.25,
+            diffColor: [255, 48, 96],
+        },
+    );
 
     const diffRatio = totalPixels > 0 ? Number((diffPixels / totalPixels).toFixed(6)) : 0;
     const diffPercentage = totalPixels > 0 ? Number(((diffPixels * 100) / totalPixels).toFixed(2)) : 0;

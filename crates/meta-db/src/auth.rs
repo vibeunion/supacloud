@@ -53,18 +53,27 @@ pub struct AuthFailure {
     pub error: String,
 }
 
-/// Reads and percent-decodes `__Host-supacloud_session` from `Cookie` headers.
+/// Reads and percent-decodes `__Host-supacloud_session` from `Cookie` headers
+/// via [`cookie::Cookie::split_parse`], unwrapping quoted values and continuing
+/// past malformed sibling cookies.
 pub fn read_studio_session_token(headers: &HeaderMap) -> Option<String> {
     for val in headers.get_all(http::header::COOKIE) {
         let Ok(raw_cookie) = val.to_str() else {
             continue;
         };
-        for pair in raw_cookie.split(';') {
-            let trimmed = pair.trim();
-            let Some((name, raw_val)) = trimmed.split_once('=') else {
+        for parsed in cookie::Cookie::split_parse(raw_cookie) {
+            let Ok(c) = parsed else {
                 continue;
             };
-            if name != STUDIO_SESSION_COOKIE || raw_val.is_empty() {
+            if c.name() != STUDIO_SESSION_COOKIE {
+                continue;
+            }
+            let raw_val = c.value();
+            let raw_val = raw_val
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(raw_val);
+            if raw_val.is_empty() {
                 continue;
             }
             if let Ok(decoded) = percent_decode_str(raw_val).decode_utf8() {
@@ -73,7 +82,6 @@ pub fn read_studio_session_token(headers: &HeaderMap) -> Option<String> {
                     return Some(token);
                 }
             }
-            return None;
         }
     }
     None
@@ -403,5 +411,22 @@ mod tests {
             Some("https"),
             None
         ));
+    }
+
+    #[test]
+    fn read_studio_session_token_unwraps_quotes_and_skips_malformed_siblings() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            http::header::COOKIE,
+            HeaderValue::from_static("broken_no_equals; __Host-supacloud_session=%FF"),
+        );
+        headers.append(
+            http::header::COOKIE,
+            HeaderValue::from_static("theme=dark; __Host-supacloud_session=\"sess%2Btoken%3D1\""),
+        );
+        assert_eq!(
+            read_studio_session_token(&headers).as_deref(),
+            Some("sess+token=1")
+        );
     }
 }

@@ -26,6 +26,8 @@ url.workspace = true
 uuid.workspace = true
 jiff.workspace = true
 thiserror.workspace = true
+jsonc-parser.workspace = true
+dotenvy.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

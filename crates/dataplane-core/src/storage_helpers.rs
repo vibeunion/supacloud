@@ -78,45 +78,91 @@ pub fn mime_matches_allowlist(declared: &str, allowed_list: &[String]) -> bool {
     })
 }
 
-/// Parses an RFC 9110 single `bytes=start-end` header against `total_len`,
-/// returning inclusive `(start, end)` byte offsets.
+/// RFC 5987 §3.2.1 `attr-char` percent-encode set (`UTF-8''<value>`).
+const RFC5987_ATTR_CHAR_ENCODE_SET: &percent_encoding::AsciiSet =
+    &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'!')
+        .remove(b'#')
+        .remove(b'$')
+        .remove(b'&')
+        .remove(b'+')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'^')
+        .remove(b'_')
+        .remove(b'`')
+        .remove(b'|')
+        .remove(b'~');
+
+/// Parses an RFC 9110 single `bytes=start-end` header against `total_len` using
+/// [`headers::Range`], returning inclusive `(start, end)` byte offsets.
 pub fn parse_rfc9110_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
+    use headers::Header as _;
+    use std::ops::Bound;
+
     if total_len == 0 {
         return None;
     }
-    let spec = header.trim().strip_prefix("bytes=")?;
-    if spec.contains(',') {
+    let trimmed = header.trim();
+    if let Some(spec) = trimmed.strip_prefix("bytes=") {
+        if spec.contains(',') {
+            return None;
+        }
+        if let Some(suffix) = spec.trim().strip_prefix('-') {
+            if suffix.trim().parse::<u64>().ok() == Some(0) {
+                return None;
+            }
+        }
+    }
+    let hv = http::HeaderValue::from_str(trimmed).ok()?;
+    let range = headers::Range::decode(&mut std::iter::once(&hv)).ok()?;
+    let mut iter = range.satisfiable_ranges(total_len);
+    let (start_bound, end_bound) = iter.next()?;
+    if iter.next().is_some() {
         return None;
     }
-    let (start_s, end_s) = spec.split_once('-')?;
-    let start_s = start_s.trim();
-    let end_s = end_s.trim();
-    if start_s.is_empty() {
-        let suffix_len: u64 = end_s.parse().ok()?;
-        if suffix_len == 0 {
-            return None;
-        }
-        let start = total_len.saturating_sub(suffix_len);
-        Some((start, total_len - 1))
-    } else {
-        let start: u64 = start_s.parse().ok()?;
-        if start >= total_len {
-            return None;
-        }
-        let end = if end_s.is_empty() {
-            total_len - 1
-        } else {
-            end_s.parse::<u64>().ok()?.min(total_len - 1)
-        };
-        if start <= end {
-            Some((start, end))
-        } else {
-            None
-        }
+    let start = match start_bound {
+        Bound::Included(s) => s,
+        Bound::Excluded(s) => s.checked_add(1)?,
+        Bound::Unbounded => 0,
+    };
+    if start >= total_len {
+        return None;
     }
+    let end = match end_bound {
+        Bound::Included(e) => e.min(total_len - 1),
+        Bound::Excluded(0) => return None,
+        Bound::Excluded(e) => (e - 1).min(total_len - 1),
+        Bound::Unbounded => total_len - 1,
+    };
+    (start <= end).then_some((start, end))
 }
 
-/// Builds a sanitized `attachment; filename="..."` `Content-Disposition` value
+/// Parses a `Cache-Control` header value via [`headers::CacheControl`], extracting
+/// `max-age` seconds (e.g. `"public, max-age=3600"` -> `"3600"`) when present,
+/// or preserving valid raw directives (e.g. `"no-store"`) / bare numeric seconds.
+pub fn parse_cache_control_seconds_or_raw(raw: &str) -> Option<String> {
+    use headers::Header as _;
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(trimmed.to_owned());
+    }
+    if let Ok(hv) = http::HeaderValue::from_str(trimmed) {
+        if let Ok(cc) = headers::CacheControl::decode(&mut std::iter::once(&hv)) {
+            if let Some(max_age) = cc.max_age() {
+                return Some(max_age.as_secs().to_string());
+            }
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Builds a sanitized RFC 6266 / RFC 5987 `Content-Disposition` value
+/// (`attachment; filename="<ascii_fallback>"; filename*=UTF-8''<percent_encoded>`)
 /// when `?download` or `?download=custom.ext` is present in `query`.
 pub fn build_download_disposition_header(object_key: &str, query: Option<&str>) -> Option<String> {
     let q = query?;
@@ -128,32 +174,53 @@ pub fn build_download_disposition_header(object_key: &str, query: Option<&str>) 
             } else {
                 v.trim()
             };
-            let safe_name: String = raw_name
-                .chars()
-                .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
-                .collect();
-            let final_name = if safe_name.is_empty() {
+            let clean_utf8: String = raw_name.chars().filter(|c| !c.is_control()).collect();
+            let final_utf8 = if clean_utf8.is_empty() {
                 "download"
             } else {
-                safe_name.as_str()
+                clean_utf8.as_str()
             };
-            return Some(format!("attachment; filename=\"{final_name}\""));
+            let ascii_sanitized: String = final_utf8
+                .chars()
+                .filter(|c| *c != '"' && *c != '\\')
+                .map(|c| if c.is_ascii() { c } else { '_' })
+                .collect();
+            let ascii_fallback = if ascii_sanitized.trim().is_empty() {
+                "download"
+            } else {
+                ascii_sanitized.as_str()
+            };
+            let encoded_utf8 =
+                percent_encoding::utf8_percent_encode(final_utf8, RFC5987_ATTR_CHAR_ENCODE_SET);
+            return Some(format!(
+                "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_utf8}"
+            ));
         }
     }
     None
 }
 
-/// Extracts `boundary=...` from a `multipart/form-data` Content-Type header.
+/// Extracts `boundary=...` from a `multipart/form-data` Content-Type header via [`multer::parse_boundary`].
 pub fn extract_multipart_boundary(content_type: &str) -> Option<String> {
-    for part in content_type.split(';').skip(1) {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim().eq_ignore_ascii_case("boundary") {
-                let b = v.trim().trim_matches('"').trim_matches('\'');
-                if !b.is_empty() {
-                    return Some(b.to_owned());
-                }
-            }
+    if !content_type
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        return None;
+    }
+    multer::parse_boundary(content_type)
+        .ok()
+        .filter(|b| !b.is_empty())
+}
+
+fn poll_in_memory_future<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let mut pinned = Box::pin(fut);
+    let waker = futures_util::task::noop_waker_ref();
+    let mut cx = std::task::Context::from_waker(waker);
+    for _ in 0..64 {
+        if let std::task::Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
+            return Some(out);
         }
     }
     None
@@ -165,85 +232,25 @@ pub fn unpack_multipart_upload(
     raw_content_type: &str,
     raw: &[u8],
 ) -> Option<(Vec<u8>, String, Option<String>)> {
-    if !raw_content_type
-        .trim()
-        .to_ascii_lowercase()
-        .starts_with("multipart/form-data")
-    {
-        return None;
-    }
     let boundary = extract_multipart_boundary(raw_content_type)?;
-    let delimiter = format!("--{boundary}");
-    let delim_bytes = delimiter.as_bytes();
-    let mut positions = Vec::new();
-    let mut idx = 0usize;
-    while idx + delim_bytes.len() <= raw.len() {
-        if &raw[idx..idx + delim_bytes.len()] == delim_bytes {
-            positions.push(idx);
-            idx += delim_bytes.len();
-        } else {
-            idx += 1;
-        }
-    }
-    if positions.len() < 2 {
-        return None;
-    }
+    let stream = futures_util::stream::once(async move {
+        Ok::<bytes::Bytes, std::convert::Infallible>(bytes::Bytes::copy_from_slice(raw))
+    });
+    let mut multipart = multer::Multipart::new(stream, boundary);
 
     let mut file_payload: Option<(Vec<u8>, String)> = None;
     let mut cache_control: Option<String> = None;
 
-    for win in positions.windows(2) {
-        let start = win[0] + delim_bytes.len();
-        let end = win[1];
-        if start >= end {
-            continue;
-        }
-        let mut part = &raw[start..end];
-        if part.starts_with(b"--") {
-            break;
-        }
-        if part.starts_with(b"\r\n") {
-            part = &part[2..];
-        } else if part.starts_with(b"\n") {
-            part = &part[1..];
-        }
-        if let Some(stripped) = part.strip_suffix(b"\r\n") {
-            part = stripped;
-        } else if let Some(stripped) = part.strip_suffix(b"\n") {
-            part = stripped;
-        }
-
-        let Some((hdr_bytes, body_bytes)) = split_headers_and_body(part) else {
-            continue;
-        };
-        let hdr_str = String::from_utf8_lossy(hdr_bytes);
-        let mut field_name = String::new();
-        let mut has_filename = false;
-        let mut part_ct: Option<String> = None;
-
-        for line in hdr_str.lines() {
-            if let Some((hk, hv)) = line.split_once(':') {
-                let hk_lower = hk.trim().to_ascii_lowercase();
-                let hv_trim = hv.trim();
-                if hk_lower == "content-disposition" {
-                    for attr in hv_trim.split(';') {
-                        let attr = attr.trim();
-                        if let Some(n) = attr.strip_prefix("name=") {
-                            field_name = n.trim_matches('"').to_owned();
-                        } else if attr.starts_with("filename=") {
-                            has_filename = true;
-                        }
-                    }
-                } else if hk_lower == "content-type" && !hv_trim.is_empty() {
-                    part_ct = Some(hv_trim.to_owned());
-                }
-            }
-        }
+    while let Some(field) = poll_in_memory_future(multipart.next_field())?.ok()? {
+        let field_name = field.name().unwrap_or("").to_owned();
+        let has_filename = field.file_name().is_some();
+        let part_ct = field.content_type().map(|m| m.to_string());
+        let body_bytes = poll_in_memory_future(field.bytes())?.ok()?;
 
         if field_name == "cacheControl" {
-            let val = String::from_utf8_lossy(body_bytes).trim().to_owned();
+            let val = String::from_utf8_lossy(&body_bytes).trim().to_owned();
             if !val.is_empty() {
-                cache_control = Some(val);
+                cache_control = parse_cache_control_seconds_or_raw(&val).or(Some(val));
             }
         } else if (has_filename || field_name.is_empty() || field_name == "file")
             && (file_payload.is_none() || has_filename)
@@ -257,20 +264,6 @@ pub fn unpack_multipart_upload(
 
     let (bytes, ct) = file_payload?;
     Some((bytes, ct, cache_control))
-}
-
-fn split_headers_and_body(part: &[u8]) -> Option<(&[u8], &[u8])> {
-    for i in 0..part.len().saturating_sub(3) {
-        if &part[i..i + 4] == b"\r\n\r\n" {
-            return Some((&part[..i], &part[i + 4..]));
-        }
-    }
-    for i in 0..part.len().saturating_sub(1) {
-        if &part[i..i + 2] == b"\n\n" {
-            return Some((&part[..i], &part[i + 2..]));
-        }
-    }
-    None
 }
 
 /// Decodes a TUS 1.0.0 `Upload-Metadata` header (`key1 base64val1, key2 base64val2`).
@@ -430,5 +423,37 @@ mod tests {
         assert_eq!(spec.height, Some(240));
         assert_eq!(spec.resize, ImageResizeMode::Contain);
         assert_eq!(spec.format.as_deref(), Some("webp"));
+    }
+
+    #[test]
+    fn handles_quoted_multipart_boundaries_cache_control_and_rfc5987_unicode_disposition() {
+        assert_eq!(
+            extract_multipart_boundary("multipart/form-data; charset=utf-8; boundary=\"bnd;semi\""),
+            Some("bnd;semi".to_owned())
+        );
+        let quoted_body = b"--bnd;semi\r\nContent-Disposition: form-data; name=\"cacheControl\"\r\n\r\npublic, max-age=3600\r\n--bnd;semi\r\nContent-Disposition: form-data; name=\"file\"; filename*=UTF-8''%E6%8A%A5%E8%A1%A8.pdf\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\r\n--bnd;semi--\r\n";
+        let (bytes, ct, cc) = unpack_multipart_upload(
+            "multipart/form-data; charset=utf-8; boundary=\"bnd;semi\"",
+            quoted_body,
+        )
+        .unwrap();
+        assert_eq!(bytes, b"%PDF-1.7");
+        assert_eq!(ct, "application/pdf");
+        assert_eq!(cc.as_deref(), Some("3600"));
+
+        assert_eq!(
+            parse_cache_control_seconds_or_raw("public, max-age=3600").as_deref(),
+            Some("3600")
+        );
+        assert_eq!(
+            parse_cache_control_seconds_or_raw("no-store").as_deref(),
+            Some("no-store")
+        );
+
+        let disp =
+            build_download_disposition_header("docs/报表 2026.pdf", Some("download")).unwrap();
+        assert!(http::HeaderValue::from_str(&disp).is_ok());
+        assert!(disp.contains("filename=\"__ 2026.pdf\""));
+        assert!(disp.contains("filename*=UTF-8''%E6%8A%A5%E8%A1%A8%202026.pdf"));
     }
 }

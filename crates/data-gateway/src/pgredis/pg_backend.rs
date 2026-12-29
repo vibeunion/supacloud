@@ -88,7 +88,17 @@ impl TenantPostgresBackend {
     ) {
         let cancel = lifecycle.child_token();
         lifecycle.spawn(async move {
-            let mut backoff_ms = 200_u64;
+            use backon::{BackoffBuilder, ExponentialBuilder};
+
+            let make_backoff = || {
+                ExponentialBuilder::default()
+                    .with_min_delay(Duration::from_millis(200))
+                    .with_max_delay(Duration::from_secs(5))
+                    .without_max_times()
+                    .with_jitter()
+                    .build()
+            };
+            let mut backoff = make_backoff();
             while !cancel.is_cancelled() {
                 match tokio_postgres::connect(&database_url, tokio_postgres::NoTls).await {
                     Ok((client, mut conn)) => {
@@ -115,7 +125,7 @@ impl TenantPostgresBackend {
                             l1.pause();
                         } else {
                             l1.resume();
-                            backoff_ms = 200;
+                            backoff = make_backoff();
                             if let Some(tx) = initial_ready.take() {
                                 let _ = tx.send(());
                             }
@@ -152,11 +162,11 @@ impl TenantPostgresBackend {
                         }
                     }
                 }
+                let delay = backoff.next().unwrap_or(Duration::from_secs(5));
                 tokio::select! {
                     _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                    _ = tokio::time::sleep(delay) => {}
                 }
-                backoff_ms = (backoff_ms * 2).min(5_000);
             }
         });
     }

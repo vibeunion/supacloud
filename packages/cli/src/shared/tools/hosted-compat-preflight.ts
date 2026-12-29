@@ -1,5 +1,8 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { analyzeHostedCompatMigrationSql, type HostedCompatMigrationSqlAnalysis } from "@supacloud/db";
+import { parse as parseToml } from "smol-toml";
+import { parse as parseYaml } from "yaml";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import { parseStorageByteSize } from "../storage-byte-size";
 import { validScheduledFunctionCron } from "./schedule-cron";
@@ -116,6 +119,55 @@ function parseOAuthClientIdList(value: unknown, field: string): string[] {
     });
 }
 
+function parseYamlDocument(raw: string): unknown {
+    if (typeof Bun !== "undefined" && Bun.YAML) {
+        return Bun.YAML.parse(raw);
+    }
+    return parseYaml(raw);
+}
+
+function collectYamlCiBunVersions(node: unknown, parentKey: string | null, out: Set<string>): void {
+    if (node === null || node === undefined) return;
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            collectYamlCiBunVersions(item, parentKey, out);
+        }
+        return;
+    }
+    if (typeof node === "object") {
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+            collectYamlCiBunVersions(value, key, out);
+        }
+        return;
+    }
+    if (typeof node !== "string" && typeof node !== "number") return;
+    const rawValue = String(node).trim();
+    if (!rawValue) return;
+
+    if (parentKey === "bun-version" || parentKey === "BUN_VERSION") {
+        const direct = /^v?(\d+\.\d+\.\d+)$/.exec(rawValue);
+        if (direct?.[1]) out.add(direct[1]);
+    }
+
+    if (typeof node !== "string") return;
+    const activeLines = parentKey === "run"
+        ? node
+            .split(/\r?\n/)
+            .filter((line) => !line.trimStart().startsWith("#"))
+            .join("\n")
+        : node;
+
+    for (const match of activeLines.matchAll(/\boven\/bun:(\d+\.\d+\.\d+)(?:-[A-Za-z0-9._-]+)?\b/g)) {
+        if (match[1]) out.add(match[1]);
+    }
+    for (const match of activeLines.matchAll(/\bbun@(\d+\.\d+\.\d+)\b/g)) {
+        if (match[1]) out.add(match[1]);
+    }
+    for (const match of activeLines.matchAll(/\bBUN_VERSION\s*=\s*["']?v?(\d+\.\d+\.\d+)["']?/g)) {
+        if (match[1]) out.add(match[1]);
+    }
+}
+
 async function detectCiBunVersionDrift(projectDir: string): Promise<{
     packageManager: string | null;
     findings: PreflightFinding[];
@@ -146,33 +198,24 @@ async function detectCiBunVersionDrift(projectDir: string): Promise<{
         }
     }
 
-    const ciBunPatterns: readonly RegExp[] = [
-        /\bbun-version\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?/g,
-        /\bBUN_VERSION\s*:\s*["']?v?(\d+\.\d+\.\d+)["']?/g,
-        /\boven\/bun:(\d+\.\d+\.\d+)(?:-[A-Za-z0-9._-]+)?\b/g,
-        /\bbun@(\d+\.\d+\.\d+)\b/g,
-    ];
-
     for (const relFile of ciCandidates.sort()) {
         const text = await safeReadText(join(projectDir, relFile));
         if (!text) continue;
-        const mismatched = new Set<string>();
-        for (const pattern of ciBunPatterns) {
-            pattern.lastIndex = 0;
-            let match: RegExpExecArray | null;
-            while ((match = pattern.exec(text)) !== null) {
-                const pinned = match[1];
-                if (pinned && pinned !== expectedBunVersion) {
-                    mismatched.add(pinned);
-                }
-            }
+        let parsedDoc: unknown;
+        try {
+            parsedDoc = parseYamlDocument(text);
+        } catch {
+            continue;
         }
-        if (mismatched.size > 0) {
+        const pinnedVersions = new Set<string>();
+        collectYamlCiBunVersions(parsedDoc, null, pinnedVersions);
+        const mismatched = [...pinnedVersions].filter((pinned) => pinned !== expectedBunVersion).sort();
+        if (mismatched.length > 0) {
             findings.push({
                 severity: "warning",
                 code: "ci_runtime_version_drift",
                 file: relFile,
-                message: `CI configuration "${relFile}" pins Bun ${[...mismatched].sort().join(", ")}, which drifts from package.json packageManager ("${packageManager}").`,
+                message: `CI configuration "${relFile}" pins Bun ${mismatched.join(", ")}, which drifts from package.json packageManager ("${packageManager}").`,
                 hint: `Update "${relFile}" to Bun ${expectedBunVersion} so CI and local standalone verification run the exact same Bun runtime.`,
             });
         }
@@ -1055,223 +1098,167 @@ async function listMigrationFiles(projectDir: string, migrationsRoot: string): P
     return out;
 }
 
-function stripSqlComments(sql: string): string {
-    return sql
-        .replace(/--[^\r\n]*/g, " ")
-        .replace(/\/\*[\s\S]*?\*\//g, " ");
+const LOOPBACK_SITE_URL_PATTERN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i;
+const EXPERIMENTAL_AUTH_KEY_PATTERN = /^(?:experimental_|enable_lite_|local_auth_bypass)/i;
+
+function isTomlTable(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
 }
 
-function stripTomlInlineComment(line: string): string {
-    let inSingle = false;
-    let inDouble = false;
-    let escaped = false;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (escaped) {
-            escaped = false;
-            continue;
-        }
-        if (ch === "\\" && inDouble) {
-            escaped = true;
-            continue;
-        }
-        if (ch === "'" && !inDouble) {
-            inSingle = !inSingle;
-            continue;
-        }
-        if (ch === '"' && !inSingle) {
-            inDouble = !inDouble;
-            continue;
-        }
-        if (ch === "#" && !inSingle && !inDouble) {
-            return line.slice(0, i);
-        }
+function parseTomlDocument(tomlText: string): Record<string, unknown> {
+    const parsed: unknown = typeof Bun !== "undefined" && Bun.TOML
+        ? Bun.TOML.parse(tomlText)
+        : parseToml(tomlText);
+    if (!isTomlTable(parsed)) {
+        throw new Error("TOML root must be a table");
     }
-    return line;
+    return parsed;
 }
 
-function parseTomlScalar(rawValue: string): string | number | boolean | string[] | undefined {
-    const trimmed = rawValue.trim();
-    if (!trimmed) return undefined;
-    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-        return trimmed.slice(1, -1);
-    }
-    if (trimmed === "true") return true;
-    if (trimmed === "false") return false;
-    if (/^[0-9][0-9_]*$/.test(trimmed)) {
-        const num = Number(trimmed.replaceAll("_", ""));
-        return Number.isSafeInteger(num) ? num : undefined;
-    }
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        const inner = trimmed.slice(1, -1).trim();
-        if (!inner) return [];
-        const items: string[] = [];
-        for (const match of inner.matchAll(/(?:"([^"]*)"|'([^']*)')/g)) {
-            const val = (match[1] ?? match[2] ?? "").trim();
-            if (val) items.push(val);
+function tableHasExperimentalAuthKeys(table: Record<string, unknown>, recurseSubtables: boolean): boolean {
+    for (const [key, value] of Object.entries(table)) {
+        if (EXPERIMENTAL_AUTH_KEY_PATTERN.test(key)) {
+            return true;
         }
-        return items;
+        if (recurseSubtables && isTomlTable(value) && tableHasExperimentalAuthKeys(value, true)) {
+            return true;
+        }
     }
-    return undefined;
+    return false;
 }
 
 function parseSupabaseConfigTomlStorage(tomlText: string): {
+    hasLoopbackSiteUrl: boolean;
+    hasExperimentalAuthConfig: boolean;
     enabled: boolean;
     fileSizeLimit: number | null;
     buckets: HostedCompatStorageBucket[];
     errors: string[];
 } {
-    let currentSection = "";
     let enabled = true;
     let fileSizeLimit: number | null = null;
-    const bucketMap = new Map<string, HostedCompatStorageBucket>();
+    const buckets: HostedCompatStorageBucket[] = [];
     const errors: string[] = [];
 
-    const lines = tomlText.split(/\r?\n/);
-    for (let idx = 0; idx < lines.length; idx++) {
-        const cleaned = stripTomlInlineComment(lines[idx]!).trim();
-        if (!cleaned) continue;
-        const sectionMatch = cleaned.match(/^\[([^\]]+)\]$/);
-        if (sectionMatch) {
-            currentSection = sectionMatch[1]!.trim();
-            const bucketSection = currentSection.match(/^storage\.buckets\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))$/);
-            if (bucketSection) {
-                const bucketId = (bucketSection[1] ?? bucketSection[2] ?? bucketSection[3] ?? "").trim();
-                if (bucketId && SAFE_BUCKET_ID.test(bucketId) && !bucketMap.has(bucketId)) {
-                    bucketMap.set(bucketId, { id: bucketId, public: false });
-                }
-            }
-            continue;
+    let doc: Record<string, unknown>;
+    try {
+        doc = parseTomlDocument(tomlText);
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        errors.push(`supabase/config.toml is invalid TOML: ${detail}`);
+        return {
+            hasLoopbackSiteUrl: false,
+            hasExperimentalAuthConfig: false,
+            enabled,
+            fileSizeLimit,
+            buckets,
+            errors,
+        };
+    }
+
+    const authTable = isTomlTable(doc["auth"]) ? doc["auth"] : null;
+    const siteUrls: string[] = [];
+    if (typeof doc["site_url"] === "string") siteUrls.push(doc["site_url"].trim());
+    if (authTable && typeof authTable["site_url"] === "string") siteUrls.push(authTable["site_url"].trim());
+    const hasLoopbackSiteUrl = siteUrls.some((url) => LOOPBACK_SITE_URL_PATTERN.test(url));
+
+    const hasExperimentalAuthConfig =
+        tableHasExperimentalAuthKeys(doc, false)
+        || (authTable !== null && tableHasExperimentalAuthKeys(authTable, true));
+
+    const storageTable = isTomlTable(doc["storage"]) ? doc["storage"] : null;
+    if (storageTable) {
+        if (typeof storageTable["enabled"] === "boolean") {
+            enabled = storageTable["enabled"];
         }
-        const kvMatch = cleaned.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
-        if (!kvMatch) continue;
-        const key = kvMatch[1]!.trim();
-        const val = parseTomlScalar(kvMatch[2]!);
-        if (currentSection === "storage") {
-            if (key === "enabled" && typeof val === "boolean") {
-                enabled = val;
-            } else if (key === "file_size_limit") {
-                const parsed = parseStorageByteSize(val);
-                if (parsed === null) {
-                    errors.push(`supabase/config.toml [storage].file_size_limit is invalid: ${kvMatch[2]!.trim()}`);
-                } else {
-                    fileSizeLimit = parsed;
-                }
+        if ("file_size_limit" in storageTable && storageTable["file_size_limit"] !== undefined) {
+            const rawLimit = storageTable["file_size_limit"];
+            const parsedLimit = parseStorageByteSize(rawLimit);
+            if (parsedLimit === null) {
+                errors.push(`supabase/config.toml [storage].file_size_limit is invalid: ${String(rawLimit)}`);
+            } else {
+                fileSizeLimit = parsedLimit;
             }
-            continue;
         }
-        const bucketSection = currentSection.match(/^storage\.buckets\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))$/);
-        if (bucketSection) {
-            const bucketId = (bucketSection[1] ?? bucketSection[2] ?? bucketSection[3] ?? "").trim();
-            const entry = bucketMap.get(bucketId);
-            if (!entry) continue;
-            if (key === "public" && typeof val === "boolean") {
-                entry.public = val;
-            } else if (key === "file_size_limit") {
-                const parsed = parseStorageByteSize(val);
-                if (parsed === null) {
-                    errors.push(`supabase/config.toml [storage.buckets.${bucketId}].file_size_limit is invalid: ${kvMatch[2]!.trim()}`);
-                } else {
-                    entry.fileSizeLimit = parsed;
+        const bucketsTable = isTomlTable(storageTable["buckets"]) ? storageTable["buckets"] : null;
+        if (bucketsTable) {
+            for (const [rawId, rawBucket] of Object.entries(bucketsTable)) {
+                const bucketId = rawId.trim();
+                if (!bucketId || !SAFE_BUCKET_ID.test(bucketId) || !isTomlTable(rawBucket)) {
+                    continue;
                 }
-            } else if (key === "allowed_mime_types" && Array.isArray(val)) {
-                entry.allowedMimeTypes = val.filter((mime) => SAFE_MIME_TYPE.test(mime));
+                const entry: HostedCompatStorageBucket = {
+                    id: bucketId,
+                    public: typeof rawBucket["public"] === "boolean" ? rawBucket["public"] : false,
+                };
+                if ("file_size_limit" in rawBucket && rawBucket["file_size_limit"] !== undefined) {
+                    const rawBucketLimit = rawBucket["file_size_limit"];
+                    const parsedBucketLimit = parseStorageByteSize(rawBucketLimit);
+                    if (parsedBucketLimit === null) {
+                        errors.push(
+                            `supabase/config.toml [storage.buckets.${bucketId}].file_size_limit is invalid: ${String(rawBucketLimit)}`,
+                        );
+                    } else {
+                        entry.fileSizeLimit = parsedBucketLimit;
+                    }
+                }
+                if (Array.isArray(rawBucket["allowed_mime_types"])) {
+                    entry.allowedMimeTypes = rawBucket["allowed_mime_types"]
+                        .filter((item): item is string => typeof item === "string")
+                        .map((mime) => mime.trim())
+                        .filter((mime) => Boolean(mime) && SAFE_MIME_TYPE.test(mime));
+                }
+                buckets.push(entry);
             }
         }
     }
 
     return {
+        hasLoopbackSiteUrl,
+        hasExperimentalAuthConfig,
         enabled,
         fileSizeLimit,
-        buckets: [...bucketMap.values()],
+        buckets,
         errors,
     };
 }
 
-function evaluateSqlIntegerLiteral(expr: string): number | null {
-    const trimmed = expr.trim().replace(/^\(+|\)+$/g, "").replace(/::[a-zA-Z0-9_]+$/g, "").trim();
-    if (!trimmed || /^null$/i.test(trimmed)) return null;
-    if (/^\d+$/.test(trimmed)) {
-        const parsed = Number(trimmed);
-        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-    }
-    if (/^\d+(?:\s*\*\s*\d+)+$/.test(trimmed)) {
-        let product = 1;
-        for (const factorText of trimmed.split("*")) {
-            const factor = Number(factorText.trim());
-            if (!Number.isSafeInteger(factor) || factor <= 0) return null;
-            product *= factor;
-            if (!Number.isSafeInteger(product)) return null;
-        }
-        return product > 0 ? product : null;
-    }
-    if ((trimmed.startsWith("'") && trimmed.endsWith("'")) && trimmed.length >= 2) {
-        return parseStorageByteSize(trimmed.slice(1, -1));
-    }
-    return null;
-}
+function fallbackAnalyzeMigrationSql(sql: string): HostedCompatMigrationSqlAnalysis {
+    const cleaned = sql
+        .replace(/--[^\r\n]*/g, " ")
+        .replace(/\/\*[\s\S]*?\*\//g, " ");
+    const createdPublicTables: string[] = [];
+    const droppedTables: string[] = [];
+    const rlsEnabledTables: string[] = [];
+    const rlsDisabledTables: string[] = [];
+    const createdExtensions: string[] = [];
 
-function splitSqlTopLevel(input: string, delimiter: string): string[] {
-    const parts: string[] = [];
-    let depth = 0;
-    let inQuote = false;
-    let start = 0;
-    for (let i = 0; i < input.length; i++) {
-        const ch = input[i];
-        if (ch === "'") {
-            if (inQuote && input[i + 1] === "'") {
-                i++;
-                continue;
-            }
-            inQuote = !inQuote;
-            continue;
-        }
-        if (inQuote) continue;
-        if (ch === "(") depth++;
-        else if (ch === ")") depth = Math.max(0, depth - 1);
-        else if (depth === 0 && ch === delimiter) {
-            parts.push(input.slice(start, i));
-            start = i + 1;
-        }
+    for (const match of cleaned.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)/gi)) {
+        const table = normalizeTableRef(match[1]!);
+        if (table.startsWith("public.")) createdPublicTables.push(table);
     }
-    parts.push(input.slice(start));
-    return parts;
-}
+    for (const match of cleaned.matchAll(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)/gi)) {
+        droppedTables.push(normalizeTableRef(match[1]!));
+    }
+    for (const match of cleaned.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/gi)) {
+        rlsEnabledTables.push(normalizeTableRef(match[1]!));
+    }
+    for (const match of cleaned.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)\s+DISABLE\s+ROW\s+LEVEL\s+SECURITY/gi)) {
+        rlsDisabledTables.push(normalizeTableRef(match[1]!));
+    }
+    for (const match of cleaned.matchAll(/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_-]*))/gi)) {
+        const ext = (match[1] ?? match[2] ?? "").toLowerCase();
+        if (ext) createdExtensions.push(ext);
+    }
 
-function extractSqlStorageBucketLimits(cleanedSql: string): Array<{ bucketId: string; fileSizeLimit: number }> {
-    const results: Array<{ bucketId: string; fileSizeLimit: number }> = [];
-    const insertRegex = /INSERT\s+INTO\s+(?:"?storage"?\s*\.\s*)?"?buckets"?\s*\(([^)]+)\)\s*VALUES\s*([\s\S]*?)(?:ON\s+CONFLICT[\s\S]*?)?;/gi;
-    for (const match of cleanedSql.matchAll(insertRegex)) {
-        const cols = splitSqlTopLevel(match[1]!, ",").map((col) => col.trim().replace(/^"|"$/g, "").toLowerCase());
-        const idIdx = cols.indexOf("id") !== -1 ? cols.indexOf("id") : cols.indexOf("name");
-        const limitIdx = cols.indexOf("file_size_limit");
-        if (idIdx === -1 || limitIdx === -1) continue;
-        for (const tupleRaw of splitSqlTopLevel(match[2]!, ",")) {
-            const trimmedTuple = tupleRaw.trim();
-            if (!trimmedTuple.startsWith("(") || !trimmedTuple.endsWith(")")) continue;
-            const fields = splitSqlTopLevel(trimmedTuple.slice(1, -1), ",");
-            const rawId = fields[idIdx]?.trim() ?? "";
-            const rawLimit = fields[limitIdx]?.trim() ?? "";
-            const idMatch = rawId.match(/^'([^']+)'$/);
-            const limitVal = evaluateSqlIntegerLiteral(rawLimit);
-            if (idMatch && idMatch[1] && limitVal !== null) {
-                results.push({ bucketId: idMatch[1], fileSizeLimit: limitVal });
-            }
-        }
-    }
-    const updateRegex = /UPDATE\s+(?:"?storage"?\s*\.\s*)?"?buckets"?\s+SET\s+([\s\S]*?)\s+WHERE\s+([\s\S]*?);/gi;
-    for (const match of cleanedSql.matchAll(updateRegex)) {
-        const setClause = match[1]!;
-        const whereClause = match[2]!;
-        const limitMatch = setClause.match(/\bfile_size_limit\s*=\s*([^,]+)/i);
-        const idMatch = whereClause.match(/\b(?:id|name)\s*=\s*'([^']+)'/i);
-        if (!limitMatch || !idMatch) continue;
-        const limitVal = evaluateSqlIntegerLiteral(limitMatch[1]!);
-        if (limitVal !== null && idMatch[1]) {
-            results.push({ bucketId: idMatch[1], fileSizeLimit: limitVal });
-        }
-    }
-    return results;
+    return {
+        createdPublicTables,
+        droppedTables,
+        rlsEnabledTables,
+        rlsDisabledTables,
+        createdExtensions,
+        storageBucketLimits: [],
+    };
 }
 
 const AUTO_INJECTED_SUPABASE_PUBLIC_ENV = new Set([
@@ -1493,31 +1480,49 @@ export async function runHostedCompatPreflight(options: {
     const migrations = await listMigrationFiles(projectDir, backend.roots.migrations);
     const createdTables = new Map<string, string>();
     const rlsEnabledTables = new Set<string>();
-    const droppedTables = new Set<string>();
     const sqlBucketLimits = new Map<string, { fileSizeLimit: number; file: string }>();
 
     for (const mig of migrations) {
-        const cleaned = stripSqlComments(mig.sql);
-        for (const sqlBucket of extractSqlStorageBucketLimits(cleaned)) {
+        let sqlAnalysis: HostedCompatMigrationSqlAnalysis;
+        try {
+            sqlAnalysis = await analyzeHostedCompatMigrationSql(mig.sql, {
+                parseByteSize: parseStorageByteSize,
+            });
+        } catch {
+            sqlAnalysis = fallbackAnalyzeMigrationSql(mig.sql);
+        }
+
+        for (const sqlBucket of sqlAnalysis.storageBucketLimits) {
             sqlBucketLimits.set(sqlBucket.bucketId, {
                 fileSizeLimit: sqlBucket.fileSizeLimit,
                 file: mig.relPath,
             });
         }
-        for (const match of cleaned.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)/gi)) {
-            const table = normalizeTableRef(match[1]!);
-            if (table.startsWith("public.") && !createdTables.has(table)) {
+
+        const createdInThisFile = new Set(sqlAnalysis.createdPublicTables);
+        for (const dropped of sqlAnalysis.droppedTables) {
+            if (!createdInThisFile.has(dropped)) {
+                createdTables.delete(dropped);
+                rlsEnabledTables.delete(dropped);
+            }
+        }
+        for (const table of sqlAnalysis.createdPublicTables) {
+            if (!createdTables.has(table)) {
                 createdTables.set(table, mig.relPath);
             }
         }
-        for (const match of cleaned.matchAll(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)/gi)) {
-            droppedTables.add(normalizeTableRef(match[1]!));
+
+        const enabledInThisFile = new Set(sqlAnalysis.rlsEnabledTables);
+        for (const disabled of sqlAnalysis.rlsDisabledTables) {
+            if (!enabledInThisFile.has(disabled)) {
+                rlsEnabledTables.delete(disabled);
+            }
         }
-        for (const match of cleaned.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/gi)) {
-            rlsEnabledTables.add(normalizeTableRef(match[1]!));
+        for (const table of sqlAnalysis.rlsEnabledTables) {
+            rlsEnabledTables.add(table);
         }
-        for (const match of cleaned.matchAll(/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_-]*))/gi)) {
-            const ext = (match[1] ?? match[2] ?? "").toLowerCase();
+
+        for (const ext of sqlAnalysis.createdExtensions) {
             if (ext && !HOSTED_SUPPORTED_EXTENSIONS.has(ext)) {
                 findings.push({
                     severity: "warning",
@@ -1531,7 +1536,7 @@ export async function runHostedCompatPreflight(options: {
     }
 
     for (const [table, file] of createdTables.entries()) {
-        if (!backend.requireRls || droppedTables.has(table)) continue;
+        if (!backend.requireRls) continue;
         if (!rlsEnabledTables.has(table)) {
             findings.push({
                 severity: "blocker",
@@ -1612,7 +1617,8 @@ export async function runHostedCompatPreflight(options: {
 
     const configToml = await safeReadText(join(projectDir, "supabase", "config.toml"));
     if (configToml !== null) {
-        if (/site_url\s*=\s*["']https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(configToml)) {
+        const tomlStorage = parseSupabaseConfigTomlStorage(configToml);
+        if (tomlStorage.hasLoopbackSiteUrl) {
             findings.push({
                 severity: "warning",
                 code: "loopback_site_url",
@@ -1621,7 +1627,7 @@ export async function runHostedCompatPreflight(options: {
                 hint: "Hosted preview/ship will inject the deployed site URL; update Auth redirect URLs for hosted domains.",
             });
         }
-        if (/^\s*(?:experimental_|enable_lite_|local_auth_bypass)\w*\s*=/im.test(configToml)) {
+        if (tomlStorage.hasExperimentalAuthConfig) {
             findings.push({
                 severity: "warning",
                 code: "experimental_auth_config",
@@ -1630,8 +1636,6 @@ export async function runHostedCompatPreflight(options: {
                 hint: "Review hosted GoTrue auth settings before promoting to production.",
             });
         }
-
-        const tomlStorage = parseSupabaseConfigTomlStorage(configToml);
         for (const errMsg of tomlStorage.errors) {
             findings.push({
                 severity: "blocker",

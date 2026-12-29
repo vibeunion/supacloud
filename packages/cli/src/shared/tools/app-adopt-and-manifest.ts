@@ -82,7 +82,7 @@ export async function adoptProjectSqlToZModel(input: AdoptProjectSqlInput): Prom
         sqlInputs.push({ name, sql });
     }
 
-    const adopted: AdoptedZModelResult = adoptSqlMigrationsToZModel(sqlInputs);
+    const adopted: AdoptedZModelResult = await adoptSqlMigrationsToZModel(sqlInputs);
 
     const dryRun = input.write !== true;
     const writtenFiles: string[] = [];

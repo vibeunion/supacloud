@@ -142,14 +142,25 @@ test("supports positional shortcuts for database query, edge_functions source, a
     const db = capture({ action: Type.Enum(["query"]), sql: Type.Optional(Type.String()) });
     const fn = capture({ action: Type.Enum(["source"]), slug: Type.Optional(Type.String()) });
     const proj = capture({ action: Type.Enum(["task_detail"]), task_id: Type.Optional(Type.String()) });
+    const logs = capture({
+        type: Type.Optional(Type.Enum(["all", "auth", "database", "api"])),
+        limit: Type.Optional(Type.Integer()),
+        follow: Type.Optional(Type.Boolean()),
+    });
 
     await runCli({ database: db.tools.demo }, ["database", "query", "select 1"]);
+    await runCli({ database: db.tools.demo }, ["database", "query", "--", "-- leading sql comment\nselect 1"]);
     await runCli({ edge_functions: fn.tools.demo }, ["edge_functions", "source", "hello"]);
     await runCli({ project: proj.tools.demo }, ["project", "task_detail", "task_123"]);
+    await runCli({ logs: logs.tools.demo }, ["logs", "-n=50", "--follow=true", "api"]);
 
-    expect(db.calls).toEqual([{ action: "query", sql: "select 1" }]);
+    expect(db.calls).toEqual([
+        { action: "query", sql: "select 1" },
+        { action: "query", sql: "-- leading sql comment\nselect 1" },
+    ]);
     expect(fn.calls).toEqual([{ action: "source", slug: "hello" }]);
     expect(proj.calls).toEqual([{ action: "task_detail", task_id: "task_123" }]);
+    expect(logs.calls).toEqual([{ limit: 50, follow: true, type: "api" }]);
 });
 
 test("suggests closest command or action on typos without breaking validation errors", async () => {

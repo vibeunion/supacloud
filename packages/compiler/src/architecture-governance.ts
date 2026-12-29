@@ -1,4 +1,5 @@
 import { basename, posix } from "node:path";
+import { parse as babelParse, type ParseResult, type ParserPlugin } from "@babel/parser";
 import { scanLegacyAotPackageAndCjsViolations, scanMonomorphicShapeViolations } from "./aot-compat-registry";
 import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import { checkClientEnvConsistency } from "./client-web-governance";
@@ -18,6 +19,624 @@ import type {
 } from "./types";
 import { joinRoutePaths } from "./util";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
+
+interface ArchBabelNode {
+  readonly type: string;
+  readonly start?: number | null;
+  readonly end?: number | null;
+  readonly loc?: { readonly start: { readonly line: number; readonly column: number } } | null;
+  readonly [key: string]: unknown;
+}
+
+interface ParsedArchImportRef {
+  readonly specifier: string;
+  readonly line: number;
+  readonly kind: "import" | "export" | "dynamic-import" | "require";
+  readonly typeOnly: boolean;
+}
+
+interface ParsedArchTextChunk {
+  readonly text: string;
+  readonly line: number;
+}
+
+interface ParsedArchSourceSummary {
+  readonly ast: ParseResult | null;
+  readonly imports: readonly ParsedArchImportRef[];
+  readonly stringChunks: readonly ParsedArchTextChunk[];
+  readonly nonExemptServiceRoleLines: readonly number[];
+  readonly identifiers: ReadonlyArray<{ readonly name: string; readonly line: number }>;
+  readonly dbModelWrites: ReadonlyArray<{ readonly model: string; readonly line: number }>;
+  readonly envReads: ReadonlyArray<{ readonly name: string; readonly line: number }>;
+  readonly exportedModuleClassName?: string;
+  readonly processImmediatelyTrueLine?: number;
+}
+
+const ARCH_AST_SKIP_KEYS = new Set([
+  "loc",
+  "start",
+  "end",
+  "extra",
+  "comments",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+]);
+
+const DB_MUTATION_METHODS = new Set([
+  "create",
+  "createMany",
+  "update",
+  "updateMany",
+  "upsert",
+  "delete",
+  "deleteMany",
+]);
+
+function isPlainArchObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isArchAstNode(value: unknown): value is ArchBabelNode {
+  return isPlainArchObject(value) && typeof value["type"] === "string";
+}
+
+function nodeLine(node: ArchBabelNode, offset = 0): number {
+  const raw = node.loc?.start.line ?? 1;
+  return Math.max(1, raw + offset);
+}
+
+function unwrapArchExpr(node: ArchBabelNode): ArchBabelNode {
+  let cur = node;
+  while (
+    (cur.type === "ParenthesizedExpression"
+      || cur.type === "TSAsExpression"
+      || cur.type === "TSSatisfiesExpression"
+      || cur.type === "TSTypeAssertion"
+      || cur.type === "TSNonNullExpression"
+      || cur.type === "TSInstantiationExpression")
+    && isArchAstNode(cur["expression"])
+  ) {
+    cur = cur["expression"];
+  }
+  return cur;
+}
+
+function readArchStaticString(raw: unknown): string | null {
+  if (!isArchAstNode(raw)) return null;
+  const node = unwrapArchExpr(raw);
+  if (node.type === "StringLiteral" && typeof node["value"] === "string") {
+    return node["value"];
+  }
+  if (
+    node.type === "TemplateLiteral"
+    && Array.isArray(node["expressions"])
+    && node["expressions"].length === 0
+    && Array.isArray(node["quasis"])
+    && node["quasis"].length === 1
+  ) {
+    const quasi = node["quasis"][0];
+    if (isArchAstNode(quasi) && isPlainArchObject(quasi["value"])) {
+      const cooked = quasi["value"]["cooked"];
+      const rawText = quasi["value"]["raw"];
+      return typeof cooked === "string" ? cooked : typeof rawText === "string" ? rawText : null;
+    }
+  }
+  return null;
+}
+
+function readArchMemberProp(member: ArchBabelNode): string | null {
+  const computed = member["computed"] === true;
+  const prop = member["property"];
+  if (!computed && isArchAstNode(prop) && prop.type === "Identifier" && typeof prop["name"] === "string") {
+    return prop["name"];
+  }
+  if (computed) {
+    return readArchStaticString(prop);
+  }
+  return null;
+}
+
+function extractSfcScriptPreservingLines(file: string, content: string): string {
+  if (!/\.(?:svelte|vue)$/iu.test(file)) {
+    return content;
+  }
+  const chars: string[] = new Array<string>(content.length);
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i]!;
+    chars[i] = ch === "\n" || ch === "\r" ? ch : " ";
+  }
+  const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/giu;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRegex.exec(content)) !== null) {
+    const full = match[0];
+    const body = match[1] ?? "";
+    const openGt = full.indexOf(">");
+    if (openGt === -1) continue;
+    const bodyStart = match.index + openGt + 1;
+    for (let i = 0; i < body.length; i += 1) {
+      chars[bodyStart + i] = content[bodyStart + i]!;
+    }
+    const closeIdx = bodyStart + body.length;
+    if (closeIdx < chars.length && chars[closeIdx] === " ") {
+      chars[closeIdx] = ";";
+    }
+  }
+  return chars.join("");
+}
+
+function parseBabelWithRecovery(code: string, file: string): ParseResult | null {
+  if (code.trim() === "") return null;
+  const cleanFile = file.toLowerCase();
+  const preferJsx = cleanFile.endsWith(".tsx") || cleanFile.endsWith(".jsx");
+  const pluginSets: readonly (readonly ParserPlugin[])[] = preferJsx
+    ? [
+        ["typescript", "jsx", "decorators-legacy"],
+        ["typescript", "decorators-legacy"],
+        ["typescript", "jsx", "decorators", "decoratorAutoAccessors"],
+        ["typescript", "decorators", "decoratorAutoAccessors"],
+      ]
+    : [
+        ["typescript", "decorators-legacy"],
+        ["typescript", "jsx", "decorators-legacy"],
+        ["typescript", "decorators", "decoratorAutoAccessors"],
+        ["typescript", "jsx", "decorators", "decoratorAutoAccessors"],
+      ];
+
+  let firstRecovered: ParseResult | null = null;
+  for (const plugins of pluginSets) {
+    try {
+      const ast = babelParse(code, {
+        sourceType: "unambiguous",
+        plugins: [...plugins],
+        errorRecovery: true,
+        createParenthesizedExpressions: true,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+        allowSuperOutsideMethod: true,
+        allowNewTargetOutsideFunction: true,
+        allowImportExportEverywhere: true,
+        allowUndeclaredExports: true,
+        allowYieldOutsideFunction: true,
+      });
+      if (ast.errors.length === 0) return ast;
+      if (!firstRecovered) firstRecovered = ast;
+    } catch {
+      // Try next plugin combination.
+    }
+  }
+  return firstRecovered;
+}
+
+function isClaimsRoleMember(raw: unknown): boolean {
+  if (!isArchAstNode(raw)) return false;
+  const node = unwrapArchExpr(raw);
+  if (node.type !== "MemberExpression" && node.type !== "OptionalMemberExpression") return false;
+  if (readArchMemberProp(node) !== "role") return false;
+  if (!isArchAstNode(node["object"])) return false;
+  const obj = unwrapArchExpr(node["object"]);
+  if (obj.type === "Identifier" && obj["name"] === "claims") return true;
+  if (obj.type === "MemberExpression" || obj.type === "OptionalMemberExpression") {
+    return readArchMemberProp(obj) === "claims";
+  }
+  return false;
+}
+
+function isEnvHostObject(raw: unknown, hostName: "process" | "Bun" | "Deno"): boolean {
+  if (!isArchAstNode(raw)) return false;
+  const node = unwrapArchExpr(raw);
+  if (node.type !== "MemberExpression" && node.type !== "OptionalMemberExpression") return false;
+  if (readArchMemberProp(node) !== "env") return false;
+  if (!isArchAstNode(node["object"])) return false;
+  const host = unwrapArchExpr(node["object"]);
+  if (host.type === "Identifier" && host["name"] === hostName) return true;
+  if (host.type === "MemberExpression" || host.type === "OptionalMemberExpression") {
+    return (
+      readArchMemberProp(host) === hostName
+      && isArchAstNode(host["object"])
+      && unwrapArchExpr(host["object"]).type === "Identifier"
+      && unwrapArchExpr(host["object"])["name"] === "globalThis"
+    );
+  }
+  return false;
+}
+
+function analyzeArchSourceFile(file: string, rawContent: string): ParsedArchSourceSummary {
+  const prepared = extractSfcScriptPreservingLines(file, rawContent);
+  const ast = parseBabelWithRecovery(prepared, file);
+  if (!ast || !isArchAstNode(ast.program)) {
+    return {
+      ast: null,
+      imports: [],
+      stringChunks: [],
+      nonExemptServiceRoleLines: [],
+      identifiers: [],
+      dbModelWrites: [],
+      envReads: [],
+    };
+  }
+
+  const imports: ParsedArchImportRef[] = [];
+  const stringChunks: ParsedArchTextChunk[] = [];
+  const exemptServiceRoleNodes = new Set<ArchBabelNode>();
+  const nonExemptServiceRoleLines: number[] = [];
+  const identifiers: Array<{ readonly name: string; readonly line: number }> = [];
+  const dbModelWrites: Array<{ readonly model: string; readonly line: number }> = [];
+  const envReads: Array<{ readonly name: string; readonly line: number }> = [];
+  let exportedModuleClassName: string | undefined;
+  let processImmediatelyTrueLine: number | undefined;
+
+  const body = Array.isArray(ast.program["body"]) ? ast.program["body"] : [];
+  for (const stmt of body) {
+    if (!isArchAstNode(stmt) || stmt.type !== "ExportNamedDeclaration") continue;
+    const decl = isArchAstNode(stmt["declaration"]) ? stmt["declaration"] : null;
+    if (!decl || decl.type !== "ClassDeclaration") continue;
+    const clsId = isArchAstNode(decl["id"]) && decl["id"].type === "Identifier" ? decl["id"] : null;
+    if (!clsId || typeof clsId["name"] !== "string") continue;
+    const decorators = [
+      ...(Array.isArray(stmt["decorators"]) ? stmt["decorators"] : []),
+      ...(Array.isArray(decl["decorators"]) ? decl["decorators"] : []),
+    ];
+    const hasModuleDec = decorators.some((dec) => {
+      if (!isArchAstNode(dec) || !isArchAstNode(dec["expression"])) return false;
+      const expr = unwrapArchExpr(dec["expression"]);
+      if (expr.type !== "CallExpression" || !isArchAstNode(expr["callee"])) return false;
+      const callee = unwrapArchExpr(expr["callee"]);
+      return callee.type === "Identifier" && callee["name"] === "Module";
+    });
+    if (hasModuleDec) {
+      exportedModuleClassName = clsId["name"];
+      break;
+    }
+  }
+
+  const markExemptServiceRoleComparisons = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) markExemptServiceRoleComparisons(item);
+      return;
+    }
+    if (!isArchAstNode(value)) return;
+    if (
+      value.type === "BinaryExpression"
+      && (value["operator"] === "===" || value["operator"] === "!==" || value["operator"] === "==" || value["operator"] === "!=")
+    ) {
+      const left = isArchAstNode(value["left"]) ? unwrapArchExpr(value["left"]) : null;
+      const right = isArchAstNode(value["right"]) ? unwrapArchExpr(value["right"]) : null;
+      if (left && right) {
+        if (isClaimsRoleMember(left) && readArchStaticString(right) === "service_role") {
+          exemptServiceRoleNodes.add(right);
+          if (right.type === "TemplateLiteral" && Array.isArray(right["quasis"]) && isArchAstNode(right["quasis"][0])) {
+            exemptServiceRoleNodes.add(right["quasis"][0]);
+          }
+        } else if (isClaimsRoleMember(right) && readArchStaticString(left) === "service_role") {
+          exemptServiceRoleNodes.add(left);
+          if (left.type === "TemplateLiteral" && Array.isArray(left["quasis"]) && isArchAstNode(left["quasis"][0])) {
+            exemptServiceRoleNodes.add(left["quasis"][0]);
+          }
+        }
+      }
+    }
+    for (const key of Object.keys(value)) {
+      if (ARCH_AST_SKIP_KEYS.has(key)) continue;
+      markExemptServiceRoleComparisons(value[key]);
+    }
+  };
+  markExemptServiceRoleComparisons(ast.program);
+
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!isArchAstNode(value)) return;
+
+    const line = nodeLine(value);
+
+    if (value.type === "Identifier" && typeof value["name"] === "string") {
+      identifiers.push({ name: value["name"], line });
+      if (value["name"] === "service_role") {
+        nonExemptServiceRoleLines.push(line);
+      }
+      return;
+    }
+
+    if (value.type === "StringLiteral" && typeof value["value"] === "string") {
+      stringChunks.push({ text: value["value"], line });
+      if (!exemptServiceRoleNodes.has(value) && /\bservice_role\b/u.test(value["value"])) {
+        nonExemptServiceRoleLines.push(line);
+      }
+      return;
+    }
+
+    if (value.type === "TemplateLiteral") {
+      const quasis = Array.isArray(value["quasis"]) ? value["quasis"] : [];
+      const parts: string[] = [];
+      for (const q of quasis) {
+        if (!isArchAstNode(q) || !isPlainArchObject(q["value"])) continue;
+        const text = typeof q["value"]["cooked"] === "string"
+          ? q["value"]["cooked"]
+          : typeof q["value"]["raw"] === "string"
+            ? q["value"]["raw"]
+            : "";
+        parts.push(text);
+        const qLine = nodeLine(q);
+        stringChunks.push({ text, line: qLine });
+        if (!exemptServiceRoleNodes.has(value) && !exemptServiceRoleNodes.has(q) && /\bservice_role\b/u.test(text)) {
+          nonExemptServiceRoleLines.push(qLine);
+        }
+      }
+      if (parts.length > 1) {
+        stringChunks.push({ text: parts.join(" __expr__ "), line });
+      }
+      visit(value["expressions"]);
+      return;
+    }
+
+    if (value.type === "ImportDeclaration") {
+      if (isArchAstNode(value["source"]) && typeof value["source"]["value"] === "string") {
+        const specs = Array.isArray(value["specifiers"]) ? value["specifiers"] : [];
+        const typeOnly =
+          value["importKind"] === "type"
+          || (specs.length > 0
+            && specs.every((s) => isArchAstNode(s) && s.type === "ImportSpecifier" && s["importKind"] === "type"));
+        imports.push({
+          specifier: value["source"]["value"],
+          line,
+          kind: "import",
+          typeOnly,
+        });
+      }
+      visit(value["specifiers"]);
+      return;
+    }
+
+    if (value.type === "ExportNamedDeclaration") {
+      if (isArchAstNode(value["source"]) && typeof value["source"]["value"] === "string") {
+        const specs = Array.isArray(value["specifiers"]) ? value["specifiers"] : [];
+        const typeOnly =
+          value["exportKind"] === "type"
+          || (specs.length > 0
+            && specs.every((s) => isArchAstNode(s) && s.type === "ExportSpecifier" && s["exportKind"] === "type"));
+        imports.push({
+          specifier: value["source"]["value"],
+          line,
+          kind: "export",
+          typeOnly,
+        });
+      }
+      visit(value["declaration"]);
+      visit(value["specifiers"]);
+      return;
+    }
+
+    if (value.type === "ExportAllDeclaration") {
+      if (isArchAstNode(value["source"]) && typeof value["source"]["value"] === "string") {
+        imports.push({
+          specifier: value["source"]["value"],
+          line,
+          kind: "export",
+          typeOnly: value["exportKind"] === "type",
+        });
+      }
+      return;
+    }
+
+    if (value.type === "TSImportEqualsDeclaration") {
+      if (
+        isArchAstNode(value["moduleReference"])
+        && value["moduleReference"].type === "TSExternalModuleReference"
+      ) {
+        const spec = readArchStaticString(value["moduleReference"]["expression"]);
+        if (spec !== null) {
+          imports.push({
+            specifier: spec,
+            line,
+            kind: "require",
+            typeOnly: value["isTypeOnly"] === true,
+          });
+        }
+      }
+      return;
+    }
+
+    if (value.type === "ImportExpression") {
+      const spec = readArchStaticString(value["source"]);
+      if (spec !== null) {
+        imports.push({
+          specifier: spec,
+          line,
+          kind: "dynamic-import",
+          typeOnly: false,
+        });
+      }
+    }
+
+    if (value.type === "ObjectProperty") {
+      const keyNode = isArchAstNode(value["key"]) ? unwrapArchExpr(value["key"]) : null;
+      const keyName = value["computed"] !== true && keyNode?.type === "Identifier" && typeof keyNode["name"] === "string"
+        ? keyNode["name"]
+        : readArchStaticString(keyNode);
+      const valNode = isArchAstNode(value["value"]) ? unwrapArchExpr(value["value"]) : null;
+      if (
+        processImmediatelyTrueLine === undefined
+        && keyName === "process_immediately"
+        && valNode?.type === "BooleanLiteral"
+        && valNode["value"] === true
+      ) {
+        processImmediatelyTrueLine = line;
+      }
+    }
+
+    if (value.type === "MemberExpression" || value.type === "OptionalMemberExpression") {
+      const propName = readArchMemberProp(value);
+      if (
+        propName !== null
+        && /^[A-Z0-9_]+$/u.test(propName)
+        && (isEnvHostObject(value["object"], "process") || isEnvHostObject(value["object"], "Bun"))
+      ) {
+        envReads.push({ name: propName, line });
+      }
+    }
+
+    if (value.type === "CallExpression" || value.type === "OptionalCallExpression") {
+      const callee = isArchAstNode(value["callee"]) ? unwrapArchExpr(value["callee"]) : null;
+      const args = Array.isArray(value["arguments"]) ? value["arguments"] : [];
+      if (callee) {
+        if (callee.type === "Import" && args.length > 0) {
+          const spec = readArchStaticString(args[0]);
+          if (spec !== null) {
+            imports.push({ specifier: spec, line, kind: "dynamic-import", typeOnly: false });
+          }
+        } else if (
+          ((callee.type === "Identifier" && callee["name"] === "require")
+            || ((callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")
+              && readArchMemberProp(callee) === "require"
+              && isArchAstNode(callee["object"])
+              && unwrapArchExpr(callee["object"]).type === "MetaProperty"))
+          && args.length > 0
+        ) {
+          const spec = readArchStaticString(args[0]);
+          if (spec !== null) {
+            imports.push({ specifier: spec, line, kind: "require", typeOnly: false });
+          }
+        } else if (
+          (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression")
+          && readArchMemberProp(callee) === "get"
+          && isEnvHostObject(callee["object"], "Deno")
+          && args.length > 0
+        ) {
+          const envKey = readArchStaticString(args[0]);
+          if (envKey !== null && /^[A-Z0-9_]+$/u.test(envKey)) {
+            envReads.push({ name: envKey, line });
+          }
+        } else if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+          const methodProp = readArchMemberProp(callee);
+          if (methodProp !== null && DB_MUTATION_METHODS.has(methodProp) && isArchAstNode(callee["object"])) {
+            const modelMember = unwrapArchExpr(callee["object"]);
+            if (modelMember.type === "MemberExpression" || modelMember.type === "OptionalMemberExpression") {
+              const modelName = readArchMemberProp(modelMember);
+              const hostObj = isArchAstNode(modelMember["object"]) ? unwrapArchExpr(modelMember["object"]) : null;
+              const isDbOrTxHost =
+                (hostObj?.type === "Identifier" && (hostObj["name"] === "tx" || hostObj["name"] === "db"))
+                || ((hostObj?.type === "MemberExpression" || hostObj?.type === "OptionalMemberExpression")
+                  && (readArchMemberProp(hostObj) === "db" || readArchMemberProp(hostObj) === "tx"));
+              if (modelName !== null && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(modelName) && isDbOrTxHost) {
+                dbModelWrites.push({ model: modelName, line });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (const key of Object.keys(value)) {
+      if (ARCH_AST_SKIP_KEYS.has(key)) continue;
+      visit(value[key]);
+    }
+  };
+
+  visit(ast.program);
+
+  return {
+    ast,
+    imports,
+    stringChunks,
+    nonExemptServiceRoleLines,
+    identifiers,
+    dbModelWrites,
+    envReads,
+    ...(exportedModuleClassName !== undefined ? { exportedModuleClassName } : {}),
+    ...(processImmediatelyTrueLine !== undefined ? { processImmediatelyTrueLine } : {}),
+  };
+}
+
+function findControllerRouteDecoratorLine(
+  summary: ParsedArchSourceSummary,
+  rawContent: string,
+  file: string,
+  className: string,
+  handlerName: string,
+  methodUpper: string,
+): number {
+  const expectedDecName = `${methodUpper[0] ?? ""}${methodUpper.slice(1).toLowerCase()}`;
+
+  const searchProgram = (program: ArchBabelNode, lineOffset: number): number | null => {
+    let fallbackDecoratorLine: number | null = null;
+    let foundHandlerLine: number | null = null;
+
+    const inspectClassMembers = (members: readonly unknown[]): void => {
+      for (const member of members) {
+        if (!isArchAstNode(member)) continue;
+        if (member.type !== "ClassMethod" && member.type !== "ClassProperty" && member.type !== "ClassPrivateMethod") {
+          continue;
+        }
+        const keyNode = isArchAstNode(member["key"]) ? unwrapArchExpr(member["key"]) : null;
+        const memberName =
+          member["computed"] !== true && keyNode?.type === "Identifier" && typeof keyNode["name"] === "string"
+            ? keyNode["name"]
+            : readArchStaticString(keyNode);
+        const decorators = Array.isArray(member["decorators"]) ? member["decorators"] : [];
+        let matchingDecLine: number | null = null;
+        for (const dec of decorators) {
+          if (!isArchAstNode(dec) || !isArchAstNode(dec["expression"])) continue;
+          const expr = unwrapArchExpr(dec["expression"]);
+          const callee = expr.type === "CallExpression" && isArchAstNode(expr["callee"])
+            ? unwrapArchExpr(expr["callee"])
+            : expr;
+          if (callee.type === "Identifier" && callee["name"] === expectedDecName) {
+            const dLine = nodeLine(dec, lineOffset);
+            if (matchingDecLine === null) matchingDecLine = dLine;
+            if (fallbackDecoratorLine === null) fallbackDecoratorLine = dLine;
+          }
+        }
+        if (memberName === handlerName && foundHandlerLine === null) {
+          foundHandlerLine = matchingDecLine ?? nodeLine(member, lineOffset);
+        }
+      }
+    };
+
+    const walkClasses = (value: unknown, preferExactClass: boolean): void => {
+      if (foundHandlerLine !== null) return;
+      if (Array.isArray(value)) {
+        for (const item of value) walkClasses(item, preferExactClass);
+        return;
+      }
+      if (!isArchAstNode(value)) return;
+      if (value.type === "ClassDeclaration" || value.type === "ClassExpression") {
+        const clsId = isArchAstNode(value["id"]) && value["id"].type === "Identifier" ? String(value["id"]["name"]) : "";
+        if (!preferExactClass || clsId === className) {
+          const bodyObj = isArchAstNode(value["body"]) ? value["body"] : null;
+          const bodyMembers = bodyObj && Array.isArray(bodyObj["body"]) ? bodyObj["body"] : [];
+          inspectClassMembers(bodyMembers);
+        }
+      }
+      for (const key of Object.keys(value)) {
+        if (ARCH_AST_SKIP_KEYS.has(key)) continue;
+        walkClasses(value[key], preferExactClass);
+      }
+    };
+
+    walkClasses(program, true);
+    if (foundHandlerLine !== null) return foundHandlerLine;
+    walkClasses(program, false);
+    if (foundHandlerLine !== null) return foundHandlerLine;
+    return fallbackDecoratorLine;
+  };
+
+  if (summary.ast && isArchAstNode(summary.ast.program)) {
+    const direct = searchProgram(summary.ast.program, 0);
+    if (direct !== null) return direct;
+  }
+
+  // Fallback for synthetic classless controller snippets in unit tests (`@Post(...) handler() {}`)
+  const wrappedAst = parseBabelWithRecovery(`class ${className || "__Controller"} {\n${rawContent}\n}`, file);
+  if (wrappedAst && isArchAstNode(wrappedAst.program)) {
+    const wrapped = searchProgram(wrappedAst.program, -1);
+    if (wrapped !== null) return wrapped;
+  }
+
+  return 1;
+}
 
 export interface ArchitectureLayerSpec {
   readonly name: string;
@@ -306,13 +925,30 @@ export function lintArchitectureRules(input: {
   for (const item of input.sourceFiles ?? []) {
     sourceByFile.set(item.file.replaceAll("\\", "/"), item.content);
   }
+  const summaryCache = new Map<string, ParsedArchSourceSummary>();
+  const getSummary = (file: string, content: string): ParsedArchSourceSummary => {
+    const cacheKey = `${file.replaceAll("\\", "/")}::${content.length}`;
+    let cached = summaryCache.get(cacheKey);
+    if (!cached) {
+      cached = analyzeArchSourceFile(file, content);
+      summaryCache.set(cacheKey, cached);
+    }
+    return cached;
+  };
+  const lookupSourceContent = (filePath: string): string | undefined => {
+    const normalizedFile = filePath.replaceAll("\\", "/");
+    return (
+      sourceByFile.get(normalizedFile)
+      ?? sourceByFile.get(normalizedFile.replace(/^\.\//, ""))
+      ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${normalizedFile}`) || normalizedFile.endsWith(`/${k}`))?.[1]
+    );
+  };
 
   for (const rule of input.rules) {
     const severity = rule.severity ?? "error";
 
     if (rule.kind === "forbid-import") {
       const targetRegex = new RegExp(rule.forbidPattern);
-      const importRegex = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
       for (const mod of input.graph.modules) {
         if (rule.fromModules && rule.fromModules.length > 0 && !rule.fromModules.includes(mod.name)) {
           continue;
@@ -334,27 +970,21 @@ export function lintArchitectureRules(input: {
           }
         }
         for (const file of candidateFiles) {
-          const normalizedFile = file.replaceAll("\\", "/");
-          const content =
-            sourceByFile.get(normalizedFile)
-            ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${normalizedFile}`) || normalizedFile.endsWith(`/${k}`))?.[1];
+          const content = lookupSourceContent(file);
           if (!content) continue;
-          importRegex.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = importRegex.exec(content)) !== null) {
-            const specifier = match[1]!;
-            if (!targetRegex.test(specifier)) continue;
-            const line = content.slice(0, match.index).split(/\r?\n/).length;
+          const summary = getSummary(file, content);
+          for (const imp of summary.imports) {
+            if (!targetRegex.test(imp.specifier)) continue;
             diagnostics.push({
               severity,
               code: `arch-rule-${rule.id}`,
               errorCode: "SC4201",
               file,
-              line,
+              line: imp.line,
               message:
                 rule.message
-                ?? `Architecture rule "${rule.id}" forbids module "${mod.name}" from importing "${specifier}".`,
-              suggestion: `Remove or invert dependency on "${specifier}" via an exported application port.`,
+                ?? `Architecture rule "${rule.id}" forbids module "${mod.name}" from importing "${imp.specifier}".`,
+              suggestion: `Remove or invert dependency on "${imp.specifier}" via an exported application port.`,
             });
           }
         }
@@ -427,17 +1057,17 @@ export function lintArchitectureRules(input: {
         if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         for (const ctrl of mod.controllers) {
           if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
-          const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"));
+          const content = lookupSourceContent(ctrl.file);
           if (!content) continue;
-          const match = writeSqlRegex.exec(content);
-          if (!match) continue;
-          const line = content.slice(0, match.index).split(/\r?\n/).length;
+          const summary = getSummary(ctrl.file, content);
+          const hitChunk = summary.stringChunks.find((chunk) => writeSqlRegex.test(chunk.text));
+          if (!hitChunk) continue;
           diagnostics.push({
             severity,
             code: `arch-rule-${rule.id}`,
             errorCode: "SC4203",
             file: ctrl.file,
-            line,
+            line: hitChunk.line,
             message:
               rule.message
               ?? `Architecture rule "${rule.id}": Controller "${ctrl.className}" contains direct mutating SQL; route writes through a Durable @Command.`,
@@ -461,7 +1091,6 @@ export function lintArchitectureRules(input: {
         "ModelCommand",
         "DecoratedModelCommand",
       ];
-      const importRegex = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
       for (const source of input.sourceFiles ?? []) {
         const normalized = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
         if (/(?:^|\/)(?:web|client|browser|frontend)\//.test(normalized)) {
@@ -470,21 +1099,21 @@ export function lintArchitectureRules(input: {
         if (!sharedPrefixes.some((prefix) => normalized.startsWith(prefix) || normalized.includes(`/${prefix}`))) {
           continue;
         }
+        const summary = getSummary(source.file, source.content);
         let reported = false;
-        importRegex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = importRegex.exec(source.content)) !== null) {
-          const specifier = match[1] ?? "";
+        for (const imp of summary.imports) {
+          const specifier = imp.specifier;
           const hitsFeature = /(?:^|\/)features\//.test(specifier);
-          const hitsForbidden = forbiddenTokens.some((token) => specifier === token || specifier.startsWith(`${token}/`) || specifier.endsWith(`/${token}`));
+          const hitsForbidden = forbiddenTokens.some(
+            (token) => specifier === token || specifier.startsWith(`${token}/`) || specifier.endsWith(`/${token}`),
+          );
           if (!hitsFeature && !hitsForbidden) continue;
-          const line = source.content.slice(0, match.index).split(/\r?\n/).length;
           diagnostics.push({
             severity,
             code: `arch-rule-${rule.id}`,
             errorCode: "SC4204",
             file: source.file,
-            line,
+            line: imp.line,
             message:
               rule.message
               ?? `Architecture rule "${rule.id}": shared utility "${normalized}" must not import "${specifier}" (database, command ledger, or feature slice).`,
@@ -494,15 +1123,24 @@ export function lintArchitectureRules(input: {
         }
         if (!reported) {
           for (const token of forbiddenTokens) {
-            const idx = source.content.indexOf(token);
-            if (idx === -1) continue;
-            const line = source.content.slice(0, idx).split(/\r?\n/).length;
+            const idHit = summary.identifiers.find((id) => id.name === token);
+            const strHit = idHit
+              ? undefined
+              : summary.stringChunks.find(
+                  (chunk) =>
+                    chunk.text === token
+                    || chunk.text.startsWith(`${token}/`)
+                    || chunk.text.endsWith(`/${token}`)
+                    || chunk.text.includes(token),
+                );
+            const hitLine = idHit?.line ?? strHit?.line;
+            if (hitLine === undefined) continue;
             diagnostics.push({
               severity,
               code: `arch-rule-${rule.id}`,
               errorCode: "SC4204",
               file: source.file,
-              line,
+              line: hitLine,
               message:
                 rule.message
                 ?? `Architecture rule "${rule.id}": shared utility "${normalized}" references business/IO primitive "${token}".`,
@@ -579,9 +1217,9 @@ export function lintArchitectureRules(input: {
         if (!isAllowed && !isOwned) {
           const rootAppMod = input.graph.modules.find((m) =>
             (m.tags ?? []).includes("type:app") || m.name === "app" || m.name === "application-root");
-          const modMatch = /@Module\s*\(\s*\{[\s\S]*?\}\s*\)[\s\S]*?\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(source.content);
+          const exportedModuleSymbol = getSummary(source.file, source.content).exportedModuleClassName;
           let sc4205Fix: Diagnostic["fix"] | undefined;
-          if (rootAppMod && modMatch?.[1]) {
+          if (rootAppMod && exportedModuleSymbol) {
             const rootDir = posix.dirname(rootAppMod.file.replaceAll("\\", "/").replace(/^\.\//, ""));
             const relImport = posix.relative(rootDir === "." ? "" : rootDir, norm).replace(/\.(?:ts|mts|cts)$/, "");
             const importPath = relImport.startsWith(".") ? relImport : `./${relImport}`;
@@ -590,7 +1228,7 @@ export function lintArchitectureRules(input: {
               targetFile: rootAppMod.file,
               module: rootAppMod.name,
               importPath,
-              symbol: modMatch[1],
+              symbol: exportedModuleSymbol,
               targetModule: rootAppMod.name,
             };
           }
@@ -614,51 +1252,72 @@ export function lintArchitectureRules(input: {
     if (rule.kind === "forbid-client-write-bypass") {
       const clientPrefixes = (rule.clientPaths ?? ["web/", "client/", "browser/", "frontend/"])
         .map((entry) => entry.replaceAll("\\", "/").replace(/^\.\//, ""));
-      const bypassMatchers: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
-        { label: "SUPABASE_SERVICE_ROLE_KEY", regex: /\bSUPABASE_SERVICE_ROLE_KEY\b/ },
-        { label: "service_role", regex: /\bservice_role\b/ },
-        { label: "/_supacloud/control/", regex: /\/_supacloud\/control\// },
-        { label: "createBunSqlHost", regex: /\bcreateBunSqlHost\b/ },
-        { label: "@supacloud/db-zenstack", regex: /["']@supacloud\/db-zenstack(?:\/[^"']*)?["']/ },
-        { label: "@supacloud/commands", regex: /["']@supacloud\/commands(?:\/[^"']*)?["']/ },
-      ];
+      const findClientBypass = (summary: ParsedArchSourceSummary): { readonly label: string; readonly line: number } | null => {
+        const srKeyIdLine = summary.identifiers.find((id) => id.name === "SUPABASE_SERVICE_ROLE_KEY")?.line;
+        const srKeyStrLine = summary.stringChunks.find((c) => /\bSUPABASE_SERVICE_ROLE_KEY\b/u.test(c.text))?.line;
+        const srKeyLine =
+          srKeyIdLine !== undefined && srKeyStrLine !== undefined
+            ? Math.min(srKeyIdLine, srKeyStrLine)
+            : (srKeyIdLine ?? srKeyStrLine);
+        if (srKeyLine !== undefined) {
+          return { label: "SUPABASE_SERVICE_ROLE_KEY", line: srKeyLine };
+        }
+        if (summary.nonExemptServiceRoleLines[0] !== undefined) {
+          return { label: "service_role", line: summary.nonExemptServiceRoleLines[0] };
+        }
+        const controlLine = summary.stringChunks.find((c) => c.text.includes("/_supacloud/control/"))?.line;
+        if (controlLine !== undefined) {
+          return { label: "/_supacloud/control/", line: controlLine };
+        }
+        const sqlHostLine = summary.identifiers.find((id) => id.name === "createBunSqlHost")?.line;
+        if (sqlHostLine !== undefined) {
+          return { label: "createBunSqlHost", line: sqlHostLine };
+        }
+        const zenstackLine =
+          summary.imports.find(
+            (imp) => imp.specifier === "@supacloud/db-zenstack" || imp.specifier.startsWith("@supacloud/db-zenstack/"),
+          )?.line
+          ?? summary.stringChunks.find((c) => /^@supacloud\/db-zenstack(?:\/.*)?$/u.test(c.text))?.line;
+        if (zenstackLine !== undefined) {
+          return { label: "@supacloud/db-zenstack", line: zenstackLine };
+        }
+        const commandsLine =
+          summary.imports.find(
+            (imp) => imp.specifier === "@supacloud/commands" || imp.specifier.startsWith("@supacloud/commands/"),
+          )?.line
+          ?? summary.stringChunks.find((c) => /^@supacloud\/commands(?:\/.*)?$/u.test(c.text))?.line;
+        if (commandsLine !== undefined) {
+          return { label: "@supacloud/commands", line: commandsLine };
+        }
+        return null;
+      };
       for (const source of input.sourceFiles ?? []) {
         const norm = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
         const isClient =
           clientPrefixes.some((prefix) => norm.startsWith(prefix) || norm.includes(`/${prefix}`))
           || /\.(?:client\.(?:ts|js)|tsx|vue|svelte)$/.test(norm);
         if (!isClient) continue;
-        for (const matcher of bypassMatchers) {
-          const match = matcher.regex.exec(source.content);
-          if (!match) continue;
-          const line = source.content.slice(0, match.index).split(/\r?\n/).length;
-          if (matcher.label === "service_role") {
-            const lineText = source.content.split(/\r?\n/)[line - 1] ?? "";
-            if (/claims\.role\s*===\s*["']service_role["']/.test(lineText)) {
-              continue;
-            }
-          }
-          diagnostics.push({
-            severity,
-            code: `arch-rule-${rule.id}`,
-            errorCode: "SC4206",
-            file: source.file,
-            line,
-            message:
-              rule.message
-              ?? `Architecture rule "${rule.id}": client/frontend file "${norm}" references "${matcher.label}", bypassing server command governance or leaking privileged credentials.`,
-            suggestion: "Use @supacloud/js or generated/slices.ts with an authenticated session; never expose service_role or server DB/command primitives to client code.",
-            ...(matcher.label === "SUPABASE_SERVICE_ROLE_KEY"
-              ? {
-                  fix: {
-                    type: "replace_client_service_role_env" as const,
-                    targetFile: source.file,
-                  },
-                }
-              : {}),
-          });
-          break;
-        }
+        const bypassHit = findClientBypass(getSummary(source.file, source.content));
+        if (!bypassHit) continue;
+        diagnostics.push({
+          severity,
+          code: `arch-rule-${rule.id}`,
+          errorCode: "SC4206",
+          file: source.file,
+          line: bypassHit.line,
+          message:
+            rule.message
+            ?? `Architecture rule "${rule.id}": client/frontend file "${norm}" references "${bypassHit.label}", bypassing server command governance or leaking privileged credentials.`,
+          suggestion: "Use @supacloud/js or generated/slices.ts with an authenticated session; never expose service_role or server DB/command primitives to client code.",
+          ...(bypassHit.label === "SUPABASE_SERVICE_ROLE_KEY"
+            ? {
+                fix: {
+                  type: "replace_client_service_role_env" as const,
+                  targetFile: source.file,
+                },
+              }
+            : {}),
+        });
       }
       continue;
     }
@@ -666,11 +1325,14 @@ export function lintArchitectureRules(input: {
     if (rule.kind === "forbid-cross-feature-table-write") {
       const normalizeIdent = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, "");
       const singularizeKey = (norm: string): string => {
-        if (norm.endsWith("ies") && norm.length > 3) return `${norm.slice(0, -3)}y`;
+        if (normendsWithIes(norm)) return `${norm.slice(0, -3)}y`;
         if ((norm.endsWith("ses") || norm.endsWith("xes") || norm.endsWith("zes")) && norm.length > 3) return norm.slice(0, -2);
         if (norm.endsWith("s") && !norm.endsWith("ss") && norm.length > 1) return norm.slice(0, -1);
         return norm;
       };
+      function normendsWithIes(norm: string): boolean {
+        return norm.endsWith("ies") && norm.length > 3;
+      }
       const registerOwnerKeys = (map: Map<string, string>, key: string, ownerModule: string) => {
         const norm = normalizeIdent(key);
         if (!norm) return;
@@ -722,7 +1384,6 @@ export function lintArchitectureRules(input: {
         }
       }
 
-      const dbWriteRegex = /(?:\.db|\btx)\.([A-Za-z_][A-Za-z0-9_]*)\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/g;
       const sqlWriteRegex = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:"?public"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?/gi;
 
       for (const source of input.sourceFiles ?? []) {
@@ -732,22 +1393,32 @@ export function lintArchitectureRules(input: {
         const ownerEntry = modDirEntries.find((entry) => norm.startsWith(entry.dir));
         if (!ownerEntry || ownerEntry.skip) continue;
 
+        const summary = getSummary(source.file, source.content);
         let matchedTarget: { readonly label: string; readonly owner: string; readonly line: number } | undefined;
-        for (const regex of [dbWriteRegex, sqlWriteRegex]) {
-          regex.lastIndex = 0;
-          let m: RegExpExecArray | null;
-          while ((m = regex.exec(source.content)) !== null) {
-            const rawTarget = m[1];
-            if (!rawTarget) continue;
-            const normTarget = normalizeIdent(rawTarget);
-            const targetOwner = ownerByKey.get(normTarget) ?? ownerByKey.get(singularizeKey(normTarget));
-            if (targetOwner && targetOwner !== ownerEntry.moduleName) {
-              const line = source.content.slice(0, m.index).split(/\r?\n/).length;
-              matchedTarget = { label: rawTarget, owner: targetOwner, line };
-              break;
-            }
+        for (const writeCall of summary.dbModelWrites) {
+          const normTarget = normalizeIdent(writeCall.model);
+          const targetOwner = ownerByKey.get(normTarget) ?? ownerByKey.get(singularizeKey(normTarget));
+          if (targetOwner && targetOwner !== ownerEntry.moduleName) {
+            matchedTarget = { label: writeCall.model, owner: targetOwner, line: writeCall.line };
+            break;
           }
-          if (matchedTarget) break;
+        }
+        if (!matchedTarget) {
+          for (const chunk of summary.stringChunks) {
+            sqlWriteRegex.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            while ((m = sqlWriteRegex.exec(chunk.text)) !== null) {
+              const rawTarget = m[1];
+              if (!rawTarget || rawTarget === "__expr__") continue;
+              const normTarget = normalizeIdent(rawTarget);
+              const targetOwner = ownerByKey.get(normTarget) ?? ownerByKey.get(singularizeKey(normTarget));
+              if (targetOwner && targetOwner !== ownerEntry.moduleName) {
+                matchedTarget = { label: rawTarget, owner: targetOwner, line: chunk.line };
+                break;
+              }
+            }
+            if (matchedTarget) break;
+          }
         }
 
         if (matchedTarget) {
@@ -793,7 +1464,6 @@ export function lintArchitectureRules(input: {
       }
 
       const publicBaseRegex = /^(?:index|module|contracts|tokens|ports|types)$|\.(?:contracts|schema|ports|tokens|types|module)$/;
-      const staticImportRegex = /^\s*import\s+(?!type\b)(?:[^"'\n]*?\bfrom\s+)?["'](\.[^"']+)["']/gm;
       const sharedFeatureNames = new Set(["shared", "common", "lib", "utils"]);
 
       for (const source of input.sourceFiles ?? []) {
@@ -806,11 +1476,11 @@ export function lintArchitectureRules(input: {
           continue;
         }
 
-        staticImportRegex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = staticImportRegex.exec(source.content)) !== null) {
-          const specifier = match[1];
-          if (!specifier) continue;
+        const summary = getSummary(source.file, source.content);
+        for (const imp of summary.imports) {
+          if (imp.typeOnly) continue;
+          const specifier = imp.specifier;
+          if (!specifier.startsWith(".")) continue;
           const resolved = stripExt(posix.normalize(posix.join(posix.dirname(norm), specifier)));
           const targetMatch = /^features\/([^/]+)\/(.+)$/.exec(resolved);
           if (!targetMatch?.[1] || !targetMatch[2]) continue;
@@ -828,13 +1498,12 @@ export function lintArchitectureRules(input: {
             || targetRest === `${targetFeature}.module`;
 
           if (!isPublic) {
-            const line = source.content.slice(0, match.index).split(/\r?\n/).length;
             diagnostics.push({
               severity,
               code: `arch-rule-${rule.id}`,
               errorCode: "SC4208",
               file: source.file,
-              line,
+              line: imp.line,
               message:
                 rule.message
                 ?? `Architecture rule "${rule.id}": feature "${ownerFeature}" deeply imports internal file "${specifier}" from feature "${targetFeature}".`,
@@ -865,8 +1534,7 @@ export function lintArchitectureRules(input: {
         if (rule.allowModules?.includes(mod.name)) continue;
         for (const ctrl of mod.controllers) {
           if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
-          const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"))
-            ?? sourceByFile.get(ctrl.file.replaceAll("\\", "/").replace(/^\.\//, ""));
+          const content = lookupSourceContent(ctrl.file);
           for (const route of ctrl.routes) {
             const method = route.method.toUpperCase();
             if (!MUTATING_METHODS.has(method)) continue;
@@ -885,14 +1553,16 @@ export function lintArchitectureRules(input: {
                 || normalizedPath.endsWith(normAllowed);
             });
             if (isAllowed) continue;
-            let line = 1;
-            if (content) {
-              const dec = `@${method[0]}${method.slice(1).toLowerCase()}(`;
-              const decIdx = content.indexOf(dec);
-              if (decIdx >= 0) {
-                line = content.slice(0, decIdx).split(/\r?\n/).length;
-              }
-            }
+            const line = content
+              ? findControllerRouteDecoratorLine(
+                  getSummary(ctrl.file, content),
+                  content,
+                  ctrl.file,
+                  ctrl.className,
+                  route.handler,
+                  method,
+                )
+              : 1;
             diagnostics.push({
               severity,
               code: `arch-rule-${rule.id}`,
@@ -1237,23 +1907,19 @@ export function lintArchitectureRules(input: {
             ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
             ...mod.controllers.map((c) => c.file.replaceAll("\\", "/")),
           ]);
-          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
           for (const file of candidateFiles) {
-            const content = sourceByFile.get(file);
+            const content = lookupSourceContent(file);
             if (!content) continue;
-            importRe.lastIndex = 0;
-            let match: RegExpExecArray | null;
-            while ((match = importRe.exec(content)) !== null) {
-              const specifier = match[1];
+            for (const imp of getSummary(file, content).imports) {
+              const specifier = imp.specifier;
               if (!specifier || !patternRe.test(specifier)) continue;
-              const line = content.slice(0, match.index).split(/\r?\n/).length;
               diagnostics.push({
                 severity,
                 code: "arch-can-only-be-used-from",
                 errorCode: "SC4240",
                 docsUrl: "https://supacloud.dev/errors/SC4240",
                 file,
-                line,
+                line: imp.line,
                 message:
                   rule.message
                   ?? `Architecture rule "${rule.id}": module "${mod.name}" is not allowed to import "${specifier}".`,
@@ -1445,23 +2111,19 @@ export function lintArchitectureRules(input: {
             ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
             ...mod.controllers.map((c) => c.file.replaceAll("\\", "/")),
           ]);
-          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
           for (const file of candidateFiles) {
-            const content = sourceByFile.get(file);
+            const content = lookupSourceContent(file);
             if (!content) continue;
-            importRe.lastIndex = 0;
-            let match: RegExpExecArray | null;
-            while ((match = importRe.exec(content)) !== null) {
-              const specifier = match[1];
+            for (const imp of getSummary(file, content).imports) {
+              const specifier = imp.specifier;
               if (!specifier || !patternRe.test(specifier)) continue;
-              const line = content.slice(0, match.index).split(/\r?\n/).length;
               diagnostics.push({
                 severity,
                 code: "arch-experimental-api",
                 errorCode: "SC4242",
                 docsUrl: "https://supacloud.dev/errors/SC4242",
                 file,
-                line,
+                line: imp.line,
                 message:
                   rule.message
                   ?? `Architecture rule "${rule.id}": module "${mod.name}" imports experimental module "${specifier}".`,
@@ -1551,7 +2213,6 @@ export function lintArchitectureRules(input: {
       const maxBase64 = rule.maxInlineBase64Bytes ?? 65_536;
       const base64PropRe = /(?:^|_)(?:base64|content_base64|file_base64|image_base64|video_base64|pdf_base64|audio_base64)$/i;
       const fileContentByPath = new Map((input.sourceFiles ?? []).map((sf) => [sf.file, sf.content] as const));
-      const importSpecRe = /\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']|\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
 
       for (const mod of input.graph.modules) {
         if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
@@ -1562,21 +2223,19 @@ export function lintArchitectureRules(input: {
           if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
           if (!seenCtrlFiles.has(ctrl.file)) {
             seenCtrlFiles.add(ctrl.file);
-            const content = fileContentByPath.get(ctrl.file);
+            const content = fileContentByPath.get(ctrl.file) ?? lookupSourceContent(ctrl.file);
             if (content) {
-              importSpecRe.lastIndex = 0;
-              let match: RegExpExecArray | null;
-              while ((match = importSpecRe.exec(content)) !== null) {
-                const specifier = match[1] ?? match[2] ?? "";
+              const summary = getSummary(ctrl.file, content);
+              for (const imp of summary.imports) {
+                const specifier = imp.specifier;
                 if (forbiddenLibs.some((lib) => specifier === lib || specifier.startsWith(`${lib}/`))) {
-                  const line = content.slice(0, match.index).split("\n").length;
                   diagnostics.push({
                     severity,
                     code: "arch-forbid-sync-heavy-media",
                     errorCode: "SC4244",
                     docsUrl: "https://supacloud.dev/errors/SC4244",
                     file: ctrl.file,
-                    line,
+                    line: imp.line,
                     message:
                       rule.message
                       ?? `Architecture rule "${rule.id}": controller "${ctrl.className}" imports heavy media library "${specifier}" on the synchronous HTTP path.`,
@@ -1584,13 +2243,14 @@ export function lintArchitectureRules(input: {
                   });
                 }
               }
-              if (/process_immediately\s*:\s*true\b/.test(content)) {
+              if (summary.processImmediatelyTrueLine !== undefined) {
                 diagnostics.push({
                   severity,
                   code: "arch-forbid-sync-heavy-media",
                   errorCode: "SC4244",
                   docsUrl: "https://supacloud.dev/errors/SC4244",
                   file: ctrl.file,
+                  line: summary.processImmediatelyTrueLine,
                   message:
                     rule.message
                     ?? `Architecture rule "${rule.id}": controller "${ctrl.className}" sets process_immediately: true on the synchronous HTTP path.`,
@@ -1860,25 +2520,19 @@ export function lintArchitectureRules(input: {
             ...mod.commands.map((cmd) => (cmd.file ?? mod.file).replaceAll("\\", "/")),
             ...(mod.jobs ?? []).map((job) => (job.file ?? mod.file).replaceAll("\\", "/")),
           ]);
-          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
           for (const file of candidateFiles) {
-            const content =
-              sourceByFile.get(file)
-              ?? [...sourceByFile.entries()].find(([k]) => k.endsWith(`/${file}`) || file.endsWith(`/${k}`))?.[1];
+            const content = lookupSourceContent(file);
             if (!content) continue;
-            importRe.lastIndex = 0;
-            let match: RegExpExecArray | null;
-            while ((match = importRe.exec(content)) !== null) {
-              const specifier = match[1];
+            for (const imp of getSummary(file, content).imports) {
+              const specifier = imp.specifier;
               if (!specifier || !patternRe.test(specifier)) continue;
-              const line = content.slice(0, match.index).split(/\r?\n/).length;
               diagnostics.push({
                 severity,
                 code: "arch-cannot-be-used-from",
                 errorCode: cannotMeta?.code ?? "SC4251",
                 ...(cannotMeta ? { docsUrl: cannotMeta.docsUrl } : {}),
                 file,
-                line,
+                line: imp.line,
                 message:
                   rule.message
                   ?? `Architecture rule "${rule.id}": module "${mod.name}" is forbidden from importing "${specifier}".`,
@@ -2269,9 +2923,6 @@ export function antiSpaghettiRulesForGovernance(profile: GovernanceProfileName):
   return DEFAULT_ANTI_SPAGHETTI_RULES.map((rule) => ({ ...rule }));
 }
 
-const ENV_ACCESS_REGEX =
-  /\b(?:process\.env\.([A-Z0-9_]+)|process\.env\[["']([A-Z0-9_]+)["']\]|Bun\.env\.([A-Z0-9_]+)|Deno\.env\.get\(\s*["']([A-Z0-9_]+)["']\s*\))/g;
-
 function isClientFile(filePath: string, patterns: readonly RegExp[]): boolean {
   const normalized = filePath.replaceAll("\\", "/");
   return patterns.some((re) => re.test(normalized));
@@ -2300,12 +2951,10 @@ export function lintEnvContract(input: {
   ];
 
   for (const source of input.sourceFiles) {
-    ENV_ACCESS_REGEX.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = ENV_ACCESS_REGEX.exec(source.content)) !== null) {
-      const envName = match[1] ?? match[2] ?? match[3] ?? match[4];
-      if (!envName) continue;
-      const line = source.content.slice(0, match.index).split(/\r?\n/).length;
+    const summary = analyzeArchSourceFile(source.file, source.content);
+    for (const envRead of summary.envReads) {
+      const envName = envRead.name;
+      const line = envRead.line;
       const rule = input.envSchema[envName];
       if (!rule) {
         diagnostics.push({

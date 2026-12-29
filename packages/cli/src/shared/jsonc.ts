@@ -1,122 +1,99 @@
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+    applyEdits,
+    createScanner,
+    modify,
+    parse,
+    parseTree,
+    ParseErrorCode,
+    printParseErrorCode,
+    ScanError,
+    SyntaxKind,
+    type FormattingOptions,
+    type ParseError,
+} from "jsonc-parser/lib/esm/main.js";
+
+const DEFAULT_JSONC_FORMATTING: FormattingOptions = {
+    tabSize: 2,
+    insertSpaces: true,
+    eol: "\n",
+};
 
 /**
  * Strip `//` line comments, `/* ... *\/` block comments, and trailing commas
- * outside JSON strings so standard JSON.parse can parse `.jsonc` files without
- * altering string literals such as `https://studio.example.com`.
+ * outside JSON strings via `jsonc-parser`'s lexical scanner so standard
+ * `JSON.parse` can parse `.jsonc` files without altering string literals.
  */
 export function stripJsonCommentsAndTrailingCommas(input: string): string {
-    const withoutComments: string[] = [];
-    let i = 0;
-    const len = input.length;
-    let inString = false;
+    const scanner = createScanner(input, false);
+    const out: string[] = [];
+    let pendingCommaIndex: number | null = null;
 
-    while (i < len) {
-        const ch = input[i]!;
-        const next = i + 1 < len ? input[i + 1] : "";
-
-        if (inString) {
-            withoutComments.push(ch);
-            if (ch === "\\" && i + 1 < len) {
-                withoutComments.push(input[i + 1]!);
-                i += 2;
-                continue;
-            }
-            if (ch === "\"") {
-                inString = false;
-            }
-            i += 1;
+    while (true) {
+        const token = scanner.scan();
+        if (scanner.getTokenError() === ScanError.UnexpectedEndOfComment) {
+            throw new SyntaxError("Unterminated block comment in JSONC");
+        }
+        if (token === SyntaxKind.EOF) {
+            break;
+        }
+        if (token === SyntaxKind.LineCommentTrivia) {
+            continue;
+        }
+        if (token === SyntaxKind.BlockCommentTrivia) {
+            out.push(" ");
+            continue;
+        }
+        const rawSlice = input.slice(
+            scanner.getTokenOffset(),
+            scanner.getTokenOffset() + scanner.getTokenLength(),
+        );
+        if (token === SyntaxKind.Trivia || token === SyntaxKind.LineBreakTrivia) {
+            out.push(rawSlice);
             continue;
         }
 
-        if (ch === "\"") {
-            inString = true;
-            withoutComments.push(ch);
-            i += 1;
+        if (pendingCommaIndex !== null) {
+            if (token === SyntaxKind.CloseBraceToken || token === SyntaxKind.CloseBracketToken) {
+                out[pendingCommaIndex] = "";
+            }
+            pendingCommaIndex = null;
+        }
+
+        if (token === SyntaxKind.CommaToken) {
+            pendingCommaIndex = out.length;
+            out.push(",");
             continue;
         }
 
-        if (ch === "/" && next === "/") {
-            i += 2;
-            while (i < len && input[i] !== "\n" && input[i] !== "\r") {
-                i += 1;
-            }
-            continue;
-        }
-
-        if (ch === "/" && next === "*") {
-            i += 2;
-            let closed = false;
-            while (i < len) {
-                if (input[i] === "*" && input[i + 1] === "/") {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if (!closed) {
-                throw new SyntaxError("Unterminated block comment in JSONC");
-            }
-            withoutComments.push(" ");
-            continue;
-        }
-
-        withoutComments.push(ch);
-        i += 1;
+        out.push(rawSlice);
     }
 
-    const compact = withoutComments.join("");
-    const result: string[] = [];
-    inString = false;
-    i = 0;
-
-    while (i < compact.length) {
-        const ch = compact[i]!;
-        if (inString) {
-            result.push(ch);
-            if (ch === "\\" && i + 1 < compact.length) {
-                result.push(compact[i + 1]!);
-                i += 2;
-                continue;
-            }
-            if (ch === "\"") {
-                inString = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if (ch === "\"") {
-            inString = true;
-            result.push(ch);
-            i += 1;
-            continue;
-        }
-
-        if (ch === ",") {
-            let j = i + 1;
-            while (j < compact.length && /\s/.test(compact[j]!)) {
-                j += 1;
-            }
-            const nextToken = compact[j];
-            if (nextToken === "}" || nextToken === "]") {
-                i += 1;
-                continue;
-            }
-        }
-
-        result.push(ch);
-        i += 1;
-    }
-
-    return result.join("");
+    return out.join("");
 }
 
 export function parseJsonc(input: string): unknown {
-    return JSON.parse(stripJsonCommentsAndTrailingCommas(input));
+    const errors: ParseError[] = [];
+    const parsed: unknown = parse(input, errors, {
+        allowTrailingComma: true,
+        disallowComments: false,
+        allowEmptyContent: false,
+    });
+    if (errors.length > 0) {
+        if (errors.some((entry) => entry.error === ParseErrorCode.UnexpectedEndOfComment)) {
+            throw new SyntaxError("Unterminated block comment in JSONC");
+        }
+        const first = errors[0]!;
+        throw new SyntaxError(
+            `Invalid JSONC (${printParseErrorCode(first.error)} at offset ${first.offset})`,
+        );
+    }
+    if (parsed === undefined) {
+        throw new SyntaxError("Unexpected end of JSONC input");
+    }
+    return parsed;
 }
 
 export function findProjectConfigFile(directory: string): string | null {
@@ -147,110 +124,10 @@ export async function readJsoncObject(path: string): Promise<Record<string, unkn
 
 /**
  * Update or insert a top-level string field in JSONC content while preserving
- * comments when an exact `"<key>"` property line is already present.
+ * comments and nested properties with identical names.
  */
 export function updateTopLevelJsoncStringField(content: string, key: string, value: string): string {
-    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const serialized = JSON.stringify(value);
-    const propertyPattern = new RegExp(`(^|\\n)([ \\t]*"${escapedKey}"[ \\t]*:[ \\t]*)"(?:[^"\\\\]|\\\\.)*"`, "m");
-    if (propertyPattern.test(content)) {
-        return content.replace(propertyPattern, `$1$2${serialized}`);
-    }
-    const openBrace = content.indexOf("{");
-    if (openBrace === -1) {
-        return `${JSON.stringify({ [key]: value }, null, 2)}\n`;
-    }
-    const afterBrace = content.slice(openBrace + 1);
-    const hasTrailingContent = /\S/.test(afterBrace.replace(/\}\s*$/, ""));
-    const indentMatch = afterBrace.match(/\n([ \t]+)"/);
-    const indent = indentMatch?.[1] ?? "  ";
-    const insertion = `\n${indent}${JSON.stringify(key)}: ${serialized}${hasTrailingContent ? "," : ""}`;
-    return `${content.slice(0, openBrace + 1)}${insertion}${afterBrace}`;
-}
-
-function skipJsoncWhitespaceAndComments(content: string, start: number): number {
-    let i = start;
-    const len = content.length;
-    while (i < len) {
-        const ch = content[i]!;
-        const next = i + 1 < len ? content[i + 1] : "";
-        if (/\s/.test(ch)) {
-            i += 1;
-            continue;
-        }
-        if (ch === "/" && next === "/") {
-            i += 2;
-            while (i < len && content[i] !== "\n" && content[i] !== "\r") i += 1;
-            continue;
-        }
-        if (ch === "/" && next === "*") {
-            i += 2;
-            while (i < len && !(content[i] === "*" && content[i + 1] === "/")) i += 1;
-            if (i >= len) return len;
-            i += 2;
-            continue;
-        }
-        break;
-    }
-    return i;
-}
-
-function scanJsoncStringEnd(content: string, start: number): number {
-    let i = start + 1;
-    while (i < content.length) {
-        const ch = content[i]!;
-        if (ch === "\\") {
-            i += 2;
-            continue;
-        }
-        if (ch === "\"") return i + 1;
-        i += 1;
-    }
-    return content.length;
-}
-
-function scanJsoncValueEnd(content: string, start: number): number {
-    const ch = content[start];
-    if (ch === "\"") return scanJsoncStringEnd(content, start);
-    if (ch === "{" || ch === "[") {
-        let depth = 0;
-        let i = start;
-        while (i < content.length) {
-            const cur = content[i]!;
-            const next = i + 1 < content.length ? content[i + 1] : "";
-            if (cur === "\"") {
-                i = scanJsoncStringEnd(content, i);
-                continue;
-            }
-            if (cur === "/" && next === "/") {
-                i += 2;
-                while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i += 1;
-                continue;
-            }
-            if (cur === "/" && next === "*") {
-                i += 2;
-                while (i < content.length && !(content[i] === "*" && content[i + 1] === "/")) i += 1;
-                i = Math.min(content.length, i + 2);
-                continue;
-            }
-            if (cur === "{" || cur === "[") depth += 1;
-            else if (cur === "}" || cur === "]") {
-                depth -= 1;
-                if (depth === 0) return i + 1;
-            }
-            i += 1;
-        }
-        return content.length;
-    }
-    let i = start;
-    while (i < content.length) {
-        const cur = content[i]!;
-        const next = i + 1 < content.length ? content[i + 1] : "";
-        if (cur === "," || cur === "}" || /\s/.test(cur)) break;
-        if (cur === "/" && (next === "/" || next === "*")) break;
-        i += 1;
-    }
-    return i;
+    return upsertTopLevelJsoncObjectField(content, key, value);
 }
 
 /**
@@ -258,42 +135,15 @@ function scanJsoncValueEnd(content: string, start: number): number {
  * comments and formatting around sibling properties.
  */
 export function upsertTopLevelJsoncObjectField(content: string, key: string, value: unknown): string {
-    const rootStart = skipJsoncWhitespaceAndComments(content, 0);
-    if (rootStart >= content.length || content[rootStart] !== "{") {
+    const tree = parseTree(content, [], {
+        allowTrailingComma: true,
+        disallowComments: false,
+    });
+    if (!tree || tree.type !== "object") {
         return `${JSON.stringify({ [key]: value }, null, 2)}\n`;
     }
-
-    const afterBrace = content.slice(rootStart + 1);
-    const indentMatch = afterBrace.match(/\n([ \t]+)"/);
-    const indent = indentMatch?.[1] ?? "  ";
-    const serialized = JSON.stringify(value, null, 2).replace(/\n/g, `\n${indent}`);
-
-    let i = skipJsoncWhitespaceAndComments(content, rootStart + 1);
-    while (i < content.length && content[i] !== "}") {
-        if (content[i] === ",") {
-            i = skipJsoncWhitespaceAndComments(content, i + 1);
-            continue;
-        }
-        if (content[i] !== "\"") break;
-        const keyEnd = scanJsoncStringEnd(content, i);
-        let propName = "";
-        try {
-            propName = JSON.parse(content.slice(i, keyEnd)) as string;
-        } catch {
-            break;
-        }
-        const colonIdx = skipJsoncWhitespaceAndComments(content, keyEnd);
-        if (content[colonIdx] !== ":") break;
-        const valStart = skipJsoncWhitespaceAndComments(content, colonIdx + 1);
-        const valEnd = scanJsoncValueEnd(content, valStart);
-        if (propName === key) {
-            return `${content.slice(0, valStart)}${serialized}${content.slice(valEnd)}`;
-        }
-        i = skipJsoncWhitespaceAndComments(content, valEnd);
-    }
-
-    const strippedBody = stripJsonCommentsAndTrailingCommas(content).trim();
-    const isEmptyObject = strippedBody === "{}";
-    const insertion = `\n${indent}${JSON.stringify(key)}: ${serialized}${isEmptyObject ? "" : ","}`;
-    return `${content.slice(0, rootStart + 1)}${insertion}${afterBrace}`;
+    const edits = modify(content, [key], value, {
+        formattingOptions: DEFAULT_JSONC_FORMATTING,
+    });
+    return applyEdits(content, edits);
 }

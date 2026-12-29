@@ -32,9 +32,13 @@ base64.workspace = true
 hex.workspace = true
 url.workspace = true
 ipnet.workspace = true
+forwarded-header-value.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

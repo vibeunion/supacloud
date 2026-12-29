@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { createParser } from "eventsource-parser";
 import { Type } from "typebox";
 import type { ResolvedContext } from "../context";
 import { projectRefPathSegment } from "../project-ref";
@@ -99,6 +100,19 @@ export interface RemoteMcpStdioBridgeOptions {
     output?: NodeJS.WritableStream;
 }
 
+function formatSingleLineSsePayload(rawData: string): string | null {
+    const trimmed = rawData.trim();
+    if (!trimmed || trimmed === "[DONE]") return null;
+    if (!trimmed.includes("\n") && !trimmed.includes("\r")) {
+        return trimmed;
+    }
+    try {
+        return JSON.stringify(JSON.parse(trimmed));
+    } catch {
+        return trimmed.replace(/\s*\r?\n\s*/g, "");
+    }
+}
+
 export async function runRemoteMcpStdioBridge(
     context: ResolvedContext,
     options: RemoteMcpStdioBridgeOptions = {},
@@ -163,17 +177,38 @@ export async function runRemoteMcpStdioBridge(
                 continue;
             }
 
-            const bodyText = await response.text();
-            if (!bodyText.trim()) continue;
-
             if (contentType.includes("text/event-stream")) {
-                for (const eventLine of bodyText.split(/\r?\n/)) {
-                    if (!eventLine.startsWith("data:")) continue;
-                    const data = eventLine.slice(5).trim();
-                    if (!data || data === "[DONE]") continue;
-                    output.write(`${data}\n`);
+                const parser = createParser({
+                    onEvent(event) {
+                        const line = formatSingleLineSsePayload(event.data);
+                        if (line !== null) {
+                            output.write(`${line}\n`);
+                        }
+                    },
+                });
+                if (response.body) {
+                    const decoder = new TextDecoder("utf-8");
+                    for await (const chunk of response.body) {
+                        const textChunk = typeof chunk === "string"
+                            ? chunk
+                            : decoder.decode(chunk, { stream: true });
+                        if (textChunk) {
+                            parser.feed(textChunk);
+                        }
+                    }
+                    const tail = decoder.decode();
+                    if (tail) {
+                        parser.feed(tail);
+                    }
+                } else {
+                    const bodyText = await response.text();
+                    if (bodyText) {
+                        parser.feed(bodyText);
+                    }
                 }
             } else {
+                const bodyText = await response.text();
+                if (!bodyText.trim()) continue;
                 output.write(`${bodyText.trim()}\n`);
             }
         } catch (error) {

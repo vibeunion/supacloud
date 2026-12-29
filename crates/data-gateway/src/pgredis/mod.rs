@@ -102,32 +102,18 @@ pub fn load_tenant_database_config(
         PgredisError::Unavailable("Tenant pgredis configuration is unavailable".to_owned())
     })?;
 
-    let mut database_url: Option<String> = None;
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        if key != "PGREDIS_DATABASE_URL" {
-            continue;
-        }
-        let val = raw_val.trim();
-        let parsed_val = if val.starts_with('"') {
-            serde_json::from_str::<String>(val).map_err(|_| {
-                PgredisError::Unavailable("Tenant pgredis configuration is invalid".to_owned())
-            })?
-        } else {
-            val.to_owned()
-        };
-        database_url = Some(parsed_val);
+    let parsed_env = supacloud_fs_authority::tenant_env::parse_env_content(&content);
+    let url = parsed_env
+        .get("PGREDIS_DATABASE_URL")
+        .cloned()
+        .ok_or_else(|| {
+            PgredisError::Unavailable("Tenant pgredis database URL is missing".to_owned())
+        })?;
+    if url.starts_with('"') || url.starts_with('\'') {
+        return Err(PgredisError::Unavailable(
+            "Tenant pgredis configuration is invalid".to_owned(),
+        ));
     }
-
-    let url = database_url.ok_or_else(|| {
-        PgredisError::Unavailable("Tenant pgredis database URL is missing".to_owned())
-    })?;
     let validated = validate_tenant_database_url(project_ref, &url)?;
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());

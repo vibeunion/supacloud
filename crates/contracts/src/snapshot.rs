@@ -1,4 +1,4 @@
-use crate::public_payload::{canonicalize_json, is_lower_hex_len, ContractError};
+use crate::public_payload::{is_lower_hex_len, ContractError};
 use hmac::{Hmac, Mac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -128,8 +128,7 @@ impl DataPlaneSnapshot {
         if let Some(obj) = unsigned_value.as_object_mut() {
             obj.remove("signatureHmacSha256");
         }
-        let canonical = canonicalize_json(&unsigned_value);
-        serde_json::to_vec(&canonical)
+        serde_json_canonicalizer::to_vec(&unsigned_value)
             .map_err(|err| ContractError::Validation(format!("snapshot canonical encode: {err}")))
     }
 

@@ -2,91 +2,20 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deflateRawSync } from "node:zlib";
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i += 1) {
-    let c = i;
-    for (let j = 0; j < 8; j += 1) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
+import { strToU8, zipSync } from "fflate";
 
 /**
- * Pure-Node ZIP builder so `.vsix` (OPC ZIP) packages can be emitted without external `vsce` / `zip` binaries.
+ * Emits `.vsix` (OPC ZIP) archives via `fflate` with valid DOS `mtime` timestamps and CRC32 headers.
  */
-function buildZipArchive(entries) {
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
+function buildVsixZipArchive(entries) {
+  const mtime = new Date();
+  /** @type {import("fflate").Zippable} */
+  const zippable = {};
   for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
-    const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
-    const compressed = deflateRawSync(raw);
-    const crc = crc32(raw);
-
-    const localHdr = Buffer.alloc(30);
-    localHdr.writeUInt32LE(0x04034b50, 0);
-    localHdr.writeUInt16LE(20, 4);
-    localHdr.writeUInt16LE(0, 6);
-    localHdr.writeUInt16LE(8, 8);
-    localHdr.writeUInt16LE(0, 10);
-    localHdr.writeUInt16LE(0, 12);
-    localHdr.writeUInt32LE(crc, 14);
-    localHdr.writeUInt32LE(compressed.length, 18);
-    localHdr.writeUInt32LE(raw.length, 22);
-    localHdr.writeUInt16LE(nameBuf.length, 26);
-    localHdr.writeUInt16LE(0, 28);
-    localParts.push(localHdr, nameBuf, compressed);
-
-    const centralHdr = Buffer.alloc(46);
-    centralHdr.writeUInt32LE(0x02014b50, 0);
-    centralHdr.writeUInt16LE(20, 4);
-    centralHdr.writeUInt16LE(20, 6);
-    centralHdr.writeUInt16LE(0, 8);
-    centralHdr.writeUInt16LE(8, 10);
-    centralHdr.writeUInt16LE(0, 12);
-    centralHdr.writeUInt16LE(0, 14);
-    centralHdr.writeUInt32LE(crc, 16);
-    centralHdr.writeUInt32LE(compressed.length, 20);
-    centralHdr.writeUInt32LE(raw.length, 24);
-    centralHdr.writeUInt16LE(nameBuf.length, 28);
-    centralHdr.writeUInt16LE(0, 30);
-    centralHdr.writeUInt16LE(0, 32);
-    centralHdr.writeUInt16LE(0, 34);
-    centralHdr.writeUInt16LE(0, 36);
-    centralHdr.writeUInt32LE(0, 38);
-    centralHdr.writeUInt32LE(offset, 42);
-    centralParts.push(centralHdr, nameBuf);
-
-    offset += localHdr.length + nameBuf.length + compressed.length;
+    const bytes = typeof entry.data === "string" ? strToU8(entry.data) : new Uint8Array(entry.data);
+    zippable[entry.name] = [bytes, { level: 9, mtime }];
   }
-
-  const centralSize = centralParts.reduce((acc, b) => acc + b.length, 0);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralSize, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, ...centralParts, eocd]);
+  return zipSync(zippable, { level: 9, mtime });
 }
 
 function xmlEscape(text) {
@@ -152,5 +81,5 @@ if (existsSync(bundledLspOut)) {
 }
 
 const vsixPath = join(distDir, `${pkg.name}-${pkg.version}.vsix`);
-writeFileSync(vsixPath, buildZipArchive(entries));
+writeFileSync(vsixPath, buildVsixZipArchive(entries));
 console.log(`Packaged ${vsixPath} (${entries.length} files)`);

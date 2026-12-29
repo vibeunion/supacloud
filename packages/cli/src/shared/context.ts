@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseEnv } from "node:util";
 import { findStoredCredential, type StoredCredentialProfile } from "./auth-store";
 import { normalizeEnvironmentName } from "./global-options";
 import { findProjectConfigFile, parseJsonc } from "./jsonc";
@@ -83,22 +84,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
-function unquotedEnvValue(rawValue: string): string {
-    const value = rawValue.trim();
-    const quote = value[0];
-    return quote && (quote === '"' || quote === "'") && value.endsWith(quote)
-        ? value.slice(1, -1)
-        : value;
-}
-
 function parseEnvFile(contents: string): Record<string, string> {
+    const parsed = parseEnv(contents);
     const values: Record<string, string> = {};
-    for (const rawLine of contents.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("#")) continue;
-        const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-        if (!match) continue;
-        values[match[1]] = unquotedEnvValue(match[2]);
+    for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string") {
+            values[key] = value;
+        }
     }
     return values;
 }

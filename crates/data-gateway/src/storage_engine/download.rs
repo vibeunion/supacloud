@@ -18,17 +18,14 @@ pub(super) fn apply_download_disposition(
     }
 }
 
+const FILTER_UNRESERVED_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 fn encode_filter_arg(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    percent_encoding::utf8_percent_encode(raw, FILTER_UNRESERVED_SET).to_string()
 }
 
 fn sanitize_filter_token(raw: &str, allowed: impl Fn(u8) -> bool, fallback: &str) -> String {

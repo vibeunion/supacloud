@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { StreamMessageReader, StreamMessageWriter, type Message } from "vscode-jsonrpc/node";
 
 interface VsCodePosition {
   readonly line: number;
@@ -56,6 +57,7 @@ interface VsCodeWorkspace {
   onDidOpenTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
   onDidChangeTextDocument(listener: (event: { document: VsCodeTextDocument }) => void): VsCodeDisposable;
   onDidSaveTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
+  onDidCloseTextDocument?(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
   openTextDocument?(options: { content: string; language?: string }): Promise<VsCodeTextDocument>;
 }
 
@@ -116,7 +118,24 @@ interface VsCodeApi {
   workspace: VsCodeWorkspace;
 }
 
+const LSP_REQUEST_CANCELLED_CODE = -32800;
+
+class LspRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+    this.name = "LspRpcError";
+  }
+}
+
+function isCancelledLspError(err: unknown): boolean {
+  return err instanceof LspRpcError && err.code === LSP_REQUEST_CANCELLED_CODE;
+}
+
 interface PendingRpc {
+  readonly uri?: string;
   resolve(value: unknown): void;
   reject(err: Error): void;
 }
@@ -128,21 +147,52 @@ interface LspDiagnosticPayload {
   readonly code?: string;
 }
 
-class StdioLspBridge {
+export interface StdioLspBridgeOptions {
+  readonly debounceMs?: number;
+  readonly baseRestartDelayMs?: number;
+  readonly maxRestartAttempts?: number;
+}
+
+export class StdioLspBridge {
   private child: ChildProcessWithoutNullStreams | null = null;
-  private buffer = Buffer.alloc(0);
+  private reader: StreamMessageReader | null = null;
+  private writer: StreamMessageWriter | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly openDocuments = new Map<string, { languageId: string; version: number; text: string }>();
+  private readonly pendingDocChanges = new Map<string, { version: number; text: string }>();
+  private readonly docChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private restartAttempts = 0;
+  private stopped = false;
+  private readonly debounceMs: number;
+  private readonly baseRestartDelayMs: number;
+  private readonly maxRestartAttempts: number;
 
   constructor(
     private readonly compilerCommand: string,
     private readonly rootDir: string,
     private readonly output: VsCodeOutputChannel,
     private readonly onDiagnostics: (uri: string, diagnostics: readonly LspDiagnosticPayload[]) => void,
-  ) {}
+    options: StdioLspBridgeOptions = {},
+  ) {
+    this.debounceMs = options.debounceMs ?? 120;
+    this.baseRestartDelayMs = options.baseRestartDelayMs ?? 500;
+    this.maxRestartAttempts = options.maxRestartAttempts ?? 5;
+  }
 
   start(): void {
-    if (this.child) return;
+    this.stopped = false;
+    this.restartAttempts = 0;
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    this.spawnServer();
+  }
+
+  private spawnServer(): void {
+    if (this.child || this.stopped) return;
     const isJsEntry = this.compilerCommand.endsWith(".mjs") || this.compilerCommand.endsWith(".js");
     const spawnCmd = isJsEntry ? (process.env["SUPACLOUD_NODE_BIN"] || "node") : this.compilerCommand;
     const spawnArgs = isJsEntry
@@ -154,22 +204,59 @@ class StdioLspBridge {
       cwd: this.rootDir,
       stdio: ["pipe", "pipe", "pipe"],
     });
+    const reader = new StreamMessageReader(child.stdout, "utf-8");
+    const writer = new StreamMessageWriter(child.stdin, "utf-8");
     this.child = child;
+    this.reader = reader;
+    this.writer = writer;
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      this.buffer = Buffer.concat([this.buffer, chunk]);
-      this.drain();
+    reader.onError((err) => {
+      this.output.appendLine(`[supacloud-lsp] transport error: ${err.message}`);
     });
+    reader.listen((rawMsg: Message) => {
+      this.handleIncomingMessage(rawMsg);
+    });
+
     child.stderr.on("data", (chunk: Buffer) => {
       this.output.appendLine(`[stderr] ${chunk.toString("utf8").trimEnd()}`);
     });
+    child.on("error", (err: Error) => {
+      this.output.appendLine(`[supacloud-lsp] process error: ${err.message}`);
+    });
     child.on("exit", (code: number | null) => {
+      if (this.child !== child) return;
       this.output.appendLine(`[supacloud-lsp] exited with code ${code ?? "null"}`);
+      reader.dispose();
+      writer.dispose();
       this.child = null;
+      this.reader = null;
+      this.writer = null;
       for (const item of this.pending.values()) {
         item.reject(new Error("SupaCloud language server exited"));
       }
       this.pending.clear();
+
+      if (!this.stopped) {
+        if (this.restartAttempts < this.maxRestartAttempts) {
+          const delayMs = this.baseRestartDelayMs * (2 ** this.restartAttempts);
+          this.restartAttempts += 1;
+          this.output.appendLine(
+            `[supacloud-lsp] scheduling crash-restart ${this.restartAttempts}/${this.maxRestartAttempts} in ${delayMs}ms`,
+          );
+          const timer = setTimeout(() => {
+            this.restartTimer = null;
+            if (!this.stopped) {
+              this.spawnServer();
+            }
+          }, delayMs);
+          timer.unref?.();
+          this.restartTimer = timer;
+        } else {
+          this.output.appendLine(
+            `[supacloud-lsp] max crash-restart attempts (${this.maxRestartAttempts}) reached; halting auto-restart`,
+          );
+        }
+      }
     });
 
     void this.request("initialize", {
@@ -178,7 +265,21 @@ class StdioLspBridge {
       rootUri: `file://${this.rootDir}`,
       capabilities: {},
     }).then(
-      () => this.notify("initialized", {}),
+      () => {
+        if (this.child !== child || this.stopped) return;
+        this.restartAttempts = 0;
+        this.notify("initialized", {});
+        for (const [uri, doc] of this.openDocuments.entries()) {
+          this.notify("textDocument/didOpen", {
+            textDocument: {
+              uri,
+              languageId: doc.languageId,
+              version: doc.version,
+              text: doc.text,
+            },
+          });
+        }
+      },
       (err: unknown) => {
         this.output.appendLine(
           `[supacloud-lsp] initialize cancelled: ${err instanceof Error ? err.message : String(err)}`,
@@ -187,72 +288,165 @@ class StdioLspBridge {
     );
   }
 
-  private drain(): void {
-    while (true) {
-      const headerEnd = this.buffer.indexOf("\r\n\r\n");
-      if (headerEnd === -1) break;
-      const headerText = this.buffer.subarray(0, headerEnd).toString("ascii");
-      const lengthMatch = headerText.match(/Content-Length:\s*(\d+)/i);
-      if (!lengthMatch) {
-        this.buffer = this.buffer.subarray(headerEnd + 4);
-        continue;
+  private handleIncomingMessage(rawMsg: Message): void {
+    if (!rawMsg || typeof rawMsg !== "object") return;
+    const msg = rawMsg as {
+      id?: number;
+      method?: string;
+      params?: unknown;
+      result?: unknown;
+      error?: { code?: number; message?: string };
+    };
+    if (typeof msg.id === "number" && this.pending.has(msg.id)) {
+      const entry = this.pending.get(msg.id)!;
+      this.pending.delete(msg.id);
+      if (msg.error) {
+        entry.reject(new LspRpcError(msg.error.message ?? "LSP error", msg.error.code));
+      } else {
+        entry.resolve(msg.result);
       }
-      const len = Number(lengthMatch[1]);
-      const frameEnd = headerEnd + 4 + len;
-      if (this.buffer.byteLength < frameEnd) break;
-      const body = this.buffer.subarray(headerEnd + 4, frameEnd).toString("utf8");
-      this.buffer = this.buffer.subarray(frameEnd);
-      try {
-        const msg = JSON.parse(body) as {
-          id?: number;
-          method?: string;
-          params?: unknown;
-          result?: unknown;
-          error?: { message?: string };
-        };
-        if (typeof msg.id === "number" && this.pending.has(msg.id)) {
-          const entry = this.pending.get(msg.id)!;
-          this.pending.delete(msg.id);
-          if (msg.error) entry.reject(new Error(msg.error.message ?? "LSP error"));
-          else entry.resolve(msg.result);
-        } else if (msg.method === "textDocument/publishDiagnostics") {
-          const p = (msg.params ?? {}) as { uri?: string; diagnostics?: LspDiagnosticPayload[] };
-          if (p.uri && Array.isArray(p.diagnostics)) {
-            this.onDiagnostics(p.uri, p.diagnostics);
-          }
-        }
-      } catch {
-        // Ignore malformed frame.
+    } else if (msg.method === "textDocument/publishDiagnostics") {
+      const p = (msg.params ?? {}) as { uri?: string; diagnostics?: LspDiagnosticPayload[] };
+      if (p.uri && Array.isArray(p.diagnostics)) {
+        this.onDiagnostics(p.uri, p.diagnostics);
       }
     }
   }
 
-  private sendFrame(payload: unknown): void {
-    if (!this.child) return;
-    const json = Buffer.from(JSON.stringify(payload), "utf8");
-    const header = Buffer.from(`Content-Length: ${json.byteLength}\r\n\r\n`, "ascii");
-    this.child.stdin.write(Buffer.concat([header, json]));
+  private writeMessage(payload: Record<string, unknown>): void {
+    if (!this.child || !this.writer) return;
+    void this.writer.write(payload as unknown as Message).catch(() => {
+      // Ignore write failures when child stdio closes concurrently.
+    });
   }
 
   notify(method: string, params: unknown): void {
-    this.sendFrame({ jsonrpc: "2.0", method, params });
+    this.writeMessage({ jsonrpc: "2.0", method, params });
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
-    if (!this.child) return Promise.reject(new Error("SupaCloud LSP is not running"));
+  cancelRequest(id: number): void {
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    this.notify("$/cancelRequest", { id });
+    entry.reject(new LspRpcError("Request cancelled", LSP_REQUEST_CANCELLED_CODE));
+  }
+
+  cancelRequestsForUri(uri: string): void {
+    for (const [id, entry] of [...this.pending.entries()]) {
+      if (entry.uri === uri) {
+        this.pending.delete(id);
+        this.notify("$/cancelRequest", { id });
+        entry.reject(new LspRpcError("Request cancelled", LSP_REQUEST_CANCELLED_CODE));
+      }
+    }
+  }
+
+  didOpenDocument(uri: string, languageId: string, text: string): void {
+    this.clearPendingDocumentTimer(uri);
+    this.pendingDocChanges.delete(uri);
+    this.openDocuments.set(uri, { languageId, version: 1, text });
+    this.notify("textDocument/didOpen", {
+      textDocument: { uri, languageId, version: 1, text },
+    });
+  }
+
+  scheduleDocumentChange(uri: string, languageId: string, text: string): void {
+    this.cancelRequestsForUri(uri);
+    const prev = this.openDocuments.get(uri);
+    const version = (prev?.version ?? 1) + 1;
+    this.openDocuments.set(uri, { languageId: prev?.languageId ?? languageId, version, text });
+    this.pendingDocChanges.set(uri, { version, text });
+    this.clearPendingDocumentTimer(uri);
+
+    const timer = setTimeout(() => {
+      this.docChangeTimers.delete(uri);
+      this.flushDocumentChange(uri);
+    }, this.debounceMs);
+    timer.unref?.();
+    this.docChangeTimers.set(uri, timer);
+  }
+
+  flushDocumentChange(uri: string): void {
+    this.clearPendingDocumentTimer(uri);
+    const pendingChange = this.pendingDocChanges.get(uri);
+    if (!pendingChange) return;
+    this.pendingDocChanges.delete(uri);
+    this.notify("textDocument/didChange", {
+      textDocument: { uri, version: pendingChange.version },
+      contentChanges: [{ text: pendingChange.text }],
+    });
+  }
+
+  didSaveDocument(uri: string): void {
+    this.flushDocumentChange(uri);
+    this.notify("textDocument/didSave", { textDocument: { uri } });
+  }
+
+  didCloseDocument(uri: string): void {
+    this.clearPendingDocumentTimer(uri);
+    this.pendingDocChanges.delete(uri);
+    this.cancelRequestsForUri(uri);
+    this.openDocuments.delete(uri);
+    this.notify("textDocument/didClose", { textDocument: { uri } });
+  }
+
+  private clearPendingDocumentTimer(uri: string): void {
+    const existing = this.docChangeTimers.get(uri);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.docChangeTimers.delete(uri);
+    }
+  }
+
+  request(method: string, params: unknown, options?: { readonly uri?: string }): Promise<unknown> {
+    if (options?.uri) {
+      this.flushDocumentChange(options.uri);
+    }
+    if (!this.child || !this.writer) {
+      return Promise.reject(new Error("SupaCloud LSP is not running"));
+    }
     const id = this.nextId++;
     return new Promise((resolvePromise, rejectPromise) => {
-      this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
-      this.sendFrame({ jsonrpc: "2.0", id, method, params });
+      this.pending.set(id, {
+        ...(options?.uri !== undefined ? { uri: options.uri } : {}),
+        resolve: resolvePromise,
+        reject: rejectPromise,
+      });
+      this.writeMessage({ jsonrpc: "2.0", id, method, params });
     });
   }
 
   stop(): void {
+    this.stopped = true;
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    for (const timer of this.docChangeTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.docChangeTimers.clear();
+    this.pendingDocChanges.clear();
+
     if (!this.child) return;
-    this.notify("shutdown", null);
-    this.notify("exit", null);
-    this.child.kill();
+    const proc = this.child;
+    const currentReader = this.reader;
+    const currentWriter = this.writer;
+    if (currentWriter) {
+      void currentWriter.write({ jsonrpc: "2.0", method: "shutdown", params: null } as unknown as Message).catch(() => {});
+      void currentWriter.write({ jsonrpc: "2.0", method: "exit", params: null } as unknown as Message).catch(() => {});
+    }
     this.child = null;
+    this.reader = null;
+    this.writer = null;
+    currentReader?.dispose();
+    currentWriter?.dispose();
+    for (const entry of this.pending.values()) {
+      entry.reject(new Error("SupaCloud language server stopped"));
+    }
+    this.pending.clear();
+    proc.kill();
   }
 }
 
@@ -326,10 +520,27 @@ export function activate(context: VsCodeExtensionContext): void {
   for (const doc of vscode.workspace.textDocuments ?? []) {
     const info = classifySupportedDoc(doc);
     if (info.supported) {
-      bridge.notify("textDocument/didOpen", {
-        textDocument: { uri: doc.uri.toString(), languageId: info.languageId, version: 1, text: doc.getText() },
-      });
+      bridge.didOpenDocument(doc.uri.toString(), info.languageId, doc.getText());
     }
+  }
+
+  const requestForDoc = async <T>(method: string, uri: string, params: Record<string, unknown>): Promise<T | null> => {
+    try {
+      return (await bridge.request(method, params, { uri })) as T | null;
+    } catch (err) {
+      if (isCancelledLspError(err)) return null;
+      throw err;
+    }
+  };
+
+  if (vscode.workspace.onDidCloseTextDocument) {
+    context.subscriptions.push(
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        const info = classifySupportedDoc(doc);
+        if (!info.supported) return;
+        bridge.didCloseDocument(doc.uri.toString());
+      }),
+    );
   }
 
   context.subscriptions.push(
@@ -337,30 +548,26 @@ export function activate(context: VsCodeExtensionContext): void {
     vscode.workspace.onDidOpenTextDocument((doc) => {
       const info = classifySupportedDoc(doc);
       if (!info.supported) return;
-      bridge.notify("textDocument/didOpen", {
-        textDocument: { uri: doc.uri.toString(), languageId: info.languageId, version: 1, text: doc.getText() },
-      });
+      bridge.didOpenDocument(doc.uri.toString(), info.languageId, doc.getText());
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
       const info = classifySupportedDoc(event.document);
       if (!info.supported) return;
-      bridge.notify("textDocument/didChange", {
-        textDocument: { uri: event.document.uri.toString(), version: Date.now() },
-        contentChanges: [{ text: event.document.getText() }],
-      });
+      bridge.scheduleDocumentChange(event.document.uri.toString(), info.languageId, event.document.getText());
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const info = classifySupportedDoc(doc);
       if (!info.supported) return;
-      bridge.notify("textDocument/didSave", { textDocument: { uri: doc.uri.toString() } });
+      bridge.didSaveDocument(doc.uri.toString());
     }),
     vscode.languages.registerCodeLensProvider(
       { language: "typescript" },
       {
         async provideCodeLenses(doc) {
-          const raw = (await bridge.request("textDocument/codeLens", {
-            textDocument: { uri: doc.uri.toString() },
-          })) as Array<{ range: LspDiagnosticPayload["range"]; command: { title: string; command: string; arguments?: unknown[] } }> | null;
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<
+            Array<{ range: LspDiagnosticPayload["range"]; command: { title: string; command: string; arguments?: unknown[] } }>
+          >("textDocument/codeLens", uri, { textDocument: { uri } });
           return (raw ?? []).map((item) => new vscode.CodeLens(toVsRange(item.range), item.command));
         },
       },
@@ -369,10 +576,11 @@ export function activate(context: VsCodeExtensionContext): void {
       tsAndZmodelSelector,
       {
         async provideHover(doc, pos) {
-          const raw = (await bridge.request("textDocument/hover", {
-            textDocument: { uri: doc.uri.toString() },
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<{ contents?: { value?: string } }>("textDocument/hover", uri, {
+            textDocument: { uri },
             position: { line: pos.line, character: pos.character },
-          })) as { contents?: { value?: string } } | null;
+          });
           if (!raw?.contents?.value) return null;
           return { contents: [new vscode.MarkdownString(raw.contents.value)] };
         },
@@ -382,10 +590,15 @@ export function activate(context: VsCodeExtensionContext): void {
       { language: "typescript" },
       {
         async provideDefinition(doc, pos) {
-          const raw = (await bridge.request("textDocument/definition", {
-            textDocument: { uri: doc.uri.toString() },
-            position: { line: pos.line, character: pos.character },
-          })) as { uri?: string; range?: LspDiagnosticPayload["range"] } | null;
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<{ uri?: string; range?: LspDiagnosticPayload["range"] }>(
+            "textDocument/definition",
+            uri,
+            {
+              textDocument: { uri },
+              position: { line: pos.line, character: pos.character },
+            },
+          );
           if (!raw?.uri || !raw.range) return null;
           return new vscode.Location(vscode.Uri.parse(raw.uri), toVsRange(raw.range));
         },
@@ -395,10 +608,15 @@ export function activate(context: VsCodeExtensionContext): void {
       { language: "typescript" },
       {
         async provideReferences(doc, pos) {
-          const raw = (await bridge.request("textDocument/references", {
-            textDocument: { uri: doc.uri.toString() },
-            position: { line: pos.line, character: pos.character },
-          })) as Array<{ uri: string; range: LspDiagnosticPayload["range"] }> | null;
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<Array<{ uri: string; range: LspDiagnosticPayload["range"] }>>(
+            "textDocument/references",
+            uri,
+            {
+              textDocument: { uri },
+              position: { line: pos.line, character: pos.character },
+            },
+          );
           return (raw ?? []).map((loc) => new vscode.Location(vscode.Uri.parse(loc.uri), toVsRange(loc.range)));
         },
       },
@@ -407,10 +625,13 @@ export function activate(context: VsCodeExtensionContext): void {
       tsAndZmodelSelector,
       {
         async provideCompletionItems(doc, pos) {
-          const raw = (await bridge.request("textDocument/completion", {
-            textDocument: { uri: doc.uri.toString() },
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<{
+            items?: Array<{ label: string; kind?: number; detail?: string; insertText?: string }>;
+          }>("textDocument/completion", uri, {
+            textDocument: { uri },
             position: { line: pos.line, character: pos.character },
-          })) as { items?: Array<{ label: string; kind?: number; detail?: string; insertText?: string }> } | null;
+          });
           return (raw?.items ?? []).map((entry) => {
             const item = new vscode.CompletionItem(entry.label, entry.kind);
             if (entry.detail) item.detail = entry.detail;
@@ -430,9 +651,10 @@ export function activate(context: VsCodeExtensionContext): void {
       { language: "typescript" },
       {
         async provideInlayHints(doc) {
-          const raw = (await bridge.request("textDocument/inlayHint", {
-            textDocument: { uri: doc.uri.toString() },
-          })) as Array<{ position: { line: number; character: number }; label: string; kind?: number; paddingLeft?: boolean }> | null;
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<
+            Array<{ position: { line: number; character: number }; label: string; kind?: number; paddingLeft?: boolean }>
+          >("textDocument/inlayHint", uri, { textDocument: { uri } });
           return (raw ?? []).map((hint) => {
             const item = new vscode.InlayHint(
               new vscode.Position(hint.position.line, hint.position.character),
@@ -449,9 +671,10 @@ export function activate(context: VsCodeExtensionContext): void {
       tsAndZmodelSelector,
       {
         async provideCodeActions(doc) {
-          const raw = (await bridge.request("textDocument/codeAction", {
-            textDocument: { uri: doc.uri.toString() },
-          })) as Array<{ title: string; command: { title: string; command: string; arguments?: unknown[] } }> | null;
+          const uri = doc.uri.toString();
+          const raw = await requestForDoc<
+            Array<{ title: string; command: { title: string; command: string; arguments?: unknown[] } }>
+          >("textDocument/codeAction", uri, { textDocument: { uri } });
           return (raw ?? []).map((entry) => {
             const action = new vscode.CodeAction(entry.title, vscode.CodeActionKind.QuickFix);
             action.command = entry.command;

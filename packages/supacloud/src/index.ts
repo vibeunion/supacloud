@@ -12,6 +12,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync }
 import { createRequire } from "node:module";
 import { delimiter, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import semver from "semver";
 
 const require = createRequire(import.meta.url);
 
@@ -183,29 +184,11 @@ export async function fetchLatestVersion(
     }
 }
 
-function parseSemver(version: string): { main: number[]; prerelease: string | null } | null {
-    const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
-    if (!match) return null;
-
-    return {
-        main: [Number(match[1]), Number(match[2]), Number(match[3])],
-        prerelease: match[4] ?? null,
-    };
-}
-
 export function compareSemver(left: string, right: string): number {
-    const a = parseSemver(left);
-    const b = parseSemver(right);
+    const a = semver.parse(left.trim());
+    const b = semver.parse(right.trim());
     if (!a || !b) return left.localeCompare(right);
-
-    for (let i: number = 0; i < 3; i += 1) {
-        if (a.main[i] !== b.main[i]) return a.main[i] > b.main[i] ? 1 : -1;
-    }
-
-    if (a.prerelease === b.prerelease) return 0;
-    if (!a.prerelease) return 1;
-    if (!b.prerelease) return -1;
-    return a.prerelease.localeCompare(b.prerelease);
+    return semver.compare(a, b);
 }
 
 export function isNewerVersion(latestVersion: string, currentVersion: string | null): boolean {

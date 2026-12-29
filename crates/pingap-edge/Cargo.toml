@@ -43,6 +43,11 @@ tokio-postgres.workspace = true
 toml = "1.1"
 tracing.workspace = true
 url.workspace = true
+governor.workspace = true
+instant-acme.workspace = true
+ipnet.workspace = true
+percent-encoding.workspace = true
+subtle.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

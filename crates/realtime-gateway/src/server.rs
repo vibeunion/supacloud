@@ -1119,27 +1119,23 @@ mod tests {
     use crate::broadcast::TopicSubscriptionConfig;
     use crate::postgres::PostgresListenerManager;
     use crate::tenant::TenantRegistry;
-    use base64::Engine as _;
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-
     fn hs256_token(secret: &str, role: &str, subject: &str) -> String {
-        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(r#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
-            r#"{{"role":"{role}","sub":"{subject}","exp":{}}}"#,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                + 600
-        ));
-        let signing_input = format!("{header}.{payload}");
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(signing_input.as_bytes());
-        let signature =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-        format!("{signing_input}.{signature}")
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 600;
+        let claims = serde_json::json!({
+            "role": role,
+            "sub": subject,
+            "exp": exp,
+        });
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .expect("encode test HS256 JWT")
     }
 
     fn user_broadcast_push(

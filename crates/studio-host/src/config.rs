@@ -206,21 +206,9 @@ impl StudioHostConfig {
 
 fn read_env_file_var(path: &str, key: &str) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == key {
-                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-                if !val.is_empty() {
-                    return Some(val);
-                }
-            }
-        }
-    }
-    None
+    supacloud_fs_authority::tenant_env::parse_env_content(&content)
+        .remove(key)
+        .filter(|v| !v.is_empty())
 }
 
 /// Resolves the Studio `web-console` build directory in priority order:

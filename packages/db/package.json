@@ -92,8 +92,9 @@
     "typebox": "1.4.9"
   },
   "dependencies": {
-    "libpg-query": "18.1.5",
     "@supacloud/contracts": "file:../contracts",
+    "libpg-query": "18.1.5",
+    "pgsql-ast-parser": "^12.0.2",
     "typescript": "7.1.2"
   },
   "peerDependencies": {

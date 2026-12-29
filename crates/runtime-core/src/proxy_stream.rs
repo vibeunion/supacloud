@@ -16,9 +16,9 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -96,66 +96,174 @@ pub fn append_upstream_response_headers(src: &HeaderMap, dst: &mut HeaderMap) {
 }
 
 fn parse_forwarded_ip_token(raw: &str) -> Option<std::net::IpAddr> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
-        return Some(ip);
+        return Some(ip.to_canonical());
     }
     if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
-        return Some(sock.ip());
+        return Some(sock.ip().to_canonical());
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
         if let Some((ip_part, _)) = rest.split_once(']') {
             if let Ok(ip) = ip_part.parse::<std::net::IpAddr>() {
-                return Some(ip);
+                return Some(ip.to_canonical());
             }
         }
     }
     None
 }
 
-fn is_trusted_reverse_proxy_peer(peer_addr: Option<std::net::SocketAddr>) -> bool {
+fn parse_trusted_proxy_net_token(raw: &str) -> Option<ipnet::IpNet> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(net) = trimmed.parse::<ipnet::IpNet>() {
+        return Some(match net {
+            ipnet::IpNet::V4(v4) => ipnet::IpNet::V4(v4.trunc()),
+            ipnet::IpNet::V6(v6) => {
+                let canon = std::net::IpAddr::V6(v6.addr()).to_canonical();
+                match canon {
+                    std::net::IpAddr::V4(v4) if v6.prefix_len() >= 96 => {
+                        let v4_prefix = (v6.prefix_len() - 96).min(32);
+                        ipnet::Ipv4Net::new(v4, v4_prefix)
+                            .ok()
+                            .map(|n| ipnet::IpNet::V4(n.trunc()))
+                            .unwrap_or_else(|| ipnet::IpNet::V6(v6.trunc()))
+                    }
+                    _ => ipnet::IpNet::V6(v6.trunc()),
+                }
+            }
+        });
+    }
+    parse_forwarded_ip_token(trimmed).map(ipnet::IpNet::from)
+}
+
+struct CachedTrustedProxyNets {
+    raw_trusted: Option<String>,
+    raw_docker: Option<String>,
+    nets: Arc<Vec<ipnet::IpNet>>,
+}
+
+fn load_trusted_proxy_nets() -> Arc<Vec<ipnet::IpNet>> {
+    static CACHE: std::sync::OnceLock<parking_lot::RwLock<CachedTrustedProxyNets>> =
+        std::sync::OnceLock::new();
+
+    let raw_trusted = std::env::var("SUPACLOUD_TRUSTED_PROXY_IPS").ok();
+    let raw_docker = std::env::var("DOCKER_HOST_IP").ok();
+    let lock = CACHE.get_or_init(|| {
+        parking_lot::RwLock::new(CachedTrustedProxyNets {
+            raw_trusted: None,
+            raw_docker: None,
+            nets: Arc::new(Vec::new()),
+        })
+    });
+    {
+        let guard = lock.read();
+        if guard.raw_trusted == raw_trusted && guard.raw_docker == raw_docker {
+            return Arc::clone(&guard.nets);
+        }
+    }
+    let mut parsed = Vec::new();
+    for src in [&raw_trusted, &raw_docker].into_iter().flatten() {
+        for item in src.split(',') {
+            if let Some(net) = parse_trusted_proxy_net_token(item) {
+                parsed.push(net);
+            }
+        }
+    }
+    let nets = Arc::new(parsed);
+    let mut guard = lock.write();
+    guard.raw_trusted = raw_trusted;
+    guard.raw_docker = raw_docker;
+    guard.nets = Arc::clone(&nets);
+    nets
+}
+
+fn is_trusted_proxy_ip(ip: std::net::IpAddr, trusted_nets: &[ipnet::IpNet]) -> bool {
+    let canon = ip.to_canonical();
+    if canon.is_loopback() {
+        return true;
+    }
+    trusted_nets.iter().any(|net| net.contains(&canon))
+}
+
+fn is_trusted_reverse_proxy_peer_with_nets(
+    peer_addr: Option<std::net::SocketAddr>,
+    trusted_nets: &[ipnet::IpNet],
+) -> bool {
     let Some(sock) = peer_addr else {
         // In-process / UDS / local test harnesses omit TCP ConnectInfo.
         return true;
     };
-    let peer_ip = sock.ip();
-    if peer_ip.is_loopback() {
-        return true;
-    }
-    for env_key in ["SUPACLOUD_TRUSTED_PROXY_IPS", "DOCKER_HOST_IP"] {
-        if let Ok(raw) = std::env::var(env_key) {
-            for item in raw.split(',') {
-                if let Some(trusted_ip) = parse_forwarded_ip_token(item) {
-                    if trusted_ip == peer_ip {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    is_trusted_proxy_ip(sock.ip(), trusted_nets)
 }
 
 /// Resolves the canonical client IP string to forward to upstream daemons (such
 /// as GoTrue and Postrust) without trusting spoofed headers from untrusted peers.
 ///
 /// When the immediate peer socket is a trusted reverse proxy (loopback Pingap,
-/// UDS, or an explicitly configured `SUPACLOUD_TRUSTED_PROXY_IPS` / `DOCKER_HOST_IP`),
-/// validated `X-Real-IP` or left-most `X-Forwarded-For` values are preserved.
-/// Direct connections from untrusted remote peers ignore incoming forwarded headers
-/// and report the immediate socket IP.
+/// UDS, or an explicitly configured `SUPACLOUD_TRUSTED_PROXY_IPS` / `DOCKER_HOST_IP`
+/// IP or CIDR subnet), RFC 7239 `Forwarded` and all `X-Forwarded-For` header values
+/// are walked **right-to-left**, skipping trusted proxy hops so clients cannot spoof
+/// left-most XFF entries. IPv4-mapped IPv6 addresses are canonicalized to IPv4.
 pub fn resolve_trusted_forwarded_client_ip(
     headers: &HeaderMap,
     peer_addr: Option<std::net::SocketAddr>,
 ) -> String {
-    if !is_trusted_reverse_proxy_peer(peer_addr) {
+    let trusted_nets = load_trusted_proxy_nets();
+    if !is_trusted_reverse_proxy_peer_with_nets(peer_addr, &trusted_nets) {
         return peer_addr
-            .map(|s| s.ip().to_string())
+            .map(|s| s.ip().to_canonical().to_string())
             .unwrap_or_else(|| "127.0.0.1".to_owned());
     }
+
+    let mut fallback_trusted_hop: Option<std::net::IpAddr> = None;
+
+    // 1. RFC 7239 `Forwarded` headers (all header occurrences, walked right-to-left).
+    let mut forwarded_ips = Vec::new();
+    for val in headers.get_all("forwarded") {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        if let Ok(parsed) = raw.parse::<forwarded_header_value::ForwardedHeaderValue>() {
+            for stanza in parsed.iter() {
+                if let Some(ip) = stanza.forwarded_for_ip() {
+                    forwarded_ips.push(ip.to_canonical());
+                }
+            }
+        }
+    }
+    for &ip in forwarded_ips.iter().rev() {
+        if !is_trusted_proxy_ip(ip, &trusted_nets) {
+            return ip.to_string();
+        }
+        fallback_trusted_hop = Some(ip);
+    }
+
+    // 2. All `X-Forwarded-For` headers, walked right-to-left skipping trusted proxy hops.
+    let mut xff_ips = Vec::new();
+    for val in headers.get_all("x-forwarded-for") {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        for part in raw.split(',') {
+            if let Some(ip) = parse_forwarded_ip_token(part) {
+                xff_ips.push(ip);
+            }
+        }
+    }
+    for &ip in xff_ips.iter().rev() {
+        if !is_trusted_proxy_ip(ip, &trusted_nets) {
+            return ip.to_string();
+        }
+        fallback_trusted_hop = Some(ip);
+    }
+
+    // 3. `X-Real-IP` when no untrusted hop was present in `Forwarded` / `X-Forwarded-For`.
     if let Some(real_ip) = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
@@ -163,31 +271,44 @@ pub fn resolve_trusted_forwarded_client_ip(
     {
         return real_ip.to_string();
     }
-    if let Some(xff_raw) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        for part in xff_raw.split(',') {
-            if let Some(ip) = parse_forwarded_ip_token(part) {
-                return ip.to_string();
-            }
-        }
+
+    if let Some(ip) = fallback_trusted_hop {
+        return ip.to_string();
     }
+
     peer_addr
-        .map(|s| s.ip().to_string())
+        .map(|s| s.ip().to_canonical().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_owned())
 }
 
-/// Resolves `http` or `https` from `X-Forwarded-Proto` only when the immediate
-/// peer is a trusted reverse proxy.
+/// Resolves `http` or `https` from RFC 7239 `Forwarded` or `X-Forwarded-Proto`
+/// only when the immediate peer is a trusted reverse proxy.
 pub fn resolve_trusted_forwarded_proto(
     headers: &HeaderMap,
     peer_addr: Option<std::net::SocketAddr>,
 ) -> Option<&'static str> {
-    if !is_trusted_reverse_proxy_peer(peer_addr) {
+    let trusted_nets = load_trusted_proxy_nets();
+    if !is_trusted_reverse_proxy_peer_with_nets(peer_addr, &trusted_nets) {
         return None;
+    }
+    for val in headers.get_all("forwarded") {
+        if let Ok(raw) = val.to_str() {
+            if let Ok(parsed) = raw.parse::<forwarded_header_value::ForwardedHeaderValue>() {
+                for stanza in parsed.iter().rev() {
+                    if let Some(proto) = stanza.forwarded_proto {
+                        return Some(match proto {
+                            forwarded_header_value::Protocol::Https => "https",
+                            forwarded_header_value::Protocol::Http => "http",
+                        });
+                    }
+                }
+            }
+        }
     }
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
+        .and_then(|v| v.split(',').next_back())
         .map(str::trim)?;
     if proto.eq_ignore_ascii_case("https") {
         Some("https")
@@ -197,8 +318,6 @@ pub fn resolve_trusted_forwarded_proto(
         None
     }
 }
-
-static SPOOL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn sanitize_spool_prefix(prefix: &str) -> String {
     let cleaned: String = prefix
@@ -213,113 +332,113 @@ fn sanitize_spool_prefix(prefix: &str) -> String {
     }
 }
 
-fn unique_spool_name(prefix: &str, attempt: u32) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|dur| dur.as_nanos())
-        .unwrap_or(0);
-    let sequence = SPOOL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    format!("{prefix}-{pid}-{nanos:x}-{sequence:x}-{attempt}")
+fn ensure_non_symlink_spool_dir(dir: &Path) -> io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing symlink spool directory '{}'", dir.display()),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("spool directory '{}' is not a directory", dir.display()),
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut db = std::fs::DirBuilder::new();
+        db.recursive(true).mode(0o700);
+        db.create(dir)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
 }
 
-/// RAII guard for a unique temporary spool file on disk.
+/// RAII guard for a unique `0o600` temporary spool file on disk backed by [`tempfile`].
 ///
 /// If the guard is dropped without calling [`TempSpoolFile::persist`] or
 /// [`TempSpoolFile::disarm`] (for example because a request future is
-/// cancelled, times out, or fails halfway through a TUS upload), `Drop`
-/// removes the backing file silently. This prevents orphaned large uploads
-/// from accumulating in the spool directory.
+/// cancelled, times out, or fails halfway through an upload), `Drop`
+/// removes the backing file automatically via [`tempfile::TempPath`].
 #[derive(Debug)]
 pub struct TempSpoolFile {
-    path: PathBuf,
-    armed: bool,
+    temp_path: Option<tempfile::TempPath>,
+    persisted_path: PathBuf,
 }
 
 impl TempSpoolFile {
-    /// Creates a unique empty spool file synchronously under `dir`.
+    /// Creates a unique empty `0o600` spool file synchronously under `dir`.
     pub fn create_sync(dir: impl AsRef<Path>, prefix: &str) -> io::Result<Self> {
         let dir = dir.as_ref();
-        std::fs::create_dir_all(dir)?;
-        let prefix = sanitize_spool_prefix(prefix);
-        for attempt in 0..128 {
-            let path = dir.join(unique_spool_name(&prefix, attempt));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => {
-                    return Ok(Self { path, armed: true });
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
+        ensure_non_symlink_spool_dir(dir)?;
+        let prefix = format!("{}-", sanitize_spool_prefix(prefix));
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix).suffix(".spool");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o600));
         }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "failed to allocate a unique temporary spool file",
-        ))
+        let named = builder.tempfile_in(dir)?;
+        let temp_path = named.into_temp_path();
+        let persisted_path = temp_path.to_path_buf();
+        Ok(Self {
+            temp_path: Some(temp_path),
+            persisted_path,
+        })
     }
 
-    /// Creates a unique empty spool file asynchronously under `dir`.
+    /// Creates a unique empty `0o600` spool file asynchronously under `dir`.
     pub async fn create_async(dir: impl AsRef<Path>, prefix: &str) -> io::Result<Self> {
-        let dir = dir.as_ref();
-        tokio::fs::create_dir_all(dir).await?;
-        let prefix = sanitize_spool_prefix(prefix);
-        for attempt in 0..128 {
-            let path = dir.join(unique_spool_name(&prefix, attempt));
-            match tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await
-            {
-                Ok(_) => {
-                    return Ok(Self { path, armed: true });
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "failed to allocate a unique temporary spool file",
-        ))
+        let dir_buf = dir.as_ref().to_path_buf();
+        let prefix_owned = prefix.to_owned();
+        tokio::task::spawn_blocking(move || Self::create_sync(&dir_buf, &prefix_owned))
+            .await
+            .map_err(|err| io::Error::other(format!("spool allocation task failed: {err}")))?
     }
 
     /// Returns the spool file path.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.temp_path
+            .as_deref()
+            .unwrap_or(self.persisted_path.as_path())
     }
 
     /// Returns whether automatic cleanup on drop is still armed.
     pub fn is_armed(&self) -> bool {
-        self.armed
+        self.temp_path.is_some()
     }
 
     /// Truncates and writes `bytes` synchronously.
     pub fn write_all_sync(&self, bytes: &[u8]) -> io::Result<()> {
-        std::fs::write(&self.path, bytes)
+        std::fs::write(self.path(), bytes)
     }
 
     /// Appends `bytes` synchronously.
     pub fn append_sync(&self, bytes: &[u8]) -> io::Result<()> {
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().append(true).open(&self.path)?;
+        let mut file = std::fs::OpenOptions::new().append(true).open(self.path())?;
         file.write_all(bytes)
     }
 
     /// Truncates and writes `bytes` asynchronously.
     pub async fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
-        tokio::fs::write(&self.path, bytes).await
+        tokio::fs::write(self.path(), bytes).await
     }
 
     /// Appends `bytes` asynchronously, suitable for resumable chunk uploads.
     pub async fn append(&self, bytes: &[u8]) -> io::Result<()> {
         let mut file = tokio::fs::OpenOptions::new()
             .append(true)
-            .open(&self.path)
+            .open(self.path())
             .await?;
         file.write_all(bytes).await?;
         file.flush().await
@@ -327,22 +446,17 @@ impl TempSpoolFile {
 
     /// Disarms cleanup and returns the path so the caller becomes the owner.
     pub fn persist(mut self) -> PathBuf {
-        self.armed = false;
-        self.path.clone()
+        if let Some(tp) = self.temp_path.take() {
+            tp.keep().unwrap_or_else(|err| err.path.to_path_buf())
+        } else {
+            self.persisted_path
+        }
     }
 
     /// Alias of [`TempSpoolFile::persist`] for call sites that hand the file to
     /// an external consumer instead of keeping it.
     pub fn disarm(self) -> PathBuf {
         self.persist()
-    }
-}
-
-impl Drop for TempSpoolFile {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -754,5 +868,69 @@ mod tests {
             resolve_trusted_forwarded_client_ip(&xff_only, loopback_peer),
             "2001:db8::9"
         );
+    }
+
+    #[test]
+    fn walks_xff_and_rfc7239_forwarded_right_to_left_canonicalizes_v4_mapped_and_enforces_0600_spool(
+    ) {
+        let loopback_peer = Some(
+            "[::ffff:127.0.0.1]:8080"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        );
+
+        // Right-to-left XFF walk skips trusted loopback and stops at real client (203.0.113.50),
+        // ignoring attacker-spoofed left-most entry (198.51.100.1) across multiple XFF headers.
+        let mut multi_xff = HeaderMap::new();
+        multi_xff.append("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        multi_xff.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:203.0.113.50, 127.0.0.1"),
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_client_ip(&multi_xff, loopback_peer),
+            "203.0.113.50"
+        );
+
+        // RFC 7239 Forwarded header right-to-left walk & proto extraction
+        let mut rfc7239 = HeaderMap::new();
+        rfc7239.insert(
+            "forwarded",
+            HeaderValue::from_static(
+                "for=198.51.100.77, for=\"[2001:db8::42]:443\";proto=https, for=127.0.0.1",
+            ),
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_client_ip(&rfc7239, loopback_peer),
+            "2001:db8::42"
+        );
+        assert_eq!(
+            resolve_trusted_forwarded_proto(&rfc7239, loopback_peer),
+            Some("https")
+        );
+
+        // CIDR subnet parsing helper
+        let cidr = parse_trusted_proxy_net_token("172.16.0.0/12").expect("CIDR subnet parses");
+        assert!(is_trusted_proxy_ip("172.18.0.2".parse().unwrap(), &[cidr]));
+        assert!(!is_trusted_proxy_ip(
+            "203.0.113.1".parse().unwrap(),
+            &[cidr]
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let spool = TempSpoolFile::create_sync(tmp.path().join("spool"), "upload").unwrap();
+            let mode = std::fs::metadata(spool.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "spool file must strictly have 0o600 permissions"
+            );
+        }
     }
 }

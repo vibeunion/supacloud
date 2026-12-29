@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import {
   RELEASE_CHECKSUMS_NAME,
   RELEASE_MANIFEST_NAME,
@@ -157,23 +158,60 @@ export function writeReleaseManifestFile(opts: GenerateReleaseManifestOptions): 
   return outputPath;
 }
 
-function requireArg(args: readonly string[], flag: string): string {
-  const idx = args.indexOf(flag);
-  const val = idx >= 0 ? args[idx + 1] : undefined;
-  if (!val || val.startsWith("--")) {
-    throw new Error(`Missing required argument ${flag}`);
+const REQUIRED_RELEASE_FLAGS = [
+  "--component",
+  "--package-json",
+  "--assets-dir",
+  "--tag",
+  "--source-commit",
+] as const;
+
+export function parseReleaseManifestCliArgs(
+  args: readonly string[],
+): Omit<GenerateReleaseManifestOptions, "gitWorkdir"> {
+  const { tokens } = parseArgs({
+    args: [...args],
+    tokens: true,
+    strict: false,
+    options: {
+      component: { type: "string" },
+      "package-json": { type: "string" },
+      "assets-dir": { type: "string" },
+      tag: { type: "string" },
+      "source-commit": { type: "string" },
+    },
+  });
+
+  const values: Record<string, string | undefined> = {};
+  for (const token of tokens) {
+    if (token.kind === "option-terminator") break;
+    if (token.kind !== "option") continue;
+    const flag = `--${token.name}`;
+    if ((REQUIRED_RELEASE_FLAGS as readonly string[]).includes(flag)) {
+      if (typeof token.value !== "string" || token.value.length === 0 || token.value.startsWith("--")) {
+        throw new Error(`Missing required argument ${flag}`);
+      }
+      values[flag] = token.value;
+    }
   }
-  return val;
+
+  for (const flag of REQUIRED_RELEASE_FLAGS) {
+    const val = values[flag];
+    if (!val || val.startsWith("--")) {
+      throw new Error(`Missing required argument ${flag}`);
+    }
+  }
+
+  return {
+    component: parseReleaseComponent(values["--component"]!),
+    packageJsonPath: resolve(values["--package-json"]!),
+    assetsDir: resolve(values["--assets-dir"]!),
+    tag: values["--tag"]!,
+    sourceCommit: values["--source-commit"]!,
+  };
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const out = writeReleaseManifestFile({
-    component: parseReleaseComponent(requireArg(args, "--component")),
-    packageJsonPath: resolve(requireArg(args, "--package-json")),
-    assetsDir: resolve(requireArg(args, "--assets-dir")),
-    tag: requireArg(args, "--tag"),
-    sourceCommit: requireArg(args, "--source-commit"),
-  });
+  const out = writeReleaseManifestFile(parseReleaseManifestCliArgs(process.argv.slice(2)));
   console.log(out);
 }

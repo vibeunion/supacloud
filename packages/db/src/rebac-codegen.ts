@@ -31,6 +31,7 @@ import {
 } from "@supauth/authorization-postgres";
 import type { DataPlaneDdlArtifact } from "./data-plane-codegen";
 import { PolicyRlsError } from "./policy-rls";
+import { parseZModelIr } from "./zmodel-ir";
 
 export type RebacDenyReason =
   | "granted"
@@ -3127,118 +3128,60 @@ interface ParsedZModelRebacModel {
 }
 
 function parseModelsForRebac(zmodelSource: string): readonly ParsedZModelRebacModel[] {
-  const clean = zmodelSource
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^/])\/\/(?!\/)[^\n]*/gm, "$1");
+  const ir = parseZModelIr(zmodelSource);
   const models: ParsedZModelRebacModel[] = [];
-  const modelRe = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
 
-  for (const match of clean.matchAll(modelRe)) {
-    const modelName = match[1]!;
-    const openBrace = match.index + match[0].length - 1;
-    let depth = 0;
-    let closeBrace = -1;
-    let quote: '"' | "'" | undefined;
-    for (let i = openBrace; i < clean.length; i += 1) {
-      const ch = clean[i]!;
-      if (quote) {
-        if (ch === "\\" && i + 1 < clean.length) {
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = undefined;
-        continue;
+  for (const m of ir.models) {
+    let pkField: string | undefined;
+    const fieldToColumn = new Map<string, string>();
+    const fieldIsUuid = new Map<string, boolean>();
+
+    for (const f of m.fields) {
+      const hasRelationAttr = (f.attributes ?? []).some((a) => a.name === "relation");
+      const isModelRelation = hasRelationAttr || ir.modelsByName.has(f.typeName);
+      if (f.isIgnored || isModelRelation) continue;
+      fieldToColumn.set(f.name, f.column);
+      if (f.isDbUuid) {
+        fieldIsUuid.set(f.name, true);
       }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        continue;
+      if (f.isId) {
+        pkField = f.name;
       }
-      if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          closeBrace = i;
+    }
+
+    if (!pkField && m.pkColumns.length > 0) {
+      for (const [fName, cName] of fieldToColumn.entries()) {
+        if (cName === m.pkColumns[0]) {
+          pkField = fName;
           break;
         }
       }
     }
-    if (closeBrace < 0) continue;
-    const body = clean.slice(openBrace + 1, closeBrace);
 
-    let schema = "public";
-    let table = modelName;
-    let ignored = false;
-    let pkField = "id";
-    let pkIsUuid = false;
-    const fieldToColumn = new Map<string, string>();
-    const fieldIsUuid = new Map<string, boolean>();
-    const metas = new Map<string, string[]>();
-
-    for (const rawLine of body.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("///")) continue;
-      if (/^@@ignore\b/.test(line)) {
-        ignored = true;
-        continue;
-      }
-      const schemaMatch = /^@@schema\(\s*"([^"]+)"\s*\)/.exec(line);
-      if (schemaMatch) {
-        schema = schemaMatch[1]!;
-        continue;
-      }
-      const mapMatch = /^@@map\(\s*"([^"]+)"\s*\)/.exec(line);
-      if (mapMatch) {
-        table = mapMatch[1]!;
-        continue;
-      }
-      const metaMatch = /^@@meta\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)/.exec(line);
-      if (metaMatch) {
-        const k = metaMatch[1]!;
-        const v = metaMatch[2]!.replace(/\\(["\\])/g, "$1");
-        const arr = metas.get(k) ?? [];
-        arr.push(v);
-        metas.set(k, arr);
-        continue;
-      }
-      if (line.startsWith("@@")) continue;
-      const fieldMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\]|\?)?(?:\s+(.*))?$/.exec(line);
-      if (!fieldMatch) continue;
-      const fName = fieldMatch[1]!;
-      const attrs = fieldMatch[4] ?? "";
-      if (/@ignore\b/.test(attrs) || /@relation\b/.test(attrs)) continue;
-      const colMap = /@map\(\s*"([^"]+)"\s*\)/.exec(attrs);
-      const colName = colMap?.[1] ?? fName;
-      fieldToColumn.set(fName, colName);
-      if (/@db\.Uuid\b/i.test(attrs)) {
-        fieldIsUuid.set(fName, true);
-      }
-      if (/@id\b/.test(attrs)) {
-        pkField = fName;
-      }
-    }
-
-    pkIsUuid = fieldIsUuid.get(pkField) === true;
-    const pkColumn = fieldToColumn.get(pkField) ?? "id";
+    const effectivePkField = pkField ?? "id";
+    const pkIsUuid = fieldIsUuid.get(effectivePkField) === true;
+    const pkColumn = fieldToColumn.get(effectivePkField) ?? m.pkColumns[0] ?? "id";
+    const columnValues = [...fieldToColumn.values()];
     const tenantColumn =
       fieldToColumn.get("tenantId")
       ?? fieldToColumn.get("tenantKey")
-      ?? ([...fieldToColumn.values()].includes("tenant_id")
+      ?? (columnValues.includes("tenant_id")
         ? "tenant_id"
-        : [...fieldToColumn.values()].includes("tenant_key")
+        : columnValues.includes("tenant_key")
           ? "tenant_key"
           : "tenant_id");
 
     models.push({
-      modelName,
-      schema,
-      table,
-      ignored,
+      modelName: m.modelName,
+      schema: m.schema,
+      table: m.table,
+      ignored: m.ignored,
       pkColumn,
       pkType: pkIsUuid ? "uuid" : "text",
       tenantColumn,
       fieldToColumn,
       fieldIsUuid,
-      metas,
+      metas: m.metas,
     });
   }
 

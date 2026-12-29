@@ -52,8 +52,11 @@ describe("jsonc parser", () => {
         });
     });
 
-    test("throws on unterminated block comment or malformed JSON", () => {
+    test("throws on unterminated block comment, empty input, or malformed JSON", () => {
         expect(() => stripJsonCommentsAndTrailingCommas("{ /* unterminated")).toThrow("Unterminated block comment");
+        expect(() => parseJsonc("{ /* unterminated")).toThrow("Unterminated block comment");
+        expect(() => parseJsonc("")).toThrow();
+        expect(() => parseJsonc("   // comment only\n")).toThrow();
         expect(() => parseJsonc("{ invalid: true }")).toThrow();
     });
 
@@ -79,6 +82,39 @@ describe("jsonc parser", () => {
         expect(parseJsonc(updated)).toEqual({
             default_environment: "production",
             project_ref: "proj_1",
+        });
+    });
+
+    test("updateTopLevelJsoncStringField updates or inserts top-level project_ref without touching nested context.project_ref", () => {
+        const withNestedOnly = `{
+  // Nested context must stay intact
+  "context": {
+    "project_ref": "nested-keep"
+  }
+}\n`;
+        const insertedTopLevel = updateTopLevelJsoncStringField(withNestedOnly, "project_ref", "top-inserted");
+        expect(insertedTopLevel).toContain("// Nested context must stay intact");
+        expect(parseJsonc(insertedTopLevel)).toEqual({
+            context: {
+                project_ref: "nested-keep",
+            },
+            project_ref: "top-inserted",
+        });
+
+        const withBoth = `{
+  // Nested and top-level refs
+  "context": {
+    "project_ref": "nested-keep"
+  },
+  "project_ref": "top-old"
+}\n`;
+        const updatedTopLevel = updateTopLevelJsoncStringField(withBoth, "project_ref", "top-updated");
+        expect(updatedTopLevel).toContain("// Nested and top-level refs");
+        expect(parseJsonc(updatedTopLevel)).toEqual({
+            context: {
+                project_ref: "nested-keep",
+            },
+            project_ref: "top-updated",
         });
     });
 

@@ -193,9 +193,200 @@ pub async fn store_uploaded_file_from_disk(
     }))
 }
 
-/// Streams an incoming HTTP upload body to a temporary spool file (constant O(1) RAM) guarded
-/// by `TempSpoolFile` so client disconnects automatically unlink partial uploads, strips
-/// `multipart/form-data` envelope when sent by `supabase-js` `FormData`, and stores it.
+/// Streams an incoming HTTP upload body to a `0o600` temporary spool file (constant O(1) RAM)
+/// guarded by [`supacloud_runtime_core::proxy_stream::TempSpoolFile`], streaming
+/// `multipart/form-data` fields directly through [`multer::Multipart`] for any upload size
+/// up to `max_bytes` (eliminating the >64 MiB raw boundary corruption bug).
+pub(super) async fn spool_uploaded_body_to_path(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: u64,
+    spool_path: &StdPath,
+) -> Result<(String, String), Response> {
+    let raw_ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let mut cache_control = headers
+        .get(axum::http::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(supacloud_dataplane_core::storage_helpers::parse_cache_control_seconds_or_raw)
+        .unwrap_or_else(|| "3600".to_owned());
+
+    let mut effective_ct = raw_ct.clone();
+    if raw_ct
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        let boundary =
+            supacloud_dataplane_core::storage_helpers::extract_multipart_boundary(&raw_ct)
+                .ok_or_else(|| {
+                    storage_err(
+                        StatusCode::BAD_REQUEST,
+                        "InvalidMultipart",
+                        "Invalid multipart/form-data boundary",
+                    )
+                })?;
+
+        let wire_limit = max_bytes.saturating_add(1024 * 1024);
+        let wire_seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let wire_exceeded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wire_seen_stream = Arc::clone(&wire_seen);
+        let wire_exceeded_stream = Arc::clone(&wire_exceeded);
+
+        let guarded_stream = body.into_data_stream().map(move |item| match item {
+            Ok(chunk) => {
+                let prev = wire_seen_stream
+                    .fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                if prev.saturating_add(chunk.len() as u64) > wire_limit {
+                    wire_exceeded_stream.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "The object exceeded the maximum allowed size",
+                    ))
+                } else {
+                    Ok(chunk)
+                }
+            }
+            Err(e) => Err(std::io::Error::other(e.to_string())),
+        });
+
+        let mut multipart = multer::Multipart::new(guarded_stream, boundary);
+        let mut wrote_file = false;
+
+        while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+            if wire_exceeded.load(std::sync::atomic::Ordering::Relaxed) {
+                storage_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "EntityTooLarge",
+                    "The object exceeded the maximum allowed size",
+                )
+            } else {
+                storage_err(StatusCode::BAD_REQUEST, "InvalidMultipart", e.to_string())
+            }
+        })? {
+            let field_name = field.name().unwrap_or("").to_owned();
+            let has_filename = field.file_name().is_some();
+            let part_ct = field.content_type().map(|m| m.to_string());
+
+            if field_name == "cacheControl" {
+                let mut cc_buf = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|e| {
+                    storage_err(StatusCode::BAD_REQUEST, "InvalidMultipart", e.to_string())
+                })? {
+                    if cc_buf.len().saturating_add(chunk.len()) <= 4096 {
+                        cc_buf.extend_from_slice(&chunk);
+                    }
+                }
+                let val = String::from_utf8_lossy(&cc_buf).trim().to_owned();
+                if !val.is_empty() {
+                    cache_control =
+                        supacloud_dataplane_core::storage_helpers::parse_cache_control_seconds_or_raw(&val)
+                            .unwrap_or(val);
+                }
+            } else if (has_filename || field_name.is_empty() || field_name == "file")
+                && (!wrote_file || has_filename)
+            {
+                let mut file = tokio::fs::File::create(spool_path).await.map_err(|e| {
+                    storage_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "SpoolError",
+                        e.to_string(),
+                    )
+                })?;
+                let mut file_bytes = 0u64;
+                while let Some(chunk) = field.chunk().await.map_err(|e| {
+                    if wire_exceeded.load(std::sync::atomic::Ordering::Relaxed) {
+                        storage_err(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "EntityTooLarge",
+                            "The object exceeded the maximum allowed size",
+                        )
+                    } else {
+                        storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string())
+                    }
+                })? {
+                    file_bytes = file_bytes.saturating_add(chunk.len() as u64);
+                    if file_bytes > max_bytes {
+                        return Err(storage_err(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "EntityTooLarge",
+                            "The object exceeded the maximum allowed size",
+                        ));
+                    }
+                    file.write_all(&chunk).await.map_err(|e| {
+                        storage_err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "SpoolWriteError",
+                            e.to_string(),
+                        )
+                    })?;
+                }
+                file.flush().await.map_err(|e| {
+                    storage_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "SpoolWriteError",
+                        e.to_string(),
+                    )
+                })?;
+                drop(file);
+                effective_ct = part_ct.unwrap_or_else(|| "application/octet-stream".to_owned());
+                wrote_file = true;
+            }
+        }
+
+        if !wrote_file {
+            return Err(storage_err(
+                StatusCode::BAD_REQUEST,
+                "InvalidMultipart",
+                "Multipart upload does not contain a file payload",
+            ));
+        }
+    } else {
+        let mut file = tokio::fs::File::create(spool_path).await.map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolError",
+                e.to_string(),
+            )
+        })?;
+        let mut total = 0u64;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| {
+                storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string())
+            })?;
+            total = total.saturating_add(chunk.len() as u64);
+            if total > max_bytes {
+                return Err(storage_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "EntityTooLarge",
+                    "The object exceeded the maximum allowed size",
+                ));
+            }
+            file.write_all(&chunk).await.map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolWriteError",
+                    e.to_string(),
+                )
+            })?;
+        }
+        file.flush().await.map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolWriteError",
+                e.to_string(),
+            )
+        })?;
+        drop(file);
+    }
+
+    Ok((effective_ct, cache_control))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn store_uploaded_stream(
     state: &DataGatewayState,
@@ -209,88 +400,20 @@ pub async fn store_uploaded_stream(
     upsert: bool,
 ) -> Result<Value, Response> {
     let _ = validate_bucket_and_key(bucket, Some(object_key))?;
-    let raw_ct = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_owned();
-    let mut cache_control = headers
-        .get(axum::http::header::CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("max-age=").or(Some(s)))
-        .unwrap_or("3600")
-        .to_owned();
-
     let spool_dir = std::env::temp_dir().join("supacloud-upload-spool");
-    let _ = tokio::fs::create_dir_all(&spool_dir).await;
-    let spool_path = spool_dir.join(format!("{}.upload", Uuid::new_v4()));
-    let spool_guard = TempSpoolFile(spool_path.clone());
-
-    let mut file = tokio::fs::File::create(&spool_guard.0).await.map_err(|e| {
-        storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SpoolError",
-            e.to_string(),
-        )
-    })?;
-    let mut total = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res
-            .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string()))?;
-        total = total.saturating_add(chunk.len() as u64);
-        if total > max_bytes {
-            return Err(storage_err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "EntityTooLarge",
-                "The object exceeded the maximum allowed size",
-            ));
-        }
-        file.write_all(&chunk).await.map_err(|e| {
-            storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolWriteError",
-                e.to_string(),
-            )
-        })?;
-    }
-    file.flush().await.map_err(|e| {
-        storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SpoolWriteError",
-            e.to_string(),
-        )
-    })?;
-    drop(file);
-
-    let mut effective_ct = raw_ct.clone();
-    if raw_ct
-        .to_ascii_lowercase()
-        .starts_with("multipart/form-data")
-        && total <= 64 * 1024 * 1024
-    {
-        if let Ok(raw_bytes) = tokio::fs::read(&spool_guard.0).await {
-            if let Some((extracted_bytes, part_ct, part_cc)) =
-                supacloud_dataplane_core::storage_helpers::unpack_multipart_upload(
-                    &raw_ct, &raw_bytes,
+    let spool_guard =
+        supacloud_runtime_core::proxy_stream::TempSpoolFile::create_async(&spool_dir, "upload")
+            .await
+            .map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolError",
+                    e.to_string(),
                 )
-            {
-                effective_ct = part_ct;
-                if let Some(cc) = part_cc {
-                    cache_control = cc;
-                }
-                tokio::fs::write(&spool_guard.0, &extracted_bytes)
-                    .await
-                    .map_err(|e| {
-                        storage_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "SpoolWriteError",
-                            e.to_string(),
-                        )
-                    })?;
-            }
-        }
-    }
+            })?;
+
+    let (effective_ct, cache_control) =
+        spool_uploaded_body_to_path(headers, body, max_bytes, spool_guard.path()).await?;
 
     store_uploaded_file_from_disk(
         state,
@@ -299,10 +422,65 @@ pub async fn store_uploaded_stream(
         headers,
         bucket,
         object_key,
-        &spool_guard.0,
+        spool_guard.path(),
         &effective_ct,
         &cache_control,
         upsert,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn streams_over_64mib_multipart_upload_to_0600_spool_without_boundary_corruption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spool =
+            supacloud_runtime_core::proxy_stream::TempSpoolFile::create_async(tmp.path(), "upload")
+                .await
+                .unwrap();
+
+        let total_payload_bytes: usize = 65 * 1024 * 1024; // 65 MiB (> 64 MiB threshold)
+        let chunk_size: usize = 1024 * 1024; // 1 MiB chunks
+        let chunk_count = total_payload_bytes / chunk_size;
+        let payload_chunk = Bytes::from(vec![b'Z'; chunk_size]);
+
+        let prefix = Bytes::from_static(
+            b"--supabound\r\nContent-Disposition: form-data; name=\"cacheControl\"\r\n\r\npublic, max-age=7200\r\n--supabound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.bin\"\r\nContent-Type: application/x-large-bin\r\n\r\n",
+        );
+        let suffix = Bytes::from_static(b"\r\n--supabound--\r\n");
+
+        let mut chunks: Vec<Result<Bytes, std::io::Error>> = Vec::with_capacity(chunk_count + 2);
+        chunks.push(Ok(prefix));
+        for _ in 0..chunk_count {
+            chunks.push(Ok(payload_chunk.clone()));
+        }
+        chunks.push(Ok(suffix));
+
+        let body = Body::from_stream(futures_util::stream::iter(chunks));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("multipart/form-data; boundary=supabound"),
+        );
+
+        let (ct, cc) = spool_uploaded_body_to_path(&headers, body, 80 * 1024 * 1024, spool.path())
+            .await
+            .expect("65 MiB streaming multipart must succeed");
+
+        assert_eq!(ct, "application/x-large-bin");
+        assert_eq!(cc, "7200");
+        let meta = tokio::fs::metadata(spool.path()).await.unwrap();
+        assert_eq!(meta.len(), total_payload_bytes as u64);
+
+        let mut f = tokio::fs::File::open(spool.path()).await.unwrap();
+        let mut head = [0u8; 16];
+        f.read_exact(&mut head).await.unwrap();
+        assert_eq!(
+            &head, &[b'Z'; 16],
+            "raw --boundary header must not leak into stored file"
+        );
+    }
 }

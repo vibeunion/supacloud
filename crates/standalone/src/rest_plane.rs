@@ -210,7 +210,12 @@ pub async fn reload_rest_catalog(
 }
 
 fn quote_ident(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
+    debug_assert!(
+        !s.contains('\0'),
+        "PostgreSQL identifier must not contain NUL"
+    );
+    let sanitized = s.replace('\0', "");
+    sqlparser::ast::Ident::with_quote('"', sanitized).to_string()
 }
 
 fn verify_rest_principal(
@@ -222,25 +227,62 @@ fn verify_rest_principal(
     resolve_standalone_credential(raw.as_deref(), secrets)
 }
 
+pub fn rest_cors_layer() -> tower_http::cors::CorsLayer {
+    use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ETAG, LINK, RANGE};
+    use axum::http::HeaderName;
+    use tower_http::cors::{Any, CorsLayer};
+
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers([
+            AUTHORIZATION,
+            HeaderName::from_static("apikey"),
+            CONTENT_TYPE,
+            HeaderName::from_static("prefer"),
+            ACCEPT,
+            HeaderName::from_static("accept-profile"),
+            HeaderName::from_static("content-profile"),
+            RANGE,
+            HeaderName::from_static("x-client-info"),
+            HeaderName::from_static("x-supabase-api-version"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("content-range"),
+            HeaderName::from_static("range-unit"),
+            HeaderName::from_static("content-profile"),
+            ETAG,
+            LINK,
+            HeaderName::from_static("preference-applied"),
+            HeaderName::from_static("x-supabase-api-version"),
+        ])
+}
+
 fn with_cors(mut resp: Response) -> Response {
     let h = resp.headers_mut();
-    h.insert("access-control-allow-origin", HeaderValue::from_static("*"));
-    h.insert(
-        "access-control-allow-methods",
-        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"),
-    );
-    h.insert(
-        "access-control-allow-headers",
+    h.entry("access-control-allow-origin")
+        .or_insert_with(|| HeaderValue::from_static("*"));
+    h.entry("access-control-allow-methods").or_insert_with(|| {
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
+    });
+    h.entry("access-control-allow-headers").or_insert_with(|| {
         HeaderValue::from_static(
             "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, range, x-client-info, x-supabase-api-version",
-        ),
-    );
-    h.insert(
-        "access-control-expose-headers",
+        )
+    });
+    h.entry("access-control-expose-headers").or_insert_with(|| {
         HeaderValue::from_static(
             "content-range, range-unit, content-profile, etag, link, preference-applied, x-supabase-api-version",
-        ),
-    );
+        )
+    });
     h.entry("x-supabase-api-version")
         .or_insert_with(|| HeaderValue::from_static("2024-01-01"));
     resp
@@ -1460,5 +1502,6 @@ pub fn build_rest_plane_router(state: Arc<RestPlaneState>) -> Router {
         .route("/rest/v1/rpc/{fn_name}", any(handle_rpc))
         .route("/rest/v1/{table}", any(handle_table))
         .route("/graphql/v1", post(handle_graphql).options(handle_graphql))
+        .layer(rest_cors_layer())
         .with_state(state)
 }

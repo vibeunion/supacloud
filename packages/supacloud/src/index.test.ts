@@ -8,15 +8,28 @@ import {
     buildHelp,
     buildLatestMetadataUrl,
     checkUpdate,
+    compareSemver,
     createLaunchPlan,
     fetchLatestVersion,
     isAutoUpdateDisabled,
     isAutoUpdateEnabled,
     isMainModule,
+    isNewerVersion,
     resolveSubpackageEntry,
 } from "./index";
 
 describe("supacloud dispatcher", () => {
+    test("compareSemver orders numeric prereleases accurately and handles +build metadata", () => {
+        expect(compareSemver("0.8.0-rc.10", "0.8.0-rc.2")).toBeGreaterThan(0);
+        expect(compareSemver("0.8.0-rc.2", "0.8.0-rc.10")).toBeLessThan(0);
+        expect(isNewerVersion("0.8.0-rc.10", "0.8.0-rc.2")).toBe(true);
+        expect(isNewerVersion("0.8.0-rc.2", "0.8.0-rc.10")).toBe(false);
+        expect(compareSemver("0.8.0+build.100", "0.8.0+build.200")).toBe(0);
+        expect(compareSemver("v0.8.1+sha.abc123", "0.8.0+sha.def456")).toBeGreaterThan(0);
+        expect(compareSemver("0.8.0", "0.8.0-rc.10+build.1")).toBeGreaterThan(0);
+        expect(compareSemver("non-semver-b", "non-semver-a")).toBeGreaterThan(0);
+    });
+
     test("publishes only the collision-free supacloudctl executable", () => {
         const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
         expect(packageJson.bin).toEqual({ supacloudctl: "dist/index.js" });

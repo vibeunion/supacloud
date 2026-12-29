@@ -151,4 +151,48 @@ describe("@supacloud/delivery/release-manifest", () => {
       }),
     ).toThrow("Release manifest identity is invalid");
   });
+
+  test("parseReleaseManifestCliArgs supports --flag value, --flag=value, -- delimiter, and required flag errors", async () => {
+    const { parseReleaseManifestCliArgs } = await import("../scripts/generate-release-manifest");
+    const sha = "6f28e62d50000000000000000000000000000000";
+
+    const parsed = parseReleaseManifestCliArgs([
+      "--component=web-console",
+      "--package-json",
+      "/tmp/pkg/package.json",
+      "--assets-dir=/tmp/assets",
+      "--tag",
+      "web-console-v1.2.3",
+      `--source-commit=${sha}`,
+    ]);
+    expect(parsed).toEqual({
+      component: "web-console",
+      packageJsonPath: "/tmp/pkg/package.json",
+      assetsDir: "/tmp/assets",
+      tag: "web-console-v1.2.3",
+      sourceCommit: sha,
+    });
+
+    expect(() =>
+      parseReleaseManifestCliArgs([
+        "--component=web-console",
+        "--package-json=/tmp/pkg/package.json",
+        "--assets-dir=/tmp/assets",
+        "--tag",
+        "--source-commit",
+        sha,
+      ]),
+    ).toThrow("Missing required argument --tag");
+
+    expect(() =>
+      parseReleaseManifestCliArgs([
+        "--component=web-console",
+        "--package-json=/tmp/pkg/package.json",
+        "--assets-dir=/tmp/assets",
+        "--tag=web-console-v1.2.3",
+        "--",
+        `--source-commit=${sha}`,
+      ]),
+    ).toThrow("Missing required argument --source-commit");
+  });
 });

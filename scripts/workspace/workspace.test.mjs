@@ -118,10 +118,11 @@ test('graph report lists every package and an uncached acceptance project', (t) 
 });
 
 test('CLI rejects typos, duplicate flags, missing values and cross-command flags', () => {
-  for (const args of [[], ['unknown'], ['graph', '--base', 'main'], ['affected', '--base'], ['affected', '--base', 'a', '--base', 'b']]) {
+  for (const args of [[], ['unknown'], ['graph', '--base', 'main'], ['affected', '--base'], ['affected', '--base', 'a', '--base', 'b'], ['affected', '--base=']]) {
     assert.throws(() => parseArgs(args));
   }
   assert.deepEqual(parseArgs(['build', '--project', 'app']).options, { '--project': 'app' });
+  assert.deepEqual(parseArgs(['build', '--project=app']).options, { '--project': 'app' });
 });
 
 test('Git baseline errors and mismatched head return full-validation reasons', (t) => {

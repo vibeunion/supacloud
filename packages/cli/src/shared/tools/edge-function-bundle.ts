@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import * as acorn from "acorn";
 
 const MODULE_STUB = "supacloud-edge:module-stub";
 const MODULE_STUB_NAMESPACE = "supacloud-edge-module-stub";
@@ -127,231 +128,223 @@ function sanitizeAndAssertEdgeCompatible(rawCode: string, slug: string): string 
     return code;
 }
 
-const REGEX_PRECEDING_KEYWORDS = new Set([
-    "return",
-    "throw",
-    "case",
-    "delete",
-    "void",
-    "typeof",
-    "instanceof",
-    "in",
-    "of",
-    "new",
-    "yield",
-    "await",
-    "else",
-    "do",
+const GLOBAL_OBJECT_NAMES = new Set(["globalThis", "global", "window", "self"]);
+const DYNAMIC_FUNCTION_NAMES = new Set([
+    "Function",
+    "AsyncFunction",
+    "GeneratorFunction",
+    "AsyncGeneratorFunction",
 ]);
 
-function tryConsumeRegexLiteralEnd(source: string, slashIndex: number): number | null {
-    const len = source.length;
-    let j = slashIndex + 1;
-    let inCharClass = false;
-    while (j < len) {
-        const rc = source[j]!;
-        if (rc === "\n" || rc === "\r") return null;
-        if (rc === "\\") {
-            if (j + 1 >= len || source[j + 1] === "\n" || source[j + 1] === "\r") return null;
-            j += 2;
+function isAstNodeRecord(value: unknown): value is Record<string, unknown> & { type: string } {
+    return (
+        value !== null
+        && typeof value === "object"
+        && !Array.isArray(value)
+        && typeof (value as { type?: unknown }).type === "string"
+    );
+}
+
+function unwrapAstExpression(value: unknown): (Record<string, unknown> & { type: string }) | null {
+    let cur: unknown = value;
+    while (isAstNodeRecord(cur)) {
+        if (cur.type === "ChainExpression" || cur.type === "ParenthesizedExpression") {
+            cur = cur["expression"];
             continue;
         }
-        if (rc === "[") {
-            inCharClass = true;
-            j += 1;
+        if (cur.type === "SequenceExpression" && Array.isArray(cur["expressions"]) && cur["expressions"].length > 0) {
+            cur = cur["expressions"][cur["expressions"].length - 1];
             continue;
         }
-        if (rc === "]") {
-            inCharClass = false;
-            j += 1;
-            continue;
-        }
-        if (rc === "/" && !inCharClass) {
-            let end = j + 1;
-            while (end < len && /[A-Za-z]/u.test(source[end]!)) end += 1;
-            return end;
-        }
-        j += 1;
+        return cur;
     }
     return null;
 }
 
-function stripJsCommentsAndStringsForEvalScan(source: string): string {
-    const out: string[] = [];
-    const len = source.length;
-    let i = 0;
-    const templateBraceDepthStack: number[] = [];
-    let braceDepth = 0;
-    let prevToken = "";
-    let prevWord = "";
-
-    const canStartRegex = (): boolean => {
-        if (prevToken === "") return true;
-        if (prevWord !== "") return REGEX_PRECEDING_KEYWORDS.has(prevWord);
-        if (prevToken === "++" || prevToken === "--") return false;
-        return "([{:;,=?!&|^~<>+-*%".includes(prevToken);
-    };
-
-    const resumeTemplateTail = (): void => {
-        out.push("`\"\"`");
-        while (i < len) {
-            const tc = source[i]!;
-            if (tc === "\\") {
-                i += 2;
-                continue;
-            }
-            if (tc === "`") {
-                prevToken = "`";
-                prevWord = "";
-                i += 1;
-                return;
-            }
-            if (tc === "$" && source[i + 1] === "{") {
-                templateBraceDepthStack.push(braceDepth);
-                out.push("+(");
-                prevToken = "(";
-                prevWord = "";
-                i += 2;
-                return;
-            }
-            i += 1;
-        }
-    };
-
-    while (i < len) {
-        const ch = source[i]!;
-        const next = i + 1 < len ? source[i + 1]! : "";
-        if (ch === "/" && next === "/") {
-            i += 2;
-            while (i < len && source[i] !== "\n" && source[i] !== "\r") i += 1;
-            out.push(" ");
-            continue;
-        }
-        if (ch === "/" && next === "*") {
-            i += 2;
-            while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
-                if (source[i] === "\n") out.push("\n");
-                i += 1;
-            }
-            i += 2;
-            out.push(" ");
-            continue;
-        }
-        if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
-            const regexEnd = tryConsumeRegexLiteralEnd(source, i);
-            if (regexEnd !== null) {
-                out.push("/ /");
-                prevToken = "/";
-                prevWord = "";
-                i = regexEnd;
-                continue;
-            }
-        }
-        if (ch === "'" || ch === "\"") {
-            const quote = ch;
-            out.push(`${quote}${quote}`);
-            i += 1;
-            while (i < len) {
-                const sc = source[i]!;
-                if (sc === "\\") {
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                if (sc === quote) break;
-            }
-            prevToken = quote;
-            prevWord = "";
-            continue;
-        }
-        if (ch === "`") {
-            i += 1;
-            resumeTemplateTail();
-            continue;
-        }
-        if (ch === "{") {
-            braceDepth += 1;
-            out.push("{");
-            prevToken = "{";
-            prevWord = "";
-            i += 1;
-            continue;
-        }
-        if (ch === "}") {
-            if (
-                templateBraceDepthStack.length > 0
-                && templateBraceDepthStack[templateBraceDepthStack.length - 1] === braceDepth
-            ) {
-                templateBraceDepthStack.pop();
-                out.push(")+");
-                i += 1;
-                resumeTemplateTail();
-                continue;
-            }
-            if (braceDepth > 0) braceDepth -= 1;
-            out.push("}");
-            prevToken = "}";
-            prevWord = "";
-            i += 1;
-            continue;
-        }
-        if (/\s/u.test(ch)) {
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        if (/[A-Za-z_$]/u.test(ch)) {
-            const start = i;
-            i += 1;
-            while (i < len && /[A-Za-z0-9_$]/u.test(source[i]!)) i += 1;
-            const word = source.slice(start, i);
-            out.push(word);
-            prevToken = "id";
-            prevWord = word;
-            continue;
-        }
-        if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
-            const op = `${ch}${next}`;
-            out.push(op);
-            prevToken = op;
-            prevWord = "";
-            i += 2;
-            continue;
-        }
-        out.push(ch);
-        prevToken = ch;
-        prevWord = "";
-        i += 1;
+function extractStaticStringValue(value: unknown): string | null {
+    const node = unwrapAstExpression(value);
+    if (!node) return null;
+    if (node.type === "Literal" && typeof node["value"] === "string") {
+        return node["value"];
     }
-    return out.join("");
+    if (node.type === "TemplateLiteral") {
+        const expressions = Array.isArray(node["expressions"]) ? node["expressions"] : [];
+        const quasis = Array.isArray(node["quasis"]) ? node["quasis"] : [];
+        if (expressions.length === 0 && quasis.length === 1 && isAstNodeRecord(quasis[0])) {
+            const valRec = quasis[0]["value"];
+            if (valRec && typeof valRec === "object") {
+                const cooked = (valRec as { cooked?: unknown }).cooked;
+                const raw = (valRec as { raw?: unknown }).raw;
+                if (typeof cooked === "string") return cooked;
+                if (typeof raw === "string") return raw;
+            }
+        }
+    }
+    return null;
+}
+
+function staticMemberPropertyName(memberNode: Record<string, unknown>): string | null {
+    const prop = memberNode["property"];
+    if (memberNode["computed"] === true) {
+        return extractStaticStringValue(prop);
+    }
+    if (isAstNodeRecord(prop) && prop.type === "Identifier" && typeof prop["name"] === "string") {
+        return prop["name"];
+    }
+    return null;
+}
+
+function resolveGlobalTarget(value: unknown): string | null {
+    const node = unwrapAstExpression(value);
+    if (!node) return null;
+    if (node.type === "Identifier" && typeof node["name"] === "string") {
+        return node["name"];
+    }
+    if (node.type === "MemberExpression") {
+        const objTarget = resolveGlobalTarget(node["object"]);
+        const propName = staticMemberPropertyName(node);
+        if (objTarget !== null && GLOBAL_OBJECT_NAMES.has(objTarget) && propName !== null) {
+            return propName;
+        }
+    }
+    return null;
+}
+
+function isStringLikeExpression(value: unknown): boolean {
+    const node = unwrapAstExpression(value);
+    if (!node) return false;
+    if (node.type === "Literal" && typeof node["value"] === "string") return true;
+    if (node.type === "TemplateLiteral") return true;
+    return false;
+}
+
+function isNativeAddonSpecifier(spec: string): boolean {
+    return spec === "bun:ffi" || /\.node(?:[?#].*)?$/iu.test(spec);
+}
+
+function isProcessDlopenMember(memberNode: Record<string, unknown>): boolean {
+    if (staticMemberPropertyName(memberNode) !== "dlopen") return false;
+    const objTarget = resolveGlobalTarget(memberNode["object"]);
+    return objTarget === "process";
+}
+
+function isReflectConstructCall(callee: unknown): boolean {
+    const node = unwrapAstExpression(callee);
+    if (!node || node.type !== "MemberExpression") return false;
+    if (staticMemberPropertyName(node) !== "construct") return false;
+    return resolveGlobalTarget(node["object"]) === "Reflect";
 }
 
 function assertZeroEvalEdgeBundle(code: string, slug: string): void {
-    const executable = stripJsCommentsAndStringsForEvalScan(code);
-    if (
-        /\bnew\s+Function\s*\(/u.test(executable)
-        || /(?<![.\w$])Function\s*\(/u.test(executable)
-        || /\bglobalThis\s*\.\s*Function\s*\(/u.test(executable)
-    ) {
-        throw new Error(`Function '${slug}' contains dynamic Function(...) code generation forbidden under zero-eval policy`);
-    }
-    if (
-        /(?<![.\w$])eval\s*\(/u.test(executable)
-        || /\(\s*0\s*,\s*eval\s*\)\s*\(/u.test(executable)
-        || /\bglobalThis\s*\.\s*eval\s*\(/u.test(executable)
-    ) {
-        throw new Error(`Function '${slug}' contains direct or indirect eval(...) forbidden under zero-eval policy`);
-    }
-    if (
-        /\bfrom\s*["']bun:ffi["']/u.test(executable)
-        || /\bprocess\s*\.\s*dlopen\s*\(/u.test(executable)
-        || /\.node["']/u.test(executable)
-    ) {
-        throw new Error(`Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`);
-    }
-    if (/\bElysiaAdapter\b/u.test(executable)) {
-        throw new Error(`Function '${slug}' bundles runtime ElysiaAdapter code forbidden under zero-eval policy; use @supacloud/host`);
-    }
+    const ast = acorn.parse(code, {
+        ecmaVersion: "latest",
+        sourceType: "module",
+    });
+
+    const walk = (rawNode: unknown): void => {
+        if (!isAstNodeRecord(rawNode)) return;
+        const type = rawNode.type;
+
+        if (type === "ImportDeclaration" || type === "ExportNamedDeclaration" || type === "ExportAllDeclaration") {
+            const sourceStr = extractStaticStringValue(rawNode["source"]);
+            if (sourceStr !== null && isNativeAddonSpecifier(sourceStr)) {
+                throw new Error(
+                    `Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`,
+                );
+            }
+        } else if (type === "ImportExpression") {
+            const sourceStr = extractStaticStringValue(rawNode["source"]);
+            if (sourceStr !== null && isNativeAddonSpecifier(sourceStr)) {
+                throw new Error(
+                    `Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`,
+                );
+            }
+            throw new Error(`Function '${slug}' contains a dynamic import unsupported by the Edge Runtime`);
+        } else if (type === "Identifier") {
+            if (rawNode["name"] === "ElysiaAdapter") {
+                throw new Error(
+                    `Function '${slug}' bundles runtime ElysiaAdapter code forbidden under zero-eval policy; use @supacloud/host`,
+                );
+            }
+        } else if (type === "MemberExpression") {
+            if (isProcessDlopenMember(rawNode)) {
+                throw new Error(
+                    `Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`,
+                );
+            }
+            const objTarget = resolveGlobalTarget(rawNode["object"]);
+            const propName = staticMemberPropertyName(rawNode);
+            if (objTarget !== null && GLOBAL_OBJECT_NAMES.has(objTarget) && propName !== null) {
+                if (propName === "eval") {
+                    throw new Error(
+                        `Function '${slug}' contains direct or indirect eval(...) forbidden under zero-eval policy`,
+                    );
+                }
+                if (rawNode["computed"] === true && DYNAMIC_FUNCTION_NAMES.has(propName)) {
+                    throw new Error(
+                        `Function '${slug}' contains dynamic Function(...) code generation forbidden under zero-eval policy`,
+                    );
+                }
+            }
+        } else if (type === "CallExpression" || type === "NewExpression") {
+            const calleeTarget = resolveGlobalTarget(rawNode["callee"]);
+            const args = Array.isArray(rawNode["arguments"]) ? rawNode["arguments"] : [];
+
+            if (calleeTarget === "eval") {
+                throw new Error(
+                    `Function '${slug}' contains direct or indirect eval(...) forbidden under zero-eval policy`,
+                );
+            }
+            if (calleeTarget !== null && DYNAMIC_FUNCTION_NAMES.has(calleeTarget)) {
+                throw new Error(
+                    `Function '${slug}' contains dynamic Function(...) code generation forbidden under zero-eval policy`,
+                );
+            }
+            if (type === "CallExpression" && isReflectConstructCall(rawNode["callee"])) {
+                const constructedTarget = resolveGlobalTarget(args[0]);
+                if (constructedTarget !== null && DYNAMIC_FUNCTION_NAMES.has(constructedTarget)) {
+                    throw new Error(
+                        `Function '${slug}' contains dynamic Function(...) code generation forbidden under zero-eval policy`,
+                    );
+                }
+            }
+            if (
+                type === "CallExpression"
+                && (calleeTarget === "setTimeout" || calleeTarget === "setInterval")
+                && isStringLikeExpression(args[0])
+            ) {
+                throw new Error(
+                    `Function '${slug}' contains string-evaluated ${calleeTarget}(...) forbidden under zero-eval policy`,
+                );
+            }
+            if (
+                type === "CallExpression"
+                && (calleeTarget === "require" || calleeTarget === "__require")
+            ) {
+                const reqSpec = extractStaticStringValue(args[0]);
+                if (reqSpec !== null && isNativeAddonSpecifier(reqSpec)) {
+                    throw new Error(
+                        `Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`,
+                    );
+                }
+            }
+        }
+
+        for (const [key, child] of Object.entries(rawNode)) {
+            if (key === "type" || key === "start" || key === "end" || key === "loc" || key === "range") {
+                continue;
+            }
+            if (Array.isArray(child)) {
+                for (const item of child) {
+                    walk(item);
+                }
+            } else if (isAstNodeRecord(child)) {
+                walk(child);
+            }
+        }
+    };
+
+    walk(ast);
 }
 
 export interface BundledEdgeFunctionResult {

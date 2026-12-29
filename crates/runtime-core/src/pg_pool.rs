@@ -2,32 +2,30 @@ use deadpool_postgres::{
     Config as PoolConfig, Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime,
 };
 use moka::future::Cache;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::{Config as PgConfig, NoTls};
-use url::Url;
 
-/// Validates a PostgreSQL DSN via `url::Url` (supporting percent-encoded user/password and IPv6 hosts)
-/// and returns the canonical normalized URL string plus decoded username.
+/// Validates a PostgreSQL DSN via [`tokio_postgres::Config::from_str`] (supporting multi-host HA
+/// libpq URLs like `postgresql://u:p@pg1:5432,pg2:5432/db`, percent-encoded credentials, UDS
+/// `?host=/run/postgresql`, and IPv6 hosts) and returns the normalized URL plus decoded username.
 pub fn parse_postgres_dsn(raw_url: &str) -> Result<(String, String), String> {
     let trimmed = raw_url.trim();
-    let parsed =
-        Url::parse(trimmed).map_err(|_| "PostgreSQL database URL is malformed".to_owned())?;
-    if parsed.scheme() != "postgresql" && parsed.scheme() != "postgres" {
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("postgresql://") && !lower.starts_with("postgres://") {
         return Err("Database URL must use postgresql:// or postgres://".to_owned());
     }
-    let host = parsed.host_str().unwrap_or("");
-    let has_host_param = parsed
-        .query_pairs()
-        .any(|(k, v)| k == "host" && !v.is_empty());
-    if host.is_empty() && !has_host_param {
+    let cfg = PgConfig::from_str(trimmed)
+        .map_err(|_| "PostgreSQL database URL is malformed".to_owned())?;
+    if cfg.get_hosts().is_empty() {
         return Err("PostgreSQL database URL is missing host".to_owned());
     }
-    let db_name = parsed.path().trim_start_matches('/');
+    let db_name = cfg.get_dbname().unwrap_or("").trim();
     if db_name.is_empty() {
         return Err("PostgreSQL database URL is missing database name".to_owned());
     }
-    let decoded_user = url_percent_decode(parsed.username());
+    let decoded_user = cfg.get_user().unwrap_or("").to_owned();
     Ok((trimmed.to_owned(), decoded_user))
 }
 
@@ -39,26 +37,6 @@ pub fn validate_tenant_role_dsn(project_ref: &str, raw_url: &str) -> Result<Stri
         return Err("Tenant database role does not match the project".to_owned());
     }
     Ok(dsn)
-}
-
-fn url_percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_part) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(decoded) = u8::from_str_radix(hex_part, 16) {
-                    out.push(decoded);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Builds a bounded `deadpool-postgres` warm connection pool with `RecyclingMethod::Fast`
@@ -177,6 +155,15 @@ mod tests {
             "postgresql://postgres:secret@127.0.0.1:5432/supa_vxmnblbzsxzutzrjntyu",
         );
         assert!(wrong_role.is_err());
+
+        let ha_multi_host = validate_tenant_role_dsn(
+            "vxmnblbzsxzutzrjntyu",
+            "postgresql://role_vxmnblbzsxzutzrjntyu:p%40ss@pg1.internal:5432,pg2.internal:5432/supa_vxmnblbzsxzutzrjntyu?target_session_attrs=read-write",
+        );
+        assert!(
+            ha_multi_host.is_ok(),
+            "multi-host HA libpq DSN must parse: {ha_multi_host:?}"
+        );
     }
 
     #[tokio::test]

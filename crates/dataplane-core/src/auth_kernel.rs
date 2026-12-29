@@ -89,6 +89,61 @@ pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
     constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
 }
 
+/// Fast structural check returning `true` when a 3-segment signed JWS token
+/// carries a non-empty signature (rejecting `hdr.payload.` and `alg: "none"`)
+/// and claims a project-level API role (`anon`, `service_role`, or `supabase_admin`).
+///
+/// Note: callers still perform full cryptographic signature verification before
+/// granting data-plane access; this predicate only classifies legacy project API
+/// keys vs end-user GoTrue session JWTs.
+pub fn jwt_claims_project_api_role(token: &str) -> bool {
+    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+
+    let mut parts = token.trim().split('.');
+    let (Some(hdr_b64), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if hdr_b64.is_empty()
+        || payload_b64.is_empty()
+        || sig_b64.is_empty()
+        || hdr_b64.len() > 4096
+        || payload_b64.len() > 8192
+    {
+        return false;
+    }
+    let Ok(hdr_bytes) = URL_SAFE_NO_PAD
+        .decode(hdr_b64)
+        .or_else(|_| URL_SAFE.decode(hdr_b64))
+    else {
+        return false;
+    };
+    let Ok(hdr_val) = serde_json::from_slice::<serde_json::Value>(&hdr_bytes) else {
+        return false;
+    };
+    if hdr_val
+        .get("alg")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(|alg| alg.trim().is_empty() || alg.eq_ignore_ascii_case("none"))
+    {
+        return false;
+    }
+    let Ok(payload_bytes) = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .or_else(|_| URL_SAFE.decode(payload_b64))
+    else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&payload_bytes) else {
+        return false;
+    };
+    val.get("role")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|r| matches!(r, "anon" | "service_role" | "supabase_admin"))
+}
+
 /// Shared `verify_jwt` policy decision adapter around the cross-layer
 /// [`FunctionAuthPolicyContract`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,5 +295,29 @@ mod tests {
         assert!(resolver.resolve_active_tenant("").is_err());
         let dynamic: &dyn TenantResolver<Tenant = &'static str, Error = &'static str> = &resolver;
         assert_eq!(dynamic.resolve_active_tenant("p"), Ok("tenant"));
+    }
+
+    #[test]
+    fn jwt_claims_project_api_role_rejects_empty_signature_and_alg_none() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+
+        let hdr_hs256 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let hdr_none = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload_sr = URL_SAFE_NO_PAD.encode(br#"{"role":"service_role"}"#);
+        let payload_auth = URL_SAFE_NO_PAD.encode(br#"{"role":"authenticated"}"#);
+
+        assert!(jwt_claims_project_api_role(&format!(
+            "{hdr_hs256}.{payload_sr}.sig123"
+        )));
+        assert!(!jwt_claims_project_api_role(&format!(
+            "{hdr_hs256}.{payload_sr}."
+        )));
+        assert!(!jwt_claims_project_api_role(&format!(
+            "{hdr_none}.{payload_sr}.sig123"
+        )));
+        assert!(!jwt_claims_project_api_role(&format!(
+            "{hdr_hs256}.{payload_auth}.sig123"
+        )));
     }
 }

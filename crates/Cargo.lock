@@ -511,6 +511,7 @@ dependencies = [
  "matchit",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -1964,6 +1965,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotenvy"
+version = "0.15.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2522,6 +2529,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "forwarded-header-value"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8835f84f38484cc86f110a805655697908257fb9a7af005234060891557198e9"
+dependencies = [
+ "nonempty",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -4102,6 +4119,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.26.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d6d80e6d70e7911a29f3cf3f44f452df85d06f73572b494ca99a2cad3fcf8f4"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "jsonwebtoken"
 version = "11.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4841,6 +4867,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
+]
+
+[[package]]
 name = "multimap"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5029,6 +5072,12 @@ checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "nonempty"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9e591e719385e6ebaeb5ce5d3887f7d5676fceca6411d1925ccc95745f3d6f7"
 
 [[package]]
 name = "nonmax"
@@ -7828,6 +7877,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "safetensors"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8018,6 +8073,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_json_canonicalizer"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe52319a927259afbfa5180c5157cd8167edfd3e8c254f9558c7fef44c5649f2"
+dependencies = [
+ "ryu-js",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8380,6 +8446,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
 name = "spinning_top"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8590,8 +8662,10 @@ dependencies = [
 name = "supacloud-cli"
 version = "0.1.0"
 dependencies = [
+ "dotenvy",
  "hex",
  "jiff",
+ "jsonc-parser",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -8615,6 +8689,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_json_canonicalizer",
  "sha2 0.10.9",
  "sqlparser",
  "subtle",
@@ -8631,17 +8706,22 @@ dependencies = [
  "bytes",
  "croner",
  "deadpool-postgres",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "http",
  "jiff",
  "jsonwebtoken 12.0.0",
  "metrics",
+ "multer",
  "p256",
  "parking_lot",
+ "percent-encoding",
  "regex",
  "reqwest 0.12.28",
  "ring",
+ "rustix",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8682,9 +8762,11 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "metrics",
  "moka",
+ "multer",
  "object_store",
  "p256",
  "parking_lot",
+ "percent-encoding",
  "reqwest 0.12.28",
  "ring",
  "rustix",
@@ -8715,8 +8797,14 @@ name = "supacloud-dataplane-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "headers",
  "hex",
  "hmac 0.12.1",
+ "http",
+ "multer",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8889,9 +8977,11 @@ name = "supacloud-jit-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "deadpool-postgres",
  "ipnet",
  "parking_lot",
+ "postgres-protocol",
  "reqwest 0.12.28",
  "rustls",
  "rustls-pemfile",
@@ -8915,6 +9005,7 @@ name = "supacloud-meta-db"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cookie",
  "deadpool-postgres",
  "hex",
  "http",
@@ -9043,10 +9134,14 @@ dependencies = [
  "bytes",
  "cap-std",
  "clap",
+ "governor",
  "hex",
  "http",
+ "instant-acme",
+ "ipnet",
  "moka",
  "parking_lot",
+ "percent-encoding",
  "pingap-acme",
  "pingap-cache",
  "pingap-certificate",
@@ -9065,6 +9160,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "supacloud-contracts",
  "supacloud-dataplane-core",
  "supacloud-fs-authority",
@@ -9136,6 +9232,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "axum",
+ "backon",
  "base64 0.23.1",
  "dashmap 6.2.1",
  "deadpool-postgres",
@@ -9144,13 +9241,16 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "metrics",
  "mimalloc",
+ "moka",
  "parking_lot",
+ "percent-encoding",
  "reqwest 0.12.28",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
+ "supacloud-fs-authority",
  "supacloud-realtime-core",
  "supacloud-runtime-core",
  "tempfile",
@@ -9176,6 +9276,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "url",
 ]
 
@@ -9190,16 +9291,22 @@ dependencies = [
  "bytes",
  "dashmap 6.2.1",
  "deadpool-postgres",
+ "forwarded-header-value",
  "futures-util",
  "governor",
  "hex",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "jiff",
  "jsonwebtoken 12.0.0",
  "metrics",
  "metrics-exporter-prometheus",
  "moka",
+ "parking_lot",
+ "percent-encoding",
  "ring",
  "rustix",
  "serde",
@@ -9219,8 +9326,10 @@ dependencies = [
 name = "supacloud-standalone"
 version = "0.2.0"
 dependencies = [
+ "argon2",
  "axum",
  "base64 0.23.1",
+ "bcrypt",
  "bytes",
  "cap-std",
  "croner",
@@ -9233,6 +9342,8 @@ dependencies = [
  "image",
  "jiff",
  "jsonwebtoken 12.0.0",
+ "moka",
+ "multer",
  "parking_lot",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -9241,6 +9352,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlparser",
+ "subtle",
  "supacloud-contracts",
  "supacloud-dataplane-core",
  "supacloud-db-governance",
@@ -9264,25 +9377,30 @@ name = "supacloud-studio-host"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "dashmap 6.2.1",
  "flate2",
  "futures-util",
  "hex",
  "http",
+ "mime_guess",
  "parking_lot",
  "reqwest 0.12.28",
  "ring",
  "schemars",
  "serde",
  "serde_json",
+ "subtle",
  "supacloud-contracts",
  "supacloud-control-bff",
+ "supacloud-fs-authority",
  "supacloud-meta-db",
  "supacloud-runtime-core",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tokio-util",
  "tower-http",
  "tracing",
  "url",

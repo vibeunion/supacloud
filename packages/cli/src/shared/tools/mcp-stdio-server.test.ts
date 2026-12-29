@@ -990,3 +990,36 @@ test("MCP server dynamically exposes supacloud://project/* resources, MCP prompt
         handler.dispose();
     }
 });
+
+test("MCP stdio server enforces strict JSON-RPC 2.0 framing via MCP SDK schema", async () => {
+    const projectDir = await makeTempProject();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (c: Buffer) => chunks.push(c.toString("utf8")));
+
+    const done = runLocalMcpStdioServer({ projectDir, input, output });
+
+    input.write("{broken json\n");
+    input.write(`${JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }])}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "1.0", id: 2, method: "ping" })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, method: "ping" })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" })}\n`);
+    input.end();
+
+    await done;
+
+    const responses = chunks
+        .join("")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { jsonrpc: string; id: number | null; result?: unknown; error?: { code: number } });
+
+    expect(responses).toHaveLength(5);
+    expect(responses[0]).toMatchObject({ id: null, error: { code: -32700 } });
+    expect(responses[1]).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(responses[2]).toMatchObject({ id: 2, error: { code: -32600 } });
+    expect(responses[3]).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(responses[4]).toEqual({ jsonrpc: "2.0", id: 9, result: {} });
+});

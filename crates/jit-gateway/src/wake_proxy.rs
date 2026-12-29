@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
+pub const PG_GSSENC_REQUEST_CODE: i32 = 80_877_104;
 pub const PG_SSL_REQUEST_CODE: i32 = 80_877_103;
 pub const PG_CANCEL_REQUEST_CODE: i32 = 80_877_102;
 pub const PG_PROTOCOL_V3_CODE: i32 = 196_608;
@@ -27,6 +28,7 @@ pub enum ParsedPgStartupPacket {
     Invalid {
         reason: String,
     },
+    GssEncRequest,
     SslRequest,
     CancelRequest {
         packet_length: usize,
@@ -56,6 +58,9 @@ pub fn parse_pg_startup_packet(buf: &[u8]) -> ParsedPgStartupPacket {
         return ParsedPgStartupPacket::Incomplete;
     }
     let code = i32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if code == PG_GSSENC_REQUEST_CODE && packet_length == 8 {
+        return ParsedPgStartupPacket::GssEncRequest;
+    }
     if code == PG_SSL_REQUEST_CODE && packet_length == 8 {
         return ParsedPgStartupPacket::SslRequest;
     }
@@ -106,28 +111,38 @@ pub fn parse_pg_startup_packet(buf: &[u8]) -> ParsedPgStartupPacket {
     }
 }
 
-pub fn encode_pg_ssl_request_packet() -> [u8; 8] {
+pub fn encode_pg_gssenc_request_packet() -> [u8; 8] {
     let mut out = [0u8; 8];
     out[0..4].copy_from_slice(&8i32.to_be_bytes());
-    out[4..8].copy_from_slice(&PG_SSL_REQUEST_CODE.to_be_bytes());
+    out[4..8].copy_from_slice(&PG_GSSENC_REQUEST_CODE.to_be_bytes());
+    out
+}
+
+pub fn encode_pg_ssl_request_packet() -> [u8; 8] {
+    let mut buf = bytes::BytesMut::with_capacity(8);
+    postgres_protocol::message::frontend::ssl_request(&mut buf);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&buf[..8]);
     out
 }
 
 pub fn encode_pg_startup_packet(params: &[(&str, &str)]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (k, v) in params {
-        body.extend_from_slice(k.as_bytes());
-        body.push(0);
-        body.extend_from_slice(v.as_bytes());
-        body.push(0);
+    let mut buf = bytes::BytesMut::with_capacity(128);
+    if postgres_protocol::message::frontend::startup_message(params.iter().copied(), &mut buf)
+        .is_ok()
+    {
+        return buf.to_vec();
     }
-    body.push(0);
-    let total_len = (8 + body.len()) as i32;
-    let mut out = Vec::with_capacity(8 + body.len());
-    out.extend_from_slice(&total_len.to_be_bytes());
-    out.extend_from_slice(&PG_PROTOCOL_V3_CODE.to_be_bytes());
-    out.extend_from_slice(&body);
-    out
+    let sanitized: Vec<(String, String)> = params
+        .iter()
+        .map(|(k, v)| (k.replace('\0', ""), v.replace('\0', "")))
+        .collect();
+    buf.clear();
+    let _ = postgres_protocol::message::frontend::startup_message(
+        sanitized.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        &mut buf,
+    );
+    buf.to_vec()
 }
 
 pub fn encode_pg_error_response(sqlstate: &str, message: &str) -> Vec<u8> {
@@ -146,9 +161,9 @@ pub fn encode_pg_error_response(sqlstate: &str, message: &str) -> Vec<u8> {
     fields.push(0);
     fields.push(0);
 
-    let len = (4 + fields.len()) as i32;
+    let len = i32::try_from(4 + fields.len()).unwrap_or(i32::MAX);
     let mut packet = Vec::with_capacity(5 + fields.len());
-    packet.push(b'E');
+    packet.push(postgres_protocol::message::backend::ERROR_RESPONSE_TAG);
     packet.extend_from_slice(&len.to_be_bytes());
     packet.extend_from_slice(&fields);
     packet
@@ -689,11 +704,11 @@ async fn handle_pg_stream<S>(
                     .await;
                 return;
             }
-            ParsedPgStartupPacket::SslRequest => {
+            ParsedPgStartupPacket::GssEncRequest | ParsedPgStartupPacket::SslRequest => {
                 let _ = client
                     .write_all(&encode_pg_error_response(
                         "08P01",
-                        "Unexpected SSLRequest after TLS negotiation",
+                        "Unexpected negotiation request after TLS handshake",
                     ))
                     .await;
                 return;
@@ -768,6 +783,13 @@ async fn handle_pg_client(
                     .await;
                 return;
             }
+            ParsedPgStartupPacket::GssEncRequest => {
+                startup_buf.drain(..8);
+                if client.write_all(b"N").await.is_err() {
+                    return;
+                }
+                let _ = client.flush().await;
+            }
             ParsedPgStartupPacket::SslRequest => {
                 startup_buf.drain(..8);
                 if let Some(tls_cfg) = &tls {
@@ -794,6 +816,7 @@ async fn handle_pg_client(
                 if client.write_all(b"N").await.is_err() {
                     return;
                 }
+                let _ = client.flush().await;
             }
             ParsedPgStartupPacket::CancelRequest { .. } => {
                 break;
@@ -910,6 +933,14 @@ mod tests {
         let port = proxy.bound_port().unwrap();
 
         let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client
+            .write_all(&encode_pg_gssenc_request_packet())
+            .await
+            .unwrap();
+        let mut gss_reply = [0u8; 1];
+        client.read_exact(&mut gss_reply).await.unwrap();
+        assert_eq!(&gss_reply, b"N");
+
         client
             .write_all(&encode_pg_ssl_request_packet())
             .await

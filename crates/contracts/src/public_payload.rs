@@ -198,17 +198,15 @@ pub fn assert_public_mutation_payload(value: &Value) -> Result<(), ContractError
     Ok(())
 }
 
-/// Recursively sorts object keys in ASCII / UTF-8 code-unit order so SHA-256
-/// fingerprints match TypeScript `canonical()` / `stableSha256()`.
-pub fn canonicalize_json(value: &Value) -> Value {
+fn sort_json_value_fallback(value: &Value) -> Value {
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(sort_json_value_fallback).collect()),
         Value::Object(map) => {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             entries.sort_by_key(|(left, _)| *left);
             let mut out = Map::with_capacity(entries.len());
             for (k, v) in entries {
-                out.insert(k.clone(), canonicalize_json(v));
+                out.insert(k.clone(), sort_json_value_fallback(v));
             }
             Value::Object(out)
         }
@@ -216,10 +214,26 @@ pub fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
+/// Serializes a JSON [`Value`] into a strict RFC 8785 (JCS) canonical JSON string.
+pub fn canonicalize_json_value(value: &Value) -> String {
+    serde_json_canonicalizer::to_string(value).unwrap_or_else(|_| {
+        serde_json::to_string(&sort_json_value_fallback(value)).unwrap_or_default()
+    })
+}
+
+/// Normalizes a JSON [`Value`] via strict RFC 8785 (JCS) canonicalization so
+/// numbers (e.g. `1.0` -> `1`, `-0.0` -> `0`) and object keys match TypeScript
+/// `canonical()` / `stableSha256()`.
+pub fn canonicalize_json(value: &Value) -> Value {
+    serde_json_canonicalizer::to_string(value)
+        .ok()
+        .and_then(|canonical| serde_json::from_str(&canonical).ok())
+        .unwrap_or_else(|| sort_json_value_fallback(value))
+}
+
 pub fn stable_sha256(value: &Value) -> Result<String, ContractError> {
     validate_json_node(value, 0, false)?;
-    let canonical = canonicalize_json(value);
-    let json_bytes = serde_json::to_vec(&canonical)
+    let json_bytes = serde_json_canonicalizer::to_vec(value)
         .map_err(|err| ContractError::Validation(format!("canonical JSON encode failed: {err}")))?;
     let mut hasher = Sha256::new();
     hasher.update(&json_bytes);

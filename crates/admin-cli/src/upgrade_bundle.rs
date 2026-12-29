@@ -115,10 +115,36 @@ fn collect_files_recursive(
     Ok(())
 }
 
+/// 线格式成员：文件内容用 base64 字符串承载。
+/// 此前 `Vec<u8>` 经 serde_json 会膨胀成十进制整数数组（体积约 3–4 倍且解析缓慢）。
+#[derive(Serialize, Deserialize)]
+struct WireMember {
+    path: String,
+    #[serde(with = "base64_bytes")]
+    content: Vec<u8>,
+    executable: bool,
+}
+
+mod base64_bytes {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct WirePayloadArchive {
     version: String,
-    members: Vec<(String, Vec<u8>, bool)>,
+    members: Vec<WireMember>,
 }
 
 pub fn pack_local_upgrade_bundle(
@@ -149,7 +175,14 @@ pub fn pack_local_upgrade_bundle(
 
     let wire = serde_json::to_vec(&WirePayloadArchive {
         version: release_version.to_owned(),
-        members,
+        members: members
+            .into_iter()
+            .map(|(path, content, executable)| WireMember {
+                path,
+                content,
+                executable,
+            })
+            .collect(),
     })
     .map_err(|e| format!("archive serialize failed: {e}"))?;
 
@@ -240,7 +273,8 @@ pub fn verify_local_upgrade_bundle(
     if archive.members.len() != manifest.files.len() {
         return Err("archive file count mismatch".to_owned());
     }
-    for ((rel, bytes, _), expected) in archive.members.iter().zip(manifest.files.iter()) {
+    for (member, expected) in archive.members.iter().zip(manifest.files.iter()) {
+        let (rel, bytes) = (&member.path, &member.content);
         validate_bundle_relative_path(rel)?;
         if rel != &expected.relative_path {
             return Err(format!(

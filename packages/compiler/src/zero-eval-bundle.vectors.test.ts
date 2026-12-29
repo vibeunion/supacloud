@@ -40,4 +40,38 @@ describe("Stage-1 (@supacloud/compiler) <-> Stage-2 (supacloud-opsd) zero-eval p
       expect(actual).toBe(testCase.expected);
     }
   });
+
+  test("blocks post-paren regex quote bypass, string setTimeout/setInterval, computed eval, and Async/GeneratorFunction constructors", () => {
+    const expectCode = (code: string, expectedCode: ZeroEvalBundleVerificationError["code"]): void => {
+      let caught: unknown;
+      try {
+        verifySelfContainedZeroEvalBundle(code, { label: "security-regression.js" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ZeroEvalBundleVerificationError);
+      expect((caught as ZeroEvalBundleVerificationError).code).toBe(expectedCode);
+    };
+
+    // 1. Regex after `)` containing `"` must never mask subsequent eval(...) as a fake string literal
+    expectCode('if (x) /"/; eval(payload); /"/;', "DIRECT_EVAL_CALL");
+
+    // 2. String-argument setTimeout / setInterval and computed window["eval"]
+    expectCode('setTimeout("alert(1)", 0);', "DIRECT_EVAL_CALL");
+    expectCode('globalThis.setInterval(`run(${1})`, 100);', "DIRECT_EVAL_CALL");
+    expectCode('window["eval"]("1");', "DIRECT_EVAL_CALL");
+    expectCode("Reflect.apply(eval, globalThis, ['1 + 1']);", "DIRECT_EVAL_CALL");
+
+    // 3. AsyncFunction / GeneratorFunction / prototype .constructor codegen vectors
+    expectCode('new AsyncFunction("return 1");', "DYNAMIC_FUNCTION_CONSTRUCTOR");
+    expectCode('(async () => {}).constructor("return 1");', "DYNAMIC_FUNCTION_CONSTRUCTOR");
+    expectCode('(function* () {}).constructor("yield 1");', "DYNAMIC_FUNCTION_CONSTRUCTOR");
+
+    // 4. Valid function-callback timers and post-paren regexes pass cleanly
+    expect(() =>
+      verifySelfContainedZeroEvalBundle("setTimeout(() => {}, 10);\nif (x) /\"/; const ok = 1; /\"/;\n", {
+        label: "valid-timers-and-regex.js",
+      }),
+    ).not.toThrow();
+  });
 });

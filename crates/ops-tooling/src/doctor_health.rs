@@ -28,21 +28,26 @@ fn check_disk_space() -> HealthReport {
     } else {
         "/"
     };
-    match Command::new("df").args(["-h", target]).output() {
+    // `-Pk`：POSIX 输出格式 + 以 KiB 为单位的数值列，避免解析 `df -h` 的 `0`/`512M` 等人类可读后缀；
+    // 之前 Avail 为 "0"（磁盘写满）时既不以 M/K/G 结尾，会被误判为 OK。
+    match Command::new("df").args(["-Pk", target]).output() {
         Ok(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
-            let available = text
+            let available_kib = text
                 .lines()
                 .last()
                 .and_then(|line| line.split_whitespace().nth(3))
-                .unwrap_or("unknown");
-            let is_low = available.ends_with('M')
-                || available.ends_with('K')
-                || (available.ends_with('G')
-                    && available[..available.len() - 1]
-                        .parse::<f64>()
-                        .map(|v| v < 5.0)
-                        .unwrap_or(false));
+                .and_then(|value| value.parse::<u64>().ok());
+            let Some(available_kib) = available_kib else {
+                return HealthReport {
+                    component: "Storage Space".to_owned(),
+                    status: "ERROR".to_owned(),
+                    message: "Cannot parse df output".to_owned(),
+                    recommendation: None,
+                };
+            };
+            let is_low = available_kib < 5 * 1024 * 1024;
+            let available = format!("{:.1}G", available_kib as f64 / (1024.0 * 1024.0));
             HealthReport {
                 component: "Storage Space".to_owned(),
                 status: if is_low { "WARN" } else { "OK" }.to_owned(),

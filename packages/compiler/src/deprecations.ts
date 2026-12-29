@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import semver from "semver";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
 
 export type DeprecationLifecycleStage = "active-warning" | "auto-retired";
@@ -68,29 +69,13 @@ export function currentCompilerVersion(): string {
   return cachedCompilerVersion;
 }
 
-interface ParsedSemver {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: readonly string[];
-}
-
-function parseSemver(version: string): ParsedSemver {
-  const cleaned = version.trim().replace(/^v/, "").split("+", 1)[0] ?? "";
-  const [corePart = "", prePart] = cleaned.split("-", 2);
-  const parts = corePart.split(".");
-  const major = Number(parts[0] ?? 0);
-  const minor = Number(parts[1] ?? 0);
-  const patch = Number(parts[2] ?? 0);
-  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+function parseStrictSemver(version: string): semver.SemVer {
+  const cleaned = version.trim().replace(/^v/, "");
+  const parsed = semver.parse(cleaned);
+  if (!parsed) {
     throw new Error(`Invalid SemVer string: ${version}`);
   }
-  return {
-    major,
-    minor,
-    patch,
-    prerelease: prePart ? prePart.split(".") : [],
-  };
+  return parsed;
 }
 
 /**
@@ -98,31 +83,7 @@ function parseSemver(version: string): ParsedSemver {
  * Returns -1 when left < right, 0 when equal, 1 when left > right.
  */
 export function compareSemver(left: string, right: string): -1 | 0 | 1 {
-  const a = parseSemver(left);
-  const b = parseSemver(right);
-  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
-  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
-  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
-  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
-  if (a.prerelease.length === 0) return 1;
-  if (b.prerelease.length === 0) return -1;
-  const maxLen = Math.max(a.prerelease.length, b.prerelease.length);
-  for (let i = 0; i < maxLen; i += 1) {
-    const aId = a.prerelease[i];
-    const bId = b.prerelease[i];
-    if (aId === undefined) return -1;
-    if (bId === undefined) return 1;
-    if (aId === bId) continue;
-    const aNum = /^\d+$/.test(aId) ? Number(aId) : undefined;
-    const bNum = /^\d+$/.test(bId) ? Number(bId) : undefined;
-    if (aNum !== undefined && bNum !== undefined) {
-      return aNum < bNum ? -1 : 1;
-    }
-    if (aNum !== undefined) return -1;
-    if (bNum !== undefined) return 1;
-    return aId < bId ? -1 : 1;
-  }
-  return 0;
+  return semver.compare(parseStrictSemver(left), parseStrictSemver(right));
 }
 
 export function evaluateDeprecationLifecycle(

@@ -89,228 +89,112 @@ fn normalize_statement_list(raw: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Splits PostgreSQL SQL into statements while preserving strings, comments,
-/// identifiers, and dollar-quoted bodies. Ported from the retired Management
-/// API `splitSqlStatements` contract.
-pub(crate) fn split_sql_statements(sql: &str) -> Result<Vec<String>, String> {
-    let chars: Vec<char> = sql.chars().collect();
-    let len = chars.len();
-    let mut statements = Vec::new();
-    let mut buffer = String::new();
-    let mut contains_sql = false;
-    let mut i = 0usize;
-    let mut in_single = false;
-    let mut single_escape_backslash = false;
-    let mut in_double = false;
-    let mut in_line_comment = false;
-    let mut block_depth = 0usize;
-    let mut dollar_tag = String::new();
+struct SqlLocationCursor<'a> {
+    total_len: usize,
+    iter: std::iter::Peekable<std::str::CharIndices<'a>>,
+    line: u64,
+    col: u64,
+}
 
-    let starts_escape = |index: usize, chars: &[char]| -> bool {
-        if index == 0 {
-            return false;
+impl<'a> SqlLocationCursor<'a> {
+    fn new(sql: &'a str) -> Self {
+        Self {
+            total_len: sql.len(),
+            iter: sql.char_indices().peekable(),
+            line: 1,
+            col: 1,
         }
-        let prefix = chars[index - 1];
-        let preceding = if index >= 2 { chars[index - 2] } else { '\0' };
-        matches!(prefix, 'e' | 'E')
-            && !(preceding.is_ascii_alphanumeric() || preceding == '_' || preceding == '$')
-    };
-    let dollar_tag_at = |index: usize, chars: &[char]| -> String {
-        if index > 0 {
-            let previous = chars[index - 1];
-            if previous.is_ascii_alphanumeric() || previous == '_' || previous == '$' {
-                return String::new();
+    }
+
+    fn advance_to(&mut self, target: sqlparser::tokenizer::Location) -> usize {
+        if target.line == 0 {
+            return self.iter.peek().map_or(self.total_len, |&(idx, _)| idx);
+        }
+        while let Some(&(idx, ch)) = self.iter.peek() {
+            if (self.line, self.col) >= (target.line, target.column) {
+                return idx;
             }
-        }
-        if index + 1 < chars.len() && chars[index + 1] == '$' {
-            return "$$".to_owned();
-        }
-        if index + 1 >= chars.len()
-            || !(chars[index + 1].is_ascii_alphabetic() || chars[index + 1] == '_')
-        {
-            return String::new();
-        }
-        let mut end = index + 2;
-        while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
-            end += 1;
-        }
-        if end < chars.len() && chars[end] == '$' {
-            chars[index..=end].iter().collect()
-        } else {
-            String::new()
-        }
-    };
-
-    while i < len {
-        let ch = chars[i];
-        if in_line_comment {
-            buffer.push(ch);
+            self.iter.next();
             if ch == '\n' {
-                in_line_comment = false;
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
             }
-            i += 1;
-            continue;
         }
-        if block_depth > 0 {
-            buffer.push(ch);
-            if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
-                buffer.push(chars[i + 1]);
-                block_depth += 1;
-                i += 2;
-                continue;
+        self.total_len
+    }
+}
+
+/// Splits PostgreSQL SQL into statements using `sqlparser` `PostgreSqlDialect` tokenization
+/// while preserving verbatim strings, nested comments, identifiers, and dollar-quoted bodies.
+pub(crate) fn split_sql_statements(sql: &str) -> Result<Vec<String>, String> {
+    use sqlparser::dialect::PostgreSqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let dialect = PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .with_unescape(false)
+        .tokenize_with_location()
+        .map_err(|err| format!("SQL tokenization error: {err}"))?;
+
+    let mut cursor = SqlLocationCursor::new(sql);
+    let mut statements = Vec::new();
+    let mut segment_start = 0usize;
+    let mut contains_sql = false;
+
+    for tok in tokens {
+        match tok.token {
+            Token::SemiColon => {
+                let semi_start = cursor.advance_to(tok.span.start);
+                let semi_end = cursor.advance_to(tok.span.end);
+                if contains_sql {
+                    let statement = sql[segment_start..semi_start].trim();
+                    if !statement.is_empty() {
+                        statements.push(statement.to_owned());
+                    }
+                }
+                segment_start = semi_end;
+                contains_sql = false;
             }
-            if ch == '*' && i + 1 < len && chars[i + 1] == '/' {
-                buffer.push(chars[i + 1]);
-                block_depth -= 1;
-                i += 2;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if in_single {
-            buffer.push(ch);
-            if single_escape_backslash && ch == '\\' && i + 1 < len {
-                buffer.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if ch == '\'' && i + 1 < len && chars[i + 1] == '\'' {
-                buffer.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if ch == '\'' {
-                in_single = false;
-                single_escape_backslash = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            buffer.push(ch);
-            if ch == '"' && i + 1 < len && chars[i + 1] == '"' {
-                buffer.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if ch == '"' {
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
-        if !dollar_tag.is_empty() {
-            let tag_chars: Vec<char> = dollar_tag.chars().collect();
-            if chars[i..].starts_with(&tag_chars) {
-                buffer.push_str(&dollar_tag);
-                i += tag_chars.len();
-                dollar_tag.clear();
-                continue;
-            }
-            buffer.push(ch);
-            i += 1;
-            continue;
-        }
-        if ch == '-' && i + 1 < len && chars[i + 1] == '-' {
-            buffer.push_str("--");
-            in_line_comment = true;
-            i += 2;
-            continue;
-        }
-        if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
-            buffer.push_str("/*");
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        if ch == '\'' {
-            buffer.push(ch);
-            contains_sql = true;
-            in_single = true;
-            single_escape_backslash = starts_escape(i, &chars);
-            i += 1;
-            continue;
-        }
-        if ch == '"' {
-            buffer.push(ch);
-            contains_sql = true;
-            in_double = true;
-            i += 1;
-            continue;
-        }
-        if ch == '$' {
-            let tag = dollar_tag_at(i, &chars);
-            if !tag.is_empty() {
-                buffer.push_str(&tag);
-                i += tag.chars().count();
-                dollar_tag = tag;
+            Token::Whitespace(_) | Token::EOF => {}
+            _ => {
                 contains_sql = true;
-                continue;
             }
         }
-        if ch == ';' {
-            let statement = buffer.trim().to_owned();
-            if contains_sql && !statement.is_empty() {
-                statements.push(statement);
-            }
-            buffer.clear();
-            contains_sql = false;
-            i += 1;
-            continue;
+    }
+
+    if contains_sql {
+        let statement = sql[segment_start..].trim();
+        if !statement.is_empty() {
+            statements.push(statement.to_owned());
         }
-        buffer.push(ch);
-        if !ch.is_whitespace() {
-            contains_sql = true;
-        }
-        i += 1;
     }
-    if block_depth > 0 || in_single || in_double || !dollar_tag.is_empty() {
-        return Err("Unterminated SQL comment, quoted literal, or dollar-quoted body".to_owned());
-    }
-    let statement = buffer.trim().to_owned();
-    if contains_sql && !statement.is_empty() {
-        statements.push(statement);
-    }
+
     Ok(statements)
 }
 
 pub(crate) fn strip_outer_transaction(statements: &[String]) -> Vec<String> {
+    use sqlparser::dialect::PostgreSqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
     if statements.len() < 2 {
         return statements.to_vec();
     }
     let normalize = |stmt: &str| -> String {
-        let mut out = String::new();
-        let mut chars = stmt.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '-' && chars.peek() == Some(&'-') {
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        break;
-                    }
-                }
-                out.push(' ');
-            } else if ch == '/' && chars.peek() == Some(&'*') {
-                chars.next();
-                while let Some(next) = chars.next() {
-                    if next == '*' && chars.peek() == Some(&'/') {
-                        chars.next();
-                        break;
-                    }
-                }
-                out.push(' ');
-            } else {
-                out.push(ch);
-            }
-        }
-        out.split_whitespace()
+        let dialect = PostgreSqlDialect {};
+        let Ok(tokens) = Tokenizer::new(&dialect, stmt).tokenize() else {
+            return String::new();
+        };
+        tokens
+            .into_iter()
+            .filter(|tok| !matches!(tok, Token::Whitespace(_) | Token::SemiColon | Token::EOF))
+            .map(|tok| tok.to_string().to_ascii_uppercase())
             .collect::<Vec<_>>()
             .join(" ")
-            .trim()
-            .to_owned()
     };
-    let first = normalize(&statements[0]).to_ascii_uppercase();
-    let last = normalize(&statements[statements.len() - 1]).to_ascii_uppercase();
+    let first = normalize(&statements[0]);
+    let last = normalize(&statements[statements.len() - 1]);
     let first_ok = matches!(
         first.as_str(),
         "BEGIN" | "BEGIN WORK" | "BEGIN TRANSACTION" | "START TRANSACTION"
@@ -1259,5 +1143,12 @@ mod tests {
         assert_eq!(exec.len(), 1);
         assert!(exec[0].starts_with("CREATE FUNCTION"));
         assert!(split_sql_statements("SELECT 'unterminated").is_err());
+
+        let commented_tx = "/* header /* nested */ */ BEGIN TRANSACTION;\nALTER TABLE public.items ADD COLUMN tags integer[][];\n/* done */ COMMIT WORK;";
+        let commented_split = split_sql_statements(commented_tx).unwrap();
+        assert_eq!(commented_split.len(), 3);
+        let stripped = strip_outer_transaction(&commented_split);
+        assert_eq!(stripped.len(), 1);
+        assert!(stripped[0].starts_with("ALTER TABLE public.items"));
     }
 }

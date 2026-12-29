@@ -1,5 +1,5 @@
 use crate::public_payload::{
-    canonicalize_json, is_environment_id, is_function_slug, is_lower_hex_len, is_migration_name,
+    is_environment_id, is_function_slug, is_lower_hex_len, is_migration_name,
     is_strict_project_ref, ContractError,
 };
 use schemars::JsonSchema;
@@ -135,8 +135,7 @@ impl ReleaseScopeV2 {
         self.validate()?;
         let value = serde_json::to_value(self)
             .map_err(|err| ContractError::Validation(format!("scope serialize failed: {err}")))?;
-        let canonical = canonicalize_json(&value);
-        let encoded = serde_json::to_vec(&canonical).map_err(|err| {
+        let encoded = serde_json_canonicalizer::to_vec(&value).map_err(|err| {
             ContractError::Validation(format!("canonical scope encode failed: {err}"))
         })?;
         let mut hasher = Sha256::new();

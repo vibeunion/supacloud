@@ -560,8 +560,16 @@ async fn run_listener_loop(
         "Starting Postgres CDC poller for tenant"
     );
 
-    let mut backoff = Duration::from_millis(500);
-    let max_backoff = Duration::from_secs(10);
+    use backon::{BackoffBuilder, ExponentialBuilder};
+    let make_backoff = || {
+        ExponentialBuilder::default()
+            .with_min_delay(Duration::from_millis(500))
+            .with_max_delay(Duration::from_secs(10))
+            .without_max_times()
+            .with_jitter()
+            .build()
+    };
+    let mut backoff = make_backoff();
     let mut attempts = 0_u32;
 
     loop {
@@ -581,7 +589,7 @@ async fn run_listener_loop(
         match connection {
             Ok((client, connection)) => {
                 debug!(tenant = %tenant_id, "Connected to Postgres for the change stream");
-                backoff = Duration::from_millis(500);
+                backoff = make_backoff();
                 let driver = tokio::spawn(async move {
                     if let Err(error) = connection.await {
                         debug!(error = %error, "Postgres change stream connection closed");
@@ -645,6 +653,7 @@ async fn run_listener_loop(
             }
         }
 
+        let delay = backoff.next().unwrap_or(Duration::from_secs(10));
         tokio::select! {
             biased;
             _ = &mut stop_rx => {
@@ -652,9 +661,7 @@ async fn run_listener_loop(
                 sync.poll_done_notify.notify_waiters();
                 return;
             }
-            _ = tokio::time::sleep(backoff) => {
-                backoff = (backoff * 2).min(max_backoff);
-            }
+            _ = tokio::time::sleep(delay) => {}
         }
     }
 }

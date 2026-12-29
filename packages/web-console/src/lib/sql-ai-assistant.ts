@@ -1,3 +1,4 @@
+import { createParser } from "eventsource-parser";
 import type { TraceGroup } from "./trace-waterfall";
 
 export type SqlAiPreset =
@@ -78,12 +79,25 @@ export function extractSqlFromAiResponse(text: string): string {
   return text.trim();
 }
 
-export function parseSseChatDelta(line: string): { content: string; done: boolean } {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(":") || !trimmed.startsWith("data:")) {
+export interface SseChatDelta {
+  readonly content: string;
+  readonly done: boolean;
+}
+
+export interface SseChatStreamParser {
+  /** Feeds a streaming text chunk (supporting multi-line `data:` frames, SSE comments, and partial chunks). */
+  feed(chunk: string): SseChatDelta;
+  /** Flushes any unterminated trailing SSE event frame at EOF and resets parser state. */
+  flush(): SseChatDelta;
+  /** Resets internal parser state without flushing. */
+  reset(): void;
+}
+
+function decodeSseChatEventPayload(rawData: string): SseChatDelta {
+  const payloadText = rawData.trim();
+  if (!payloadText) {
     return { content: "", done: false };
   }
-  const payloadText = trimmed.slice("data:".length).trim();
   if (payloadText === "[DONE]") {
     return { content: "", done: true };
   }
@@ -104,6 +118,135 @@ export function parseSseChatDelta(line: string): { content: string; done: boolea
   } catch {
     return { content: "", done: false };
   }
+}
+
+export function createSseChatStreamParser(): SseChatStreamParser {
+  let stepContent = "";
+  let done = false;
+
+  const parser = createParser({
+    onEvent(event) {
+      if (done) return;
+      const decoded = decodeSseChatEventPayload(event.data);
+      if (decoded.content) {
+        stepContent += decoded.content;
+      }
+      if (decoded.done) {
+        done = true;
+      }
+    },
+  });
+
+  return {
+    feed(chunk: string): SseChatDelta {
+      if (done) return { content: "", done: true };
+      stepContent = "";
+      parser.feed(chunk);
+      return { content: stepContent, done };
+    },
+    flush(): SseChatDelta {
+      if (done) {
+        parser.reset();
+        return { content: "", done: true };
+      }
+      stepContent = "";
+      parser.feed("\n\n");
+      const result: SseChatDelta = { content: stepContent, done };
+      parser.reset();
+      return result;
+    },
+    reset(): void {
+      stepContent = "";
+      done = false;
+      parser.reset();
+    },
+  };
+}
+
+function isReadableStream(
+  source: ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>,
+): source is ReadableStream<Uint8Array | string> {
+  return typeof (source as ReadableStream<Uint8Array | string>).getReader === "function";
+}
+
+/**
+ * Consumes an SSE chat completion `ReadableStream<Uint8Array | string>` or `AsyncIterable`
+ * via `eventsource-parser`, handling arbitrary byte/chunk boundaries and multi-line `data:` frames.
+ */
+export async function consumeSseChatStream(
+  stream: ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>,
+  onDelta?: (delta: string, accumulated: string) => void,
+): Promise<string> {
+  const sseParser = createSseChatStreamParser();
+  const decoder = new TextDecoder();
+  let accumulated = "";
+
+  const handleChunk = (rawChunk: Uint8Array | string): boolean => {
+    const text = typeof rawChunk === "string" ? rawChunk : decoder.decode(rawChunk, { stream: true });
+    const step = sseParser.feed(text);
+    if (step.content) {
+      accumulated += step.content;
+      onDelta?.(step.content, accumulated);
+    }
+    return step.done;
+  };
+
+  let finishedEarly = false;
+  if (isReadableStream(stream)) {
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value !== undefined && handleChunk(value)) {
+          finishedEarly = true;
+          break;
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    for await (const chunk of stream) {
+      if (handleChunk(chunk)) {
+        finishedEarly = true;
+        break;
+      }
+    }
+  }
+
+  if (!finishedEarly) {
+    const tailText = decoder.decode();
+    if (tailText) {
+      const tailStep = sseParser.feed(tailText);
+      if (tailStep.content) {
+        accumulated += tailStep.content;
+        onDelta?.(tailStep.content, accumulated);
+      }
+      finishedEarly = tailStep.done;
+    }
+    if (!finishedEarly) {
+      const flushed = sseParser.flush();
+      if (flushed.content) {
+        accumulated += flushed.content;
+        onDelta?.(flushed.content, accumulated);
+      }
+    }
+  }
+
+  return accumulated;
+}
+
+export function parseSseChatDelta(lineOrFrame: string): { content: string; done: boolean } {
+  const normalized = lineOrFrame.includes("\n")
+    ? lineOrFrame.replace(/^[ \t]+(?=(?:data|event|id|retry):|:)/gm, "")
+    : lineOrFrame.trim();
+  if (!normalized) {
+    return { content: "", done: false };
+  }
+  const streamParser = createSseChatStreamParser();
+  const fed = streamParser.feed(`${normalized}\n\n`);
+  return { content: fed.content, done: fed.done };
 }
 
 export function formatTraceForAiDiagnosis(group: TraceGroup): string {
