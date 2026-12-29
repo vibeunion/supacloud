@@ -6,7 +6,7 @@
       "name": "supacloud",
       "dependencies": {
         "@supacloud/admin": "^0.46.1",
-        "@supacloud/cli": "^0.162.2",
+        "@supacloud/cli": "^0.162.3",
         "semver": "^7.8.6",
       },
       "devDependencies": {
@@ -65,7 +65,7 @@
 
     "@supacloud/admin": ["@supacloud/admin@0.46.1", "", { "dependencies": { "@supacloud/cli": "0.162.1", "@supacloud/delivery": "0.48.1", "ssh2": "^1.17.0", "typebox": "1.4.9" }, "bin": { "supacloud-admin": "dist/index.js" } }, "sha512-/hjL4SAc1RWJfdhIt7d3p06qJ8R0jCMeQnrrdkr8mUlLcg27VaEG31YTloDRxEbGDEEkJv7fHJ1bK8+tDTl7fA=="],
 
-    "@supacloud/cli": ["@supacloud/cli@0.162.2", "", { "dependencies": { "@modelcontextprotocol/sdk": "^1.32.3", "@supacloud/compiler": "^0.109.0", "@supacloud/db": "0.46.2", "@supacloud/delivery": "0.48.1", "acorn": "^8.19.2", "croner": "^11.2.1", "eventsource-parser": "^4.1.4", "jsonc-parser": "^3.3.1", "pixelmatch": "^8.0.0", "pngjs": "^7.0.0", "smol-toml": "^1.9.1", "typebox": "1.4.9", "yaml": "^2.9.1" }, "bin": { "supacloud": "dist/index.js" } }, "sha512-ldSMh8SJqmwvxfpk0jJIEY0Ipu331aV65+WrpTJ8Lr6T/c60/bCRWUW/uI3ASr3iOzup4LHg9xFd/COkilFA2g=="],
+    "@supacloud/cli": ["@supacloud/cli@0.162.3", "", { "dependencies": { "@modelcontextprotocol/sdk": "^1.32.3", "@supacloud/compiler": "^0.109.0", "@supacloud/db": "0.46.2", "@supacloud/delivery": "0.48.1", "acorn": "^8.19.2", "croner": "^11.2.1", "eventsource-parser": "^4.1.4", "jsonc-parser": "^3.3.1", "pixelmatch": "^8.0.0", "pngjs": "^7.0.0", "smol-toml": "^1.9.1", "typebox": "1.4.9", "yaml": "^2.9.1" }, "bin": { "supacloud": "dist/index.js" } }, "sha512-c6TxKIkWL8s8/VxFNMB4NbZ+DK0DJ0gSkU7S9+yb8gxMQEPkrgoBJST9g8nRMty+XYrE2U7+xXC0xqinVOe8nQ=="],
 
     "@supacloud/compiler": ["@supacloud/compiler@0.109.0", "", { "dependencies": { "@babel/parser": "^8.1.9", "@graphql-codegen/core": "^6.2.2", "@graphql-codegen/typed-document-node": "^7.2.0", "@graphql-codegen/typescript-operations": "^6.1.10", "@graphql-typed-document-node/core": "^3.2.0", "@supacloud/db": "0.46.2", "@supacloud/delivery": "0.48.1", "graphql": "^16", "jsonc-parser": "^3.3.1", "semver": "^7.8.6", "typebox": "1.4.9", "typescript": "7.1.2", "vscode-jsonrpc": "^10.0.2" }, "bin": { "supacloud-compiler": "dist/cli.js", "supacloud-content-mapper": "dist/content-mapper-cli.js" } }, "sha512-LoF3GM08JWxgagLMw/d8tNLV6tbLfZXzpPrcRHbGreP7baReLiB7uI0ej/Attht9L1GPDJ1zMadgsEmhqPgZ3g=="],
 
