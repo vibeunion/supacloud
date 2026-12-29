@@ -59,6 +59,7 @@ pub struct WorkerHostState {
     pub secrets: ProjectSecrets,
     pub database_url: String,
     pub dev_watch: bool,
+    pub verify_zero_eval: bool,
     pub studio_explicit: bool,
     pub studio_disabled: bool,
     pub public_functions: BTreeSet<String>,
@@ -106,6 +107,7 @@ impl WorkerHostState {
             secrets,
             database_url,
             dev_watch,
+            verify_zero_eval: false,
             studio_explicit: false,
             studio_disabled: false,
             public_functions,
@@ -141,6 +143,11 @@ impl WorkerHostState {
     pub fn with_studio_policy(mut self, explicit: bool, disabled: bool) -> Self {
         self.studio_explicit = explicit;
         self.studio_disabled = disabled;
+        self
+    }
+
+    pub fn with_verify_zero_eval(mut self, enabled: bool) -> Self {
+        self.verify_zero_eval = enabled;
         self
     }
 
@@ -218,6 +225,10 @@ impl WorkerHostState {
             .env(
                 "SUPACLOUD_DEV_WATCH",
                 if self.dev_watch { "1" } else { "0" },
+            )
+            .env(
+                "SUPACLOUD_VERIFY_ZERO_EVAL",
+                if self.verify_zero_eval { "1" } else { "0" },
             )
             .env("SUPACLOUD_RUNTIME_MODE", "standalone")
             .env("SUPACLOUD_PROJECT_REF", &self.project_ref)

@@ -14,6 +14,10 @@
 //! - `doctor` (`--json`)
 //! - `pack` (`--worker-bin`, `--postrust-bin`, `--gotrue-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
 
+use crate::app_bundle::{
+    apply_verified_app_migrations, load_verified_application_bundle, normalize_route_prefix,
+    spawn_verified_app_bundle, AppProxyState,
+};
 use crate::bg_tasks::BackgroundTaskEngine;
 use crate::dev_auth::DevAuthState;
 use crate::embedded_runtime::{
@@ -22,7 +26,7 @@ use crate::embedded_runtime::{
 };
 use crate::gotrue_host::{discover_embedded_or_path_gotrue, spawn_gotrue_if_requested};
 use crate::pg_engine::{
-    apply_forward_migrations, check_rls_completion, discover_migrations,
+    apply_forward_migrations, check_rls_completion_with_options, discover_migrations,
     discover_postgres_install_dir, generate_typescript_database_types, start_or_connect_postgres,
 };
 use crate::project_state::{
@@ -34,7 +38,8 @@ use crate::rest_plane::{
     reload_rest_catalog, spawn_postrust_if_available, RestCatalogCache, RestPlaneState,
 };
 use crate::router::{
-    build_unified_standalone_router, discover_embedded_or_path_postrust, StandaloneControlState,
+    build_unified_standalone_router_with_app, discover_embedded_or_path_postrust,
+    StandaloneControlState,
 };
 use crate::storage_local::LocalStorageState;
 use crate::worker_host::WorkerHostState;
@@ -63,6 +68,34 @@ fn flag_val(args: &[String], name: &str) -> Option<String> {
 
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+fn env_flag_truthy(name: &str) -> bool {
+    std::env::var(name).ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn is_strict_parity_requested(args: &[String]) -> bool {
+    has_flag(args, "--strict-parity")
+        || has_flag(args, "--require-postrust")
+        || env_flag_truthy("SUPACLOUD_STRICT_PARITY")
+}
+
+fn is_verify_zero_eval_requested(args: &[String], strict_parity: bool) -> bool {
+    strict_parity
+        || has_flag(args, "--verify-zero-eval")
+        || env_flag_truthy("SUPACLOUD_VERIFY_ZERO_EVAL")
+}
+
+fn is_require_force_rls_requested(args: &[String]) -> bool {
+    has_flag(args, "--require-force-rls")
+        || has_flag(args, "--strict-parity")
+        || env_flag_truthy("SUPACLOUD_REQUIRE_FORCE_RLS")
+        || env_flag_truthy("SUPACLOUD_STRICT_PARITY")
 }
 
 fn loopback_http_url(host: &str, port: u16) -> String {
@@ -428,8 +461,16 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
     );
 
+    let strict_parity = is_strict_parity_requested(args);
+    let want_gotrue = has_flag(args, "--full-auth") || flag_val(args, "--gotrue-bin").is_some();
+    let pg_ready = pg_dir.is_some() || flag_val(args, "--db-url").is_some();
+    let strict_parity_ready = pg_ready
+        && postrust_bin.is_some()
+        && worker_host.executable.is_some()
+        && (!want_gotrue || gotrue_bin.is_some());
+
     let report = json!({
-        "ok": pg_dir.is_some() || flag_val(args, "--db-url").is_some(),
+        "ok": if strict_parity { strict_parity_ready } else { pg_ready },
         "version": STANDALONE_VERSION,
         "embedded_bundle_present": has_embedded_runtime(),
         "embedded_postgres_bundled": embedded_pg_dir.is_some(),
@@ -439,6 +480,7 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         "postrust_available": postrust_bin.is_some(),
         "gotrue_available": gotrue_bin.is_some(),
         "edge_functions_worker": worker_host.worker_mode_label(),
+        "strict_parity_ready": strict_parity_ready,
         "storage_engine": "cap-std-rls-tus-signed-imagetransform",
         "image_transform": "builtin-pure-rust",
         "background_tasks": "builtin-pg-worker-cron",
@@ -474,11 +516,16 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
             "  Edge Functions Runtime  : {}",
             worker_host.worker_mode_label()
         );
+        println!("  Strict Parity Ready     : {strict_parity_ready}");
         println!("  Storage + TUS + Image   : cap-std-rls-tus-signed-imagetransform");
         println!("  Background Queue + Cron : builtin-pg-worker-cron");
         println!("  Studio UI               : builtin-bun-ssr (/_studio, passwordless)");
     }
-    0
+    if strict_parity && !strict_parity_ready {
+        1
+    } else {
+        0
+    }
 }
 
 fn run_status_subcommand(paths: &ProjectPaths, json_out: bool) -> i32 {
@@ -649,10 +696,14 @@ async fn run_complete_subcommand(
     args: &[String],
     module_file_arg: Option<&str>,
 ) -> i32 {
+    let require_force_rls = is_require_force_rls_requested(args);
     if let Some(res) = try_call_running_control_rpc(
         &paths.control_file,
         "complete",
-        json!({ "module_file": module_file_arg }),
+        json!({
+            "module_file": module_file_arg,
+            "require_force_rls": require_force_rls,
+        }),
     )
     .await
     {
@@ -694,6 +745,7 @@ async fn run_complete_subcommand(
                     "done": false,
                     "skipped_is_done": false,
                     "rls_checks": "skipped",
+                    "force_rls_required": require_force_rls,
                     "error": e,
                 }))
                 .unwrap_or_default()
@@ -702,7 +754,8 @@ async fn run_complete_subcommand(
         }
     };
 
-    let rep = check_rls_completion(&pg.pool, mod_path.as_deref()).await;
+    let rep =
+        check_rls_completion_with_options(&pg.pool, mod_path.as_deref(), require_force_rls).await;
     pg.shutdown();
     match rep {
         Ok(r) => {
@@ -883,6 +936,47 @@ async fn run_server_subcommand(
         supacloud_runtime_core::init_tracing("info,supacloud_standalone=info");
     }
 
+    let strict_parity = is_strict_parity_requested(args);
+    let verify_zero_eval = is_verify_zero_eval_requested(args, strict_parity);
+    if strict_parity && has_flag(args, "--no-postrust") {
+        eprintln!("--strict-parity cannot be combined with --no-postrust");
+        return 2;
+    }
+
+    let app_route_prefix_raw =
+        flag_val(args, "--app-route-prefix").unwrap_or_else(|| "/api".to_owned());
+    let strip_app_prefix = has_flag(args, "--strip-app-prefix");
+    let apply_app_migrations = has_flag(args, "--apply-app-migrations");
+    let preverified_app_bundle = if let Some(raw_bundle) = flag_val(args, "--app-bundle") {
+        let clean_prefix = match normalize_route_prefix(&app_route_prefix_raw) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("invalid --app-route-prefix: {e}");
+                return 2;
+            }
+        };
+        let bp = PathBuf::from(&raw_bundle);
+        let resolved_bp = if bp.is_absolute() {
+            bp
+        } else {
+            paths.project_dir.join(bp)
+        };
+        let target_hint = flag_val(args, "--app-target");
+        match load_verified_application_bundle(
+            &resolved_bp,
+            target_hint.as_deref(),
+            &paths.cache_dir.join("app-bundles"),
+        ) {
+            Ok(b) => Some((b, clean_prefix)),
+            Err(e) => {
+                eprintln!("application bundle verification failed: {e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
     let secrets = match ensure_project_secrets(paths) {
         Ok(s) => s,
         Err(e) => {
@@ -933,6 +1027,19 @@ async fn run_server_subcommand(
             return 1;
         }
     }
+    if apply_app_migrations {
+        if let Some((ref bundle, _)) = preverified_app_bundle {
+            if !bundle.project_migrations.is_empty() {
+                if let Err(e) =
+                    apply_verified_app_migrations(&pg.pool, &bundle.project_migrations).await
+                {
+                    eprintln!("Application bundle migration failed: {e}");
+                    pg.shutdown();
+                    return 1;
+                }
+            }
+        }
+    }
 
     let addr: SocketAddr = match format!("{host}:{port}").parse() {
         Ok(a) => a,
@@ -973,7 +1080,16 @@ async fn run_server_subcommand(
         &schemas,
     )
     .await;
+    if strict_parity && postrust_child.is_none() {
+        eprintln!(
+            "strict-parity check failed: postrust sidecar is missing or failed to start (pass --postrust-bin, set SUPACLOUD_POSTRUST_BIN, or use a packaged binary with embedded postrust)"
+        );
+        pg.shutdown();
+        return 1;
+    }
 
+    let auth_upstream = flag_val(args, "--auth-upstream")
+        .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok());
     let want_gotrue = has_flag(args, "--full-auth")
         || flag_val(args, "--gotrue-bin").is_some()
         || std::env::var("SUPACLOUD_AUTH_MODE")
@@ -995,6 +1111,13 @@ async fn run_server_subcommand(
     } else {
         None
     };
+    if strict_parity && want_gotrue && gotrue_child.is_none() && auth_upstream.is_none() {
+        eprintln!(
+            "strict-parity check failed: --full-auth requested but gotrue sidecar is missing or failed to start"
+        );
+        pg.shutdown();
+        return 1;
+    }
 
     let catalog = RwLock::new(RestCatalogCache::default());
     let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
@@ -1018,10 +1141,9 @@ async fn run_server_subcommand(
     let auth_state = Arc::new(DevAuthState::new(
         pg.pool.clone(),
         secrets.clone(),
-        flag_val(args, "--auth-upstream")
-            .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok()),
+        auth_upstream,
         gotrue_child,
-        http,
+        http.clone(),
     ));
     let auth_mode_label = auth_state.auth_mode_label();
 
@@ -1049,7 +1171,7 @@ async fn run_server_subcommand(
             paths.functions_dir.clone(),
             effective_url.clone(),
             anon_key.clone(),
-            service_role_key,
+            service_role_key.clone(),
             secrets.jwt_secret.clone(),
             pg.dsn.clone(),
             dev_watch,
@@ -1058,9 +1180,59 @@ async fn run_server_subcommand(
         .with_project_secrets(secrets.clone())
         .with_background_engine(bg_engine.clone())
         .with_apphost_static_dir(static_dir.clone())
-        .with_studio_policy(studio_explicit, studio_disabled),
+        .with_studio_policy(studio_explicit, studio_disabled)
+        .with_verify_zero_eval(verify_zero_eval),
     );
+    if strict_parity && worker_state.executable.is_none() && paths.functions_dir.is_dir() {
+        eprintln!(
+            "strict-parity check failed: functions directory exists at {} but no Bun worker runtime is available",
+            paths.functions_dir.display()
+        );
+        worker_state.shutdown();
+        pg.shutdown();
+        return 1;
+    }
     bg_engine.start_loops(worker_state.clone());
+
+    let (managed_app_child, app_proxy_state, app_prefix_meta) =
+        if let Some((bundle, clean_prefix)) = preverified_app_bundle {
+            match spawn_verified_app_bundle(
+                bundle,
+                worker_state.executable.as_ref(),
+                &pg.dsn,
+                &pg.sqlx_uri,
+                &effective_url,
+                &secrets.project_ref,
+                &anon_key,
+                &service_role_key,
+                &secrets,
+                &paths.project_dir,
+                &clean_prefix,
+                strip_app_prefix,
+            )
+            .await
+            {
+                Ok(child) => {
+                    let proxy = Arc::new(AppProxyState {
+                        upstream_url: child.upstream_url.clone(),
+                        route_prefix: child.route_prefix.clone(),
+                        strip_prefix: child.strip_prefix,
+                        secrets: secrets.clone(),
+                        http,
+                    });
+                    let pfx = child.route_prefix.clone();
+                    (Some(child), Some(proxy), Some(pfx))
+                }
+                Err(e) => {
+                    eprintln!("failed to launch verified --app-bundle host: {e}");
+                    worker_state.shutdown();
+                    pg.shutdown();
+                    return 1;
+                }
+            }
+        } else {
+            (None, None, None)
+        };
 
     let ctrl_state = Arc::new(StandaloneControlState {
         version: STANDALONE_VERSION,
@@ -1074,6 +1246,8 @@ async fn run_server_subcommand(
         realtime_hub: ChannelHub::new(),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: extracted.is_some(),
+        strict_parity,
+        app_route_prefix: app_prefix_meta.clone(),
     });
 
     let _ = write_private_json(
@@ -1125,6 +1299,12 @@ async fn run_server_subcommand(
             "  Edge + BG Queue : {effective_url}/functions/v1 ({})",
             worker_state.worker_mode_label()
         );
+        if let Some(ref child) = managed_app_child {
+            println!(
+                "  App Bundle Host : {effective_url}{} -> {} (target={})",
+                child.route_prefix, child.upstream_url, child.target_name
+            );
+        }
         if !studio_disabled {
             println!("  Studio UI       : {effective_url}/_studio (passwordless)");
         }
@@ -1135,7 +1315,12 @@ async fn run_server_subcommand(
         println!("  anon key        : {anon_key}");
     }
 
-    let app = build_unified_standalone_router(ctrl_state, auth_state, storage_state);
+    let app = build_unified_standalone_router_with_app(
+        ctrl_state,
+        auth_state,
+        storage_state,
+        app_proxy_state,
+    );
     let serve_res = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1145,6 +1330,7 @@ async fn run_server_subcommand(
 
     let _ = fs::remove_file(&paths.control_file);
     let _ = fs::remove_file(&paths.runtime_file);
+    drop(managed_app_child);
     worker_state.shutdown();
     pg.shutdown();
 
@@ -1159,13 +1345,13 @@ fn print_usage() {
     println!(
         "SupaCloud Standalone Full-Parity Single-File Runtime ({STANDALONE_VERSION})\n\
          Usage:\n  \
-           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--full-auth] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
+           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--strict-parity] [--verify-zero-eval] [--full-auth] [--app-bundle <tar.zst|manifest|dir>] [--app-target <name>] [--app-route-prefix /api] [--strip-app-prefix] [--apply-app-migrations] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
            supacloud-standalone handoff [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
            supacloud-standalone keys [--project-dir .] [--json | --service-role]\n  \
            supacloud-standalone migrate [--project-dir .]\n  \
-           supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
+           supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts] [--require-force-rls]\n  \
            supacloud-standalone gen types [--project-dir .] [--output src/lib/database.types.ts] [--schema public]\n  \
-           supacloud-standalone doctor [--project-dir .] [--json]\n  \
+           supacloud-standalone doctor [--project-dir .] [--strict-parity] [--json]\n  \
            supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--gotrue-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
     );
 }

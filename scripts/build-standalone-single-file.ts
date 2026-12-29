@@ -45,6 +45,9 @@ const parsedCliArgs = parseArgs({
     "gotrue-bin": { type: "string" },
     "postgres-dir": { type: "string" },
     "fetch-sidecars": { type: "boolean" },
+    "build-postrust-from-source": { type: "boolean" },
+    "build-gotrue-from-source": { type: "boolean" },
+    "require-sidecars": { type: "boolean" },
     "auto-stage-postgres": { type: "boolean" },
     "stage-postgres": { type: "boolean" },
   },
@@ -62,6 +65,9 @@ type StandaloneBuildStringFlag =
 
 type StandaloneBuildBooleanFlag =
   | "--fetch-sidecars"
+  | "--build-postrust-from-source"
+  | "--build-gotrue-from-source"
+  | "--require-sidecars"
   | "--auto-stage-postgres"
   | "--stage-postgres";
 
@@ -314,16 +320,124 @@ function stagePortablePostgresTree(sourcePgDir: string, stageDir: string): strin
   return outPg;
 }
 
+const POSTRUST_PREVIOUS_V1_BINARY_SHA256 =
+  "917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760";
+
+function buildPatchedPostrustFromPinnedSource(
+  repoRoot: string,
+  postrustPins: Record<string, string>,
+  rustTargetTriple: string | undefined,
+  workDir: string,
+): string {
+  const upstreamVer = postrustPins["SUPACLOUD_POSTRUST_UPSTREAM_VERSION"] ?? "v3.5.0";
+  const sourceUrl = postrustPins["SUPACLOUD_POSTRUST_SOURCE_URL"];
+  const sourceSha = postrustPins["SUPACLOUD_POSTRUST_SOURCE_SHA256"];
+  const unpatchedSha = postrustPins["SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256"];
+  const features = postrustPins["SUPACLOUD_POSTRUST_FEATURES"] ?? "admin-ui,otel";
+  if (!sourceUrl || !sourceSha) {
+    throw new Error("Missing SUPACLOUD_POSTRUST_SOURCE_URL or SHA256 in scripts/lib/postrust_pin.sh");
+  }
+  const patch1 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-temporary-fixes.patch");
+  const patch2 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-sqlx-0.9.1.patch");
+  if (!existsSync(patch1) || !existsSync(patch2)) {
+    throw new Error("Missing pinned Postrust v3.5.0+supacloud.2 patch files in docs/patches/");
+  }
+  const sourceArchive = join(workDir, `postrust-${upstreamVer}.tar.gz`);
+  runChecked(["curl", "-fsSL", "-o", sourceArchive, sourceUrl], workDir);
+  if (sha256File(sourceArchive) !== sourceSha.toLowerCase()) {
+    throw new Error("Pinned Postrust upstream source archive SHA-256 mismatch");
+  }
+  const srcParent = join(workDir, "postrust-src");
+  mkdirSync(srcParent, { recursive: true });
+  runChecked(["tar", "-xzf", sourceArchive, "-C", srcParent], workDir);
+  const sourceDir = join(srcParent, `postrust-${upstreamVer.replace(/^v/, "")}`);
+  if (!existsSync(sourceDir)) {
+    throw new Error(`Extracted Postrust source directory missing: ${sourceDir}`);
+  }
+  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch1], sourceDir);
+  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch2], sourceDir);
+
+  const lockText = readFileSync(join(sourceDir, "Cargo.lock"), "utf8");
+  if (!/name = "sqlx"\r?\nversion = "0\.9\.1"/u.test(lockText)) {
+    throw new Error("Patched Postrust Cargo.lock did not upgrade sqlx to 0.9.1");
+  }
+
+  const buildArgs = [
+    "cargo",
+    "build",
+    "--release",
+    "--locked",
+    "-p",
+    "postrust-server",
+    "--features",
+    features,
+  ];
+  if (rustTargetTriple) {
+    buildArgs.push("--target", rustTargetTriple);
+  }
+  const isolatedTargetDir = join(workDir, "postrust-cargo-target");
+  runChecked(buildArgs, sourceDir, { CARGO_TARGET_DIR: isolatedTargetDir });
+
+  const built = rustTargetTriple
+    ? join(isolatedTargetDir, rustTargetTriple, "release", "postrust")
+    : join(isolatedTargetDir, "release", "postrust");
+  if (!existsSync(built)) {
+    throw new Error(`Built Postrust binary not found at ${built}`);
+  }
+  const builtSha = sha256File(built);
+  if (
+    (unpatchedSha && builtSha === unpatchedSha.toLowerCase()) ||
+    builtSha === POSTRUST_PREVIOUS_V1_BINARY_SHA256
+  ) {
+    throw new Error("Built Postrust binary matches unpatched or outdated v1 digest");
+  }
+  chmodSync(built, 0o755);
+  return built;
+}
+
+function discoverOrBuildDarwinGotrue(
+  repoRoot: string,
+  effectiveTarget: string,
+  workDir: string,
+): string | undefined {
+  const envBin = process.env["SUPACLOUD_GOTRUE_BIN"]?.trim();
+  if (envBin && existsSync(envBin)) return envBin;
+  const pathAuth = Bun.which("gotrue") ?? Bun.which("supabase-auth");
+  if (pathAuth && effectiveTarget === hostPresetName()) return pathAuth;
+  if (!hasFlag("--build-gotrue-from-source")) return undefined;
+
+  const gotruePins = parseShellVars(join(repoRoot, "scripts", "lib", "gotrue_upgrade.sh"));
+  const ver = gotruePins["SUPACLOUD_GOTRUE_DEFAULT_VERSION"] ?? "v2.200.0";
+  if (!Bun.which("go") || !Bun.which("gh")) {
+    throw new Error("--build-gotrue-from-source requires both 'go' and 'gh' CLI on PATH");
+  }
+  const srcDir = join(workDir, "gotrue-src");
+  runChecked(
+    ["gh", "repo", "clone", "supabase/auth", srcDir, "--", "--branch", ver, "--depth", "1"],
+    workDir,
+  );
+  const outBin = join(workDir, "gotrue");
+  const goArch = effectiveTarget === "darwin-arm64" ? "arm64" : "amd64";
+  runChecked(["go", "build", "-o", outBin, "."], srcDir, {
+    CGO_ENABLED: "0",
+    GOOS: "darwin",
+    GOARCH: goArch,
+  });
+  chmodSync(outBin, 0o755);
+  return outBin;
+}
+
 function fetchVerifiedPinnedSidecars(
   repoRoot: string,
   target: string | undefined,
+  rustTargetTriple: string | undefined,
   workDir: string,
 ): { postrust?: string; gotrue?: string } {
   const effectiveTarget = target ?? hostPresetName();
   const result: { postrust?: string; gotrue?: string } = {};
+  const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
 
-  if (effectiveTarget === "linux-x64") {
-    const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
+  if (effectiveTarget === "linux-x64" && !hasFlag("--build-postrust-from-source")) {
     const layerUrl = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL"];
     const releaseTag = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG"];
     const layerSha = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256"];
@@ -366,6 +480,26 @@ function fetchVerifiedPinnedSidecars(
       chmodSync(found, 0o755);
       result.postrust = found;
     }
+  } else if (
+    effectiveTarget === "darwin-arm64" ||
+    effectiveTarget === "darwin-x64" ||
+    effectiveTarget === "linux-arm64" ||
+    hasFlag("--build-postrust-from-source")
+  ) {
+    const envPostrust = process.env["SUPACLOUD_POSTRUST_BIN"]?.trim();
+    if (envPostrust && existsSync(envPostrust) && !hasFlag("--build-postrust-from-source")) {
+      result.postrust = envPostrust;
+    } else {
+      console.log(
+        `[0/4] Building SHA-256 verified patched Postrust (v3.5.0+supacloud.2) for ${effectiveTarget ?? "host"}...`,
+      );
+      result.postrust = buildPatchedPostrustFromPinnedSource(
+        repoRoot,
+        postrustPins,
+        rustTargetTriple,
+        workDir,
+      );
+    }
   }
 
   if (effectiveTarget === "linux-x64" || effectiveTarget === "linux-arm64") {
@@ -397,6 +531,8 @@ function fetchVerifiedPinnedSidecars(
       chmodSync(bin, 0o755);
       result.gotrue = bin;
     }
+  } else if (effectiveTarget === "darwin-arm64" || effectiveTarget === "darwin-x64") {
+    result.gotrue = discoverOrBuildDarwinGotrue(repoRoot, effectiveTarget, workDir);
   }
 
   return result;
@@ -438,11 +574,28 @@ try {
   let gotrueBin = argVal("--gotrue-bin");
   let postgresDir = argVal("--postgres-dir");
 
-  if (hasFlag("--fetch-sidecars")) {
-    console.log("[0/4] Fetching SHA-256 verified pinned Postrust / GoTrue sidecars...");
-    const fetched = fetchVerifiedPinnedSidecars(repoRoot, targetName, workDir);
+  if (
+    hasFlag("--fetch-sidecars") ||
+    hasFlag("--build-postrust-from-source") ||
+    hasFlag("--build-gotrue-from-source")
+  ) {
+    console.log("[0/4] Resolving SHA-256 verified pinned Postrust / GoTrue sidecars...");
+    const fetched = fetchVerifiedPinnedSidecars(repoRoot, targetName, rustTarget, workDir);
     if (!postrustBin && fetched.postrust) postrustBin = fetched.postrust;
     if (!gotrueBin && fetched.gotrue) gotrueBin = fetched.gotrue;
+  }
+
+  if (hasFlag("--require-sidecars")) {
+    if (!postrustBin || !existsSync(postrustBin)) {
+      throw new Error(
+        "--require-sidecars failed: postrust binary is missing (pass --postrust-bin or --fetch-sidecars)",
+      );
+    }
+    if (!gotrueBin || !existsSync(gotrueBin)) {
+      throw new Error(
+        "--require-sidecars failed: gotrue binary is missing (pass --gotrue-bin, --fetch-sidecars, or --build-gotrue-from-source)",
+      );
+    }
   }
 
   if (!postgresDir && hasFlag("--auto-stage-postgres") && isNativeTarget) {

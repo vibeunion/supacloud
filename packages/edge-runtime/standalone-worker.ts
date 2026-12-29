@@ -1,6 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { handleStudioRequest } from "./standalone-studio.ts";
+import { verifyStandaloneFunctionEntrypointZeroEval } from "./standalone-worker-policy.ts";
 
 type FetchHandler = (request: Request) => Response | Promise<Response>;
 
@@ -14,6 +15,7 @@ const PORT = Number(process.env["SUPACLOUD_WORKER_PORT"] || "0");
 const FUNCTIONS_DIR = path.resolve(process.env["SUPACLOUD_FUNCTIONS_DIR"] || "./supabase/functions");
 const INTERNAL_TOKEN = process.env["SUPACLOUD_WORKER_TOKEN"]?.trim() || "";
 const DEV_RELOAD = process.env["SUPACLOUD_DEV_WATCH"] === "1";
+const VERIFY_ZERO_EVAL = process.env["SUPACLOUD_VERIFY_ZERO_EVAL"] === "1";
 const TIMEOUT_MS = Number(process.env["SUPACLOUD_FUNCTION_TIMEOUT_MS"] || "60000");
 
 let moduleEpoch = 0;
@@ -131,13 +133,21 @@ function extractHandler(loaded: ModuleWithDefault): FetchHandler | null {
 // `standalone-worker.ts` is the SCR1 single-binary local/standalone Function host process
 // that dynamically loads Function entrypoints from `SUPACLOUD_FUNCTIONS_DIR`. Generated
 // Function bundles remain 100% zero-eval with zero dynamic imports.
-async function loadFunctionHandler(filePath: string, mtimeMs: number): Promise<FetchHandler> {
+async function loadFunctionHandler(
+  filePath: string,
+  mtimeMs: number,
+  devReload: boolean,
+  verifyZeroEval: boolean,
+): Promise<FetchHandler> {
   const cached = handlerCache.get(filePath);
-  if (cached && cached.epoch === moduleEpoch && (!DEV_RELOAD || cached.mtimeMs === mtimeMs)) {
+  if (cached && cached.epoch === moduleEpoch && (!devReload || cached.mtimeMs === mtimeMs)) {
     return cached.handler;
   }
+  if (verifyZeroEval) {
+    await verifyStandaloneFunctionEntrypointZeroEval(filePath);
+  }
   capturedDenoHandler = null;
-  const specifier = DEV_RELOAD || moduleEpoch > 0
+  const specifier = devReload || moduleEpoch > 0
     ? `${filePath}?v=${moduleEpoch}_${Math.trunc(mtimeMs)}`
     : filePath;
   const imported = (await import(specifier)) as ModuleWithDefault;
@@ -149,12 +159,12 @@ async function loadFunctionHandler(filePath: string, mtimeMs: number): Promise<F
   return handler;
 }
 
-function verifyInternalToken(req: Request): boolean {
-  if (!INTERNAL_TOKEN) return true;
+function verifyInternalToken(req: Request, expectedToken: string): boolean {
+  if (!expectedToken) return true;
   const token = req.headers.get("x-supacloud-worker-token")
     ?? req.headers.get("x-supacloud-internal-token")
     ?? "";
-  return token === INTERNAL_TOKEN;
+  return token === expectedToken;
 }
 
 function parseFunctionTarget(pathname: string): {
@@ -179,13 +189,17 @@ function parseFunctionTarget(pathname: string): {
   return null;
 }
 
-async function invokeWithTimeout(handler: FetchHandler, req: Request): Promise<Response> {
+async function invokeWithTimeout(
+  handler: FetchHandler,
+  req: Request,
+  timeoutMs: number,
+): Promise<Response> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       Promise.resolve(handler(req)),
       new Promise<Response>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Function execution timed out")), TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error("Function execution timed out")), timeoutMs);
       }),
     ]);
   } finally {
@@ -193,10 +207,24 @@ async function invokeWithTimeout(handler: FetchHandler, req: Request): Promise<R
   }
 }
 
-const server = Bun.serve({
-  hostname: HOST,
-  port: PORT,
-  async fetch(request: Request): Promise<Response> {
+export interface StandaloneWorkerOptions {
+  functionsDir?: string;
+  internalToken?: string;
+  devReload?: boolean;
+  verifyZeroEval?: boolean;
+  timeoutMs?: number;
+}
+
+export function createStandaloneWorkerFetch(
+  options: StandaloneWorkerOptions = {},
+): (request: Request) => Promise<Response> {
+  const functionsDir = path.resolve(options.functionsDir ?? FUNCTIONS_DIR);
+  const internalToken = options.internalToken ?? INTERNAL_TOKEN;
+  const devReload = options.devReload ?? DEV_RELOAD;
+  const verifyZeroEval = options.verifyZeroEval ?? VERIFY_ZERO_EVAL;
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+
+  return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
@@ -204,13 +232,14 @@ const server = Bun.serve({
         ok: true,
         service: "supacloud-standalone-worker",
         bunVersion: Bun.version,
-        functionsDir: FUNCTIONS_DIR,
+        functionsDir,
+        verifyZeroEval,
         cachedFunctions: handlerCache.size,
         moduleEpoch,
       });
     }
 
-    if (!verifyInternalToken(request)) {
+    if (!verifyInternalToken(request, internalToken)) {
       return Response.json({ error: "UNAUTHORIZED_WORKER_CALL" }, { status: 401 });
     }
 
@@ -221,7 +250,7 @@ const server = Bun.serve({
     }
 
     if (url.pathname === "/studio" || url.pathname === "/_studio" || url.pathname.startsWith("/_studio/")) {
-      return await handleStudioRequest(request, FUNCTIONS_DIR);
+      return await handleStudioRequest(request, functionsDir);
     }
 
     const target = parseFunctionTarget(url.pathname);
@@ -229,7 +258,7 @@ const server = Bun.serve({
       return Response.json({ error: "INVALID_FUNCTION_ROUTE" }, { status: 404 });
     }
 
-    const entry = await resolveEntrypoint(FUNCTIONS_DIR, target.projectRef, target.slug);
+    const entry = await resolveEntrypoint(functionsDir, target.projectRef, target.slug);
     if (!entry) {
       return Response.json(
         { error: "FUNCTION_NOT_FOUND", function: target.slug },
@@ -238,7 +267,12 @@ const server = Bun.serve({
     }
 
     try {
-      const handler = await loadFunctionHandler(entry.filePath, entry.mtimeMs);
+      const handler = await loadFunctionHandler(
+        entry.filePath,
+        entry.mtimeMs,
+        devReload,
+        verifyZeroEval,
+      );
       const forwardedUrl = new URL(request.url);
       forwardedUrl.pathname = `/functions/v1/${target.slug}${target.subPath === "/" ? "" : target.subPath}`;
       const forwardedHeaders = new Headers(request.headers);
@@ -249,21 +283,29 @@ const server = Bun.serve({
         headers: forwardedHeaders,
         body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
       });
-      return await invokeWithTimeout(handler, forwardedReq);
+      return await invokeWithTimeout(handler, forwardedReq, timeoutMs);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const status = message.includes("timed out") ? 504 : 500;
       return Response.json({ error: "FUNCTION_EXECUTION_ERROR", message }, { status });
     }
-  },
-});
-
-if (process.env["SUPACLOUD_WORKER_PRINT_PORT"] === "1") {
-  console.log(JSON.stringify({ ok: true, host: server.hostname, port: server.port }));
+  };
 }
 
-const shutdown = (): void => {
-  void server.stop(true).finally(() => process.exit(0));
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+if (import.meta.main && process.env["SUPACLOUD_WORKER_NO_LISTEN"] !== "1") {
+  const server = Bun.serve({
+    hostname: HOST,
+    port: PORT,
+    fetch: createStandaloneWorkerFetch(),
+  });
+
+  if (process.env["SUPACLOUD_WORKER_PRINT_PORT"] === "1") {
+    console.log(JSON.stringify({ ok: true, host: server.hostname, port: server.port }));
+  }
+
+  const shutdown = (): void => {
+    void server.stop(true).finally(() => process.exit(0));
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}

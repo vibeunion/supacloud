@@ -13,8 +13,8 @@ use supacloud_realtime_gateway::ChannelHub;
 use supacloud_standalone::bg_tasks::BackgroundTaskEngine;
 use supacloud_standalone::dev_auth::DevAuthState;
 use supacloud_standalone::pg_engine::{
-    apply_forward_migrations, discover_postgres_install_dir, generate_typescript_database_types,
-    start_or_connect_postgres,
+    apply_forward_migrations, check_rls_completion_with_options, discover_postgres_install_dir,
+    generate_typescript_database_types, start_or_connect_postgres,
 };
 use supacloud_standalone::project_state::{
     ensure_project_secrets, mint_project_keys, resolve_project_paths,
@@ -56,13 +56,16 @@ async fn full_parity_standalone_end_to_end_rest_storage_tus_image_auth_and_bg_qu
     fs::write(
         paths.migrations_dir.join("001_schema.sql"),
         r#"
+        CREATE TYPE public.order_status AS ENUM ('open', 'active', 'paid', 'cancelled');
+
         CREATE TABLE public.orders (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             customer TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'open',
+            status public.order_status NOT NULL DEFAULT 'open',
             tags JSONB NOT NULL DEFAULT '[]'::jsonb
         );
         ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE public.orders FORCE ROW LEVEL SECURITY;
         CREATE POLICY orders_all ON public.orders FOR ALL USING (true) WITH CHECK (true);
         GRANT SELECT, INSERT, UPDATE, DELETE ON public.orders TO anon, authenticated, service_role;
 
@@ -75,6 +78,13 @@ async fn full_parity_standalone_end_to_end_rest_storage_tus_image_auth_and_bg_qu
         ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
         CREATE POLICY items_all ON public.order_items FOR ALL USING (true) WITH CHECK (true);
         GRANT SELECT, INSERT, UPDATE, DELETE ON public.order_items TO anon, authenticated, service_role;
+
+        CREATE VIEW public.order_summary AS
+            SELECT o.id AS order_id, o.customer, o.status, COALESCE(SUM(i.qty), 0)::bigint AS total_qty
+            FROM public.orders o
+            LEFT JOIN public.order_items i ON i.order_id = o.id
+            GROUP BY o.id, o.customer, o.status;
+        GRANT SELECT ON public.order_summary TO anon, authenticated, service_role;
 
         CREATE OR REPLACE FUNCTION public.test_pgmq_roundtrip(q_name TEXT, payload JSONB)
         RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
@@ -113,11 +123,58 @@ background_routes = ["/jobs/*"]
         .expect("apply migrations");
     assert_eq!(mig_rep.total_applied, 1);
 
+    let soft_rls = check_rls_completion_with_options(&pg.pool, None, false)
+        .await
+        .expect("soft rls check");
+    assert!(soft_rls.done);
+    assert_eq!(
+        soft_rls.unforced_tables,
+        vec!["public.order_items".to_owned()]
+    );
+
+    let strict_rls_before = check_rls_completion_with_options(&pg.pool, None, true)
+        .await
+        .expect("strict force rls check");
+    assert!(!strict_rls_before.done);
+    assert_eq!(
+        strict_rls_before.unforced_tables,
+        vec!["public.order_items".to_owned()]
+    );
+
+    pg.pool
+        .get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE public.order_items FORCE ROW LEVEL SECURITY;")
+        .await
+        .unwrap();
+    let strict_rls_after = check_rls_completion_with_options(&pg.pool, None, true)
+        .await
+        .expect("strict force rls after");
+    assert!(strict_rls_after.done);
+    assert!(strict_rls_after.unforced_tables.is_empty());
+
     let ts_types = generate_typescript_database_types(&pg.pool, &["public".to_owned()])
         .await
         .expect("generate ts types");
     assert!(ts_types.contains("orders:"));
     assert!(ts_types.contains("order_items:"));
+    assert!(
+        ts_types.contains("order_summary:"),
+        "ts_types missing view: {ts_types}"
+    );
+    assert!(
+        ts_types.contains("order_status: \"open\" | \"active\" | \"paid\" | \"cancelled\";"),
+        "ts_types missing enum union: {ts_types}"
+    );
+    assert!(
+        ts_types.contains("Database[\"public\"][\"Enums\"][\"order_status\"]"),
+        "ts_types missing enum column reference: {ts_types}"
+    );
+    assert!(
+        ts_types.contains("test_pgmq_roundtrip:"),
+        "ts_types missing user RPC function: {ts_types}"
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -191,6 +248,8 @@ background_routes = ["/jobs/*"]
         realtime_hub: ChannelHub::new(),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: false,
+        strict_parity: false,
+        app_route_prefix: None,
     });
 
     let app = build_unified_standalone_router(ctrl_state, auth_state, storage_state);
@@ -268,6 +327,38 @@ background_routes = ["/jobs/*"]
         .await
         .unwrap();
     assert_eq!(item_ins.status(), 201);
+
+    let gt_items: Value = http
+        .get(format!(
+            "{base_url}/rest/v1/order_items?select=sku,qty&qty=gt.9"
+        ))
+        .header("apikey", &secrets.publishable_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let gt_arr = gt_items.as_array().expect("gt.9 array");
+    assert_eq!(gt_arr.len(), 1);
+    assert_eq!(gt_arr[0]["sku"], "CAK45A");
+    assert_eq!(gt_arr[0]["qty"], 10);
+
+    let lt_items: Value = http
+        .get(format!(
+            "{base_url}/rest/v1/order_items?select=sku,qty&qty=lt.9"
+        ))
+        .header("apikey", &secrets.publishable_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lt_arr = lt_items.as_array().expect("lt.9 array");
+    assert_eq!(lt_arr.len(), 1);
+    assert_eq!(lt_arr[0]["sku"], "CAK55H");
+    assert_eq!(lt_arr[0]["qty"], 5);
 
     let embedded_res = http
         .get(format!(

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod app_bundle;
 pub mod bg_tasks;
 pub mod cli;
 pub mod dev_auth;
