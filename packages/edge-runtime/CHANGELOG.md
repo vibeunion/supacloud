@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.55.1...edge-runtime-v0.55.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **edge-runtime:** keep Function constructor shadowing writable in strict mode ([#3628](https://github.com/vibeunion/supacloud/issues/3628)) ([6fcd6f4](https://github.com/vibeunion/supacloud/commit/6fcd6f4b2e31d69ac23ae8842065bd98864dc46e))
+
 ## [0.55.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.55.0...edge-runtime-v0.55.1) (2026-12-29)
 
 
