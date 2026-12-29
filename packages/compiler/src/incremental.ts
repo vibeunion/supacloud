@@ -173,10 +173,20 @@ export function createIncrementalCompiler(): IncrementalCompiler {
 
   return {
     async compile(options, changedPaths): Promise<IncrementalCompileResult> {
+      const totalStart = performance.now();
       const optionsKey = optionsKeyOf(options);
-      const snapshot = !options.graphql && changedPaths && previousSnapshot && previousSnapshot.optionsKey === optionsKey
+      const graphqlPaths = options.graphql ? new Set(graphqlInputPaths(options).map((p) => resolve(p))) : undefined;
+      const rootDirAbs = resolve(options.rootDir);
+      const touchesGraphql = Boolean(
+        graphqlPaths
+        && graphqlPaths.size > 0
+        && changedPaths?.some((p) => graphqlPaths.has(isAbsolute(p) ? resolve(p) : resolve(rootDirAbs, p))),
+      );
+      const snapshotStart = performance.now();
+      const snapshot = !touchesGraphql && changedPaths && previousSnapshot && previousSnapshot.optionsKey === optionsKey
         ? await updateSnapshot(previousSnapshot, options, changedPaths)
         : await createSnapshot(options);
+      const snapshotMs = Number((performance.now() - snapshotStart).toFixed(3));
       const changedFiles = changedPaths && previousSnapshot
         ? diffFiles(previousSnapshot.files, snapshot.files)
         : diffFiles(previousSnapshot?.files, snapshot.files);
@@ -197,17 +207,22 @@ export function createIncrementalCompiler(): IncrementalCompiler {
           collectOwnedFilesByModule(activeCache),
         );
       }
+      const compileStart = performance.now();
       const result = await compileProject({
         ...options,
         cache: activeCache,
         changedPaths: changedFiles,
       });
+      const compileMs = Number((performance.now() - compileStart).toFixed(3));
+      const totalMs = Number((performance.now() - totalStart).toFixed(3));
       const ownedFilesByModule = collectOwnedFilesByModule(activeCache);
       const affectedModules = previousResult
         ? findAffectedModules(previousResult.graph.modules, result.graph.modules, changedFiles, ownedFilesByModule)
         : result.graph.modules.map((module) => module.name);
       const reusedModules = result.graph.cacheStats?.reusedModules ?? [];
       const reanalyzedModules = result.graph.cacheStats?.reanalyzedModules ?? affectedModules;
+      const totalModules = reusedModules.length + reanalyzedModules.length;
+      const moduleCacheHitRatio = totalModules > 0 ? Number((reusedModules.length / totalModules).toFixed(4)) : 1;
       if (activeCache) {
         activeCache.dependencyGraph = new ModuleDependencyGraph(
           result.graph.modules,
@@ -220,6 +235,8 @@ export function createIncrementalCompiler(): IncrementalCompiler {
         affectedModules,
         reusedModules,
         reanalyzedModules,
+        timingsMs: { snapshotMs, compileMs, totalMs },
+        moduleCacheHitRatio,
         ...(result.stats?.reusedStages ? { reusedStages: result.stats.reusedStages } : {}),
         ...(result.stats?.regeneratedStages ? { regeneratedStages: result.stats.regeneratedStages } : {}),
         ...(result.stats?.semanticHash ? { semanticHash: result.stats.semanticHash } : {}),

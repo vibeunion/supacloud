@@ -19,6 +19,21 @@
       "signature": "export interface AgentOperationSemantics {\n    readonly sideEffect: AgentActionSideEffect;\n    readonly readOnlyHint: boolean;\n    readonly destructiveHint: boolean;\n    readonly idempotentHint: boolean;\n    readonly requiresConfirmation: boolean;\n    readonly permission: string | null;\n}"
     },
     {
+      "name": "AgentScriptValidationResult",
+      "kind": "type",
+      "signature": "export interface AgentScriptValidationResult {\n    readonly ok: boolean;\n    readonly violations: readonly AgentScriptViolation[];\n    readonly referencedTools: readonly string[];\n    readonly confirmationRequiredCalls: readonly string[];\n}"
+    },
+    {
+      "name": "AgentScriptViolation",
+      "kind": "type",
+      "signature": "export interface AgentScriptViolation {\n    readonly code: AgentScriptViolationCode;\n    readonly message: string;\n    readonly line: number;\n}"
+    },
+    {
+      "name": "AgentScriptViolationCode",
+      "kind": "type",
+      "signature": "export type AgentScriptViolationCode = \"FORBIDDEN_EVAL\" | \"FORBIDDEN_FUNCTION_CONSTRUCTOR\" | \"FORBIDDEN_DYNAMIC_IMPORT\" | \"FORBIDDEN_REQUIRE\" | \"FORBIDDEN_PROCESS_GLOBAL\" | \"FORBIDDEN_BUN_IO\" | \"FORBIDDEN_NODE_IMPORT\" | \"FORBIDDEN_DB_IMPORT\" | \"UNKNOWN_OR_UNAUTHORIZED_TOOL\";"
+    },
+    {
       "name": "AgentSurfaceOptions",
       "kind": "type",
       "signature": "export interface AgentSurfaceOptions {\n    readonly name?: string;\n    readonly version?: string;\n    readonly description?: string;\n    readonly llmsTxtPath?: string;\n    readonly openapiPath?: string;\n    readonly catalog?: DataCatalogDocument;\n    readonly contracts?: readonly ContractValidatorSpec[];\n    readonly allowedPermissions?: readonly string[];\n    readonly browserRuntimeTools?: readonly string[];\n}"
@@ -294,6 +309,16 @@
       "signature": "export declare function applyDiagnosticSuppressions(input: {\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: readonly Diagnostic[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n    readonly strict?: boolean;\n    readonly emitStaleWarnings?: boolean;\n}): Promise<Diagnostic[]>;"
     },
     {
+      "name": "ArbitraryGenerationMode",
+      "kind": "type",
+      "signature": "export type ArbitraryGenerationMode = \"conforming\" | \"adversarial\" | \"mixed\";"
+    },
+    {
+      "name": "ArbitrarySchemaOptions",
+      "kind": "type",
+      "signature": "export interface ArbitrarySchemaOptions {\n    readonly mode?: ArbitraryGenerationMode;\n    readonly maxDepth?: number;\n}"
+    },
+    {
       "name": "ArchitectureLayerSpec",
       "kind": "type",
       "signature": "export interface ArchitectureLayerSpec {\n    readonly name: string;\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly mayDependOnLayers?: readonly string[];\n}"
@@ -321,7 +346,7 @@
     {
       "name": "AspectDiffEntry",
       "kind": "type",
-      "signature": "export interface AspectDiffEntry {\n    readonly module: string;\n    readonly kind: \"route\" | \"command\" | \"job\";\n    readonly operation: string;\n    readonly file: string;\n    readonly executionMode: AspectPipelineExecutionMode;\n    readonly before: string;\n    readonly after: string;\n    readonly unifiedDiff: string;\n    readonly hasWovenAspects: boolean;\n}"
+      "signature": "export interface AspectDiffEntry {\n    readonly module: string;\n    readonly kind: \"route\" | \"command\" | \"job\";\n    readonly operation: string;\n    readonly file: string;\n    readonly executionMode: AspectPipelineExecutionMode;\n    readonly before: string;\n    readonly after: string;\n    readonly unifiedDiff: string;\n    readonly hasWovenAspects: boolean;\n    readonly structuralChanges: readonly AspectStructuralChange[];\n    readonly tokenDiff: TokenDiffSummary;\n    readonly mermaidDiagram: string;\n}"
     },
     {
       "name": "AspectDiffReport",
@@ -402,6 +427,16 @@
       "name": "AspectSkipNode",
       "kind": "type",
       "signature": "export interface AspectSkipNode {\n    name: string;\n    reason: string;\n    file?: string;\n    line?: number;\n}"
+    },
+    {
+      "name": "AspectStructuralChange",
+      "kind": "type",
+      "signature": "export interface AspectStructuralChange {\n    readonly stageIndex: number;\n    readonly aspectName: string;\n    readonly callSignature: string;\n    readonly changeKind: AspectStructuralChangeKind;\n    readonly binding: string;\n    readonly declaredBy: string;\n    readonly role?: string;\n    readonly effectKind?: string;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n    readonly requiredBy?: string;\n}"
+    },
+    {
+      "name": "AspectStructuralChangeKind",
+      "kind": "type",
+      "signature": "export type AspectStructuralChangeKind = \"explicit-unchanged\" | \"woven-implicit\" | \"options-merged\" | \"contract-auto-woven\";"
     },
     {
       "name": "AspectTargetContractConfig",
@@ -981,7 +1016,7 @@
     {
       "name": "CompileStats",
       "kind": "type",
-      "signature": "export interface CompileStats {\n    cacheHit: boolean;\n    changedFiles: string[];\n    affectedModules: string[];\n    reanalyzedModules?: string[];\n    reusedModules?: string[];\n    reusedStages?: CompilerIncrementalStage[];\n    regeneratedStages?: CompilerIncrementalStage[];\n    semanticHash?: string;\n    contractStageHash?: string;\n}"
+      "signature": "export interface CompileStats {\n    cacheHit: boolean;\n    changedFiles: string[];\n    affectedModules: string[];\n    reanalyzedModules?: string[];\n    reusedModules?: string[];\n    reusedStages?: CompilerIncrementalStage[];\n    regeneratedStages?: CompilerIncrementalStage[];\n    semanticHash?: string;\n    contractStageHash?: string;\n    timingsMs?: {\n        readonly snapshotMs: number;\n        readonly compileMs: number;\n        readonly totalMs: number;\n    };\n    moduleCacheHitRatio?: number;\n}"
     },
     {
       "name": "compileSupacloudCompilerBinary",
@@ -1027,6 +1062,11 @@
       "name": "computeContractStageSignature",
       "kind": "value",
       "signature": "export declare function computeContractStageSignature(graph: ApplicationGraph): string;"
+    },
+    {
+      "name": "computeTypeScriptTokenDiff",
+      "kind": "value",
+      "signature": "export declare function computeTypeScriptTokenDiff(before: string, after: string): TokenDiffSummary;"
     },
     {
       "name": "ContentMapperCloseProjectParams",
@@ -1174,6 +1214,31 @@
       "signature": "export declare function countEffectiveLinesOfCode(text: string): number;"
     },
     {
+      "name": "CramBlock",
+      "kind": "type",
+      "signature": "export interface CramBlock {\n    readonly index: number;\n    readonly command: string;\n    readonly expectedLines: readonly string[];\n    readonly expectedExitCode: number;\n    readonly rawStartLine: number;\n    readonly rawEndLine: number;\n}"
+    },
+    {
+      "name": "CramCommandOutput",
+      "kind": "type",
+      "signature": "export interface CramCommandOutput {\n    readonly stdout: string;\n    readonly stderr: string;\n    readonly exitCode: number;\n}"
+    },
+    {
+      "name": "CramMismatch",
+      "kind": "type",
+      "signature": "export interface CramMismatch {\n    readonly blockIndex: number;\n    readonly command: string;\n    readonly expectedExitCode: number;\n    readonly actualExitCode: number;\n    readonly expectedLines: readonly string[];\n    readonly actualLines: readonly string[];\n    readonly reason: string;\n}"
+    },
+    {
+      "name": "CramVerificationOptions",
+      "kind": "type",
+      "signature": "export interface CramVerificationOptions {\n    readonly normalizers?: readonly {\n        readonly pattern: RegExp;\n        readonly replacement: string;\n    }[];\n    readonly update?: boolean;\n}"
+    },
+    {
+      "name": "CramVerificationResult",
+      "kind": "type",
+      "signature": "export interface CramVerificationResult {\n    readonly ok: boolean;\n    readonly blocksRun: number;\n    readonly mismatches: readonly CramMismatch[];\n    readonly updatedTranscript: string;\n}"
+    },
+    {
       "name": "createAotCompatBundlerPlugin",
       "kind": "value",
       "signature": "export declare function createAotCompatBundlerPlugin(options?: CreateAotCompatBundlerPluginOptions): BunPlugin;"
@@ -1202,6 +1267,11 @@
       "name": "createDependencyGraphCache",
       "kind": "value",
       "signature": "export declare function createDependencyGraphCache(envDigest?: any): DependencyGraphCache;"
+    },
+    {
+      "name": "createDeterministicPrng",
+      "kind": "value",
+      "signature": "export declare function createDeterministicPrng(seed?: number): DeterministicPrng;"
     },
     {
       "name": "createDiagnosticRepairPlan",
@@ -1529,6 +1599,11 @@
       "signature": "export declare function detectSchemaContractWeakening(owner: string, boundary: \"input\" | \"output\", schemaSymbol: string, rawBaseInput: object, rawCurrentInput: object, path?: string, file?: string): SchemaWeakeningFinding[];"
     },
     {
+      "name": "DeterministicPrng",
+      "kind": "type",
+      "signature": "export interface DeterministicPrng {\n    readonly seed: number;\n    nextUint32(): number;\n    nextFloat(): number;\n    nextInt(min: number, max: number): number;\n    nextBool(trueBias?: number): boolean;\n    pick<T>(items: readonly T[]): T;\n}"
+    },
+    {
       "name": "DevelopmentSchemaKind",
       "kind": "type",
       "signature": "export type DevelopmentSchemaKind = \"opaque\" | \"declared\";"
@@ -1769,6 +1844,11 @@
       "signature": "export declare function escapeTrustPathSegment(segment: string): string;"
     },
     {
+      "name": "evaluateContractSpecReference",
+      "kind": "value",
+      "signature": "export declare function evaluateContractSpecReference(spec: ContractValidatorSpec, payload: unknown, phase?: \"precondition\" | \"postcondition\"): {\n    readonly ok: boolean;\n    readonly violationPaths: readonly string[];\n};"
+    },
+    {
       "name": "evaluateDeprecationLifecycle",
       "kind": "value",
       "signature": "export declare function evaluateDeprecationLifecycle(entry: DeprecationEntry, options?: DeprecationEvaluationOptions): DeprecationEvaluation;"
@@ -1954,6 +2034,11 @@
       "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly implements?: readonly string[];\n    readonly extendsClasses?: readonly string[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly RouteAuth[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly conflictsWith?: readonly string[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
+      "name": "falsifyGovernancePermissionMatrix",
+      "kind": "value",
+      "signature": "export declare function falsifyGovernancePermissionMatrix(graph: ApplicationGraph, options?: GovernanceFalsificationOptions): GovernanceFalsificationReport;"
+    },
+    {
       "name": "FeatureDatabaseSourceNode",
       "kind": "type",
       "signature": "export interface FeatureDatabaseSourceNode {\n    source: string;\n    table: string;\n    rowType: string;\n}"
@@ -2007,6 +2092,11 @@
       "name": "formatApplicationDevelopmentContext",
       "kind": "value",
       "signature": "export declare function formatApplicationDevelopmentContext(context: ApplicationDevelopmentContext): string;"
+    },
+    {
+      "name": "formatAspectAdeReviewMarkdown",
+      "kind": "value",
+      "signature": "export declare function formatAspectAdeReviewMarkdown(report: AspectDiffReport): string;"
     },
     {
       "name": "formatAspectDiffText",
@@ -2102,6 +2192,16 @@
       "name": "generateApprovalsFromCatalog",
       "kind": "value",
       "signature": "export declare function generateApprovalsFromCatalog(catalog: DataCatalogDocument, zmodelSource?: string): string;"
+    },
+    {
+      "name": "generateArbitraryForContractSpec",
+      "kind": "value",
+      "signature": "export declare function generateArbitraryForContractSpec(spec: ContractValidatorSpec, prng: DeterministicPrng, options?: {\n    readonly mode?: ArbitraryGenerationMode;\n    readonly phase?: \"precondition\" | \"postcondition\";\n}): Record<string, unknown>;"
+    },
+    {
+      "name": "generateArbitraryJsonFromSchema",
+      "kind": "value",
+      "signature": "export declare function generateArbitraryJsonFromSchema(schema: Readonly<Record<string, unknown>>, prng: DeterministicPrng, options?: ArbitrarySchemaOptions): unknown;"
     },
     {
       "name": "generateCacheTagsFromGraph",
@@ -2274,6 +2374,21 @@
       "signature": "export declare const GOVERNANCE_PROFILES: Readonly<Record<GovernanceProfileName, GovernanceProfileDefaults>>;"
     },
     {
+      "name": "GovernanceFalsificationCounterexample",
+      "kind": "type",
+      "signature": "export interface GovernanceFalsificationCounterexample {\n    readonly kind: \"unprotected-mutating-route\" | \"command-missing-permission\" | \"command-missing-transaction\" | \"wildcard-actor-escalation\";\n    readonly module: string;\n    readonly operation: string;\n    readonly requiredPermission?: string;\n    readonly actorId?: string;\n    readonly reason: string;\n}"
+    },
+    {
+      "name": "GovernanceFalsificationOptions",
+      "kind": "type",
+      "signature": "export interface GovernanceFalsificationOptions {\n    readonly mutatingMethods?: readonly string[];\n    readonly testActors?: readonly GovernanceTestActor[];\n}"
+    },
+    {
+      "name": "GovernanceFalsificationReport",
+      "kind": "type",
+      "signature": "export interface GovernanceFalsificationReport {\n    readonly ok: boolean;\n    readonly checkedRoutes: number;\n    readonly checkedCommands: number;\n    readonly counterexamples: readonly GovernanceFalsificationCounterexample[];\n}"
+    },
+    {
       "name": "GovernanceProfileDefaults",
       "kind": "type",
       "signature": "export interface GovernanceProfileDefaults {\n    readonly strict: boolean;\n    readonly moduleBoundaryPreset: ModuleBoundaryPresetName;\n    readonly effect: NonNullable<CompileOptions[\"effect\"]>;\n    readonly databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    readonly architectureRules: ArchitectureRule[];\n    readonly hygiene: Required<SliceHygieneOptions>;\n}"
@@ -2294,9 +2409,19 @@
       "signature": "export interface GovernanceRatchetResult {\n    readonly ok: boolean;\n    readonly skipped?: boolean;\n    readonly diagnostics: readonly Diagnostic[];\n}"
     },
     {
+      "name": "GovernanceTestActor",
+      "kind": "type",
+      "signature": "export interface GovernanceTestActor {\n    readonly id: string;\n    readonly permissions: readonly string[];\n}"
+    },
+    {
       "name": "GovernanceUpgradeAssessment",
       "kind": "type",
       "signature": "export interface GovernanceUpgradeAssessment {\n    readonly currentGovernance: GovernanceProfileName;\n    readonly targetGovernance: GovernanceProfileName;\n    readonly ready: boolean;\n    readonly isDowngrade: boolean;\n    readonly blockers: readonly Diagnostic[];\n    readonly warnings: readonly Diagnostic[];\n    readonly autofixableBlockerCount: number;\n    readonly compactSliceTargets: readonly string[];\n    readonly nextSteps: readonly string[];\n}"
+    },
+    {
+      "name": "GovernedAgentOrchestratorArtifact",
+      "kind": "type",
+      "signature": "export interface GovernedAgentOrchestratorArtifact {\n    readonly manifest: ModelContextManifest;\n    readonly allowedTools: readonly string[];\n    readonly confirmationRequiredTools: readonly string[];\n    readonly code: string;\n}"
     },
     {
       "name": "graphHasDiagnosticSuppressions",
@@ -3034,6 +3159,11 @@
       "signature": "export declare function parseBunAotExplainJsonOutput(rawStdout: string, options?: {\n    readonly includeDependencies?: boolean;\n    readonly limit?: number;\n}): {\n    readonly totalCauses: number;\n    readonly appCausesCount: number;\n    readonly dependencyCausesCount: number;\n    readonly accesses?: BunAotAccessStats;\n    readonly dependencyAccesses?: BunAotAccessStats;\n    readonly calls?: BunAotCallStats;\n    readonly causes: readonly BunAotSlowPathCause[];\n};"
     },
     {
+      "name": "parseCramTranscript",
+      "kind": "value",
+      "signature": "export declare function parseCramTranscript(transcript: string): readonly CramBlock[];"
+    },
+    {
       "name": "parseDatabaseContractManifest",
       "kind": "value",
       "signature": "export declare function parseDatabaseContractManifest(value: unknown): DatabaseContractManifest;"
@@ -3189,6 +3319,21 @@
       "signature": "export declare function projectSupacloudDeployManifestFromGraph(graph: ApplicationGraph, options?: {\n    readonly envSchema?: EnvSchemaConfig;\n}): ProjectedSupacloudDeployManifest;"
     },
     {
+      "name": "PropertyFalsificationOptions",
+      "kind": "type",
+      "signature": "export interface PropertyFalsificationOptions<T> {\n    readonly seed?: number;\n    readonly iterations?: number;\n    readonly maxShrinkSteps?: number;\n    readonly generate: (prng: DeterministicPrng, iteration: number) => T;\n    readonly shrink?: (value: T) => readonly T[];\n    readonly predicate: (value: T) => PropertyPredicateOutcome;\n}"
+    },
+    {
+      "name": "PropertyFalsificationResult",
+      "kind": "type",
+      "signature": "export interface PropertyFalsificationResult<T> {\n    readonly ok: boolean;\n    readonly seed: number;\n    readonly iterationsRun: number;\n    readonly counterexample?: T;\n    readonly minimalCounterexample?: T;\n    readonly shrinkSteps: number;\n    readonly failureReason?: string;\n}"
+    },
+    {
+      "name": "PropertyPredicateOutcome",
+      "kind": "type",
+      "signature": "export type PropertyPredicateOutcome = boolean | {\n    readonly ok: boolean;\n    readonly reason?: string;\n};"
+    },
+    {
       "name": "ProvenanceFieldDescriptor",
       "kind": "type",
       "signature": "export interface ProvenanceFieldDescriptor {\n    readonly domain: ProvenanceScalarDomain;\n    readonly array: boolean;\n    readonly nullable: boolean;\n    readonly optional: boolean;\n}"
@@ -3314,6 +3459,11 @@
       "signature": "export declare function renderAspectDiffPreview(graph: ApplicationGraph, options?: {\n    readonly target?: string;\n}): AspectDiffReport;"
     },
     {
+      "name": "renderAspectPipelineMermaid",
+      "kind": "value",
+      "signature": "export declare function renderAspectPipelineMermaid(entry: Pick<AspectDiffEntry, \"kind\" | \"operation\" | \"module\" | \"executionMode\" | \"structuralChanges\">): string;"
+    },
+    {
       "name": "renderAsyncApi",
       "kind": "value",
       "signature": "export declare function renderAsyncApi(graph: ApplicationGraph, options?: AsyncApiOptions): AsyncApiDocument;"
@@ -3352,6 +3502,11 @@
       "name": "renderExpandedStaticPipeline",
       "kind": "value",
       "signature": "export declare function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: string): string;"
+    },
+    {
+      "name": "renderGovernedAgentOrchestratorModule",
+      "kind": "value",
+      "signature": "export declare function renderGovernedAgentOrchestratorModule(graph: ApplicationGraph, options?: AgentSurfaceOptions): GovernedAgentOrchestratorArtifact;"
     },
     {
       "name": "renderHealthGraphModule",
@@ -3624,6 +3779,11 @@
       "signature": "export declare function runGitGovernanceRatchet(projectRoot: string): Promise<GovernanceRatchetResult>;"
     },
     {
+      "name": "runPropertyFalsification",
+      "kind": "value",
+      "signature": "export declare function runPropertyFalsification<T>(options: PropertyFalsificationOptions<T>): PropertyFalsificationResult<T>;"
+    },
+    {
       "name": "RUNTIME_BINDINGS_SCHEMA",
       "kind": "value",
       "signature": "export declare const RUNTIME_BINDINGS_SCHEMA = \"supacloud.runtime-bindings.v1\";"
@@ -3724,6 +3884,21 @@
       "signature": "export type Scope = \"application\" | \"request\" | \"job\";"
     },
     {
+      "name": "searchProjectSyntaxPattern",
+      "kind": "value",
+      "signature": "export declare function searchProjectSyntaxPattern(rootDir: string, pattern: string, options?: SearchProjectSyntaxPatternOptions): Promise<readonly SyntaxPatternMatch[]>;"
+    },
+    {
+      "name": "SearchProjectSyntaxPatternOptions",
+      "kind": "type",
+      "signature": "export interface SearchProjectSyntaxPatternOptions {\n    readonly includeFiles?: readonly string[];\n    readonly maxResults?: number;\n}"
+    },
+    {
+      "name": "searchSyntaxPatternInSource",
+      "kind": "value",
+      "signature": "export declare function searchSyntaxPatternInSource(filePath: string, sourceText: string, pattern: string): Promise<readonly SyntaxPatternMatch[]>;"
+    },
+    {
       "name": "SemanticChange",
       "kind": "type",
       "signature": "export interface SemanticChange {\n    type: \"added\" | \"removed\" | \"changed\";\n    category: SemanticNodeKind;\n    id: string;\n    name: string;\n    beforeHash?: string;\n    afterHash?: string;\n    risk: \"breaking\" | \"behavioral\" | \"informational\";\n    reasons: string[];\n}"
@@ -3782,6 +3957,11 @@
       "name": "serializeOpenApiJson",
       "kind": "value",
       "signature": "export declare function serializeOpenApiJson(document: unknown, space?: number): string;"
+    },
+    {
+      "name": "shrinkJsonCounterexample",
+      "kind": "value",
+      "signature": "export declare function shrinkJsonCounterexample(value: unknown): readonly unknown[];"
     },
     {
       "name": "SkippedAspectAxiom",
@@ -4069,6 +4249,16 @@
       "signature": "export declare const SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES: ReadonlySet<string>;"
     },
     {
+      "name": "SyntaxPatternMatch",
+      "kind": "type",
+      "signature": "export interface SyntaxPatternMatch {\n    readonly file: string;\n    readonly line: number;\n    readonly column: number;\n    readonly endLine: number;\n    readonly matchedText: string;\n    readonly bindings: Readonly<Record<string, string>>;\n    readonly enclosingClass?: string;\n    readonly enclosingFunction?: string;\n}"
+    },
+    {
+      "name": "TokenDiffSummary",
+      "kind": "type",
+      "signature": "export interface TokenDiffSummary {\n    readonly formattingOnly: boolean;\n    readonly addedTokens: number;\n    readonly removedTokens: number;\n    readonly unchangedTokens: number;\n    readonly compactDiff: string;\n}"
+    },
+    {
       "name": "TokenKind",
       "kind": "type",
       "signature": "export type TokenKind = \"injection-token\" | \"class\";"
@@ -4149,6 +4339,11 @@
       "signature": "export interface UnusedStaticAspectScanInput {\n    readonly graph: ApplicationGraph;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly defaultAspects?: DefaultAspectsConfig;\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n    readonly fabrics?: readonly FabricConfig[];\n}"
     },
     {
+      "name": "validateAgentOrchestrationScript",
+      "kind": "value",
+      "signature": "export declare function validateAgentOrchestrationScript(sourceText: string, manifest: ModelContextManifest): Promise<AgentScriptValidationResult>;"
+    },
+    {
       "name": "validateContractsAgainstGraph",
       "kind": "value",
       "signature": "export declare function validateContractsAgainstGraph(specs: readonly ContractValidatorSpec[] | undefined, graph: ApplicationGraph): Diagnostic[];"
@@ -4222,6 +4417,11 @@
       "name": "verifyAspectDivorceEquivalence",
       "kind": "value",
       "signature": "export declare function verifyAspectDivorceEquivalence(beforeGraph: ApplicationGraph, afterGraph: ApplicationGraph): {\n    readonly equivalent: boolean;\n    readonly mismatches: readonly string[];\n};"
+    },
+    {
+      "name": "verifyCramTranscript",
+      "kind": "value",
+      "signature": "export declare function verifyCramTranscript(transcript: string, runner: (command: string) => Promise<CramCommandOutput> | CramCommandOutput, options?: CramVerificationOptions): Promise<CramVerificationResult>;"
     },
     {
       "name": "verifyGeneratedModelMatchesZModel",

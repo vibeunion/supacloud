@@ -731,6 +731,24 @@ export function activate(context: VsCodeExtensionContext): void {
         vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
       }
     }),
+    vscode.commands.registerCommand("supacloud.previewAspectAde", async (arg: unknown) => {
+      try {
+        const result = (await bridge.request("workspace/executeCommand", {
+          command: "supacloud.previewAspectAde",
+          arguments: [arg],
+        })) as { subject?: string; markdown?: string };
+        const markdown = result.markdown ?? "# ADE Aspect Review\n\nNo aspect review returned.";
+        if (vscode.workspace.openTextDocument && vscode.window.showTextDocument) {
+          const previewDoc = await vscode.workspace.openTextDocument({ content: markdown, language: "markdown" });
+          await vscode.window.showTextDocument(previewDoc, { preview: true });
+        } else {
+          output.appendLine(markdown);
+          output.show(true);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
     vscode.commands.registerCommand("supacloud.applyDiagnosticFix", async (arg: unknown) => {
       try {
         await bridge.request("workspace/executeCommand", {

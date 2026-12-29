@@ -1813,6 +1813,12 @@ export interface CompileStats {
   regeneratedStages?: CompilerIncrementalStage[];
   semanticHash?: string;
   contractStageHash?: string;
+  timingsMs?: {
+    readonly snapshotMs: number;
+    readonly compileMs: number;
+    readonly totalMs: number;
+  };
+  moduleCacheHitRatio?: number;
 }
 
 export interface CheckProjectResult {

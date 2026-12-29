@@ -1848,3 +1848,51 @@ test("Wave 10: HTTP envelope normalization for contracts & cache keys, and creat
     ),
   ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
 });
+
+test("First-class cancellation: AbortError does not trip circuit breaker and tags supacloud.cancelled on OTel spans", async () => {
+  const { isCancellationError } = await import("./aspects");
+  expect(isCancellationError(new DOMException("aborted", "AbortError"))).toBe(true);
+  expect(isCancellationError({ _tag: "Interrupt" })).toBe(true);
+  expect(isCancellationError(new Error("real 503 failure"))).toBe(false);
+
+  const states: string[] = [];
+  const breaker = createCircuitBreakerAspect({
+    failureThreshold: 1,
+    resetTimeoutMs: 5000,
+    onStateChange: (state) => states.push(state),
+  });
+  await expect(
+    invokeAspect(
+      { kind: "route", name: "GET /cancel", input: {} },
+      breaker,
+      async () => {
+        throw new DOMException("Client closed connection", "AbortError");
+      },
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(states).toEqual([]);
+
+  const okResult = await invokeAspect(
+    { kind: "route", name: "GET /cancel", input: {} },
+    breaker,
+    async () => ({ ok: true }),
+  );
+  expect(okResult).toEqual({ ok: true });
+
+  const spans: DefaultAspectLogRecord[] | OtelAspectSpanRecord[] = [];
+  const otel = createOtelAspect({
+    onSpan: (span) => {
+      (spans as OtelAspectSpanRecord[]).push(span);
+    },
+  });
+  await expect(
+    invokeAspect(
+      { kind: "route", name: "GET /cancel", input: {} },
+      otel,
+      async () => {
+        throw new DOMException("Client closed connection", "AbortError");
+      },
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect((spans as OtelAspectSpanRecord[])[0]?.attributes["supacloud.cancelled"]).toBe(true);
+});

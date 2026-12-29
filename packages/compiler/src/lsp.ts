@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { StreamMessageReader, StreamMessageWriter, type Message } from "vscode-jsonrpc/node";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
-import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
+import { formatAspectAdeReviewMarkdown, formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
 import { scanAspectImmutability, scanUnusedProjectStaticAspects } from "./aspect-immutability";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
@@ -1599,6 +1599,19 @@ export class SupaCloudLanguageServer {
           return {
             subject,
             diff: formatAspectDiffText(report),
+            adeMarkdown: formatAspectAdeReviewMarkdown(report),
+            entries: report.entries,
+          };
+        }
+        if (cmd === "supacloud.previewAspectAde") {
+          const arg = (args[0] ?? {}) as { subject?: string; uri?: string };
+          const targetPath = arg.uri ? uriToPath(arg.uri) : undefined;
+          const analysis = this.cachedAnalysis ?? (await this.runAnalysis(targetPath));
+          const subject = arg.subject ?? "";
+          const report = renderAspectDiffPreview(analysis.graph, subject ? { target: subject } : {});
+          return {
+            subject,
+            markdown: formatAspectAdeReviewMarkdown(report),
             entries: report.entries,
           };
         }

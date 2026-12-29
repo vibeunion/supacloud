@@ -17,7 +17,7 @@
 - [Rust 自治运维与 Release Saga（`supacloud.release-control.v2`）](./rust-ops-cutover.md) — 统一发布状态机、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、静态 musl 构建产物与停机切流操作单
 - [静态 DI、双层 AOT 代码生成与边界 AOP 规范](./architecture/static-aop.md) — 冻结运行期契约、Angular 风格构造器静态依赖注入语义、单态零反射代码生成与单一持久化 Command 边界
 - [双模式 AOT 治理与 Stage-2 二进制派生规范](./architecture/tiered-aot-governance.md) — 兼容模式 JSC 字节码与类型保留 Native AOT（必须提供 `bundle/index.aot.ts`）、`derive-binary --tier` 及 `opsd` Stage-2 节点沙箱派生
-- [Metalama 编译期 Fabric 对齐与架构上限](./architecture/metalama-alignment.md) — 项目/模块/传递式 Fabric、7 层特化度级联、DI 内置切面、Schema 契约代码生成、LSP Diff 预览 / `divorce` 物化，以及五项不再突破的硬架构上限
+- [Metalama 编译期 Fabric 对齐与架构上限](./architecture/metalama-alignment.md) — 项目/模块/传递式/控制器 Fabric、8 层特化度级联、DI 内置切面、Schema 契约代码生成、机械化证伪、ADE Diff 预览 / `divorce` 物化，以及五项不再突破的硬架构上限
 - [PostgreSQL Database Contract 与双账本边界](./architecture/database-contract.md) — 模型无关的数据库契约、四类数据访问入口（`model-command`、`postrust-read`、`governed-sql`、`legacy-rpc`）及平台与业务命令账本隔离
 - [ZenStack v3 ZModel 与 Bun SQL 适配器架构](./architecture/zenstack-upgrade.md) — `@supacloud/db-zenstack` 分层、身份绑定只读与事务门面、`pg_proc` 强校验 SQL 函数桥接及 ZModel 策略向 PostgreSQL RLS 的确定性投射
 - [只读 GraphQL 数据目录与写入边界](./architecture/graphql-mutation-boundary.md) — Postrust GraphQL 只读暴露策略（`GRAPHQL_SURFACE_POLICY`）与受治理写入分流

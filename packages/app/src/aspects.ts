@@ -144,6 +144,34 @@ export interface OtelAspectOptions {
 }
 
 /**
+ * First-class cancellation detector covering Web AbortError, Effect interruptions,
+ * and SupaCloud request abort error markers so resilience and telemetry aspects
+ * never misclassify caller cancellations as upstream failures.
+ */
+export function isCancellationError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const record = error as { readonly name?: unknown; readonly _tag?: unknown; readonly code?: unknown };
+  if (
+    record.name === "AbortError"
+    || record.name === "InterruptedException"
+    || record.name === "InterruptError"
+  ) {
+    return true;
+  }
+  if (record._tag === "Interrupt" || record._tag === "InterruptedException") {
+    return true;
+  }
+  if (
+    record.code === "ABORT_ERR"
+    || record.code === "REQUEST_ABORTED"
+    || record.code === "EFFECT_INTERRUPTED"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Observes `next()` duration and outcome without altering return identity,
  * mutating business inputs, or swallowing errors. Safe on routes, commands, and jobs.
  */
@@ -178,6 +206,9 @@ export function createOtelAspect(options: OtelAspectOptions): Aspect {
         return result;
       } catch (error) {
         const durationMs = Math.max(0, now() - startedAtMs);
+        if (isCancellationError(error)) {
+          baseAttrs["supacloud.cancelled"] = true;
+        }
         await options.onSpan({
           name: options.spanName ?? `${context.kind}.${context.name}`,
           kind: context.kind,
@@ -360,7 +391,7 @@ export function createCircuitBreakerAspect(options: CircuitBreakerAspectOptions)
   }
   const now = options.now ?? (() => Date.now());
   const halfOpenMax = Math.max(1, options.halfOpenMaxCalls ?? 1);
-  const isFailure = options.isFailure ?? (() => true);
+  const isFailure = options.isFailure ?? ((error: unknown) => !isCancellationError(error));
 
   let state: CircuitBreakerState = "closed";
   let consecutiveFailures = 0;

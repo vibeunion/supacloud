@@ -7,7 +7,7 @@
  */
 import { Cause, Duration, Effect, Exit, ManagedRuntime } from "effect";
 import type * as Layer from "effect/Layer";
-import { STANDARD_GOVERNANCE_ERRORS } from "@supacloud/app/core";
+import { STANDARD_GOVERNANCE_ERRORS, isCancellationError } from "@supacloud/app/core";
 
 export interface CompiledEffectError {
   readonly tag: string;
@@ -111,6 +111,23 @@ function effectErrorTag(error: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * First-class cancellation predicate checking Effect `Cause.hasInterruptsOnly`
+ * as well as `AbortError`, `InterruptedException`, and `InterruptError`.
+ */
+export function isEffectInterruptionOrAbort(causeOrError: unknown): boolean {
+  if (causeOrError !== null && typeof causeOrError === "object" && "reasons" in causeOrError) {
+    try {
+      if (Cause.hasInterruptsOnly(causeOrError as Cause.Cause<unknown>)) {
+        return true;
+      }
+    } catch {
+      // Not an Effect Cause instance; fall through to error shape check.
+    }
+  }
+  return isCancellationError(causeOrError);
+}
+
 /** Instance values are opt-in and bounded so a failure cannot bypass the declared contract. */
 function boundedString(value: unknown, key: "code" | "message", maxLength: number): string | undefined {
   if (!isRecord(value)) return undefined;
@@ -131,10 +148,11 @@ function boundedStatus(value: unknown): number | undefined {
 /**
  * In-process retry is an allow-list, not a blanket schedule.
  * Only a declared 5xx tag that is not outcome-unknown qualifies. 4xx, unmapped
- * failures, defects and unknown write outcomes stay failed so the caller can
- * use the receipt or read-back protocol instead of repeating a write.
+ * failures, defects, cancellations, and unknown write outcomes stay failed so the
+ * caller can use the receipt or read-back protocol instead of repeating a write.
  */
 function isFrameworkRetryable(error: unknown, descriptor: CompiledEffectDescriptor): boolean {
+  if (isEffectInterruptionOrAbort(error)) return false;
   const tag = effectErrorTag(error);
   if (!tag) return false;
   const mapping = descriptor.errors?.find((entry) => entry.tag === tag);
@@ -148,7 +166,14 @@ function isFrameworkRetryable(error: unknown, descriptor: CompiledEffectDescript
 function mapEffectFailure(
   error: unknown,
   descriptor: CompiledEffectDescriptor | undefined,
+  cause?: Cause.Cause<unknown>,
 ): EffectApplicationError {
+  if (
+    (cause !== undefined && Cause.hasInterruptsOnly(cause))
+    || isEffectInterruptionOrAbort(error)
+  ) {
+    return new EffectApplicationError("Effect execution interrupted", 499, "EFFECT_INTERRUPTED");
+  }
   const tag = effectErrorTag(error);
   const mapping = tag && descriptor?.errors?.find((entry) => entry.tag === tag);
   if (mapping) {
@@ -195,8 +220,8 @@ export function runCompiledEffectSyncOrAsync(
   if (Exit.isExit(value)) {
     const exitVal = value as Exit.Exit<unknown, unknown>;
     if (Exit.isSuccess(exitVal)) return exitVal.value;
-    if (!needsRetry) {
-      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor);
+    if (!needsRetry || Cause.hasInterruptsOnly(exitVal.cause)) {
+      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor, exitVal.cause);
     }
   }
 
@@ -246,8 +271,8 @@ export async function runCompiledEffect(
   if (Exit.isExit(value)) {
     const exitVal = value as Exit.Exit<unknown, unknown>;
     if (Exit.isSuccess(exitVal)) return exitVal.value;
-    if (!needsRetry) {
-      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor);
+    if (!needsRetry || Cause.hasInterruptsOnly(exitVal.cause)) {
+      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor, exitVal.cause);
     }
   }
 
@@ -263,5 +288,5 @@ export async function runCompiledEffect(
   }
   const exit = await runtime.run(program);
   if (Exit.isSuccess(exit)) return exit.value;
-  throw mapEffectFailure(Cause.squash(exit.cause), descriptor);
+  throw mapEffectFailure(Cause.squash(exit.cause), descriptor, exit.cause);
 }

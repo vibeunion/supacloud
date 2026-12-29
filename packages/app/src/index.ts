@@ -510,6 +510,7 @@ export {
   READ_CACHE_STORE_PORT,
   cacheInvalidationAspect,
   extractCacheScopeIdentity,
+  isCancellationError,
   rateLimitAspect,
   readCacheAspect,
 } from "./aspects";

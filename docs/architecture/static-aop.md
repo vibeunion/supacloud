@@ -2,7 +2,7 @@
 
 状态：**FROZEN**。已实现的静态切面与 Angular 风格构造器依赖注入契约保持语义冻结，禁止新增运行期切点发现、方法代理、反射容器或新的 Angular 浏览器面 API。`@supacloud/app` 与 `@supacloud/app/core` 不导入 `@angular/core`；打包期 external 兼容桥仅隔离在 `@supacloud/app/runtime`。`createApplication` 不包含 `injector` 字段。
 
-日常功能开发请从[应用开发框架手册](../application-framework.md)进入；编译期 Fabric、7 层级联与架构上限见 [metalama-alignment.md](metalama-alignment.md)。
+日常功能开发请从[应用开发框架手册](../application-framework.md)进入；编译期 Fabric、8 层级联与架构上限见 [metalama-alignment.md](metalama-alignment.md)。
 
 ## 设计基准
 
@@ -17,7 +17,7 @@ Bun Standalone 默认字节码模式（`--compile --bytecode --trim --format=esm
 
 | 参考体系 | 落地范围 | 明确排除项 |
 | --- | --- | --- |
-| **Metalama（主参考）** | 7 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric`（`match -> verify + weave`）、`defineStaticAspect`、`defineInjectableAspect`、`ctx.target`、`requires`、拓扑排序与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
+| **Metalama（主参考）** | 8 层级联 `fabrics` / `defineModuleFabric` / `defineTransitiveModuleFabric` / `defineControllerFabric`（`match -> verify + weave`）、`defineStaticAspect`、`defineInjectableAspect`、`ctx.target`、`requires`、拓扑排序与编译期契约 | 不做任意业务方法体 AST 改写、类成员注入或图灵完备编译期模板 |
 | Micronaut（辅助） | 编译期语义分析、依赖图校验、直接 `new` 工厂与固定切面调用链 | 不引入 JVM 动态代理类或透明私有方法拦截 |
 | NestJS | 按业务领域组织 `@Module` / Provider / `@Controller`，默认私有、显式 `exports` | 不引入运行时反射容器或服务端 RxJS 拦截器管道 |
 | Angular | 构造参数 Token、`@Optional()` / `@Self()` / `@SkipSelf()`、`providedIn: "root"`、`useExisting`、`multi: true` 与确定性销毁钩子 | 不在服务端请求路径使用 DOM injector、运行期 `inject()` 或跨模块隐式作用域冒泡 |
