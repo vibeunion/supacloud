@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.77.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.2...web-console-v0.77.3) (2026-12-29)
+
+
+### Elegance & Refactoring
+
+* replace hand-rolled implementations with mature libs and harden security ([#3620](https://github.com/vibeunion/supacloud/issues/3620)) ([1ddbeea](https://github.com/vibeunion/supacloud/commit/1ddbeea230ec507eae0e4552b0eea2637cc93667))
+
 ## [0.77.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.1...web-console-v0.77.2) (2026-12-27)
 
 
