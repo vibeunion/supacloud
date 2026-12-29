@@ -98,8 +98,35 @@ pub async fn try_dispatch_application_route(
                     }
                 }
             }
+            (Some(release_id), Some("bundle.tar.zst"), None, None) if method == Method::GET => {
+                export_release_tar_zst_handler(
+                    state,
+                    project_ref.to_owned(),
+                    application_id,
+                    (*release_id).to_owned(),
+                )
+                .await
+            }
             _ => return None,
         },
+        Some("release-transfer-plan") => {
+            if segments.next().is_some() || *method != Method::GET {
+                return None;
+            }
+            release_transfer_plan_handler(state, project_ref.to_owned(), application_id, query)
+                .await
+        }
+        Some("release-transfers") => {
+            if segments.next().is_some() || *method != Method::POST {
+                return None;
+            }
+            if let Err(resp) =
+                authorize_project_route(state, method, uri, headers, project_ref).await
+            {
+                return Some(resp);
+            }
+            release_transfer_handler(state, project_ref.to_owned(), application_id, body).await
+        }
         Some("environments") => {
             let environment_id = segments.next()?.to_owned();
             let action = segments.next();
@@ -313,6 +340,63 @@ pub async fn try_dispatch_application_route(
                         project_ref.to_owned(),
                         application_id,
                         environment_id,
+                    )
+                    .await
+                }
+                (Some("promotion-plan"), None, None, Method::GET) => {
+                    promotion_plan_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        query,
+                    )
+                    .await
+                }
+                (Some("promotions"), None, None, Method::POST) => {
+                    let (principal, _) =
+                        match authorize_project_route(state, method, uri, headers, project_ref)
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(resp) => return Some(resp),
+                        };
+                    promote_application_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        principal,
+                        body,
+                    )
+                    .await
+                }
+                (Some("promotions"), Some(mutation_id), None, Method::GET) => {
+                    promote_status_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        mutation_id.to_owned(),
+                    )
+                    .await
+                }
+                (Some("promotions"), Some(mutation_id), Some("reconcile"), Method::POST) => {
+                    let (principal, _) =
+                        match authorize_project_route(state, method, uri, headers, project_ref)
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(resp) => return Some(resp),
+                        };
+                    promote_reconcile_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        mutation_id.to_owned(),
+                        principal,
+                        body,
                     )
                     .await
                 }

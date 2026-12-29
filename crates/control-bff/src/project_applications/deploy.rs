@@ -19,7 +19,7 @@ use crate::project_gateway::{
 use crate::state::now_utc_iso;
 use supacloud_meta_db::AuthPrincipal;
 
-const DEPLOY_OPERATION: &str = "application.release.deploy";
+pub(super) const DEPLOY_OPERATION: &str = "application.release.deploy";
 const DEPLOY_LEASE_SECONDS: i64 = 3600;
 
 fn application_deploy_resource_key(application_id: &str, environment_id: &str) -> String {

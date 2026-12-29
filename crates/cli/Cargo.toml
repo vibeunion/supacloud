@@ -28,6 +28,7 @@ jiff.workspace = true
 thiserror.workspace = true
 jsonc-parser.workspace = true
 dotenvy.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

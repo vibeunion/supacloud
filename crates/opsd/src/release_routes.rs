@@ -19,6 +19,9 @@ use crate::application_runtime::{
     stop_application_systemd_units, ApplicationRuntimeInput, Stage2DeriveOptions,
     APPLICATION_DERIVED_CACHE_ROOT, APPLICATION_RUNTIME_ROOT,
 };
+use crate::application_tar_zst::{
+    export_application_tar_zst, import_application_tar_zst, transfer_application_release_local,
+};
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
 use crate::server::{authorized, OpsdAppState};
@@ -394,6 +397,97 @@ async fn dispatch_inner(
                 .import_release(p, a, FsPath::new(manifest_path), &expected_objects)
                 .map_err(|e| app_err(e.code, e.status_code))?;
             serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.import_tar_zst" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let expected_objects: Option<BTreeMap<String, String>> =
+                match payload.get("expectedObjects") {
+                    None | Some(Value::Null) => None,
+                    Some(val) => Some(
+                        serde_json::from_value(val.clone())
+                            .map_err(|_| app_err("APPLICATION_RELEASE_INVALID", 400))?,
+                    ),
+                };
+            let expected_manifest_sha = payload
+                .get("expectedManifestSha256")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let rec = if let Some(archive_path) = payload
+                .get("archivePath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let file = std::fs::File::open(archive_path)
+                    .map_err(|_| app_err("APPLICATION_RELEASE_INVALID", 400))?;
+                import_application_tar_zst(
+                    &storage,
+                    p,
+                    a,
+                    file,
+                    expected_objects.as_ref(),
+                    expected_manifest_sha,
+                )
+                .map_err(|e| app_err(e.code, e.status_code))?
+            } else {
+                let bytes = decode_b64_field(&payload, "archiveBase64")?;
+                import_application_tar_zst(
+                    &storage,
+                    p,
+                    a,
+                    bytes.as_slice(),
+                    expected_objects.as_ref(),
+                    expected_manifest_sha,
+                )
+                .map_err(|e| app_err(e.code, e.status_code))?
+            };
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.export_tar_zst" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let r = str_field(&payload, "releaseId")?;
+            let (rec, bytes, archive_sha) = export_application_tar_zst(&storage, p, a, r)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            if let Some(out_path) = payload
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(out_path)
+                    .map_err(|_| app_err("APPLICATION_RELEASE_EXPORT_FAILED", 503))?;
+                f.write_all(&bytes)
+                    .map_err(|_| app_err("APPLICATION_RELEASE_EXPORT_FAILED", 503))?;
+                Ok(json!({
+                    "release": rec,
+                    "archiveSha256": archive_sha,
+                    "archiveBytes": bytes.len(),
+                }))
+            } else {
+                Ok(json!({
+                    "release": rec,
+                    "archiveSha256": archive_sha,
+                    "archiveBytes": bytes.len(),
+                    "archiveBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                }))
+            }
+        }
+        "application.transfer_release" => {
+            let storage = app_storage(&payload);
+            let src_p = str_field(&payload, "sourceProjectRef")?;
+            let dst_p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let r = str_field(&payload, "releaseId")?;
+            transfer_application_release_local(&storage, src_p, dst_p, a, r)
+                .map_err(|e| app_err(e.code, e.status_code))
         }
         "application.list_releases" => {
             let storage = app_storage(&payload);

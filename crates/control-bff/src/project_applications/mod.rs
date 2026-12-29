@@ -26,6 +26,7 @@ use uuid::Uuid;
 mod activation;
 mod allocation;
 mod deploy;
+mod promote;
 mod release;
 mod state;
 
@@ -36,7 +37,14 @@ use activation::{
     retire_activation_handler,
 };
 use deploy::deploy_application_handler;
-use release::{list_releases_handler, read_release_handler, upload_release_handler};
+use promote::{
+    promote_application_handler, promote_reconcile_handler, promote_status_handler,
+    promotion_plan_handler, release_transfer_handler, release_transfer_plan_handler,
+};
+use release::{
+    export_release_tar_zst_handler, list_releases_handler, read_release_handler,
+    upload_release_handler,
+};
 use state::{
     deploy_plan_handler, history_handler, inspect_migrations, rollback_snapshot_handler,
     HistoryQuery,

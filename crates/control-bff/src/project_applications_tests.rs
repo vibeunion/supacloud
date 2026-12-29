@@ -27,7 +27,7 @@ async fn mock_opsd_handler(
     Path(action): Path<String>,
     Json(payload): Json<Value>,
 ) -> Response {
-    captured.lock().push((action.clone(), payload));
+    captured.lock().push((action.clone(), payload.clone()));
     match action.as_str() {
         "application.active_read" => {
             let count = active_reads.fetch_add(1, Ordering::SeqCst);
@@ -85,7 +85,7 @@ async fn mock_opsd_handler(
             }
         }))
         .into_response(),
-        "application.import_release" => Json(json!({
+        "application.import_release" | "application.import_tar_zst" => Json(json!({
             "ok": true,
             "result": {
                 "schema": "supacloud.application-release.v1",
@@ -98,11 +98,101 @@ async fn mock_opsd_handler(
                     "name": "api",
                     "object_id": "d".repeat(64),
                     "kind": "http",
-                    "entrypoint": "index.js"
+                    "entrypoint": "bundle/index.js"
                 }]
             }
         }))
         .into_response(),
+        "application.export_tar_zst" => {
+            let payload_bytes = b"fake-zstd-tar-payload";
+            let sha = sha256_hex(payload_bytes);
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "release": {
+                        "schema": "supacloud.application-release.v1",
+                        "project_ref": "demo",
+                        "application_id": "qualification",
+                        "release_id": "e".repeat(64),
+                        "manifest_sha256": "f".repeat(64),
+                        "created_at": "2026-12-22T14:30:40.757Z",
+                        "targets": []
+                    },
+                    "archiveSha256": sha,
+                    "archiveBytes": payload_bytes.len(),
+                    "archiveBase64": base64::engine::general_purpose::STANDARD.encode(payload_bytes),
+                }
+            }))
+            .into_response()
+        }
+        "application.read_release" => {
+            let p = payload.get("projectRef").and_then(Value::as_str).unwrap_or("");
+            let a = payload.get("applicationId").and_then(Value::as_str).unwrap_or("");
+            let r = payload.get("releaseId").and_then(Value::as_str).unwrap_or("");
+            if p == "prod" {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "ok": false,
+                        "code": "APPLICATION_RELEASE_NOT_FOUND",
+                        "error": "not found",
+                        "message": "not found"
+                    })),
+                )
+                    .into_response();
+            }
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "schema": "supacloud.application-release.v1",
+                    "project_ref": p,
+                    "application_id": a,
+                    "release_id": r,
+                    "manifest_sha256": "f".repeat(64),
+                    "created_at": "2026-12-22T14:30:40.757Z",
+                    "targets": []
+                }
+            }))
+            .into_response()
+        }
+        "application.transfer_release" => {
+            let src_p = payload.get("sourceProjectRef").and_then(Value::as_str).unwrap_or("demo");
+            let dst_p = payload.get("projectRef").and_then(Value::as_str).unwrap_or("prod");
+            let a = payload.get("applicationId").and_then(Value::as_str).unwrap_or("qualification");
+            let src_r = payload.get("releaseId").and_then(Value::as_str).unwrap_or("");
+            let manifest_sha = "f".repeat(64);
+            let cand_id = stable_sha256(&json!({
+                "application_id": a,
+                "manifest_sha256": manifest_sha,
+                "project_ref": dst_p,
+                "schema": "supacloud.application-release.v1",
+            }));
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "schema": "supacloud.application-release-transfer-result.v1",
+                    "project_ref": dst_p,
+                    "application_id": a,
+                    "source": {
+                        "project_ref": src_p,
+                        "release_id": src_r,
+                        "manifest_sha256": manifest_sha,
+                    },
+                    "candidate_release_id": cand_id,
+                    "release": {
+                        "schema": "supacloud.application-release.v1",
+                        "project_ref": dst_p,
+                        "application_id": a,
+                        "release_id": cand_id,
+                        "manifest_sha256": manifest_sha,
+                        "created_at": "2026-12-22T14:30:40.757Z",
+                        "targets": []
+                    },
+                    "activation_performed": false,
+                }
+            }))
+            .into_response()
+        }
         _ => (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -1157,4 +1247,147 @@ fn auto_delivery_tier_promotes_verified_native_aot_and_falls_back_safely() {
     )
     .expect("quoted boundary with semicolon");
     assert_eq!(parsed_quoted["manifest"].content, b"{}");
+}
+
+#[tokio::test]
+async fn tar_zst_upload_and_export_bundle_routes_forward_to_opsd() {
+    let mock = spawn_mock_opsd(false).await;
+    let state = test_state(&mock.base_url);
+    let mut headers = admin_headers();
+    headers.insert(
+        "content-type",
+        axum::http::HeaderValue::from_static(
+            "application/vnd.supacloud.application-release.tar+zstd",
+        ),
+    );
+    headers.insert(
+        "x-supacloud-expected-manifest-sha256",
+        axum::http::HeaderValue::from_str(&"f".repeat(64)).unwrap(),
+    );
+    let upload_uri = uri("/v1/projects/demo/applications/qualification/releases");
+    let upload_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        "/qualification/releases",
+        &Method::POST,
+        &upload_uri,
+        &headers,
+        Bytes::from_static(b"zstd-archive-bytes"),
+    )
+    .await
+    .expect("upload route matched");
+    let (status, val) = response_json(upload_resp).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(val["release"]["release_id"], "e".repeat(64));
+
+    let rel_id = "e".repeat(64);
+    let export_path = format!("/qualification/releases/{rel_id}/bundle.tar.zst");
+    let export_uri = uri(&format!(
+        "/v1/projects/demo/applications/qualification/releases/{rel_id}/bundle.tar.zst"
+    ));
+    let export_resp = try_dispatch_application_route(
+        &state,
+        "demo",
+        &export_path,
+        &Method::GET,
+        &export_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("export route matched");
+    assert_eq!(export_resp.status(), StatusCode::OK);
+    assert_eq!(
+        export_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/vnd.supacloud.application-release.tar+zstd")
+    );
+    assert_eq!(
+        export_resp
+            .headers()
+            .get("x-supacloud-manifest-sha256")
+            .and_then(|v| v.to_str().ok()),
+        Some("f".repeat(64).as_str())
+    );
+    let body_bytes = axum::body::to_bytes(export_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body_bytes[..], b"fake-zstd-tar-payload");
+
+    let captured = mock.captured.lock().clone();
+    assert_eq!(captured[0].0, "application.import_tar_zst");
+    assert_eq!(captured[0].1["expectedManifestSha256"], "f".repeat(64));
+    assert_eq!(captured[1].0, "application.export_tar_zst");
+    mock.handle.abort();
+}
+
+#[tokio::test]
+async fn release_transfer_plan_and_execute_routes_match_delivery_contract() {
+    let mock = spawn_mock_opsd(false).await;
+    let state = test_state(&mock.base_url);
+    let manifest_sha = "f".repeat(64);
+    let src_rel_id = stable_sha256(&json!({
+        "application_id": "qualification",
+        "manifest_sha256": manifest_sha,
+        "project_ref": "demo",
+        "schema": "supacloud.application-release.v1",
+    }));
+    let expected_prod_rel_id = stable_sha256(&json!({
+        "application_id": "qualification",
+        "manifest_sha256": manifest_sha,
+        "project_ref": "prod",
+        "schema": "supacloud.application-release.v1",
+    }));
+
+    let plan_uri = uri(&format!(
+        "/v1/projects/prod/applications/qualification/release-transfer-plan?source_project_ref=demo&release_id={src_rel_id}"
+    ));
+    let plan_resp = try_dispatch_application_route(
+        &state,
+        "prod",
+        "/qualification/release-transfer-plan",
+        &Method::GET,
+        &plan_uri,
+        &admin_headers(),
+        Bytes::new(),
+    )
+    .await
+    .expect("transfer-plan matched");
+    let (plan_status, plan_val) = response_json(plan_resp).await;
+    assert_eq!(plan_status, StatusCode::OK);
+    assert_eq!(
+        plan_val["schema"],
+        "supacloud.application-release-transfer-plan.v1"
+    );
+    assert_eq!(plan_val["action"], "materialize");
+    assert_eq!(plan_val["candidate_release_id"], expected_prod_rel_id);
+
+    let exec_uri = uri("/v1/projects/prod/applications/qualification/release-transfers");
+    let exec_body = serde_json::to_vec(&json!({
+        "source_project_ref": "demo",
+        "release_id": src_rel_id,
+    }))
+    .unwrap();
+    let exec_resp = try_dispatch_application_route(
+        &state,
+        "prod",
+        "/qualification/release-transfers",
+        &Method::POST,
+        &exec_uri,
+        &admin_headers(),
+        Bytes::from(exec_body),
+    )
+    .await
+    .expect("transfer matched");
+    let (exec_status, exec_val) = response_json(exec_resp).await;
+    assert_eq!(exec_status, StatusCode::OK);
+    assert_eq!(
+        exec_val["schema"],
+        "supacloud.application-release-transfer-result.v1"
+    );
+    assert_eq!(exec_val["candidate_release_id"], expected_prod_rel_id);
+    assert_eq!(exec_val["activation_performed"], false);
+    mock.handle.abort();
 }
