@@ -153,19 +153,19 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 ![云端 CI 在固定 4 核 Ubuntu 24.04 Runner 上对比 9 项框架在 POST /echo 同契约请求校验下的 5 轮吞吐与尾延迟中位数。](docs/assets/readme/framework-benchmark.zh-CN.svg)
 
 <!-- benchmark-table:start -->
-云端 CI 实测基线（2026-12-29，提交 `294584277`，`linux/x64` 4 核 Intel(R) Xeon(R) 6975P-C，5 轮独立子进程轮换顺序 × 每场景 10,000 请求，Go keep-alive 压测并发 64，预热 1,000 请求，全程 0 错误）：
+云端 CI 实测基线（2026-12-29，提交 `9d01aeb72`，`linux/x64` 4 核 AMD EPYC 9V74 80-Core Processor，5 轮独立子进程轮换顺序 × 每场景 10,000 请求，Go keep-alive 压测并发 64，预热 1,000 请求，全程 0 错误）：
 
 | 路径 | 运行时与产物形态 | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.11 MiB)` | 88,200 (1.94 ms) | 99,823 | 96,029 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 85,758 (2.00 ms) | 98,028 | 96,808 |
-| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 84,296 (1.93 ms) | 94,072 | 96,391 |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 78,352 (2.14 ms) | 94,439 | 96,690 |
-| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 62,785 (2.74 ms) | 69,067 | 74,401 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 37,191 (3.31 ms) | 63,014 | 59,347 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 31,177 (3.34 ms) | 48,442 | 48,281 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 17,472 (4.92 ms) | 21,975 | 35,094 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 17,138 (6.05 ms) | 31,297 | 34,485 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 87.11 MiB)` | 59,395 (2.60 ms) | 70,497 | 70,263 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 58,855 (2.43 ms) | 71,633 | 73,777 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 51,620 (2.73 ms) | 67,952 | 70,798 |
+| Hono 5 | `Bun 1.5.0 (hono 5.0.5)` | 50,995 (2.67 ms) | 63,057 | 65,866 |
+| Gin | `Go version binary (gin 1.11.0, 29.81 MiB)` | 45,329 (3.85 ms) | 50,792 | 52,751 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 16,827 (5.73 ms) | 33,185 | 31,120 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 12,720 (5.85 ms) | 22,179 | 25,176 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 8,045 (9.39 ms) | 11,996 | 14,609 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 8,038 (8.80 ms) | 9,810 | 13,790 |
 <!-- benchmark-table:end -->
 
 所有被测路径在计时前均通过一致的请求契约与非法输入探针预检，不包含跳过校验的裸传输数字。数据由 [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) 渲染，并在核心框架包发版后由云端 CI 自动提 PR 刷新；复现脚本与双压测驱动（`go-loadgen` 与 `node-fetch`）说明见[框架性能对比方案](docs/framework-performance-benchmark.zh-CN.md)与[基准测试目录说明](benchmarks/framework-comparison/README.md)。该结果仅反映本地回环 HTTP 框架层开销，不包含数据库、TLS、鉴权与磁盘 I/O。
