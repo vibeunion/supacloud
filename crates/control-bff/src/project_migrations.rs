@@ -643,6 +643,55 @@ pub async fn apply_database_migration(
             format!("Migration ledger initialization failed: {err}"),
         );
     }
+    let existing_sql = if parsed.structured {
+        "SELECT version::text, name, statements, checksum
+         FROM supabase_migrations.schema_migrations
+         WHERE version::text = $1 OR name = $2"
+    } else {
+        "SELECT version::text, name, statements, checksum
+         FROM supabase_migrations.schema_migrations
+         WHERE version::text = $1"
+    };
+
+    // Pre-check existing ledger rows outside of a transaction so idempotent replays return
+    // immediately without taking redundant storage snapshots, and so no idle DB transaction
+    // is held open while an external ZFS snapshot RPC executes.
+    let pre_existing = if parsed.structured {
+        client
+            .query(existing_sql, &[&parsed.version, &parsed.name])
+            .await
+    } else {
+        client.query(existing_sql, &[&parsed.version]).await
+    };
+    match pre_existing {
+        Ok(rows) => {
+            if let Some(conflict_resp) = classify_existing_migration_rows(&rows, &parsed, &checksum)
+            {
+                return conflict_resp;
+            }
+        }
+        Err(err) => {
+            return migration_failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "migration_ledger_read_failed",
+                err.to_string(),
+            );
+        }
+    }
+
+    let backup_id = match run_migration_pre_cutover_hook(
+        &state,
+        &project_ref,
+        &parsed.version,
+        &checksum,
+        None,
+    )
+    .await
+    {
+        Ok(snap_opt) => snap_opt,
+        Err(resp) => return resp,
+    };
+
     let tx = match client.transaction().await {
         Ok(tx) => tx,
         Err(err) => {
@@ -653,23 +702,19 @@ pub async fn apply_database_migration(
             );
         }
     };
-    let existing_sql = if parsed.structured {
-        "SELECT version::text, name, statements, checksum
-         FROM supabase_migrations.schema_migrations
-         WHERE version::text = $1 OR name = $2"
-    } else {
-        "SELECT version::text, name, statements, checksum
-         FROM supabase_migrations.schema_migrations
-         WHERE version::text = $1"
-    };
     let existing = if parsed.structured {
         tx.query(existing_sql, &[&parsed.version, &parsed.name])
             .await
     } else {
         tx.query(existing_sql, &[&parsed.version]).await
     };
-    let existing = match existing {
-        Ok(rows) => rows,
+    match existing {
+        Ok(rows) => {
+            if let Some(conflict_resp) = classify_existing_migration_rows(&rows, &parsed, &checksum)
+            {
+                return conflict_resp;
+            }
+        }
         Err(err) => {
             return migration_failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -677,45 +722,6 @@ pub async fn apply_database_migration(
                 err.to_string(),
             );
         }
-    };
-    if !existing.is_empty() {
-        let mut already_applied = false;
-        for row in &existing {
-            let row_version: String = row.try_get(0).unwrap_or_default();
-            let row_name: Option<String> = row.try_get(1).unwrap_or(None);
-            let row_statements: Option<Vec<String>> = row.try_get(2).unwrap_or(None);
-            let row_statements = normalize_statement_list(&row_statements.unwrap_or_default());
-            if row_version.trim() == parsed.version
-                && row_name.as_deref().map(str::trim) == Some(parsed.name.as_str())
-                && row_statements == parsed.normalized_statements
-            {
-                already_applied = true;
-                break;
-            }
-        }
-        if already_applied {
-            let mut body = json!({
-                "message": "Migration already applied",
-                "code": "409",
-                "version": parsed.version,
-                "name": parsed.name,
-                "checksum": checksum
-            });
-            if !parsed.structured {
-                if let Some(obj) = body.as_object_mut() {
-                    obj.remove("name");
-                }
-            }
-            return (StatusCode::CONFLICT, Json(body)).into_response();
-        }
-        return migration_failure(
-            StatusCode::CONFLICT,
-            "migration_checksum_conflict",
-            format!(
-                "Migration {} conflicts with an existing version, name, or checksum",
-                parsed.name
-            ),
-        );
     }
     for statement in &parsed.execution_statements {
         if let Err(err) = tx.batch_execute(statement).await {
@@ -753,12 +759,107 @@ pub async fn apply_database_migration(
         "statements": parsed.raw_statements,
         "checksum": checksum
     });
-    if parsed.structured {
-        if let Some(obj) = receipt.as_object_mut() {
+    if let Some(obj) = receipt.as_object_mut() {
+        if parsed.structured {
             obj.insert("name".to_owned(), json!(parsed.name));
+        }
+        if let Some(snap_id) = backup_id {
+            obj.insert("backup_id".to_owned(), json!(snap_id));
         }
     }
     Json(receipt).into_response()
+}
+
+fn classify_existing_migration_rows(
+    existing: &[tokio_postgres::Row],
+    parsed: &ParsedMigration,
+    checksum: &str,
+) -> Option<Response> {
+    if existing.is_empty() {
+        return None;
+    }
+    let mut already_applied = false;
+    for row in existing {
+        let row_version: String = row.try_get(0).unwrap_or_default();
+        let row_name: Option<String> = row.try_get(1).unwrap_or(None);
+        let row_statements: Option<Vec<String>> = row.try_get(2).unwrap_or(None);
+        let row_statements = normalize_statement_list(&row_statements.unwrap_or_default());
+        if row_version.trim() == parsed.version
+            && row_name.as_deref().map(str::trim) == Some(parsed.name.as_str())
+            && row_statements == parsed.normalized_statements
+        {
+            already_applied = true;
+            break;
+        }
+    }
+    if already_applied {
+        let mut body = json!({
+            "message": "Migration already applied",
+            "code": "409",
+            "version": parsed.version,
+            "name": parsed.name,
+            "checksum": checksum
+        });
+        if !parsed.structured {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("name");
+            }
+        }
+        return Some((StatusCode::CONFLICT, Json(body)).into_response());
+    }
+    Some(migration_failure(
+        StatusCode::CONFLICT,
+        "migration_checksum_conflict",
+        format!(
+            "Migration {} conflicts with an existing version, name, or checksum",
+            parsed.name
+        ),
+    ))
+}
+
+pub(crate) async fn run_migration_pre_cutover_hook(
+    state: &ControlBffState,
+    project_ref: &str,
+    migration_version: &str,
+    migration_checksum: &str,
+    require_hook_override: Option<bool>,
+) -> Result<Option<String>, Response> {
+    let require_hook = require_hook_override
+        .unwrap_or_else(crate::project_applications::env_requires_pre_cutover_hook);
+    match crate::project_applications::opsd_rpc_detailed(
+        state,
+        "application.run_pre_cutover_hook",
+        json!({
+            "input": {
+                "phase": "pre_migration",
+                "project_ref": project_ref,
+                "migration_version": migration_version,
+                "migration_checksum": migration_checksum,
+            },
+            "requireHook": require_hook,
+        }),
+    )
+    .await
+    {
+        Ok(val) => Ok(val
+            .get("snapshot_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)),
+        Err((status_code, body)) => {
+            let code = body
+                .get("code")
+                .or_else(|| body.get("error_code"))
+                .and_then(Value::as_str)
+                .unwrap_or("APPLICATION_PRE_CUTOVER_HOOK_FAILED");
+            if code == "OPSD_UNAVAILABLE" && !require_hook {
+                return Ok(None);
+            }
+            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY);
+            Err((status, Json(body)).into_response())
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1150,5 +1251,107 @@ mod tests {
         let stripped = strip_outer_transaction(&commented_split);
         assert_eq!(stripped.len(), 1);
         assert!(stripped[0].starts_with("ALTER TABLE public.items"));
+    }
+
+    fn migration_test_state(opsd_url: &str) -> Arc<ControlBffState> {
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let edge_url = format!("{}//{}:{}", "http:", "localhost", 9091);
+        Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef",
+            "edge-runtime",
+            &edge_url,
+            opsd_url,
+        ))
+    }
+
+    #[tokio::test]
+    async fn migration_pre_cutover_hook_captures_snapshot_id_and_fails_closed_on_error() {
+        use axum::routing::post;
+        let ok_app = axum::Router::new().route(
+            "/v1/ops/release-rpc/{action}",
+            post(
+                |Path(action): Path<String>, Json(payload): Json<Value>| async move {
+                    assert_eq!(action, "application.run_pre_cutover_hook");
+                    assert_eq!(payload["input"]["phase"], "pre_migration");
+                    assert_eq!(payload["input"]["project_ref"], "demo");
+                    Json(json!({
+                        "ok": true,
+                        "result": {
+                            "executed": true,
+                            "skipped": false,
+                            "phase": "pre_migration",
+                            "project_ref": "demo",
+                            "snapshot_id": "nvme-pool/supacloud-pg16k@pre-migration-demo-20261229",
+                            "snapshots": ["nvme-pool/supacloud-pg16k@pre-migration-demo-20261229"]
+                        }
+                    }))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, ok_app).await;
+        });
+        let live_url = format!("{}//{addr}", "http:");
+        let state = migration_test_state(&live_url);
+        let snap = run_migration_pre_cutover_hook(
+            &state,
+            "demo",
+            "20261229010101",
+            &"a".repeat(64),
+            Some(false),
+        )
+        .await
+        .expect("hook ok");
+        assert_eq!(
+            snap.as_deref(),
+            Some("nvme-pool/supacloud-pg16k@pre-migration-demo-20261229")
+        );
+        server.abort();
+
+        // Unreachable opsd degrades cleanly when optional, but blocks when required
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+        let dead_url = format!("{}//{dead_addr}", "http:");
+        let dead_state = migration_test_state(&dead_url);
+        let degraded = run_migration_pre_cutover_hook(
+            &dead_state,
+            "demo",
+            "20261229010101",
+            &"a".repeat(64),
+            Some(false),
+        )
+        .await
+        .expect("optional unreachable opsd should skip");
+        assert_eq!(degraded, None);
+
+        let blocked = run_migration_pre_cutover_hook(
+            &dead_state,
+            "demo",
+            "20261229010101",
+            &"a".repeat(64),
+            Some(true),
+        )
+        .await
+        .expect_err("required hook must fail closed when opsd is unreachable");
+        assert_eq!(blocked.status(), StatusCode::BAD_GATEWAY);
     }
 }
