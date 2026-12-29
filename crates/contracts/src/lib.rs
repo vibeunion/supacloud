@@ -13,10 +13,10 @@ pub use migration_safety::{
     MigrationSafetyClassification,
 };
 pub use public_payload::{
-    assert_public_mutation_payload, canonicalize_json, is_environment_id, is_function_slug,
-    is_lower_hex_len, is_migration_name, is_operational_project_ref, is_sensitive_projection_key,
-    is_strict_project_ref, is_uuid_v4, stable_sha256, ContractError, MAX_JSON_DEPTH,
-    MAX_PUBLIC_PAYLOAD_BYTES,
+    assert_public_mutation_payload, canonicalize_json, canonicalize_json_value, is_environment_id,
+    is_function_slug, is_lower_hex_len, is_migration_name, is_operational_project_ref,
+    is_sensitive_projection_key, is_strict_project_ref, is_uuid_v4, stable_sha256, ContractError,
+    MAX_JSON_DEPTH, MAX_PUBLIC_PAYLOAD_BYTES,
 };
 pub use release_v2::{
     parse_release_receipt, parse_release_scope, ReleaseComponentV2, ReleaseReceiptPhase,
@@ -267,5 +267,18 @@ mod tests {
         let projection: TenantDataPlaneProjection =
             serde_json::from_value(with_ai).expect("projection with aiGatewayConfig");
         assert_eq!(projection.ai_gateway_config.unwrap()["revision"], json!(3));
+    }
+
+    #[test]
+    fn canonicalize_json_follows_rfc8785_jcs_for_floats_and_keys() {
+        let raw: serde_json::Value =
+            serde_json::from_str(r#"{"z": 1.0, "a": -0.0, "m": {"b": 2, "a": 1}}"#).unwrap();
+        assert_eq!(
+            canonicalize_json_value(&raw),
+            r#"{"a":0,"m":{"a":1,"b":2},"z":1}"#
+        );
+        let normalized = canonicalize_json(&raw);
+        assert_eq!(normalized["z"], json!(1));
+        assert_eq!(normalized["a"], json!(0));
     }
 }

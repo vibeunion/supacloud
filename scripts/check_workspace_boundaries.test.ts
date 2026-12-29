@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   checkAgentStructuralGuardrails,
   checkBoundaries,
+  checkRustCrateBoundaries,
   type ProjectConfig,
 } from "./check_workspace_boundaries";
 
@@ -88,6 +89,35 @@ describe("Workspace Boundaries Check", () => {
       expect(joined).toContain("packages/management-api/src/db/sql-modules/commands-public.sql");
     } finally {
       await rm(fakeRepo, { recursive: true, force: true });
+    }
+  });
+
+  test("parses Cargo.toml via TOML AST including renamed package and target-specific dependencies", async () => {
+    const fakeCrates = await mkdtemp(join(tmpdir(), "supacloud-rust-crates-"));
+    try {
+      await mkdir(join(fakeCrates, "contracts"), { recursive: true });
+      await writeFile(
+        join(fakeCrates, "contracts/Cargo.toml"),
+        [
+          "[package]",
+          'name = "supacloud-contracts"',
+          'version = "0.1.0"',
+          "",
+          "# supacloud-opsd = { path = \"../opsd\" }",
+          "[dependencies]",
+          'ops_alias = { package = "supacloud-opsd", path = "../opsd" }',
+          "",
+          "[target.'cfg(unix)'.dev-dependencies.supacloud-platformd]",
+          'path = "../platformd"',
+        ].join("\n"),
+      );
+
+      const errors = await checkRustCrateBoundaries(fakeCrates);
+      expect(errors).toHaveLength(2);
+      expect(errors.join("\n")).toContain('service/daemon crate "supacloud-opsd"');
+      expect(errors.join("\n")).toContain('service/daemon crate "supacloud-platformd"');
+    } finally {
+      await rm(fakeCrates, { recursive: true, force: true });
     }
   });
 });

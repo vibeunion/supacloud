@@ -53,6 +53,27 @@ export interface ZModelSupacloudDirectives {
   readonly realtime?: ZModelRealtimeDirective;
 }
 
+export interface ZModelAttribute {
+  readonly name: string;
+  readonly args: string;
+}
+
+export interface ZModelTopLevelBlock {
+  readonly kind: string;
+  readonly name: string;
+  readonly body: string;
+}
+
+export interface ZModelStatementWithDocs {
+  readonly statement: string;
+  readonly docs: readonly string[];
+}
+
+export interface ZModelLexOptions {
+  readonly preserveDocComments?: boolean;
+  readonly strict?: boolean;
+}
+
 export interface ZModelFieldIR {
   readonly name: string;
   readonly column: string;
@@ -65,6 +86,7 @@ export interface ZModelFieldIR {
   readonly isId: boolean;
   readonly isUnique: boolean;
   readonly isUpdatedAt: boolean;
+  readonly isDbUuid?: boolean;
   readonly isPii: boolean;
   readonly piiStrategy?: string;
   readonly relationName?: string;
@@ -73,6 +95,7 @@ export interface ZModelFieldIR {
   readonly inverseChildFields?: readonly string[];
   readonly inverseParentReferences?: readonly string[];
   readonly inverseAmbiguous?: boolean;
+  readonly attributes?: readonly ZModelAttribute[];
   readonly docComments: readonly string[];
 }
 
@@ -125,6 +148,25 @@ export interface ZModelDocumentIR {
   readonly modelsByName: ReadonlyMap<string, ZModelModelIR>;
 }
 
+export class PolicyRlsError extends Error {
+  readonly code = "policy-rls-unsupported" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "PolicyRlsError";
+  }
+}
+
+export class ZModelIrParseError extends PolicyRlsError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ZModelIrParseError";
+  }
+}
+
+function failIr(message: string): never {
+  throw new ZModelIrParseError(message);
+}
+
 const SCALAR_TYPES = new Set([
   "String",
   "Int",
@@ -156,18 +198,26 @@ function sanitizeSlug(raw: string): string {
 }
 
 /**
- * Strips `/* ... * /` block comments and single-slash `//` non-doc comments while
- * preserving `///` doc comments and string literals intact.
+ * Strips `/* ... *\/` block comments and `//` line comments while preserving
+ * string literals (`"..."` and `'...'`) and optionally `///` doc comments.
  */
-function stripNonDocCommentsPreservingStrings(source: string): string {
+export function stripZModelComments(source: string, options: ZModelLexOptions = {}): string {
+  const preserveDocs = options.preserveDocComments === true;
+  const strict = options.strict === true;
   let out = "";
   let quote: "'" | '"' | undefined;
+
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i]!;
     if (quote) {
       out += ch;
-      if (ch === "\\" && i + 1 < source.length) {
-        out += source[i + 1]!;
+      if (ch === "\\") {
+        const next = source[i + 1];
+        if (next === undefined) {
+          if (strict) failIr("Unterminated string in ZModel");
+          break;
+        }
+        out += next;
         i += 1;
         continue;
       }
@@ -181,14 +231,23 @@ function stripNonDocCommentsPreservingStrings(source: string): string {
     }
     if (ch === "/" && source[i + 1] === "*") {
       i += 2;
+      let sawNewline = false;
       while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
-        if (source[i] === "\n") out += "\n";
+        if (source[i] === "\n") {
+          out += "\n";
+          sawNewline = true;
+        }
         i += 1;
       }
+      if (source[i] !== "*") {
+        if (strict) failIr("Unterminated comment in ZModel");
+        break;
+      }
+      if (!sawNewline) out += " ";
       i += 1;
       continue;
     }
-    if (ch === "/" && source[i + 1] === "/" && source[i + 2] === "/") {
+    if (preserveDocs && ch === "/" && source[i + 1] === "/" && source[i + 2] === "/") {
       while (i < source.length && source[i] !== "\n") {
         out += source[i]!;
         i += 1;
@@ -203,12 +262,21 @@ function stripNonDocCommentsPreservingStrings(source: string): string {
     }
     out += ch;
   }
+
+  if (strict && quote) {
+    failIr("Unterminated string in ZModel");
+  }
   return out;
 }
 
-function extractTopLevelBlocks(source: string): Array<{ readonly kind: string; readonly name: string; readonly body: string }> {
-  const blocks: Array<{ readonly kind: string; readonly name: string; readonly body: string }> = [];
+export function extractZModelTopLevelBlocks(
+  source: string,
+  options: { readonly strict?: boolean } = {},
+): ZModelTopLevelBlock[] {
+  const strict = options.strict === true;
+  const blocks: ZModelTopLevelBlock[] = [];
   let quote: "'" | '"' | undefined;
+
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i]!;
     if (quote) {
@@ -239,12 +307,14 @@ function extractTopLevelBlocks(source: string): Array<{ readonly kind: string; r
     const nameStart = cursor;
     while (cursor < source.length && /[A-Za-z0-9_]/.test(source[cursor]!)) cursor += 1;
     if (nameStart === cursor) {
+      if (strict) failIr(`Expected a name after ${kind}`);
       i = cursor - 1;
       continue;
     }
     const name = source.slice(nameStart, cursor);
     while (cursor < source.length && /\s/.test(source[cursor]!)) cursor += 1;
     if (source[cursor] !== "{") {
+      if (strict) failIr(`Expected a block after ${kind} ${name}`);
       i = cursor - 1;
       continue;
     }
@@ -276,11 +346,14 @@ function extractTopLevelBlocks(source: string): Array<{ readonly kind: string; r
         }
       }
     }
+    if (strict && depth !== 0) {
+      failIr(`Unterminated ${kind} ${name}`);
+    }
   }
   return blocks;
 }
 
-function splitTopLevelCommas(text: string): string[] {
+export function splitZModelTopLevelCommas(text: string): string[] {
   const items: string[] = [];
   let start = 0;
   let paren = 0;
@@ -315,16 +388,30 @@ function splitTopLevelCommas(text: string): string[] {
   return items;
 }
 
-function parseStringLiteral(raw: string): string | undefined {
+export function parseZModelStringLiteral(raw: string): string | undefined {
   const trimmed = raw.trim();
   if (trimmed.length < 2) return undefined;
   const q = trimmed[0];
   if ((q !== "'" && q !== '"') || trimmed[trimmed.length - 1] !== q) return undefined;
-  return trimmed
-    .slice(1, -1)
-    .replaceAll("\\\\", "\\")
-    .replaceAll("\\'", "'")
-    .replaceAll('\\"', '"');
+  let out = "";
+  for (let i = 1; i < trimmed.length - 1; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "\\") {
+      const next = trimmed[i + 1];
+      if (next === undefined || i + 1 >= trimmed.length - 1) return undefined;
+      if (next === "n") out += "\n";
+      else if (next === "r") out += "\r";
+      else if (next === "t") out += "\t";
+      else out += next;
+      i += 1;
+      continue;
+    }
+    if (ch === q) {
+      return undefined;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function parseStringOrIdentList(raw: string): string[] | undefined {
@@ -333,8 +420,8 @@ function parseStringOrIdentList(raw: string): string[] | undefined {
   const inner = m[1]!.trim();
   if (!inner) return [];
   const out: string[] = [];
-  for (const item of splitTopLevelCommas(inner)) {
-    const str = parseStringLiteral(item);
+  for (const item of splitZModelTopLevelCommas(inner)) {
+    const str = parseZModelStringLiteral(item);
     if (str !== undefined) {
       out.push(str);
       continue;
@@ -357,7 +444,7 @@ interface ParsedDirectiveArgs {
 function parseDirectiveArgs(argsText: string): ParsedDirectiveArgs {
   const positional: string[] = [];
   const named = new Map<string, string>();
-  for (const part of splitTopLevelCommas(argsText)) {
+  for (const part of splitZModelTopLevelCommas(argsText)) {
     const namedMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/.exec(part);
     if (namedMatch) {
       named.set(namedMatch[1]!, namedMatch[2]!.trim());
@@ -368,8 +455,17 @@ function parseDirectiveArgs(argsText: string): ParsedDirectiveArgs {
   return { positional, named };
 }
 
-function splitModelStatementsWithDocs(body: string): Array<{ readonly statement: string; readonly docs: readonly string[] }> {
-  const results: Array<{ readonly statement: string; readonly docs: readonly string[] }> = [];
+/**
+ * Splits a ZModel `model` / `type` / `enum` block body into top-level statements
+ * (including splitting inline `@@...` directives at paren/bracket/brace depth 0)
+ * while attaching preceding `///` doc comments to their owning statement.
+ */
+export function splitZModelStatementsWithDocs(
+  body: string,
+  options: { readonly strict?: boolean } = {},
+): ZModelStatementWithDocs[] {
+  const strict = options.strict === true;
+  const results: ZModelStatementWithDocs[] = [];
   let pendingDocs: string[] = [];
   let current = "";
   let paren = 0;
@@ -386,50 +482,114 @@ function splitModelStatementsWithDocs(body: string): Array<{ readonly statement:
     current = "";
   };
 
-  const lines = body.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const trimmedLine = rawLine.trim();
-    if (paren === 0 && bracket === 0 && brace === 0 && !quote && !current.trim() && trimmedLine.startsWith("///")) {
-      pendingDocs.push(trimmedLine.slice(3).trim());
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === "\\") {
+        const next = body[i + 1];
+        if (next === undefined) {
+          if (strict) failIr("Unterminated string in ZModel");
+          break;
+        }
+        current += next;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
       continue;
     }
-    for (let i = 0; i < rawLine.length; i += 1) {
-      const ch = rawLine[i]!;
-      if (quote) {
-        current += ch;
-        if (ch === "\\" && i + 1 < rawLine.length) {
-          current += rawLine[i + 1]!;
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = undefined;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      if (ch === "(") paren += 1;
-      else if (ch === ")") paren = Math.max(0, paren - 1);
-      else if (ch === "[") bracket += 1;
-      else if (ch === "]") bracket = Math.max(0, bracket - 1);
-      else if (ch === "{") brace += 1;
-      else if (ch === "}") brace = Math.max(0, brace - 1);
+
+    if (
+      paren === 0
+      && bracket === 0
+      && brace === 0
+      && !current.trim()
+      && ch === "/"
+      && body[i + 1] === "/"
+      && body[i + 2] === "/"
+    ) {
+      let docEnd = i + 3;
+      while (docEnd < body.length && body[docEnd] !== "\n") docEnd += 1;
+      pendingDocs.push(body.slice(i + 3, docEnd).trim());
+      current = "";
+      i = docEnd;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
       current += ch;
+      continue;
     }
-    if (paren === 0 && bracket === 0 && brace === 0 && !quote) {
+
+    if (ch === "(") paren += 1;
+    else if (ch === ")") {
+      paren -= 1;
+      if (paren < 0) {
+        if (strict) failIr("Unbalanced model syntax");
+        paren = 0;
+      }
+    } else if (ch === "[") bracket += 1;
+    else if (ch === "]") {
+      bracket -= 1;
+      if (bracket < 0) {
+        if (strict) failIr("Unbalanced model syntax");
+        bracket = 0;
+      }
+    } else if (ch === "{") brace += 1;
+    else if (ch === "}") {
+      brace -= 1;
+      if (brace < 0) {
+        if (strict) failIr("Unbalanced model syntax");
+        brace = 0;
+      }
+    }
+
+    if (
+      ch === "@"
+      && body[i + 1] === "@"
+      && paren === 0
+      && bracket === 0
+      && brace === 0
+      && current.trim().length > 0
+    ) {
       flush();
-    } else {
-      current += "\n";
+      current = "@@";
+      i += 1;
+      continue;
     }
+
+    if (ch === "\n" && paren === 0 && bracket === 0 && brace === 0) {
+      flush();
+      continue;
+    }
+
+    current += ch;
+  }
+
+  if (strict && (quote || paren !== 0 || bracket !== 0 || brace !== 0)) {
+    failIr("Unbalanced model syntax");
   }
   flush();
   return results;
 }
 
-function extractFieldAttributes(statement: string): Array<{ readonly name: string; readonly args: string }> {
-  const attrs: Array<{ readonly name: string; readonly args: string }> = [];
+export function splitZModelStatements(
+  body: string,
+  options: { readonly strict?: boolean } = {},
+): string[] {
+  return splitZModelStatementsWithDocs(body, options).map((item) => item.statement);
+}
+
+export function parseZModelBlockAttribute(statement: string): ZModelAttribute | undefined {
+  const matched = /^@@([A-Za-z_][A-Za-z0-9_.]*)\s*(?:\(([\s\S]*)\))?\s*$/.exec(statement);
+  if (!matched) return undefined;
+  return { name: matched[1]!, args: matched[2] ?? "" };
+}
+
+export function extractZModelFieldAttributes(statement: string): ZModelAttribute[] {
+  const attrs: ZModelAttribute[] = [];
   let quote: "'" | '"' | undefined;
   let paren = 0;
   let bracket = 0;
@@ -465,8 +625,20 @@ function extractFieldAttributes(statement: string): Array<{ readonly name: strin
         i += 1;
         continue;
       }
-      let end = i + 1;
-      while (end < statement.length && /[A-Za-z0-9_]/.test(statement[end]!)) end += 1;
+      if (!/[A-Za-z_]/.test(statement[i + 1] ?? "")) {
+        continue;
+      }
+      let end = i + 2;
+      while (end < statement.length) {
+        const cur = statement[end]!;
+        if (/[A-Za-z0-9_]/.test(cur)) {
+          end += 1;
+        } else if (cur === "." && /[A-Za-z_]/.test(statement[end + 1] ?? "")) {
+          end += 2;
+        } else {
+          break;
+        }
+      }
       const name = statement.slice(i + 1, end);
       if (!name) continue;
       let cursor = end;
@@ -538,47 +710,96 @@ function parseTransitionRulesList(
   return transitions;
 }
 
-export class ZModelIrParseError extends Error {
-  readonly code = "policy-rls-unsupported" as const;
-  constructor(message: string) {
-    super(message);
-    this.name = "ZModelIrParseError";
-  }
-}
-
-function failIr(message: string): never {
-  throw new ZModelIrParseError(message);
-}
-
 /**
  * Normalizes first-class ZModel attributes (`@@softDelete(...)`, `@@rlsSql()`, `@@customRlsSql()`)
  * into canonical `@@meta("supacloud:...", "...")` lines when feeding legacy ZModel consumers
- * such as `emitPolicyRls`.
+ * such as `emitPolicyRls`, while ignoring occurrences inside comments and string literals.
  */
 export function normalizeZModelFirstClassRlsAttributes(source: string): string {
-  return source
-    .replace(/@@(?:rlsSql|customRlsSql)\s*\(\s*\)/g, '@@meta("supacloud:rls", "sql")')
-    .replace(/@@softDelete\s*\(\s*\)/g, '@@meta("supacloud:softDelete", "deletedAt")')
-    .replace(
-      /@@softDelete\s*\(\s*(?:field\s*:\s*)?(["'])([A-Za-z_][A-Za-z0-9_]*)\1\s*\)/g,
-      '@@meta("supacloud:softDelete", "$2")',
-    );
+  let out = "";
+  let quote: "'" | '"' | undefined;
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) {
+        out += source[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const start = i;
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        i += 1;
+      }
+      if (i < source.length) i += 2;
+      out += source.slice(start, i);
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      const start = i;
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      out += source.slice(start, i);
+      continue;
+    }
+    if (ch === "@" && source[i + 1] === "@") {
+      const rest = source.slice(i);
+      const rlsMatch = /^@@(?:rlsSql|customRlsSql)\s*\(\s*\)/.exec(rest);
+      if (rlsMatch) {
+        out += '@@meta("supacloud:rls", "sql")';
+        i += rlsMatch[0].length;
+        continue;
+      }
+      const sdEmptyMatch = /^@@softDelete\s*\(\s*\)/.exec(rest);
+      if (sdEmptyMatch) {
+        out += '@@meta("supacloud:softDelete", "deletedAt")';
+        i += sdEmptyMatch[0].length;
+        continue;
+      }
+      const sdNamedMatch = /^@@softDelete\s*\(\s*(?:field\s*:\s*)?(["'])([A-Za-z_][A-Za-z0-9_]*)\1\s*\)/.exec(rest);
+      if (sdNamedMatch) {
+        out += `@@meta("supacloud:softDelete", "${sdNamedMatch[2]!}")`;
+        i += sdNamedMatch[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return out;
 }
 
 /**
  * Parses ZModel source text once into a canonical, strongly-typed `ZModelDocumentIR`.
  */
 export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
-  const clean = stripNonDocCommentsPreservingStrings(zmodelSource);
-  const topBlocks = extractTopLevelBlocks(clean);
+  const clean = stripZModelComments(zmodelSource, { preserveDocComments: true });
+  const topBlocks = extractZModelTopLevelBlocks(clean);
   const enums = new Set(topBlocks.filter((b) => b.kind === "enum").map((b) => b.name));
 
   const authFields = new Map<string, ZModelScalarKind>();
   const authBlock = topBlocks.find((b) =>
-    b.kind === "type" && splitModelStatementsWithDocs(b.body).some((s) => /^@@auth\b/.test(s.statement)),
+    b.kind === "type" && splitZModelStatementsWithDocs(b.body).some((s) => /^@@auth\b/.test(s.statement)),
   );
   if (authBlock) {
-    for (const { statement } of splitModelStatementsWithDocs(authBlock.body)) {
+    for (const { statement } of splitZModelStatementsWithDocs(authBlock.body)) {
       if (statement.startsWith("@@") || statement.startsWith("@")) continue;
       const fm = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(statement);
       if (fm) {
@@ -646,29 +867,29 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       metas.set(key, list);
     };
 
-    for (const { statement, docs } of splitModelStatementsWithDocs(block.body)) {
+    for (const { statement, docs } of splitZModelStatementsWithDocs(block.body)) {
       if (statement.startsWith("@@")) {
-        const attrMatch = /^@@([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([\s\S]*)\))?$/.exec(statement);
-        if (!attrMatch) continue;
-        const attrName = attrMatch[1]!;
-        const attrArgs = attrMatch[2] ?? "";
+        const parsedAttr = parseZModelBlockAttribute(statement);
+        if (!parsedAttr) continue;
+        const attrName = parsedAttr.name;
+        const attrArgs = parsedAttr.args;
 
         if (attrName === "ignore") {
           ignored = true;
           continue;
         }
         if (attrName === "schema") {
-          const lit = parseStringLiteral(attrArgs);
+          const lit = parseZModelStringLiteral(attrArgs);
           if (lit) schema = lit;
           continue;
         }
         if (attrName === "map") {
-          const lit = parseStringLiteral(attrArgs);
+          const lit = parseZModelStringLiteral(attrArgs);
           if (lit) table = lit;
           continue;
         }
         if (attrName === "id" || attrName === "unique" || attrName === "index") {
-          const firstArg = splitTopLevelCommas(attrArgs)[0] ?? attrArgs;
+          const firstArg = splitZModelTopLevelCommas(attrArgs)[0] ?? attrArgs;
           const cols = parseStringOrIdentList(firstArg);
           if (cols && cols.length > 0) {
             if (attrName === "id") {
@@ -679,10 +900,10 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
           continue;
         }
         if (attrName === "allow" || attrName === "deny") {
-          const parts = splitTopLevelCommas(attrArgs);
+          const parts = splitZModelTopLevelCommas(attrArgs);
           if (parts.length >= 2) {
-            const opStr = parseStringLiteral(parts[0]!);
-            const cond = attrArgs.slice(attrArgs.indexOf(",") + 1).trim();
+            const opStr = parseZModelStringLiteral(parts[0]!);
+            const cond = parts.slice(1).join(", ").trim();
             if (opStr && cond) {
               const ops = opStr
                 .split(",")
@@ -698,10 +919,10 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
           continue;
         }
         if (attrName === "meta") {
-          const parts = splitTopLevelCommas(attrArgs);
+          const parts = splitZModelTopLevelCommas(attrArgs);
           if (parts.length === 2) {
-            const k = parseStringLiteral(parts[0]!);
-            const v = parseStringLiteral(parts[1]!);
+            const k = parseZModelStringLiteral(parts[0]!);
+            const v = parseZModelStringLiteral(parts[1]!);
             if (k !== undefined && v !== undefined) {
               pushMeta(k, v);
             }
@@ -722,11 +943,11 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       const mod2 = fm[4] ?? "";
       const isArray = mod1 === "[]";
       const isOptional = mod1 === "?" || mod2 === "?";
-      const fieldAttrs = extractFieldAttributes(fm[5] ?? "");
+      const fieldAttrs = extractZModelFieldAttributes(fm[5] ?? "");
 
       const isIgnored = fieldAttrs.some((a) => a.name === "ignore");
       const hasRelationAttr = fieldAttrs.some((a) => a.name === "relation");
-      const isRelation = hasRelationAttr || isArray || (!SCALAR_TYPES.has(typeName) && !enums.has(typeName));
+      const isRelation = hasRelationAttr || (!SCALAR_TYPES.has(typeName) && !enums.has(typeName));
 
       let colName = fieldName;
       let relationName: string | undefined;
@@ -735,10 +956,11 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       let isId = false;
       let isUnique = false;
       let isUpdatedAt = false;
+      let isDbUuid = false;
 
       for (const attr of fieldAttrs) {
         if (attr.name === "map") {
-          const lit = parseStringLiteral(attr.args);
+          const lit = parseZModelStringLiteral(attr.args);
           if (lit) colName = lit;
         } else if (attr.name === "id") {
           isId = true;
@@ -746,15 +968,17 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
           isUnique = true;
         } else if (attr.name === "updatedAt") {
           isUpdatedAt = true;
+        } else if (attr.name.toLowerCase() === "db.uuid") {
+          isDbUuid = true;
         } else if (attr.name === "relation") {
           const parsedRel = parseDirectiveArgs(attr.args);
           for (const pos of parsedRel.positional) {
-            const lit = parseStringLiteral(pos);
+            const lit = parseZModelStringLiteral(pos);
             if (lit !== undefined) relationName = lit;
           }
           const namedRel = parsedRel.named.get("name");
           if (namedRel) {
-            const lit = parseStringLiteral(namedRel);
+            const lit = parseZModelStringLiteral(namedRel);
             if (lit !== undefined) relationName = lit;
           }
           const fieldsList = parsedRel.named.get("fields")
@@ -801,7 +1025,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
         name: fieldName,
         column: colName,
         typeName,
-        scalarKind: isRelation ? "other" : scalarKindOf(typeName, enums),
+        scalarKind: isRelation || isArray ? "other" : scalarKindOf(typeName, enums),
         isOptional,
         isArray,
         isRelation,
@@ -809,11 +1033,13 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
         isId,
         isUnique,
         isUpdatedAt,
+        isDbUuid,
         isPii,
         ...(piiStrategy !== undefined ? { piiStrategy } : {}),
         ...(relationName !== undefined ? { relationName } : {}),
         ...(relationFromFields !== undefined ? { relationFromFields } : {}),
         ...(relationReferences !== undefined ? { relationReferences } : {}),
+        attributes: fieldAttrs,
         docComments: docs,
       });
     }
@@ -966,7 +1192,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       }
       if (attr.name === "softDelete") {
         const rawField = parsed.named.get("field") ?? parsed.positional[0];
-        const fName = rawField ? (parseStringLiteral(rawField) ?? rawField.trim()) : "deletedAt";
+        const fName = rawField ? (parseZModelStringLiteral(rawField) ?? rawField.trim()) : "deletedAt";
         const col = fieldToColumn.get(fName);
         if (!col) {
           failIr(`${modelName} @@softDelete references unknown field "${fName}"`);
@@ -978,11 +1204,11 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       }
       if (attr.name === "optimisticLock") {
         const modeRaw = parsed.named.get("mode") ?? parsed.positional[0];
-        const modeLit = modeRaw ? (parseStringLiteral(modeRaw) ?? modeRaw.trim()) : "auto";
+        const modeLit = modeRaw ? (parseZModelStringLiteral(modeRaw) ?? modeRaw.trim()) : "auto";
         if (modeLit === "false") continue;
         const mode: "auto" | "strict" = modeLit === "strict" ? "strict" : "auto";
         const fieldRaw = parsed.named.get("field");
-        const fName = fieldRaw ? (parseStringLiteral(fieldRaw) ?? fieldRaw.trim()) : undefined;
+        const fName = fieldRaw ? (parseZModelStringLiteral(fieldRaw) ?? fieldRaw.trim()) : undefined;
         const col = fName ? (fieldToColumn.get(fName) ?? fName) : (versionColumns[0] ?? "version");
         optimisticLock = { mode, column: col };
         pushMeta("supacloud:optimisticLock", mode === "strict" ? "strict" : (fName ?? "true"));
@@ -990,7 +1216,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       }
       if (attr.name === "fsm") {
         const fieldRaw = parsed.named.get("field") ?? parsed.positional[0];
-        const fName = fieldRaw ? (parseStringLiteral(fieldRaw) ?? fieldRaw.trim()) : "";
+        const fName = fieldRaw ? (parseZModelStringLiteral(fieldRaw) ?? fieldRaw.trim()) : "";
         if (!fName) {
           failIr(`@@fsm on ${modelName} requires field: "<fieldName>"`);
         }
@@ -1000,7 +1226,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
         }
         const transRaw = parsed.named.get("transitions") ?? parsed.positional[1] ?? "";
         const list = parseStringOrIdentList(transRaw)
-          ?? (parseStringLiteral(transRaw) !== undefined ? [parseStringLiteral(transRaw)!] : []);
+          ?? (parseZModelStringLiteral(transRaw) !== undefined ? [parseZModelStringLiteral(transRaw)!] : []);
         if (list.length === 0) {
           failIr(`@@fsm on ${modelName}.${fName} requires transitions: ["from->to", ...]`);
         }
@@ -1013,7 +1239,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       }
       if (attr.name === "outbox") {
         const queueRaw = parsed.named.get("queue") ?? parsed.positional[0];
-        const rawQueue = queueRaw ? (parseStringLiteral(queueRaw) ?? queueRaw.trim()) : `${table}_events`;
+        const rawQueue = queueRaw ? (parseZModelStringLiteral(queueRaw) ?? queueRaw.trim()) : `${table}_events`;
         const queueName = rawQueue.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase().slice(0, 47) || `${sanitizeSlug(table)}_events`;
         const eventsRaw = parsed.named.get("events");
         const parsedList = eventsRaw ? parseStringOrIdentList(eventsRaw) : undefined;
@@ -1041,14 +1267,14 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
           failIr(`Invalid vector dimension in @@hybridSearch on ${modelName}`);
         }
         const embRaw = parsed.named.get("embedding");
-        const embeddingColumn = embRaw ? (parseStringLiteral(embRaw) ?? embRaw.trim()) : "embedding";
+        const embeddingColumn = embRaw ? (parseZModelStringLiteral(embRaw) ?? embRaw.trim()) : "embedding";
         const stRaw = parsed.named.get("searchText");
-        const searchTextColumn = stRaw ? (parseStringLiteral(stRaw) ?? stRaw.trim()) : "search_text";
+        const searchTextColumn = stRaw ? (parseZModelStringLiteral(stRaw) ?? stRaw.trim()) : "search_text";
         const ftsRaw = parsed.named.get("ftsConfig");
-        const ftsConfig = ftsRaw ? (parseStringLiteral(ftsRaw) ?? ftsRaw.trim()) : "simple";
+        const ftsConfig = ftsRaw ? (parseZModelStringLiteral(ftsRaw) ?? ftsRaw.trim()) : "simple";
         if (!IDENT_RE.test(ftsConfig)) failIr(`Invalid ftsConfig "${ftsConfig}" on ${modelName}`);
         const rpcRaw = parsed.named.get("rpc");
-        const rpcName = rpcRaw ? (parseStringLiteral(rpcRaw) ?? rpcRaw.trim()) : undefined;
+        const rpcName = rpcRaw ? (parseZModelStringLiteral(rpcRaw) ?? rpcRaw.trim()) : undefined;
         if (rpcName !== undefined && !IDENT_RE.test(rpcName)) {
           failIr(`Invalid hybrid search rpc name "${rpcName}" on ${modelName}`);
         }
@@ -1069,7 +1295,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       }
       if (attr.name === "realtime") {
         const modeRaw = parsed.named.get("mode") ?? parsed.positional[0];
-        const modeLit = modeRaw ? (parseStringLiteral(modeRaw) ?? modeRaw.trim()).toLowerCase() : "true";
+        const modeLit = modeRaw ? (parseZModelStringLiteral(modeRaw) ?? modeRaw.trim()).toLowerCase() : "true";
         if (modeLit === "true" || modeLit === "full" || modeLit === "postgres_changes") {
           realtimeMode = modeLit;
           if (modeLit === "full") replicaIdentityFull = true;
@@ -1077,7 +1303,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
         }
         const channelRaw = parsed.named.get("channel");
         if (channelRaw) {
-          const chLit = parseStringLiteral(channelRaw);
+          const chLit = parseZModelStringLiteral(channelRaw);
           if (chLit) {
             realtimeChannels.push(chLit);
             pushMeta("supacloud:realtimeChannel", chLit);

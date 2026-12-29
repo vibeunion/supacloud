@@ -27,6 +27,10 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
     expect(compareSemver("1.0.0", "0.94.0")).toBe(1);
     expect(compareSemver("0.94.0-alpha.1", "0.94.0")).toBe(-1);
     expect(compareSemver("0.94.0-alpha.2", "0.94.0-alpha.10")).toBe(-1);
+    expect(compareSemver("1.0.0-alpha-1", "1.0.0-alpha-2")).toBe(-1);
+    expect(compareSemver("1.0.0-alpha-2", "1.0.0-alpha-1")).toBe(1);
+    expect(compareSemver("v1.0.0-alpha-1+build.10", "1.0.0-alpha-1+build.99")).toBe(0);
+    expect(() => compareSemver("not-a-version", "1.0.0")).toThrow("Invalid SemVer string: not-a-version");
   });
 
   test("escalates active-warning to error under strictDeprecations and auto-retires at removeIn", () => {

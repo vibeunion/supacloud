@@ -14,40 +14,10 @@ pub(super) struct DeployPlanQuery {
 }
 
 pub(super) fn parse_query_pairs(query: &str) -> BTreeMap<String, String> {
-    let mut pairs = BTreeMap::new();
-    for part in query.split('&').filter(|part| !part.is_empty()) {
-        let (raw_key, raw_value) = part.split_once('=').unwrap_or((part, ""));
-        let decode = |value: &str| -> String {
-            let bytes = value.as_bytes();
-            let mut out = Vec::with_capacity(bytes.len());
-            let mut index = 0;
-            while index < bytes.len() {
-                match bytes[index] {
-                    b'%' if index + 2 < bytes.len() => {
-                        let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
-                        if let Some(byte) = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                            out.push(byte);
-                            index += 3;
-                        } else {
-                            out.push(bytes[index]);
-                            index += 1;
-                        }
-                    }
-                    b'+' => {
-                        out.push(b' ');
-                        index += 1;
-                    }
-                    byte => {
-                        out.push(byte);
-                        index += 1;
-                    }
-                }
-            }
-            String::from_utf8_lossy(&out).into_owned()
-        };
-        pairs.insert(decode(raw_key), decode(raw_value));
-    }
-    pairs
+    url::form_urlencoded::parse(query.trim_start_matches('?').as_bytes())
+        .filter(|(k, v)| !k.is_empty() || !v.is_empty())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
 }
 
 pub(super) fn invalid_application_request() -> Response {

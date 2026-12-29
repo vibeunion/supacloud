@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseEnv } from "node:util";
 import { findStoredAdminCredential, type StoredAdminProfile } from "./auth-store";
 import { findStoredAdminHost } from "./host-store";
 import { normalizeEnvironmentName } from "./global-options";
@@ -63,21 +64,13 @@ const ADMIN_CONTEXT_KEYS = [
 ] as const;
 const SOURCE_ENVIRONMENT_KEYS = [...ADMIN_CONTEXT_KEYS, "SUPACLOUD_ENV"] as const;
 
-function unquotedEnvValue(rawValue: string): string {
-    const trimmedValue = rawValue.trim();
-    const quote = trimmedValue[0];
-    return quote && (quote === '"' || quote === "'") && trimmedValue.endsWith(quote)
-        ? trimmedValue.slice(1, -1)
-        : trimmedValue;
-}
-
 function parseEnvFile(contents: string): Record<string, string> {
+    const parsed = parseEnv(contents);
     const environment: Record<string, string> = {};
-    for (const rawLine of contents.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("#")) continue;
-        const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-        if (match) environment[match[1]] = unquotedEnvValue(match[2]);
+    for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string") {
+            environment[key] = value;
+        }
     }
     return environment;
 }

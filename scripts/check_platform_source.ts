@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,13 +21,13 @@ export interface PlatformSourceFinding {
 function sourceFiles(directory: string): string[] {
   if (!existsSync(directory)) return [];
   const files: string[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (!EXCLUDED_DIRECTORIES.has(entry.name)) files.push(...sourceFiles(path));
-      continue;
-    }
+  for (const entry of globSync("**/*", {
+    cwd: directory,
+    withFileTypes: true,
+    exclude: (dirent) => dirent.isDirectory() && EXCLUDED_DIRECTORIES.has(dirent.name),
+  })) {
     if (!entry.isFile()) continue;
+    const path = resolve(entry.parentPath, entry.name);
     if (SOURCE_EXTENSIONS.has(entry.name.slice(entry.name.lastIndexOf(".")))) {
       if (!/(?:^|[._-])(test|spec)(?:[._-]|$)/u.test(entry.name)) files.push(path);
     } else if (entry.name.endsWith(".svelte")) {
@@ -131,7 +131,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export async function scanPlatformSource(root: string): Promise<PlatformSourceFinding[]> {
   const packageRoot = resolve(root, "packages");
   const directories = existsSync(packageRoot)
-    ? readdirSync(packageRoot, { withFileTypes: true })
+    ? globSync("*", { cwd: packageRoot, withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(packageRoot, entry.name))
     : [];

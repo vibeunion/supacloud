@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   buildSqlAssistantMessages,
+  consumeSseChatStream,
+  createSseChatStreamParser,
   extractSqlFromAiResponse,
   formatTraceForAiDiagnosis,
   parseSseChatDelta,
@@ -44,9 +46,22 @@ test("extractSqlFromAiResponse unwraps fenced SQL blocks cleanly", () => {
   expect(extractSqlFromAiResponse("SELECT 1;")).toBe("SELECT 1;");
 });
 
-test("parseSseChatDelta decodes OpenAI SSE chunks, [DONE], and ignores malformed lines", () => {
+test("parseSseChatDelta decodes OpenAI SSE chunks, [DONE], multi-line data: frames, and ignores malformed lines", () => {
   expect(parseSseChatDelta('data: {"choices":[{"delta":{"content":"SELECT "}}]}')).toEqual({
     content: "SELECT ",
+    done: false,
+  });
+  expect(
+    parseSseChatDelta(
+      [
+        ": heartbeat",
+        "event: completion",
+        'data: {"choices":[{"delta":',
+        'data: {"content":"SELECT * FROM public.orders;"}}]}',
+      ].join("\n"),
+    ),
+  ).toEqual({
+    content: "SELECT * FROM public.orders;",
     done: false,
   });
   expect(parseSseChatDelta("data: [DONE]")).toEqual({
@@ -59,6 +74,50 @@ test("parseSseChatDelta decodes OpenAI SSE chunks, [DONE], and ignores malformed
   });
   expect(parseSseChatDelta("data: {not-json")).toEqual({
     content: "",
+    done: false,
+  });
+});
+
+test("createSseChatStreamParser and consumeSseChatStream assemble multi-line data: frames across arbitrary byte chunk boundaries", async () => {
+  const rawSse = [
+    ": router preflight comment\r\n\r\n",
+    "event: message\r\n",
+    'data: {"choices":[\r\n',
+    'data:   {"delta":{"content":"SELECT id, "}}\r\n',
+    "data: ]}\r\n\r\n",
+    'data: {"choices":[{"delta":{"content":"email FROM public.users;"}}]}\n\n',
+    "data: [DONE]\n\n",
+    'data: {"choices":[{"delta":{"content":"IGNORED_AFTER_DONE"}}]}\n\n',
+  ].join("");
+
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(rawSse);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      // Slice every 7 bytes to split across CRLF, multi-line data:, and JSON token boundaries
+      for (let offset = 0; offset < bytes.length; offset += 7) {
+        controller.enqueue(bytes.subarray(offset, offset + 7));
+      }
+      controller.close();
+    },
+  });
+
+  const seenDeltas: string[] = [];
+  const fullText = await consumeSseChatStream(stream, (delta) => {
+    seenDeltas.push(delta);
+  });
+
+  expect(fullText).toBe("SELECT id, email FROM public.users;");
+  expect(seenDeltas).toEqual(["SELECT id, ", "email FROM public.users;"]);
+
+  // Also verify trailing frame without final blank line flushes cleanly at EOF
+  const parser = createSseChatStreamParser();
+  expect(parser.feed('data: {"choices":[{"delta":{"content":"SELECT 1;"}}]}')).toEqual({
+    content: "",
+    done: false,
+  });
+  expect(parser.flush()).toEqual({
+    content: "SELECT 1;",
     done: false,
   });
 });

@@ -259,3 +259,22 @@ export {
   type RpcParameter,
   type RpcSourceContract,
 } from "./rpc-source-contracts";
+
+export {
+  classifyTrivialRlsPredicateAst,
+  extractRlsPredicateColumnsAst,
+  findUnwrappedRlsAuthCallsAst,
+  parseSqlDdlForRlsLint,
+  splitPostgreSqlStatements,
+  type ParsedRlsLintSqlDdl,
+  type RlsSqlAstForeignKey,
+  type RlsSqlAstIndex,
+  type RlsSqlAstPolicy,
+  type RlsSqlPolicyCommand,
+} from "./rls-sql-ast";
+
+export {
+  analyzeHostedCompatMigrationSql,
+  type HostedCompatMigrationSqlAnalysis,
+  type HostedCompatStorageBucketSqlLimit,
+} from "./migration-compat-ast";

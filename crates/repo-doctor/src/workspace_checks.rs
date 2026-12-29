@@ -350,35 +350,42 @@ fn check_rust_crate_boundaries(crates_dir: &Path, errors: &mut Vec<String>) {
         let Ok(raw) = fs::read_to_string(&cargo_path) else {
             continue;
         };
-        let crate_name = raw.lines().find_map(|line| {
-            let trimmed = line.trim();
-            let rest = trimmed.strip_prefix("name")?;
-            let eq = rest.trim_start().strip_prefix('=')?;
-            let val = eq.trim();
-            val.strip_prefix('"')?.strip_suffix('"')
-        });
-        let Some(crate_name) = crate_name else {
+        // 用 toml 真正解析 Cargo.toml：旧实现逐行匹配，会把任意表（如 [features]、[lib]）里的
+        // `name = "..."` / `xxx = ...` 误当作包名或依赖，既漏报也误报。
+        let Ok(manifest) = raw.parse::<toml::Table>() else {
+            continue;
+        };
+        let Some(crate_name) = manifest
+            .get("package")
+            .and_then(|package| package.get("name"))
+            .and_then(toml::Value::as_str)
+        else {
             continue;
         };
         if !cfg.foundational_crates.iter().any(|c| c == crate_name) {
             continue;
-        }
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-                continue;
+        };
+        let mut dependency_names: Vec<&str> = Vec::new();
+        let dependency_tables = ["dependencies", "dev-dependencies", "build-dependencies"];
+        for table in dependency_tables {
+            if let Some(deps) = manifest.get(table).and_then(toml::Value::as_table) {
+                dependency_names.extend(deps.keys().map(String::as_str));
             }
-            if let Some((lhs, _)) = trimmed.split_once('=') {
-                let dep_crate = lhs
-                    .trim()
-                    .strip_suffix(".workspace")
-                    .unwrap_or(lhs.trim())
-                    .trim();
-                if cfg.daemon_and_service_crates.iter().any(|c| c == dep_crate) {
-                    errors.push(format!(
-                        "[Rust Boundary Violation] Foundational crate \"{crate_name}\" must not depend upward on service/daemon crate \"{dep_crate}\"."
-                    ));
+        }
+        if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+            for target in targets.values() {
+                for table in dependency_tables {
+                    if let Some(deps) = target.get(table).and_then(toml::Value::as_table) {
+                        dependency_names.extend(deps.keys().map(String::as_str));
+                    }
                 }
+            }
+        }
+        for dep_crate in dependency_names {
+            if cfg.daemon_and_service_crates.iter().any(|c| c == dep_crate) {
+                errors.push(format!(
+                    "[Rust Boundary Violation] Foundational crate \"{crate_name}\" must not depend upward on service/daemon crate \"{dep_crate}\"."
+                ));
             }
         }
     }

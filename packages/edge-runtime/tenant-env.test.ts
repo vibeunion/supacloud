@@ -6,6 +6,7 @@ import {
   loadTenantEnv,
   loadTenantRuntimeEnv,
   normalizeTenantEnv,
+  parseEnvFile,
   recordTenantEnvDispatch,
   reserveTenantEnvDispatch,
   runtimeEnvObservation,
@@ -14,10 +15,24 @@ import {
 import { readEdgeRuntimeProjectSecrets } from "./jwt-verifier";
 
 describe("tenant env masking guard", () => {
-  test("recognizes masked secret placeholders", () => {
+  test("recognizes masked secret placeholders and parses .env files via node:util parseEnv", () => {
     expect(isMaskedSecretValue("********")).toBe(true);
     expect(isMaskedSecretValue("  ********  ")).toBe(true);
     expect(isMaskedSecretValue("real-value")).toBe(false);
+    expect(
+      parseEnvFile(
+        [
+          "# comment",
+          "SUPABASE_URL=https://api.example.com # trailing comment",
+          'DOUBLE_QUOTED="line1\\nline2"',
+          "SINGLE_QUOTED='literal#hash'",
+        ].join("\n"),
+      ),
+    ).toEqual({
+      SUPABASE_URL: "https://api.example.com",
+      DOUBLE_QUOTED: "line1\nline2",
+      SINGLE_QUOTED: "literal#hash",
+    });
   });
 
   test("starts without a loaded runtime observation", () => {

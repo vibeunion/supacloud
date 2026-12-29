@@ -541,94 +541,59 @@ pub async fn legacy_public_url(
     Json(json!({ "public_url": public_url })).into_response()
 }
 
+const RFC3986_UNRESERVED_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 fn percent_encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let is_unreserved =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if is_unreserved {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
+    percent_encoding::utf8_percent_encode(segment, RFC3986_UNRESERVED_SET).to_string()
+}
+
+fn poll_ready_in_memory<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let mut pinned = Box::pin(fut);
+    let waker = futures_util::task::noop_waker_ref();
+    let mut cx = std::task::Context::from_waker(waker);
+    for _ in 0..64 {
+        if let std::task::Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
+            return Some(out);
         }
     }
-    out
+    None
 }
 
 fn extract_multipart_target(raw_content_type: &str, raw: &[u8]) -> Option<String> {
     let boundary =
         supacloud_dataplane_core::storage_helpers::extract_multipart_boundary(raw_content_type)?;
-    let delimiter = format!("--{boundary}");
-    let delimiter_bytes = delimiter.as_bytes();
-    let mut positions = Vec::new();
-    let mut idx = 0usize;
-    while idx + delimiter_bytes.len() <= raw.len() {
-        if &raw[idx..idx + delimiter_bytes.len()] == delimiter_bytes {
-            positions.push(idx);
-            idx += delimiter_bytes.len();
-        } else {
-            idx += 1;
-        }
-    }
+    let stream = futures_util::stream::once(async move {
+        Ok::<Bytes, std::convert::Infallible>(Bytes::copy_from_slice(raw))
+    });
+    let mut multipart = multer::Multipart::new(stream, boundary);
     let mut filename: Option<String> = None;
     let mut explicit_path: Option<String> = None;
-    for window in positions.windows(2) {
-        let mut part = &raw[window[0] + delimiter_bytes.len()..window[1]];
-        if part.starts_with(b"--") {
-            break;
-        }
-        part = part
-            .strip_prefix(b"\r\n")
-            .or_else(|| part.strip_prefix(b"\n"))
-            .unwrap_or(part);
-        part = part
-            .strip_suffix(b"\r\n")
-            .or_else(|| part.strip_suffix(b"\n"))
-            .unwrap_or(part);
-        let Some(split) = part
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .map(|pos| (pos, 4))
-            .or_else(|| {
-                part.windows(2)
-                    .position(|w| w == b"\n\n")
-                    .map(|pos| (pos, 2))
-            })
-        else {
-            continue;
-        };
-        let header_text = String::from_utf8_lossy(&part[..split.0]);
-        let body = &part[split.0 + split.1..];
-        let mut field_name = String::new();
-        let mut part_filename: Option<String> = None;
-        for line in header_text.lines() {
-            let Some((name, value)) = line.split_once(':') else {
-                continue;
-            };
-            if !name.trim().eq_ignore_ascii_case("content-disposition") {
-                continue;
-            }
-            for attr in value.split(';') {
-                let attr = attr.trim();
-                if let Some(raw) = attr.strip_prefix("name=") {
-                    field_name = raw.trim_matches('"').to_owned();
-                } else if let Some(raw) = attr.strip_prefix("filename=") {
-                    let cleaned = raw.trim().trim_matches('"');
-                    if !cleaned.is_empty() {
-                        part_filename = Some(cleaned.to_owned());
-                    }
-                }
-            }
-        }
+
+    while let Some(field) = poll_ready_in_memory(multipart.next_field())?.ok()? {
+        let field_name = field.name().unwrap_or("").to_owned();
+        let part_filename = field
+            .file_name()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if let Some(name) = part_filename {
             if filename.is_none() {
                 filename = Some(name);
             }
+            let _ = poll_ready_in_memory(field.bytes());
         } else if field_name == "path" {
-            let candidate = String::from_utf8_lossy(body).trim().to_owned();
-            if !candidate.is_empty() {
-                explicit_path = Some(candidate);
+            if let Some(Ok(body)) = poll_ready_in_memory(field.bytes()) {
+                let candidate = String::from_utf8_lossy(&body).trim().to_owned();
+                if !candidate.is_empty() {
+                    explicit_path = Some(candidate);
+                }
             }
+        } else {
+            let _ = poll_ready_in_memory(field.bytes());
         }
     }
     explicit_path.or(filename)

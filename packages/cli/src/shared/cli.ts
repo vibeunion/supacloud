@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -113,12 +114,6 @@ export function suggestClosest(input: string, candidates: readonly string[]): st
     return best;
 }
 
-interface CliFlag {
-    name: string;
-    rawValue?: string;
-    nextIndex: number;
-}
-
 function resolveSchemaFieldName(rawName: string, fields: Record<string, TSchema>): string {
     const normalizedName = rawName.replaceAll("-", "_");
     if (Object.hasOwn(fields, rawName)) return rawName;
@@ -144,53 +139,6 @@ function isBooleanOnlyField(field: TSchema | undefined): boolean {
     return Value.Check(field, true) && !Value.Check(field, "__supacloud_non_boolean_probe__");
 }
 
-function cliFlagAt(args: string[], index: number, fields: Record<string, TSchema>): CliFlag | null {
-    const argument = args[index];
-    if (!argument) return null;
-
-    if (argument.startsWith("--") && argument.length > 2) {
-        const rawFlag = argument.slice(2);
-        const equalsIndex = rawFlag.indexOf("=");
-        if (equalsIndex >= 0) {
-            return { name: rawFlag.slice(0, equalsIndex), rawValue: rawFlag.slice(equalsIndex + 1), nextIndex: index };
-        }
-        const schemaName = resolveSchemaFieldName(rawFlag, fields);
-        const nextArgument = args[index + 1];
-        if (isBooleanOnlyField(fields[schemaName])) {
-            if (nextArgument === "true" || nextArgument === "false") {
-                return { name: rawFlag, rawValue: nextArgument, nextIndex: index + 1 };
-            }
-            return { name: rawFlag, nextIndex: index };
-        }
-        if (nextArgument !== undefined && !nextArgument.startsWith("--") && !isKnownShortFlag(nextArgument, fields)) {
-            return { name: rawFlag, rawValue: nextArgument, nextIndex: index + 1 };
-        }
-        return { name: rawFlag, nextIndex: index };
-    }
-
-    if (isKnownShortFlag(argument, fields)) {
-        const equalsIndex = argument.indexOf("=");
-        const shortKey = equalsIndex >= 0 ? argument.slice(1, equalsIndex) : argument.slice(1);
-        const targetField = SHORT_FLAG_ALIASES[shortKey]!;
-        if (equalsIndex >= 0) {
-            return { name: targetField, rawValue: argument.slice(equalsIndex + 1), nextIndex: index };
-        }
-        const nextArgument = args[index + 1];
-        if (isBooleanOnlyField(fields[targetField])) {
-            if (nextArgument === "true" || nextArgument === "false") {
-                return { name: targetField, rawValue: nextArgument, nextIndex: index + 1 };
-            }
-            return { name: targetField, nextIndex: index };
-        }
-        if (nextArgument !== undefined && !nextArgument.startsWith("--") && !isKnownShortFlag(nextArgument, fields)) {
-            return { name: targetField, rawValue: nextArgument, nextIndex: index + 1 };
-        }
-        return { name: targetField, nextIndex: index };
-    }
-
-    return null;
-}
-
 function schemaCompatibleCliValue(field: TSchema | undefined, rawValue: string): string | number | boolean {
     return field && Value.Check(field, rawValue) ? rawValue : coerceCliValue(rawValue);
 }
@@ -203,30 +151,133 @@ function parseCliFlags(
 ): Record<string, unknown> {
     const parsedFlags: Record<string, unknown> = Object.create(null);
     const fields = schemaProperties(schema);
-    for (let index = startIndex; index < args.length; index++) {
-        const flag = cliFlagAt(args, index, fields);
-        if (!flag) {
-            const token = args[index];
+    const slice = args.slice(startIndex);
+    const { tokens } = parseArgs({
+        args: slice,
+        tokens: true,
+        strict: false,
+        allowPositionals: true,
+    });
+    const tokenList = tokens ?? [];
+    let afterTerminator = false;
+
+    for (let t = 0; t < tokenList.length; t += 1) {
+        const token = tokenList[t]!;
+        if (token.kind === "option-terminator") {
+            afterTerminator = true;
+            continue;
+        }
+
+        if (token.kind === "positional") {
             if (
-                token !== undefined
-                && !token.startsWith("-")
+                (afterTerminator || !token.value.startsWith("-"))
                 && positionalField
                 && Object.hasOwn(fields, positionalField)
             ) {
-                if (Object.hasOwn(parsedFlags, positionalField)) throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
-                parsedFlags[positionalField] = schemaCompatibleCliValue(fields[positionalField], token);
+                if (Object.hasOwn(parsedFlags, positionalField)) {
+                    throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
+                }
+                parsedFlags[positionalField] = schemaCompatibleCliValue(
+                    fields[positionalField],
+                    token.value,
+                );
             }
             continue;
         }
-        index = flag.nextIndex;
-        // The CLI accepts kebab-case flags; tool schemas declare snake_case fields.
-        // Resolve one schema field instead of every tool maintaining alias entries.
-        const schemaName = resolveSchemaFieldName(flag.name, fields);
-        if (Object.hasOwn(parsedFlags, schemaName)) throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
-        parsedFlags[schemaName] = flag.rawValue === undefined
+
+        const rawArg = slice[token.index] ?? "";
+        if (token.rawName.startsWith("--") && rawArg.length > 2) {
+            // The CLI accepts kebab-case flags; tool schemas declare snake_case fields.
+            // Resolve one schema field instead of every tool maintaining alias entries.
+            const schemaName = resolveSchemaFieldName(token.name, fields);
+            let rawValue: string | undefined;
+            if (token.inlineValue === true) {
+                rawValue = token.value ?? "";
+            } else if (isBooleanOnlyField(fields[schemaName])) {
+                const nextToken = tokenList[t + 1];
+                if (
+                    nextToken?.kind === "positional"
+                    && nextToken.index === token.index + 1
+                    && (nextToken.value === "true" || nextToken.value === "false")
+                ) {
+                    rawValue = nextToken.value;
+                    t += 1;
+                }
+            } else {
+                const nextToken = tokenList[t + 1];
+                const nextArg = slice[token.index + 1];
+                if (nextToken?.kind === "positional" && nextToken.index === token.index + 1) {
+                    rawValue = nextToken.value;
+                    t += 1;
+                } else if (
+                    nextArg !== undefined
+                    && nextArg !== "--"
+                    && !nextArg.startsWith("--")
+                    && !isKnownShortFlag(nextArg, fields)
+                ) {
+                    rawValue = nextArg;
+                    while (tokenList[t + 1]?.index === token.index + 1) {
+                        t += 1;
+                    }
+                }
+            }
+            if (Object.hasOwn(parsedFlags, schemaName)) {
+                throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
+            }
+            parsedFlags[schemaName] = rawValue === undefined
+                ? true
+                : schemaCompatibleCliValue(fields[schemaName], rawValue);
+            continue;
+        }
+
+        while (tokenList[t + 1]?.index === token.index) {
+            t += 1;
+        }
+        if (!isKnownShortFlag(rawArg, fields)) {
+            continue;
+        }
+        const equalsIndex = rawArg.indexOf("=");
+        const shortKey = equalsIndex >= 0 ? rawArg.slice(1, equalsIndex) : rawArg.slice(1);
+        const targetField = SHORT_FLAG_ALIASES[shortKey]!;
+        let rawValue: string | undefined;
+        if (equalsIndex >= 0) {
+            rawValue = rawArg.slice(equalsIndex + 1);
+        } else if (isBooleanOnlyField(fields[targetField])) {
+            const nextToken = tokenList[t + 1];
+            if (
+                nextToken?.kind === "positional"
+                && nextToken.index === token.index + 1
+                && (nextToken.value === "true" || nextToken.value === "false")
+            ) {
+                rawValue = nextToken.value;
+                t += 1;
+            }
+        } else {
+            const nextToken = tokenList[t + 1];
+            const nextArg = slice[token.index + 1];
+            if (nextToken?.kind === "positional" && nextToken.index === token.index + 1) {
+                rawValue = nextToken.value;
+                t += 1;
+            } else if (
+                nextArg !== undefined
+                && nextArg !== "--"
+                && !nextArg.startsWith("--")
+                && !isKnownShortFlag(nextArg, fields)
+            ) {
+                rawValue = nextArg;
+                while (tokenList[t + 1]?.index === token.index + 1) {
+                    t += 1;
+                }
+            }
+        }
+        if (Object.hasOwn(parsedFlags, targetField)) {
+            throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
+        }
+        parsedFlags[targetField] = rawValue === undefined
             ? true
-            : schemaCompatibleCliValue(fields[schemaName], flag.rawValue);
+            : schemaCompatibleCliValue(fields[targetField], rawValue);
     }
+
     return parsedFlags;
 }
 

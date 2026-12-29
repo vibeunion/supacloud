@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { parse as babelParse, type ParseResult, type ParserPlugin } from "@babel/parser";
+import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-parser";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
   expandNonRecursiveJsonRefs,
@@ -70,24 +72,6 @@ const DB_OWNERSHIP_RANK: Readonly<Record<string, number>> = {
   enforce: 2,
 };
 
-function parseConfigProfile(source: string): GovernanceProfileName | undefined {
-  const match = /\bgovernance\s*:\s*["'](starter|standard|enterprise)["']/.exec(source);
-  return match?.[1] as GovernanceProfileName | undefined;
-}
-
-function parseBooleanSetting(source: string, key: string): boolean | undefined {
-  const match = new RegExp(`\\b${key}\\s*:\\s*(true|false)\\b`).exec(source);
-  if (!match) return undefined;
-  return match[1] === "true";
-}
-
-function parseDbGovernanceField(source: string, field: "mode" | "ownership"): string | undefined {
-  const blockMatch = /\bdatabaseGovernance\s*:\s*\{([^}]*)\}/s.exec(source);
-  if (!blockMatch) return undefined;
-  const fieldMatch = new RegExp(`\\b${field}\\s*:\\s*["'](off|check|assist|enforce)["']`).exec(blockMatch[1] ?? "");
-  return fieldMatch?.[1];
-}
-
 type ConfigAstNode =
   | { readonly kind: "object"; readonly props: ReadonlyMap<string, ConfigAstNode> }
   | { readonly kind: "array"; readonly items: readonly ConfigAstNode[] }
@@ -96,268 +80,276 @@ type ConfigAstNode =
   | { readonly kind: "number"; readonly value: number }
   | { readonly kind: "other"; readonly raw: string };
 
-interface ConfigToken {
-  readonly kind: "punct" | "string" | "ident" | "number";
-  readonly value: string;
+interface BabelAstRecord {
+  readonly type: string;
+  readonly start?: number | null;
+  readonly end?: number | null;
+  readonly [key: string]: unknown;
 }
 
-function tokenizeTsConfigSource(source: string): ConfigToken[] {
-  const tokens: ConfigToken[] = [];
-  let i = 0;
-  const n = source.length;
-  while (i < n) {
-    const ch = source[i]!;
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
-      i += 1;
-      continue;
+const RATCHET_AST_SKIP_KEYS = new Set([
+  "loc",
+  "start",
+  "end",
+  "extra",
+  "comments",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+  "typeAnnotation",
+  "typeParameters",
+  "returnType",
+  "implements",
+  "superTypeParameters",
+]);
+
+function isBabelAstNode(value: unknown): value is BabelAstRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && typeof (value as Record<string, unknown>)["type"] === "string";
+}
+
+function parseTsSourceWithBabel(source: string): ParseResult | null {
+  if (source.trim() === "") return null;
+  const pluginCandidates: readonly (readonly ParserPlugin[])[] = [
+    ["typescript", "decorators-legacy"],
+    ["typescript", "jsx", "decorators-legacy"],
+    ["typescript", "decorators", "decoratorAutoAccessors"],
+    ["typescript", "jsx", "decorators", "decoratorAutoAccessors"],
+  ];
+  let firstRecovered: ParseResult | null = null;
+  for (const plugins of pluginCandidates) {
+    try {
+      const parsed = babelParse(source, {
+        sourceType: "unambiguous",
+        plugins: [...plugins],
+        errorRecovery: true,
+        createParenthesizedExpressions: true,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+        allowSuperOutsideMethod: true,
+        allowNewTargetOutsideFunction: true,
+        allowImportExportEverywhere: true,
+        allowUndeclaredExports: true,
+        allowYieldOutsideFunction: true,
+      });
+      if (parsed.errors.length === 0) return parsed;
+      if (!firstRecovered) firstRecovered = parsed;
+    } catch {
+      // Try next plugin set when JSX vs TS angle-bracket syntax differs.
     }
-    if (ch === "/" && source[i + 1] === "/") {
-      i += 2;
-      while (i < n && source[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "*") {
-      i += 2;
-      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === "\"" || ch === "'" || ch === "`") {
-      const quote = ch;
-      i += 1;
-      let val = "";
-      while (i < n && source[i] !== quote) {
-        if (source[i] === "\\" && i + 1 < n) {
-          const esc = source[i + 1]!;
-          if (esc === "n") val += "\n";
-          else if (esc === "r") val += "\r";
-          else if (esc === "t") val += "\t";
-          else val += esc;
-          i += 2;
-          continue;
-        }
-        val += source[i]!;
-        i += 1;
-      }
-      i += 1;
-      tokens.push({ kind: "string", value: val });
-      continue;
-    }
-    if (ch === "." && source[i + 1] === "." && source[i + 2] === ".") {
-      tokens.push({ kind: "punct", value: "..." });
-      i += 3;
-      continue;
-    }
-    if ("{}[]():,;".includes(ch)) {
-      tokens.push({ kind: "punct", value: ch });
-      i += 1;
-      continue;
-    }
-    if ((ch === "-" && /[0-9]/.test(source[i + 1] ?? "")) || /[0-9]/.test(ch)) {
-      let numStr = ch;
-      i += 1;
-      while (i < n && /[0-9._eE+-]/.test(source[i]!)) {
-        numStr += source[i]!;
-        i += 1;
-      }
-      tokens.push({ kind: "number", value: numStr.replaceAll("_", "") });
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
-      let id = ch;
-      i += 1;
-      while (i < n && /[A-Za-z0-9_$]/.test(source[i]!)) {
-        id += source[i]!;
-        i += 1;
-      }
-      tokens.push({ kind: "ident", value: id });
-      continue;
-    }
-    tokens.push({ kind: "punct", value: ch });
-    i += 1;
   }
-  return tokens;
+  return firstRecovered;
+}
+
+function unwrapBabelExpression(node: BabelAstRecord): BabelAstRecord {
+  let cur = node;
+  while (
+    (cur.type === "ParenthesizedExpression"
+      || cur.type === "TSAsExpression"
+      || cur.type === "TSSatisfiesExpression"
+      || cur.type === "TSTypeAssertion"
+      || cur.type === "TSNonNullExpression"
+      || cur.type === "TSInstantiationExpression")
+    && isBabelAstNode(cur["expression"])
+  ) {
+    cur = cur["expression"];
+  }
+  return cur;
+}
+
+function readNoSubTemplateString(node: BabelAstRecord): string | null {
+  if (
+    node.type === "TemplateLiteral"
+    && Array.isArray(node["expressions"])
+    && node["expressions"].length === 0
+    && Array.isArray(node["quasis"])
+    && node["quasis"].length === 1
+  ) {
+    const quasi = node["quasis"][0];
+    if (isBabelAstNode(quasi) && isRecord(quasi["value"])) {
+      const cooked = quasi["value"]["cooked"];
+      const raw = quasi["value"]["raw"];
+      return typeof cooked === "string" ? cooked : typeof raw === "string" ? raw : null;
+    }
+  }
+  return null;
+}
+
+function extractDefineSupacloudConfigArg(expr: BabelAstRecord): BabelAstRecord | null {
+  const unwrapped = unwrapBabelExpression(expr);
+  if (unwrapped.type !== "CallExpression" || !isBabelAstNode(unwrapped["callee"])) {
+    return null;
+  }
+  const callee = unwrapBabelExpression(unwrapped["callee"]);
+  const isDefineCall =
+    (callee.type === "Identifier" && callee["name"] === "defineSupacloudConfig")
+    || (callee.type === "MemberExpression"
+      && callee["computed"] !== true
+      && isBabelAstNode(callee["property"])
+      && callee["property"].type === "Identifier"
+      && callee["property"]["name"] === "defineSupacloudConfig");
+  if (!isDefineCall) return null;
+  const args = Array.isArray(unwrapped["arguments"]) ? unwrapped["arguments"] : [];
+  const firstArg = args[0];
+  if (!isBabelAstNode(firstArg) || firstArg.type === "SpreadElement") return null;
+  const unwrappedArg = unwrapBabelExpression(firstArg);
+  return unwrappedArg.type === "ObjectExpression" ? unwrappedArg : null;
+}
+
+function convertBabelExprToConfigNode(rawExpr: BabelAstRecord, source: string): ConfigAstNode {
+  const expr = unwrapBabelExpression(rawExpr);
+
+  if (expr.type === "ObjectExpression") {
+    const props = new Map<string, ConfigAstNode>();
+    const rawProps = Array.isArray(expr["properties"]) ? expr["properties"] : [];
+    for (const rawProp of rawProps) {
+      if (!isBabelAstNode(rawProp) || rawProp.type !== "ObjectProperty") continue;
+      const keyNode = isBabelAstNode(rawProp["key"]) ? unwrapBabelExpression(rawProp["key"]) : null;
+      const valNode = isBabelAstNode(rawProp["value"]) ? rawProp["value"] : null;
+      if (!keyNode || !valNode) continue;
+
+      let propKey: string | null = null;
+      if (rawProp["computed"] !== true && keyNode.type === "Identifier" && typeof keyNode["name"] === "string") {
+        propKey = keyNode["name"];
+      } else if (keyNode.type === "StringLiteral" && typeof keyNode["value"] === "string") {
+        propKey = keyNode["value"];
+      } else if (keyNode.type === "NumericLiteral" && typeof keyNode["value"] === "number") {
+        propKey = String(keyNode["value"]);
+      } else {
+        propKey = readNoSubTemplateString(keyNode);
+      }
+
+      if (propKey !== null) {
+        props.set(propKey, convertBabelExprToConfigNode(valNode, source));
+      }
+    }
+    return { kind: "object", props };
+  }
+
+  if (expr.type === "ArrayExpression") {
+    const items: ConfigAstNode[] = [];
+    const elements = Array.isArray(expr["elements"]) ? expr["elements"] : [];
+    for (const elem of elements) {
+      if (!isBabelAstNode(elem) || elem.type === "SpreadElement") continue;
+      items.push(convertBabelExprToConfigNode(elem, source));
+    }
+    return { kind: "array", items };
+  }
+
+  if (expr.type === "StringLiteral" && typeof expr["value"] === "string") {
+    return { kind: "string", value: expr["value"] };
+  }
+
+  const templateStr = readNoSubTemplateString(expr);
+  if (templateStr !== null) {
+    return { kind: "string", value: templateStr };
+  }
+
+  if (expr.type === "BooleanLiteral" && typeof expr["value"] === "boolean") {
+    return { kind: "boolean", value: expr["value"] };
+  }
+
+  if (expr.type === "NumericLiteral" && typeof expr["value"] === "number") {
+    return { kind: "number", value: expr["value"] };
+  }
+
+  if (
+    expr.type === "UnaryExpression"
+    && (expr["operator"] === "-" || expr["operator"] === "+")
+    && isBabelAstNode(expr["argument"])
+  ) {
+    const arg = unwrapBabelExpression(expr["argument"]);
+    if (arg.type === "NumericLiteral" && typeof arg["value"] === "number") {
+      return {
+        kind: "number",
+        value: expr["operator"] === "-" ? -arg["value"] : arg["value"],
+      };
+    }
+  }
+
+  const start = typeof expr.start === "number" ? expr.start : 0;
+  const end = typeof expr.end === "number" ? expr.end : 0;
+  return { kind: "other", raw: source.slice(start, end).trim() };
 }
 
 function parseSupacloudConfigTree(source: string): ReadonlyMap<string, ConfigAstNode> | undefined {
-  const tokens = tokenizeTsConfigSource(source);
-  let pos = 0;
+  const ast = parseTsSourceWithBabel(source);
+  if (!ast || !isBabelAstNode(ast.program)) return undefined;
+  const body = Array.isArray(ast.program["body"]) ? ast.program["body"] : [];
 
-  const skipTrailingTypeAssertions = (): void => {
-    while (pos < tokens.length) {
-      const tok = tokens[pos];
-      if (!tok || tok.kind !== "ident" || (tok.value !== "as" && tok.value !== "satisfies")) break;
-      pos += 1;
-      let depth = 0;
-      while (pos < tokens.length) {
-        const cur = tokens[pos]!;
-        if (depth === 0 && cur.kind === "punct" && (cur.value === "," || cur.value === "}" || cur.value === "]" || cur.value === ")" || cur.value === ";")) {
-          break;
+  const topLevelVars = new Map<string, BabelAstRecord>();
+  for (const stmt of body) {
+    if (!isBabelAstNode(stmt)) continue;
+    const declStmt =
+      stmt.type === "ExportNamedDeclaration" && isBabelAstNode(stmt["declaration"])
+        ? stmt["declaration"]
+        : stmt;
+    if (declStmt.type === "VariableDeclaration" && Array.isArray(declStmt["declarations"])) {
+      for (const decl of declStmt["declarations"]) {
+        if (
+          isBabelAstNode(decl)
+          && isBabelAstNode(decl["id"])
+          && decl["id"].type === "Identifier"
+          && typeof decl["id"]["name"] === "string"
+          && isBabelAstNode(decl["init"])
+        ) {
+          topLevelVars.set(decl["id"]["name"], decl["init"]);
         }
-        if (cur.kind === "punct" && (cur.value === "{" || cur.value === "[" || cur.value === "(" || cur.value === "<")) depth += 1;
-        else if (cur.kind === "punct" && (cur.value === "}" || cur.value === "]" || cur.value === ")" || cur.value === ">")) {
-          if (depth === 0) break;
-          depth -= 1;
-        }
-        pos += 1;
-      }
-    }
-  };
-
-  const skipBalanced = (openPunct: string, closePunct: string): void => {
-    let depth = 1;
-    while (pos < tokens.length && depth > 0) {
-      const t = tokens[pos]!;
-      if (t.kind === "punct" && t.value === openPunct) depth += 1;
-      else if (t.kind === "punct" && t.value === closePunct) depth -= 1;
-      pos += 1;
-    }
-  };
-
-  const skipExpressionUntilDelimiter = (): string => {
-    const start = pos;
-    let brace = 0;
-    let bracket = 0;
-    let paren = 0;
-    while (pos < tokens.length) {
-      const t = tokens[pos]!;
-      if (brace === 0 && bracket === 0 && paren === 0 && t.kind === "punct" && (t.value === "," || t.value === "}" || t.value === "]" || t.value === ")")) {
-        break;
-      }
-      if (t.kind === "punct") {
-        if (t.value === "{") brace += 1;
-        else if (t.value === "}") brace = Math.max(0, brace - 1);
-        else if (t.value === "[") bracket += 1;
-        else if (t.value === "]") bracket = Math.max(0, bracket - 1);
-        else if (t.value === "(") paren += 1;
-        else if (t.value === ")") paren = Math.max(0, paren - 1);
-      }
-      pos += 1;
-    }
-    return tokens.slice(start, pos).map((x) => x.value).join(" ");
-  };
-
-  const parseValue = (): ConfigAstNode => {
-    const tok = tokens[pos];
-    if (!tok) return { kind: "other", raw: "" };
-    if (tok.kind === "punct" && tok.value === "{") {
-      pos += 1;
-      const props = parseObjectProps();
-      skipTrailingTypeAssertions();
-      return { kind: "object", props };
-    }
-    if (tok.kind === "punct" && tok.value === "[") {
-      pos += 1;
-      const items: ConfigAstNode[] = [];
-      while (pos < tokens.length) {
-        const cur = tokens[pos]!;
-        if (cur.kind === "punct" && cur.value === "]") {
-          pos += 1;
-          break;
-        }
-        if (cur.kind === "punct" && cur.value === ",") {
-          pos += 1;
-          continue;
-        }
-        if (cur.kind === "punct" && cur.value === "...") {
-          pos += 1;
-          skipExpressionUntilDelimiter();
-          continue;
-        }
-        items.push(parseValue());
-        skipTrailingTypeAssertions();
-        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
-          pos += 1;
-        }
-      }
-      skipTrailingTypeAssertions();
-      return { kind: "array", items };
-    }
-    if (tok.kind === "string") {
-      pos += 1;
-      skipTrailingTypeAssertions();
-      return { kind: "string", value: tok.value };
-    }
-    if (tok.kind === "number") {
-      pos += 1;
-      skipTrailingTypeAssertions();
-      return { kind: "number", value: Number(tok.value) };
-    }
-    if (tok.kind === "ident" && (tok.value === "true" || tok.value === "false")) {
-      pos += 1;
-      skipTrailingTypeAssertions();
-      return { kind: "boolean", value: tok.value === "true" };
-    }
-    const raw = skipExpressionUntilDelimiter();
-    return { kind: "other", raw };
-  };
-
-  const parseObjectProps = (): Map<string, ConfigAstNode> => {
-    const props = new Map<string, ConfigAstNode>();
-    while (pos < tokens.length) {
-      const cur = tokens[pos]!;
-      if (cur.kind === "punct" && cur.value === "}") {
-        pos += 1;
-        break;
-      }
-      if (cur.kind === "punct" && cur.value === ",") {
-        pos += 1;
-        continue;
-      }
-      if (cur.kind === "punct" && cur.value === "...") {
-        pos += 1;
-        skipExpressionUntilDelimiter();
-        continue;
-      }
-      if (cur.kind === "ident" || cur.kind === "string" || cur.kind === "number") {
-        const key = cur.value;
-        pos += 1;
-        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ":") {
-          pos += 1;
-          const val = parseValue();
-          props.set(key, val);
-        } else if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === "(") {
-          pos += 1;
-          skipBalanced("(", ")");
-          if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === "{") {
-            pos += 1;
-            skipBalanced("{", "}");
-          }
-        } else {
-          props.set(key, { kind: "other", raw: key });
-        }
-        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
-          pos += 1;
-        }
-        continue;
-      }
-      skipExpressionUntilDelimiter();
-      if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
-        pos += 1;
-      }
-    }
-    return props;
-  };
-
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    const t = tokens[idx]!;
-    if (t.kind === "ident" && t.value === "defineSupacloudConfig") {
-      if (tokens[idx + 1]?.kind === "punct" && tokens[idx + 1]!.value === "(" && tokens[idx + 2]?.kind === "punct" && tokens[idx + 2]!.value === "{") {
-        pos = idx + 3;
-        return parseObjectProps();
       }
     }
   }
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    if (
-      tokens[idx]?.kind === "ident" && tokens[idx]!.value === "export"
-      && tokens[idx + 1]?.kind === "ident" && tokens[idx + 1]!.value === "default"
-      && tokens[idx + 2]?.kind === "punct" && tokens[idx + 2]!.value === "{"
-    ) {
-      pos = idx + 3;
-      return parseObjectProps();
+
+  const resolveRootConfigObject = (candidate: BabelAstRecord): BabelAstRecord | null => {
+    const unwrapped = unwrapBabelExpression(candidate);
+    const fromDefine = extractDefineSupacloudConfigArg(unwrapped);
+    if (fromDefine) return fromDefine;
+    if (unwrapped.type === "ObjectExpression") return unwrapped;
+    if (unwrapped.type === "Identifier" && typeof unwrapped["name"] === "string") {
+      const boundInit = topLevelVars.get(unwrapped["name"]);
+      if (boundInit) {
+        const boundUnwrapped = unwrapBabelExpression(boundInit);
+        return extractDefineSupacloudConfigArg(boundUnwrapped)
+          ?? (boundUnwrapped.type === "ObjectExpression" ? boundUnwrapped : null);
+      }
+    }
+    return null;
+  };
+
+  for (const stmt of body) {
+    if (!isBabelAstNode(stmt)) continue;
+    if (stmt.type === "ExportDefaultDeclaration" && isBabelAstNode(stmt["declaration"])) {
+      const obj = resolveRootConfigObject(stmt["declaration"]);
+      if (obj) {
+        const converted = convertBabelExprToConfigNode(obj, source);
+        return converted.kind === "object" ? converted.props : undefined;
+      }
     }
   }
+
+  // Fallback: locate bare `defineSupacloudConfig({ ... })` anywhere in the AST
+  let foundBareDefineObj: BabelAstRecord | null = null;
+  const findDefineCall = (value: unknown): void => {
+    if (foundBareDefineObj) return;
+    if (Array.isArray(value)) {
+      for (const item of value) findDefineCall(item);
+      return;
+    }
+    if (!isBabelAstNode(value)) return;
+    const obj = extractDefineSupacloudConfigArg(value);
+    if (obj) {
+      foundBareDefineObj = obj;
+      return;
+    }
+    for (const key of Object.keys(value)) {
+      if (RATCHET_AST_SKIP_KEYS.has(key)) continue;
+      findDefineCall(value[key]);
+    }
+  };
+  findDefineCall(ast.program);
+  if (foundBareDefineObj) {
+    const converted = convertBabelExprToConfigNode(foundBareDefineObj, source);
+    return converted.kind === "object" ? converted.props : undefined;
+  }
+
   return undefined;
 }
 
@@ -614,67 +606,68 @@ function compareVerifyObjectAst(
   }
 }
 
-function hasNonEmptyArraySetting(source: string, key: string): { present: boolean; empty: boolean } {
-  const tree = parseSupacloudConfigTree(source);
-  if (tree) {
-    const node = tree.get(key);
-    if (!node) return { present: false, empty: false };
-    const arr = astArrayOf(node);
-    return arr ? { present: true, empty: arr.length === 0 } : { present: true, empty: false };
-  }
-  const match = new RegExp(`\\b${key}\\s*:\\s*\\[([\\s\\S]*?)\\]`).exec(source);
-  if (!match) return { present: false, empty: false };
-  return { present: true, empty: (match[1] ?? "").trim().length === 0 };
+function parseConfigProfileFromTree(tree: ReadonlyMap<string, ConfigAstNode> | undefined): GovernanceProfileName | undefined {
+  const val = astStringOf(tree?.get("governance"));
+  return val === "starter" || val === "standard" || val === "enterprise" ? val : undefined;
 }
 
-function hasDefaultAspectsSetting(source: string): { present: boolean; empty: boolean } {
-  const tree = parseSupacloudConfigTree(source);
-  if (tree) {
-    const node = tree.get("defaultAspects");
-    if (!node) return { present: false, empty: false };
-    const obj = astObjectOf(node);
-    if (!obj) return { present: true, empty: false };
-    if (obj.size === 0) return { present: true, empty: true };
-    const hasAnyNonEmptyBoundary = ["route", "command", "job"].some(
-      (b) => (astArrayOf(obj.get(b))?.length ?? 0) > 0,
-    );
-    return { present: true, empty: !hasAnyNonEmptyBoundary };
-  }
-  const match = /\bdefaultAspects\s*:\s*\{([^}]*)\}/s.exec(source);
-  if (!match) return { present: false, empty: false };
-  return { present: true, empty: (match[1] ?? "").trim().length === 0 };
+function parseBooleanSettingFromTree(tree: ReadonlyMap<string, ConfigAstNode> | undefined, key: string): boolean | undefined {
+  return astBooleanOf(tree?.get(key));
 }
 
-function hasNonEmptyObjectSetting(source: string, key: string): { present: boolean; empty: boolean } {
-  const tree = parseSupacloudConfigTree(source);
-  if (tree) {
-    const node = tree.get(key);
-    if (!node) return { present: false, empty: false };
-    const obj = astObjectOf(node);
-    return obj ? { present: true, empty: obj.size === 0 } : { present: true, empty: false };
-  }
-  const match = new RegExp(`\\b${key}\\s*:\\s*\\{([^}]*)\\}`, "s").exec(source);
-  if (!match) return { present: false, empty: false };
-  return { present: true, empty: (match[1] ?? "").trim().length === 0 };
+function parseDbGovernanceFieldFromTree(
+  tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+  field: "mode" | "ownership",
+): string | undefined {
+  const val = astStringOf(astObjectOf(tree?.get("databaseGovernance"))?.get(field));
+  return val === "off" || val === "check" || val === "assist" || val === "enforce" ? val : undefined;
 }
 
-function stripJsonComments(raw: string): string {
-  return raw
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "")
-    .replace(/,\s*([}\]])/g, "$1");
+function hasNonEmptyArraySetting(
+  tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+  key: string,
+): { present: boolean; empty: boolean } {
+  if (!tree) return { present: false, empty: false };
+  const node = tree.get(key);
+  if (!node) return { present: false, empty: false };
+  const arr = astArrayOf(node);
+  return arr ? { present: true, empty: arr.length === 0 } : { present: true, empty: false };
+}
+
+function hasDefaultAspectsSetting(
+  tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+): { present: boolean; empty: boolean } {
+  if (!tree) return { present: false, empty: false };
+  const node = tree.get("defaultAspects");
+  if (!node) return { present: false, empty: false };
+  const obj = astObjectOf(node);
+  if (!obj) return { present: true, empty: false };
+  if (obj.size === 0) return { present: true, empty: true };
+  const hasAnyNonEmptyBoundary = ["route", "command", "job"].some(
+    (b) => (astArrayOf(obj.get(b))?.length ?? 0) > 0,
+  );
+  return { present: true, empty: !hasAnyNonEmptyBoundary };
+}
+
+function hasNonEmptyObjectSetting(
+  tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+  key: string,
+): { present: boolean; empty: boolean } {
+  if (!tree) return { present: false, empty: false };
+  const node = tree.get(key);
+  if (!node) return { present: false, empty: false };
+  const obj = astObjectOf(node);
+  return obj ? { present: true, empty: obj.size === 0 } : { present: true, empty: false };
 }
 
 function parseTsCompilerOptions(raw: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(stripJsonComments(raw)) as { compilerOptions?: unknown };
-    if (parsed && typeof parsed.compilerOptions === "object" && parsed.compilerOptions !== null) {
-      return parsed.compilerOptions as Record<string, unknown>;
-    }
-  } catch {
+  if (raw.trim() === "") return undefined;
+  const errors: JsoncParseError[] = [];
+  const parsed: unknown = parseJsonc(raw, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !isRecord(parsed) || !isRecord(parsed["compilerOptions"])) {
     return undefined;
   }
-  return undefined;
+  return parsed["compilerOptions"];
 }
 
 const STRICT_TS_FLAGS = [
@@ -1291,20 +1284,83 @@ export function checkAotCoverageRatchet(
   return diagnostics;
 }
 
-function stripCommentsForTestScan(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:\\])\/\/.*$/gm, "$1");
-}
+const TEST_ASSERTION_CALLEE_NAMES = new Set(["expect", "expectTypeOf", "assert"]);
+const TEST_SUITE_CALLEE_NAMES = new Set(["test", "it", "describe"]);
+const TEST_SKIP_MODIFIER_NAMES = new Set(["skip", "todo", "only"]);
 
 function countTestAssertionsAndSkips(source: string): { assertions: number; skips: number } {
-  const clean = stripCommentsForTestScan(source);
-  const assertionMatches = clean.match(/\b(?:expect|expectTypeOf|assert)\s*\(/g);
-  const skipMatches = clean.match(/\b(?:test|it|describe)\s*\.\s*(?:skip|todo|only)\s*\(/g);
-  return {
-    assertions: assertionMatches?.length ?? 0,
-    skips: skipMatches?.length ?? 0,
+  if (source.trim() === "") {
+    return { assertions: 0, skips: 0 };
+  }
+  const ast = parseTsSourceWithBabel(source);
+  if (!ast) {
+    return { assertions: 0, skips: 0 };
+  }
+
+  let assertions = 0;
+  let skips = 0;
+
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!isBabelAstNode(value)) return;
+
+    if (value.type.startsWith("TS")) {
+      if (
+        value.type === "TSAsExpression"
+        || value.type === "TSSatisfiesExpression"
+        || value.type === "TSTypeAssertion"
+        || value.type === "TSNonNullExpression"
+        || value.type === "TSInstantiationExpression"
+      ) {
+        visit(value["expression"]);
+      }
+      return;
+    }
+
+    if (value.type === "CallExpression" || value.type === "OptionalCallExpression") {
+      if (isBabelAstNode(value["callee"])) {
+        const callee = unwrapBabelExpression(value["callee"]);
+        if (
+          callee.type === "Identifier"
+          && typeof callee["name"] === "string"
+          && TEST_ASSERTION_CALLEE_NAMES.has(callee["name"])
+        ) {
+          assertions += 1;
+        } else if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+          const obj = isBabelAstNode(callee["object"]) ? unwrapBabelExpression(callee["object"]) : null;
+          const prop = isBabelAstNode(callee["property"]) ? unwrapBabelExpression(callee["property"]) : null;
+          const propName =
+            callee["computed"] === true
+              ? (prop?.type === "StringLiteral" && typeof prop["value"] === "string"
+                  ? prop["value"]
+                  : prop
+                    ? readNoSubTemplateString(prop)
+                    : null)
+              : (prop?.type === "Identifier" && typeof prop["name"] === "string" ? prop["name"] : null);
+          if (
+            obj?.type === "Identifier"
+            && typeof obj["name"] === "string"
+            && TEST_SUITE_CALLEE_NAMES.has(obj["name"])
+            && propName !== null
+            && TEST_SKIP_MODIFIER_NAMES.has(propName)
+          ) {
+            skips += 1;
+          }
+        }
+      }
+    }
+
+    for (const key of Object.keys(value)) {
+      if (RATCHET_AST_SKIP_KEYS.has(key)) continue;
+      visit(value[key]);
+    }
   };
+
+  visit(ast.program);
+  return { assertions, skips };
 }
 
 /**
@@ -1317,11 +1373,11 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
   const diagnostics: Diagnostic[] = [];
 
   if (input.baseConfigSource !== undefined && input.currentConfigSource !== undefined) {
-    const base = input.baseConfigSource;
-    const curr = input.currentConfigSource;
+    const baseTree = parseSupacloudConfigTree(input.baseConfigSource);
+    const currTree = parseSupacloudConfigTree(input.currentConfigSource);
 
-    const baseGov = parseConfigProfile(base);
-    const currGov = parseConfigProfile(curr);
+    const baseGov = parseConfigProfileFromTree(baseTree);
+    const currGov = parseConfigProfileFromTree(currTree);
     if (baseGov && currGov && GOVERNANCE_RANK[currGov] < GOVERNANCE_RANK[baseGov]) {
       diagnostics.push({
         severity: "error",
@@ -1343,8 +1399,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
     }
 
     for (const flag of ["strict", "disallowControllerDirectDb", "requireRouteContracts", "detectOrphanModules"] as const) {
-      const baseVal = parseBooleanSetting(base, flag);
-      const currVal = parseBooleanSetting(curr, flag);
+      const baseVal = parseBooleanSettingFromTree(baseTree, flag);
+      const currVal = parseBooleanSettingFromTree(currTree, flag);
       if (baseVal !== false && currVal === false) {
         diagnostics.push({
           severity: "error",
@@ -1357,8 +1413,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
     if (
-      parseBooleanSetting(base, "strictExplicitAspectOrder") === true
-      && parseBooleanSetting(curr, "strictExplicitAspectOrder") !== true
+      parseBooleanSettingFromTree(baseTree, "strictExplicitAspectOrder") === true
+      && parseBooleanSettingFromTree(currTree, "strictExplicitAspectOrder") !== true
     ) {
       diagnostics.push({
         severity: "error",
@@ -1370,18 +1426,28 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
 
-    const basePublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(base)?.[1];
-    const currPublishAotMatch = /\bpublishAot\s*:\s*(true|false|["']compatible["'])/.exec(curr)?.[1];
-    const baseAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|strict)["']/.exec(base)?.[1];
-    const currAotProfile = /\baotProfile\s*:\s*["'](compatible|aot-compatible|strict)["']/.exec(curr)?.[1];
+    const extractPublishAotToken = (
+      tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+    ): "true" | "false" | "compatible" | undefined => {
+      const node = tree?.get("publishAot");
+      if (node?.kind === "boolean") return node.value ? "true" : "false";
+      if (node?.kind === "string" && node.value === "compatible") return "compatible";
+      return undefined;
+    };
+    const extractAotProfileToken = (
+      tree: ReadonlyMap<string, ConfigAstNode> | undefined,
+    ): "compatible" | "aot-compatible" | "strict" | undefined => {
+      const val = astStringOf(tree?.get("aotProfile"));
+      return val === "compatible" || val === "aot-compatible" || val === "strict" ? val : undefined;
+    };
     const rankOfAotSetting = (
-      publishAotToken: string | undefined,
-      profileToken: string | undefined,
+      publishAotToken: "true" | "false" | "compatible" | undefined,
+      profileToken: "compatible" | "aot-compatible" | "strict" | undefined,
     ): { readonly rank: number; readonly label: string } | undefined => {
       if (profileToken === "strict" || publishAotToken === "true") {
         return { rank: 3, label: "strict" };
       }
-      if (profileToken === "aot-compatible" || publishAotToken === '"compatible"' || publishAotToken === "'compatible'") {
+      if (profileToken === "aot-compatible" || publishAotToken === "compatible") {
         return { rank: 2, label: "aot-compatible" };
       }
       if (profileToken === "compatible" || publishAotToken === "false") {
@@ -1389,8 +1455,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
       return undefined;
     };
-    const baseAotRank = rankOfAotSetting(basePublishAotMatch, baseAotProfile);
-    const currAotRank = rankOfAotSetting(currPublishAotMatch, currAotProfile);
+    const baseAotRank = rankOfAotSetting(extractPublishAotToken(baseTree), extractAotProfileToken(baseTree));
+    const currAotRank = rankOfAotSetting(extractPublishAotToken(currTree), extractAotProfileToken(currTree));
     if (baseAotRank !== undefined && baseAotRank.rank >= 2 && (currAotRank?.rank ?? 0) < baseAotRank.rank) {
       diagnostics.push({
         severity: "error",
@@ -1402,7 +1468,10 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
     for (const aotFlag of ["pureAot", "requireStaticAot", "warnOnAotFallback"] as const) {
-      if (parseBooleanSetting(base, aotFlag) === true && parseBooleanSetting(curr, aotFlag) !== true) {
+      if (
+        parseBooleanSettingFromTree(baseTree, aotFlag) === true
+        && parseBooleanSettingFromTree(currTree, aotFlag) !== true
+      ) {
         diagnostics.push({
           severity: "error",
           code: "ratchet-governance-downgrade",
@@ -1414,8 +1483,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const baseDbMode = parseDbGovernanceField(base, "mode");
-    const currDbMode = parseDbGovernanceField(curr, "mode");
+    const baseDbMode = parseDbGovernanceFieldFromTree(baseTree, "mode");
+    const currDbMode = parseDbGovernanceFieldFromTree(currTree, "mode");
     if (baseDbMode && (!currDbMode || (DB_MODE_RANK[currDbMode] ?? 0) < (DB_MODE_RANK[baseDbMode] ?? 0))) {
       diagnostics.push({
         severity: "error",
@@ -1427,8 +1496,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
 
-    const baseOwnership = parseDbGovernanceField(base, "ownership");
-    const currOwnership = parseDbGovernanceField(curr, "ownership");
+    const baseOwnership = parseDbGovernanceFieldFromTree(baseTree, "ownership");
+    const currOwnership = parseDbGovernanceFieldFromTree(currTree, "ownership");
     if (baseOwnership && (!currOwnership || (DB_OWNERSHIP_RANK[currOwnership] ?? 0) < (DB_OWNERSHIP_RANK[baseOwnership] ?? 0))) {
       diagnostics.push({
         severity: "error",
@@ -1440,11 +1509,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
 
-    const baseTree = parseSupacloudConfigTree(base);
-    const currTree = parseSupacloudConfigTree(curr);
-
-    const baseArch = hasNonEmptyArraySetting(base, "architectureRules");
-    const currArch = hasNonEmptyArraySetting(curr, "architectureRules");
+    const baseArch = hasNonEmptyArraySetting(baseTree, "architectureRules");
+    const currArch = hasNonEmptyArraySetting(currTree, "architectureRules");
     if (baseArch.present && !baseArch.empty && (!currArch.present || currArch.empty)) {
       diagnostics.push({
         severity: "error",
@@ -1776,8 +1842,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const baseAspects = hasDefaultAspectsSetting(base);
-    const currAspects = hasDefaultAspectsSetting(curr);
+    const baseAspects = hasDefaultAspectsSetting(baseTree);
+    const currAspects = hasDefaultAspectsSetting(currTree);
     if (baseAspects.present && !baseAspects.empty && (!currAspects.present || currAspects.empty)) {
       diagnostics.push({
         severity: "error",
@@ -1815,8 +1881,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const baseFabrics = hasNonEmptyArraySetting(base, "fabrics");
-    const currFabrics = hasNonEmptyArraySetting(curr, "fabrics");
+    const baseFabrics = hasNonEmptyArraySetting(baseTree, "fabrics");
+    const currFabrics = hasNonEmptyArraySetting(currTree, "fabrics");
     if (baseFabrics.present && !baseFabrics.empty && (!currFabrics.present || currFabrics.empty)) {
       diagnostics.push({
         severity: "error",
@@ -1914,8 +1980,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const basePolicies = hasNonEmptyArraySetting(base, "aspectPolicies");
-    const currPolicies = hasNonEmptyArraySetting(curr, "aspectPolicies");
+    const basePolicies = hasNonEmptyArraySetting(baseTree, "aspectPolicies");
+    const currPolicies = hasNonEmptyArraySetting(currTree, "aspectPolicies");
     if (basePolicies.present && !basePolicies.empty && (!currPolicies.present || currPolicies.empty)) {
       diagnostics.push({
         severity: "error",
@@ -1956,8 +2022,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const baseAspectRules = hasNonEmptyObjectSetting(base, "aspectRules");
-    const currAspectRules = hasNonEmptyObjectSetting(curr, "aspectRules");
+    const baseAspectRules = hasNonEmptyObjectSetting(baseTree, "aspectRules");
+    const currAspectRules = hasNonEmptyObjectSetting(currTree, "aspectRules");
     if (baseAspectRules.present && !baseAspectRules.empty && (!currAspectRules.present || currAspectRules.empty)) {
       diagnostics.push({
         severity: "error",
@@ -2004,8 +2070,8 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       }
     }
 
-    const baseContracts = hasNonEmptyArraySetting(base, "contracts");
-    const currContracts = hasNonEmptyArraySetting(curr, "contracts");
+    const baseContracts = hasNonEmptyArraySetting(baseTree, "contracts");
+    const currContracts = hasNonEmptyArraySetting(currTree, "contracts");
     if (baseContracts.present && !baseContracts.empty && (!currContracts.present || currContracts.empty)) {
       diagnostics.push({
         severity: "error",

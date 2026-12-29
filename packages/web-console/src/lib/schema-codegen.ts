@@ -1,3 +1,12 @@
+import {
+  parseFirst,
+  type ColumnConstraint,
+  type CreateColumnDef,
+  type DataTypeDef,
+  type Statement,
+  type TableConstraint,
+} from "pgsql-ast-parser";
+
 export interface CodegenColumn {
   name: string;
   type: string;
@@ -10,44 +19,6 @@ export interface CodegenTableSpec {
   schema: string;
   table: string;
   columns: CodegenColumn[];
-}
-
-function stripQuotes(identifier: string): string {
-  const trimmed = identifier.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replaceAll('""', '"');
-  }
-  return trimmed;
-}
-
-function splitTopLevelCommas(body: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let depth = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i]!;
-    if (quote) {
-      current += ch;
-      if (ch === quote && body[i - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(") depth += 1;
-    else if (ch === ")" && depth > 0) depth -= 1;
-    else if (ch === "," && depth === 0) {
-      if (current.trim()) parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
 }
 
 function toPascalCase(value: string): string {
@@ -63,75 +34,340 @@ function toCamelCase(value: string): string {
   return pascal.charAt(0).toLowerCase() + pascal.slice(1);
 }
 
-/**
- * Extracts table & column definitions from SQL `CREATE TABLE` DDL statements.
- */
-export function parseCreateTableSql(sql: string): CodegenTableSpec[] {
-  const specs: CodegenTableSpec[] = [];
-  const headerRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:((?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?((?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*))\s*\(/gi;
+function matchDollarQuoteTag(sql: string, index: number): string | null {
+  if (sql[index] !== "$") return null;
+  const match = /^\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$/u.exec(sql.slice(index));
+  return match ? match[0] : null;
+}
 
-  let match: RegExpExecArray | null;
-  while ((match = headerRe.exec(sql)) !== null) {
-    const schema = match[1] ? stripQuotes(match[1]) : "public";
-    const table = stripQuotes(match[2]!);
-    const openParen = headerRe.lastIndex - 1;
-    let depth = 0;
-    let quote: "'" | '"' | null = null;
-    let closeParen = -1;
-    for (let i = openParen; i < sql.length; i += 1) {
-      const ch = sql[i]!;
-      if (quote) {
-        if (ch === quote && sql[i - 1] !== "\\") quote = null;
-        continue;
+/**
+ * Splits a multi-statement PostgreSQL script at top-level semicolons while preserving
+ * `--` line comments, nested `/* ... *\/` block comments, `'...'` / `E'...'` strings,
+ * `"..."` identifiers, `$tag$...$tag$` dollar-quoted blocks, and parenthesized groups.
+ */
+function splitPostgreSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  const len = sql.length;
+  let start = 0;
+  let i = 0;
+  let parenDepth = 0;
+
+  while (i < len) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < len && sql[i] !== "\n") i += 1;
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      let blockDepth = 1;
+      i += 2;
+      while (i < len && blockDepth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          blockDepth += 1;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          blockDepth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
       }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        continue;
-      }
-      if (ch === "(") depth += 1;
-      else if (ch === ")") {
-        depth -= 1;
-        if (depth === 0) {
-          closeParen = i;
+      continue;
+    }
+
+    if ((ch === "e" || ch === "E") && next === "'") {
+      i += 2;
+      while (i < len) {
+        if (sql[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i += 1;
           break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      i += 1;
+      while (i < len) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      i += 1;
+      while (i < len) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "$") {
+      const tag = matchDollarQuoteTag(sql, i);
+      if (tag) {
+        const closeIdx = sql.indexOf(tag, i + tag.length);
+        i = closeIdx === -1 ? len : closeIdx + tag.length;
+        continue;
+      }
+    }
+
+    if (ch === "(") {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i += 1;
+      continue;
+    }
+
+    if (ch === ";" && parenDepth === 0) {
+      const chunk = sql.slice(start, i).trim();
+      if (chunk.length > 0) statements.push(chunk);
+      start = i + 1;
+      i += 1;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  const tail = sql.slice(start).trim();
+  if (tail.length > 0) statements.push(tail);
+  return statements;
+}
+
+/**
+ * Normalizes `$tag$...$tag$` dollar-quoted string literals inside a `CREATE TABLE`
+ * statement into standard SQL `'...'` literals so `pgsql-ast-parser` can parse
+ * dollar-quoted `DEFAULT` and `CHECK` expressions without `codeblock` token errors.
+ */
+function normalizeDollarQuotedStringsInCreateTable(stmtSql: string): string {
+  if (!stmtSql.includes("$")) return stmtSql;
+  let out = "";
+  const len = stmtSql.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = stmtSql[i]!;
+    const next = stmtSql[i + 1];
+
+    if (ch === "-" && next === "-") {
+      const start = i;
+      i += 2;
+      while (i < len && stmtSql[i] !== "\n") i += 1;
+      out += stmtSql.slice(start, i);
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      const start = i;
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (stmtSql[i] === "/" && stmtSql[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (stmtSql[i] === "*" && stmtSql[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += stmtSql.slice(start, i);
+      continue;
+    }
+
+    if ((ch === "e" || ch === "E") && next === "'") {
+      const start = i;
+      i += 2;
+      while (i < len) {
+        if (stmtSql[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (stmtSql[i] === "'" && stmtSql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (stmtSql[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += stmtSql.slice(start, i);
+      continue;
+    }
+
+    if (ch === "'") {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (stmtSql[i] === "'" && stmtSql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (stmtSql[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += stmtSql.slice(start, i);
+      continue;
+    }
+
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (stmtSql[i] === '"' && stmtSql[i + 1] === '"') {
+          i += 2;
+          continue;
+        }
+        if (stmtSql[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += stmtSql.slice(start, i);
+      continue;
+    }
+
+    if (ch === "$") {
+      const tag = matchDollarQuoteTag(stmtSql, i);
+      if (tag) {
+        const closeIdx = stmtSql.indexOf(tag, i + tag.length);
+        if (closeIdx !== -1) {
+          const body = stmtSql.slice(i + tag.length, closeIdx);
+          out += `'${body.replaceAll("'", "''")}'`;
+          i = closeIdx + tag.length;
+          continue;
         }
       }
     }
-    if (closeParen === -1) continue;
 
-    const body = sql.slice(openParen + 1, closeParen);
-    const entries = splitTopLevelCommas(body);
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function formatPgDataType(dt: DataTypeDef): string {
+  if (dt.kind === "array") {
+    return `${formatPgDataType(dt.arrayOf)}[]`;
+  }
+  const base = dt.name || "text";
+  if (dt.config && dt.config.length > 0) {
+    const args = dt.config.join(", ");
+    const spaceIdx = base.indexOf(" ");
+    if (spaceIdx > 0 && base.toLowerCase().startsWith("timestamp")) {
+      return `${base.slice(0, spaceIdx)}(${args})${base.slice(spaceIdx)}`;
+    }
+    return `${base}(${args})`;
+  }
+  return base;
+}
+
+const SERIAL_TYPE_RE = /\b(?:smallserial|bigserial|serial|serial2|serial4|serial8)\b/i;
+
+function extractColumnSpecFromAst(col: CreateColumnDef, pkColumns: Set<string>): CodegenColumn {
+  const colName = col.name.name;
+  const rawType = formatPgDataType(col.dataType);
+  const constraints: readonly ColumnConstraint[] = col.constraints ?? [];
+  const isPrimaryKey = constraints.some((c) => c.type === "primary key");
+  const hasNotNull = constraints.some((c) => c.type === "not null");
+  const hasExplicitNull = constraints.some((c) => c.type === "null");
+  const isSerial = SERIAL_TYPE_RE.test(rawType);
+  const notNull = isPrimaryKey || isSerial || (hasNotNull && !hasExplicitNull);
+  const hasDefault =
+    isSerial
+    || constraints.some((c) => c.type === "default" || c.type === "add generated");
+
+  if (isPrimaryKey) {
+    pkColumns.add(colName);
+  }
+
+  return {
+    name: colName,
+    type: rawType || "text",
+    nullable: !notNull,
+    hasDefault,
+    isPrimaryKey,
+  };
+}
+
+/**
+ * Extracts table & column definitions from SQL `CREATE TABLE` DDL statements
+ * using `pgsql-ast-parser` (100% synchronous and browser-safe).
+ */
+export function parseCreateTableSql(sql: string): CodegenTableSpec[] {
+  if (!sql.trim()) return [];
+  const specs: CodegenTableSpec[] = [];
+
+  for (const rawStmt of splitPostgreSqlStatements(sql)) {
+    const normalizedStmt = normalizeDollarQuotedStringsInCreateTable(rawStmt);
+    let ast: Statement | undefined;
+    try {
+      ast = parseFirst(normalizedStmt);
+    } catch {
+      continue;
+    }
+    if (!ast || ast.type !== "create table") continue;
+
+    const schema = ast.name.schema ?? "public";
+    const table = ast.name.name;
     const pkColumns = new Set<string>();
     const columns: CodegenColumn[] = [];
 
-    for (const entry of entries) {
-      const tableConstraint = /^(?:CONSTRAINT\s+\S+\s+)?(PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK|EXCLUDE)\b/i.exec(entry);
-      if (tableConstraint) {
-        if (/PRIMARY\s+KEY/i.test(tableConstraint[1]!)) {
-          const pkMatch = /\(([^)]+)\)/.exec(entry);
-          if (pkMatch) {
-            for (const col of pkMatch[1]!.split(",")) pkColumns.add(stripQuotes(col));
-          }
-        }
-        continue;
+    for (const item of ast.columns) {
+      if (item.kind === "column") {
+        columns.push(extractColumnSpecFromAst(item, pkColumns));
       }
-      const colMatch = /^("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)\s+([\s\S]+)$/.exec(entry);
-      if (!colMatch) continue;
-      const colName = stripQuotes(colMatch[1]!);
-      const rest = colMatch[2]!.trim();
-      const constraintIdx = rest.search(/\b(NOT\s+NULL|NULL|PRIMARY\s+KEY|DEFAULT|UNIQUE|REFERENCES|CHECK|GENERATED|COLLATE)\b/i);
-      const rawType = (constraintIdx === -1 ? rest : rest.slice(0, constraintIdx)).trim();
-      const isPrimaryKey = /\bPRIMARY\s+KEY\b/i.test(rest);
-      const notNull = /\bNOT\s+NULL\b/i.test(rest) || isPrimaryKey;
-      const hasDefault = /\bDEFAULT\b/i.test(rest) || /\bGENERATED\b/i.test(rest) || /\bSERIAL\b/i.test(rawType);
-      if (isPrimaryKey) pkColumns.add(colName);
-      columns.push({
-        name: colName,
-        type: rawType || "text",
-        nullable: !notNull,
-        hasDefault,
-        isPrimaryKey,
-      });
+    }
+
+    const tableConstraints: readonly TableConstraint[] = ast.constraints ?? [];
+    for (const tc of tableConstraints) {
+      if (tc.type === "primary key") {
+        for (const col of tc.columns) {
+          pkColumns.add(col.name);
+        }
+      }
     }
 
     if (columns.length > 0) {
@@ -146,6 +382,7 @@ export function parseCreateTableSql(sql: string): CodegenTableSpec[] {
       });
     }
   }
+
   return specs;
 }
 

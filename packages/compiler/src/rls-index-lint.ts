@@ -1,4 +1,10 @@
-import { parseZModelIr } from "@supacloud/db";
+import {
+  classifyTrivialRlsPredicateAst,
+  extractRlsPredicateColumnsAst,
+  findUnwrappedRlsAuthCallsAst,
+  parseSqlDdlForRlsLint,
+  parseZModelIr,
+} from "@supacloud/db";
 import type { Diagnostic } from "./types";
 
 export type RlsPolicySqlCommand =
@@ -82,46 +88,12 @@ export const SPLINTER_DIAGNOSTIC_CODES = Object.freeze({
   },
 } as const);
 
-const SQL_KEYWORDS = new Set([
-  "and", "or", "not", "is", "null", "true", "false", "in", "exists", "select",
-  "from", "where", "join", "inner", "left", "right", "on", "as", "case", "when",
-  "then", "else", "end", "cast", "coalesce", "nullif", "any", "all", "some",
-  "between", "like", "ilike", "similar", "to", "distinct", "text", "uuid",
-  "int", "integer", "bigint", "boolean", "bool", "timestamptz", "timestamp",
-  "json", "jsonb", "numeric", "auth", "request", "jwt", "claims", "sub", "role",
-  "current_user", "session_user", "current_setting", "limit", "offset",
-]);
-
 function normalizeIdent(raw: string | undefined): string {
   return (raw ?? "").trim().replace(/^"+|"+$/g, "");
 }
 
 function tableKey(schema: string | undefined, table: string): string {
   return `${normalizeIdent(schema || "public") || "public"}.${normalizeIdent(table)}`;
-}
-
-function stripSqlStringsAndComments(sql: string): string {
-  return sql
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/'(?:[^']|'')*'/g, " '' ");
-}
-
-function stripSqlCommentsOnly(sql: string): string {
-  return sql
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ");
-}
-
-function parseColumnList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((part) => {
-      const cleaned = part.trim().replace(/\s+(ASC|DESC|NULLS\s+FIRST|NULLS\s+LAST)\b/gi, "");
-      const m = cleaned.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?(?:\s+[A-Za-z_][A-Za-z0-9_]*)?$/);
-      return m ? m[1]! : "";
-    })
-    .filter((col) => col.length > 0);
 }
 
 /** Parses `model ... { ... }` blocks from ZModel source via canonical `parseZModelIr` for tables, columns, indexes, and `@relation(fields: [...])` FKs. */
@@ -164,211 +136,6 @@ function parseZModelTablesAndIndexes(zmodelText: string): {
   return { tablesByModel, columnsByTable, indexes, foreignKeys };
 }
 
-function parseCreateIndexesFromSql(sql: string): RlsIndexLintIndexInput[] {
-  const indexes: RlsIndexLintIndexInput[] = [];
-  const cleaned = stripSqlStringsAndComments(sql);
-  const regex = /CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\s+)?ON\s+(?:(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)(?:\s+USING\s+([A-Za-z_][A-Za-z0-9_]*))?\s*\(([^)]+)\)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(cleaned)) !== null) {
-    const columns = parseColumnList(match[5]!);
-    if (columns.length > 0) {
-      indexes.push({
-        ...(match[1] !== undefined ? { name: match[1] } : {}),
-        schema: match[2] ?? "public",
-        table: match[3]!,
-        method: (match[4] ?? "btree").toLowerCase(),
-        columns,
-      });
-    }
-  }
-
-  // Also capture PRIMARY KEY / UNIQUE constraints inside CREATE TABLE / ALTER TABLE blocks so SQL-only tables do not emit false unindexed FK alarms.
-  const createTableRegex = /CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)\s*\(/gi;
-  let ctMatch: RegExpExecArray | null;
-  while ((ctMatch = createTableRegex.exec(cleaned)) !== null) {
-    const schema = ctMatch[1] ?? "public";
-    const table = ctMatch[2]!;
-    const paren = extractBalancedParen(cleaned, ctMatch.index + ctMatch[0].length - 1);
-    if (!paren) continue;
-    for (const part of splitTopLevelCommaItems(paren.content)) {
-      const tablePkUq = /\b(?:PRIMARY\s+KEY|UNIQUE)\s*\(([^)]+)\)/i.exec(part);
-      if (tablePkUq && /^\s*(?:CONSTRAINT\s+"?[A-Za-z_][A-Za-z0-9_]*"?\s+)?(?:PRIMARY\s+KEY|UNIQUE)\b/i.test(part)) {
-        const cols = parseColumnList(tablePkUq[1]!);
-        if (cols.length > 0) indexes.push({ schema, table, columns: cols, method: "btree" });
-        continue;
-      }
-      const inlineCol = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s+[\s\S]*?\b(?:PRIMARY\s+KEY|UNIQUE)\b/i.exec(part);
-      if (inlineCol && !/^\s*(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i.test(part)) {
-        indexes.push({ schema, table, columns: [inlineCol[1]!], method: "btree" });
-      }
-    }
-  }
-
-  return indexes;
-}
-
-function splitTopLevelCommaItems(source: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]!;
-    if (ch === "(") depth += 1;
-    else if (ch === ")") depth = Math.max(0, depth - 1);
-    else if (ch === "," && depth === 0) {
-      out.push(source.slice(start, i));
-      start = i + 1;
-    }
-  }
-  const tail = source.slice(start).trim();
-  if (tail) out.push(tail);
-  return out;
-}
-
-function parseForeignKeysFromSql(sql: string): RlsIndexLintForeignKeyInput[] {
-  const fks: RlsIndexLintForeignKeyInput[] = [];
-  const cleaned = stripSqlStringsAndComments(sql);
-
-  // 1. CREATE TABLE (... col ... REFERENCES ..., FOREIGN KEY (...) REFERENCES ...)
-  const createTableRegex = /CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)\s*\(/gi;
-  let ctMatch: RegExpExecArray | null;
-  while ((ctMatch = createTableRegex.exec(cleaned)) !== null) {
-    const schema = ctMatch[1] ?? "public";
-    const table = ctMatch[2]!;
-    const paren = extractBalancedParen(cleaned, ctMatch.index + ctMatch[0].length - 1);
-    if (!paren) continue;
-    for (const part of splitTopLevelCommaItems(paren.content)) {
-      const tableFk = /^\s*(?:CONSTRAINT\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+(?:(?:"?[A-Za-z_][A-Za-z0-9_]*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)/i.exec(part);
-      if (tableFk) {
-        const cols = parseColumnList(tableFk[2]!);
-        if (cols.length > 0) {
-          fks.push({
-            schema,
-            table,
-            columns: cols,
-            ...(tableFk[3] ? { targetTable: tableFk[3] } : {}),
-            ...(tableFk[1] ? { constraintName: tableFk[1] } : {}),
-          });
-        }
-        continue;
-      }
-      if (/^\s*(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b/i.test(part)) continue;
-      const inlineFk = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s+[\s\S]*?\bREFERENCES\s+(?:(?:"?[A-Za-z_][A-Za-z0-9_]*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)/i.exec(part);
-      if (inlineFk) {
-        fks.push({
-          schema,
-          table,
-          columns: [inlineFk[1]!],
-          ...(inlineFk[2] ? { targetTable: inlineFk[2] } : {}),
-        });
-      }
-    }
-  }
-
-  // 2. ALTER TABLE [schema.]table ADD [CONSTRAINT name] FOREIGN KEY (...) REFERENCES ...
-  const alterFkRegex = /ALTER\s+TABLE(?:\s+ONLY)?\s+(?:(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)\s+ADD\s+(?:CONSTRAINT\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+(?:(?:"?[A-Za-z_][A-Za-z0-9_]*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)/gi;
-  let afMatch: RegExpExecArray | null;
-  while ((afMatch = alterFkRegex.exec(cleaned)) !== null) {
-    const cols = parseColumnList(afMatch[4]!);
-    if (cols.length > 0) {
-      fks.push({
-        schema: afMatch[1] ?? "public",
-        table: afMatch[2]!,
-        columns: cols,
-        ...(afMatch[5] ? { targetTable: afMatch[5] } : {}),
-        ...(afMatch[3] ? { constraintName: afMatch[3] } : {}),
-      });
-    }
-  }
-
-  return fks;
-}
-
-function extractBalancedParen(source: string, openIndex: number): { content: string; endIndex: number } | null {
-  let depth = 0;
-  let inSingleQuote = false;
-  for (let i = openIndex; i < source.length; i += 1) {
-    const ch = source[i]!;
-    if (ch === "'") {
-      if (inSingleQuote && source[i + 1] === "'") {
-        i += 1;
-        continue;
-      }
-      inSingleQuote = !inSingleQuote;
-      continue;
-    }
-    if (inSingleQuote) continue;
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        return { content: source.slice(openIndex + 1, i), endIndex: i };
-      }
-    }
-  }
-  return null;
-}
-
-function parsePoliciesFromSql(sql: string): RlsIndexLintPolicyInput[] {
-  const policies: RlsIndexLintPolicyInput[] = [];
-  const headerRegex = /CREATE\s+POLICY\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:(?:"?([A-Za-z_][A-Za-z0-9_]*)"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?)/gi;
-  const matches = [...sql.matchAll(headerRegex)];
-
-  for (let i = 0; i < matches.length; i += 1) {
-    const m = matches[i]!;
-    const start = m.index ?? 0;
-    const semiIdx = sql.indexOf(";", start + m[0].length);
-    const nextMatchIdx = i + 1 < matches.length ? (matches[i + 1]!.index ?? sql.length) : sql.length;
-    const end = semiIdx !== -1 && semiIdx < nextMatchIdx ? semiIdx + 1 : nextMatchIdx;
-    const stmt = sql.slice(start, end);
-    const name = m[1] ?? m[2] ?? "unnamed_policy";
-    const schema = m[3] ?? "public";
-    const table = m[4]!;
-
-    let usingExpr: string | undefined;
-    let checkExpr: string | undefined;
-    let headerEnd = stmt.length;
-    const usingMatch = /\bUSING\s*\(/i.exec(stmt);
-    if (usingMatch) {
-      headerEnd = Math.min(headerEnd, usingMatch.index);
-      const paren = extractBalancedParen(stmt, usingMatch.index + usingMatch[0].length - 1);
-      if (paren) usingExpr = paren.content.trim();
-    }
-    const checkMatch = /\bWITH\s+CHECK\s*\(/i.exec(stmt);
-    if (checkMatch) {
-      headerEnd = Math.min(headerEnd, checkMatch.index);
-      const paren = extractBalancedParen(stmt, checkMatch.index + checkMatch[0].length - 1);
-      if (paren) checkExpr = paren.content.trim();
-    }
-
-    const headerClauses = stripSqlCommentsOnly(stmt.slice(m[0].length, headerEnd));
-    const permissive = !/\bAS\s+RESTRICTIVE\b/i.test(headerClauses);
-    const forMatch = /\bFOR\s+(ALL|SELECT|INSERT|UPDATE|DELETE)\b/i.exec(headerClauses);
-    const command = (forMatch?.[1]?.toLowerCase() ?? "all") as RlsPolicySqlCommand;
-    const toMatch = /\bTO\s+([\s\S]+)$/i.exec(headerClauses.trim());
-    const roles = toMatch
-      ? toMatch[1]!
-          .split(",")
-          .map((r) => normalizeIdent(r).toLowerCase())
-          .filter(Boolean)
-      : ["public"];
-
-    for (const role of roles) {
-      policies.push({
-        schema,
-        table,
-        name,
-        command,
-        role,
-        permissive,
-        ...(usingExpr !== undefined ? { usingExpr } : {}),
-        ...(checkExpr !== undefined ? { checkExpr } : {}),
-      });
-    }
-  }
-  return policies;
-}
-
 /**
  * Extracts likely base-table predicate column names from a PostgreSQL RLS expression.
  * Filters out SQL keywords, string/numeric literals, schema-qualified calls (auth.uid()),
@@ -379,49 +146,7 @@ export function extractPredicateColumnsFromRlsExpr(
   tableName: string,
   knownColumns?: ReadonlySet<string>,
 ): string[] {
-  const cleaned = stripSqlStringsAndComments(expr);
-  const columns = new Set<string>();
-
-  const qualifiedRegex = new RegExp(
-    `\\b"?${tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"?\\s*\\.\\s*"?([A-Za-z_][A-Za-z0-9_]*)"?`,
-    "gi",
-  );
-  let qm: RegExpExecArray | null;
-  while ((qm = qualifiedRegex.exec(cleaned)) !== null) {
-    const col = qm[1]!;
-    if (!knownColumns || knownColumns.has(col)) {
-      columns.add(col);
-    }
-  }
-
-  // Strip balanced EXISTS (...) subqueries (including nested InitPlans and collection predicates)
-  // before scanning unqualified outer-table column tokens.
-  let withoutSubqueries = cleaned;
-  const existsHeader = /\bEXISTS\s*\(/i;
-  let em: RegExpExecArray | null;
-  while ((em = existsHeader.exec(withoutSubqueries)) !== null) {
-    const openIdx = em.index + em[0].length - 1;
-    const paren = extractBalancedParen(withoutSubqueries, openIdx);
-    if (!paren) break;
-    withoutSubqueries = `${withoutSubqueries.slice(0, em.index)} ${withoutSubqueries.slice(paren.endIndex + 1)}`;
-  }
-  const tokenRegex = /(?:([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?"?([A-Za-z_][A-Za-z0-9_]*)"?(\s*\()?/g;
-  let tm: RegExpExecArray | null;
-  while ((tm = tokenRegex.exec(withoutSubqueries)) !== null) {
-    const qualifier = tm[1];
-    const ident = tm[2]!;
-    const isFunctionCall = Boolean(tm[3]);
-    if (isFunctionCall) continue;
-    if (qualifier && qualifier.toLowerCase() !== tableName.toLowerCase()) continue;
-    if (SQL_KEYWORDS.has(ident.toLowerCase())) continue;
-    if (knownColumns) {
-      if (knownColumns.has(ident)) columns.add(ident);
-    } else if (!/^\d+$/.test(ident)) {
-      columns.add(ident);
-    }
-  }
-
-  return [...columns].sort();
+  return extractRlsPredicateColumnsAst(expr, tableName, knownColumns);
 }
 
 export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
@@ -458,11 +183,15 @@ export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
     allIndexes.push(...parsed.indexes);
   }
 
-  if (input.indexSql) {
-    allIndexes.push(...parseCreateIndexesFromSql(input.indexSql));
+  const parsedIndexDdl = input.indexSql ? parseSqlDdlForRlsLint(input.indexSql) : undefined;
+  if (parsedIndexDdl) {
+    allIndexes.push(...parsedIndexDdl.indexes);
   }
   if (input.policySql) {
-    allPolicies.push(...parsePoliciesFromSql(input.policySql));
+    const parsedPolicyDdl = input.policySql === input.indexSql && parsedIndexDdl
+      ? parsedIndexDdl
+      : parseSqlDdlForRlsLint(input.policySql);
+    allPolicies.push(...parsedPolicyDdl.policies);
   }
 
   // Group leading indexed columns by table (a column is covered if it is the 1st key of a B-tree/hash/gin index).
@@ -542,70 +271,7 @@ export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
  * invocations in an RLS expression that are NOT enclosed inside a `(SELECT ...)` scalar InitPlan subquery.
  */
 export function findUnwrappedRlsAuthCalls(expr: string): string[] {
-  const cleaned = stripSqlStringsAndComments(expr);
-  const selectSpans: Array<{ start: number; end: number }> = [];
-  for (let i = 0; i < cleaned.length; i += 1) {
-    if (cleaned[i] !== "(") continue;
-    const afterParen = cleaned.slice(i + 1);
-    if (/^\s*SELECT\b/i.test(afterParen)) {
-      const balanced = extractBalancedParen(cleaned, i);
-      if (balanced) {
-        selectSpans.push({ start: i, end: balanced.endIndex });
-      }
-    }
-  }
-
-  const found = new Set<string>();
-  const callRegex = /\b(?:auth\s*\.\s*(uid|jwt|role|email)|(?:pg_catalog\s*\.\s*)?(current_setting))\s*\(/gi;
-  let m: RegExpExecArray | null;
-  while ((m = callRegex.exec(cleaned)) !== null) {
-    const pos = m.index;
-    const insideSelect = selectSpans.some((span) => pos > span.start && pos < span.end);
-    if (!insideSelect) {
-      if (m[1]) {
-        found.add(`auth.${m[1].toLowerCase()}()`);
-      } else {
-        found.add("current_setting()");
-      }
-    }
-  }
-  return [...found].sort();
-}
-
-function isTriviallyAlwaysTrueSqlPredicate(rawExpr: string | undefined): boolean {
-  if (!rawExpr) return false;
-  let s = stripSqlCommentsOnly(rawExpr).trim();
-  while (s.startsWith("(") && s.endsWith(")")) {
-    const balanced = extractBalancedParen(s, 0);
-    if (!balanced || balanced.endIndex !== s.length - 1) break;
-    s = balanced.content.trim();
-  }
-  const normalized = s.replace(/\s+/g, " ").toLowerCase();
-  return (
-    normalized === "true"
-    || normalized === "true::boolean"
-    || normalized === "true::bool"
-    || normalized === "1 = 1"
-    || normalized === "1=1"
-  );
-}
-
-function isTriviallyAlwaysFalseSqlPredicate(rawExpr: string | undefined): boolean {
-  if (!rawExpr) return false;
-  let s = stripSqlCommentsOnly(rawExpr).trim();
-  while (s.startsWith("(") && s.endsWith(")")) {
-    const balanced = extractBalancedParen(s, 0);
-    if (!balanced || balanced.endIndex !== s.length - 1) break;
-    s = balanced.content.trim();
-  }
-  const normalized = s.replace(/\s+/g, " ").toLowerCase();
-  return (
-    normalized === "false"
-    || normalized === "false::boolean"
-    || normalized === "false::bool"
-    || normalized === "1 = 0"
-    || normalized === "1=0"
-  );
+  return findUnwrappedRlsAuthCallsAst(expr);
 }
 
 function expandPolicyCommands(cmd: RlsPolicySqlCommand | undefined): Array<"select" | "insert" | "update" | "delete"> {
@@ -673,19 +339,23 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     allForeignKeys.push(...parsed.foreignKeys);
   }
 
-  if (input.indexSql) {
-    allIndexes.push(...parseCreateIndexesFromSql(input.indexSql));
-    allForeignKeys.push(...parseForeignKeysFromSql(input.indexSql));
+  const parsedIndexDdl = input.indexSql ? parseSqlDdlForRlsLint(input.indexSql) : undefined;
+  if (parsedIndexDdl) {
+    allIndexes.push(...parsedIndexDdl.indexes);
+    allForeignKeys.push(...parsedIndexDdl.foreignKeys);
   }
-  if (input.policySql && input.policySql !== input.indexSql) {
-    allForeignKeys.push(...parseForeignKeysFromSql(input.policySql));
+  const parsedPolicyDdl = input.policySql
+    ? (input.policySql === input.indexSql && parsedIndexDdl ? parsedIndexDdl : parseSqlDdlForRlsLint(input.policySql))
+    : undefined;
+  if (parsedPolicyDdl && input.policySql !== input.indexSql) {
+    allForeignKeys.push(...parsedPolicyDdl.foreignKeys);
   }
 
   if (input.policies) {
     rawPolicies.push(...input.policies);
   }
-  if (input.policySql) {
-    rawPolicies.push(...parsePoliciesFromSql(input.policySql));
+  if (parsedPolicyDdl) {
+    rawPolicies.push(...parsedPolicyDdl.policies);
   }
 
   // Deduplicate policies by `(schema.table, policyName, role)` so projected ZModel policies
@@ -868,7 +538,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
       if (candRole !== role && candRole !== "public") return false;
       const candCmds = expandPolicyCommands(candidate.command);
       if (!targetCmds.every((c) => candCmds.includes(c))) return false;
-      return isTriviallyAlwaysFalseSqlPredicate(candidate.checkExpr);
+      return classifyTrivialRlsPredicateAst(candidate.checkExpr) === "always_false";
     });
   };
 
@@ -881,8 +551,8 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
 
     const schema = policy.schema ?? "public";
     const table = policy.table;
-    const usingAlwaysTrue = isTriviallyAlwaysTrueSqlPredicate(policy.usingExpr);
-    const checkAlwaysTrue = isTriviallyAlwaysTrueSqlPredicate(policy.checkExpr);
+    const usingAlwaysTrue = classifyTrivialRlsPredicateAst(policy.usingExpr) === "always_true";
+    const checkAlwaysTrue = classifyTrivialRlsPredicateAst(policy.checkExpr) === "always_true";
     const fencedRowLockUpdate =
       cmd === "update" && usingAlwaysTrue && !checkAlwaysTrue && hasRestrictiveWriteDeny(schema, table, role, "update");
     const triggered =

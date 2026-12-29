@@ -51,6 +51,10 @@ rustix.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
+argon2.workspace = true
+bcrypt.workspace = true
+moka.workspace = true
+multer.workspace = true
+sqlparser.workspace = true
+subtle.workspace = true
 tempfile.workspace = true

@@ -495,30 +495,7 @@ fn parse_admin_user_delete_uuid(suffix: &str) -> Option<uuid::Uuid> {
 }
 
 fn jwt_claims_project_api_role(token: &str) -> bool {
-    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-    use base64::Engine;
-
-    let mut parts = token.trim().split('.');
-    let (Some(_hdr), Some(payload_b64), Some(_sig), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    if payload_b64.is_empty() || payload_b64.len() > 8192 {
-        return false;
-    }
-    let Ok(bytes) = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .or_else(|_| URL_SAFE.decode(payload_b64))
-    else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
-    };
-    val.get("role")
-        .and_then(Value::as_str)
-        .is_some_and(|r| matches!(r, "anon" | "service_role" | "supabase_admin"))
+    supacloud_dataplane_core::auth_kernel::jwt_claims_project_api_role(token)
 }
 
 fn is_shared_auth_subordinate(

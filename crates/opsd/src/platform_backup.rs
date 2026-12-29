@@ -450,6 +450,8 @@ struct DatabaseTarget {
     user: String,
     password: String,
     database: String,
+    /// 来自 `?sslmode=` 的 libpq 取值，经白名单校验后通过 `PGSSLMODE` 环境变量传给 pg_dump。
+    sslmode: Option<String>,
 }
 
 fn parse_database_target(raw: &str) -> Result<DatabaseTarget, String> {
@@ -458,10 +460,25 @@ fn parse_database_target(raw: &str) -> Result<DatabaseTarget, String> {
     if !matches!(parsed.scheme(), "postgres" | "postgresql") {
         return Err("DATABASE_URL must use postgres:// or postgresql://".to_owned());
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(
-            "DATABASE_URL query/fragment parameters are not supported for backup".to_owned(),
-        );
+    if parsed.fragment().is_some() {
+        return Err("DATABASE_URL fragment is not supported for backup".to_owned());
+    }
+    // 托管 PG 的 DSN 普遍带 `?sslmode=require`；仅放行该参数（白名单取值），其余查询参数仍拒绝。
+    let mut sslmode: Option<String> = None;
+    for (key, value) in parsed.query_pairs() {
+        if key == "sslmode"
+            && matches!(
+                value.as_ref(),
+                "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full"
+            )
+            && sslmode.is_none()
+        {
+            sslmode = Some(value.into_owned());
+        } else {
+            return Err(format!(
+                "DATABASE_URL query parameter '{key}' is not supported for backup (only sslmode is allowed)"
+            ));
+        }
     }
     let host = parsed
         .host_str()
@@ -490,6 +507,7 @@ fn parse_database_target(raw: &str) -> Result<DatabaseTarget, String> {
         user,
         password,
         database,
+        sslmode,
     })
 }
 
@@ -545,18 +563,21 @@ pub(crate) fn run_bounded_command(
     envs: &[(&str, String)],
     timeout_secs: u64,
 ) -> Result<Output, String> {
+    // 超时是备份/恢复的安全边界：找不到 `timeout` 时必须失败，而不是静默无超时地运行 pg_dump/pg_restore。
     let timeout_bin = ["/usr/bin/timeout", "/bin/timeout"]
         .into_iter()
-        .find(|candidate| Path::new(candidate).is_file());
-    let mut command = if let Some(timeout_bin) = timeout_bin {
+        .find(|candidate| Path::new(candidate).is_file())
+        .ok_or_else(|| {
+            "coreutils `timeout` not found (/usr/bin/timeout, /bin/timeout); refusing to run {program} without a time bound"
+                .replace("{program}", program)
+        })?;
+    let mut command = {
         let mut cmd = Command::new(timeout_bin);
         cmd.arg("-k")
             .arg("10s")
             .arg(timeout_secs.to_string())
             .arg(program);
         cmd
-    } else {
-        Command::new(program)
     };
     command.args(args);
     for (key, value) in envs {
@@ -606,6 +627,9 @@ fn backup_control_database(
     let mut envs = Vec::new();
     if !target.password.is_empty() {
         envs.push(("PGPASSWORD", target.password.clone()));
+    }
+    if let Some(mode) = &target.sslmode {
+        envs.push(("PGSSLMODE", mode.clone()));
     }
     let output = run_bounded_command(&pg_dump, &args, &envs, config.db_timeout_secs)?;
     if !output.status.success() {
@@ -1410,5 +1434,16 @@ mod tests {
         let err = create_platform_backup(&config, ms("2026-12-24T12:00:00Z")).unwrap_err();
         assert!(err.contains("DATABASE_URL"));
         assert_eq!(list_platform_snapshots(&config.backup_root).len(), 0);
+    }
+
+    #[test]
+    fn database_target_accepts_sslmode_only() {
+        let t = parse_database_target("postgres://u:p%40ss@db.example:6432/ctl?sslmode=require")
+            .unwrap();
+        assert_eq!(t.sslmode.as_deref(), Some("require"));
+        assert_eq!(t.password, "p@ss");
+        assert!(parse_database_target("postgres://u@h/db?sslmode=bogus").is_err());
+        assert!(parse_database_target("postgres://u@h/db?options=-c%20x").is_err());
+        assert_eq!(parse_database_target("postgres://u@h/db").unwrap().sslmode, None);
     }
 }

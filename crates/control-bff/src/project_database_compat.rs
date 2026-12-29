@@ -15,93 +15,57 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn is_valid_sql_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-
 fn quote_ident(name: &str) -> Result<String, Response> {
-    if !is_valid_sql_ident(name) {
+    if name.trim().is_empty()
+        || name.len() > 63
+        || name.contains('\0')
+        || name.chars().any(char::is_control)
+    {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "INVALID_SQL_IDENTIFIER",
             format!("Invalid PostgreSQL identifier '{name}'"),
         ));
     }
-    Ok(format!("\"{name}\""))
+    Ok(sqlparser::ast::Ident::with_quote('"', name).to_string())
 }
 
 fn validate_sql_column_type(raw: &str) -> Result<&str, Response> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_SQL_TYPE",
-            format!("Invalid PostgreSQL column type '{trimmed}'"),
-        ));
-    }
-    let without_array = trimmed.strip_suffix("[]").unwrap_or(trimmed).trim_end();
-    let (base, params) = if let Some(open_idx) = without_array.find('(') {
-        let Some(close_idx) = without_array.rfind(')') else {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_SQL_TYPE",
-                format!("Unmatched parenthesis in PostgreSQL column type '{trimmed}'"),
-            ));
-        };
-        if close_idx != without_array.len() - 1 || close_idx <= open_idx + 1 {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_SQL_TYPE",
-                format!("Invalid PostgreSQL column type parameters '{trimmed}'"),
-            ));
-        }
-        (
-            without_array[..open_idx].trim_end(),
-            Some(&without_array[open_idx + 1..close_idx]),
-        )
-    } else {
-        if without_array.contains(')') {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_SQL_TYPE",
-                format!("Invalid PostgreSQL column type '{trimmed}'"),
-            ));
-        }
-        (without_array, None)
-    };
+    use sqlparser::ast::DataType;
+    use sqlparser::dialect::PostgreSqlDialect;
+    use sqlparser::parser::Parser;
+    use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
-    let mut base_chars = base.chars();
-    let base_ok = base_chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && base_chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ');
-    if !base_ok {
-        return Err(json_error(
+    let trimmed = raw.trim();
+    let invalid = || {
+        json_error(
             StatusCode::BAD_REQUEST,
             "INVALID_SQL_TYPE",
             format!("Invalid PostgreSQL column type '{trimmed}'"),
-        ));
+        )
+    };
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.contains('\0') {
+        return Err(invalid());
     }
-    if let Some(p) = params {
-        let parts: Vec<&str> = p.split(',').collect();
-        if parts.is_empty()
-            || parts.len() > 2
-            || parts.iter().any(|seg| {
-                let s = seg.trim();
-                s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit())
-            })
-        {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_SQL_TYPE",
-                format!("Invalid PostgreSQL column type parameters '{trimmed}'"),
-            ));
-        }
+    let dialect = PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, trimmed)
+        .tokenize_with_location()
+        .map_err(|_| invalid())?;
+    if tokens.iter().any(|tok| {
+        matches!(
+            tok.token,
+            Token::SemiColon
+                | Token::Whitespace(
+                    Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+                )
+        )
+    }) {
+        return Err(invalid());
+    }
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
+    let data_type = parser.parse_data_type().map_err(|_| invalid())?;
+    if matches!(data_type, DataType::Table(_)) || parser.peek_token().token != Token::EOF {
+        return Err(invalid());
     }
     Ok(trimmed)
 }
@@ -677,4 +641,36 @@ pub async fn database_jit_credentials_handler(
             body.get("role").and_then(Value::as_str).unwrap_or("")
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_postgres_column_types_and_rejects_injection() {
+        assert_eq!(
+            validate_sql_column_type("timestamp(3) with time zone").ok(),
+            Some("timestamp(3) with time zone")
+        );
+        assert_eq!(
+            validate_sql_column_type("extensions.vector(1536)").ok(),
+            Some("extensions.vector(1536)")
+        );
+        assert_eq!(
+            validate_sql_column_type("integer[][]").ok(),
+            Some("integer[][]")
+        );
+        assert!(validate_sql_column_type("text); DROP TABLE x; --").is_err());
+        assert!(validate_sql_column_type("text DEFAULT 'x'").is_err());
+        assert!(validate_sql_column_type("text /* comment */").is_err());
+    }
+
+    #[test]
+    fn quote_ident_escapes_double_quotes_and_rejects_nul() {
+        assert_eq!(quote_ident("safe_items").ok().as_deref(), Some("\"safe_items\""));
+        assert_eq!(quote_ident("col\"name").ok().as_deref(), Some("\"col\"\"name\""));
+        assert!(quote_ident("bad\0ident").is_err());
+        assert!(quote_ident("").is_err());
+    }
 }

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { parseEnv } from "node:util";
 
 const MGMT_API = process.env.MANAGEMENT_API_URL || "http://127.0.0.1:9090";
 const MASTER_TOKEN = process.env.EDGE_RUNTIME_MASTER_KEY || process.env.MASTER_TOKEN || "";
@@ -129,31 +130,13 @@ export function stripMaskedSecretValues(env: Record<string, string>): Record<str
   return clean;
 }
 
-function parseEnvFile(content: string): Record<string, string> {
+export function parseEnvFile(content: string): Record<string, string> {
+  const parsed = parseEnv(content);
   const env: Record<string, string> = {};
-  for (const rawLine of content.split("\n")) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-
-    const match = line.match(/^([^#=\s]+)\s*=\s*(.*)$/);
-    if (!match) continue;
-
-    const [, key, rawValue] = match;
-    let value = rawValue.trim();
-
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    } else {
-      const inlineComment = value.match(/\s+#.*$/);
-      if (inlineComment) {
-        value = value.slice(0, inlineComment.index).trimEnd();
-      }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string") {
+      env[key] = value;
     }
-
-    env[key] = value;
   }
   return env;
 }

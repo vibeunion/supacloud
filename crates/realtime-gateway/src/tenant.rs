@@ -467,7 +467,7 @@ impl TenantRegistry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct LiveTenantEnvMaterial {
     publishable_key: Option<String>,
     secret_key: Option<String>,
@@ -506,32 +506,59 @@ fn read_live_tenant_env_material(project_ref: &str) -> LiveTenantEnvMaterial {
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/etc/supabase/tenants"));
-    let Ok(content) = std::fs::read_to_string(dir.join(format!("{project_ref}.env"))) else {
-        return LiveTenantEnvMaterial::default();
-    };
-    let mut out = LiveTenantEnvMaterial::default();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((k, raw_v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let v = raw_v.trim().trim_matches('"').trim_matches('\'');
-        match k.trim() {
-            "SUPABASE_PUBLISHABLE_KEY" if !v.is_empty() => out.publishable_key = Some(v.to_owned()),
-            "SUPABASE_SECRET_KEY" if !v.is_empty() => out.secret_key = Some(v.to_owned()),
-            "SUPABASE_ANON_KEY" if !v.is_empty() => out.anon_key = Some(v.to_owned()),
-            "SUPABASE_SERVICE_ROLE_KEY" if !v.is_empty() => {
-                out.service_role_key = Some(v.to_owned())
-            }
-            "SUPACLOUD_LEGACY_API_KEYS_ENABLED" => {
-                out.legacy_api_keys_enabled = Some(matches!(v, "1" | "true"));
-            }
-            _ => {}
+    let env_path = dir.join(format!("{project_ref}.env"));
+
+    type TenantEnvFingerprint = (Option<std::time::SystemTime>, u64);
+    static TENANT_ENV_CACHE: std::sync::OnceLock<
+        moka::sync::Cache<PathBuf, (Option<TenantEnvFingerprint>, LiveTenantEnvMaterial)>,
+    > = std::sync::OnceLock::new();
+
+    let cache = TENANT_ENV_CACHE.get_or_init(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(1024)
+            .time_to_live(std::time::Duration::from_secs(5))
+            .time_to_idle(std::time::Duration::from_secs(60))
+            .build()
+    });
+
+    let current_fp = std::fs::symlink_metadata(&env_path)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .map(|m| (m.modified().ok(), m.len()));
+
+    if let Some((cached_fp, cached_mat)) = cache.get(&env_path) {
+        if cached_fp == current_fp {
+            return cached_mat;
         }
     }
+
+    let Some(fp) = current_fp else {
+        let empty = LiveTenantEnvMaterial::default();
+        cache.insert(env_path, (None, empty.clone()));
+        return empty;
+    };
+
+    let Ok(content) = std::fs::read_to_string(&env_path) else {
+        return LiveTenantEnvMaterial::default();
+    };
+    let parsed = supacloud_fs_authority::tenant_env::parse_env_content(&content);
+    let non_empty_key = |k: &str| {
+        parsed
+            .get(k)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let out = LiveTenantEnvMaterial {
+        publishable_key: non_empty_key("SUPABASE_PUBLISHABLE_KEY"),
+        secret_key: non_empty_key("SUPABASE_SECRET_KEY"),
+        anon_key: non_empty_key("SUPABASE_ANON_KEY"),
+        service_role_key: non_empty_key("SUPABASE_SERVICE_ROLE_KEY"),
+        legacy_api_keys_enabled: parsed
+            .get("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
+            .map(|v| matches!(v.trim(), "1" | "true")),
+    };
+    cache.insert(env_path, (Some(fp), out.clone()));
     out
 }
 
@@ -637,28 +664,24 @@ fn matches_optional_registered_legacy_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-
-    type HmacSha256 = Hmac<Sha256>;
 
     fn generate_test_jwt(secret: &str, role: &str) -> String {
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(
-            r#"{{"role":"{}","iss":"supabase","exp":{}}}"#,
-            role,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                + 3600
-        ));
-        let signing_input = format!("{}.{}", header, payload);
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(signing_input.as_bytes());
-        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-        format!("{}.{}", signing_input, signature)
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let claims = serde_json::json!({
+            "role": role,
+            "iss": "supabase",
+            "exp": exp,
+        });
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .expect("encode test HS256 JWT")
     }
 
     #[test]
@@ -831,21 +854,23 @@ mod tests {
     }
 
     fn generate_user_jwt(secret: &str, user_id: &str) -> String {
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(
-            r#"{{"role":"authenticated","sub":"{}","iss":"supabase","exp":{}}}"#,
-            user_id,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                + 3600
-        ));
-        let signing_input = format!("{}.{}", header, payload);
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(signing_input.as_bytes());
-        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-        format!("{}.{}", signing_input, signature)
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let claims = serde_json::json!({
+            "role": "authenticated",
+            "sub": user_id,
+            "iss": "supabase",
+            "exp": exp,
+        });
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .expect("encode test user JWT")
     }
 
     #[test]

@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { SupaCloudLanguageServer, type JsonRpcNotification } from "./lsp";
+import { StreamMessageReader, StreamMessageWriter, type Message } from "vscode-jsonrpc/node";
+import { SupaCloudLanguageServer, connectStdioJsonRpcSession, encodeLspFrame, type JsonRpcNotification } from "./lsp";
 import type { ApplicationGraph } from "./types";
 
 test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction, and executes guarded fixes", async () => {
@@ -354,5 +356,64 @@ test("SupaCloudLanguageServer analyzes unsaved TypeScript buffers directly in me
   } finally {
     await server.handleMessage({ id: 99, method: "shutdown" });
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("connectStdioJsonRpcSession serializes async messages over vscode-jsonrpc streams and cancels queued requests with -32800", async () => {
+  const clientToServer = new PassThrough();
+  const serverToClient = new PassThrough();
+  const executedIds: Array<string | number> = [];
+
+  const session = connectStdioJsonRpcSession({
+    readable: clientToServer,
+    writable: serverToClient,
+    handleMessage: async (msg) => {
+      if (msg.id !== undefined) executedIds.push(msg.id);
+      if (msg.method === "slow") {
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      if (msg.id === undefined) return null;
+      return {
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { method: msg.method, ok: true },
+      };
+    },
+  });
+
+  const clientWriter = new StreamMessageWriter(clientToServer, "utf-8");
+  const clientReader = new StreamMessageReader(serverToClient, "utf-8");
+  const received: Array<Record<string, unknown>> = [];
+  let resolveAll!: () => void;
+  const done = new Promise<void>((res) => {
+    resolveAll = res;
+  });
+
+  clientReader.listen((msg: Message) => {
+    received.push(msg as unknown as Record<string, unknown>);
+    if (received.length === 3) resolveAll();
+  });
+
+  try {
+    // Frame compatibility check with encodeLspFrame + StreamMessageWriter
+    expect(encodeLspFrame({ jsonrpc: "2.0", method: "initialized" }).toString("utf8")).toContain("Content-Length:");
+
+    await clientWriter.write({ jsonrpc: "2.0", id: 1, method: "slow" } as unknown as Message);
+    await clientWriter.write({ jsonrpc: "2.0", id: 2, method: "staleHover" } as unknown as Message);
+    await clientWriter.write({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id: 2 } } as unknown as Message);
+    await clientWriter.write({ jsonrpc: "2.0", id: 3, method: "fast" } as unknown as Message);
+
+    await done;
+
+    // Request 2 was cancelled while Request 1 was in flight, so handleMessage never executed Request 2
+    expect(executedIds).toEqual([1, 3]);
+    expect(received.map((r) => r["id"])).toEqual([1, 2, 3]);
+    expect(received[0]?.["result"]).toEqual({ method: "slow", ok: true });
+    expect((received[1]?.["error"] as { code?: number })?.code).toBe(-32800);
+    expect(received[2]?.["result"]).toEqual({ method: "fast", ok: true });
+  } finally {
+    clientReader.dispose();
+    clientWriter.dispose();
+    session.dispose();
   }
 });

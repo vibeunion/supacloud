@@ -5,52 +5,10 @@ use sha2::{Digest, Sha256};
 static ENSURED_S3_BUCKETS: OnceLock<DashMap<String, ()>> = OnceLock::new();
 
 pub(crate) fn parse_postrust_conf_db_uri(content: &str) -> Option<String> {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((k, raw_v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if k.trim() != "db-uri" {
-            continue;
-        }
-        let v = raw_v.trim();
-        let unquoted = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-            let inner = &v[1..v.len() - 1];
-            let mut out = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(ch) = chars.next() {
-                if ch == '\\' {
-                    match chars.next() {
-                        Some('n') => out.push('\n'),
-                        Some('t') => out.push('\t'),
-                        Some('r') => out.push('\r'),
-                        Some('"') => out.push('"'),
-                        Some('\\') => out.push('\\'),
-                        Some(other) => {
-                            out.push('\\');
-                            out.push(other);
-                        }
-                        None => out.push('\\'),
-                    }
-                } else {
-                    out.push(ch);
-                }
-            }
-            out
-        } else if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
-            v[1..v.len() - 1].to_owned()
-        } else {
-            v.to_owned()
-        };
-        let clean = unquoted.trim();
-        if !clean.is_empty() {
-            return Some(clean.to_owned());
-        }
-    }
-    None
+    supacloud_fs_authority::tenant_env::parse_env_content(content)
+        .remove("db-uri")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 pub(crate) fn extract_tenant_storage_db_dsn(

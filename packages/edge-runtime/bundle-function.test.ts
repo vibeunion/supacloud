@@ -2,7 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeBundleFunction, parseBundleFunctionArgs } from "./bundle-function";
+import {
+  assertZeroEvalBundledFunction,
+  executeBundleFunction,
+  parseBundleFunctionArgs,
+} from "./bundle-function";
 import { parseEdgeRuntimeCli } from "./cli";
 
 const tempDirs: string[] = [];
@@ -22,9 +26,11 @@ describe("edge-runtime bundle-function subcommand", () => {
     writeFileSync(
       entry,
       [
+        "// Migrated from Deno.serve to standard WinterCG Fetch",
         "const helper = (name: string): string => `hello:${name}:${process.env.NODE_ENV ?? 'unset'}`;",
         "export default {",
         "  async fetch(req: Request): Promise<Response> {",
+        "    setTimeout(() => {}, 10);",
         "    return new Response(helper(new URL(req.url).pathname));",
         "  },",
         "};",
@@ -99,5 +105,81 @@ describe("edge-runtime bundle-function subcommand", () => {
       "--legacy-allow-eval",
     ]);
     expect(parsedLegacy.ok).toBe(false);
+  });
+
+  test("acorn AST verifier rejects regex-after-paren eval bypass, string timers, computed global eval/Function, and function constructor escapes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-edge-ast-zero-eval-"));
+    tempDirs.push(dir);
+
+    const forbiddenSnippets: Array<{ name: string; source: string; expected: RegExp }> = [
+      {
+        name: "regex-paren-eval",
+        source:
+          'export default { fetch(req: Request) { const x = req.url.length > 0; const payload = "1+1"; if (x) /"/; const out = eval(payload); /"/; return new Response(String(out)); } };',
+        expected: /eval/,
+      },
+      {
+        name: "string-settimeout",
+        source:
+          'export default { fetch() { setTimeout("1+1", 0); return new Response("ok"); } };',
+        expected: /eval/,
+      },
+      {
+        name: "window-computed-eval",
+        source:
+          'export default { fetch() { const out = (window as unknown as Record<string, (s: string) => unknown>)["eval"]("1"); return new Response(String(out)); } };',
+        expected: /eval/,
+      },
+      {
+        name: "async-constructor",
+        source:
+          'export default { fetch() { const fn = (async () => {}).constructor("return 1"); return new Response(String(fn)); } };',
+        expected: /Function/,
+      },
+      {
+        name: "generator-constructor",
+        source:
+          'export default { fetch() { const fn = (function* () {}).constructor("yield 1"); return new Response(String(fn)); } };',
+        expected: /Function/,
+      },
+      {
+        name: "reflect-construct-function",
+        source:
+          'export default { fetch() { const fn = Reflect.construct(Function, ["return 1"]); return new Response(String(fn())); } };',
+        expected: /Function/,
+      },
+    ];
+
+    for (const item of forbiddenSnippets) {
+      const entry = join(dir, `${item.name}.ts`);
+      writeFileSync(entry, item.source, "utf8");
+      await expect(
+        executeBundleFunction({
+          entrypoint: entry,
+          outdir: join(dir, `out-${item.name}`),
+          minify: false,
+          externals: [],
+        }),
+      ).rejects.toThrow(item.expected);
+    }
+
+    await expect(
+      assertZeroEvalBundledFunction('export function run(x, payload) { if (x) /"/; eval(payload); /"/; }'),
+    ).rejects.toThrow(/eval/);
+    await expect(
+      assertZeroEvalBundledFunction('setTimeout("1+1", 0);'),
+    ).rejects.toThrow(/eval/);
+    await expect(
+      assertZeroEvalBundledFunction('window["eval"]("1");'),
+    ).rejects.toThrow(/eval/);
+    await expect(
+      assertZeroEvalBundledFunction('import("node:fs");'),
+    ).rejects.toThrow(/dynamic import/);
+    await expect(
+      assertZeroEvalBundledFunction('import vm from "node:vm"; export default vm;'),
+    ).rejects.toThrow(/vm or native addon/);
+    await expect(
+      assertZeroEvalBundledFunction('export const adapter = ElysiaAdapter;'),
+    ).rejects.toThrow(/ElysiaAdapter/);
   });
 });

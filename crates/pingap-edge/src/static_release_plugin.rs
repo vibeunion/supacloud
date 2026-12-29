@@ -309,27 +309,27 @@ fn sanitize_rel_path(raw: &str) -> Result<String, ()> {
 
 fn percent_decode_path(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
                 return Err(());
             }
-            let hi = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
-            let lo = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
-            let decoded = ((hi << 4) | lo) as u8;
-            if decoded == 0 {
-                return Err(());
-            }
-            out.push(decoded);
             i += 3;
         } else {
-            out.push(bytes[i]);
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| ())
+    let decoded = percent_encoding::percent_decode_str(input)
+        .decode_utf8()
+        .map_err(|_| ())?;
+    if decoded.contains('\0') {
+        return Err(());
+    }
+    Ok(decoded.into_owned())
 }
 
 fn read_confined_file(build_dir: &Dir, rel_path: &str, head_only: bool) -> Option<(Bytes, u64)> {

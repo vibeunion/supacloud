@@ -43,4 +43,34 @@ describe("Admin global options", () => {
         expect(normalizeEnvironmentName("TEST_US-1")).toBe("test_us-1");
         expect(() => normalizeEnvironmentName("../production")).toThrow("must match");
     });
+
+    test("preserves original environmentName casing, unknown subcommand flags, and tokens after -- delimiter", () => {
+        const parsed = parseGlobalAdminOptions([
+            "ssh",
+            "--env",
+            "Prod-US_1",
+            "exec",
+            "--json",
+            "--filter=a=b",
+            "--",
+            "--env",
+            "remote-env-not-global",
+            "--confirm-production=ignored",
+        ]);
+        expect(parsed).toEqual({
+            environmentName: "Prod-US_1",
+            args: [
+                "ssh",
+                "exec",
+                "--json",
+                "--filter=a=b",
+                "--",
+                "--env",
+                "remote-env-not-global",
+                "--confirm-production=ignored",
+            ],
+        });
+        expect(() => parseGlobalAdminOptions(["--env", "--json"])).toThrow("--env requires a value");
+        expect(() => parseGlobalAdminOptions(["-e="])).toThrow("-e requires a value");
+    });
 });

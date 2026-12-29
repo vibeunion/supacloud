@@ -1,25 +1,25 @@
 use super::routes::*;
 use super::*;
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
 pub(super) struct UploadPart {
     pub(super) filename: Option<String>,
     pub(super) content: Vec<u8>,
+}
+
+fn poll_ready_in_memory<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let mut pinned = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
+    match pinned.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(out) => Some(out),
+        std::task::Poll::Pending => None,
+    }
 }
 
 pub(super) fn parse_multipart_upload(
     content_type: &str,
     body: &[u8],
 ) -> Result<BTreeMap<String, UploadPart>, Response> {
-    let lower = content_type.to_ascii_lowercase();
+    let lower = content_type.trim_start().to_ascii_lowercase();
     if !lower.starts_with("multipart/form-data") {
         return Err(app_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -27,125 +27,48 @@ pub(super) fn parse_multipart_upload(
             "Application release upload requires multipart/form-data",
         ));
     }
-    let boundary = content_type
-        .split(';')
-        .skip(1)
-        .find_map(|part| {
-            let part = part.trim();
-            if part
-                .get(..9)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("boundary="))
-            {
-                let value = part[9..].trim().trim_matches('"');
-                if !value.is_empty() && value.len() <= 200 {
-                    return Some(value.to_owned());
-                }
-            }
-            None
-        })
-        .ok_or_else(|| {
-            app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            )
-        })?;
-    let delimiter = format!("--{boundary}");
-    let delimiter_bytes = delimiter.as_bytes();
-    let mut cursor = find_subslice(body, delimiter_bytes).ok_or_else(|| {
+    let invalid = || {
         app_error(
             StatusCode::BAD_REQUEST,
             "APPLICATION_RELEASE_UPLOAD_INVALID",
             "Invalid application release upload",
         )
-    })?;
-    cursor += delimiter_bytes.len();
+    };
+    let boundary = multer::parse_boundary(content_type)
+        .ok()
+        .filter(|b| !b.is_empty() && b.len() <= 200)
+        .ok_or_else(invalid)?;
+    let stream = futures_util::stream::once(std::future::ready(
+        Ok::<bytes::Bytes, std::convert::Infallible>(bytes::Bytes::copy_from_slice(body)),
+    ));
+    let mut multipart = multer::Multipart::new(stream, boundary);
     let mut parts = BTreeMap::new();
+    let mut saw_part = false;
     loop {
-        if body.get(cursor..cursor + 2) == Some(b"--") {
+        let next_field = poll_ready_in_memory(multipart.next_field())
+            .ok_or_else(invalid)?
+            .map_err(|_| invalid())?;
+        let Some(field) = next_field else {
             break;
-        }
-        if body.get(cursor..cursor + 2) != Some(b"\r\n") {
-            return Err(app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            ));
-        }
-        cursor += 2;
-        let separator = format!("\r\n{delimiter}");
-        let next = find_subslice(&body[cursor..], separator.as_bytes())
-            .map(|offset| cursor + offset)
-            .ok_or_else(|| {
-                app_error(
-                    StatusCode::BAD_REQUEST,
-                    "APPLICATION_RELEASE_UPLOAD_INVALID",
-                    "Invalid application release upload",
-                )
-            })?;
-        let part = &body[cursor..next];
-        let header_end = find_subslice(part, b"\r\n\r\n").ok_or_else(|| {
-            app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            )
-        })?;
-        let header_text = std::str::from_utf8(&part[..header_end]).map_err(|_| {
-            app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            )
-        })?;
-        let mut name: Option<String> = None;
-        let mut filename: Option<String> = None;
-        for line in header_text.split("\r\n") {
-            let Some((header_name, header_value)) = line.split_once(':') else {
-                continue;
-            };
-            if !header_name
-                .trim()
-                .eq_ignore_ascii_case("content-disposition")
-            {
-                continue;
-            }
-            for attribute in header_value.split(';').skip(1) {
-                let attribute = attribute.trim();
-                let Some((key, value)) = attribute.split_once('=') else {
-                    continue;
-                };
-                let key = key.trim();
-                let value = value.trim().trim_matches('"');
-                if key.eq_ignore_ascii_case("name") {
-                    name = Some(value.to_owned());
-                } else if key.eq_ignore_ascii_case("filename") {
-                    filename = Some(value.to_owned());
-                }
-            }
-        }
-        let Some(name) = name else {
-            return Err(app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            ));
         };
+        saw_part = true;
+        let name = field
+            .name()
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(invalid)?;
         if parts.contains_key(&name) {
-            return Err(app_error(
-                StatusCode::BAD_REQUEST,
-                "APPLICATION_RELEASE_UPLOAD_INVALID",
-                "Invalid application release upload",
-            ));
+            return Err(invalid());
         }
-        parts.insert(
-            name,
-            UploadPart {
-                filename,
-                content: part[header_end + 4..].to_vec(),
-            },
-        );
-        cursor = next + 2 + delimiter_bytes.len();
+        let filename = field.file_name().map(str::to_owned);
+        let content = poll_ready_in_memory(field.bytes())
+            .ok_or_else(invalid)?
+            .map_err(|_| invalid())?
+            .to_vec();
+        parts.insert(name, UploadPart { filename, content });
+    }
+    if !saw_part && !body.is_empty() && !body.windows(2).any(|w| w == b"--") {
+        return Err(invalid());
     }
     Ok(parts)
 }

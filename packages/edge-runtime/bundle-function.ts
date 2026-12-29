@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import * as acorn from "acorn";
+import { init as initEsModuleLexer, parse as parseEsModule } from "es-module-lexer";
 
 export type BundleFunctionCliOptions = {
   entrypoint: string;
@@ -17,237 +19,419 @@ export type BundleFunctionReceipt = {
   zeroEvalVerified: true;
 };
 
-const REMOVED_DENO_API_PATTERN = /\bDeno\s*\.\s*(?:serve|env|readTextFile|writeTextFile|openKv|connect)\b/;
-
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  "return",
-  "throw",
-  "case",
-  "delete",
-  "void",
-  "typeof",
-  "instanceof",
-  "in",
-  "of",
-  "new",
-  "yield",
-  "await",
-  "else",
-  "do",
+const REMOVED_DENO_APIS = new Set([
+  "serve",
+  "env",
+  "readTextFile",
+  "writeTextFile",
+  "openKv",
+  "connect",
 ]);
 
-function tryConsumeRegexLiteralEnd(source: string, slashIndex: number): number | null {
-  const len = source.length;
-  let j = slashIndex + 1;
-  let inCharClass = false;
-  while (j < len) {
-    const rc = source[j]!;
-    if (rc === "\n" || rc === "\r") return null;
-    if (rc === "\\") {
-      if (j + 1 >= len || source[j + 1] === "\n" || source[j + 1] === "\r") return null;
-      j += 2;
+const GLOBAL_OBJECT_NAMES = new Set(["globalThis", "window", "self", "global"]);
+
+const FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES = new Set([
+  "AsyncFunction",
+  "GeneratorFunction",
+  "AsyncGeneratorFunction",
+]);
+
+const VM_SPECIFIER_PATTERN = /^(?:node:)?vm(?:\/promises)?$/u;
+const NATIVE_ADDON_SPECIFIER_PATTERN = /\.node(?:[?#].*)?$/iu;
+
+function isForbiddenVmOrAddonSpecifier(specifier: string): boolean {
+  return (
+    VM_SPECIFIER_PATTERN.test(specifier)
+    || specifier === "bun:ffi"
+    || NATIVE_ADDON_SPECIFIER_PATTERN.test(specifier)
+  );
+}
+
+function isAstNode(value: unknown): value is acorn.Node {
+  return (
+    typeof value === "object"
+    && value !== null
+    && "type" in value
+    && typeof (value as { type: unknown }).type === "string"
+    && "start" in value
+    && typeof (value as { start: unknown }).start === "number"
+  );
+}
+
+function walkAst(
+  root: acorn.Node,
+  visitor: (node: acorn.Node, parent: acorn.Node | null, parentProp: string | null) => void,
+): void {
+  const visit = (
+    node: acorn.Node,
+    parent: acorn.Node | null,
+    parentProp: string | null,
+  ): void => {
+    visitor(node, parent, parentProp);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc" || key === "range") {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (isAstNode(item)) {
+            visit(item, node, key);
+          }
+        }
+      } else if (isAstNode(value)) {
+        visit(value, node, key);
+      }
+    }
+  };
+  visit(root, null, null);
+}
+
+function unwrapTarget(node: acorn.Node): acorn.Node {
+  let current = node;
+  while (true) {
+    if (current.type === "ChainExpression") {
+      current = (current as acorn.ChainExpression).expression;
       continue;
     }
-    if (rc === "[") {
-      inCharClass = true;
-      j += 1;
+    if (current.type === "SequenceExpression") {
+      const expressions = (current as acorn.SequenceExpression).expressions;
+      const last = expressions[expressions.length - 1];
+      if (last) {
+        current = last;
+        continue;
+      }
+    }
+    if (current.type === "ParenthesizedExpression") {
+      current = (current as acorn.ParenthesizedExpression).expression;
       continue;
     }
-    if (rc === "]") {
-      inCharClass = false;
-      j += 1;
-      continue;
+    return current;
+  }
+}
+
+function staticStringValue(node: acorn.Node): string | null {
+  const target = unwrapTarget(node);
+  if (target.type === "Literal") {
+    const literal = target as acorn.Literal;
+    return typeof literal.value === "string" ? literal.value : null;
+  }
+  if (target.type === "TemplateLiteral") {
+    const tpl = target as acorn.TemplateLiteral;
+    if (tpl.expressions.length === 0 && tpl.quasis.length === 1) {
+      const quasi = tpl.quasis[0];
+      return quasi ? (quasi.value.cooked ?? quasi.value.raw) : null;
     }
-    if (rc === "/" && !inCharClass) {
-      let end = j + 1;
-      while (end < len && /[A-Za-z]/u.test(source[end]!)) end += 1;
-      return end;
-    }
-    j += 1;
   }
   return null;
 }
 
-function stripCommentsAndStringLiterals(source: string): string {
-  const out: string[] = [];
-  const len = source.length;
-  let i = 0;
-  const templateBraceDepthStack: number[] = [];
-  let braceDepth = 0;
-  let prevToken = "";
-  let prevWord = "";
-
-  const canStartRegex = (): boolean => {
-    if (prevToken === "") return true;
-    if (prevWord !== "") return REGEX_PRECEDING_KEYWORDS.has(prevWord);
-    if (prevToken === "++" || prevToken === "--") return false;
-    return "([{:;,=?!&|^~<>+-*%".includes(prevToken);
-  };
-
-  const resumeTemplateTail = (): void => {
-    out.push("`\"\"`");
-    while (i < len) {
-      const tc = source[i]!;
-      if (tc === "\\") {
-        i += 2;
-        continue;
-      }
-      if (tc === "`") {
-        prevToken = "`";
-        prevWord = "";
-        i += 1;
-        return;
-      }
-      if (tc === "$" && source[i + 1] === "{") {
-        templateBraceDepthStack.push(braceDepth);
-        out.push("+(");
-        prevToken = "(";
-        prevWord = "";
-        i += 2;
-        return;
-      }
-      i += 1;
-    }
-  };
-
-  while (i < len) {
-    const ch = source[i]!;
-    const next = i + 1 < len ? source[i + 1]! : "";
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && source[i] !== "\n" && source[i] !== "\r") i += 1;
-      out.push(" ");
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
-        if (source[i] === "\n") out.push("\n");
-        i += 1;
-      }
-      i += 2;
-      out.push(" ");
-      continue;
-    }
-    if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
-      const regexEnd = tryConsumeRegexLiteralEnd(source, i);
-      if (regexEnd !== null) {
-        out.push("/ /");
-        prevToken = "/";
-        prevWord = "";
-        i = regexEnd;
-        continue;
-      }
-    }
-    if (ch === "'" || ch === "\"") {
-      const quote = ch;
-      out.push(`${quote}${quote}`);
-      i += 1;
-      while (i < len) {
-        const sc = source[i]!;
-        if (sc === "\\") {
-          i += 2;
-          continue;
-        }
-        i += 1;
-        if (sc === quote) break;
-      }
-      prevToken = quote;
-      prevWord = "";
-      continue;
-    }
-    if (ch === "`") {
-      i += 1;
-      resumeTemplateTail();
-      continue;
-    }
-    if (ch === "{") {
-      braceDepth += 1;
-      out.push("{");
-      prevToken = "{";
-      prevWord = "";
-      i += 1;
-      continue;
-    }
-    if (ch === "}") {
-      if (
-        templateBraceDepthStack.length > 0
-        && templateBraceDepthStack[templateBraceDepthStack.length - 1] === braceDepth
-      ) {
-        templateBraceDepthStack.pop();
-        out.push(")+");
-        i += 1;
-        resumeTemplateTail();
-        continue;
-      }
-      if (braceDepth > 0) braceDepth -= 1;
-      out.push("}");
-      prevToken = "}";
-      prevWord = "";
-      i += 1;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      out.push(ch);
-      i += 1;
-      continue;
-    }
-    if (/[A-Za-z_$]/u.test(ch)) {
-      const start = i;
-      i += 1;
-      while (i < len && /[A-Za-z0-9_$]/u.test(source[i]!)) i += 1;
-      const word = source.slice(start, i);
-      out.push(word);
-      prevToken = "id";
-      prevWord = word;
-      continue;
-    }
-    if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
-      const op = `${ch}${next}`;
-      out.push(op);
-      prevToken = op;
-      prevWord = "";
-      i += 2;
-      continue;
-    }
-    out.push(ch);
-    prevToken = ch;
-    prevWord = "";
-    i += 1;
+function staticMemberName(member: acorn.MemberExpression): string | null {
+  if (!member.computed) {
+    return member.property.type === "Identifier" ? member.property.name : null;
   }
-  return out.join("");
+  return staticStringValue(member.property);
 }
 
-function assertZeroEvalBundledFunction(code: string): void {
-  const executable = stripCommentsAndStringLiterals(code);
-  if (/\bimport\s*\(/u.test(executable)) {
-    throw new Error("Function bundle contains a dynamic import(...) unsupported under zero-eval policy");
+function isGlobalObject(node: acorn.Node): boolean {
+  const target = unwrapTarget(node);
+  if (target.type === "Identifier") {
+    return GLOBAL_OBJECT_NAMES.has((target as acorn.Identifier).name);
+  }
+  if (target.type === "MemberExpression") {
+    const member = target as acorn.MemberExpression;
+    const prop = staticMemberName(member);
+    return prop !== null && GLOBAL_OBJECT_NAMES.has(prop) && isGlobalObject(member.object);
+  }
+  return false;
+}
+
+function isReferenceIdentifier(
+  _node: acorn.Identifier,
+  parent: acorn.Node | null,
+  parentProp: string | null,
+): boolean {
+  if (!parent) return true;
+  if (
+    parent.type === "MemberExpression"
+    && !(parent as acorn.MemberExpression).computed
+    && parentProp === "property"
+  ) {
+    return false;
   }
   if (
-    /\bnew\s+Function\s*\(/u.test(executable)
-    || /(?<![.\w$])Function\s*\(/u.test(executable)
-    || /\bglobalThis\s*\.\s*Function\s*\(/u.test(executable)
+    (parent.type === "Property"
+      || parent.type === "MethodDefinition"
+      || parent.type === "PropertyDefinition")
+    && !(parent as { computed?: boolean }).computed
+    && parentProp === "key"
   ) {
-    throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+    return false;
   }
   if (
-    /(?<![.\w$])eval\s*\(/u.test(executable)
-    || /\(\s*0\s*,\s*eval\s*\)\s*\(/u.test(executable)
-    || /\bglobalThis\s*\.\s*eval\s*\(/u.test(executable)
+    (parent.type === "LabeledStatement"
+      || parent.type === "BreakStatement"
+      || parent.type === "ContinueStatement")
+    && parentProp === "label"
   ) {
-    throw new Error("Function bundle contains direct or indirect eval(...) forbidden under zero-eval policy");
+    return false;
   }
-  if (
-    /\bfrom\s*["'](?:node:)?vm["']/u.test(executable)
-    || /\bfrom\s*["']bun:ffi["']/u.test(executable)
-    || /\bprocess\s*\.\s*dlopen\s*\(/u.test(executable)
-  ) {
-    throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
+  if (parent.type === "ImportSpecifier" && parentProp === "imported") {
+    return false;
   }
-  const elysiaMarker = new RegExp("\\bElysia" + "Adapter\\b", "u");
-  if (elysiaMarker.test(executable)) {
-    throw new Error("Function bundle retains runtime ElysiaAdapter code forbidden under zero-eval policy");
+  if (parent.type === "ExportSpecifier" && parentProp === "exported") {
+    return false;
   }
+  if (parent.type === "MetaProperty") {
+    return false;
+  }
+  return true;
+}
+
+function isReflectObject(node: acorn.Node): boolean {
+  const target = unwrapTarget(node);
+  if (target.type === "Identifier") {
+    return (target as acorn.Identifier).name === "Reflect";
+  }
+  if (target.type === "MemberExpression") {
+    const member = target as acorn.MemberExpression;
+    return isGlobalObject(member.object) && staticMemberName(member) === "Reflect";
+  }
+  return false;
+}
+
+function isReflectMethod(callee: acorn.Node, method: string): boolean {
+  if (callee.type !== "MemberExpression") return false;
+  const member = callee as acorn.MemberExpression;
+  return isReflectObject(member.object) && staticMemberName(member) === method;
+}
+
+function isRequireCallee(callee: acorn.Node): boolean {
+  if (callee.type === "Identifier") {
+    const name = (callee as acorn.Identifier).name;
+    return name === "require" || name === "__require";
+  }
+  if (callee.type === "MemberExpression") {
+    const member = callee as acorn.MemberExpression;
+    if (staticMemberName(member) !== "require") return false;
+    const obj = unwrapTarget(member.object);
+    if (obj.type === "MetaProperty") {
+      const meta = obj as acorn.MetaProperty;
+      return meta.meta.name === "import" && meta.property.name === "meta";
+    }
+    return isGlobalObject(obj);
+  }
+  return false;
+}
+
+function isStringOrTemplateCodeArgument(arg: acorn.Node | undefined): boolean {
+  if (!arg || arg.type === "SpreadElement") return false;
+  const target = unwrapTarget(arg);
+  if (target.type === "Literal") {
+    return typeof (target as acorn.Literal).value === "string";
+  }
+  return target.type === "TemplateLiteral";
+}
+
+function hasRemovedDenoApiInRawSource(rawSource: string): boolean {
+  let jsSource = rawSource;
+  try {
+    jsSource = new Bun.Transpiler({ loader: "tsx" }).transformSync(rawSource);
+  } catch {
+    return /\bDeno\s*\.\s*(?:serve|env|readTextFile|writeTextFile|openKv|connect)\b/u.test(rawSource);
+  }
+  try {
+    const ast = acorn.parse(jsSource, { ecmaVersion: "latest", sourceType: "module" });
+    let found = false;
+    walkAst(ast, (node) => {
+      if (found || node.type !== "MemberExpression") return;
+      const member = node as acorn.MemberExpression;
+      const prop = staticMemberName(member);
+      if (!prop || !REMOVED_DENO_APIS.has(prop)) return;
+      const obj = unwrapTarget(member.object);
+      if (
+        (obj.type === "Identifier" && (obj as acorn.Identifier).name === "Deno")
+        || (obj.type === "MemberExpression"
+          && isGlobalObject((obj as acorn.MemberExpression).object)
+          && staticMemberName(obj as acorn.MemberExpression) === "Deno")
+      ) {
+        found = true;
+      }
+    });
+    return found;
+  } catch {
+    return /\bDeno\s*\.\s*(?:serve|env|readTextFile|writeTextFile|openKv|connect)\b/u.test(jsSource);
+  }
+}
+
+export async function assertZeroEvalBundledFunction(code: string): Promise<void> {
+  await initEsModuleLexer();
+  const [imports] = parseEsModule(code);
+  for (const imported of imports) {
+    if (imported.type === "dynamic") {
+      throw new Error("Function bundle contains a dynamic import(...) unsupported under zero-eval policy");
+    }
+    if (typeof imported.specifier === "string" && isForbiddenVmOrAddonSpecifier(imported.specifier)) {
+      throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
+    }
+  }
+
+  const ast = acorn.parse(code, { ecmaVersion: "latest", sourceType: "module" });
+  const functionAliases = new Set<string>();
+
+  walkAst(ast, (node) => {
+    if (node.type === "VariableDeclarator") {
+      const decl = node as acorn.VariableDeclarator;
+      if (decl.id.type === "Identifier" && decl.init) {
+        const initTarget = unwrapTarget(decl.init);
+        if (initTarget.type === "Identifier" && (initTarget as acorn.Identifier).name === "Function") {
+          functionAliases.add(decl.id.name);
+        }
+      }
+    } else if (node.type === "AssignmentExpression") {
+      const assign = node as acorn.AssignmentExpression;
+      if (assign.left.type === "Identifier") {
+        const rightTarget = unwrapTarget(assign.right);
+        if (rightTarget.type === "Identifier" && (rightTarget as acorn.Identifier).name === "Function") {
+          functionAliases.add(assign.left.name);
+        }
+      }
+    }
+  });
+
+  const isFunctionConstructorNode = (candidate: acorn.Node | undefined): boolean => {
+    if (!candidate || candidate.type === "SpreadElement") return false;
+    const target = unwrapTarget(candidate);
+    if (target.type === "Identifier") {
+      const name = (target as acorn.Identifier).name;
+      return (
+        name === "Function"
+        || functionAliases.has(name)
+        || FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES.has(name)
+      );
+    }
+    if (target.type === "MemberExpression") {
+      const member = target as acorn.MemberExpression;
+      const prop = staticMemberName(member);
+      if (isGlobalObject(member.object) && prop !== null) {
+        return prop === "Function" || FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES.has(prop);
+      }
+    }
+    return false;
+  };
+
+  walkAst(ast, (node, parent, parentProp) => {
+    if (node.type === "ImportExpression") {
+      throw new Error("Function bundle contains a dynamic import(...) unsupported under zero-eval policy");
+    }
+
+    if (
+      node.type === "ImportDeclaration"
+      || node.type === "ExportNamedDeclaration"
+      || node.type === "ExportAllDeclaration"
+    ) {
+      const source = (node as { source?: acorn.Literal | null }).source;
+      if (source && typeof source.value === "string" && isForbiddenVmOrAddonSpecifier(source.value)) {
+        throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
+      }
+    }
+
+    if (node.type === "Identifier") {
+      const ident = node as acorn.Identifier;
+      if (ident.name === "ElysiaAdapter") {
+        throw new Error("Function bundle retains runtime ElysiaAdapter code forbidden under zero-eval policy");
+      }
+      if (isReferenceIdentifier(ident, parent, parentProp)) {
+        if (ident.name === "eval") {
+          throw new Error("Function bundle contains direct or indirect eval(...) forbidden under zero-eval policy");
+        }
+        if (FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES.has(ident.name)) {
+          throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+        }
+      } else if (
+        parent?.type === "VariableDeclarator"
+        && parentProp === "id"
+        && FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES.has(ident.name)
+      ) {
+        throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+      }
+      return;
+    }
+
+    if (node.type === "MemberExpression") {
+      const member = node as acorn.MemberExpression;
+      const prop = staticMemberName(member);
+      const obj = unwrapTarget(member.object);
+
+      if (isGlobalObject(obj)) {
+        if (prop === "eval") {
+          throw new Error("Function bundle contains direct or indirect eval(...) forbidden under zero-eval policy");
+        }
+        if (prop === "Function" || (prop !== null && FORBIDDEN_FUNCTION_CONSTRUCTOR_NAMES.has(prop))) {
+          throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+        }
+      }
+
+      if (prop === "constructor") {
+        if (obj.type === "FunctionExpression" || obj.type === "ArrowFunctionExpression") {
+          throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+        }
+        if (obj.type === "MemberExpression") {
+          const innerMember = obj as acorn.MemberExpression;
+          if (staticMemberName(innerMember) === "prototype" && isFunctionConstructorNode(innerMember.object)) {
+            throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+          }
+        }
+      }
+      return;
+    }
+
+    if (node.type === "NewExpression" || node.type === "CallExpression") {
+      const callOrNew = node as acorn.CallExpression | acorn.NewExpression;
+      const callee = unwrapTarget(callOrNew.callee);
+
+      if (isFunctionConstructorNode(callee)) {
+        throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+      }
+
+      if (isReflectMethod(callee, "construct") || isReflectMethod(callee, "apply")) {
+        if (isFunctionConstructorNode(callOrNew.arguments[0])) {
+          throw new Error("Function bundle contains dynamic Function(...) code generation forbidden under zero-eval policy");
+        }
+      }
+
+      if (node.type === "CallExpression") {
+        const isTimerCall =
+          (callee.type === "Identifier"
+            && ((callee as acorn.Identifier).name === "setTimeout"
+              || (callee as acorn.Identifier).name === "setInterval"))
+          || (callee.type === "MemberExpression"
+            && isGlobalObject((callee as acorn.MemberExpression).object)
+            && (staticMemberName(callee as acorn.MemberExpression) === "setTimeout"
+              || staticMemberName(callee as acorn.MemberExpression) === "setInterval"));
+
+        if (isTimerCall && isStringOrTemplateCodeArgument(callOrNew.arguments[0])) {
+          throw new Error("Function bundle contains direct or indirect eval(...) forbidden under zero-eval policy");
+        }
+
+        if (isRequireCallee(callee)) {
+          const arg0 = callOrNew.arguments[0];
+          const spec = arg0 && arg0.type !== "SpreadElement" ? staticStringValue(arg0) : null;
+          if (spec !== null && isForbiddenVmOrAddonSpecifier(spec)) {
+            throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
+          }
+        }
+
+        const isDlopenCall =
+          (callee.type === "Identifier" && (callee as acorn.Identifier).name === "dlopen")
+          || (callee.type === "MemberExpression"
+            && staticMemberName(callee as acorn.MemberExpression) === "dlopen");
+
+        if (isDlopenCall) {
+          throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
+        }
+      }
+    }
+  });
 }
 
 export function parseBundleFunctionArgs(
@@ -324,7 +508,7 @@ export async function executeBundleFunction(
   if (rawSource.trim().length < 10) {
     throw new Error("Function code is too short to be valid");
   }
-  if (REMOVED_DENO_API_PATTERN.test(rawSource)) {
+  if (hasRemovedDenoApiInRawSource(rawSource)) {
     throw new Error("Deno.* runtime globals are not supported; use standard WinterCG Fetch or @supacloud/host");
   }
 
@@ -367,7 +551,7 @@ export async function executeBundleFunction(
     /\b(?:var|let|const)\s+__require\s*=\s*import\.meta\.require\s*;/gu,
     "var __require = undefined;",
   );
-  assertZeroEvalBundledFunction(code);
+  await assertZeroEvalBundledFunction(code);
   const artifactPath = join(options.outdir, "index.js");
   writeFileSync(artifactPath, code, "utf8");
   const bytes = Buffer.byteLength(code, "utf8");

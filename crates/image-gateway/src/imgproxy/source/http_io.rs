@@ -33,32 +33,34 @@ pub(super) enum ObjectStoreCacheKey {
     },
 }
 
-#[derive(Default)]
 pub struct ObjectStoreCache {
-    entries: RwLock<HashMap<ObjectStoreCacheKey, Arc<dyn ObjectStore>>>,
+    entries: moka::sync::Cache<ObjectStoreCacheKey, Arc<dyn ObjectStore>>,
+}
+
+impl Default for ObjectStoreCache {
+    fn default() -> Self {
+        Self {
+            entries: moka::sync::Cache::builder()
+                .max_capacity(MAX_OBJECT_STORE_CACHE_ENTRIES as u64)
+                .time_to_idle(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(3600))
+                .build(),
+        }
+    }
 }
 
 impl ObjectStoreCache {
     pub(super) fn get(&self, key: &ObjectStoreCacheKey) -> Option<Arc<dyn ObjectStore>> {
-        self.entries
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(key)
-            .cloned()
+        self.entries.get(key)
     }
 
     pub(super) fn insert(&self, key: ObjectStoreCacheKey, store: Arc<dyn ObjectStore>) {
-        let mut entries = self.entries.write().unwrap_or_else(|err| err.into_inner());
-        if entries.len() < MAX_OBJECT_STORE_CACHE_ENTRIES || entries.contains_key(&key) {
-            entries.insert(key, store);
-        }
+        self.entries.insert(key, store);
     }
 
     pub fn len(&self) -> usize {
-        self.entries
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .len()
+        self.entries.run_pending_tasks();
+        self.entries.entry_count() as usize
     }
 
     pub fn is_empty(&self) -> bool {

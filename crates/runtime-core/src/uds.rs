@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use axum::Router;
 #[cfg(unix)]
 use rustix::process::geteuid;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
@@ -244,44 +243,67 @@ pub fn decode_http1_chunked_body(raw: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     loop {
-        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+        let Some(rel_end) = raw.get(pos..).and_then(|s| s.windows(2).position(|w| w == b"\r\n"))
+        else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated HTTP/1.1 chunk size line over UDS",
             ));
         };
-        let line_str = std::str::from_utf8(&raw[pos..pos + rel_end]).map_err(|_| {
+        let line_end = pos.checked_add(rel_end).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "HTTP/1.1 chunk header overflow")
+        })?;
+        let line_str = std::str::from_utf8(&raw[pos..line_end]).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in chunk size")
         })?;
         let size_hex = line_str.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(size_hex, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid hex chunk length"))?;
-        pos += rel_end + 2;
+        pos = line_end.checked_add(2).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "HTTP/1.1 chunk header overflow")
+        })?;
         if chunk_len == 0 {
             break;
         }
-        if pos + chunk_len + 2 > raw.len() {
+        if chunk_len > isize::MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP/1.1 chunk length overflow",
+            ));
+        }
+        let payload_end = pos.checked_add(chunk_len).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP/1.1 chunk length overflow",
+            )
+        })?;
+        let frame_end = payload_end.checked_add(2).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP/1.1 chunk length overflow",
+            )
+        })?;
+        if frame_end > raw.len() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "truncated HTTP/1.1 chunk payload over UDS",
             ));
         }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len;
-        if &raw[pos..pos + 2] != b"\r\n" {
+        out.extend_from_slice(&raw[pos..payload_end]);
+        if &raw[payload_end..frame_end] != b"\r\n" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "missing CRLF after HTTP/1.1 chunk payload",
             ));
         }
-        pos += 2;
+        pos = frame_end;
     }
     Ok(out)
 }
 
-/// Full zero-TCP local IPC HTTP/1.1 exchange over Unix Domain Socket (`UnixStream`),
-/// preserving upstream response headers, rejecting CRLF header injection, and decoding
-/// `Transfer-Encoding: chunked` payloads cleanly.
+/// Full zero-TCP local IPC HTTP/1.1 exchange over Unix Domain Socket (`UnixStream`)
+/// backed by `hyper::client::conn::http1` + `hyper_util::rt::TokioIo`, handling `1xx`
+/// interim responses, `Transfer-Encoding: chunked`, and strict CRLF header validation.
 #[cfg(unix)]
 pub async fn uds_http1_exchange_full(
     socket_path: &Path,
@@ -290,6 +312,11 @@ pub async fn uds_http1_exchange_full(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<UdsHttpResponse> {
+    use bytes::Bytes;
+    use http::{HeaderName, HeaderValue, Method, Request, Uri};
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+
     ensure_no_crlf("method", method)?;
     ensure_no_crlf("request target", path_and_query)?;
     for (k, v) in headers {
@@ -297,68 +324,106 @@ pub async fn uds_http1_exchange_full(
         ensure_no_crlf("header value", v)?;
     }
 
-    let mut stream = UnixStream::connect(socket_path).await?;
-    let mut req = format!(
-        "{method} {path_and_query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
-        body.len()
-    );
+    let parsed_method = Method::from_bytes(method.as_bytes()).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid HTTP/1.1 method '{method}': {err}"),
+        )
+    })?;
+    let parsed_uri = Uri::try_from(path_and_query).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid HTTP/1.1 request target '{path_and_query}': {err}"),
+        )
+    })?;
+
+    let mut req_builder = Request::builder().method(parsed_method).uri(parsed_uri);
+    let mut has_host = false;
     for (k, v) in headers {
-        if k.eq_ignore_ascii_case("host")
-            || k.eq_ignore_ascii_case("connection")
+        if k.eq_ignore_ascii_case("connection")
             || k.eq_ignore_ascii_case("content-length")
+            || k.eq_ignore_ascii_case("transfer-encoding")
         {
             continue;
         }
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).await?;
-    if !body.is_empty() {
-        stream.write_all(body).await?;
-    }
-    stream.flush().await?;
-
-    let mut raw_resp = Vec::with_capacity(4096);
-    stream.read_to_end(&mut raw_resp).await?;
-    let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "malformed HTTP/1.1 response over UDS",
-        ));
-    };
-    let head_str = String::from_utf8_lossy(&raw_resp[..hdr_end]);
-    let mut lines = head_str.lines();
-    let status = lines
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status over UDS")
-        })?;
-    let mut parsed_headers = Vec::new();
-    let mut is_chunked = false;
-    for line in lines {
-        if let Some((hk, hv)) = line.split_once(':') {
-            let name = hk.trim().to_owned();
-            let val = hv.trim().to_owned();
-            if name.eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
-            }
-            parsed_headers.push((name, val));
+        if k.eq_ignore_ascii_case("host") {
+            has_host = true;
         }
+        let name = HeaderName::from_bytes(k.as_bytes()).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid HTTP/1.1 header name '{k}': {err}"),
+            )
+        })?;
+        let val = HeaderValue::from_str(v).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid HTTP/1.1 header value for '{k}': {err}"),
+            )
+        })?;
+        req_builder = req_builder.header(name, val);
     }
-    let raw_body = &raw_resp[hdr_end + 4..];
-    let decoded_body = if is_chunked {
-        decode_http1_chunked_body(raw_body)?
-    } else {
-        raw_body.to_vec()
+    if !has_host {
+        req_builder = req_builder.header(http::header::HOST, "localhost");
+    }
+    req_builder = req_builder.header(http::header::CONNECTION, "close");
+
+    let req = req_builder
+        .body(Full::new(Bytes::copy_from_slice(body)))
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("failed to construct HTTP/1.1 request: {err}"),
+            )
+        })?;
+
+    let stream = UnixStream::connect(socket_path).await?;
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("HTTP/1.1 UDS handshake failed: {err}"),
+            )
+        })?;
+    let conn_task = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let resp = match sender.send_request(req).await {
+        Ok(r) => r,
+        Err(err) => {
+            conn_task.abort();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("HTTP/1.1 UDS exchange failed: {err}"),
+            ));
+        }
     };
+
+    let status = resp.status().as_u16();
+    let mut parsed_headers = Vec::with_capacity(resp.headers().len());
+    for (hk, hv) in resp.headers() {
+        let val = hv
+            .to_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|_| String::from_utf8_lossy(hv.as_bytes()).into_owned());
+        parsed_headers.push((hk.as_str().to_owned(), val));
+    }
+
+    let collected = resp.into_body().collect().await.map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("HTTP/1.1 UDS response body read failed: {err}"),
+        )
+    })?;
+    conn_task.abort();
+
     Ok(UdsHttpResponse {
         status,
         headers: parsed_headers,
-        body: decoded_body,
+        body: collected.to_bytes().to_vec(),
     })
 }
 
@@ -406,5 +471,19 @@ mod tests {
         assert!(ensure_no_crlf("header", "bad\r\nX-Injected: 1").is_err());
         let decoded = decode_http1_chunked_body(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap();
         assert_eq!(decoded, b"hello world");
+    }
+
+    #[test]
+    fn decode_http1_chunked_body_rejects_ffffffffffffffff_overflow_without_panic() {
+        let err = decode_http1_chunked_body(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n")
+            .expect_err("overflow chunk size must return InvalidData");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let err2 = decode_http1_chunked_body(b"7fffffffffffffff\r\nabc\r\n0\r\n\r\n")
+            .expect_err("huge chunk size must fail cleanly");
+        assert!(matches!(
+            err2.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ));
     }
 }

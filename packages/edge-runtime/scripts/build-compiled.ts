@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { existsSync, readFileSync, rmSync } from "fs";
 import { mkdir, writeFile } from "fs/promises";
 import { dirname, resolve } from "path";
+import { parseArgs } from "node:util";
 import { $ } from "bun";
 
 const root = resolve(import.meta.dir, "..");
@@ -9,16 +10,23 @@ const generatedPath = resolve(root, "generated/embedded-worker.ts");
 const tmpDir = resolve(root, ".tmp/compiled-worker");
 const workerBundlePath = resolve(tmpDir, "worker-executor.js");
 
-function argValue(name: string): string | undefined {
-  const prefix = `${name}=`;
-  const inline = Bun.argv.find((arg) => arg.startsWith(prefix));
-  if (inline) return inline.slice(prefix.length);
-  const index = Bun.argv.indexOf(name);
-  return index >= 0 ? Bun.argv[index + 1] : undefined;
+let target: string | undefined;
+let outfile: string | undefined;
+try {
+  const parsed = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      target: { type: "string" },
+      outfile: { type: "string" },
+    },
+    strict: true,
+  });
+  target = parsed.values.target;
+  outfile = parsed.values.outfile;
+} catch {
+  console.error("Usage: bun run scripts/build-compiled.ts --target <bun-target> --outfile <path>");
+  process.exit(1);
 }
-
-const target = argValue("--target");
-const outfile = argValue("--outfile");
 
 if (!target || !outfile) {
   console.error("Usage: bun run scripts/build-compiled.ts --target <bun-target> --outfile <path>");

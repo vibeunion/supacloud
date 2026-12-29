@@ -2442,13 +2442,15 @@ configure_s3_in_pigsty() {
     if [[ "${S3_STORAGE_TYPE}" != "minio" ]]; then
         log_info "Removing/disabling built-in MinIO from pigsty.yml..."
         # Find minio group and comment out the entire hosts block
-        sed -i '/minio:/,/vars:/ { s/^[[:space:]]*hosts:/#     hosts:/ }' "$PIGSTY_YML"
+        # 范围必须锚定到 children 下的 `    minio:` 组（4 空格缩进）直到下一个同级组，
+        # 否则无锚点的 /minio:/,/vars:/ 会命中注释或其它组，误注释无关 `hosts:` 块。
+        sed -i -E '/^    minio:/,/^    [^[:space:]#]/ { s/^[[:space:]]+hosts:/#     hosts:/ }' "$PIGSTY_YML"
         sed -i 's/^    minio:/#   minio:/g' "$PIGSTY_YML"
     else
         log_info "Ensuring MinIO is enabled in pigsty.yml..."
         # Restore minio group and its hosts
         sed -i 's/^#   minio:/    minio:/g' "$PIGSTY_YML"
-        sed -i '/minio:/,/vars:/ { s/^#     hosts:/      hosts:/ }' "$PIGSTY_YML"
+        sed -i -E '/^    minio:/,/^    [^[:space:]#]/ { s/^#     hosts:/      hosts:/ }' "$PIGSTY_YML"
     fi
     
     log_info "Skipping Pigsty Supabase .env S3 patch; legacy compose stack is disabled."

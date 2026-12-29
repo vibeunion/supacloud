@@ -131,15 +131,6 @@ pub struct CallerClaims {
     pub is_service_role: bool,
 }
 
-/// RAII guard that unlinks a temporary spool file on drop (including async cancellation).
-pub(crate) struct TempSpoolFile(pub PathBuf);
-
-impl Drop for TempSpoolFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// Extracts verified JWT claims (`sub`, `role`, full claims JSON) only after verifying
 /// the bearer/apikey JWT signature against the active tenant JWKS or configured HS256 secret.
 /// Unverified or opaque tokens strictly receive `sub = None` so unverified Base64 payloads

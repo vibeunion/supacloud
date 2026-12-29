@@ -12,7 +12,6 @@ use hmac::{Hmac, Mac};
 use regex::Regex;
 use serde::Serialize;
 use sha2::Sha256;
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_opsd::tokio_postgres::{self, NoTls};
@@ -390,14 +389,25 @@ pub async fn run_reconcile_realtime_schema_privileges_cli() -> Result<(), String
         );
 
         let tenant_dsn = replace_url_db_name(&dsn, &db_name)?;
-        let out = Command::new("psql")
-            .args([&tenant_dsn, "-v", "ON_ERROR_STOP=1", "-c", &sql_script])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
+        // 直接用 tokio-postgres 执行：不再 spawn `psql`，DSN（含密码）不会出现在进程命令行/`ps` 中，
+        // 也不再依赖宿主机安装 psql 客户端。simple-query 协议的 batch_execute 与 `psql -c` 语义一致。
+        let tenant_result = async {
+            let (tenant_client, tenant_conn) = tokio_postgres::connect(&tenant_dsn, NoTls)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::spawn(async move {
+                let _ = tenant_conn.await;
+            });
+            tenant_client
+                .batch_execute(&sql_script)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        if let Err(error) = tenant_result {
             failures.push(serde_json::json!({
                 "ref": project_ref,
-                "error": String::from_utf8_lossy(&out.stderr).trim(),
+                "error": error.trim(),
             }));
         }
     }

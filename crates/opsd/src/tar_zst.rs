@@ -417,6 +417,20 @@ pub fn verify_and_extract_tar_zst<R: Read>(
             continue;
         }
 
+        // PAX 全局扩展头（'g'）：bsdtar / GNU tar --format=pax 会产生；内容不影响单条目，读取后丢弃。
+        if typeflag == b'g' {
+            if raw_size > 64 * 1024 {
+                return Err("PAX global header exceeds 64 KiB".to_owned());
+            }
+            let mut global_buf = vec![0u8; raw_size as usize];
+            if !read_exact_or_eof(&mut tar_reader, &mut global_buf)? {
+                return Err("Truncated PAX global header".to_owned());
+            }
+            discard_padding(&mut tar_reader, raw_size)?;
+            parse_pax_records(&global_buf)?;
+            continue;
+        }
+
         if typeflag == b'L' {
             if raw_size == 0 || raw_size > 8192 {
                 return Err("GNU LongLink header size invalid".to_owned());
@@ -455,6 +469,18 @@ pub fn verify_and_extract_tar_zst<R: Read>(
             .take()
             .unwrap_or_else(|| cstr_field(&header[157..257]).unwrap_or_default());
 
+        // 目录条目（'5'）：合法 tar 工具会写出；仅校验路径与大小后跳过，不落盘也不计入文件清单。
+        if typeflag == b'5' {
+            if size != 0 || !linkname.is_empty() {
+                return Err("Frontend archive directory entry must be empty".to_owned());
+            }
+            let dir_name = name.trim_end_matches('/');
+            if !dir_name.is_empty() && dir_name != "." {
+                assert_frontend_archive_path(dir_name.trim_start_matches("./"))?;
+            }
+            continue;
+        }
+        let name = name.strip_prefix("./").map(str::to_owned).unwrap_or(name);
         assert_frontend_archive_path(&name)?;
         if !(typeflag == 0 || typeflag == b'0') || !linkname.is_empty() {
             return Err("Frontend archive contains a non-regular file".to_owned());
@@ -796,5 +822,34 @@ mod js_locale_collation_tests {
                 "index.html",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod standard_tar_tool_compat_tests {
+    use super::{build_ustar_header, format_pax_record, verify_and_extract_tar_zst};
+
+    fn padded(data: &[u8]) -> Vec<u8> {
+        let mut out = data.to_vec();
+        out.resize(data.len().div_ceil(512) * 512, 0);
+        out
+    }
+
+    /// 标准 tar 工具会写 PAX 全局头（'g'）与目录条目（'5'），二者都必须被接受而非判为 non-regular。
+    #[test]
+    fn accepts_pax_global_header_and_directory_entries() {
+        let mut tar = Vec::new();
+        let global = format_pax_record("comment", "made-by-bsdtar");
+        tar.extend_from_slice(&build_ustar_header("pax_global_header", b'g', global.len() as u64, 0o644));
+        tar.extend_from_slice(&padded(&global));
+        tar.extend_from_slice(&build_ustar_header("assets/", b'5', 0, 0o755));
+        let body = b"<html></html>";
+        tar.extend_from_slice(&build_ustar_header("index.html", b'0', body.len() as u64, 0o644));
+        tar.extend_from_slice(&padded(body));
+        tar.extend_from_slice(&[0u8; 1024]);
+        let compressed = zstd::stream::encode_all(&tar[..], 3).expect("zstd encode");
+        let entries = verify_and_extract_tar_zst(&compressed[..], None).expect("tar accepted");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "index.html");
     }
 }

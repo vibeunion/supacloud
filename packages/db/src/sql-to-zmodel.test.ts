@@ -4,8 +4,8 @@ import { emitPolicyRls } from "./policy-rls";
 import { adoptSqlMigrationsToZModel } from "./sql-to-zmodel";
 
 describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 3)", () => {
-  test("reverse-generates ZModel enums, composite PKs, FK @relation edges, standard @@allow, and lossless db/policies/*.sql files offline", () => {
-    const adopted = adoptSqlMigrationsToZModel([
+  test("reverse-generates ZModel enums, composite PKs, FK @relation edges, standard @@allow, and lossless db/policies/*.sql files offline", async () => {
+    const adopted = await adoptSqlMigrationsToZModel([
       {
         name: "001_init.sql",
         sql: `
@@ -51,8 +51,9 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
     expect(adopted.zmodel).toContain("type Auth {");
     expect(adopted.zmodel).toContain("tenantId String");
     expect(adopted.zmodel).toContain("enum CaseStage {");
-    expect(adopted.zmodel).toContain('id String @id @default(uuid())');
-    expect(adopted.zmodel).toContain('priority Int @default(1)');
+    expect(adopted.zmodel).toContain("id String @id @default(uuid())");
+    expect(adopted.zmodel).toContain("tags String[]");
+    expect(adopted.zmodel).toContain("priority Int @default(1)");
     expect(adopted.zmodel).toContain('@@allow("read", auth() != null && tenantId == auth().tenantId)');
     expect(adopted.zmodel).toContain('@@meta("supacloud:rls", "sql")');
     expect(adopted.zmodel).toContain("@@id([tenantId, noteId])");
@@ -68,6 +69,79 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
     });
     expect(roundTrip.policies.some((p) => p.name === "example_cases_select")).toBe(true);
     expect(roundTrip.policies.some((p) => p.name === "example_cases_complex_guard")).toBe(true);
+  });
+
+  test("handles '--' inside string defaults, $$...$$ PL/pgSQL function bodies, 0/false defaults, multi-action ALTER TABLE, expression indexes, and AS RESTRICTIVE policies via libpg-query AST", async () => {
+    const adopted = await adoptSqlMigrationsToZModel([
+      {
+        name: "001_empty.sql",
+        sql: "   \n  ",
+      },
+      {
+        name: "002_complex_ddl.sql",
+        sql: `
+          CREATE OR REPLACE FUNCTION public.audit_helper()
+          RETURNS trigger
+          LANGUAGE plpgsql
+          AS $$
+          BEGIN
+            -- Fake DDL inside dollar-quoted body must never create phantom models:
+            -- CREATE TABLE public.phantom_table (id uuid PRIMARY KEY);
+            IF NEW.banner = 'ignore; -- fake comment' THEN
+              RETURN NEW;
+            END IF;
+            RETURN NEW;
+          END;
+          $$;
+
+          CREATE TABLE public.accounts (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            tenant_id text NOT NULL,
+            email text NOT NULL,
+            banner text NOT NULL DEFAULT 'welcome -- not a comment, keep tail',
+            retries integer NOT NULL DEFAULT 0,
+            archived boolean NOT NULL DEFAULT false,
+            obsolete_col text
+          );
+
+          CREATE INDEX idx_accounts_tenant_email ON public.accounts (tenant_id, email);
+          CREATE INDEX idx_accounts_lower_email ON public.accounts (lower(email));
+          CREATE UNIQUE INDEX idx_accounts_tenant_lower_email ON public.accounts (tenant_id, lower(email));
+
+          CREATE POLICY "accounts_restrictive_guard" ON public.accounts
+            AS RESTRICTIVE
+            FOR SELECT TO authenticated
+            USING (archived = false);
+        `,
+      },
+      {
+        name: "003_multi_alter.sql",
+        sql: `
+          ALTER TABLE public.accounts
+            ADD COLUMN nickname varchar(80) DEFAULT 'guest -- tag',
+            ALTER COLUMN nickname SET NOT NULL,
+            ALTER COLUMN retries TYPE bigint,
+            ALTER COLUMN banner SET DEFAULT 'updated -- banner',
+            ADD CONSTRAINT uq_accounts_tenant_email UNIQUE (tenant_id, email),
+            DROP COLUMN obsolete_col;
+        `,
+      },
+    ]);
+
+    expect(adopted.models.map((m) => m.modelName)).toEqual(["Account"]);
+    expect(adopted.zmodel).not.toContain("PhantomTable");
+    expect(adopted.zmodel).not.toContain("obsoleteCol");
+    expect(adopted.zmodel).toContain('banner String @default("updated -- banner")');
+    expect(adopted.zmodel).toContain('nickname String @default("guest -- tag")');
+    expect(adopted.zmodel).toContain("retries BigInt @default(0)");
+    expect(adopted.zmodel).toContain("archived Boolean @default(false)");
+    expect(adopted.zmodel).toContain("@@unique([tenantId, email])");
+    // Expression indexes (lower(email)) must never corrupt column lists or emit invalid ZModel @@index/@@unique
+    expect(adopted.zmodel).not.toContain("lower");
+    expect(adopted.zmodel).not.toContain("@@unique([tenantId])");
+    // AS RESTRICTIVE policy has cp.permissive === undefined in protobuf and must stay in custom SQL policy file
+    expect(adopted.zmodel).not.toContain('@@allow("read"');
+    expect(adopted.customPolicyFiles["db/policies/accounts.sql"]).toContain("AS RESTRICTIVE");
   });
 
   test("projects transactional Outbox CloudEvents trigger with PII masking and Soft-Delete RESTRICTIVE RLS + RPCs", () => {

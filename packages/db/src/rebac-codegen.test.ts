@@ -1237,4 +1237,59 @@ describe("rebac-codegen v1.1 (@supacloud/db + @supauth/* integration)", () => {
     expect(codes).toContain("unreachable_rls_permission");
   });
 
+  test("parseZModelRebacSpec handles multiline @@meta(...), single-quoted '...' strings, @db.Uuid, and https:// URLs inside @default strings", () => {
+    const zmodel = `
+      model WorkspaceDoc {
+        id String @id @db.Uuid
+        orgTenant String @map('tenant_key')
+        ownerId String? @map('owner_membership_id')
+        sourceUrl String @default("https://docs.supacloud.local/templates/default") @map('source_url')
+        webhookUrl String @default('https://hooks.supacloud.local/events//v1') @map('webhook_url')
+
+        @@schema('collab')
+        @@map('workspace_docs')
+        @@meta(
+          'supacloud:rebacRoles',
+          'doc_admin=document:read|document:write;viewer=document:read'
+        )
+        @@meta(
+          'supacloud:rebac',
+          'schema=collab_authz;appId=collab-app;domain=document;owner=ownerId;relations=owner:document:read|document:write,viewer:document:read;rls=select:document:read'
+        )
+      }
+
+      model WorkspaceDocAttachment {
+        id String @id @db.Uuid
+        docId String @db.Uuid @map('doc_id')
+        cdnBase String @default("https://cdn.supacloud.local/files")
+
+        @@schema('collab')
+        @@map('workspace_doc_attachments')
+        @@meta(
+          'supacloud:rebac',
+          'domain=attachment;parentDomain=document;parentField=docId;rls=select:document:read'
+        )
+      }
+    `;
+
+    const spec = parseZModelRebacSpec(zmodel);
+    expect(spec).not.toBeNull();
+    expect(spec?.schema).toBe("collab_authz");
+    expect(spec?.applicationId).toBe("collab-app");
+    expect(spec?.domains[0]).toMatchObject({
+      domainType: "document",
+      tableSchema: "collab",
+      table: "workspace_docs",
+      pkColumn: "id",
+      pkType: "uuid",
+      tenantColumn: "tenant_key",
+      ownerColumn: "owner_membership_id",
+    });
+    expect(spec?.domains[1]?.parentDomain).toEqual({
+      domainType: "document",
+      foreignKeyColumn: "doc_id",
+      foreignKeyType: "uuid",
+    });
+  });
+
 });

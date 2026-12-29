@@ -8,12 +8,11 @@
 //! `SUPACLOUD_THIRD_PARTY_JWT_POLICY` / `SUPACLOUD_SERVICE_JWT_VERIFIER` so
 //! multi-tenant production gateways defer third-party JWTs to Edge Runtime.
 
+use moka::sync::Cache;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use supacloud_dataplane_core::auth_kernel::FunctionAuthDecider;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +45,8 @@ struct CachedTenantVerifier {
 #[derive(Debug)]
 pub struct FunctionAuthPolicy {
     functions_dir: PathBuf,
-    cache: RwLock<HashMap<String, CachedPolicy>>,
-    verifier_cache: RwLock<HashMap<String, CachedTenantVerifier>>,
+    cache: Cache<String, CachedPolicy>,
+    verifier_cache: Cache<String, CachedTenantVerifier>,
 }
 
 impl FunctionAuthPolicy {
@@ -62,10 +61,20 @@ impl FunctionAuthPolicy {
     }
 
     pub fn new(functions_dir: impl Into<PathBuf>) -> Self {
+        let cache = Cache::builder()
+            .max_capacity(4096)
+            .time_to_idle(Duration::from_secs(600))
+            .time_to_live(Duration::from_secs(3600))
+            .build();
+        let verifier_cache = Cache::builder()
+            .max_capacity(2048)
+            .time_to_idle(Duration::from_secs(600))
+            .time_to_live(Duration::from_secs(3600))
+            .build();
         Self {
             functions_dir: functions_dir.into(),
-            cache: RwLock::new(HashMap::new()),
-            verifier_cache: RwLock::new(HashMap::new()),
+            cache,
+            verifier_cache,
         }
     }
 
@@ -84,21 +93,16 @@ impl FunctionAuthPolicy {
         let single_fp = file_fingerprint(&single_path);
 
         if release_fp.is_none() && single_fp.is_none() {
-            self.cache
-                .write()
-                .unwrap_or_else(|err| err.into_inner())
-                .remove(&key);
+            self.cache.invalidate(&key);
             return None;
         }
 
         if let Some(cached) = self
             .cache
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
             .get(&key)
             .filter(|cached| cached.release_fp == release_fp && cached.single_fp == single_fp)
         {
-            return cached.meta.clone();
+            return cached.meta;
         }
 
         let meta = match read_release_meta(&release_path, slug) {
@@ -106,17 +110,14 @@ impl FunctionAuthPolicy {
             None => read_single_meta(&single_path),
         };
 
-        self.cache
-            .write()
-            .unwrap_or_else(|err| err.into_inner())
-            .insert(
-                key,
-                CachedPolicy {
-                    release_fp,
-                    single_fp,
-                    meta: meta.clone(),
-                },
-            );
+        self.cache.insert(
+            key,
+            CachedPolicy {
+                release_fp,
+                single_fp,
+                meta: meta.clone(),
+            },
+        );
         meta
     }
 
@@ -181,8 +182,6 @@ impl FunctionAuthPolicy {
 
         if let Some(cached) = self
             .verifier_cache
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
             .get(project_ref)
             .filter(|c| c.tenant_fp == tenant_fp && c.edge_fp == edge_fp)
         {
@@ -192,17 +191,14 @@ impl FunctionAuthPolicy {
         let has_extra =
             env_file_has_jwt_verifier(&tenant_env_path) || env_file_has_jwt_verifier(edge_env_path);
 
-        self.verifier_cache
-            .write()
-            .unwrap_or_else(|err| err.into_inner())
-            .insert(
-                project_ref.to_owned(),
-                CachedTenantVerifier {
-                    tenant_fp,
-                    edge_fp,
-                    has_extra_verifier: has_extra,
-                },
-            );
+        self.verifier_cache.insert(
+            project_ref.to_owned(),
+            CachedTenantVerifier {
+                tenant_fp,
+                edge_fp,
+                has_extra_verifier: has_extra,
+            },
+        );
         has_extra
     }
 
@@ -223,25 +219,13 @@ fn env_file_has_jwt_verifier(path: &Path) -> bool {
     let Ok(content) = fs::read_to_string(path) else {
         return false;
     };
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if matches!(
-                key,
-                "SUPACLOUD_THIRD_PARTY_JWT_POLICY" | "SUPACLOUD_SERVICE_JWT_VERIFIER"
-            ) {
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                if !val.is_empty() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    let parsed = supacloud_fs_authority::tenant_env::parse_env_content(&content);
+    [
+        "SUPACLOUD_THIRD_PARTY_JWT_POLICY",
+        "SUPACLOUD_SERVICE_JWT_VERIFIER",
+    ]
+    .iter()
+    .any(|key| parsed.get(*key).is_some_and(|v| !v.trim().is_empty()))
 }
 
 fn normalize_route_path(path: &str) -> String {

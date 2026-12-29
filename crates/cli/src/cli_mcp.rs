@@ -440,7 +440,8 @@ pub async fn run_project_cli_in(raw_args: &[String], cwd: &Path, home_dir: &Path
 
 pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
     let method = req.get("method")?.as_str()?;
-    if method.starts_with("notifications/") {
+    // JSON-RPC 2.0：没有 id 的消息是通知，任何情况下都不得回复（包括未知方法）。
+    if method.starts_with("notifications/") || req.get("id").is_none() {
         return None;
     }
     let id_val = req.get("id").cloned().unwrap_or(Value::Null);
@@ -663,8 +664,19 @@ fn run_project_mcp_stdio(cwd: &Path) -> i32 {
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
+        let req = match serde_json::from_str::<Value>(trimmed) {
+            Ok(req) => req,
+            Err(error) => {
+                // JSON-RPC 2.0：解析失败必须回复 -32700（id 为 null），而不是静默丢弃。
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {error}") }
+                });
+                let _ = writeln!(stdout, "{resp}");
+                let _ = stdout.flush();
+                continue;
+            }
         };
         if let Some(resp) = handle_project_mcp_request(&req, cwd) {
             let _ = writeln!(stdout, "{resp}");

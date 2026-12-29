@@ -25,6 +25,7 @@
     "@supabase/supabase-js": "^2.120.0",
     "@supacloud/delivery": "file:../delivery",
     "@supacloud/host": "file:../host",
+    "acorn": "^8.19.2",
     "es-module-lexer": "3.0.6",
     "jose": "^6.3.1",
     "typebox": "1.4.9"

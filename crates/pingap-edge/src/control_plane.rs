@@ -1400,22 +1400,13 @@ pub async fn handle_control_plane_request(
             .unwrap_or_else(|_| "/var/lib/supacloud/lego".to_owned());
         let acme_webroot = std::env::var("ACME_HTTP_WEBROOT")
             .unwrap_or_else(|_| "/var/lib/supacloud/acme-challenges".to_owned());
-        let lego_bin = std::env::var("LEGO_BIN").unwrap_or_else(|_| "lego".to_owned());
+        let explicit_lego_bin = std::env::var("LEGO_BIN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         let _ = std::fs::create_dir_all(&acme_state_dir);
         let _ = std::fs::create_dir_all(&acme_webroot);
 
-        let mut args = vec![
-            "--path".to_owned(),
-            acme_state_dir.clone(),
-            "--accept-tos".to_owned(),
-            "--email".to_owned(),
-            saved.email.clone(),
-            "--pem".to_owned(),
-        ];
-        for d in &saved.domains {
-            args.push("--domains".to_owned());
-            args.push(d.clone());
-        }
         if saved.challenge == "dns-01" {
             if saved.dns_provider.trim().is_empty() {
                 return Some((
@@ -1450,48 +1441,13 @@ pub async fn handle_control_plane_request(
                     None,
                 ));
             }
-            args.push("--dns".to_owned());
-            args.push(saved.dns_provider.clone());
-        } else {
-            args.push("--http".to_owned());
-            args.push("--http.webroot".to_owned());
-            args.push(acme_webroot);
-        }
-        if renew {
-            args.push("renew".to_owned());
-            args.push("--days".to_owned());
-            args.push("30".to_owned());
-        } else {
-            args.push("run".to_owned());
         }
 
-        let cmd_out = tokio::process::Command::new(&lego_bin)
-            .args(&args)
-            .output()
-            .await;
-        let output_str = match cmd_out {
-            Ok(out) if out.status.success() => format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .trim()
-            .to_owned(),
-            Ok(out) => {
-                let combined = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-                .trim()
-                .to_owned();
-                let err_msg = if combined.is_empty() {
-                    format!("lego exited with {}", out.status)
-                } else {
-                    combined.clone()
-                };
-                saved.status = "error".to_owned();
-                saved.last_error = Some(
+        let record_issue_err = |mut saved_err: ProjectCertificateSettings, err_msg: String, output: Option<String>| {
+            let settings_clone = settings_obj.clone();
+            async move {
+                saved_err.status = "error".to_owned();
+                saved_err.last_error = Some(
                     err_msg
                         .chars()
                         .rev()
@@ -1501,67 +1457,107 @@ pub async fn handle_control_plane_request(
                         .rev()
                         .collect(),
                 );
-                let mut err_obj = settings_obj.clone();
+                let mut err_obj = settings_clone;
                 err_obj.insert(
                     "certificate".to_owned(),
-                    serde_json::to_value(&saved).unwrap_or_else(|_| json!({})),
+                    serde_json::to_value(&saved_err).unwrap_or_else(|_| json!({})),
                 );
                 let _ = reconciler
                     .write_project_config_json(project_ref, &Value::Object(err_obj))
                     .await;
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({ "success": false, "message": err_msg, "output": combined, "code": "500" }),
-                    ),
+                let payload = match output {
+                    Some(out) => json!({ "success": false, "message": err_msg, "output": out, "code": "500" }),
+                    None => json!({ "success": false, "message": err_msg, "code": "500" }),
+                };
+                (
+                    json_resp(StatusCode::INTERNAL_SERVER_ERROR, &payload),
                     None,
-                ));
-            }
-            Err(e) => {
-                let err_msg = format!("failed to execute lego ({lego_bin}): {e}");
-                saved.status = "error".to_owned();
-                saved.last_error = Some(err_msg.clone());
-                let mut err_obj = settings_obj.clone();
-                err_obj.insert(
-                    "certificate".to_owned(),
-                    serde_json::to_value(&saved).unwrap_or_else(|_| json!({})),
-                );
-                let _ = reconciler
-                    .write_project_config_json(project_ref, &Value::Object(err_obj))
-                    .await;
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({ "success": false, "message": err_msg, "code": "500" }),
-                    ),
-                    None,
-                ));
+                )
             }
         };
 
-        let (cert_pem, key_pem) = match read_lego_certificate_files(
-            Path::new(&acme_state_dir),
-            &saved.domains[0],
-        ) {
-            Ok(pair) => pair,
-            Err(err) => {
-                saved.status = "error".to_owned();
-                saved.last_error = Some(err.clone());
-                let mut err_obj = settings_obj.clone();
-                err_obj.insert(
-                    "certificate".to_owned(),
-                    serde_json::to_value(&saved).unwrap_or_else(|_| json!({})),
-                );
-                let _ = reconciler
-                    .write_project_config_json(project_ref, &Value::Object(err_obj))
-                    .await;
-                return Some((
-                    json_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &json!({ "success": false, "message": err, "output": output_str, "code": "500" }),
-                    ),
-                    None,
-                ));
+        let use_native_acme = explicit_lego_bin.is_none() && saved.challenge != "dns-01";
+        let (cert_pem, key_pem, output_str) = if use_native_acme {
+            match crate::acme_native::issue_certificate_native_http01(
+                Path::new(&acme_state_dir),
+                Path::new(&acme_webroot),
+                &saved.email,
+                &saved.domains,
+            )
+            .await
+            {
+                Ok(triple) => triple,
+                Err(err_msg) => {
+                    return Some(record_issue_err(saved, err_msg, None).await);
+                }
+            }
+        } else {
+            let lego_bin = explicit_lego_bin.unwrap_or_else(|| "lego".to_owned());
+            let mut args = vec![
+                "--path".to_owned(),
+                acme_state_dir.clone(),
+                "--accept-tos".to_owned(),
+                "--email".to_owned(),
+                saved.email.clone(),
+                "--pem".to_owned(),
+            ];
+            for d in &saved.domains {
+                args.push("--domains".to_owned());
+                args.push(d.clone());
+            }
+            if saved.challenge == "dns-01" {
+                args.push("--dns".to_owned());
+                args.push(saved.dns_provider.clone());
+            } else {
+                args.push("--http".to_owned());
+                args.push("--http.webroot".to_owned());
+                args.push(acme_webroot);
+            }
+            if renew {
+                args.push("renew".to_owned());
+                args.push("--days".to_owned());
+                args.push("30".to_owned());
+            } else {
+                args.push("run".to_owned());
+            }
+
+            let cmd_out = tokio::process::Command::new(&lego_bin)
+                .args(&args)
+                .output()
+                .await;
+            let output_str = match cmd_out {
+                Ok(out) if out.status.success() => format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+                .trim()
+                .to_owned(),
+                Ok(out) => {
+                    let combined = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                    .trim()
+                    .to_owned();
+                    let err_msg = if combined.is_empty() {
+                        format!("lego exited with {}", out.status)
+                    } else {
+                        combined.clone()
+                    };
+                    return Some(record_issue_err(saved, err_msg, Some(combined)).await);
+                }
+                Err(e) => {
+                    let err_msg = format!("failed to execute lego ({lego_bin}): {e}");
+                    return Some(record_issue_err(saved, err_msg, None).await);
+                }
+            };
+            match read_lego_certificate_files(Path::new(&acme_state_dir), &saved.domains[0]) {
+                Ok((c, k)) => (c, k, output_str),
+                Err(err) => {
+                    return Some(record_issue_err(saved, err, Some(output_str)).await);
+                }
             }
         };
 

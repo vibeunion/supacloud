@@ -54,7 +54,7 @@ import {
   parseDataCatalogDocument,
   type DataCatalogDocument,
 } from "./data-catalog";
-import { encodeLspFrame, type JsonRpcRequest, type JsonRpcResponse } from "./lsp";
+import { connectStdioJsonRpcSession, type JsonRpcRequest, type JsonRpcResponse } from "./lsp";
 import { lintRlsIndexes } from "./rls-index-lint";
 import { hashSqlQuery, normalizeSqlForPrepareHash } from "./sql-prepare-verify";
 
@@ -1888,6 +1888,9 @@ export class SupaCloudContentMapperSession {
         return null;
       }
 
+      case "$/cancelRequest":
+        return null;
+
       case "transform": {
         const fileName = typeof params["fileName"] === "string" ? params["fileName"] : "";
         const content = typeof params["content"] === "string" ? params["content"] : "";
@@ -1940,47 +1943,14 @@ export function startStdioContentMapperServer(): void {
 
   process.stdout.write = process.stderr.write.bind(process.stderr);
 
-  let buffer = Buffer.alloc(0);
-  let processing = Promise.resolve();
-
-  const drainBuffer = (): void => {
-    while (true) {
-      const headerEnd = buffer.indexOf("\r\n\r\n");
-      if (headerEnd === -1) break;
-      const headerText = buffer.subarray(0, headerEnd).toString("ascii");
-      const lengthMatch = headerText.match(/Content-Length:\s*(\d+)/i);
-      if (!lengthMatch) {
-        buffer = buffer.subarray(headerEnd + 4);
-        continue;
-      }
-      const contentLength = Number(lengthMatch[1]);
-      const frameEnd = headerEnd + 4 + contentLength;
-      if (buffer.byteLength < frameEnd) break;
-
-      const bodyJson = buffer.subarray(headerEnd + 4, frameEnd).toString("utf8");
-      buffer = buffer.subarray(frameEnd);
-
-      processing = processing.then(async () => {
-        try {
-          const message = JSON.parse(bodyJson) as JsonRpcRequest;
-          const response = await session.handleMessage(message);
-          if (response && !closed) {
-            protocolOut.write(encodeLspFrame(response));
-          }
-        } catch {
-          // Ignore malformed JSON frames.
-        }
-      });
-    }
-  };
-
-  process.stdin.on("data", (chunk: Buffer | string) => {
-    const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-    buffer = Buffer.concat([buffer, incoming]);
-    drainBuffer();
+  const transport = connectStdioJsonRpcSession({
+    readable: process.stdin,
+    writable: protocolOut,
+    handleMessage: (message) => session.handleMessage(message),
   });
 
   process.stdin.on("end", () => {
     closed = true;
+    transport.dispose();
   });
 }

@@ -84,15 +84,19 @@
     "directory": "packages/compiler"
   },
   "dependencies": {
-    "@supacloud/db": "file:../db",
-    "@supacloud/delivery": "file:../delivery",
-    "typebox": "1.4.9",
+    "@babel/parser": "^8.1.9",
     "@graphql-codegen/core": "^6.2.2",
     "@graphql-codegen/typed-document-node": "^7.2.0",
     "@graphql-codegen/typescript-operations": "^6.1.10",
     "@graphql-typed-document-node/core": "^3.2.0",
+    "@supacloud/db": "file:../db",
+    "@supacloud/delivery": "file:../delivery",
     "graphql": "^16",
-    "typescript": "7.1.2"
+    "jsonc-parser": "^3.3.1",
+    "semver": "^7.8.6",
+    "typebox": "1.4.9",
+    "typescript": "7.1.2",
+    "vscode-jsonrpc": "^10.0.2"
   },
   "overrides": {
     "@supacloud/contracts": "file:../contracts",
@@ -104,7 +108,8 @@
   "devDependencies": {
     "@supabase/supabase-js": "2.118.0",
     "@types/bun": "^1.5.0",
-    "@zenstackhq/schema": "3.10.0",
-    "@zenstackhq/orm": "3.10.0"
+    "@types/semver": "^7.8.0",
+    "@zenstackhq/orm": "3.10.0",
+    "@zenstackhq/schema": "3.10.0"
   }
 }

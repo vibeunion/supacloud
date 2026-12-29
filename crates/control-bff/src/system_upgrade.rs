@@ -353,75 +353,68 @@ async fn launch_broker(paths: &UpgradePaths, script_path: &FsPath) -> Result<(),
 }
 
 fn probe_upgrade_lock(lock_path: &str) -> Result<(), (StatusCode, String, String)> {
+    use rustix::fs::{fchmod, flock, fstat, openat, FileType, FlockOperation, Mode, OFlags, CWD};
+    use rustix::io::Errno;
+
     let path = FsPath::new(lock_path);
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err((
-                StatusCode::CONFLICT,
-                "UPGRADE_LOCK_UNAVAILABLE".to_owned(),
-                "SupaCloud upgrade lock must be a regular file".to_owned(),
-            ));
-        }
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| {
+    let unavailable = || {
+        (
+            StatusCode::CONFLICT,
+            "UPGRADE_LOCK_UNAVAILABLE".to_owned(),
+            "SupaCloud upgrade lock must be a regular file".to_owned(),
+        )
+    };
+    let mode_0600 = Mode::RUSR | Mode::WUSR;
+    let fd = openat(
+        CWD,
+        path,
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        mode_0600,
+    )
+    .map_err(|err| {
+        if err == Errno::LOOP || err == Errno::ISDIR {
+            unavailable()
+        } else {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "500".to_owned(),
-                format!("Unable to open the SupaCloud upgrade lock: {error}"),
+                format!("Unable to open the SupaCloud upgrade lock: {err}"),
             )
-        })?;
-    drop(file);
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err((
-                StatusCode::CONFLICT,
-                "UPGRADE_LOCK_UNAVAILABLE".to_owned(),
-                "SupaCloud upgrade lock must be a regular file".to_owned(),
-            ));
         }
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+    })?;
+    let stat = fstat(&fd).map_err(|err| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "500".to_owned(),
-            format!("Unable to secure the SupaCloud upgrade lock: {error}"),
+            format!("Unable to inspect the SupaCloud upgrade lock: {err}"),
         )
     })?;
-    let output = std::process::Command::new("flock")
-        .args(["-n", "-E", "75", lock_path, "true"])
-        .output()
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "500".to_owned(),
-                format!("Unable to probe the SupaCloud upgrade lock: {error}"),
-            )
-        })?;
-    if output.status.success() {
-        return Ok(());
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(unavailable());
     }
-    if output.status.code() == Some(75) {
-        return Err((
+    fchmod(&fd, mode_0600).map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "500".to_owned(),
+            format!("Unable to secure the SupaCloud upgrade lock: {err}"),
+        )
+    })?;
+    match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {
+            let _ = flock(&fd, FlockOperation::Unlock);
+            Ok(())
+        }
+        Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => Err((
             StatusCode::CONFLICT,
             "UPGRADE_IN_PROGRESS".to_owned(),
             "Another SupaCloud upgrade transaction is currently running".to_owned(),
-        ));
+        )),
+        Err(err) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "500".to_owned(),
+            format!("Unable to probe the SupaCloud upgrade lock: {err}"),
+        )),
     }
-    Err((
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "500".to_owned(),
-        format!(
-            "Unable to probe the SupaCloud upgrade lock: {}",
-            sanitize_text(String::from_utf8_lossy(&output.stderr).trim(), 200)
-        ),
-    ))
 }
 
 pub async fn trigger_system_upgrade(input: Value) -> Result<Value, (StatusCode, String, String)> {
@@ -724,5 +717,38 @@ mod tests {
             Some("Verified control-plane upgrade transaction committed")
         );
         assert_eq!(extract_summary("no receipt"), None);
+    }
+
+    #[test]
+    fn probe_upgrade_lock_detects_contention_and_rejects_symlinks() {
+        use rustix::fs::{flock, openat, FlockOperation, Mode, OFlags, CWD};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_file = dir.path().join("supacloud-upgrade.lock");
+        let lock_str = lock_file.to_str().unwrap();
+
+        probe_upgrade_lock(lock_str).expect("unlocked file should succeed");
+
+        let held_fd = openat(
+            CWD,
+            &lock_file,
+            OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .unwrap();
+        flock(&held_fd, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let err = probe_upgrade_lock(lock_str).expect_err("held lock should return 409");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(err.1, "UPGRADE_IN_PROGRESS");
+        drop(held_fd);
+
+        probe_upgrade_lock(lock_str).expect("released lock should succeed");
+
+        let symlink_path = dir.path().join("symlink.lock");
+        std::os::unix::fs::symlink(&lock_file, &symlink_path).unwrap();
+        let sym_err = probe_upgrade_lock(symlink_path.to_str().unwrap())
+            .expect_err("symlink lock must be rejected via O_NOFOLLOW");
+        assert_eq!(sym_err.0, StatusCode::CONFLICT);
+        assert_eq!(sym_err.1, "UPGRADE_LOCK_UNAVAILABLE");
     }
 }

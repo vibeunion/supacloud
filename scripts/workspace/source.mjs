@@ -1,18 +1,23 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, globSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { ownerOf, slash } from './model.mjs';
 
 const excluded = new Set(['node_modules', 'dist', '__tests__', '__fixtures__', 'fixtures', 'generated', '.generated']);
 export function productionSources(directory, onSymlink = () => {}) {
   if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory()) return excluded.has(entry.name) ? [] : productionSources(path, onSymlink);
+  const files = [];
+  for (const entry of globSync('**/*', {
+    cwd: directory,
+    withFileTypes: true,
+    exclude: (dirent) => dirent.isDirectory() && excluded.has(dirent.name),
+  })) {
+    const path = resolve(entry.parentPath, entry.name);
     if (entry.isSymbolicLink()) onSymlink(path);
-    if (!entry.isFile() || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name) || /\.(?:test|spec|test-fixtures)\.[cm]?[jt]sx?$/.test(entry.name)) return [];
-    return [path];
-  }).sort();
+    if (!entry.isFile() || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name) || /\.(?:test|spec|test-fixtures)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+    files.push(path);
+  }
+  return files.sort();
 }
 
 export async function importSites(ts, source) {

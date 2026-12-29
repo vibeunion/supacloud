@@ -122,6 +122,36 @@ describe("Unified ZModelIR & first-class typed data-plane directives", () => {
     expect(rt.publicationTables).toEqual(["public.orders"]);
     expect(rt.channelPolicies.policies.some((p) => p.table === "messages")).toBe(true);
   });
+
+  test("ignores @@rlsSql / @@customRlsSql / @@softDelete inside comments & string literals, splits inline @@ directives, and preserves PolicyRlsError inheritance", async () => {
+    const { normalizeZModelFirstClassRlsAttributes, PolicyRlsError, ZModelIrParseError } = await import("./index");
+    const sample = `
+      // @@rlsSql() and @@softDelete() in line comment
+      /* @@customRlsSql() in block comment */
+      /// Doc comment mentioning @@rlsSql()
+      model InlineNote {
+        id String @id @default("@@rlsSql()")
+        tag String @default('@@customRlsSql()')
+        deletedAt DateTime? @@softDelete('deletedAt') @@allow("read", true)
+      }
+    `;
+    const normalized = normalizeZModelFirstClassRlsAttributes(sample);
+    expect(normalized).toContain("// @@rlsSql() and @@softDelete() in line comment");
+    expect(normalized).toContain("/* @@customRlsSql() in block comment */");
+    expect(normalized).toContain("/// Doc comment mentioning @@rlsSql()");
+    expect(normalized).toContain('@default("@@rlsSql()")');
+    expect(normalized).toContain("@default('@@customRlsSql()')");
+    expect(normalized).toContain('@@meta("supacloud:softDelete", "deletedAt")');
+
+    const ir = parseZModelIr(sample);
+    const model = ir.modelsByName.get("InlineNote")!;
+    expect(model.directives.customSqlRls).toBe(false);
+    expect(model.directives.softDeleteField).toBe("deletedAt");
+    expect(model.policyRules).toEqual([{ kind: "allow", operations: ["read"], condition: "true" }]);
+
+    const err = new ZModelIrParseError("bad directive");
+    expect(err instanceof PolicyRlsError).toBe(true);
+  });
 });
 
 describe("Comment/literal-safe & PostgreSQL 18 AST SQL Lint", () => {

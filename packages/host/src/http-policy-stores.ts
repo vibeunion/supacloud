@@ -69,8 +69,18 @@ export function createMemoryHttpCacheStore(options: {
   let generation = crypto.randomUUID();
   let bytes = 0;
   const remove = (key: string) => {
-    bytes -= entries.get(key)?.bytes ?? 0;
+    const existing = entries.get(key);
+    if (!existing) return;
+    bytes -= existing.bytes;
     entries.delete(key);
+  };
+  const reapExpired = (time: number) => {
+    for (const [expiredKey, entry] of entries) {
+      if (entry.value.expiresAt <= time) {
+        bytes -= entry.bytes;
+        entries.delete(expiredKey);
+      }
+    }
   };
   return {
     generation: () => generation,
@@ -85,9 +95,16 @@ export function createMemoryHttpCacheStore(options: {
     },
     set(key, value, expected) {
       if (expected !== generation) return;
-      const size = new TextEncoder().encode(key + value.body + value.contentType).byteLength;
-      if (size > maxBytes || value.expiresAt <= now()) return;
+      const time = now();
+      const size =
+        Buffer.byteLength(key, "utf8")
+        + Buffer.byteLength(value.body, "utf8")
+        + Buffer.byteLength(value.contentType, "utf8");
+      if (size > maxBytes || value.expiresAt <= time) return;
       remove(key);
+      if (entries.size >= maxEntries || bytes + size > maxBytes) {
+        reapExpired(time);
+      }
       while (entries.size >= maxEntries || bytes + size > maxBytes) {
         const oldest = entries.keys().next().value;
         if (oldest === undefined) break;

@@ -28,6 +28,4 @@ url.workspace = true
 uuid.workspace = true
 jiff.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

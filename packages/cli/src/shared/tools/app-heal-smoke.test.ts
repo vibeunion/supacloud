@@ -481,6 +481,12 @@ describe("app heal and app smoke", () => {
         expect(blocked.regressed).toBe(true);
         expect(blocked.pixelDiffPercentage).toBe(25);
         expect(blocked.reasons.some((r) => r.includes("25% exceeded tolerance"))).toBe(true);
+
+        const zeroResult = diffPngBuffers(basePng, basePng);
+        expect(zeroResult.diffPixels).toBe(0);
+        expect(zeroResult.diffPng).toBeUndefined();
+        expect(decodePngRgba(new Uint8Array(40))).toBeNull();
+        expect(() => encodePngRgba(0, 10, new Uint8Array(0))).toThrow("Invalid RGBA dimensions");
     });
 
     test("runTargetSmokeGate enforces chunk budget, placeholder scan, Agent discovery byte-parity, OIDC PKCE login, and built browser smoke", async () => {

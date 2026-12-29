@@ -1102,3 +1102,78 @@ test("ship preflight explains an unbound frontend instead of comparing the wrong
         else process.env["SUPACLOUD_ENV"] = previousEnv;
     }
 });
+
+test("runHostedCompatPreflight handles multi-action ALTER TABLE ENABLE RLS, multi-table DROP TABLE, multi-line TOML arrays, and commented TOML/YAML lines", async () => {
+    const dir = await makeTempDir("preflight-ast-toml-yaml-");
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await mkdir(join(dir, ".github", "workflows"), { recursive: true });
+
+    await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "ast-demo", packageManager: "bun@1.5.0" }),
+    );
+    await writeFile(
+        join(dir, ".github", "workflows", "ci.yml"),
+        [
+            "name: CI",
+            "# bun-version: 1.0.0",
+            "jobs:",
+            "  verify:",
+            "    runs-on: ubuntu-latest",
+            "    steps:",
+            "      - uses: oven-sh/setup-bun@v2",
+            "        with:",
+            "          bun-version: 1.5.0",
+            "",
+        ].join("\n"),
+    );
+
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_create.sql"),
+        [
+            "CREATE TABLE public.items (id uuid PRIMARY KEY);",
+            "ALTER TABLE public.items ADD COLUMN c int, ENABLE ROW LEVEL SECURITY;",
+            "CREATE TABLE public.a (id uuid PRIMARY KEY);",
+            "CREATE TABLE public.b (id uuid PRIMARY KEY);",
+        ].join("\n"),
+    );
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260102000000_drop_ab.sql"),
+        "DROP TABLE public.a, public.b;\n",
+    );
+
+    await writeFile(
+        join(dir, "supabase", "config.toml"),
+        [
+            'project_id = "demo"',
+            "[auth]",
+            '# site_url = "http://localhost:3000"',
+            'site_url = "https://app.example.com"',
+            "",
+            "[storage]",
+            "enabled = true",
+            'file_size_limit = "50MiB"',
+            "",
+            "[storage.buckets.uploads]",
+            "public = false",
+            "allowed_mime_types = [",
+            '  "image/png",',
+            '  "application/pdf",',
+            "]",
+            "",
+        ].join("\n"),
+    );
+
+    const report = await runHostedCompatPreflight({ projectDir: dir, env: {} });
+    expect(report.ok).toBe(true);
+    expect(report.blockers).toEqual([]);
+    expect(report.warnings.some((w) => w.code === "loopback_site_url")).toBe(false);
+    expect(report.warnings.some((w) => w.code === "ci_runtime_version_drift")).toBe(false);
+    expect(report.discovered.storageBuckets).toEqual([
+        {
+            id: "uploads",
+            public: false,
+            allowedMimeTypes: ["image/png", "application/pdf"],
+        },
+    ]);
+});

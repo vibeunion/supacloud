@@ -238,3 +238,62 @@ test("runDeepGovernance skips projected ZModel policies when database.sources.js
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("SQL AST parsing handles -- inside string literals, $$ dollar-quoted bodies, and expression indexes like lower(email)", () => {
+  // 1. `--` inside a string literal must not comment out the rest of the RLS predicate (`tenant_id` & unwrapped `auth.uid()`)
+  const inlineDashExpr = `note <> 'foo -- bar' AND tenant_id = (SELECT auth.uid())::text`;
+  expect(
+    extractPredicateColumnsFromRlsExpr(inlineDashExpr, "notes", new Set(["id", "note", "tenant_id"])),
+  ).toEqual(["note", "tenant_id"]);
+
+  const unwrappedAfterDashSql = `
+    CREATE POLICY notes_dash_select ON public.notes FOR SELECT TO authenticated
+      USING (note <> 'foo -- bar' AND owner_id = auth.uid()::text);
+  `;
+  const splinterDashDiags = lintSplinterRules({ policySql: unwrappedAfterDashSql });
+  expect(splinterDashDiags.some((d) => d.errorCode === "SC4235")).toBe(true);
+
+  // 2. `$$...$$` dollar-quoted functions containing semicolons and fake CREATE POLICY text before real policies
+  const dollarQuotedMigration = `
+    CREATE OR REPLACE FUNCTION public.audit_helper() RETURNS text LANGUAGE plpgsql AS $$
+    BEGIN
+      -- Fake policy inside dollar-quoted body; must not be parsed as top-level DDL:
+      RETURN 'CREATE POLICY fake_open ON public.users FOR INSERT TO authenticated WITH CHECK (true);';
+    END;
+    $$;
+
+    CREATE INDEX idx_users_lower_email ON public.users (lower(email), tenant_id);
+
+    CREATE POLICY users_email_lookup ON public.users FOR SELECT TO authenticated
+      USING (lower(email) = (SELECT (auth.jwt() ->> 'email')) AND note <> $$line -- still string$$);
+  `;
+
+  // 3. Expression index `lower(email)` covers `email`, while `note` remains unindexed (only 1 SC4101 on `note`)
+  const indexDiags = lintRlsIndexes({
+    models: [
+      {
+        name: "User",
+        schema: "public",
+        table: "users",
+        fields: [
+          { name: "id", column: "id", kind: "scalar", id: true },
+          { name: "email", column: "email", kind: "scalar" },
+          { name: "tenantId", column: "tenant_id", kind: "scalar" },
+          { name: "note", column: "note", kind: "scalar" },
+        ],
+      },
+    ],
+    indexSql: dollarQuotedMigration,
+    policySql: dollarQuotedMigration,
+  });
+  expect(indexDiags.map((d) => d.message)).toEqual([
+    expect.stringContaining('filters by "note"'),
+  ]);
+
+  // Dollar-quoted fake policy must NOT trigger SC4237 always-true policy
+  const dollarSplinterDiags = lintSplinterRules({
+    indexSql: dollarQuotedMigration,
+    policySql: dollarQuotedMigration,
+  });
+  expect(dollarSplinterDiags.filter((d) => d.errorCode === "SC4237")).toEqual([]);
+});

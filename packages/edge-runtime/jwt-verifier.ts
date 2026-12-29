@@ -1,13 +1,20 @@
-import { timingSafeEqual } from "node:crypto";
-import { createLocalJWKSet, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
+import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  importJWK,
+  jwtVerify,
+  type JWK,
+  type JWTPayload,
+} from "jose";
 import { allowsLegacyApiKeys } from "./tenant-env";
 
-function constantTimeTokenEquals(actual: string, expected: string | undefined): boolean {
+export function constantTimeTokenEquals(actual: string, expected: string | undefined): boolean {
   if (!actual || !expected) return false;
-  const actualBuf = Buffer.from(actual, "utf8");
-  const expectedBuf = Buffer.from(expected, "utf8");
-  if (actualBuf.byteLength !== expectedBuf.byteLength) return false;
-  return timingSafeEqual(actualBuf, expectedBuf);
+  const actualHash = createHash("sha256").update(actual, "utf8").digest();
+  const expectedHash = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(actualHash, expectedHash);
 }
 
 export const VERIFIED_JWT_SUB_HEADER = "x-supacloud-jwt-sub";
@@ -131,12 +138,16 @@ export function readEdgeRuntimeProjectSecrets(
   };
 }
 
-function decodeJwtPart(value: string): Record<string, unknown> | null {
+function decodeCompactJwsMetadata(
+  token: string,
+): { header: Record<string, unknown>; payload: Record<string, unknown> } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null;
+    const header = decodeProtectedHeader(token);
+    const payload = decodeJwt(token);
+    if (!isRecord(header) || !isRecord(payload)) return null;
+    return { header, payload };
   } catch {
     return null;
   }
@@ -282,10 +293,10 @@ function projectKeySource(
   // Only inspect claims after exact project-key equality. Non-JWT local
   // development keys have no embedded lifetime.
   if (token.includes(".")) {
-    const parts = token.split(".");
-    if (parts.length !== 3 || !parts[2] || decodeJwtPart(parts[0])?.alg !== "HS256") return null;
-    const claims = decodeJwtPart(parts[1]);
-    if (!claims || claims.role !== role || claims.sub != null ||
+    const decoded = decodeCompactJwsMetadata(token);
+    if (!decoded || decoded.header.alg !== "HS256") return null;
+    const claims = decoded.payload;
+    if (claims.role !== role || claims.sub != null ||
         (claims.ref !== undefined && claims.ref !== secrets.projectRef) ||
         typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) ||
         claims.exp <= Date.now() / 1000) return null;
@@ -310,13 +321,11 @@ export async function verifyEdgeRuntimeJwtContext(
     return { verified: false, source: "none" };
   }
 
-  const parts = token.split(".");
-  if (parts.length !== 3) return { verified: false, source: "none" };
-  const header = decodeJwtPart(parts[0]);
-  const payload = decodeJwtPart(parts[1]);
-  if (!header || !payload || typeof header.alg !== "string") {
+  const decoded = decodeCompactJwsMetadata(token);
+  if (!decoded || typeof decoded.header.alg !== "string") {
     return { verified: false, source: "none" };
   }
+  const { header, payload } = decoded;
   if (header.alg === "HS256" && (payload.role === "anon" || payload.role === "service_role")) {
     return { verified: false, source: "none" };
   }

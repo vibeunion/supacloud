@@ -237,6 +237,7 @@ fn assert_exact_entries(dir_path: &Path, expected: &[String], label: &str) -> Re
 }
 
 fn run_gh_with_timeout(args: &[&str], timeout: Duration) -> Result<(i32, String, String), String> {
+    use std::io::Read;
     let mut child = Command::new("gh")
         .args(args)
         .stdout(std::process::Stdio::piped())
@@ -247,21 +248,38 @@ fn run_gh_with_timeout(args: &[&str], timeout: Duration) -> Result<(i32, String,
                 .to_owned()
         })?;
 
+    // 必须在轮询等待期间持续排空 stdout/stderr：管道缓冲（约 64 KiB）写满后子进程会阻塞，
+    // 而父进程只 try_wait 轮询，会把一次正常的大输出变成死锁并被误判为超时。
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let stdout_reader = drain(child.stdout.take());
+    let stderr_reader = drain(child.stderr.take());
+
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
-            Some(_) => {
-                let out = child.wait_with_output().map_err(|e| e.to_string())?;
+            Some(status) => {
+                let stdout = stdout_reader.join().unwrap_or_default();
+                let stderr = stderr_reader.join().unwrap_or_default();
                 return Ok((
-                    out.status.code().unwrap_or(1),
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                    status.code().unwrap_or(1),
+                    String::from_utf8_lossy(&stdout).into_owned(),
+                    String::from_utf8_lossy(&stderr).into_owned(),
                 ));
             }
             None => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
                     return Ok((124, String::new(), "gh command timed out".to_owned()));
                 }
                 std::thread::sleep(Duration::from_millis(25));

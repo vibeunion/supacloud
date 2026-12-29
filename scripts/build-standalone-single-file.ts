@@ -29,17 +29,51 @@ import {
 } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
-function argVal(flag: string): string | undefined {
-  const eq = `${flag}=`;
-  const inline = Bun.argv.find((a) => a.startsWith(eq));
-  if (inline) return inline.slice(eq.length);
-  const idx = Bun.argv.indexOf(flag);
-  return idx >= 0 ? Bun.argv[idx + 1] : undefined;
+const parsedCliArgs = parseArgs({
+  args: Bun.argv.slice(2),
+  strict: true,
+  allowPositionals: false,
+  options: {
+    out: { type: "string" },
+    target: { type: "string" },
+    "bun-target": { type: "string" },
+    "rust-target": { type: "string" },
+    "zstd-level": { type: "string" },
+    "postrust-bin": { type: "string" },
+    "gotrue-bin": { type: "string" },
+    "postgres-dir": { type: "string" },
+    "fetch-sidecars": { type: "boolean" },
+    "auto-stage-postgres": { type: "boolean" },
+    "stage-postgres": { type: "boolean" },
+  },
+}).values;
+
+type StandaloneBuildStringFlag =
+  | "--out"
+  | "--target"
+  | "--bun-target"
+  | "--rust-target"
+  | "--zstd-level"
+  | "--postrust-bin"
+  | "--gotrue-bin"
+  | "--postgres-dir";
+
+type StandaloneBuildBooleanFlag =
+  | "--fetch-sidecars"
+  | "--auto-stage-postgres"
+  | "--stage-postgres";
+
+function argVal(flag: StandaloneBuildStringFlag): string | undefined {
+  const key = flag.slice(2) as keyof typeof parsedCliArgs;
+  const val = parsedCliArgs[key];
+  return typeof val === "string" ? val : undefined;
 }
 
-function hasFlag(flag: string): boolean {
-  return Bun.argv.includes(flag);
+function hasFlag(flag: StandaloneBuildBooleanFlag): boolean {
+  const key = flag.slice(2) as keyof typeof parsedCliArgs;
+  return parsedCliArgs[key] === true;
 }
 
 function runChecked(cmd: string[], cwd: string, env?: NodeJS.ProcessEnv): void {

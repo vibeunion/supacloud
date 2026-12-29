@@ -754,7 +754,9 @@ test.each([
     "60 * * * *",
     "59-0 * * * *",
     "*/0 * * * *",
-])("Scheduled Function rejects unsafe cron %s before HTTP dispatch", async (cron) => {
+    "0 0 31 2 *",
+    "0 * * * * *",
+])("Scheduled Function rejects unsafe or impossible cron %s before HTTP dispatch", async (cron) => {
     let requestCount = 0;
     const { callback } = captureScheduledFunctionsTool({
         post: async () => { requestCount += 1; },
@@ -769,6 +771,37 @@ test.each([
         method: "POST",
     })).rejects.toThrow("'cron' is invalid");
     expect(requestCount).toBe(0);
+});
+
+test("Scheduled Function accepts named weekday cron expressions such as 0 9 * * MON-FRI", async () => {
+    let postedCron = "";
+    const { callback } = captureScheduledFunctionsTool({
+        post: async (_path: string, request: Record<string, unknown>) => {
+            postedCron = String(request.cron ?? "");
+            return {
+                ok: true,
+                status: 200,
+                data: {
+                    created: true,
+                    project_ref: "proj",
+                    request_id: request.request_id,
+                    schedule: scheduleReceipt(request, { id: SCHEDULE_ID }),
+                },
+            };
+        },
+    });
+
+    const response = await callback({
+        action: "create",
+        ref: "proj",
+        name: "Weekday morning",
+        slug: "worker",
+        cron: "0 9 * * MON-FRI",
+        method: "POST",
+    });
+
+    expect(response.isError).not.toBe(true);
+    expect(postedCron).toBe("0 9 * * MON-FRI");
 });
 
 test("Scheduled Function delete validates the exact receipt", async () => {

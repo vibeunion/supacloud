@@ -10,94 +10,17 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// Strips `//` line comments, `/* ... */` block comments, and trailing commas outside string literals,
-/// then parses the resulting strict JSON document.
+/// 解析 JSONC（`//`、`/* */` 注释与尾随逗号），底层使用 jsonc-parser 的真正词法分析器。
+///
+/// 旧实现先剥离注释再正则式移除尾随逗号，`[1/*c*/2]` 会被合并成 `[12]`（静默改变数据）；
+/// 现在注释按词法处理，`[1/*c*/2]` 会因缺少逗号而被拒绝。
 pub fn parse_jsonc_value(input: &str) -> Result<Value, String> {
-    let bytes = input.as_bytes();
-    let mut stripped = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    let mut in_str = false;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_str {
-            stripped.push(b);
-            if b == b'\\' && i + 1 < bytes.len() {
-                stripped.push(bytes[i + 1]);
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_str = true;
-            stripped.push(b);
-            i += 1;
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        stripped.push(b);
-        i += 1;
+    let options = jsonc_parser::ParseOptions::default();
+    match jsonc_parser::parse_to_serde_value(input, &options) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err("JSONC parse error: empty document".to_owned()),
+        Err(error) => Err(format!("JSONC parse error: {error}")),
     }
-
-    // Remove trailing commas immediately preceding `}` or `]` (ignoring whitespace)
-    let mut cleaned = Vec::with_capacity(stripped.len());
-    let mut j = 0;
-    let mut in_s2 = false;
-    while j < stripped.len() {
-        let b = stripped[j];
-        if in_s2 {
-            cleaned.push(b);
-            if b == b'\\' && j + 1 < stripped.len() {
-                cleaned.push(stripped[j + 1]);
-                j += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_s2 = false;
-            }
-            j += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_s2 = true;
-            cleaned.push(b);
-            j += 1;
-            continue;
-        }
-        if b == b',' {
-            let mut k = j + 1;
-            while k < stripped.len() && stripped[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < stripped.len() && (stripped[k] == b'}' || stripped[k] == b']') {
-                j += 1;
-                continue;
-            }
-        }
-        cleaned.push(b);
-        j += 1;
-    }
-
-    serde_json::from_slice(&cleaned).map_err(|e| format!("JSONC parse error: {e}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,22 +219,12 @@ pub fn parse_csv_flag(args: &[String], names: &[&str]) -> Vec<String> {
 
 pub fn parse_dotenv_file(path: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let Ok(raw) = fs::read_to_string(path) else {
+    // dotenvy 负责引号、转义、`export` 前缀与行内注释；解析失败的行被跳过（保持原有宽松语义）。
+    let Ok(iter) = dotenvy::from_path_iter(path) else {
         return map;
     };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-        if let Some((k, v)) = body.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                map.insert(key.to_owned(), val.to_owned());
-            }
-        }
+    for (key, value) in iter.flatten() {
+        map.insert(key, value);
     }
     map
 }
@@ -1076,4 +989,33 @@ pub fn load_cli_token_for_env(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod jsonc_dotenv_library_tests {
+    use super::*;
+
+    #[test]
+    fn jsonc_rejects_comment_joined_tokens_and_accepts_trailing_commas() {
+        // 旧实现会把注释剥离后得到 `[12]`（令牌被静默粘连）；现在必须不再产生 12。
+        assert_ne!(parse_jsonc_value("[1/*c*/2]").ok(), Some(serde_json::json!([12])));
+        let v = parse_jsonc_value("{ // c\n \"a\": [1, 2,], /* x */ }").unwrap();
+        assert_eq!(v["a"][1], 2);
+    }
+
+    #[test]
+    fn dotenv_handles_quotes_export_and_inline_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".env");
+        fs::write(
+            &file,
+            "# c\nexport A=\"x y\"\nB='z'\nC=plain # trailing\nD=\"line\\nbreak\"\n",
+        )
+        .unwrap();
+        let map = parse_dotenv_file(&file);
+        assert_eq!(map["A"], "x y");
+        assert_eq!(map["B"], "z");
+        assert_eq!(map["C"], "plain");
+        assert_eq!(map["D"], "line\nbreak");
+    }
 }

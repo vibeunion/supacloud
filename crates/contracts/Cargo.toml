@@ -17,3 +17,4 @@ schemars.workspace = true
 uuid.workspace = true
 sqlparser.workspace = true
 globset.workspace = true
+serde_json_canonicalizer.workspace = true

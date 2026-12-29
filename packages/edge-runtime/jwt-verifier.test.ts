@@ -402,4 +402,14 @@ describe("verifyEdgeRuntimeJwt", () => {
     expect(prom).toContain('supacloud_legacy_api_key_uses_total{project_ref="proj_edge_telemetry",role="anon",surface="edge_runtime"} 1');
     expect(prom).toContain('supacloud_legacy_api_key_uses_total{project_ref="proj_edge_telemetry",role="service_role",surface="edge_runtime"} 1');
   });
+
+  test("constantTimeTokenEquals compares fixed-length SHA-256 digests across different token lengths", async () => {
+    const { constantTimeTokenEquals } = await import("./jwt-verifier");
+    expect(constantTimeTokenEquals("sb_secret_exact_match", "sb_secret_exact_match")).toBe(true);
+    expect(constantTimeTokenEquals("short", "much_longer_secret_token_value")).toBe(false);
+    expect(constantTimeTokenEquals("same_len_a", "same_len_b")).toBe(false);
+    expect(constantTimeTokenEquals("", "non-empty")).toBe(false);
+    expect(constantTimeTokenEquals("non-empty", "")).toBe(false);
+    expect(constantTimeTokenEquals("non-empty", undefined)).toBe(false);
+  });
 });

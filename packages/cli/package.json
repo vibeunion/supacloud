@@ -53,10 +53,19 @@
     "directory": "packages/cli"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@supacloud/compiler": "^0.108.0",
-    "@supacloud/delivery": "file:../delivery",
     "@supacloud/db": "file:../db",
-    "typebox": "1.4.9"
+    "@supacloud/delivery": "file:../delivery",
+    "acorn": "^8.19.2",
+    "croner": "^11.2.1",
+    "eventsource-parser": "^4.1.4",
+    "jsonc-parser": "^3.3.1",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "smol-toml": "^1.9.1",
+    "typebox": "1.4.9",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "@supacloud/contracts": "file:../contracts",
@@ -69,9 +78,10 @@
   },
   "devDependencies": {
     "@supabase/supabase-js": "2.118.0",
+    "@supacloud/host": "file:../host",
     "@types/bun": "^1.5.0",
+    "@types/pngjs": "^6.0.5",
     "effect": "4.2.1",
-    "typescript": "7.1.2",
-    "@supacloud/host": "file:../host"
+    "typescript": "7.1.2"
   }
 }

@@ -1088,4 +1088,58 @@ export async function safeOrders(db: { from: (t: string) => QueryBuilder }) {
     expect(svelteFixed.changed).toBe(true);
     expect(svelteFixed.content).toContain('.select("id, email")');
   });
+
+  test("governance ratchet parses JSONC tsconfig with @/* and src/**/*.ts path globs and counts test assertions via AST without string/comment false positives", () => {
+    const baseTsconfig = `{
+      // Strict compiler baseline with glob path mappings
+      "compilerOptions": {
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "paths": {
+          "@/*": ["./src/**/*.ts"],
+        },
+      },
+    }`;
+    const weakenedTsconfig = `{
+      // Attempting to weaken strict while keeping @/* and ./src/**/*.ts globs
+      "compilerOptions": {
+        "strict": false,
+        "noUncheckedIndexedAccess": true,
+        "paths": {
+          "@/*": ["./src/**/*.ts"],
+        },
+      },
+    }`;
+
+    const res = checkGovernanceRatchet({
+      baseTsconfigSource: baseTsconfig,
+      currentTsconfigSource: weakenedTsconfig,
+      changedFiles: ["src/features/orders/orders.service.ts", "src/features/orders/orders.test.ts"],
+      baseTestSourcesByFile: {
+        "src/features/orders/orders.test.ts": [
+          'test("orders", () => {',
+          "  expect(1).toBe(1);",
+          "  expect(2).toBe(2);",
+          "});",
+        ].join("\n"),
+      },
+      currentTestSourcesByFile: {
+        "src/features/orders/orders.test.ts": [
+          'test("orders", () => {',
+          "  // expect(2).toBe(2); commented out assertion cannot mask deletion",
+          '  const fake = "expect(999) and test.skip(fake)";',
+          "  expect(fake.length).toBeGreaterThan(0);",
+          "});",
+        ].join("\n"),
+      },
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.diagnostics.some((d) => d.errorCode === "SC4231" && d.message.includes("compilerOptions.strict"))).toBe(true);
+    // Commented-out `expect(2)` and string `"expect(999)"` do not count as real assertions (2 -> 1 triggers SC4236),
+    // and `"test.skip(fake)"` inside a string literal does NOT false-positive a `.skip` diagnostic!
+    const sc4236 = res.diagnostics.filter((d) => d.errorCode === "SC4236");
+    expect(sc4236).toHaveLength(1);
+    expect(sc4236[0]?.message).toContain("net reduction in test assertions (2 -> 1)");
+  });
 });

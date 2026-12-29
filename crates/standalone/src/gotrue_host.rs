@@ -105,17 +105,9 @@ pub async fn spawn_gotrue_if_requested(
         project_dir.join("supabase").join(".env"),
     ] {
         if let Ok(content) = fs::read_to_string(&env_file) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                if let Some((k, v)) = trimmed.split_once('=') {
-                    let key = k.trim();
-                    if key.starts_with("GOTRUE_") {
-                        let val = v.trim().trim_matches('"').trim_matches('\'');
-                        cmd.env(key, val);
-                    }
+            for (key, val) in supacloud_fs_authority::tenant_env::parse_env_content(&content) {
+                if key.starts_with("GOTRUE_") {
+                    cmd.env(key, val);
                 }
             }
         }
@@ -225,6 +217,30 @@ pub async fn proxy_auth_to_upstream(
                 .into_response(),
         ),
     }
+}
+
+pub fn auth_cors_layer() -> tower_http::cors::CorsLayer {
+    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+    use tower_http::cors::{Any, CorsLayer};
+
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers([
+            AUTHORIZATION,
+            HeaderName::from_static("apikey"),
+            CONTENT_TYPE,
+            HeaderName::from_static("x-client-info"),
+            HeaderName::from_static("x-supabase-api-version"),
+        ])
 }
 
 pub fn with_auth_cors(mut resp: Response) -> Response {

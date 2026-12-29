@@ -93,14 +93,15 @@ describe("resolveSupaCloudContext", () => {
             .toThrow("SUPACLOUD_ENV is required");
     });
 
-    test("loads quoted values from an explicit production file", () => {
+    test("loads quoted values and strips inline comments from an explicit production file", () => {
         const workspace = temporaryWorkspace();
         const path = join(workspace, "production.env");
         writeFileSync(path, [
-            'SUPACLOUD_ENV="production"',
+            "# SupaCloud production profile",
+            'export SUPACLOUD_ENV="production"',
             "SUPACLOUD_API_URL='https://management.example.com/'",
             'SUPACLOUD_API_TOKEN="file-token"',
-            "SUPACLOUD_PROJECT_REF='prod-ref'",
+            "SUPACLOUD_PROJECT_REF=prod-ref # inline comment",
         ].join("\n") + "\n");
 
         const context = resolveSupaCloudContext({

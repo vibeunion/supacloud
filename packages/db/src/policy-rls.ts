@@ -16,15 +16,19 @@
 
 import type { Node } from "libpg-query";
 import { normalizePgPolicyExpr } from "./reconcile";
-import { normalizeZModelFirstClassRlsAttributes } from "./zmodel-ir";
+import {
+  extractZModelFieldAttributes,
+  extractZModelTopLevelBlocks,
+  normalizeZModelFirstClassRlsAttributes,
+  parseZModelBlockAttribute,
+  parseZModelStringLiteral,
+  PolicyRlsError,
+  splitZModelStatements,
+  splitZModelTopLevelCommas,
+  stripZModelComments,
+} from "./zmodel-ir";
 
-export class PolicyRlsError extends Error {
-  readonly code = "policy-rls-unsupported" as const;
-  constructor(message: string) {
-    super(message);
-    this.name = "PolicyRlsError";
-  }
-}
+export { PolicyRlsError };
 
 export type PolicySqlCommand = "select" | "insert" | "update" | "delete" | "all";
 export type ColumnDenyPrivilege = "SELECT" | "UPDATE";
@@ -150,167 +154,6 @@ function quoteIdent(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-function stripComments(source: string): string {
-  let out = "";
-  let quote: "'" | "\"" | undefined;
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index]!;
-    if (quote) {
-      out += char;
-      if (char === "\\") {
-        const next = source[index + 1];
-        if (next === undefined) fail("Unterminated string in ZModel");
-        out += next;
-        index += 1;
-        continue;
-      }
-      if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === "\"") {
-      quote = char;
-      out += char;
-      continue;
-    }
-    if (char === "/" && source[index + 1] === "/") {
-      while (index < source.length && source[index] !== "\n") index += 1;
-      out += "\n";
-      continue;
-    }
-    if (char === "/" && source[index + 1] === "*") {
-      index += 2;
-      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
-      if (source[index] !== "*") fail("Unterminated comment in ZModel");
-      index += 1;
-      out += " ";
-      continue;
-    }
-    out += char;
-  }
-  if (quote) fail("Unterminated string in ZModel");
-  return out;
-}
-
-function blocks(source: string): Array<{ kind: string; name: string; body: string }> {
-  const found: Array<{ kind: string; name: string; body: string }> = [];
-  let quote: "'" | "\"" | undefined;
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index]!;
-    if (quote) {
-      if (char === "\\") index += 1;
-      else if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === "\"") {
-      quote = char;
-      continue;
-    }
-    if (!/[A-Za-z_]/.test(char)) continue;
-    const previous = source[index - 1];
-    if (previous && /[A-Za-z0-9_]/.test(previous)) continue;
-    let end = index;
-    while (end < source.length && /[A-Za-z0-9_]/.test(source[end]!)) end += 1;
-    const kind = source.slice(index, end);
-    if (!["model", "type", "enum", "datasource", "plugin"].includes(kind)) {
-      index = end - 1;
-      continue;
-    }
-    while (end < source.length && /\s/.test(source[end]!)) end += 1;
-    const nameStart = end;
-    while (end < source.length && /[A-Za-z0-9_]/.test(source[end]!)) end += 1;
-    if (nameStart === end) fail(`Expected a name after ${kind}`);
-    const name = source.slice(nameStart, end);
-    while (end < source.length && /\s/.test(source[end]!)) end += 1;
-    if (source[end] !== "{") fail(`Expected a block after ${kind} ${name}`);
-    let depth = 0;
-    let bodyQuote: "'" | "\"" | undefined;
-    const bodyStart = end + 1;
-    for (let cursor = end; cursor < source.length; cursor += 1) {
-      const current = source[cursor]!;
-      if (bodyQuote) {
-        if (current === "\\") cursor += 1;
-        else if (current === bodyQuote) bodyQuote = undefined;
-        continue;
-      }
-      if (current === "'" || current === "\"") {
-        bodyQuote = current;
-        continue;
-      }
-      if (current === "{") depth += 1;
-      if (current === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          found.push({ kind, name, body: source.slice(bodyStart, cursor) });
-          index = cursor;
-          break;
-        }
-      }
-    }
-    if (depth !== 0) fail(`Unterminated ${kind} ${name}`);
-  }
-  return found;
-}
-
-function splitStatements(body: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  let quote: "'" | "\"" | undefined;
-  const push = () => {
-    if (current.trim()) parts.push(current.trim());
-    current = "";
-  };
-  for (let index = 0; index < body.length; index += 1) {
-    const char = body[index]!;
-    if (quote) {
-      current += char;
-      if (char === "\\") {
-        const next = body[index + 1];
-        if (next === undefined) fail("Unterminated string in ZModel");
-        current += next;
-        index += 1;
-        continue;
-      }
-      if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === "\"") {
-      quote = char;
-      current += char;
-      continue;
-    }
-    if (char === "(") paren += 1;
-    else if (char === ")") paren -= 1;
-    else if (char === "[") bracket += 1;
-    else if (char === "]") bracket -= 1;
-    else if (char === "{") brace += 1;
-    else if (char === "}") brace -= 1;
-    if (paren < 0 || bracket < 0 || brace < 0) fail("Unbalanced model syntax");
-    if (char === "@" && body[index + 1] === "@" && paren === 0 && bracket === 0 && brace === 0 && current.trim()) {
-      push();
-      current = "@@";
-      index += 1;
-      continue;
-    }
-    if (char === "\n" && paren === 0 && bracket === 0 && brace === 0) {
-      push();
-      continue;
-    }
-    current += char;
-  }
-  if (quote || paren !== 0 || bracket !== 0 || brace !== 0) fail("Unbalanced model syntax");
-  push();
-  return parts;
-}
-
-function attribute(statement: string): { name: string; args: string } | undefined {
-  const matched = /^@@([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([\s\S]*)\))?\s*$/.exec(statement);
-  if (!matched) return;
-  return { name: matched[1]!, args: matched[2] ?? "" };
-}
-
 function mappedName(args: string, label: string): string {
   const tokens = tokenize(args, label);
   if (tokens.length !== 1 || tokens[0]?.kind !== "str" || !IDENT.test(tokens[0].value)) {
@@ -320,7 +163,7 @@ function mappedName(args: string, label: string): string {
 }
 
 function parseMetaAttribute(args: string, label: string): { key: string; value: string } | undefined {
-  const items = splitTopLevelCommas(args);
+  const items = splitZModelTopLevelCommas(args);
   if (items.length !== 2) return undefined;
   const kTokens = tokenize(items[0]!, label);
   const vTokens = tokenize(items[1]!, label);
@@ -547,95 +390,6 @@ function fieldType(typeName: string, enums: ReadonlySet<string>): FieldInfo["typ
   return "other";
 }
 
-function extractFieldAttributes(statement: string): Array<{ name: string; args: string }> {
-  const attrs: Array<{ name: string; args: string }> = [];
-  let quote: "'" | "\"" | undefined;
-  let paren = 0;
-  let bracket = 0;
-  for (let index = 0; index < statement.length; index += 1) {
-    const char = statement[index]!;
-    if (quote) {
-      if (char === "\\") index += 1;
-      else if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === "\"") { quote = char; continue; }
-    if (char === "(") { paren += 1; continue; }
-    if (char === ")") { paren -= 1; continue; }
-    if (char === "[") { bracket += 1; continue; }
-    if (char === "]") { bracket -= 1; continue; }
-    if (char === "@" && paren === 0 && bracket === 0) {
-      if (statement[index + 1] === "@") {
-        index += 1;
-        continue;
-      }
-      let end = index + 1;
-      while (end < statement.length && /[A-Za-z0-9_]/.test(statement[end]!)) end += 1;
-      const name = statement.slice(index + 1, end);
-      if (!name) continue;
-      let cursor = end;
-      while (cursor < statement.length && /\s/.test(statement[cursor]!)) cursor += 1;
-      if (statement[cursor] === "(") {
-        let depth = 0;
-        let argQuote: "'" | "\"" | undefined;
-        const start = cursor + 1;
-        let argEnd = start;
-        for (; cursor < statement.length; cursor += 1) {
-          const inner = statement[cursor]!;
-          if (argQuote) {
-            if (inner === "\\") cursor += 1;
-            else if (inner === argQuote) argQuote = undefined;
-            continue;
-          }
-          if (inner === "'" || inner === "\"") { argQuote = inner; continue; }
-          if (inner === "(") depth += 1;
-          else if (inner === ")") {
-            depth -= 1;
-            if (depth === 0) { argEnd = cursor; break; }
-          }
-        }
-        attrs.push({ name, args: statement.slice(start, argEnd) });
-        index = cursor;
-      } else {
-        attrs.push({ name, args: "" });
-        index = end - 1;
-      }
-    }
-  }
-  return attrs;
-}
-
-function splitTopLevelCommas(text: string): string[] {
-  const items: string[] = [];
-  let start = 0;
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  let quote: "'" | "\"" | undefined;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!;
-    if (quote) {
-      if (char === "\\") index += 1;
-      else if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === "\"") { quote = char; continue; }
-    if (char === "(") paren += 1;
-    else if (char === ")") paren -= 1;
-    else if (char === "[") bracket += 1;
-    else if (char === "]") bracket -= 1;
-    else if (char === "{") brace += 1;
-    else if (char === "}") brace -= 1;
-    else if (char === "," && paren === 0 && bracket === 0 && brace === 0) {
-      items.push(text.slice(start, index).trim());
-      start = index + 1;
-    }
-  }
-  const tail = text.slice(start).trim();
-  if (tail) items.push(tail);
-  return items;
-}
-
 function parseIdentList(raw: string): string[] | undefined {
   const matched = /^\[\s*([^\]]*)\s*\]$/.exec(raw.trim());
   if (!matched) return;
@@ -646,18 +400,6 @@ function parseIdentList(raw: string): string[] | undefined {
   return parts;
 }
 
-function parseStringLiteralArg(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (trimmed.length < 2) return undefined;
-  const quote = trimmed[0];
-  if ((quote !== "'" && quote !== "\"") || trimmed[trimmed.length - 1] !== quote) return undefined;
-  return trimmed
-    .slice(1, -1)
-    .replaceAll("\\\\", "\\")
-    .replaceAll("\\'", "'")
-    .replaceAll('\\"', '"');
-}
-
 function parseRelationAttribute(args: string): {
   name?: string;
   fields?: readonly string[];
@@ -666,15 +408,15 @@ function parseRelationAttribute(args: string): {
   let name: string | undefined;
   let fields: string[] | undefined;
   let references: string[] | undefined;
-  for (const part of splitTopLevelCommas(args)) {
-    const positionalStr = parseStringLiteralArg(part);
+  for (const part of splitZModelTopLevelCommas(args)) {
+    const positionalStr = parseZModelStringLiteral(part);
     if (positionalStr !== undefined) {
       name = positionalStr;
       continue;
     }
     const named = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/.exec(part);
     if (!named) continue;
-    if (named[1] === "name") name = parseStringLiteralArg(named[2]!);
+    if (named[1] === "name") name = parseZModelStringLiteral(named[2]!);
     else if (named[1] === "fields") fields = parseIdentList(named[2]!);
     else if (named[1] === "references") references = parseIdentList(named[2]!);
   }
@@ -688,7 +430,7 @@ function parseRelationAttribute(args: string): {
 
 function readFields(body: string, enums: ReadonlySet<string>, label: string): Map<string, FieldInfo> {
   const fields = new Map<string, FieldInfo>();
-  for (const statement of splitStatements(body)) {
+  for (const statement of splitZModelStatements(body, { strict: true })) {
     if (statement.startsWith("@@") || statement.startsWith("@")) continue;
     const matched = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\??(\[\])?\??/.exec(statement);
     if (!matched) continue;
@@ -700,9 +442,9 @@ function readFields(body: string, enums: ReadonlySet<string>, label: string): Ma
     let relationFields: readonly string[] | undefined;
     let relationReferences: readonly string[] | undefined;
     const fieldDenies: FieldDenyRule[] = [];
-    for (const attr of extractFieldAttributes(statement)) {
+    for (const attr of extractZModelFieldAttributes(statement)) {
       if (attr.name === "map") {
-        const literal = parseStringLiteralArg(attr.args);
+        const literal = parseZModelStringLiteral(attr.args);
         if (!literal || !IDENT.test(literal)) fail(`${label} maps '${name}' to an unsupported column`);
         column = literal;
       } else if (attr.name === "relation") {
@@ -1342,6 +1084,63 @@ function unquoteSqlIdent(raw: string): string {
   return trimmed.toLowerCase();
 }
 
+function stripSqlCommentsPreservingLiterals(sql: string): string {
+  let out = "";
+  let quote: "'" | "\"" | undefined;
+  let dollarTag: string | undefined;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i]!;
+    if (dollarTag) {
+      if (sql.startsWith(dollarTag, i)) {
+        out += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = undefined;
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === quote && sql[i + 1] === quote) {
+        out += quote;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      while (i < sql.length && sql[i] !== "\n") i += 1;
+      if (i < sql.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i += 1;
+      out += " ";
+      continue;
+    }
+    if (ch === "'" || ch === "\"") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "$") {
+      const m = /^\$[A-Za-z0-9_]*\$/.exec(sql.slice(i));
+      if (m) {
+        dollarTag = m[0];
+        out += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function splitTopLevelSqlStatements(sql: string): string[] {
   const stmts: string[] = [];
   let start = 0;
@@ -1388,14 +1187,14 @@ function splitTopLevelSqlStatements(sql: string): string[] {
     }
     if (ch === ";") {
       const text = sql.slice(start, i + 1).trim();
-      const withoutComments = text.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      const withoutComments = stripSqlCommentsPreservingLiterals(text).trim();
       if (withoutComments && withoutComments !== ";") {
         stmts.push(withoutComments);
       }
       start = i + 1;
     }
   }
-  const tail = sql.slice(start).replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+  const tail = stripSqlCommentsPreservingLiterals(sql.slice(start)).trim();
   if (tail) stmts.push(tail.endsWith(";") ? tail : `${tail};`);
   return stmts;
 }
@@ -1442,7 +1241,7 @@ function parseCreatePolicyFromSqlText(
   const command = (forMatch?.[1]?.toLowerCase() ?? "all") as PolicySqlCommand;
   const toMatch = /\bTO\s+([\s\S]+)$/i.exec(clauses.trim());
   const roles = toMatch
-    ? splitTopLevelCommas(toMatch[1]!).map(r => unquoteSqlIdent(r)).filter(Boolean)
+    ? splitZModelTopLevelCommas(toMatch[1]!).map(r => unquoteSqlIdent(r)).filter(Boolean)
     : ["public"];
   return roles.map(role => ({
     schema,
@@ -1526,8 +1325,8 @@ function ingestCustomTablePoliciesSql(
         if (s !== model.schema || t !== model.table) {
           fail(`Custom policy file for '${model.schema}.${model.table}' cannot modify privileges on '${s}.${t}'`);
         }
-        const cols = splitTopLevelCommas(colRevoke[2]!).map(unquoteSqlIdent);
-        const roles = splitTopLevelCommas(colRevoke[5]!).map(unquoteSqlIdent);
+        const cols = splitZModelTopLevelCommas(colRevoke[2]!).map(unquoteSqlIdent);
+        const roles = splitZModelTopLevelCommas(colRevoke[5]!).map(unquoteSqlIdent);
         for (const r of roles) {
           if (ROLE.test(r)) referencedRoles.add(r);
           for (const c of cols) {
@@ -1546,7 +1345,7 @@ function ingestCustomTablePoliciesSql(
       if (s !== model.schema || t !== model.table) {
         fail(`Custom policy file for '${model.schema}.${model.table}' cannot modify privileges on '${s}.${t}'`);
       }
-      for (const r of splitTopLevelCommas(tableAcl[3]!).map(unquoteSqlIdent)) {
+      for (const r of splitZModelTopLevelCommas(tableAcl[3]!).map(unquoteSqlIdent)) {
         if (r !== "public" && ROLE.test(r)) referencedRoles.add(r);
       }
       statements.push(stmt.endsWith(";") ? stmt : `${stmt};`);
@@ -1577,9 +1376,13 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
   const forceRls = options?.forceRls === true;
   const emitGrants = options?.grants === true;
   const initPlan = options?.initPlan !== false;
-  const parsed = blocks(stripComments(source));
+  const parsed = extractZModelTopLevelBlocks(stripZModelComments(source, { strict: true }), { strict: true });
   const enums = new Set(parsed.filter(block => block.kind === "enum").map(block => block.name));
-  const authBlock = parsed.find(block => block.kind === "type" && splitStatements(block.body).some(statement => attribute(statement)?.name === "auth"));
+  const authBlock = parsed.find(
+    block =>
+      block.kind === "type"
+      && splitZModelStatements(block.body, { strict: true }).some(statement => parseZModelBlockAttribute(statement)?.name === "auth"),
+  );
   const auth = new Map<string, ScalarType | "other">();
   if (authBlock) {
     for (const [name, field] of readFields(authBlock.body, enums, authBlock.name)) {
@@ -1604,8 +1407,8 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
     let softDeleteColumn: string | undefined;
     const allows = new Map<Operation, Expr[]>();
     const denies = new Map<Operation, Expr[]>();
-    for (const statement of splitStatements(block.body)) {
-      const attr = attribute(statement);
+    for (const statement of splitZModelStatements(block.body, { strict: true })) {
+      const attr = parseZModelBlockAttribute(statement);
       if (!attr) continue;
       if (attr.name === "map") table = mappedName(attr.args, `${block.name} @@map`);
       else if (attr.name === "schema") schema = mappedName(attr.args, `${block.name} @@schema`);
@@ -2037,10 +1840,10 @@ function foldMigrationsSync(migrations: readonly string[]): {
       const colRev = /^REVOKE\s+(SELECT|UPDATE)\s*\(([^)]+)\)\s*ON\s+(?:TABLE\s+)?(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+FROM\s+([^;]+);?$/i.exec(stmt);
       if (colRev) {
         const priv = colRev[1]!.toUpperCase();
-        const cols = splitTopLevelCommas(colRev[2]!).map(unquoteSqlIdent);
+        const cols = splitZModelTopLevelCommas(colRev[2]!).map(unquoteSqlIdent);
         const s = colRev[3] ? unquoteSqlIdent(colRev[3]) : "public";
         const t = unquoteSqlIdent(colRev[4]!);
-        const roles = splitTopLevelCommas(colRev[5]!).map(unquoteSqlIdent);
+        const roles = splitZModelTopLevelCommas(colRev[5]!).map(unquoteSqlIdent);
         const st = ensure(s, t);
         for (const r of roles) {
           for (const c of cols) st.columnRevokes.add(`${priv}:${c}:${r}`);

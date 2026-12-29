@@ -192,21 +192,19 @@ pub(super) fn valid_non_default_delivery_tier(value: &str) -> bool {
     value == "native-aot"
 }
 
-fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
+pub(super) fn bun_semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
     let trimmed = version.trim().trim_start_matches('v');
-    let core = trimmed.split(['+', '-']).next().unwrap_or_default();
-    let mut parts = core.split('.');
-    let (Some(maj_s), Some(min_s), Some(pat_s)) = (parts.next(), parts.next(), parts.next()) else {
+    let Ok(parsed) = semver::Version::parse(trimmed) else {
         return false;
     };
-    let (Ok(maj), Ok(minor), Ok(pat)) = (
-        maj_s.parse::<u64>(),
-        min_s.parse::<u64>(),
-        pat_s.parse::<u64>(),
-    ) else {
-        return false;
+    let normalized = semver::Version {
+        major: parsed.major,
+        minor: parsed.minor,
+        patch: parsed.patch,
+        pre: parsed.pre,
+        build: semver::BuildMetadata::EMPTY,
     };
-    (maj, minor, pat) >= min
+    normalized >= semver::Version::new(min.0, min.1, min.2)
 }
 
 pub(super) fn resolve_auto_delivery_tier(

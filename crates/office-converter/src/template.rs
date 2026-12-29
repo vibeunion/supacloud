@@ -167,176 +167,35 @@ pub fn render_xml_template(
 
 /// Serializes a slice of strings as a compact JSON array (`["a","b"]`).
 pub fn serialize_json_string_array(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for ch in item.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    out.push_str(&format!("\\u{:04x}", c as u32));
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
-}
-
-fn parse_json_string(input: &[u8], mut i: usize) -> Result<(String, usize), String> {
-    if i >= input.len() || input[i] != b'"' {
-        return Err("expected JSON string".to_string());
-    }
-    i += 1;
-    let start_raw = i;
-    let mut out = Vec::new();
-    let mut has_escape = false;
-    while i < input.len() {
-        match input[i] {
-            b'"' => {
-                if !has_escape {
-                    let s = std::str::from_utf8(&input[start_raw..i])
-                        .map_err(|e| format!("invalid UTF-8 in JSON string: {e}"))?;
-                    return Ok((s.to_owned(), i + 1));
-                }
-                let s = String::from_utf8(out)
-                    .map_err(|e| format!("invalid UTF-8 in escaped JSON string: {e}"))?;
-                return Ok((s, i + 1));
-            }
-            b'\\' => {
-                if !has_escape {
-                    out.extend_from_slice(&input[start_raw..i]);
-                    has_escape = true;
-                }
-                i += 1;
-                if i >= input.len() {
-                    return Err("unterminated JSON escape".to_string());
-                }
-                match input[i] {
-                    b'"' => out.push(b'"'),
-                    b'\\' => out.push(b'\\'),
-                    b'/' => out.push(b'/'),
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0C),
-                    b'u' => {
-                        if i + 4 >= input.len() {
-                            return Err("incomplete \\uXXXX escape".to_string());
-                        }
-                        let hex_str = std::str::from_utf8(&input[i + 1..i + 5])
-                            .map_err(|_| "invalid unicode escape".to_string())?;
-                        let code = u32::from_str_radix(hex_str, 16)
-                            .map_err(|_| "invalid unicode hex".to_string())?;
-                        let ch = char::from_u32(code)
-                            .ok_or_else(|| "invalid unicode scalar".to_string())?;
-                        let mut buf = [0u8; 4];
-                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                        i += 4;
-                    }
-                    _ => return Err("unsupported JSON escape".to_string()),
-                }
-                i += 1;
-            }
-            b => {
-                if has_escape {
-                    out.push(b);
-                }
-                i += 1;
-            }
-        }
-    }
-    Err("unterminated JSON string".to_string())
-}
-
-fn skip_ws(input: &[u8], mut i: usize) -> usize {
-    while i < input.len() && matches!(input[i], b' ' | b'\t' | b'\n' | b'\r') {
-        i += 1;
-    }
-    i
+    // serde_json 负责全部转义（含控制字符与非 BMP 字符），不再手写。
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// Parses a flat JSON object (`{"key": "str" | 123 | true | null}`) into a `BTreeMap<String, String>`.
+///
+/// 使用 serde_json 解析：正确处理代理对（surrogate pair）、重复键与严格语法校验。
 pub fn parse_flat_json_values(raw: &str) -> Result<BTreeMap<String, String>, String> {
-    let bytes = raw.as_bytes();
-    let mut i = skip_ws(bytes, 0);
-    if i >= bytes.len() || bytes[i] != b'{' {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid values JSON: {e}"))?;
+    let serde_json::Value::Object(object) = value else {
         return Err("values JSON must be an object".to_string());
-    }
-    i = skip_ws(bytes, i + 1);
+    };
     let mut map = BTreeMap::new();
-    if i < bytes.len() && bytes[i] == b'}' {
-        i = skip_ws(bytes, i + 1);
-        if i != bytes.len() {
-            return Err("trailing characters after JSON object".to_string());
-        }
-        return Ok(map);
-    }
-    loop {
-        let (key, next) = parse_json_string(bytes, i)?;
-        i = skip_ws(bytes, next);
-        if i >= bytes.len() || bytes[i] != b':' {
-            return Err("expected ':' after object key".to_string());
-        }
-        i = skip_ws(bytes, i + 1);
-        if i >= bytes.len() {
-            return Err("unexpected end of JSON value".to_string());
-        }
-        let val = if bytes[i] == b'"' {
-            let (s, next_val) = parse_json_string(bytes, i)?;
-            i = next_val;
-            s
-        } else if bytes[i..].starts_with(b"null") {
-            i += 4;
-            String::new()
-        } else if bytes[i..].starts_with(b"true") {
-            i += 4;
-            "true".to_owned()
-        } else if bytes[i..].starts_with(b"false") {
-            i += 5;
-            "false".to_owned()
-        } else if bytes[i] == b'-' || bytes[i].is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && !matches!(bytes[i], b',' | b'}' | b' ' | b'\t' | b'\n' | b'\r')
-            {
-                i += 1;
+    for (key, value) in object {
+        let text = match value {
+            serde_json::Value::String(s) => s,
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                return Err(
+                    "values JSON values must be strings, numbers, booleans, or null".to_string(),
+                );
             }
-            let num_str = std::str::from_utf8(&bytes[start..i])
-                .map_err(|_| "invalid JSON number".to_string())?;
-            let _: f64 = num_str
-                .parse()
-                .map_err(|_| format!("invalid JSON number: {num_str}"))?;
-            num_str.to_owned()
-        } else {
-            return Err(
-                "values JSON values must be strings, numbers, booleans, or null".to_string(),
-            );
         };
-        map.insert(key, val);
-        i = skip_ws(bytes, i);
-        if i < bytes.len() && bytes[i] == b',' {
-            i = skip_ws(bytes, i + 1);
-            continue;
-        }
-        if i < bytes.len() && bytes[i] == b'}' {
-            i = skip_ws(bytes, i + 1);
-            if i != bytes.len() {
-                return Err("trailing characters after JSON object".to_string());
-            }
-            return Ok(map);
-        }
-        return Err("expected ',' or '}' in JSON object".to_string());
+        map.insert(key, text);
     }
+    Ok(map)
 }
 
 #[cfg(test)]
@@ -358,6 +217,18 @@ mod tests {
         assert!(rendered.contains("128.50"));
         assert!(!rendered.contains("{{"));
         assert!(rendered.starts_with("<w:p>") && rendered.ends_with("</w:p>"));
+    }
+
+    #[test]
+    fn parses_surrogate_pairs_and_rejects_nested_values() {
+        let map = parse_flat_json_values(r#"{"emoji":"\ud83d\ude00","n":12,"b":true,"z":null}"#)
+            .expect("valid flat json");
+        assert_eq!(map["emoji"], "😀");
+        assert_eq!(map["n"], "12");
+        assert_eq!(map["b"], "true");
+        assert_eq!(map["z"], "");
+        assert!(parse_flat_json_values(r#"{"a":{"b":1}}"#).is_err());
+        assert!(parse_flat_json_values("[1]").is_err());
     }
 
     #[test]

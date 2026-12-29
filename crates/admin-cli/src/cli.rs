@@ -582,7 +582,8 @@ async fn dispatch_command(
 pub fn handle_admin_mcp_request(req: &Value, config_dir: &Path) -> Option<Value> {
     let method = req.get("method")?.as_str()?;
     let id = req.get("id").cloned();
-    if method.starts_with("notifications/") {
+    // JSON-RPC 2.0：没有 id 的消息是通知，任何情况下都不得回复（包括未知方法）。
+    if method.starts_with("notifications/") || id.is_none() {
         return None;
     }
     let id_val = id.unwrap_or(Value::Null);
@@ -766,8 +767,19 @@ fn run_admin_mcp_stdio(config_dir: &Path) -> i32 {
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
+        let req = match serde_json::from_str::<Value>(trimmed) {
+            Ok(req) => req,
+            Err(error) => {
+                // JSON-RPC 2.0：解析失败必须回复 -32700（id 为 null），而不是静默丢弃。
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {error}") }
+                });
+                let _ = writeln!(stdout, "{resp}");
+                let _ = stdout.flush();
+                continue;
+            }
         };
         if let Some(resp) = handle_admin_mcp_request(&req, config_dir) {
             let _ = writeln!(stdout, "{resp}");

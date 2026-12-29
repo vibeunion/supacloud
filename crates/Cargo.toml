@@ -96,7 +96,23 @@ supacloud-repo-doctor = { path = "repo-doctor" }
 http = "1"
 regex = "1"
 
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "multipart"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client", "http1"] }
+http-body-util = "0.1"
+multer = "3"
+cookie = "0.18"
+mime_guess = "2"
+forwarded-header-value = "0.1"
+postgres-protocol = "0.6"
+semver = "1"
+toml = "1.1"
+jsonc-parser = { version = "0.26", features = ["serde"] }
+dotenvy = "0.15"
+bcrypt = "0.19"
+argon2 = "0.6"
+serde_json_canonicalizer = "0.3"
+instant-acme = "0.8"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }

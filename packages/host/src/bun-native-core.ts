@@ -178,6 +178,8 @@ export {
   type TrustedRequestIdentity,
 };
 
+import { parseCookieHeader } from "./router.js";
+
 export {
   BUN_NATIVE_HTTP_METHODS,
   createBunNativeRouter,
@@ -1107,21 +1109,7 @@ export function applyParamTransforms(
 }
 
 export function parseCookies(header: string | null): Record<string, string> {
-  if (!header) return {};
-  const cookies: Record<string, string> = {};
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const key = part.slice(0, eq).trim();
-    const rawVal = part.slice(eq + 1).trim();
-    if (!key) continue;
-    try {
-      cookies[key] = decodeURIComponent(rawVal);
-    } catch {
-      cookies[key] = rawVal;
-    }
-  }
-  return cookies;
+  return parseCookieHeader(header);
 }
 
 export function parseHeadersObject(headers: Headers): Record<string, string> {

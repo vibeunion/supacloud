@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs as parseNodeArgs } from 'node:util';
 import { affectedReport, graphReport, readWorkspace, resolveProject } from './model.mjs';
 import { runTask } from './run.mjs';
 
@@ -27,12 +28,38 @@ export function changedInputs(cwd, base, head = 'HEAD') {
 export function parseArgs(args) {
   const [command, ...rest] = args;
   const options = {};
-  for (let index = 0; index < rest.length; index += 2) {
-    const flag = rest[index];
-    if (!['--base', '--head', '--project'].includes(flag) || !rest[index + 1] || rest[index + 1].startsWith('--') || flag in options) {
-      throw new Error(`Invalid or duplicate argument: ${flag}`);
+  const knownFlags = new Set(['base', 'head', 'project']);
+  const { tokens } = parseNodeArgs({
+    args: rest,
+    tokens: true,
+    strict: false,
+    allowPositionals: true,
+    options: {
+      base: { type: 'string' },
+      head: { type: 'string' },
+      project: { type: 'string' },
+    },
+  });
+  let afterTerminator = false;
+  for (const token of tokens) {
+    if (token.kind === 'option-terminator') {
+      afterTerminator = true;
+      continue;
     }
-    options[flag] = rest[index + 1];
+    if (token.kind === 'positional' || afterTerminator) {
+      throw new Error(`Invalid or duplicate argument: ${token.value}`);
+    }
+    const flag = `--${token.name}`;
+    if (
+      !knownFlags.has(token.name)
+      || typeof token.value !== 'string'
+      || token.value.length === 0
+      || token.value.startsWith('--')
+      || flag in options
+    ) {
+      throw new Error(`Invalid or duplicate argument: ${token.rawName ?? flag}`);
+    }
+    options[flag] = token.value;
   }
   const allowed = { check: [], graph: [], affected: ['--base', '--head'], build: ['--project'], prepare: ['--project'] };
   if (!Object.hasOwn(allowed, command) || Object.keys(options).some((key) => !allowed[command].includes(key))) {

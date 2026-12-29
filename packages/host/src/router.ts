@@ -326,15 +326,45 @@ export function parseLowercaseHeaders(headers: Headers): Record<string, string> 
   return out;
 }
 
+type BunCookieMapConstructor = new (init: string) => Iterable<readonly [string, string]>;
+
 export function parseCookieHeader(header: string | null): Record<string, string> {
-  if (!header) return {};
-  const cookies: Record<string, string> = {};
+  const cookies = Object.create(null) as Record<string, string>;
+  if (!header) return cookies;
+
+  const CookieMapCtor = (
+    globalThis as unknown as { Bun?: { CookieMap?: BunCookieMapConstructor } }
+  ).Bun?.CookieMap;
+  if (
+    typeof CookieMapCtor === "function"
+    && header.indexOf('"') === -1
+    && header.indexOf("%") === -1
+  ) {
+    try {
+      for (const [key, value] of new CookieMapCtor(header)) {
+        if (key && !(key in cookies)) {
+          cookies[key] = value;
+        }
+      }
+      return cookies;
+    } catch {
+      // Fall through to deterministic RFC 6265 parser if CookieMap rejects raw input.
+    }
+  }
+
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const key = part.slice(0, eq).trim();
-    const rawVal = part.slice(eq + 1).trim();
-    if (!key) continue;
+    if (!key || key in cookies) continue;
+    let rawVal = part.slice(eq + 1).trim();
+    if (
+      rawVal.length >= 2
+      && rawVal.charCodeAt(0) === 34
+      && rawVal.charCodeAt(rawVal.length - 1) === 34
+    ) {
+      rawVal = rawVal.slice(1, -1);
+    }
     try {
       cookies[key] = valNeedsDecode(rawVal) ? decodeURIComponent(rawVal) : rawVal;
     } catch {

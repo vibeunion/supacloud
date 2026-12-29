@@ -26,9 +26,7 @@ use supacloud_meta_db::crypto::{
     decrypt_secret_if_needed, encrypt_secret_if_needed, hash_secret_api_key, sha256_hex,
 };
 use supacloud_meta_db::AuthPrincipal;
-use supacloud_runtime_core::security::{
-    constant_time_str_eq, decode_b64url_opt, system_time_to_ms,
-};
+use supacloud_runtime_core::security::{decode_b64url_opt, system_time_to_ms};
 use url::Url;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -179,7 +177,6 @@ pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
 /// Mints a durable HS256 Supabase project role JWT (`anon` or `service_role`).
 pub fn mint_hs256_project_role_jwt(project_ref: &str, role: &str, jwt_secret: &str) -> String {
     let now = now_epoch_secs();
-    let header_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#.as_bytes());
     let payload = json!({
         "iss": "supabase",
         "ref": project_ref,
@@ -187,12 +184,8 @@ pub fn mint_hs256_project_role_jwt(project_ref: &str, role: &str, jwt_secret: &s
         "iat": now,
         "exp": now + 315_360_000,
     });
-    let payload_bytes = serde_json::to_vec(&payload).expect("serialize JWT payload");
-    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_bytes);
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let sig = hmac_sha256_bytes(jwt_secret.as_bytes(), signing_input.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
-    format!("{signing_input}.{sig_b64}")
+    let key = EncodingKey::from_secret(jwt_secret.as_bytes()).expect("HS256 secret encoding key");
+    encode(&Header::new(Algorithm::HS256), &payload, &key).expect("encode HS256 project role JWT")
 }
 
 pub(crate) fn parse_jwt_parts(token: &str) -> Option<(&str, &str, &str, Value, Value)> {
@@ -211,32 +204,39 @@ pub(crate) fn parse_jwt_parts(token: &str) -> Option<(&str, &str, &str, Value, V
 }
 
 fn jwt_not_expired(payload: &Value) -> bool {
+    let now = now_epoch_secs();
+    if payload
+        .get("nbf")
+        .and_then(Value::as_i64)
+        .is_some_and(|nbf| nbf > now)
+    {
+        return false;
+    }
     payload
         .get("exp")
         .and_then(Value::as_i64)
-        .is_some_and(|exp| exp > now_epoch_secs())
+        .is_some_and(|exp| exp > now)
 }
 
 pub fn verify_hs256_project_jwt(token: &str, jwt_secret: &str) -> Option<Value> {
-    if jwt_secret.is_empty() {
+    if jwt_secret.is_empty() || token.rsplit_once('.')?.1.is_empty() {
         return None;
     }
-    let (h, p, s, header, payload) = parse_jwt_parts(token)?;
-    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
+    let header = jsonwebtoken::decode_header(token).ok()?;
+    if header.alg != Algorithm::HS256 {
         return None;
     }
-    let signing_input = format!("{h}.{p}");
-    let expected_sig = URL_SAFE_NO_PAD.encode(hmac_sha256_bytes(
-        jwt_secret.as_bytes(),
-        signing_input.as_bytes(),
-    ));
-    if !constant_time_str_eq(s, &expected_sig) {
+    let key = jsonwebtoken::DecodingKey::from_secret(jwt_secret.as_bytes()).ok()?;
+    let mut validation = jsonwebtoken::Validation::new(Algorithm::HS256);
+    validation.required_spec_claims.clear();
+    validation.validate_aud = false;
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    let decoded = jsonwebtoken::decode::<Value>(token, &key, &validation).ok()?;
+    if !jwt_not_expired(&decoded.claims) {
         return None;
     }
-    if !jwt_not_expired(&payload) {
-        return None;
-    }
-    Some(payload)
+    Some(decoded.claims)
 }
 
 pub(crate) fn is_aligned_role_jwt(
