@@ -24,6 +24,7 @@ use crate::application_tar_zst::{
 };
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
+use crate::pre_cutover_hook::{run_pre_cutover_hook, PreCutoverHookError, PreCutoverHookRequest};
 use crate::server::{authorized, OpsdAppState};
 use crate::tar_zst::FrontendManifestFileEntry;
 use axum::{
@@ -61,6 +62,19 @@ fn app_err(code: impl Into<String>, status: u16) -> (u16, Value) {
             "error_code": c,
             "error": c,
             "message": c,
+        }),
+    )
+}
+
+fn hook_err(err: PreCutoverHookError) -> (u16, Value) {
+    (
+        err.status_code,
+        json!({
+            "ok": false,
+            "code": err.code,
+            "error_code": err.code,
+            "error": err.message,
+            "message": err.message,
         }),
     )
 }
@@ -958,6 +972,24 @@ async fn dispatch_inner(
                 dry_run,
             )
             .map_err(|code| app_err(code, 400))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.run_pre_cutover_hook" => {
+            let normalized = if payload.get("input").is_some() {
+                payload.clone()
+            } else {
+                json!({
+                    "input": payload,
+                })
+            };
+            let req: PreCutoverHookRequest = serde_json::from_value(normalized).map_err(|e| {
+                hook_err(PreCutoverHookError::new(
+                    "APPLICATION_PRE_CUTOVER_HOOK_INPUT_INVALID",
+                    400,
+                    e.to_string(),
+                ))
+            })?;
+            let receipt = run_pre_cutover_hook(&req).await.map_err(hook_err)?;
             serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
         }
         "frontend.prepare_sveltekit_runtime" => {
