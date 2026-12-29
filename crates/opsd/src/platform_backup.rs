@@ -1444,6 +1444,9 @@ mod tests {
         assert_eq!(t.password, "p@ss");
         assert!(parse_database_target("postgres://u@h/db?sslmode=bogus").is_err());
         assert!(parse_database_target("postgres://u@h/db?options=-c%20x").is_err());
-        assert_eq!(parse_database_target("postgres://u@h/db").unwrap().sslmode, None);
+        assert_eq!(
+            parse_database_target("postgres://u@h/db").unwrap().sslmode,
+            None
+        );
     }
 }

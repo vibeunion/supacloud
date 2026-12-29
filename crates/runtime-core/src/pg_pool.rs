@@ -160,7 +160,10 @@ mod tests {
             "vxmnblbzsxzutzrjntyu",
             "postgresql://role_vxmnblbzsxzutzrjntyu:p%40ss@pg1.internal:5432,pg2.internal:5432/supa_vxmnblbzsxzutzrjntyu?target_session_attrs=read-write",
         );
-        assert!(ha_multi_host.is_ok(), "multi-host HA libpq DSN must parse: {ha_multi_host:?}");
+        assert!(
+            ha_multi_host.is_ok(),
+            "multi-host HA libpq DSN must parse: {ha_multi_host:?}"
+        );
     }
 
     #[tokio::test]

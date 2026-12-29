@@ -668,8 +668,14 @@ mod tests {
 
     #[test]
     fn quote_ident_escapes_double_quotes_and_rejects_nul() {
-        assert_eq!(quote_ident("safe_items").ok().as_deref(), Some("\"safe_items\""));
-        assert_eq!(quote_ident("col\"name").ok().as_deref(), Some("\"col\"\"name\""));
+        assert_eq!(
+            quote_ident("safe_items").ok().as_deref(),
+            Some("\"safe_items\"")
+        );
+        assert_eq!(
+            quote_ident("col\"name").ok().as_deref(),
+            Some("\"col\"\"name\"")
+        );
         assert!(quote_ident("bad\0ident").is_err());
         assert!(quote_ident("").is_err());
     }

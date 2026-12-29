@@ -368,7 +368,7 @@ test("connectStdioJsonRpcSession serializes async messages over vscode-jsonrpc s
     readable: clientToServer,
     writable: serverToClient,
     handleMessage: async (msg) => {
-      if (msg.id !== undefined) executedIds.push(msg.id);
+      if (msg.id !== undefined && msg.id !== null) executedIds.push(msg.id);
       if (msg.method === "slow") {
         await new Promise((r) => setTimeout(r, 35));
       }

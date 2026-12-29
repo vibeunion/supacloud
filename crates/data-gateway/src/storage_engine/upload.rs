@@ -437,12 +437,10 @@ mod tests {
     #[tokio::test]
     async fn streams_over_64mib_multipart_upload_to_0600_spool_without_boundary_corruption() {
         let tmp = tempfile::tempdir().unwrap();
-        let spool = supacloud_runtime_core::proxy_stream::TempSpoolFile::create_async(
-            tmp.path(),
-            "upload",
-        )
-        .await
-        .unwrap();
+        let spool =
+            supacloud_runtime_core::proxy_stream::TempSpoolFile::create_async(tmp.path(), "upload")
+                .await
+                .unwrap();
 
         let total_payload_bytes: usize = 65 * 1024 * 1024; // 65 MiB (> 64 MiB threshold)
         let chunk_size: usize = 1024 * 1024; // 1 MiB chunks
@@ -468,14 +466,9 @@ mod tests {
             HeaderValue::from_static("multipart/form-data; boundary=supabound"),
         );
 
-        let (ct, cc) = spool_uploaded_body_to_path(
-            &headers,
-            body,
-            80 * 1024 * 1024,
-            spool.path(),
-        )
-        .await
-        .expect("65 MiB streaming multipart must succeed");
+        let (ct, cc) = spool_uploaded_body_to_path(&headers, body, 80 * 1024 * 1024, spool.path())
+            .await
+            .expect("65 MiB streaming multipart must succeed");
 
         assert_eq!(ct, "application/x-large-bin");
         assert_eq!(cc, "7200");
@@ -485,6 +478,9 @@ mod tests {
         let mut f = tokio::fs::File::open(spool.path()).await.unwrap();
         let mut head = [0u8; 16];
         f.read_exact(&mut head).await.unwrap();
-        assert_eq!(&head, &[b'Z'; 16], "raw --boundary header must not leak into stored file");
+        assert_eq!(
+            &head, &[b'Z'; 16],
+            "raw --boundary header must not leak into stored file"
+        );
     }
 }

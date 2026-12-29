@@ -38,9 +38,12 @@ pub(super) fn parse_multipart_upload(
         .ok()
         .filter(|b| !b.is_empty() && b.len() <= 200)
         .ok_or_else(invalid)?;
-    let stream = futures_util::stream::once(std::future::ready(
-        Ok::<bytes::Bytes, std::convert::Infallible>(bytes::Bytes::copy_from_slice(body)),
-    ));
+    let stream = futures_util::stream::once(std::future::ready(Ok::<
+        bytes::Bytes,
+        std::convert::Infallible,
+    >(
+        bytes::Bytes::copy_from_slice(body),
+    )));
     let mut multipart = multer::Multipart::new(stream, boundary);
     let mut parts = BTreeMap::new();
     let mut saw_part = false;

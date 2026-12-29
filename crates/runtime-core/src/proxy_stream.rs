@@ -871,8 +871,13 @@ mod tests {
     }
 
     #[test]
-    fn walks_xff_and_rfc7239_forwarded_right_to_left_canonicalizes_v4_mapped_and_enforces_0600_spool() {
-        let loopback_peer = Some("[::ffff:127.0.0.1]:8080".parse::<std::net::SocketAddr>().unwrap());
+    fn walks_xff_and_rfc7239_forwarded_right_to_left_canonicalizes_v4_mapped_and_enforces_0600_spool(
+    ) {
+        let loopback_peer = Some(
+            "[::ffff:127.0.0.1]:8080"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        );
 
         // Right-to-left XFF walk skips trusted loopback and stops at real client (203.0.113.50),
         // ignoring attacker-spoofed left-most entry (198.51.100.1) across multiple XFF headers.
@@ -891,7 +896,9 @@ mod tests {
         let mut rfc7239 = HeaderMap::new();
         rfc7239.insert(
             "forwarded",
-            HeaderValue::from_static("for=198.51.100.77, for=\"[2001:db8::42]:443\";proto=https, for=127.0.0.1"),
+            HeaderValue::from_static(
+                "for=198.51.100.77, for=\"[2001:db8::42]:443\";proto=https, for=127.0.0.1",
+            ),
         );
         assert_eq!(
             resolve_trusted_forwarded_client_ip(&rfc7239, loopback_peer),
@@ -905,15 +912,25 @@ mod tests {
         // CIDR subnet parsing helper
         let cidr = parse_trusted_proxy_net_token("172.16.0.0/12").expect("CIDR subnet parses");
         assert!(is_trusted_proxy_ip("172.18.0.2".parse().unwrap(), &[cidr]));
-        assert!(!is_trusted_proxy_ip("203.0.113.1".parse().unwrap(), &[cidr]));
+        assert!(!is_trusted_proxy_ip(
+            "203.0.113.1".parse().unwrap(),
+            &[cidr]
+        ));
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let tmp = tempfile::tempdir().unwrap();
             let spool = TempSpoolFile::create_sync(tmp.path().join("spool"), "upload").unwrap();
-            let mode = std::fs::metadata(spool.path()).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "spool file must strictly have 0o600 permissions");
+            let mode = std::fs::metadata(spool.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "spool file must strictly have 0o600 permissions"
+            );
         }
     }
 }

@@ -35,7 +35,12 @@ impl ChallengeCleanupGuard {
         Self { files: Vec::new() }
     }
 
-    fn write_token(&mut self, challenge_dir: &Path, token: &str, key_auth: &str) -> Result<(), String> {
+    fn write_token(
+        &mut self,
+        challenge_dir: &Path,
+        token: &str,
+        key_auth: &str,
+    ) -> Result<(), String> {
         if !is_valid_acme_http01_token(token) {
             return Err("ACME CA returned an invalid HTTP-01 challenge token".to_owned());
         }
@@ -59,8 +64,12 @@ impl Drop for ChallengeCleanupGuard {
 
 pub fn write_secret_file_0600(path: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create parent directory {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create parent directory {}: {e}",
+                parent.display()
+            )
+        })?;
     }
     #[cfg(unix)]
     {
@@ -178,18 +187,11 @@ pub async fn issue_certificate_native_http01(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
 
-    let account = load_or_create_acme_account(
-        state_dir,
-        &directory_url,
-        ca_cert_path.as_deref(),
-        email,
-    )
-    .await?;
+    let account =
+        load_or_create_acme_account(state_dir, &directory_url, ca_cert_path.as_deref(), email)
+            .await?;
 
-    let identifiers: Vec<Identifier> = domains
-        .iter()
-        .map(|d| Identifier::Dns(d.clone()))
-        .collect();
+    let identifiers: Vec<Identifier> = domains.iter().map(|d| Identifier::Dns(d.clone())).collect();
     let mut order = bounded_acme(
         "new_order",
         ACME_STEP_TIMEOUT,
@@ -231,9 +233,13 @@ pub async fn issue_certificate_native_http01(
                 .ok_or_else(|| "ACME CA did not offer an HTTP-01 challenge".to_owned())?;
             let key_auth = challenge.key_authorization();
             cleanup.write_token(&challenge_dir, &challenge.token, key_auth.as_str())?;
-            bounded_acme("set_challenge_ready", ACME_STEP_TIMEOUT, challenge.set_ready())
-                .await?
-                .map_err(|e| format!("ACME HTTP-01 challenge notification failed: {e}"))?;
+            bounded_acme(
+                "set_challenge_ready",
+                ACME_STEP_TIMEOUT,
+                challenge.set_ready(),
+            )
+            .await?
+            .map_err(|e| format!("ACME HTTP-01 challenge notification failed: {e}"))?;
         }
     }
 
@@ -264,8 +270,14 @@ pub async fn issue_certificate_native_http01(
     // Persist standard on-disk PEM pair under `<state_dir>/certificates/` for operational parity.
     let cert_dir = state_dir.join("certificates");
     let primary_stem = domains[0].replace('*', "_");
-    let _ = write_secret_file_0600(&cert_dir.join(format!("{primary_stem}.crt")), cert_pem.as_bytes());
-    let _ = write_secret_file_0600(&cert_dir.join(format!("{primary_stem}.key")), key_pem.as_bytes());
+    let _ = write_secret_file_0600(
+        &cert_dir.join(format!("{primary_stem}.crt")),
+        cert_pem.as_bytes(),
+    );
+    let _ = write_secret_file_0600(
+        &cert_dir.join(format!("{primary_stem}.key")),
+        key_pem.as_bytes(),
+    );
 
     let log_output = format!(
         "Issued ACME certificate natively via instant-acme ({directory_url}) for {}",
@@ -290,15 +302,20 @@ mod tests {
         let token_file = challenge_dir.join("valid_token_123");
         {
             let mut guard = ChallengeCleanupGuard::new();
-            assert!(guard
-                .write_token(&challenge_dir, "../escape", "auth")
-                .is_err());
+            assert!(
+                guard
+                    .write_token(&challenge_dir, "../escape", "auth")
+                    .is_err()
+            );
             guard
                 .write_token(&challenge_dir, "valid_token_123", "key-auth-payload")
                 .unwrap();
             assert_eq!(fs::read_to_string(&token_file).unwrap(), "key-auth-payload");
         }
-        assert!(!token_file.exists(), "challenge token must be cleaned up on drop");
+        assert!(
+            !token_file.exists(),
+            "challenge token must be cleaned up on drop"
+        );
 
         let secret_path = dir.path().join("accounts").join("account.json");
         write_secret_file_0600(&secret_path, b"{}").unwrap();

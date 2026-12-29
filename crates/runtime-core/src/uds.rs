@@ -243,7 +243,9 @@ pub fn decode_http1_chunked_body(raw: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     loop {
-        let Some(rel_end) = raw.get(pos..).and_then(|s| s.windows(2).position(|w| w == b"\r\n"))
+        let Some(rel_end) = raw
+            .get(pos..)
+            .and_then(|s| s.windows(2).position(|w| w == b"\r\n"))
         else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -272,16 +274,10 @@ pub fn decode_http1_chunked_body(raw: &[u8]) -> io::Result<Vec<u8>> {
             ));
         }
         let payload_end = pos.checked_add(chunk_len).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP/1.1 chunk length overflow",
-            )
+            io::Error::new(io::ErrorKind::InvalidData, "HTTP/1.1 chunk length overflow")
         })?;
         let frame_end = payload_end.checked_add(2).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP/1.1 chunk length overflow",
-            )
+            io::Error::new(io::ErrorKind::InvalidData, "HTTP/1.1 chunk length overflow")
         })?;
         if frame_end > raw.len() {
             return Err(io::Error::new(

@@ -190,10 +190,8 @@ pub fn build_download_disposition_header(object_key: &str, query: Option<&str>) 
             } else {
                 ascii_sanitized.as_str()
             };
-            let encoded_utf8 = percent_encoding::utf8_percent_encode(
-                final_utf8,
-                RFC5987_ATTR_CHAR_ENCODE_SET,
-            );
+            let encoded_utf8 =
+                percent_encoding::utf8_percent_encode(final_utf8, RFC5987_ATTR_CHAR_ENCODE_SET);
             return Some(format!(
                 "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_utf8}"
             ));

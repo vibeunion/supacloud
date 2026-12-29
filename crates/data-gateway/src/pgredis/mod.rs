@@ -103,9 +103,12 @@ pub fn load_tenant_database_config(
     })?;
 
     let parsed_env = supacloud_fs_authority::tenant_env::parse_env_content(&content);
-    let url = parsed_env.get("PGREDIS_DATABASE_URL").cloned().ok_or_else(|| {
-        PgredisError::Unavailable("Tenant pgredis database URL is missing".to_owned())
-    })?;
+    let url = parsed_env
+        .get("PGREDIS_DATABASE_URL")
+        .cloned()
+        .ok_or_else(|| {
+            PgredisError::Unavailable("Tenant pgredis database URL is missing".to_owned())
+        })?;
     if url.starts_with('"') || url.starts_with('\'') {
         return Err(PgredisError::Unavailable(
             "Tenant pgredis configuration is invalid".to_owned(),

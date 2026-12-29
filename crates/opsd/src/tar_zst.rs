@@ -840,11 +840,21 @@ mod standard_tar_tool_compat_tests {
     fn accepts_pax_global_header_and_directory_entries() {
         let mut tar = Vec::new();
         let global = format_pax_record("comment", "made-by-bsdtar");
-        tar.extend_from_slice(&build_ustar_header("pax_global_header", b'g', global.len() as u64, 0o644));
+        tar.extend_from_slice(&build_ustar_header(
+            "pax_global_header",
+            b'g',
+            global.len() as u64,
+            0o644,
+        ));
         tar.extend_from_slice(&padded(&global));
         tar.extend_from_slice(&build_ustar_header("assets/", b'5', 0, 0o755));
         let body = b"<html></html>";
-        tar.extend_from_slice(&build_ustar_header("index.html", b'0', body.len() as u64, 0o644));
+        tar.extend_from_slice(&build_ustar_header(
+            "index.html",
+            b'0',
+            body.len() as u64,
+            0o644,
+        ));
         tar.extend_from_slice(&padded(body));
         tar.extend_from_slice(&[0u8; 1024]);
         let compressed = zstd::stream::encode_all(&tar[..], 3).expect("zstd encode");

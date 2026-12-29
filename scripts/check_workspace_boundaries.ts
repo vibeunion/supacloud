@@ -409,6 +409,44 @@ export async function loadProjects(packagesDir: string): Promise<WorkspaceInvent
   return { projects, errors };
 }
 
+interface CargoTomlSection {
+  readonly package?: { readonly name?: unknown };
+  readonly dependencies?: Record<string, unknown>;
+  readonly [key: string]: unknown;
+}
+
+function isTomlRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cargoDependencyNames(table: unknown): string[] {
+  if (!isTomlRecord(table)) return [];
+  const names: string[] = [];
+  for (const [key, value] of Object.entries(table)) {
+    names.push(isTomlRecord(value) && typeof value["package"] === "string" ? value["package"] : key);
+  }
+  return names;
+}
+
+function cargoDependencyTables(doc: CargoTomlSection): Record<string, unknown>[] {
+  const tables: Record<string, unknown>[] = [];
+  for (const key of ["dependencies", "dev-dependencies", "build-dependencies"]) {
+    const table = doc[key];
+    if (isTomlRecord(table)) tables.push(table);
+  }
+  const targets = doc["target"];
+  if (isTomlRecord(targets)) {
+    for (const target of Object.values(targets)) {
+      if (!isTomlRecord(target)) continue;
+      for (const key of ["dependencies", "dev-dependencies", "build-dependencies"]) {
+        const table = target[key];
+        if (isTomlRecord(table)) tables.push(table);
+      }
+    }
+  }
+  return tables;
+}
+
 export async function checkRustCrateBoundaries(cratesDir: string): Promise<string[]> {
   const errors: string[] = [];
   let entries;
@@ -423,19 +461,17 @@ export async function checkRustCrateBoundaries(cratesDir: string): Promise<strin
     const cargoPath = join(cratesDir, entry.name, "Cargo.toml");
     if (!(await fileExists(cargoPath))) continue;
     const raw = await readFile(cargoPath, "utf8");
-    const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(raw);
-    const crateName = nameMatch?.[1];
-    if (!crateName || !FOUNDATIONAL_RUST_CRATES.has(crateName)) continue;
+    const doc = Bun.TOML.parse(raw) as CargoTomlSection;
+    const crateName = doc.package?.name;
+    if (typeof crateName !== "string" || !FOUNDATIONAL_RUST_CRATES.has(crateName)) continue;
 
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("[")) continue;
-      const depMatch = /^(supacloud-[A-Za-z0-9_-]+)\s*(?:\.workspace)?\s*=/.exec(trimmed);
-      const depCrate = depMatch?.[1];
-      if (depCrate && DAEMON_AND_SERVICE_RUST_CRATES.has(depCrate)) {
-        errors.push(
-          `[Rust Boundary Violation] Foundational crate "${crateName}" must not depend upward on service/daemon crate "${depCrate}".`,
-        );
+    for (const table of cargoDependencyTables(doc)) {
+      for (const depCrate of cargoDependencyNames(table)) {
+        if (DAEMON_AND_SERVICE_RUST_CRATES.has(depCrate)) {
+          errors.push(
+            `[Rust Boundary Violation] Foundational crate "${crateName}" must not depend upward on service/daemon crate "${depCrate}".`,
+          );
+        }
       }
     }
   }

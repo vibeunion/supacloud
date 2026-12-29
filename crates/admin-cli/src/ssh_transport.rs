@@ -198,7 +198,14 @@ pub fn execute_ssh_command(
         Some(path)
     } else {
         let scan = Command::new("ssh-keyscan")
-            .args(["-T", "10", "-p", &host.port.to_string(), "--", &host.hostname])
+            .args([
+                "-T",
+                "10",
+                "-p",
+                &host.port.to_string(),
+                "--",
+                &host.hostname,
+            ])
             .output()
             .map_err(|e| format!("failed to invoke ssh-keyscan: {e}"))?;
         let content = pinned_known_hosts_from_keyscan(

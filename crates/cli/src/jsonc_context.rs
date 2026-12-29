@@ -998,7 +998,10 @@ mod jsonc_dotenv_library_tests {
     #[test]
     fn jsonc_rejects_comment_joined_tokens_and_accepts_trailing_commas() {
         // 旧实现会把注释剥离后得到 `[12]`（令牌被静默粘连）；现在必须不再产生 12。
-        assert_ne!(parse_jsonc_value("[1/*c*/2]").ok(), Some(serde_json::json!([12])));
+        assert_ne!(
+            parse_jsonc_value("[1/*c*/2]").ok(),
+            Some(serde_json::json!([12]))
+        );
         let v = parse_jsonc_value("{ // c\n \"a\": [1, 2,], /* x */ }").unwrap();
         assert_eq!(v["a"][1], 2);
     }

@@ -210,7 +210,10 @@ pub async fn reload_rest_catalog(
 }
 
 fn quote_ident(s: &str) -> String {
-    debug_assert!(!s.contains('\0'), "PostgreSQL identifier must not contain NUL");
+    debug_assert!(
+        !s.contains('\0'),
+        "PostgreSQL identifier must not contain NUL"
+    );
     let sanitized = s.replace('\0', "");
     sqlparser::ast::Ident::with_quote('"', sanitized).to_string()
 }

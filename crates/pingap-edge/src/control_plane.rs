@@ -1443,7 +1443,9 @@ pub async fn handle_control_plane_request(
             }
         }
 
-        let record_issue_err = |mut saved_err: ProjectCertificateSettings, err_msg: String, output: Option<String>| {
+        let record_issue_err = |mut saved_err: ProjectCertificateSettings,
+                                err_msg: String,
+                                output: Option<String>| {
             let settings_clone = settings_obj.clone();
             async move {
                 saved_err.status = "error".to_owned();
@@ -1466,13 +1468,12 @@ pub async fn handle_control_plane_request(
                     .write_project_config_json(project_ref, &Value::Object(err_obj))
                     .await;
                 let payload = match output {
-                    Some(out) => json!({ "success": false, "message": err_msg, "output": out, "code": "500" }),
+                    Some(out) => {
+                        json!({ "success": false, "message": err_msg, "output": out, "code": "500" })
+                    }
                     None => json!({ "success": false, "message": err_msg, "code": "500" }),
                 };
-                (
-                    json_resp(StatusCode::INTERNAL_SERVER_ERROR, &payload),
-                    None,
-                )
+                (json_resp(StatusCode::INTERNAL_SERVER_ERROR, &payload), None)
             }
         };
 

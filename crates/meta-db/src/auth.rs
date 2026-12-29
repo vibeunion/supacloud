@@ -69,6 +69,10 @@ pub fn read_studio_session_token(headers: &HeaderMap) -> Option<String> {
                 continue;
             }
             let raw_val = c.value();
+            let raw_val = raw_val
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(raw_val);
             if raw_val.is_empty() {
                 continue;
             }

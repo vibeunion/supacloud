@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parse as babelParse, type ParseResult, type ParserPlugin } from "@babel/parser";
-import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-parser";
+import { parse as parseJsonc, type ParseError as JsoncParseError } from "jsonc-parser/lib/esm/main.js";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
   expandNonRecursiveJsonRefs,
