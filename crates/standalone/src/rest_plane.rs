@@ -49,6 +49,7 @@ pub struct ForeignKeyRelation {
 #[derive(Debug, Clone, Default)]
 pub struct RestCatalogCache {
     pub tables: BTreeMap<(String, String), BTreeSet<String>>,
+    pub column_types: BTreeMap<(String, String, String), String>,
     pub relations: BTreeMap<(String, String), Vec<ForeignKeyRelation>>,
     pub generation: u64,
 }
@@ -133,7 +134,7 @@ pub async fn reload_rest_catalog(
     let client = pool.get().await.map_err(|e| e.to_string())?;
     let rows = client
         .query(
-            "SELECT table_schema, table_name, column_name
+            "SELECT table_schema, table_name, column_name, udt_name
              FROM information_schema.columns
              WHERE table_schema = ANY($1)",
             &[&schemas],
@@ -141,10 +142,13 @@ pub async fn reload_rest_catalog(
         .await
         .map_err(|e| e.to_string())?;
     let mut tables: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut column_types: BTreeMap<(String, String, String), String> = BTreeMap::new();
     for row in rows {
         let s: String = row.get(0);
         let t: String = row.get(1);
         let c: String = row.get(2);
+        let udt: String = row.get(3);
+        column_types.insert((s.clone(), t.clone(), c.clone()), udt);
         tables.entry((s, t)).or_default().insert(c);
     }
 
@@ -204,6 +208,7 @@ pub async fn reload_rest_catalog(
     let count = tables.len();
     let mut guard = catalog.write();
     guard.tables = tables;
+    guard.column_types = column_types;
     guard.relations = relations;
     guard.generation += 1;
     Ok(count)
@@ -507,14 +512,49 @@ fn compile_order_clause(raw: &str, valid_cols: &BTreeSet<String>) -> Result<Stri
     }
 }
 
+fn pg_filter_cast_for_udt(udt_name: &str) -> Option<&'static str> {
+    match udt_name {
+        "int2" => Some("smallint"),
+        "int4" => Some("integer"),
+        "int8" => Some("bigint"),
+        "float4" => Some("real"),
+        "float8" => Some("double precision"),
+        "numeric" => Some("numeric"),
+        "money" => Some("money"),
+        "bool" => Some("boolean"),
+        "uuid" => Some("uuid"),
+        "date" => Some("date"),
+        "time" => Some("time"),
+        "timetz" => Some("timetz"),
+        "timestamp" => Some("timestamp"),
+        "timestamptz" => Some("timestamptz"),
+        "interval" => Some("interval"),
+        "oid" => Some("oid"),
+        _ => None,
+    }
+}
+
+fn lookup_column_udt<'a>(
+    catalog: &'a RestCatalogCache,
+    schema: &str,
+    table: &str,
+    col: &str,
+) -> Option<&'a str> {
+    catalog
+        .column_types
+        .get(&(schema.to_owned(), table.to_owned(), col.to_owned()))
+        .map(String::as_str)
+}
+
 fn compile_single_filter_predicate(
     col: &str,
+    col_udt: Option<&str>,
     expr: &str,
     binds: &mut Vec<String>,
 ) -> Result<String, String> {
     let qc = quote_ident(col);
     if let Some(negated) = expr.strip_prefix("not.") {
-        let inner = compile_single_filter_predicate(col, negated, binds)?;
+        let inner = compile_single_filter_predicate(col, col_udt, negated, binds)?;
         return Ok(format!("NOT ({inner})"));
     }
     if expr.eq_ignore_ascii_case("is.null") {
@@ -527,6 +567,15 @@ fn compile_single_filter_predicate(
         return Ok(format!("{qc}::boolean IS FALSE"));
     }
     if let Some((op_sql, val)) = expr
+        .strip_prefix("like.")
+        .map(|x| ("LIKE", x))
+        .or_else(|| expr.strip_prefix("ilike.").map(|x| ("ILIKE", x)))
+    {
+        binds.push(val.to_owned());
+        let idx = binds.len();
+        return Ok(format!("{qc}::text {op_sql} ${idx}"));
+    }
+    if let Some((op_sql, val)) = expr
         .strip_prefix("eq.")
         .map(|x| ("=", x))
         .or_else(|| expr.strip_prefix("neq.").map(|x| ("<>", x)))
@@ -534,11 +583,12 @@ fn compile_single_filter_predicate(
         .or_else(|| expr.strip_prefix("gte.").map(|x| (">=", x)))
         .or_else(|| expr.strip_prefix("lt.").map(|x| ("<", x)))
         .or_else(|| expr.strip_prefix("lte.").map(|x| ("<=", x)))
-        .or_else(|| expr.strip_prefix("like.").map(|x| ("LIKE", x)))
-        .or_else(|| expr.strip_prefix("ilike.").map(|x| ("ILIKE", x)))
     {
         binds.push(val.to_owned());
         let idx = binds.len();
+        if let Some(pg_ty) = col_udt.and_then(pg_filter_cast_for_udt) {
+            return Ok(format!("{qc} {op_sql} (${idx}::text)::{pg_ty}"));
+        }
         return Ok(format!("{qc}::text {op_sql} ${idx}"));
     }
     if let Some((arr_op, val)) = expr
@@ -552,6 +602,7 @@ fn compile_single_filter_predicate(
         return Ok(format!("{qc}::jsonb {arr_op} (${idx}::text)::jsonb"));
     }
     if let Some(list_raw) = expr.strip_prefix("in.(").and_then(|s| s.strip_suffix(')')) {
+        let pg_ty = col_udt.and_then(pg_filter_cast_for_udt);
         let mut ph = Vec::new();
         for item in split_top_level_commas(list_raw) {
             let cleaned = item.trim().trim_matches('"');
@@ -559,10 +610,18 @@ fn compile_single_filter_predicate(
                 continue;
             }
             binds.push(cleaned.to_owned());
-            ph.push(format!("${}", binds.len()));
+            let idx = binds.len();
+            if let Some(ty) = pg_ty {
+                ph.push(format!("(${idx}::text)::{ty}"));
+            } else {
+                ph.push(format!("${idx}"));
+            }
         }
         if ph.is_empty() {
             return Ok("FALSE".to_owned());
+        }
+        if pg_ty.is_some() {
+            return Ok(format!("{qc} IN ({})", ph.join(", ")));
         }
         return Ok(format!("{qc}::text IN ({})", ph.join(", ")));
     }
@@ -574,7 +633,10 @@ fn compile_single_filter_predicate(
 fn compile_logic_group(
     joiner: &str,
     raw: &str,
+    schema: &str,
+    table: &str,
     valid_cols: &BTreeSet<String>,
+    catalog: &RestCatalogCache,
     binds: &mut Vec<String>,
 ) -> Result<String, String> {
     let inner = raw
@@ -590,13 +652,17 @@ fn compile_logic_group(
         }
         if let Some(sub) = item.strip_prefix("and") {
             if sub.starts_with('(') {
-                parts.push(compile_logic_group("AND", sub, valid_cols, binds)?);
+                parts.push(compile_logic_group(
+                    "AND", sub, schema, table, valid_cols, catalog, binds,
+                )?);
                 continue;
             }
         }
         if let Some(sub) = item.strip_prefix("or") {
             if sub.starts_with('(') {
-                parts.push(compile_logic_group("OR", sub, valid_cols, binds)?);
+                parts.push(compile_logic_group(
+                    "OR", sub, schema, table, valid_cols, catalog, binds,
+                )?);
                 continue;
             }
         }
@@ -606,7 +672,8 @@ fn compile_logic_group(
         if !valid_cols.contains(col) {
             return Err(format!("unknown filter column '{col}'"));
         }
-        parts.push(compile_single_filter_predicate(col, rest, binds)?);
+        let col_udt = lookup_column_udt(catalog, schema, table, col);
+        parts.push(compile_single_filter_predicate(col, col_udt, rest, binds)?);
     }
     if parts.is_empty() {
         Ok("TRUE".to_owned())
@@ -656,15 +723,30 @@ fn compile_rest_query(
             }
             "columns" | "apikey" => {}
             "or" => {
-                out.where_clauses
-                    .push(compile_logic_group("OR", v, valid_cols, &mut out.binds)?);
+                out.where_clauses.push(compile_logic_group(
+                    "OR",
+                    v,
+                    schema,
+                    table,
+                    valid_cols,
+                    catalog,
+                    &mut out.binds,
+                )?);
             }
             "and" => {
-                out.where_clauses
-                    .push(compile_logic_group("AND", v, valid_cols, &mut out.binds)?);
+                out.where_clauses.push(compile_logic_group(
+                    "AND",
+                    v,
+                    schema,
+                    table,
+                    valid_cols,
+                    catalog,
+                    &mut out.binds,
+                )?);
             }
             col if valid_cols.contains(col) => {
-                let pred = compile_single_filter_predicate(col, v, &mut out.binds)?;
+                let col_udt = lookup_column_udt(catalog, schema, table, col);
+                let pred = compile_single_filter_predicate(col, col_udt, v, &mut out.binds)?;
                 out.where_clauses.push(pred);
             }
             other => return Err(format!("unknown column or query parameter '{other}'")),
@@ -1504,4 +1586,60 @@ pub fn build_rest_plane_router(state: Arc<RestPlaneState>) -> Router {
         .route("/graphql/v1", post(handle_graphql).options(handle_graphql))
         .layer(rest_cors_layer())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_typed_scalar_filters_without_lexicographical_text_cast() {
+        let mut catalog = RestCatalogCache::default();
+        let cols: BTreeSet<String> = ["id", "qty", "price", "active", "created_at", "label"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        catalog
+            .tables
+            .insert(("public".to_owned(), "orders".to_owned()), cols.clone());
+        for (c, udt) in [
+            ("id", "uuid"),
+            ("qty", "int4"),
+            ("price", "numeric"),
+            ("active", "bool"),
+            ("created_at", "timestamptz"),
+            ("label", "text"),
+        ] {
+            catalog.column_types.insert(
+                ("public".to_owned(), "orders".to_owned(), c.to_owned()),
+                udt.to_owned(),
+            );
+        }
+
+        let q = compile_rest_query(
+            Some("qty=gt.9&price=in.(10.5,20)&id=eq.00000000-0000-0000-0000-000000000001&active=eq.true&created_at=gte.2026-01-01T00:00:00Z&label=ilike.*pro*&or=(qty.lt.3,qty.gte.100)"),
+            "public",
+            "orders",
+            &cols,
+            &catalog,
+        )
+        .expect("valid typed query");
+
+        assert_eq!(q.where_clauses[0], "\"qty\" > ($1::text)::integer");
+        assert_eq!(
+            q.where_clauses[1],
+            "\"price\" IN (($2::text)::numeric, ($3::text)::numeric)"
+        );
+        assert_eq!(q.where_clauses[2], "\"id\" = ($4::text)::uuid");
+        assert_eq!(q.where_clauses[3], "\"active\" = ($5::text)::boolean");
+        assert_eq!(
+            q.where_clauses[4],
+            "\"created_at\" >= ($6::text)::timestamptz"
+        );
+        assert_eq!(q.where_clauses[5], "\"label\"::text ILIKE $7");
+        assert_eq!(
+            q.where_clauses[6],
+            "(\"qty\" < ($8::text)::integer OR \"qty\" >= ($9::text)::integer)"
+        );
+    }
 }

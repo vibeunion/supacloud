@@ -45,6 +45,9 @@ const parsedCliArgs = parseArgs({
     "gotrue-bin": { type: "string" },
     "postgres-dir": { type: "string" },
     "fetch-sidecars": { type: "boolean" },
+    "build-postrust-from-source": { type: "boolean" },
+    "build-gotrue-from-source": { type: "boolean" },
+    "require-sidecars": { type: "boolean" },
     "auto-stage-postgres": { type: "boolean" },
     "stage-postgres": { type: "boolean" },
   },
@@ -62,6 +65,9 @@ type StandaloneBuildStringFlag =
 
 type StandaloneBuildBooleanFlag =
   | "--fetch-sidecars"
+  | "--build-postrust-from-source"
+  | "--build-gotrue-from-source"
+  | "--require-sidecars"
   | "--auto-stage-postgres"
   | "--stage-postgres";
 
@@ -104,6 +110,36 @@ function parseShellVars(scriptPath: string): Record<string, string> {
     }
   }
   return out;
+}
+
+function resolveLinuxZigbuild(rustTarget: string | undefined): {
+  useZigbuild: boolean;
+  glibcVersion: string;
+} {
+  const zigMode = (process.env["SUPACLOUD_USE_ZIGBUILD"] ?? "auto").trim().toLowerCase();
+  const glibcVersion = (process.env["SUPACLOUD_GLIBC_VERSION"] || "2.28").trim();
+  const isLinuxGnuTarget = Boolean(
+    rustTarget && /-unknown-linux-gnu(?:\.\d+\.\d+)?$/.test(rustTarget),
+  );
+  const hasZigToolchain = Boolean(Bun.which("cargo-zigbuild") && Bun.which("zig"));
+  let useZigbuild = false;
+  if (isLinuxGnuTarget) {
+    if (["true", "1", "yes", "on"].includes(zigMode)) {
+      if (!hasZigToolchain) {
+        throw new Error(
+          "SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH",
+        );
+      }
+      useZigbuild = true;
+    } else if (zigMode === "auto") {
+      useZigbuild = hasZigToolchain;
+    } else if (!["false", "0", "no", "off"].includes(zigMode)) {
+      throw new Error(
+        `Invalid SUPACLOUD_USE_ZIGBUILD='${zigMode}' (expected auto|true|false)`,
+      );
+    }
+  }
+  return { useZigbuild, glibcVersion };
 }
 
 function hostPresetName(): string | undefined {
@@ -314,16 +350,153 @@ function stagePortablePostgresTree(sourcePgDir: string, stageDir: string): strin
   return outPg;
 }
 
+const POSTRUST_PREVIOUS_V1_BINARY_SHA256 =
+  "917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760";
+
+function pinnedRustToolchain(repoRoot: string): string | undefined {
+  const toolchainPath = join(repoRoot, "rust-toolchain.toml");
+  if (!existsSync(toolchainPath)) return undefined;
+  const parsed = Bun.TOML.parse(readFileSync(toolchainPath, "utf8")) as {
+    toolchain?: { channel?: unknown };
+  };
+  const channel = parsed.toolchain?.channel;
+  return typeof channel === "string" && channel.trim() ? channel.trim() : undefined;
+}
+
+function buildPatchedPostrustFromPinnedSource(
+  repoRoot: string,
+  postrustPins: Record<string, string>,
+  rustTargetTriple: string | undefined,
+  workDir: string,
+): string {
+  const upstreamVer = postrustPins["SUPACLOUD_POSTRUST_UPSTREAM_VERSION"] ?? "v3.5.0";
+  const sourceUrl = postrustPins["SUPACLOUD_POSTRUST_SOURCE_URL"];
+  const sourceSha = postrustPins["SUPACLOUD_POSTRUST_SOURCE_SHA256"];
+  const unpatchedSha = postrustPins["SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256"];
+  const features = postrustPins["SUPACLOUD_POSTRUST_FEATURES"] ?? "admin-ui,otel";
+  if (!sourceUrl || !sourceSha) {
+    throw new Error("Missing SUPACLOUD_POSTRUST_SOURCE_URL or SHA256 in scripts/lib/postrust_pin.sh");
+  }
+  const patch1 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-temporary-fixes.patch");
+  const patch2 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-sqlx-0.9.1.patch");
+  if (!existsSync(patch1) || !existsSync(patch2)) {
+    throw new Error("Missing pinned Postrust v3.5.0+supacloud.2 patch files in docs/patches/");
+  }
+  const sourceArchive = join(workDir, `postrust-${upstreamVer}.tar.gz`);
+  runChecked(["curl", "-fsSL", "-o", sourceArchive, sourceUrl], workDir);
+  if (sha256File(sourceArchive) !== sourceSha.toLowerCase()) {
+    throw new Error("Pinned Postrust upstream source archive SHA-256 mismatch");
+  }
+  const srcParent = join(workDir, "postrust-src");
+  mkdirSync(srcParent, { recursive: true });
+  runChecked(["tar", "-xzf", sourceArchive, "-C", srcParent], workDir);
+  const sourceDir = join(srcParent, `postrust-${upstreamVer.replace(/^v/, "")}`);
+  if (!existsSync(sourceDir)) {
+    throw new Error(`Extracted Postrust source directory missing: ${sourceDir}`);
+  }
+  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch1], sourceDir);
+  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch2], sourceDir);
+
+  const lockText = readFileSync(join(sourceDir, "Cargo.lock"), "utf8");
+  if (!/name = "sqlx"\r?\nversion = "0\.9\.1"/u.test(lockText)) {
+    throw new Error("Patched Postrust Cargo.lock did not upgrade sqlx to 0.9.1");
+  }
+
+  const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
+  const buildArgs = [
+    "cargo",
+    useZigbuild ? "zigbuild" : "build",
+    "--release",
+    "--locked",
+    "-p",
+    "postrust-server",
+    "--features",
+    features,
+  ];
+  if (rustTargetTriple) {
+    const targetSpec = useZigbuild
+      ? /\.\d+\.\d+$/.test(rustTargetTriple)
+        ? rustTargetTriple
+        : `${rustTargetTriple}.${glibcVersion}`
+      : rustTargetTriple;
+    buildArgs.push("--target", targetSpec);
+  }
+  if (useZigbuild) {
+    // Prevent host GCC linker overrides from bypassing cargo-zigbuild's glibc-pinned zig cc wrapper.
+    delete process.env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"];
+    delete process.env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"];
+  }
+  const isolatedTargetDir = join(workDir, "postrust-cargo-target");
+  const buildEnv: NodeJS.ProcessEnv = { CARGO_TARGET_DIR: isolatedTargetDir };
+  const toolchain = process.env["RUSTUP_TOOLCHAIN"]?.trim() || pinnedRustToolchain(repoRoot);
+  if (toolchain) buildEnv["RUSTUP_TOOLCHAIN"] = toolchain;
+  runChecked(buildArgs, sourceDir, buildEnv);
+
+  const builtDirTarget = rustTargetTriple
+    ? useZigbuild
+      ? rustTargetTriple.replace(/\.\d+\.\d+$/, "")
+      : rustTargetTriple
+    : undefined;
+  const built = builtDirTarget
+    ? join(isolatedTargetDir, builtDirTarget, "release", "postrust")
+    : join(isolatedTargetDir, "release", "postrust");
+  if (!existsSync(built)) {
+    throw new Error(`Built Postrust binary not found at ${built}`);
+  }
+  const builtSha = sha256File(built);
+  if (
+    (unpatchedSha && builtSha === unpatchedSha.toLowerCase()) ||
+    builtSha === POSTRUST_PREVIOUS_V1_BINARY_SHA256
+  ) {
+    throw new Error("Built Postrust binary matches unpatched or outdated v1 digest");
+  }
+  chmodSync(built, 0o755);
+  return built;
+}
+
+function discoverOrBuildDarwinGotrue(
+  repoRoot: string,
+  effectiveTarget: string,
+  workDir: string,
+): string | undefined {
+  const envBin = process.env["SUPACLOUD_GOTRUE_BIN"]?.trim();
+  if (envBin && existsSync(envBin)) return envBin;
+  const pathAuth = Bun.which("gotrue") ?? Bun.which("supabase-auth");
+  if (pathAuth && effectiveTarget === hostPresetName()) return pathAuth;
+  if (!hasFlag("--build-gotrue-from-source")) return undefined;
+
+  const gotruePins = parseShellVars(join(repoRoot, "scripts", "lib", "gotrue_upgrade.sh"));
+  const ver = gotruePins["SUPACLOUD_GOTRUE_DEFAULT_VERSION"] ?? "v2.200.0";
+  if (!Bun.which("go") || !Bun.which("gh")) {
+    throw new Error("--build-gotrue-from-source requires both 'go' and 'gh' CLI on PATH");
+  }
+  const srcDir = join(workDir, "gotrue-src");
+  runChecked(
+    ["gh", "repo", "clone", "supabase/auth", srcDir, "--", "--branch", ver, "--depth", "1"],
+    workDir,
+  );
+  const outBin = join(workDir, "gotrue");
+  const goArch = effectiveTarget === "darwin-arm64" ? "arm64" : "amd64";
+  runChecked(["go", "build", "-o", outBin, "."], srcDir, {
+    CGO_ENABLED: "0",
+    GOOS: "darwin",
+    GOARCH: goArch,
+  });
+  chmodSync(outBin, 0o755);
+  return outBin;
+}
+
 function fetchVerifiedPinnedSidecars(
   repoRoot: string,
   target: string | undefined,
+  rustTargetTriple: string | undefined,
   workDir: string,
 ): { postrust?: string; gotrue?: string } {
   const effectiveTarget = target ?? hostPresetName();
   const result: { postrust?: string; gotrue?: string } = {};
+  const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
 
-  if (effectiveTarget === "linux-x64") {
-    const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
+  if (effectiveTarget === "linux-x64" && !hasFlag("--build-postrust-from-source")) {
     const layerUrl = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL"];
     const releaseTag = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG"];
     const layerSha = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256"];
@@ -366,6 +539,26 @@ function fetchVerifiedPinnedSidecars(
       chmodSync(found, 0o755);
       result.postrust = found;
     }
+  } else if (
+    effectiveTarget === "darwin-arm64" ||
+    effectiveTarget === "darwin-x64" ||
+    effectiveTarget === "linux-arm64" ||
+    hasFlag("--build-postrust-from-source")
+  ) {
+    const envPostrust = process.env["SUPACLOUD_POSTRUST_BIN"]?.trim();
+    if (envPostrust && existsSync(envPostrust) && !hasFlag("--build-postrust-from-source")) {
+      result.postrust = envPostrust;
+    } else {
+      console.log(
+        `[0/4] Building SHA-256 verified patched Postrust (v3.5.0+supacloud.2) for ${effectiveTarget ?? "host"}...`,
+      );
+      result.postrust = buildPatchedPostrustFromPinnedSource(
+        repoRoot,
+        postrustPins,
+        rustTargetTriple,
+        workDir,
+      );
+    }
   }
 
   if (effectiveTarget === "linux-x64" || effectiveTarget === "linux-arm64") {
@@ -397,6 +590,9 @@ function fetchVerifiedPinnedSidecars(
       chmodSync(bin, 0o755);
       result.gotrue = bin;
     }
+  } else if (effectiveTarget === "darwin-arm64" || effectiveTarget === "darwin-x64") {
+    const darwinGotrue = discoverOrBuildDarwinGotrue(repoRoot, effectiveTarget, workDir);
+    if (darwinGotrue) result.gotrue = darwinGotrue;
   }
 
   return result;
@@ -438,11 +634,28 @@ try {
   let gotrueBin = argVal("--gotrue-bin");
   let postgresDir = argVal("--postgres-dir");
 
-  if (hasFlag("--fetch-sidecars")) {
-    console.log("[0/4] Fetching SHA-256 verified pinned Postrust / GoTrue sidecars...");
-    const fetched = fetchVerifiedPinnedSidecars(repoRoot, targetName, workDir);
+  if (
+    hasFlag("--fetch-sidecars") ||
+    hasFlag("--build-postrust-from-source") ||
+    hasFlag("--build-gotrue-from-source")
+  ) {
+    console.log("[0/4] Resolving SHA-256 verified pinned Postrust / GoTrue sidecars...");
+    const fetched = fetchVerifiedPinnedSidecars(repoRoot, targetName, rustTarget, workDir);
     if (!postrustBin && fetched.postrust) postrustBin = fetched.postrust;
     if (!gotrueBin && fetched.gotrue) gotrueBin = fetched.gotrue;
+  }
+
+  if (hasFlag("--require-sidecars")) {
+    if (!postrustBin || !existsSync(postrustBin)) {
+      throw new Error(
+        "--require-sidecars failed: postrust binary is missing (pass --postrust-bin or --fetch-sidecars)",
+      );
+    }
+    if (!gotrueBin || !existsSync(gotrueBin)) {
+      throw new Error(
+        "--require-sidecars failed: gotrue binary is missing (pass --gotrue-bin, --fetch-sidecars, or --build-gotrue-from-source)",
+      );
+    }
   }
 
   if (!postgresDir && hasFlag("--auto-stage-postgres") && isNativeTarget) {
@@ -518,29 +731,7 @@ try {
         ? "aarch64-unknown-linux-gnu"
         : "x86_64-unknown-linux-gnu"
       : undefined);
-  const zigMode = (process.env["SUPACLOUD_USE_ZIGBUILD"] ?? "auto").trim().toLowerCase();
-  const glibcVersion = (process.env["SUPACLOUD_GLIBC_VERSION"] || "2.28").trim();
-  const isLinuxGnuTarget = Boolean(
-    effectiveRustTarget && /-unknown-linux-gnu(?:\.\d+\.\d+)?$/.test(effectiveRustTarget),
-  );
-  const hasZigToolchain = Boolean(Bun.which("cargo-zigbuild") && Bun.which("zig"));
-  let useZigbuild = false;
-  if (isLinuxGnuTarget) {
-    if (["true", "1", "yes", "on"].includes(zigMode)) {
-      if (!hasZigToolchain) {
-        throw new Error(
-          "SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH",
-        );
-      }
-      useZigbuild = true;
-    } else if (zigMode === "auto") {
-      useZigbuild = hasZigToolchain;
-    } else if (!["false", "0", "no", "off"].includes(zigMode)) {
-      throw new Error(
-        `Invalid SUPACLOUD_USE_ZIGBUILD='${zigMode}' (expected auto|true|false)`,
-      );
-    }
-  }
+  const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(effectiveRustTarget);
 
   const baseRustTarget = effectiveRustTarget?.replace(/\.\d+\.\d+$/, "");
   const finalBuildCmd = useZigbuild

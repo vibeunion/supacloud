@@ -4,10 +4,11 @@
 //! CDC endpoint wiring), Embedded BunJS Edge Worker + Background Tasks/Cron, and Authenticated
 //! Loopback Control RPC (`/_supacloud/control/rpc`).
 
+use crate::app_bundle::{build_app_bundle_proxy_router, AppProxyState};
 use crate::dev_auth::{build_dev_auth_router, upsert_local_user, DevAuthState};
 use crate::pg_engine::{
-    apply_forward_migrations, check_rls_completion, generate_typescript_database_types,
-    parse_pg_dsn_endpoint,
+    apply_forward_migrations, check_rls_completion_with_options,
+    generate_typescript_database_types, parse_pg_dsn_endpoint,
 };
 use crate::project_state::{
     extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectPaths,
@@ -43,6 +44,8 @@ pub struct StandaloneControlState {
     pub realtime_hub: Arc<ChannelHub>,
     pub embedded_pg: bool,
     pub has_embedded_bundle: bool,
+    pub strict_parity: bool,
+    pub app_route_prefix: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,11 +80,14 @@ async fn standalone_health(State(ctrl): State<Arc<StandaloneControlState>>) -> i
         "project_ref": ctrl.secrets.project_ref,
         "embedded_postgres": ctrl.embedded_pg,
         "embedded_runtime_bundle": ctrl.has_embedded_bundle,
+        "strict_parity": ctrl.strict_parity,
         "postrust_active": ctrl.rest.postrust.is_some(),
         "auth_mode": ctrl.auth_mode,
         "storage_engine": "cap-std-rls-tus-signed-imagetransform",
         "background_tasks": ctrl.worker.bg_engine.is_some(),
         "edge_worker_mode": ctrl.worker.worker_mode_label(),
+        "verify_zero_eval": ctrl.worker.verify_zero_eval,
+        "app_route_prefix": ctrl.app_route_prefix,
         "cached_tables": tables,
     }))
 }
@@ -110,9 +116,12 @@ async fn control_rpc_handler(
                 "result": {
                     "project_ref": ctrl.secrets.project_ref,
                     "cached_tables": tables,
+                    "strict_parity": ctrl.strict_parity,
                     "postrust_active": ctrl.rest.postrust.is_some(),
                     "auth_mode": ctrl.auth_mode,
                     "worker_mode": ctrl.worker.worker_mode_label(),
+                    "verify_zero_eval": ctrl.worker.verify_zero_eval,
+                    "app_route_prefix": ctrl.app_route_prefix,
                 }
             }))
             .into_response()
@@ -136,7 +145,18 @@ async fn control_rpc_handler(
                 .get("module_file")
                 .and_then(Value::as_str)
                 .map(|p| ctrl.paths.project_dir.join(p));
-            match check_rls_completion(&ctrl.pool, mod_file.as_deref()).await {
+            let require_force_rls = req
+                .params
+                .get("require_force_rls")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match check_rls_completion_with_options(
+                &ctrl.pool,
+                mod_file.as_deref(),
+                require_force_rls,
+            )
+            .await
+            {
                 Ok(rep) => {
                     let code = if rep.done {
                         StatusCode::OK
@@ -296,6 +316,15 @@ pub fn build_unified_standalone_router(
     auth: Arc<DevAuthState>,
     storage: Arc<LocalStorageState>,
 ) -> Router {
+    build_unified_standalone_router_with_app(ctrl, auth, storage, None)
+}
+
+pub fn build_unified_standalone_router_with_app(
+    ctrl: Arc<StandaloneControlState>,
+    auth: Arc<DevAuthState>,
+    storage: Arc<LocalStorageState>,
+    app_proxy: Option<Arc<AppProxyState>>,
+) -> Router {
     let hub = ctrl.realtime_hub.clone();
     let registry = TenantRegistry::new(Some(ctrl.secrets.jwt_secret.clone()));
     let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
@@ -341,13 +370,16 @@ pub fn build_unified_standalone_router(
         .route("/realtime/v1/api/broadcast", post(realtime_http_broadcast))
         .with_state(ctrl.clone());
 
-    Router::new()
+    let mut router = Router::new()
         .merge(control_routes)
         .merge(build_rest_plane_router(ctrl.rest.clone()))
         .merge(build_dev_auth_router(auth))
         .merge(build_local_storage_router(storage))
-        .merge(create_realtime_router(rt_state))
-        .merge(build_worker_host_router(ctrl.worker.clone()))
+        .merge(create_realtime_router(rt_state));
+    if let Some(app_state) = app_proxy {
+        router = router.merge(build_app_bundle_proxy_router(app_state));
+    }
+    router.merge(build_worker_host_router(ctrl.worker.clone()))
 }
 
 pub fn discover_embedded_or_path_postrust(

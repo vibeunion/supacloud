@@ -18,13 +18,12 @@ use tokio_postgres::NoTls;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-const TUNED_POSTGRES_CONF: &str = "\n\
+const TUNED_POSTGRES_CONF_BASE: &str = "\n\
 # SupaCloud Standalone full-parity single-node PostgreSQL settings\n\
 listen_addresses = ''\n\
 shared_buffers = 32MB\n\
 dynamic_shared_memory_type = posix\n\
 max_connections = 96\n\
-reserved_connections = 8\n\
 wal_level = logical\n\
 max_wal_senders = 8\n\
 max_replication_slots = 8\n\
@@ -50,7 +49,11 @@ DO $$ BEGIN
 END $$;
 
 GRANT anon, authenticated, service_role TO CURRENT_USER;
-GRANT pg_use_reserved_connections TO supabase_auth_admin;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_use_reserved_connections') THEN
+    GRANT pg_use_reserved_connections TO supabase_auth_admin;
+  END IF;
+END $$;
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
 CREATE SCHEMA IF NOT EXISTS extensions;
@@ -341,6 +344,10 @@ pub struct RlsCompletionReport {
     pub rls_checks: String,
     pub checked_tables: Vec<String>,
     pub unguarded_tables: Vec<String>,
+    #[serde(default)]
+    pub unforced_tables: Vec<String>,
+    #[serde(default)]
+    pub force_rls_required: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -725,10 +732,22 @@ pub async fn start_or_connect_postgres(
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
+        let major_ver: u32 = fs::read_to_string(data_dir.join("PG_VERSION"))
+            .ok()
+            .and_then(|s| s.trim().split('.').next()?.parse().ok())
+            .unwrap_or(18);
+        let reserved_line = if major_ver >= 16 {
+            "reserved_connections = 8\n"
+        } else {
+            ""
+        };
         let conf_path = data_dir.join("postgresql.conf");
         let existing_conf = fs::read_to_string(&conf_path).unwrap_or_default();
-        fs::write(&conf_path, format!("{existing_conf}{TUNED_POSTGRES_CONF}"))
-            .map_err(|e| e.to_string())?;
+        fs::write(
+            &conf_path,
+            format!("{existing_conf}{TUNED_POSTGRES_CONF_BASE}{reserved_line}"),
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     clean_stale_postmaster_pid(data_dir);
@@ -778,10 +797,17 @@ pub async fn start_or_connect_postgres(
             .arg(format!("dynamic_library_path={dyn_path}"));
     }
 
+    let pg_log_path = data_dir.join("postgres.log");
+    let stderr_cfg = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&pg_log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut child = pg_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(stderr_cfg)
         .spawn()
         .map_err(|e| format!("failed to spawn embedded postgres: {e}"))?;
 
@@ -800,8 +826,15 @@ pub async fn start_or_connect_postgres(
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             let _ = fs::remove_dir_all(&socket_dir);
+            let log_tail = fs::read_to_string(&pg_log_path)
+                .ok()
+                .map(|s| {
+                    let lines: Vec<&str> = s.lines().rev().take(6).collect();
+                    lines.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                })
+                .unwrap_or_default();
             return Err(format!(
-                "embedded postgres exited early with status {status}"
+                "embedded postgres exited early with status {status}: {log_tail}"
             ));
         }
         if let Ok(client) = pool.get().await {
@@ -959,6 +992,14 @@ pub async fn check_rls_completion(
     pool: &Pool,
     module_file: Option<&Path>,
 ) -> Result<RlsCompletionReport, String> {
+    check_rls_completion_with_options(pool, module_file, false).await
+}
+
+pub async fn check_rls_completion_with_options(
+    pool: &Pool,
+    module_file: Option<&Path>,
+    require_force_rls: bool,
+) -> Result<RlsCompletionReport, String> {
     if let Some(mf) = module_file {
         if !mf.is_file() {
             return Ok(RlsCompletionReport {
@@ -968,6 +1009,8 @@ pub async fn check_rls_completion(
                 rls_checks: "skipped".to_owned(),
                 checked_tables: Vec::new(),
                 unguarded_tables: Vec::new(),
+                unforced_tables: Vec::new(),
+                force_rls_required: require_force_rls,
             });
         }
     }
@@ -975,10 +1018,10 @@ pub async fn check_rls_completion(
     let client = pool.get().await.map_err(|e| e.to_string())?;
     let rows = client
         .query(
-            "SELECT n.nspname, c.relname, c.relrowsecurity
+            "SELECT n.nspname, c.relname, c.relrowsecurity, c.relforcerowsecurity
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE c.relkind = 'r'
+             WHERE c.relkind IN ('r', 'p')
                AND n.nspname = 'public'
                AND c.relname NOT LIKE 'schema_migrations%'
                AND c.relname <> 'project_tasks'
@@ -990,18 +1033,23 @@ pub async fn check_rls_completion(
 
     let mut checked = Vec::new();
     let mut unguarded = Vec::new();
+    let mut unforced = Vec::new();
     for r in rows {
         let schema: String = r.get(0);
         let name: String = r.get(1);
         let rls_on: bool = r.get(2);
+        let force_on: bool = r.get(3);
         let fq = format!("{schema}.{name}");
         checked.push(fq.clone());
         if !rls_on {
-            unguarded.push(fq);
+            unguarded.push(fq.clone());
+        }
+        if !force_on {
+            unforced.push(fq);
         }
     }
 
-    let done = unguarded.is_empty();
+    let done = unguarded.is_empty() && (!require_force_rls || unforced.is_empty());
     Ok(RlsCompletionReport {
         ok: done,
         done,
@@ -1009,6 +1057,8 @@ pub async fn check_rls_completion(
         rls_checks: if done { "passed" } else { "failed" }.to_owned(),
         checked_tables: checked,
         unguarded_tables: unguarded,
+        unforced_tables: unforced,
+        force_rls_required: require_force_rls,
     })
 }
 
@@ -1019,69 +1069,400 @@ pub async fn generate_typescript_database_types(
     schemas: &[String],
 ) -> Result<String, String> {
     let client = pool.get().await.map_err(|e| e.to_string())?;
-    let rows = client
+
+    // 1. Introspect Enums per schema
+    let enum_rows = client
         .query(
-            "SELECT table_schema, table_name, column_name, udt_name, is_nullable,
-                    (column_default IS NOT NULL OR is_identity = 'YES' OR is_generated = 'ALWAYS') AS has_default
-             FROM information_schema.columns
-             WHERE table_schema = ANY($1)
-               AND table_name NOT LIKE 'schema_migrations%'
-             ORDER BY table_schema, table_name, ordinal_position",
+            "SELECT n.nspname, t.typname, e.enumlabel
+             FROM pg_type t
+             JOIN pg_namespace n ON n.oid = t.typnamespace
+             JOIN pg_enum e ON e.enumtypid = t.oid
+             WHERE n.nspname = ANY($1)
+             ORDER BY n.nspname, t.typname, e.enumsortorder",
+            &[&schemas],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut enums_by_schema: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for s in schemas {
+        enums_by_schema.entry(s.clone()).or_default();
+    }
+    for r in enum_rows {
+        let schema: String = r.get(0);
+        let typname: String = r.get(1);
+        let label: String = r.get(2);
+        enums_by_schema
+            .entry(schema)
+            .or_default()
+            .entry(typname)
+            .or_default()
+            .push(label);
+    }
+
+    // 2. Introspect relation kinds ('r'/'p' = Tables, 'v'/'m' = Views + Materialized Views)
+    let rel_rows = client
+        .query(
+            "SELECT n.nspname, c.relname, c.relkind::text
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ANY($1)
+               AND c.relkind IN ('r', 'p', 'v', 'm')
+               AND c.relname NOT LIKE 'schema_migrations%'
+             ORDER BY n.nspname, c.relname",
+            &[&schemas],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut view_rels: BTreeMap<(String, String), bool> = BTreeMap::new();
+    for r in rel_rows {
+        let schema: String = r.get(0);
+        let relname: String = r.get(1);
+        let relkind: String = r.get(2);
+        if relkind == "v" || relkind == "m" {
+            view_rels.insert((schema, relname), true);
+        }
+    }
+
+    // 3. Introspect columns via pg_attribute so materialized views ('m') are included too
+    let col_rows = client
+        .query(
+            "SELECT n.nspname AS table_schema,
+                    c.relname AS table_name,
+                    a.attname AS column_name,
+                    tn.nspname AS udt_schema,
+                    t.typname AS udt_name,
+                    NOT a.attnotnull AS is_nullable,
+                    (a.atthasdef OR a.attidentity <> '' OR a.attgenerated <> '') AS has_default
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_attribute a ON a.attrelid = c.oid
+             JOIN pg_type t ON t.oid = a.atttypid
+             JOIN pg_namespace tn ON tn.oid = t.typnamespace
+             WHERE n.nspname = ANY($1)
+               AND c.relkind IN ('r', 'p', 'v', 'm')
+               AND c.relname NOT LIKE 'schema_migrations%'
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+             ORDER BY n.nspname, c.relname, a.attnum",
             &[&schemas],
         )
         .await
         .map_err(|e| e.to_string())?;
 
     type TsColumnSpec = (String, String, bool, bool);
-    let mut by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> = BTreeMap::new();
+    let mut tables_by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> =
+        BTreeMap::new();
+    let mut views_by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> =
+        BTreeMap::new();
     for s in schemas {
-        by_schema.entry(s.clone()).or_default();
+        tables_by_schema.entry(s.clone()).or_default();
+        views_by_schema.entry(s.clone()).or_default();
     }
-    for r in rows {
+    for r in col_rows {
         let schema: String = r.get(0);
-        let table: String = r.get(1);
+        let rel: String = r.get(1);
         let col: String = r.get(2);
-        let udt: String = r.get(3);
-        let nullable_s: String = r.get(4);
-        let has_default: bool = r.get(5);
-        by_schema
+        let udt_schema: String = r.get(3);
+        let udt: String = r.get(4);
+        let is_nullable: bool = r.get(5);
+        let has_default: bool = r.get(6);
+        let ts_ty = pg_udt_to_ts_with_enums(&udt_schema, &udt, &enums_by_schema);
+        let is_view = view_rels.contains_key(&(schema.clone(), rel.clone()));
+        let target = if is_view {
+            &mut views_by_schema
+        } else {
+            &mut tables_by_schema
+        };
+        target
             .entry(schema)
             .or_default()
-            .entry(table)
+            .entry(rel)
             .or_default()
-            .push((col, pg_udt_to_ts(&udt), nullable_s == "YES", has_default));
+            .push((col, ts_ty, is_nullable, has_default));
+    }
+
+    // 4. Introspect user-defined SQL/PLpgSQL RPC functions (excluding extension-owned & trigger funcs)
+    let fn_rows = client
+        .query(
+            "SELECT n.nspname,
+                    p.proname,
+                    COALESCE(p.proargnames, ARRAY[]::text[]),
+                    COALESCE(ARRAY(
+                        SELECT format_type(oid_elem, NULL)
+                        FROM unnest(p.proargtypes) AS oid_elem
+                    ), ARRAY[]::text[]),
+                    p.pronargdefaults,
+                    rn.nspname AS ret_schema,
+                    rt.typname AS ret_udt,
+                    p.proretset
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             JOIN pg_type rt ON rt.oid = p.prorettype
+             JOIN pg_namespace rn ON rn.oid = rt.typnamespace
+             WHERE n.nspname = ANY($1)
+               AND p.prokind = 'f'
+               AND rt.typname NOT IN ('trigger', 'event_trigger', 'internal', 'language_handler')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_depend d
+                   WHERE d.classid = 'pg_proc'::regclass
+                     AND d.objid = p.oid
+                     AND d.deptype = 'e'
+               )
+             ORDER BY n.nspname, p.proname, p.oid",
+            &[&schemas],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    type TsFnSpec = (Vec<(String, String, bool)>, String);
+    let mut fns_by_schema: BTreeMap<String, BTreeMap<String, TsFnSpec>> = BTreeMap::new();
+    for s in schemas {
+        fns_by_schema.entry(s.clone()).or_default();
+    }
+    for r in fn_rows {
+        let schema: String = r.get(0);
+        let proname: String = r.get(1);
+        let arg_names: Vec<String> = r.get(2);
+        let arg_types: Vec<String> = r.get(3);
+        let n_defaults: i16 = r.get(4);
+        let ret_schema: String = r.get(5);
+        let ret_udt: String = r.get(6);
+        let ret_set: bool = r.get(7);
+
+        let total_args = arg_types.len();
+        let default_start = total_args.saturating_sub(n_defaults.max(0) as usize);
+        let mut args_spec = Vec::with_capacity(total_args);
+        for (idx, fmt_ty) in arg_types.iter().enumerate() {
+            let name = arg_names
+                .get(idx)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("arg_{idx}"));
+            let ts_arg = pg_formatted_type_to_ts(fmt_ty, &schema, &enums_by_schema);
+            args_spec.push((name, ts_arg, idx >= default_start));
+        }
+        let mut ret_ts = if ret_udt == "void" {
+            "undefined".to_owned()
+        } else if ret_udt == "record" {
+            "Record<string, unknown>".to_owned()
+        } else {
+            pg_udt_to_ts_with_enums(&ret_schema, &ret_udt, &enums_by_schema)
+        };
+        if ret_set && ret_udt != "void" {
+            ret_ts = format!("({ret_ts})[]");
+        }
+        fns_by_schema
+            .entry(schema)
+            .or_default()
+            .entry(proname)
+            .or_insert((args_spec, ret_ts));
     }
 
     let mut out = String::from(
         "export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];\n\nexport interface Database {\n",
     );
-    for (schema, tables) in by_schema {
-        out.push_str(&format!("  {schema}: {{\n    Tables: {{\n"));
-        for (table, cols) in tables {
-            out.push_str(&format!("      {table}: {{\n        Row: {{\n"));
-            for (c, ts_ty, nullable, _) in &cols {
-                let null_union = if *nullable { " | null" } else { "" };
-                out.push_str(&format!("          {c}: {ts_ty}{null_union};\n"));
+    for schema in schemas {
+        let s_key = ts_prop_key(schema);
+        out.push_str(&format!("  {s_key}: {{\n"));
+
+        // Tables
+        let empty_tables = BTreeMap::new();
+        let tables = tables_by_schema.get(schema).unwrap_or(&empty_tables);
+        if tables.is_empty() {
+            out.push_str("    Tables: Record<string, never>;\n");
+        } else {
+            out.push_str("    Tables: {\n");
+            for (table, cols) in tables {
+                let t_key = ts_prop_key(table);
+                out.push_str(&format!("      {t_key}: {{\n        Row: {{\n"));
+                for (c, ts_ty, nullable, _) in cols {
+                    let c_key = ts_prop_key(c);
+                    let null_union = if *nullable { " | null" } else { "" };
+                    out.push_str(&format!("          {c_key}: {ts_ty}{null_union};\n"));
+                }
+                out.push_str("        };\n        Insert: {\n");
+                for (c, ts_ty, nullable, has_def) in cols {
+                    let c_key = ts_prop_key(c);
+                    let opt = if *nullable || *has_def { "?" } else { "" };
+                    let null_union = if *nullable { " | null" } else { "" };
+                    out.push_str(&format!("          {c_key}{opt}: {ts_ty}{null_union};\n"));
+                }
+                out.push_str("        };\n        Update: {\n");
+                for (c, ts_ty, nullable, _) in cols {
+                    let c_key = ts_prop_key(c);
+                    let null_union = if *nullable { " | null" } else { "" };
+                    out.push_str(&format!("          {c_key}?: {ts_ty}{null_union};\n"));
+                }
+                out.push_str("        };\n      };\n");
             }
-            out.push_str("        };\n        Insert: {\n");
-            for (c, ts_ty, nullable, has_def) in &cols {
-                let opt = if *nullable || *has_def { "?" } else { "" };
-                let null_union = if *nullable { " | null" } else { "" };
-                out.push_str(&format!("          {c}{opt}: {ts_ty}{null_union};\n"));
-            }
-            out.push_str("        };\n        Update: {\n");
-            for (c, ts_ty, nullable, _) in &cols {
-                let null_union = if *nullable { " | null" } else { "" };
-                out.push_str(&format!("          {c}?: {ts_ty}{null_union};\n"));
-            }
-            out.push_str("        };\n      };\n");
+            out.push_str("    };\n");
         }
-        out.push_str(
-            "    };\n    Views: Record<string, never>;\n    Functions: Record<string, never>;\n    Enums: Record<string, never>;\n  };\n",
-        );
+
+        // Views
+        let empty_views = BTreeMap::new();
+        let views = views_by_schema.get(schema).unwrap_or(&empty_views);
+        if views.is_empty() {
+            out.push_str("    Views: Record<string, never>;\n");
+        } else {
+            out.push_str("    Views: {\n");
+            for (view, cols) in views {
+                let v_key = ts_prop_key(view);
+                out.push_str(&format!("      {v_key}: {{\n        Row: {{\n"));
+                for (c, ts_ty, nullable, _) in cols {
+                    let c_key = ts_prop_key(c);
+                    let null_union = if *nullable { " | null" } else { "" };
+                    out.push_str(&format!("          {c_key}: {ts_ty}{null_union};\n"));
+                }
+                out.push_str("        };\n      };\n");
+            }
+            out.push_str("    };\n");
+        }
+
+        // Functions
+        let empty_fns = BTreeMap::new();
+        let fns = fns_by_schema.get(schema).unwrap_or(&empty_fns);
+        if fns.is_empty() {
+            out.push_str("    Functions: Record<string, never>;\n");
+        } else {
+            out.push_str("    Functions: {\n");
+            for (fn_name, (args_spec, ret_ts)) in fns {
+                let f_key = ts_prop_key(fn_name);
+                out.push_str(&format!("      {f_key}: {{\n"));
+                if args_spec.is_empty() {
+                    out.push_str("        Args: Record<PropertyKey, never>;\n");
+                } else {
+                    out.push_str("        Args: {\n");
+                    for (arg_name, arg_ts, has_def) in args_spec {
+                        let a_key = ts_prop_key(arg_name);
+                        let opt = if *has_def { "?" } else { "" };
+                        out.push_str(&format!("          {a_key}{opt}: {arg_ts};\n"));
+                    }
+                    out.push_str("        };\n");
+                }
+                out.push_str(&format!("        Returns: {ret_ts};\n      }};\n"));
+            }
+            out.push_str("    };\n");
+        }
+
+        // Enums
+        let empty_enums = BTreeMap::new();
+        let schema_enums = enums_by_schema.get(schema).unwrap_or(&empty_enums);
+        if schema_enums.is_empty() {
+            out.push_str("    Enums: Record<string, never>;\n");
+        } else {
+            out.push_str("    Enums: {\n");
+            for (enum_name, labels) in schema_enums {
+                let e_key = ts_prop_key(enum_name);
+                let union_str = if labels.is_empty() {
+                    "never".to_owned()
+                } else {
+                    labels
+                        .iter()
+                        .map(|l| serde_json::to_string(l).unwrap_or_else(|_| format!("\"{l}\"")))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                };
+                out.push_str(&format!("      {e_key}: {union_str};\n"));
+            }
+            out.push_str("    };\n");
+        }
+
+        out.push_str("  };\n");
     }
     out.push_str("}\n");
     Ok(out)
+}
+
+fn ts_prop_key(name: &str) -> String {
+    let valid_ident = !name.is_empty()
+        && name.chars().enumerate().all(|(idx, ch)| {
+            if idx == 0 {
+                ch.is_ascii_alphabetic() || ch == '_' || ch == '$'
+            } else {
+                ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+            }
+        });
+    if valid_ident {
+        name.to_owned()
+    } else {
+        serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""))
+    }
+}
+
+fn pg_udt_to_ts_with_enums(
+    udt_schema: &str,
+    udt: &str,
+    enums_by_schema: &BTreeMap<String, BTreeMap<String, Vec<String>>>,
+) -> String {
+    if let Some(elem) = udt.strip_prefix('_') {
+        return format!(
+            "({})[]",
+            pg_udt_to_ts_with_enums(udt_schema, elem, enums_by_schema)
+        );
+    }
+    if enums_by_schema
+        .get(udt_schema)
+        .is_some_and(|m| m.contains_key(udt))
+    {
+        let s_lit =
+            serde_json::to_string(udt_schema).unwrap_or_else(|_| format!("\"{udt_schema}\""));
+        let e_lit = serde_json::to_string(udt).unwrap_or_else(|_| format!("\"{udt}\""));
+        return format!("Database[{s_lit}][\"Enums\"][{e_lit}]");
+    }
+    pg_udt_to_ts(udt)
+}
+
+fn pg_formatted_type_to_ts(
+    formatted: &str,
+    default_schema: &str,
+    enums_by_schema: &BTreeMap<String, BTreeMap<String, Vec<String>>>,
+) -> String {
+    let trimmed = formatted.trim();
+    if let Some(elem) = trimmed.strip_suffix("[]") {
+        return format!(
+            "({})[]",
+            pg_formatted_type_to_ts(elem, default_schema, enums_by_schema)
+        );
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "smallint" | "integer" | "bigint" | "real" | "double precision" | "numeric" | "oid" => {
+            "number".to_owned()
+        }
+        "boolean" => "boolean".to_owned(),
+        "json" | "jsonb" => "Json".to_owned(),
+        "text" | "character varying" | "character" | "uuid" | "date" | "bytea" => {
+            "string".to_owned()
+        }
+        _ if lower.starts_with("timestamp")
+            || lower.starts_with("time ")
+            || lower.starts_with("numeric(")
+            || lower.starts_with("character varying(")
+            || lower.starts_with("character(") =>
+        {
+            if lower.starts_with("numeric(") {
+                "number".to_owned()
+            } else {
+                "string".to_owned()
+            }
+        }
+        _ => {
+            let (sch, typ) = match trimmed.split_once('.') {
+                Some((s, t)) => (s.trim_matches('"'), t.trim_matches('"')),
+                None => (default_schema, trimmed.trim_matches('"')),
+            };
+            if enums_by_schema
+                .get(sch)
+                .is_some_and(|m| m.contains_key(typ))
+            {
+                let s_lit = serde_json::to_string(sch).unwrap_or_else(|_| format!("\"{sch}\""));
+                let e_lit = serde_json::to_string(typ).unwrap_or_else(|_| format!("\"{typ}\""));
+                format!("Database[{s_lit}][\"Enums\"][{e_lit}]")
+            } else {
+                "string".to_owned()
+            }
+        }
+    }
 }
 
 fn pg_udt_to_ts(udt: &str) -> String {
