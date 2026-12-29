@@ -31,6 +31,8 @@ await run(root, ["scripts/prepare-command-test-database.ts"]);
 await run(resolve(root, "packages/delivery"), ["install", "--frozen-lockfile"]);
 await run(resolve(root, "packages/query"), ["install", "--frozen-lockfile"]);
 await run(resolve(root, "packages/query"), ["run", "build"]);
+// Compiler acceptance imports the VS Code extension source, which now uses vscode-jsonrpc.
+await run(resolve(root, "packages/vscode-extension"), ["install", "--frozen-lockfile"]);
 for (const name of ["contracts", "commands", "compiler", "db", "db-zenstack", "model-tooling", "app", "app-svelte", "supacloud-js", "host"]) {
   const cwd = resolve(root, "packages", name);
   // db tests import the CLI source; install it after the compiler build so its

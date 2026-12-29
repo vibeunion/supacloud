@@ -62,6 +62,14 @@ const COMPUTED_GLOBAL_FUNCTION_PATTERN =
   /\b(?:globalThis|global|window|self)\s*\[\s*(["'])Function\1\s*\]/u;
 const REFLECT_CONSTRUCT_FUNCTION_PATTERN =
   /\bReflect\s*(?:\.\s*construct|\[\s*(["'])construct\1\s*\])\s*\(\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?Function\b/u;
+const REFLECT_APPLY_EVAL_PATTERN =
+  /\bReflect\s*(?:\.\s*apply|\[\s*(["'])apply\1\s*\])\s*\(\s*(?:(?:globalThis|global|window|self)\s*\.\s*)?eval\s*,/u;
+const DYNAMIC_ASYNC_FUNCTION_PATTERN =
+  /(?:(?:^|[^.\w$])(?:new\s+)?(?:AsyncFunction|GeneratorFunction|AsyncGeneratorFunction)\s*\(|\b(?:globalThis|global|window|self)\s*\.\s*(?:AsyncFunction|GeneratorFunction|AsyncGeneratorFunction)\s*\()/u;
+const PROTOTYPE_CONSTRUCTOR_PATTERN =
+  /(?:=>\s*\{[^}]*\}|function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{[^}]*\})\s*\)?\s*\.\s*constructor\s*\(/u;
+const STRING_TIMER_CALL_PATTERN =
+  /\b(?:setTimeout|setInterval)\s*\(\s*(?:"|'|`)/u;
 const DYNAMIC_IMPORT_CALL_PATTERN = /(?:^|[^.\w$])import\s*\(/u;
 const DYNAMIC_REQUIRE_CALL_PATTERN = /(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]/u;
 const IMPORT_META_REQUIRE_DYNAMIC_PATTERN = /\bimport\.meta\.require\s*\(\s*[^"'\s)]/u;
@@ -89,6 +97,15 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "else",
   "do",
 ]);
+
+const CONTROL_PAREN_KEYWORDS: Record<string, true> = {
+  if: true,
+  while: true,
+  for: true,
+  with: true,
+  switch: true,
+  catch: true,
+};
 
 function tryMaskRegexLiteral(source: string, slashIndex: number): { nextIndex: number; masked: string } | null {
   const len = source.length;
@@ -129,6 +146,7 @@ function tryMaskRegexLiteral(source: string, slashIndex: number): { nextIndex: n
 function scanJsLexically(source: string, maskLiterals: boolean): string {
   const out: string[] = [];
   const templateBraceDepths: number[] = [];
+  const parenControlStack: boolean[] = [];
   let braceDepth = 0;
   let prevToken = "";
   let prevWord = "";
@@ -138,6 +156,7 @@ function scanJsLexically(source: string, maskLiterals: boolean): string {
   const canStartRegex = (): boolean => {
     if (prevToken === "") return true;
     if (prevWord !== "") return REGEX_PRECEDING_KEYWORDS.has(prevWord);
+    if (prevToken === "control-)") return true;
     if (prevToken === "++" || prevToken === "--") return false;
     return "([{:;,=?!&|^~<>+-*%".includes(prevToken);
   };
@@ -286,6 +305,22 @@ function scanJsLexically(source: string, maskLiterals: boolean): string {
       prevWord = word;
       continue;
     }
+    if (ch === "(") {
+      parenControlStack.push(CONTROL_PAREN_KEYWORDS[prevWord] === true);
+      out.push(ch);
+      prevToken = "(";
+      prevWord = "";
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      const wasControl = parenControlStack.pop() ?? false;
+      out.push(ch);
+      prevToken = wasControl ? "control-)" : ")";
+      prevWord = "";
+      i += 1;
+      continue;
+    }
     if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
       const op = `${ch}${next}`;
       out.push(op);
@@ -398,6 +433,8 @@ export function verifySelfContainedZeroEvalBundle(
     const commentFreeCode = stripJsComments(code);
     if (
       DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)
+      || DYNAMIC_ASYNC_FUNCTION_PATTERN.test(executableCode)
+      || PROTOTYPE_CONSTRUCTOR_PATTERN.test(executableCode)
       || REFLECT_CONSTRUCT_FUNCTION_PATTERN.test(commentFreeCode)
       || COMPUTED_GLOBAL_FUNCTION_PATTERN.test(commentFreeCode)
       || hasComputedGlobalCodegen(commentFreeCode, "Function")
@@ -411,6 +448,8 @@ export function verifySelfContainedZeroEvalBundle(
     }
     if (
       DIRECT_EVAL_CALL_PATTERN.test(executableCode)
+      || STRING_TIMER_CALL_PATTERN.test(commentFreeCode)
+      || REFLECT_APPLY_EVAL_PATTERN.test(commentFreeCode)
       || COMPUTED_GLOBAL_EVAL_PATTERN.test(commentFreeCode)
       || hasComputedGlobalCodegen(commentFreeCode, "eval")
       || DESTRUCTURED_GLOBAL_EVAL_PATTERN.test(commentFreeCode)
