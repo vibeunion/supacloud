@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-29T06:35:06.859Z",
+  "generatedAt": "2026-12-29T12:50:26.188Z",
   "git": {
-    "sha": "79fb9da3de8c103aecf7371f2a51d3f564c7d97b",
-    "ref": "79fb9da3de8c103aecf7371f2a51d3f564c7d97b",
+    "sha": "872068805f3929d187881b19eeed98f696798c32",
+    "ref": "872068805f3929d187881b19eeed98f696798c32",
     "releaseTag": null
   },
   "host": {
     "platform": "linux",
     "arch": "x64",
-    "cpuModel": "AMD EPYC 9V74 80-Core Processor",
+    "cpuModel": "AMD EPYC 7763 64-Core Processor",
     "cpuCount": 4
   },
   "configuration": {
@@ -61,9 +61,9 @@
   "nodeFetchBaseline": {
     "runtime": "node 24.22.3",
     "concurrency": 32,
-    "staticJsonMaxRps": 13719.431,
-    "pathParamsMaxRps": 13746.474,
-    "jsonBodyMaxRps": 8212.404
+    "staticJsonMaxRps": 8636.234,
+    "pathParamsMaxRps": 8702.374,
+    "jsonBodyMaxRps": 5328.655
   },
   "adapters": [
     {
@@ -133,196 +133,196 @@
   "scenarios": {
     "static-json": {
       "supacloud-bun-native-compiled": {
-        "rps": 70616.318,
-        "p50Ms": 0.71,
-        "p95Ms": 2.436,
-        "p99Ms": 3.594,
+        "rps": 43833.496,
+        "p50Ms": 1.149,
+        "p95Ms": 3.638,
+        "p99Ms": 5.331,
         "errors": 0
       },
       "supacloud-bun-native-aot": {
-        "rps": 74830.916,
-        "p50Ms": 0.68,
-        "p95Ms": 2.269,
-        "p99Ms": 3.295,
+        "rps": 45329.115,
+        "p50Ms": 1.116,
+        "p95Ms": 3.585,
+        "p99Ms": 5.56,
         "errors": 0
       },
       "elysia-native-contract-bun": {
-        "rps": 71358.206,
-        "p50Ms": 0.75,
-        "p95Ms": 2.168,
-        "p99Ms": 3.256,
+        "rps": 43933.785,
+        "p50Ms": 1.295,
+        "p95Ms": 3.223,
+        "p99Ms": 4.67,
         "errors": 0
       },
       "hono-bun": {
-        "rps": 65131.039,
-        "p50Ms": 0.824,
-        "p95Ms": 2.129,
-        "p99Ms": 3.45,
+        "rps": 38337.946,
+        "p50Ms": 1.483,
+        "p95Ms": 3.533,
+        "p99Ms": 5.099,
         "errors": 0
       },
       "gin-go": {
-        "rps": 53249.678,
-        "p50Ms": 0.955,
-        "p95Ms": 3.218,
-        "p99Ms": 4.576,
+        "rps": 31885.748,
+        "p50Ms": 1.6,
+        "p95Ms": 5.056,
+        "p99Ms": 7.261,
         "errors": 0
       },
       "fastify": {
-        "rps": 32895.731,
-        "p50Ms": 1.89,
-        "p95Ms": 3.043,
-        "p99Ms": 4.582,
+        "rps": 14738.058,
+        "p50Ms": 4.327,
+        "p95Ms": 5.109,
+        "p99Ms": 8.763,
         "errors": 0
       },
       "nestjs-node": {
-        "rps": 25745.252,
-        "p50Ms": 2.351,
-        "p95Ms": 4.453,
-        "p99Ms": 6.102,
+        "rps": 13114.545,
+        "p50Ms": 4.832,
+        "p95Ms": 7.475,
+        "p99Ms": 9.999,
         "errors": 0
       },
       "nestjs-express": {
-        "rps": 13370.646,
-        "p50Ms": 4.834,
-        "p95Ms": 5.604,
-        "p99Ms": 9.283,
+        "rps": 8744.585,
+        "p50Ms": 7.277,
+        "p95Ms": 8.422,
+        "p99Ms": 14.136,
         "errors": 0
       },
       "express": {
-        "rps": 14342.884,
-        "p50Ms": 4.599,
-        "p95Ms": 5.701,
-        "p99Ms": 8.781,
+        "rps": 9215.14,
+        "p50Ms": 6.896,
+        "p95Ms": 8.928,
+        "p99Ms": 13.339,
         "errors": 0
       }
     },
     "path-params": {
       "supacloud-bun-native-compiled": {
-        "rps": 70391.053,
-        "p50Ms": 0.739,
-        "p95Ms": 2.366,
-        "p99Ms": 3.491,
+        "rps": 43645.791,
+        "p50Ms": 1.186,
+        "p95Ms": 3.538,
+        "p99Ms": 5.03,
         "errors": 0
       },
       "supacloud-bun-native-aot": {
-        "rps": 69891.942,
-        "p50Ms": 0.725,
-        "p95Ms": 2.323,
-        "p99Ms": 3.249,
+        "rps": 43385.254,
+        "p50Ms": 1.23,
+        "p95Ms": 3.388,
+        "p99Ms": 4.976,
         "errors": 0
       },
       "elysia-native-contract-bun": {
-        "rps": 66808.169,
-        "p50Ms": 0.789,
-        "p95Ms": 2.31,
-        "p99Ms": 3.273,
+        "rps": 40242.3,
+        "p50Ms": 1.438,
+        "p95Ms": 3.449,
+        "p99Ms": 5.095,
         "errors": 0
       },
       "hono-bun": {
-        "rps": 62459.763,
-        "p50Ms": 0.859,
-        "p95Ms": 2.344,
-        "p99Ms": 3.543,
+        "rps": 37585.489,
+        "p50Ms": 1.568,
+        "p95Ms": 3.405,
+        "p99Ms": 4.821,
         "errors": 0
       },
       "gin-go": {
-        "rps": 49960.409,
-        "p50Ms": 1.007,
-        "p95Ms": 3.347,
-        "p99Ms": 4.735,
+        "rps": 29972.436,
+        "p50Ms": 1.699,
+        "p95Ms": 5.55,
+        "p99Ms": 8.39,
         "errors": 0
       },
       "fastify": {
-        "rps": 32954.489,
-        "p50Ms": 1.921,
-        "p95Ms": 2.945,
-        "p99Ms": 4.211,
+        "rps": 16007.009,
+        "p50Ms": 3.921,
+        "p95Ms": 4.861,
+        "p99Ms": 8.134,
         "errors": 0
       },
       "nestjs-node": {
-        "rps": 21850.682,
-        "p50Ms": 2.927,
-        "p95Ms": 4.105,
-        "p99Ms": 6.151,
+        "rps": 11740.408,
+        "p50Ms": 5.488,
+        "p95Ms": 6.554,
+        "p99Ms": 10.851,
         "errors": 0
       },
       "nestjs-express": {
-        "rps": 9680.672,
-        "p50Ms": 6.418,
-        "p95Ms": 8.701,
-        "p99Ms": 13.324,
+        "rps": 6297.305,
+        "p50Ms": 9.695,
+        "p95Ms": 11.87,
+        "p99Ms": 19.402,
         "errors": 0
       },
       "express": {
-        "rps": 12007.875,
-        "p50Ms": 5.303,
-        "p95Ms": 5.795,
-        "p99Ms": 10.417,
+        "rps": 8069.919,
+        "p50Ms": 7.851,
+        "p95Ms": 8.739,
+        "p99Ms": 15.453,
         "errors": 0
       }
     },
     "json-body": {
       "supacloud-bun-native-compiled": {
-        "rps": 58803.201,
-        "p50Ms": 0.93,
-        "p95Ms": 2.581,
-        "p99Ms": 4.122,
+        "rps": 32797.557,
+        "p50Ms": 1.873,
+        "p95Ms": 3.863,
+        "p99Ms": 5.392,
         "errors": 0
       },
       "supacloud-bun-native-aot": {
-        "rps": 57462.078,
-        "p50Ms": 0.931,
-        "p95Ms": 2.485,
-        "p99Ms": 4.021,
+        "rps": 32611.589,
+        "p50Ms": 1.863,
+        "p95Ms": 3.877,
+        "p99Ms": 5.389,
         "errors": 0
       },
       "elysia-native-contract-bun": {
-        "rps": 51707.181,
-        "p50Ms": 1.074,
-        "p95Ms": 2.707,
-        "p99Ms": 3.766,
+        "rps": 28913.39,
+        "p50Ms": 2.065,
+        "p95Ms": 4.388,
+        "p99Ms": 6.179,
         "errors": 0
       },
       "hono-bun": {
-        "rps": 50771.691,
-        "p50Ms": 1.182,
-        "p95Ms": 2.508,
-        "p99Ms": 3.525,
+        "rps": 26558.931,
+        "p50Ms": 2.413,
+        "p95Ms": 4.317,
+        "p99Ms": 5.665,
         "errors": 0
       },
       "gin-go": {
-        "rps": 44147.109,
-        "p50Ms": 1.139,
-        "p95Ms": 3.944,
-        "p99Ms": 5.77,
+        "rps": 26829.735,
+        "p50Ms": 1.839,
+        "p95Ms": 6.156,
+        "p99Ms": 8.894,
         "errors": 0
       },
       "fastify": {
-        "rps": 16744.431,
-        "p50Ms": 3.86,
-        "p95Ms": 5.636,
-        "p99Ms": 7.907,
+        "rps": 10151.921,
+        "p50Ms": 6.053,
+        "p95Ms": 9.253,
+        "p99Ms": 12.84,
         "errors": 0
       },
       "nestjs-node": {
-        "rps": 12603.947,
-        "p50Ms": 5.036,
-        "p95Ms": 6.202,
-        "p99Ms": 10.11,
+        "rps": 8258.283,
+        "p50Ms": 7.63,
+        "p95Ms": 9.004,
+        "p99Ms": 15.199,
         "errors": 0
       },
       "nestjs-express": {
-        "rps": 7960.502,
-        "p50Ms": 7.799,
-        "p95Ms": 8.89,
-        "p99Ms": 15.426,
+        "rps": 5582.9,
+        "p50Ms": 11.146,
+        "p95Ms": 12.523,
+        "p99Ms": 21.993,
         "errors": 0
       },
       "express": {
-        "rps": 8022.404,
-        "p50Ms": 7.645,
-        "p95Ms": 9.521,
-        "p99Ms": 15.253,
+        "rps": 5504.422,
+        "p50Ms": 11.109,
+        "p95Ms": 13.249,
+        "p99Ms": 22.435,
         "errors": 0
       }
     }
