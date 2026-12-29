@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.109.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.108.1...compiler-v0.109.0) (2026-12-29)
+
+
+### Features
+
+* **compiler,app,host:** add mechanized falsification, semantic diff, and cancellation guards ([#3634](https://github.com/vibeunion/supacloud/issues/3634)) ([f1b5904](https://github.com/vibeunion/supacloud/commit/f1b5904aa9fff23771ad201a6ce0f105e43e4ba1))
+
 ## [0.108.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.108.0...compiler-v0.108.1) (2026-12-29)
 
 
