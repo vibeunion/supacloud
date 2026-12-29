@@ -320,6 +320,7 @@ fn is_remote_app_action(action: &str) -> bool {
             | "preview-reconcile"
             | "preview-cleanup"
             | "preview-pr"
+            | "export-bundle"
             | "promote-plan"
             | "promote"
             | "promote-status"
@@ -572,25 +573,10 @@ async fn run_remote_app_action(
             outcome_to_result(http.get(&format!("{env_base}/{endpoint}{qs}")).await)
         }
         "upload" => {
-            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
-            let manifest_path = find_flag_value(sub_args, &["--manifest_path", "--manifest-path"])
-                .ok_or_else(|| {
-                    (
-                        2,
-                        "missing --manifest_path <delivery.manifest.json>".to_owned(),
-                    )
-                })?;
-            let raw = fs::read_to_string(&manifest_path)
-                .map_err(|e| (1, format!("failed to read '{manifest_path}': {e}")))?;
-            let body: Value = serde_json::from_str(&raw)
-                .map_err(|e| (2, format!("invalid manifest JSON: {e}")))?;
-            outcome_to_result(
-                http.post(
-                    &format!("/v1/projects/{enc_r}/applications/{enc_app}/releases"),
-                    Some(&body),
-                )
-                .await,
-            )
+            crate::app_promote::run_app_upload(sub_args, ctx, flags, &http, &r, &app_id).await
+        }
+        "export-bundle" => {
+            crate::app_promote::run_app_export_bundle(sub_args, &http, &r, &app_id).await
         }
         "configure" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
@@ -720,29 +706,20 @@ async fn run_remote_app_action(
                     .await,
             )
         }
-        "promote-plan" => {
-            let mut params = Vec::new();
-            for (flags_list, key) in [
-                (&["--source_ref", "--source-ref"][..], "source_ref"),
-                (
-                    &["--source_environment_id", "--source-environment-id"][..],
-                    "source_environment_id",
-                ),
-                (
-                    &["--configuration_id", "--configuration-id"][..],
-                    "configuration_id",
-                ),
-            ] {
-                if let Some(v) = find_flag_value(sub_args, flags_list) {
-                    params.push(format!("{key}={}", encode_path_segment(&v)));
-                }
-            }
-            let qs = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            outcome_to_result(http.get(&format!("{env_base}/promotion-plan{qs}")).await)
+        "promote-plan" | "promote" => {
+            crate::app_promote::run_app_promote(
+                action,
+                sub_args,
+                ctx,
+                flags,
+                crate::app_promote::AppPromoteTarget {
+                    http: &http,
+                    project_ref: &r,
+                    app_id: &app_id,
+                    env_id: &env_id,
+                },
+            )
+            .await
         }
         "transfer-plan" => {
             let mut params = Vec::new();
@@ -752,6 +729,7 @@ async fn run_remote_app_action(
                         "--source_project_ref",
                         "--source-project-ref",
                         "--source_ref",
+                        "--source-ref",
                     ][..],
                     "source_project_ref",
                 ),
@@ -775,7 +753,23 @@ async fn run_remote_app_action(
         }
         "transfer" => {
             enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
-            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            let mut body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(src) = find_flag_value(
+                    sub_args,
+                    &[
+                        "--source_project_ref",
+                        "--source-project-ref",
+                        "--source_ref",
+                        "--source-ref",
+                    ],
+                ) {
+                    obj.insert("source_project_ref".to_owned(), Value::String(src));
+                }
+                if let Some(rel) = find_flag_value(sub_args, &["--release_id", "--release-id"]) {
+                    obj.insert("release_id".to_owned(), Value::String(rel));
+                }
+            }
             outcome_to_result(
                 http.post(
                     &format!("/v1/projects/{enc_r}/applications/{enc_app}/release-transfers"),
@@ -784,31 +778,21 @@ async fn run_remote_app_action(
                 .await,
             )
         }
-        "promote" | "promote-status" | "promote-reconcile" => {
-            if action == "promote-status" || action == "promote-reconcile" {
-                let mid = find_flag_value(sub_args, &["--mutation_id", "--mutation-id"])
-                    .ok_or_else(|| (2, "missing --mutation_id <uuid>".to_owned()))?;
-                let enc_m = encode_path_segment(&mid);
-                if action == "promote-status" {
-                    outcome_to_result(http.get(&format!("{env_base}/promotions/{enc_m}")).await)
-                } else {
-                    enforce_project_write_policy(ctx, true, false, Some(&r), flags)
-                        .map_err(|e| (1, e))?;
-                    outcome_to_result(
-                        http.post(
-                            &format!("{env_base}/promotions/{enc_m}/reconcile"),
-                            Some(&json!({})),
-                        )
-                        .await,
-                    )
-                }
+        "promote-status" | "promote-reconcile" => {
+            let mid = find_flag_value(sub_args, &["--mutation_id", "--mutation-id"])
+                .ok_or_else(|| (2, "missing --mutation_id <uuid>".to_owned()))?;
+            let enc_m = encode_path_segment(&mid);
+            if action == "promote-status" {
+                outcome_to_result(http.get(&format!("{env_base}/promotions/{enc_m}")).await)
             } else {
-                enforce_project_write_policy(ctx, true, true, Some(&r), flags)
+                enforce_project_write_policy(ctx, true, false, Some(&r), flags)
                     .map_err(|e| (1, e))?;
-                let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
                 outcome_to_result(
-                    http.post(&format!("{env_base}/promotions"), Some(&body))
-                        .await,
+                    http.post(
+                        &format!("{env_base}/promotions/{enc_m}/reconcile"),
+                        Some(&json!({})),
+                    )
+                    .await,
                 )
             }
         }
@@ -830,10 +814,23 @@ pub async fn run_app_subcommand(
              compile|check|diagnostics|dev|graph|health-graph|explain|context|aot|explain-aot|aspects|lens|semantic-diff|doctor|migrate|migration-assess|plan|build|build-delivery|derive-binary|bundle-edge|openapi-export|openapi-diff|graphql-schema|graphql|database-contracts|client-sdk|lsp|content-mapper\n\n\
              Scaffolding & Vibecoding:\n  \
              init|generate|verify|heal|smoke|schema-diff|infer|adopt|graduate|fix\n\n\
-             Remote lifecycle (pure Rust HTTPS):\n  \
-             upload|configure|deploy-plan|diff|deploy|status|evidence|history|logs|rollback|rollback-plan|reconcile|retire|preview*|promote*"
+             Remote lifecycle & bundle packaging (pure Rust HTTPS):\n  \
+             pack|upload|export-bundle|configure|deploy-plan|diff|deploy|status|evidence|history|logs|rollback|rollback-plan|reconcile|retire|preview*|promote*|transfer*"
         );
         return 0;
+    }
+
+    if action == "pack" {
+        return match crate::app_promote::run_app_pack_local(sub_args, cwd) {
+            Ok(val) => {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                0
+            }
+            Err((code, msg)) => {
+                eprintln!("{msg}");
+                code
+            }
+        };
     }
 
     let rest = if sub_args.len() > 1 {

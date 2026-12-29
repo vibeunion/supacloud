@@ -97,6 +97,147 @@ fn valid_expected_object_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+pub(crate) const APPLICATION_TAR_ZST_CONTENT_TYPE: &str =
+    "application/vnd.supacloud.application-release.tar+zstd";
+
+fn is_tar_zst_content_type(content_type: &str) -> bool {
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media.as_str(),
+        "application/zstd"
+            | "application/x-zstd"
+            | "application/vnd.supacloud.application-release.tar+zstd"
+    )
+}
+
+fn resolve_staging_root() -> Result<PathBuf, Response> {
+    if let Some(explicit) = std::env::var("SUPACLOUD_CONTROL_BFF_UPLOAD_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+    {
+        if fs::create_dir_all(&explicit).is_ok() {
+            return Ok(explicit);
+        }
+        return Err(app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_UPLOAD_FAILED",
+            "Application release staging is unavailable",
+        ));
+    }
+    let default_dir = PathBuf::from("/var/lib/supacloud/upload-staging");
+    if fs::create_dir_all(&default_dir).is_ok() {
+        return Ok(default_dir);
+    }
+    let fallback = std::env::temp_dir().join("supacloud-control-bff-upload-staging");
+    if fs::create_dir_all(&fallback).is_ok() {
+        return Ok(fallback);
+    }
+    Err(app_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "APPLICATION_RELEASE_UPLOAD_FAILED",
+        "Application release staging is unavailable",
+    ))
+}
+
+async fn upload_tar_zst_release(
+    state: &ControlBffState,
+    project_ref: String,
+    application_id: String,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() {
+        return app_error(
+            StatusCode::BAD_REQUEST,
+            "APPLICATION_RELEASE_UPLOAD_INVALID",
+            "Application release tar.zst archive cannot be empty",
+        );
+    }
+    let expected_manifest_sha = match headers.get("x-supacloud-expected-manifest-sha256") {
+        None => None,
+        Some(raw) => match raw.to_str().ok().map(str::trim) {
+            Some(val) if valid_sha256(val) => Some(val.to_owned()),
+            _ => {
+                return app_error(
+                    StatusCode::BAD_REQUEST,
+                    "APPLICATION_RELEASE_UPLOAD_INVALID",
+                    "Invalid x-supacloud-expected-manifest-sha256 header",
+                )
+            }
+        },
+    };
+    let staging_root = match resolve_staging_root() {
+        Ok(dir) => dir,
+        Err(resp) => return resp,
+    };
+    let staging = match tempfile::Builder::new()
+        .prefix("supacloud-application-tarzst-")
+        .tempdir_in(&staging_root)
+    {
+        Ok(dir) => dir,
+        Err(_) => {
+            return app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_RELEASE_UPLOAD_FAILED",
+                "Application release staging is unavailable",
+            )
+        }
+    };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let archive_path = staging.path().join("bundle.tar.zst");
+    let mut archive_file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&archive_path)
+    {
+        Ok(f) => f,
+        Err(_) => {
+            return app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_RELEASE_UPLOAD_FAILED",
+                "Application release staging is unavailable",
+            )
+        }
+    };
+    if archive_file.write_all(&body).is_err() {
+        return app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_UPLOAD_FAILED",
+            "Application release staging is unavailable",
+        );
+    }
+    let mut rpc_payload = json!({
+        "projectRef": project_ref,
+        "applicationId": application_id,
+        "archivePath": archive_path.to_string_lossy(),
+    });
+    if let Some(exp_sha) = expected_manifest_sha {
+        rpc_payload["expectedManifestSha256"] = json!(exp_sha);
+    }
+    let result = opsd_rpc(state, "application.import_tar_zst", rpc_payload).await;
+    drop(staging);
+    match result {
+        Ok(release) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "project_ref": project_ref,
+                "application_id": application_id,
+                "release": release,
+            })),
+        )
+            .into_response(),
+        Err(resp) => resp,
+    }
+}
+
 pub(super) async fn upload_release_handler(
     state: &ControlBffState,
     project_ref: String,
@@ -134,6 +275,9 @@ pub(super) async fn upload_release_handler(
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
+    if is_tar_zst_content_type(content_type) {
+        return upload_tar_zst_release(state, project_ref, application_id, headers, body).await;
+    }
     let parts = match parse_multipart_upload(content_type, &body) {
         Ok(parts) => parts,
         Err(resp) => return resp,
@@ -509,4 +653,139 @@ pub(super) async fn read_release_handler(
         "release": release,
     }))
     .into_response()
+}
+
+pub(super) async fn export_release_tar_zst_handler(
+    state: &ControlBffState,
+    project_ref: String,
+    application_id: String,
+    release_id: String,
+) -> Response {
+    if let Err(resp) = validate_scope(&project_ref, &application_id) {
+        return resp;
+    }
+    if !valid_sha256(&release_id) {
+        return app_error(
+            StatusCode::BAD_REQUEST,
+            "APPLICATION_REQUEST_INVALID",
+            "Invalid application release id",
+        );
+    }
+    let staging_root = match resolve_staging_root() {
+        Ok(dir) => dir,
+        Err(resp) => return resp,
+    };
+    let staging = match tempfile::Builder::new()
+        .prefix("supacloud-application-export-")
+        .tempdir_in(&staging_root)
+    {
+        Ok(dir) => dir,
+        Err(_) => {
+            return app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_RELEASE_EXPORT_FAILED",
+                "Application release export staging is unavailable",
+            )
+        }
+    };
+    let output_path = staging.path().join("bundle.tar.zst");
+    let exported = match opsd_rpc(
+        state,
+        "application.export_tar_zst",
+        json!({
+            "projectRef": project_ref,
+            "applicationId": application_id,
+            "releaseId": release_id,
+            "outputPath": output_path.to_string_lossy(),
+        }),
+    )
+    .await
+    {
+        Ok(val) => val,
+        Err(resp) => return resp,
+    };
+    let Some(release) = exported.get("release") else {
+        return app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Missing release metadata in export response",
+        );
+    };
+    let Some(manifest_sha) = release
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| valid_sha256(s))
+    else {
+        return app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Invalid manifest_sha256 in export response",
+        );
+    };
+    if release.get("project_ref").and_then(Value::as_str) != Some(project_ref.as_str())
+        || release.get("application_id").and_then(Value::as_str) != Some(application_id.as_str())
+        || release.get("release_id").and_then(Value::as_str) != Some(release_id.as_str())
+    {
+        return app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_INVALID",
+            "Application release identity mismatch",
+        );
+    }
+    let bytes = if output_path.is_file() {
+        match fs::read(&output_path) {
+            Ok(b) => b,
+            Err(_) => {
+                return app_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "APPLICATION_RELEASE_EXPORT_FAILED",
+                    "Failed to read exported bundle.tar.zst",
+                )
+            }
+        }
+    } else if let Some(b64) = exported.get("archiveBase64").and_then(Value::as_str) {
+        match base64::engine::general_purpose::STANDARD.decode(b64) {
+            Ok(b) => b,
+            Err(_) => {
+                return app_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "APPLICATION_RELEASE_EXPORT_FAILED",
+                    "Invalid archiveBase64 in export response",
+                )
+            }
+        }
+    } else {
+        return app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_RELEASE_EXPORT_FAILED",
+            "Exported bundle payload missing",
+        );
+    };
+    let computed_sha = sha256_hex(&bytes);
+    if let Some(declared_sha) = exported.get("archiveSha256").and_then(Value::as_str) {
+        if declared_sha != computed_sha {
+            return app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_RELEASE_EXPORT_FAILED",
+                "Exported bundle digest mismatch",
+            );
+        }
+    }
+    let mut response = (StatusCode::OK, Bytes::from(bytes)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        "content-type",
+        APPLICATION_TAR_ZST_CONTENT_TYPE.parse().unwrap(),
+    );
+    if let Ok(hv) = release_id.parse() {
+        headers.insert("x-supacloud-release-id", hv);
+    }
+    if let Ok(hv) = manifest_sha.parse() {
+        headers.insert("x-supacloud-manifest-sha256", hv);
+    }
+    if let Ok(hv) = computed_sha.parse() {
+        headers.insert("x-supacloud-bundle-sha256", hv);
+    }
+    headers.insert("cache-control", "private, no-transform".parse().unwrap());
+    response
 }

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod app_promote;
 pub mod auth_commands;
 pub mod cli_mcp;
 pub mod compiler_bridge;

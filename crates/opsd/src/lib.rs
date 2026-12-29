@@ -3,6 +3,7 @@
 pub mod application_lifecycle;
 pub mod application_release;
 pub mod application_runtime;
+pub mod application_tar_zst;
 pub mod auto_ops;
 pub mod control_reconcilers;
 pub mod dataplane_runtime;

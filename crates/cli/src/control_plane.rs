@@ -26,14 +26,37 @@ pub struct ControlPlaneHttp {
 }
 
 impl ControlPlaneHttp {
-    pub fn from_context(ctx: &LinkedProjectContext) -> Result<Self, (i32, String)> {
-        let Some(token) = ctx.api_token.clone().filter(|t| !t.trim().is_empty()) else {
+    pub fn from_explicit(
+        base_url: &str,
+        token: &str,
+        explicit_insecure_tls: bool,
+    ) -> Result<Self, (i32, String)> {
+        let trimmed_token = token.trim();
+        if trimmed_token.is_empty() {
             return Err((
                 1,
                 "This command requires Management API context. Run `supacloud login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN)."
                     .to_owned(),
             ));
-        };
+        }
+        let trimmed_url = base_url.trim().trim_end_matches('/');
+        if trimmed_url.is_empty() {
+            return Err((1, "Management API URL cannot be empty".to_owned()));
+        }
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .danger_accept_invalid_certs(explicit_insecure_tls)
+            .build()
+            .map_err(|e| (1, format!("failed to build HTTP client: {e}")))?;
+        Ok(Self {
+            client,
+            base_url: trimmed_url.to_owned(),
+            token: trimmed_token.to_owned(),
+        })
+    }
+
+    pub fn from_context(ctx: &LinkedProjectContext) -> Result<Self, (i32, String)> {
+        let token = ctx.api_token.clone().unwrap_or_default();
         let tls_verify_raw = std::env::var("SUPACLOUD_TLS_VERIFY")
             .ok()
             .or_else(|| ctx.resolved_env_vars.get("SUPACLOUD_TLS_VERIFY").cloned());
@@ -46,16 +69,7 @@ impl ControlPlaneHttp {
                 )
             })
             .unwrap_or(false);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .danger_accept_invalid_certs(explicit_insecure_tls)
-            .build()
-            .map_err(|e| (1, format!("failed to build HTTP client: {e}")))?;
-        Ok(Self {
-            client,
-            base_url: ctx.api_url.trim_end_matches('/').to_owned(),
-            token,
-        })
+        Self::from_explicit(&ctx.api_url, &token, explicit_insecure_tls)
     }
 
     pub fn deploy_timeout() -> Duration {
@@ -177,6 +191,87 @@ impl ControlPlaneHttp {
                 Some(format!("HTTP {status}"))
             },
         }
+    }
+
+    pub async fn post_bytes(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> HttpOutcome {
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self
+            .client
+            .post(&url)
+            .timeout(timeout)
+            .header("content-type", content_type)
+            .header("content-length", bytes.len().to_string());
+        for (hk, hv) in extra_headers {
+            req = req.header(*hk, *hv);
+        }
+        let resp = match req.bearer_auth(&self.token).body(bytes).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return HttpOutcome {
+                    ok: false,
+                    status: 0,
+                    data: Value::Null,
+                    transport_error: true,
+                    error_message: Some(e.to_string()),
+                };
+            }
+        };
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let data: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| json!({ "http_status": status, "raw": text }));
+        let ok = (200..300).contains(&status);
+        HttpOutcome {
+            ok,
+            status,
+            data,
+            transport_error: false,
+            error_message: if ok {
+                None
+            } else {
+                Some(format!("HTTP {status}"))
+            },
+        }
+    }
+
+    pub async fn get_bytes(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), (i32, String)> {
+        let url = format!("{}{path}", self.base_url);
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(timeout)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| (1, format!("HTTP GET '{path}' failed: {e}")))?;
+        let status = resp.status().as_u16();
+        let headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|val| (k.as_str().to_ascii_lowercase(), val.to_owned()))
+            })
+            .collect();
+        let bytes = resp.bytes().await.map_err(|e| {
+            (
+                1,
+                format!("failed reading response body from '{path}': {e}"),
+            )
+        })?;
+        Ok((status, headers, bytes.to_vec()))
     }
 
     pub async fn get(&self, path: &str) -> HttpOutcome {
