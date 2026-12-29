@@ -132,6 +132,7 @@ test("runRemoteMcpStdioBridge emits chunked multi-line SSE events immediately be
     });
 
     const encoder = new TextEncoder();
+    let streamWasClosed = false;
     const customFetch = (async () => {
         const stream = new ReadableStream<Uint8Array>({
             async start(controller) {
@@ -144,6 +145,7 @@ test("runRemoteMcpStdioBridge emits chunked multi-line SSE events immediately be
                 await streamCloseGate;
                 controller.enqueue(encoder.encode("data: [DONE]\n\n"));
                 controller.close();
+                streamWasClosed = true;
             },
         });
         return new Response(stream, {
@@ -155,7 +157,6 @@ test("runRemoteMcpStdioBridge emits chunked multi-line SSE events immediately be
     const input = new PassThrough();
     const output = new PassThrough();
     const emittedLines: string[] = [];
-    let streamWasClosed = false;
 
     output.on("data", (chunk) => {
         const text = chunk.toString("utf8").trim();
@@ -183,7 +184,6 @@ test("runRemoteMcpStdioBridge emits chunked multi-line SSE events immediately be
         result: { streamed: true },
     });
 
-    streamWasClosed = true;
     releaseStreamClose();
     input.end();
     await bridgeDone;

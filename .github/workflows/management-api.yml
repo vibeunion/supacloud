@@ -396,6 +396,8 @@ jobs:
               (cd ../db && bun install --frozen-lockfile && bun run build)
               # Compiler tests typecheck and import the ZenStack adapter.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
+              # Compiler acceptance imports the VS Code extension source.
+              (cd ../vscode-extension && bun install --frozen-lockfile)
               bun install --frozen-lockfile
             typecheck_script: |
               bun run typecheck
