@@ -193,6 +193,18 @@ async fn mock_opsd_handler(
             }))
             .into_response()
         }
+        "application.run_pre_cutover_hook" => Json(json!({
+            "ok": true,
+            "result": {
+                "executed": false,
+                "skipped": true,
+                "phase": "pre_activation",
+                "project_ref": "demo",
+                "snapshot_id": null,
+                "snapshots": []
+            }
+        }))
+        .into_response(),
         _ => (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -1390,4 +1402,106 @@ async fn release_transfer_plan_and_execute_routes_match_delivery_contract() {
     assert_eq!(exec_val["candidate_release_id"], expected_prod_rel_id);
     assert_eq!(exec_val["activation_performed"], false);
     mock.handle.abort();
+}
+
+#[tokio::test]
+async fn deploy_pre_cutover_hook_returns_snapshot_id_and_aborts_on_failure() {
+    let snap_app = axum::Router::new().route(
+        "/v1/ops/release-rpc/{action}",
+        post(
+            |Path(action): Path<String>, Json(payload): Json<Value>| async move {
+                assert_eq!(action, "application.run_pre_cutover_hook");
+                assert_eq!(payload["input"]["phase"], "pre_activation");
+                assert_eq!(payload["input"]["project_ref"], "demo");
+                assert_eq!(payload["input"]["application_id"], "qualification");
+                assert_eq!(payload["input"]["environment_id"], "production");
+                Json(json!({
+                    "ok": true,
+                    "result": {
+                        "executed": true,
+                        "skipped": false,
+                        "phase": "pre_activation",
+                        "project_ref": "demo",
+                        "snapshot_id": "nvme-pool/supacloud-pg16k@pre-activation-demo-rel1",
+                        "snapshots": [
+                            "nvme-pool/supacloud-pg16k@pre-activation-demo-rel1",
+                            "nvme-pool/supacloud-root@pre-activation-demo-rel1"
+                        ]
+                    }
+                }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let ok_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, snap_app).await;
+    });
+    let ok_state = test_state(&format!("http://{addr}"));
+    let rel_id = "c".repeat(64);
+    let man_sha = "b".repeat(64);
+    let led_dig = "d".repeat(64);
+    let snap_id = invoke_deploy_pre_cutover_hook(
+        &ok_state,
+        DeployPreCutoverHookInput {
+            project_ref: "demo",
+            application_id: "qualification",
+            environment_id: "production",
+            release_id: &rel_id,
+            manifest_sha256: &man_sha,
+            mutation_id: "11111111-1111-4111-8111-111111111111",
+            ledger_digest: &led_dig,
+        },
+    )
+    .await
+    .expect("pre-cutover hook should return snapshot_id");
+    assert_eq!(
+        snap_id.as_deref(),
+        Some("nvme-pool/supacloud-pg16k@pre-activation-demo-rel1")
+    );
+    ok_handle.abort();
+
+    let fail_app = axum::Router::new().route(
+        "/v1/ops/release-rpc/{action}",
+        post(|Path(_action): Path<String>| async move {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "code": "APPLICATION_PRE_CUTOVER_HOOK_FAILED",
+                    "error_code": "APPLICATION_PRE_CUTOVER_HOOK_FAILED",
+                    "error": "TrueNAS ZFS snapshot failed",
+                    "message": "TrueNAS ZFS snapshot failed"
+                })),
+            )
+        }),
+    );
+    let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let fail_addr = fail_listener.local_addr().expect("addr");
+    let fail_handle = tokio::spawn(async move {
+        let _ = axum::serve(fail_listener, fail_app).await;
+    });
+    let fail_state = test_state(&format!("http://{fail_addr}"));
+    let (status_u16, code, resp) = invoke_deploy_pre_cutover_hook(
+        &fail_state,
+        DeployPreCutoverHookInput {
+            project_ref: "demo",
+            application_id: "qualification",
+            environment_id: "production",
+            release_id: &rel_id,
+            manifest_sha256: &man_sha,
+            mutation_id: "11111111-1111-4111-8111-111111111111",
+            ledger_digest: &led_dig,
+        },
+    )
+    .await
+    .expect_err("failing pre-cutover hook must abort before activation");
+    assert_eq!(status_u16, 502);
+    assert_eq!(code, "APPLICATION_PRE_CUTOVER_HOOK_FAILED");
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    fail_handle.abort();
 }
