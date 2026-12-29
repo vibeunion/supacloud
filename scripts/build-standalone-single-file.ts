@@ -112,6 +112,36 @@ function parseShellVars(scriptPath: string): Record<string, string> {
   return out;
 }
 
+function resolveLinuxZigbuild(rustTarget: string | undefined): {
+  useZigbuild: boolean;
+  glibcVersion: string;
+} {
+  const zigMode = (process.env["SUPACLOUD_USE_ZIGBUILD"] ?? "auto").trim().toLowerCase();
+  const glibcVersion = (process.env["SUPACLOUD_GLIBC_VERSION"] || "2.28").trim();
+  const isLinuxGnuTarget = Boolean(
+    rustTarget && /-unknown-linux-gnu(?:\.\d+\.\d+)?$/.test(rustTarget),
+  );
+  const hasZigToolchain = Boolean(Bun.which("cargo-zigbuild") && Bun.which("zig"));
+  let useZigbuild = false;
+  if (isLinuxGnuTarget) {
+    if (["true", "1", "yes", "on"].includes(zigMode)) {
+      if (!hasZigToolchain) {
+        throw new Error(
+          "SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH",
+        );
+      }
+      useZigbuild = true;
+    } else if (zigMode === "auto") {
+      useZigbuild = hasZigToolchain;
+    } else if (!["false", "0", "no", "off"].includes(zigMode)) {
+      throw new Error(
+        `Invalid SUPACLOUD_USE_ZIGBUILD='${zigMode}' (expected auto|true|false)`,
+      );
+    }
+  }
+  return { useZigbuild, glibcVersion };
+}
+
 function hostPresetName(): string | undefined {
   const p = platform();
   const a = arch();
@@ -372,9 +402,10 @@ function buildPatchedPostrustFromPinnedSource(
     throw new Error("Patched Postrust Cargo.lock did not upgrade sqlx to 0.9.1");
   }
 
+  const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
   const buildArgs = [
     "cargo",
-    "build",
+    useZigbuild ? "zigbuild" : "build",
     "--release",
     "--locked",
     "-p",
@@ -383,7 +414,17 @@ function buildPatchedPostrustFromPinnedSource(
     features,
   ];
   if (rustTargetTriple) {
-    buildArgs.push("--target", rustTargetTriple);
+    const targetSpec = useZigbuild
+      ? /\.\d+\.\d+$/.test(rustTargetTriple)
+        ? rustTargetTriple
+        : `${rustTargetTriple}.${glibcVersion}`
+      : rustTargetTriple;
+    buildArgs.push("--target", targetSpec);
+  }
+  if (useZigbuild) {
+    // Prevent host GCC linker overrides from bypassing cargo-zigbuild's glibc-pinned zig cc wrapper.
+    delete process.env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"];
+    delete process.env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"];
   }
   const isolatedTargetDir = join(workDir, "postrust-cargo-target");
   const buildEnv: NodeJS.ProcessEnv = { CARGO_TARGET_DIR: isolatedTargetDir };
@@ -391,8 +432,13 @@ function buildPatchedPostrustFromPinnedSource(
   if (toolchain) buildEnv["RUSTUP_TOOLCHAIN"] = toolchain;
   runChecked(buildArgs, sourceDir, buildEnv);
 
-  const built = rustTargetTriple
-    ? join(isolatedTargetDir, rustTargetTriple, "release", "postrust")
+  const builtDirTarget = rustTargetTriple
+    ? useZigbuild
+      ? rustTargetTriple.replace(/\.\d+\.\d+$/, "")
+      : rustTargetTriple
+    : undefined;
+  const built = builtDirTarget
+    ? join(isolatedTargetDir, builtDirTarget, "release", "postrust")
     : join(isolatedTargetDir, "release", "postrust");
   if (!existsSync(built)) {
     throw new Error(`Built Postrust binary not found at ${built}`);
@@ -685,29 +731,7 @@ try {
         ? "aarch64-unknown-linux-gnu"
         : "x86_64-unknown-linux-gnu"
       : undefined);
-  const zigMode = (process.env["SUPACLOUD_USE_ZIGBUILD"] ?? "auto").trim().toLowerCase();
-  const glibcVersion = (process.env["SUPACLOUD_GLIBC_VERSION"] || "2.28").trim();
-  const isLinuxGnuTarget = Boolean(
-    effectiveRustTarget && /-unknown-linux-gnu(?:\.\d+\.\d+)?$/.test(effectiveRustTarget),
-  );
-  const hasZigToolchain = Boolean(Bun.which("cargo-zigbuild") && Bun.which("zig"));
-  let useZigbuild = false;
-  if (isLinuxGnuTarget) {
-    if (["true", "1", "yes", "on"].includes(zigMode)) {
-      if (!hasZigToolchain) {
-        throw new Error(
-          "SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH",
-        );
-      }
-      useZigbuild = true;
-    } else if (zigMode === "auto") {
-      useZigbuild = hasZigToolchain;
-    } else if (!["false", "0", "no", "off"].includes(zigMode)) {
-      throw new Error(
-        `Invalid SUPACLOUD_USE_ZIGBUILD='${zigMode}' (expected auto|true|false)`,
-      );
-    }
-  }
+  const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(effectiveRustTarget);
 
   const baseRustTarget = effectiveRustTarget?.replace(/\.\d+\.\d+$/, "");
   const finalBuildCmd = useZigbuild
