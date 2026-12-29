@@ -563,18 +563,32 @@ export {
   resolveDefaultAspects,
 } from "./default-aspects";
 export {
+  computeTypeScriptTokenDiff,
+  formatAspectAdeReviewMarkdown,
   formatAspectDiffText,
   materializeProjectAspects,
   renderAspectDiffPreview,
+  renderAspectPipelineMermaid,
   verifyAspectDivorceEquivalence,
 } from "./aspect-diff";
 export type {
   AspectDiffEntry,
   AspectDiffReport,
+  AspectStructuralChange,
+  AspectStructuralChangeKind,
   MaterializeAspectsOptions,
   MaterializeAspectsResult,
   MaterializedAspectFile,
+  TokenDiffSummary,
 } from "./aspect-diff";
+export {
+  searchProjectSyntaxPattern,
+  searchSyntaxPatternInSource,
+} from "./syntax-pattern-search";
+export type {
+  SearchProjectSyntaxPatternOptions,
+  SyntaxPatternMatch,
+} from "./syntax-pattern-search";
 export {
   CONTRACT_CODEGEN_DIAGNOSTIC_CODES,
   compileContractValidator,
@@ -588,6 +602,34 @@ export type {
   ContractTargetBinding,
   ContractValidatorSpec,
 } from "./contract-codegen";
+export {
+  createDeterministicPrng,
+  evaluateContractSpecReference,
+  falsifyGovernancePermissionMatrix,
+  generateArbitraryForContractSpec,
+  generateArbitraryJsonFromSchema,
+  parseCramTranscript,
+  runPropertyFalsification,
+  shrinkJsonCounterexample,
+  verifyCramTranscript,
+} from "./mechanized-falsification";
+export type {
+  ArbitraryGenerationMode,
+  ArbitrarySchemaOptions,
+  CramBlock,
+  CramCommandOutput,
+  CramMismatch,
+  CramVerificationOptions,
+  CramVerificationResult,
+  DeterministicPrng,
+  GovernanceFalsificationCounterexample,
+  GovernanceFalsificationOptions,
+  GovernanceFalsificationReport,
+  GovernanceTestActor,
+  PropertyFalsificationOptions,
+  PropertyFalsificationResult,
+  PropertyPredicateOutcome,
+} from "./mechanized-falsification";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
   inspectProjectAotDependencies,
@@ -677,12 +719,18 @@ export {
   buildCompilerModelContextManifest,
   classifyAgentOperationSemantics,
   renderCompilerLlmsTxt,
+  renderGovernedAgentOrchestratorModule,
+  validateAgentOrchestrationScript,
 } from "./agent-surface";
 export type {
   AgentActionSideEffect,
   AgentOperationSemantics,
+  AgentScriptValidationResult,
+  AgentScriptViolation,
+  AgentScriptViolationCode,
   AgentSurfaceOptions,
   ClassifyAgentOperationInput,
+  GovernedAgentOrchestratorArtifact,
   ModelContextInputSchema,
   ModelContextManifest,
   ModelContextPropertySchema,

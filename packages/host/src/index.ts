@@ -259,6 +259,7 @@ export {
   createDefaultEffectRuntime,
   createEffectRuntimeFromLayer,
   EffectApplicationError,
+  isEffectInterruptionOrAbort,
   mergeStandardEffectErrors,
   runCompiledEffect,
   runCompiledEffectSyncOrAsync,

@@ -1089,6 +1089,11 @@
       "signature": "export declare function isApplicationHost(value: unknown): value is CreatedApplicationHost;"
     },
     {
+      "name": "isEffectInterruptionOrAbort",
+      "kind": "value",
+      "signature": "export declare function isEffectInterruptionOrAbort(causeOrError: unknown): boolean;"
+    },
+    {
       "name": "isNonRetryableAspectProtocolError",
       "kind": "value",
       "signature": "export declare function isNonRetryableAspectProtocolError(error: unknown): boolean;"

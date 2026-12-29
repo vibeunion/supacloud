@@ -26,6 +26,34 @@ import type {
 } from "./types";
 import { joinRoutePaths } from "./util";
 
+export interface TokenDiffSummary {
+  readonly formattingOnly: boolean;
+  readonly addedTokens: number;
+  readonly removedTokens: number;
+  readonly unchangedTokens: number;
+  readonly compactDiff: string;
+}
+
+export type AspectStructuralChangeKind =
+  | "explicit-unchanged"
+  | "woven-implicit"
+  | "options-merged"
+  | "contract-auto-woven";
+
+export interface AspectStructuralChange {
+  readonly stageIndex: number;
+  readonly aspectName: string;
+  readonly callSignature: string;
+  readonly changeKind: AspectStructuralChangeKind;
+  readonly binding: string;
+  readonly declaredBy: string;
+  readonly role?: string;
+  readonly effectKind?: string;
+  readonly policyId?: string;
+  readonly fabricId?: string;
+  readonly requiredBy?: string;
+}
+
 export interface AspectDiffEntry {
   readonly module: string;
   readonly kind: "route" | "command" | "job";
@@ -36,10 +64,263 @@ export interface AspectDiffEntry {
   readonly after: string;
   readonly unifiedDiff: string;
   readonly hasWovenAspects: boolean;
+  readonly structuralChanges: readonly AspectStructuralChange[];
+  readonly tokenDiff: TokenDiffSummary;
+  readonly mermaidDiagram: string;
 }
 
 export interface AspectDiffReport {
   readonly entries: readonly AspectDiffEntry[];
+}
+
+const MULTI_CHAR_OPS: readonly string[] = [
+  "===", "!==", ">>>=", ">>>", "<<=", ">>=", "**=", "&&=", "||=", "??=",
+  "...", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.",
+  "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
+];
+
+function tokenizeTypeScriptForDiff(source: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i]!;
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < len && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "\"" || ch === "'" || ch === "`") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const cur = source[i]!;
+        if (cur === "\\") {
+          i += 2;
+          continue;
+        }
+        if (cur === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push(source.slice(start, i));
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && /[A-Za-z0-9_$]/.test(source[i]!)) i += 1;
+      tokens.push(source.slice(start, i));
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && /[0-9a-zA-Z_.]/.test(source[i]!)) i += 1;
+      tokens.push(source.slice(start, i));
+      continue;
+    }
+    let matchedOp: string | undefined;
+    for (const op of MULTI_CHAR_OPS) {
+      if (source.startsWith(op, i)) {
+        matchedOp = op;
+        break;
+      }
+    }
+    if (matchedOp) {
+      tokens.push(matchedOp);
+      i += matchedOp.length;
+      continue;
+    }
+    tokens.push(ch);
+    i += 1;
+  }
+  return tokens;
+}
+
+/**
+ * Computes a lexical token-level diff between two TypeScript snippets while
+ * ignoring whitespace, line-wrap reflows, and comments (SeekMoon-style Token Diff).
+ */
+export function computeTypeScriptTokenDiff(before: string, after: string): TokenDiffSummary {
+  const bTokens = tokenizeTypeScriptForDiff(before);
+  const aTokens = tokenizeTypeScriptForDiff(after);
+
+  // Guard LCS DP size for very large snippets by falling back to prefix/suffix trimming.
+  let prefix = 0;
+  while (prefix < bTokens.length && prefix < aTokens.length && bTokens[prefix] === aTokens[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < bTokens.length - prefix
+    && suffix < aTokens.length - prefix
+    && bTokens[bTokens.length - 1 - suffix] === aTokens[aTokens.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const bMid = bTokens.slice(prefix, bTokens.length - suffix);
+  const aMid = aTokens.slice(prefix, aTokens.length - suffix);
+
+  if (bMid.length === 0 && aMid.length === 0) {
+    return {
+      formattingOnly: true,
+      addedTokens: 0,
+      removedTokens: 0,
+      unchangedTokens: bTokens.length,
+      compactDiff: "(formatting/comments only — zero semantic token changes)",
+    };
+  }
+
+  if (bMid.length * aMid.length <= 40_000) {
+    const m = bMid.length;
+    const n = aMid.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i]![j] = bMid[i] === aMid[j]
+          ? dp[i + 1]![j + 1]! + 1
+          : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    let added = 0;
+    let removed = 0;
+    let unchanged = prefix + suffix;
+    const parts: string[] = [];
+    const flushRemoved: string[] = [];
+    const flushAdded: string[] = [];
+    const emitPending = (): void => {
+      if (flushRemoved.length > 0) {
+        parts.push(`[-${flushRemoved.join(" ")}-]`);
+        flushRemoved.length = 0;
+      }
+      if (flushAdded.length > 0) {
+        parts.push(`{+${flushAdded.join(" ")}+}`);
+        flushAdded.length = 0;
+      }
+    };
+    while (i < m && j < n) {
+      if (bMid[i] === aMid[j]) {
+        emitPending();
+        unchanged += 1;
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+        flushRemoved.push(bMid[i]!);
+        removed += 1;
+        i += 1;
+      } else {
+        flushAdded.push(aMid[j]!);
+        added += 1;
+        j += 1;
+      }
+    }
+    while (i < m) {
+      flushRemoved.push(bMid[i]!);
+      removed += 1;
+      i += 1;
+    }
+    while (j < n) {
+      flushAdded.push(aMid[j]!);
+      added += 1;
+      j += 1;
+    }
+    emitPending();
+    return {
+      formattingOnly: false,
+      addedTokens: added,
+      removedTokens: removed,
+      unchangedTokens: unchanged,
+      compactDiff: parts.slice(0, 24).join(" ") + (parts.length > 24 ? " …" : ""),
+    };
+  }
+
+  const compactDiff = [
+    ...(bMid.length > 0 ? [`[-${bMid.slice(0, 32).join(" ")}${bMid.length > 32 ? " …" : ""}-]`] : []),
+    ...(aMid.length > 0 ? [`{+${aMid.slice(0, 32).join(" ")}${aMid.length > 32 ? " …" : ""}+}`] : []),
+  ].join(" ");
+  return {
+    formattingOnly: false,
+    addedTokens: aMid.length,
+    removedTokens: bMid.length,
+    unchangedTokens: prefix + suffix,
+    compactDiff,
+  };
+}
+
+function classifyStructuralAspectChanges(
+  allAspects: readonly AspectRefNode[],
+): readonly AspectStructuralChange[] {
+  return allAspects.map((asp, stageIndex) => {
+    const binding = asp.binding ?? "explicit";
+    const declaredBy = asp.declaredBy
+      ?? (binding === "default" ? "defaultAspects" : binding === "policy" ? "aspectPolicies" : "route");
+    let changeKind: AspectStructuralChangeKind = "woven-implicit";
+    if (declaredBy === "contracts" || asp.role === "contract") {
+      changeKind = "contract-auto-woven";
+    } else if (asp.factoryArgs !== undefined && !isOperationDirectAspect(asp)) {
+      changeKind = "options-merged";
+    } else if (isOperationDirectAspect(asp)) {
+      changeKind = "explicit-unchanged";
+    }
+    return {
+      stageIndex,
+      aspectName: asp.name,
+      callSignature: formatAspectCall(asp),
+      changeKind,
+      binding,
+      declaredBy,
+      ...(asp.role ? { role: asp.role } : {}),
+      ...(asp.effectKind ? { effectKind: asp.effectKind } : {}),
+      ...(asp.policyId ? { policyId: asp.policyId } : {}),
+      ...(asp.fabricId ? { fabricId: asp.fabricId } : {}),
+      ...(asp.requiredBy ? { requiredBy: asp.requiredBy } : {}),
+    };
+  });
+}
+
+function quoteMermaidLabel(label: string): string {
+  return `"${label.replaceAll("\"", "'").replaceAll("\r", " ").replaceAll("\n", " ")}"`;
+}
+
+/**
+ * Renders a valid Mermaid `flowchart LR` diagram with every node label quoted
+ * so parentheses, brackets, and colons inside HTTP routes and aspect provenance
+ * tags never break Mermaid parsing.
+ */
+export function renderAspectPipelineMermaid(
+  entry: Pick<AspectDiffEntry, "kind" | "operation" | "module" | "executionMode" | "structuralChanges">,
+): string {
+  const lines: string[] = ["flowchart LR"];
+  lines.push(`  caller[${quoteMermaidLabel(`Caller -> ${entry.kind}: ${entry.operation}`)}]`);
+  let prevId = "caller";
+  for (const ch of entry.structuralChanges) {
+    const nodeId = `s${ch.stageIndex}`;
+    const rolePrefix = ch.role ? `${ch.role}: ` : "";
+    const tagSuffix = `[${ch.declaredBy}]`;
+    lines.push(`  ${nodeId}[${quoteMermaidLabel(`${rolePrefix}${ch.aspectName} ${tagSuffix}`)}]`);
+    lines.push(`  ${prevId} --> ${nodeId}`);
+    prevId = nodeId;
+  }
+  lines.push(`  handler[${quoteMermaidLabel(`Handler (${entry.executionMode})`)}]`);
+  lines.push(`  ${prevId} --> handler`);
+  return lines.join("\n");
 }
 
 function formatAspectCall(asp: AspectRefNode): string {
@@ -248,6 +529,15 @@ export function renderAspectDiffPreview(
         const before = renderBeforePipeline(`route ${opName}`, explicitAspects, bodyCall);
         const rebac = resolveOperationRebacInspection({ kind: "route", module: mod, controller: ctrl, route });
         const after = renderAfterPipeline(`route ${opName}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
+        const structuralChanges = classifyStructuralAspectChanges(allAspects);
+        const tokenDiff = computeTypeScriptTokenDiff(before, after);
+        const mermaidDiagram = renderAspectPipelineMermaid({
+          kind: "route",
+          operation: opName,
+          module: mod.name,
+          executionMode,
+          structuralChanges,
+        });
         entries.push({
           module: mod.name,
           kind: "route",
@@ -258,6 +548,9 @@ export function renderAspectDiffPreview(
           after,
           unifiedDiff: buildUnifiedDiff(ctrl.file, before, after),
           hasWovenAspects: hasWoven,
+          structuralChanges,
+          tokenDiff,
+          mermaidDiagram,
         });
       }
     }
@@ -278,6 +571,15 @@ export function renderAspectDiffPreview(
       const before = renderBeforePipeline(`command ${cmd.name}`, explicitAspects, bodyCall);
       const rebac = resolveOperationRebacInspection({ kind: "command", module: mod, command: cmd });
       const after = renderAfterPipeline(`command ${cmd.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
+      const structuralChanges = classifyStructuralAspectChanges(allAspects);
+      const tokenDiff = computeTypeScriptTokenDiff(before, after);
+      const mermaidDiagram = renderAspectPipelineMermaid({
+        kind: "command",
+        operation: cmd.name,
+        module: mod.name,
+        executionMode,
+        structuralChanges,
+      });
       entries.push({
         module: mod.name,
         kind: "command",
@@ -288,6 +590,9 @@ export function renderAspectDiffPreview(
         after,
         unifiedDiff: buildUnifiedDiff(file, before, after),
         hasWovenAspects: hasWoven,
+        structuralChanges,
+        tokenDiff,
+        mermaidDiagram,
       });
     }
     for (const job of mod.jobs ?? []) {
@@ -307,6 +612,15 @@ export function renderAspectDiffPreview(
       const before = renderBeforePipeline(`job ${job.name}`, explicitAspects, bodyCall);
       const rebac = resolveOperationRebacInspection({ kind: "job", module: mod, job });
       const after = renderAfterPipeline(`job ${job.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
+      const structuralChanges = classifyStructuralAspectChanges(allAspects);
+      const tokenDiff = computeTypeScriptTokenDiff(before, after);
+      const mermaidDiagram = renderAspectPipelineMermaid({
+        kind: "job",
+        operation: job.name,
+        module: mod.name,
+        executionMode,
+        structuralChanges,
+      });
       entries.push({
         module: mod.name,
         kind: "job",
@@ -317,6 +631,9 @@ export function renderAspectDiffPreview(
         after,
         unifiedDiff: buildUnifiedDiff(file, before, after),
         hasWovenAspects: hasWoven,
+        structuralChanges,
+        tokenDiff,
+        mermaidDiagram,
       });
     }
   }
@@ -327,6 +644,63 @@ export function renderAspectDiffPreview(
 export function formatAspectDiffText(report: AspectDiffReport): string {
   if (report.entries.length === 0) return "No matching operations for aspect diff preview.";
   return report.entries.map((entry) => entry.unifiedDiff).join("\n\n");
+}
+
+/**
+ * Formats a declaration-first ADE Markdown review combining inline Mermaid
+ * pipeline flowcharts, structural stage provenance tables, and compact token diffs.
+ */
+export function formatAspectAdeReviewMarkdown(report: AspectDiffReport): string {
+  if (report.entries.length === 0) {
+    return "# ADE Aspect Review\n\nNo matching operations found.\n";
+  }
+  const sections: string[] = [
+    "# ADE Semantic Aspect Review",
+    "",
+    `> Operations reviewed: **${report.entries.length}** | Woven: **${report.entries.filter((e) => e.hasWovenAspects).length}**`,
+    "",
+  ];
+  for (const entry of report.entries) {
+    sections.push(`## \`${entry.kind}\` ${entry.operation} (\`${entry.module}\`)`);
+    sections.push("");
+    sections.push(`- **Source**: \`${entry.file}\``);
+    sections.push(`- **Execution Mode**: \`${entry.executionMode}\``);
+    sections.push(
+      `- **Token Diff**: formattingOnly=\`${entry.tokenDiff.formattingOnly}\`, +${entry.tokenDiff.addedTokens} / -${entry.tokenDiff.removedTokens} / =${entry.tokenDiff.unchangedTokens}`,
+    );
+    sections.push("");
+    sections.push("```mermaid");
+    sections.push(entry.mermaidDiagram);
+    sections.push("```");
+    sections.push("");
+    if (entry.structuralChanges.length === 0) {
+      sections.push("_No aspects woven onto this operation._");
+    } else {
+      sections.push("| Stage | Aspect | Kind | Source | Role / Effect | Provenance |");
+      sections.push("| --- | --- | --- | --- | --- | --- |");
+      for (const ch of entry.structuralChanges) {
+        const roleEffect = [ch.role, ch.effectKind].filter(Boolean).join(" / ") || "-";
+        const prov = [
+          ch.policyId ? `policy=${ch.policyId}` : "",
+          ch.fabricId ? `fabric=${ch.fabricId}` : "",
+          ch.requiredBy ? `requiredBy=${ch.requiredBy}` : "",
+        ].filter(Boolean).join(", ") || "-";
+        sections.push(
+          `| ${ch.stageIndex} | \`${ch.callSignature}\` | \`${ch.changeKind}\` | \`${ch.binding}/${ch.declaredBy}\` | ${roleEffect} | ${prov} |`,
+        );
+      }
+    }
+    sections.push("");
+    sections.push("<details><summary>Compact Token Diff</summary>");
+    sections.push("");
+    sections.push("```text");
+    sections.push(entry.tokenDiff.compactDiff);
+    sections.push("```");
+    sections.push("");
+    sections.push("</details>");
+    sections.push("");
+  }
+  return sections.join("\n");
 }
 
 /**

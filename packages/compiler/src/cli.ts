@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
 import {
+  formatAspectAdeReviewMarkdown,
   formatAspectDiffText,
   materializeProjectAspects,
   renderAspectDiffPreview,
@@ -694,6 +695,7 @@ async function run(): Promise<void> {
   let detail = false;
   let dryRun = true;
   let aspectDiff = false;
+  let aspectAde = false;
   let aspectMaterialize = false;
   let stripConfig = false;
   let fromVersion: string | undefined;
@@ -836,6 +838,10 @@ async function run(): Promise<void> {
     } else if (arg === "--diff") {
       if (command !== "aspects") throw new Error("--diff is only supported by aspects");
       aspectDiff = true;
+    } else if (arg === "--ade" || arg === "--mermaid" || arg === "--token-diff") {
+      if (command !== "aspects") throw new Error(`${arg} is only supported by aspects`);
+      aspectDiff = true;
+      aspectAde = true;
     } else if (arg === "--materialize") {
       if (command !== "aspects") throw new Error("--materialize is only supported by aspects");
       aspectMaterialize = true;
@@ -1418,6 +1424,7 @@ async function run(): Promise<void> {
         if (aspectDiff) {
           const report = renderAspectDiffPreview(graph, query === undefined ? {} : { target: query });
           if (json) console.log(JSON.stringify(report, null, 2));
+          else if (aspectAde) console.log(formatAspectAdeReviewMarkdown(report));
           else console.log(formatAspectDiffText(report));
         } else {
           const loweredPolicies = compileDefaults.fabrics
