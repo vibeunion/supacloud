@@ -1130,11 +1130,23 @@ describe("WorkerPool subprocess guard", () => {
         }
       }
 
+      const legacyConstructorAssignment = (() => {
+        function LegacyException(message, name) {
+          this.message = message;
+          this.name = name;
+        }
+        LegacyException.prototype = new Error();
+        LegacyException.constructor = LegacyException;
+        return Object.prototype.hasOwnProperty.call(LegacyException, "constructor")
+          && LegacyException.constructor === LegacyException;
+      })();
+
       export default function () {
         return Response.json({
           eval: capture(() => eval("import(process.env.MODULE_PATH)")),
           function: capture(() => Function("return import(process.env.MODULE_PATH)")),
           constructor: capture(() => (() => {}).constructor("return import(process.env.MODULE_PATH)")),
+          legacyConstructorAssignment,
         });
       }
     `);
@@ -1177,6 +1189,7 @@ describe("WorkerPool subprocess guard", () => {
         eval: "Dynamic code generation is disabled in the multi-tenant Edge Runtime.",
         function: "Dynamic code generation is disabled in the multi-tenant Edge Runtime.",
         constructor: "Dynamic code generation is disabled in the multi-tenant Edge Runtime.",
+        legacyConstructorAssignment: true,
       });
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
