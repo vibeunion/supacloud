@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@supacloud/admin": "^0.46.1",
-    "@supacloud/cli": "^0.162.1",
+    "@supacloud/cli": "^0.162.2",
     "semver": "^7.8.6"
   },
   "overrides": {
