@@ -299,7 +299,14 @@ fn rpc_error(status: u16, body: Value) -> Response {
     (status, Json(body)).into_response()
 }
 
-pub(super) async fn opsd_rpc_detailed(
+pub(crate) fn env_requires_pre_cutover_hook() -> bool {
+    std::env::var("SUPACLOUD_REQUIRE_PRE_CUTOVER_HOOK")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+pub(crate) async fn opsd_rpc_detailed(
     state: &ControlBffState,
     action: &str,
     payload: Value,
@@ -329,6 +336,57 @@ pub(super) async fn opsd_rpc_detailed(
         return Ok(body.get("result").cloned().unwrap_or(Value::Null));
     }
     Err((status_code, body))
+}
+
+pub(crate) struct DeployPreCutoverHookInput<'a> {
+    pub(crate) project_ref: &'a str,
+    pub(crate) application_id: &'a str,
+    pub(crate) environment_id: &'a str,
+    pub(crate) release_id: &'a str,
+    pub(crate) manifest_sha256: &'a str,
+    pub(crate) mutation_id: &'a str,
+    pub(crate) ledger_digest: &'a str,
+}
+
+pub(crate) async fn invoke_deploy_pre_cutover_hook(
+    state: &ControlBffState,
+    hook_input: DeployPreCutoverHookInput<'_>,
+) -> Result<Option<String>, (u16, String, Response)> {
+    match opsd_rpc_detailed(
+        state,
+        "application.run_pre_cutover_hook",
+        json!({
+            "input": {
+                "phase": "pre_activation",
+                "project_ref": hook_input.project_ref,
+                "application_id": hook_input.application_id,
+                "environment_id": hook_input.environment_id,
+                "release_id": hook_input.release_id,
+                "manifest_sha256": hook_input.manifest_sha256,
+                "mutation_id": hook_input.mutation_id,
+                "ledger_digest": hook_input.ledger_digest,
+            }
+        }),
+    )
+    .await
+    {
+        Ok(val) => Ok(val
+            .get("snapshot_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)),
+        Err((status_code, body)) => {
+            let code = body
+                .get("code")
+                .or_else(|| body.get("error_code"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("APPLICATION_PRE_CUTOVER_HOOK_FAILED")
+                .to_owned();
+            Err((status_code, code, rpc_error(status_code, body)))
+        }
+    }
 }
 
 async fn opsd_rpc(
