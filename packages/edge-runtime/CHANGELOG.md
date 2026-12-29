@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.56.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.55.2...edge-runtime-v0.56.0) (2026-12-29)
+
+
+### Features
+
+* **standalone:** harden lite compatibility, app-bundle host, and strict-parity gates ([#3631](https://github.com/vibeunion/supacloud/issues/3631)) ([f06ea4a](https://github.com/vibeunion/supacloud/commit/f06ea4a9a24ecf64d9a1b74132d3f99b20be0d2a))
+
 ## [0.55.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.55.1...edge-runtime-v0.55.2) (2026-12-29)
 
 
