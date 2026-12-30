@@ -6,11 +6,11 @@ SupaCloud 使用从源码确定性构建的 **Postrust `v5.1.0`** 二进制（�
 
 ## 1. 补丁集审计与上游收敛（`docs/patches/`）
 
-从 `v3.5.0` 升级至 `v5.1.0` 后，此前维护的三项兼容性补丁已被上游 `v4.0.0`–`v5.1.0` 正式合入，源码构建路径（`POSTRUST_VERSION=v5.1.0`）与预编译层路径（`v5.1.0+supacloud.1`）统一收敛为**单一受审补丁**：
+从 `v3.5.0` 升级至 `v5.1.0` 后，此前维护的三项兼容性补丁已被上游 `v4.0.0`–`v5.1.0` 正式合入，源码构建路径（`POSTRUST_VERSION=v5.1.0`）与预编译层路径（`v5.1.0+supacloud.2`）统一收敛为**单一受审补丁**：
 
 | 补丁文件 | `v5.1.0` 状态 | 处置结论与技术原因 |
 | --- | --- | --- |
-| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **保留启用（必需）** | 对跨 Schema 的 PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名执行标识符消毒（`graphql_type_name`）与 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型 |
+| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **保留启用（必需）** | 对跨 Schema 的 PostgreSQL 复合类型、域类型及自定义 GraphQL 标量/对象名执行标识符消毒（`graphql_type_name`）与 `pg_type__` 前缀防撞保护，防止 `app.fa_cases`、`public.users` 等多 Schema 目录导致 `async-graphql` 构建失败或覆盖表对象类型；同时保证标量描述不依赖字段遍历顺序：仅被消毒改写的名称保留原始 PostgreSQL 类型，数组拼写（`_uuid`/`uuid[]`）归约到叶子类型（`uuid`） |
 | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` | **退役（上游已合入）** | JSON `null` RPC 参数保留 SQL `NULL`（`SqlParam::Null`）及 URL 查询串 `+` 空格解码行为已在 `v4.0.0+` 原生合入 |
 | `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch` | **退役（上游已合入）** | 上游 `v5.1.0` 的 `Cargo.lock` 已原生锁定 `sqlx` `0.9.1` |
 | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` | **退役（统一收敛）** | `build_supacloud_postrust.sh` 与 `build_postrust_temporary_fixes.sh` 现统一应用单一 `postrust-v5.1.0-graphql-type-names.patch` |

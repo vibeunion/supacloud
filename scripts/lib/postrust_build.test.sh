@@ -84,7 +84,14 @@ fi
 # Verify our retained multi-schema GraphQL type-name sanitization patch applied cleanly
 grep -Fq 'GRAPHQL_TYPE_PREFIX' "${src}/crates/postrust-graphql/src/types.rs"
 grep -Fq 'fn graphql_type_name(' "${src}/crates/postrust-graphql/src/types.rs"
+grep -Fq 'fn sanitized_type_name(' "${src}/crates/postrust-graphql/src/types.rs"
+grep -Fq 'sanitized_type_name' "${src}/crates/postrust-graphql/src/handler.rs"
 grep -Fq 'The PostgreSQL `{}` type.' "${src}/crates/postrust-graphql/src/handler.rs"
 grep -Fq 'a_sanitized_row_type_scalar_does_not_replace_its_table_object' "${src}/crates/postrust-graphql/src/handler.rs"
+grep -Fq 'a_scalar_description_does_not_take_its_array_spelling' "${src}/crates/postrust-graphql/src/handler.rs"
+if grep -Fq 'pub source_type: Option<String>' "${src}/crates/postrust-graphql/src/schema/object.rs"; then
+    echo "v5.1.0 patch still contains the nondeterministic scalar source_type field" >&2
+    exit 1
+fi
 
 echo "Postrust GraphQL type-name patch applies cleanly to pinned v5.1.0 source"
