@@ -157,6 +157,8 @@ pub struct InMemoryBffStore {
     pub capacity_policies: BTreeMap<String, serde_json::Value>,
     pub vertical_configs: BTreeMap<(String, String), BTreeMap<String, VerticalResource>>,
     pub project_collaborators: BTreeMap<(String, String), ProjectCollaboratorGrant>,
+    pub jit_issued_credentials:
+        BTreeMap<String, Vec<crate::project_jit_credentials::IssuedJitCredentialRecord>>,
 }
 
 pub type ProjectCollaboratorGrant = (CollaboratorRole, bool, Option<Vec<String>>);
@@ -179,6 +181,8 @@ pub struct ControlBffState {
     pub tenants_dir: PathBuf,
     pub http: reqwest::Client,
     pub proxy_http: reqwest::Client,
+    pub jit_public_host: String,
+    pub jit_backend: Arc<dyn crate::project_jit_credentials::JitBindingBackend>,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
 }
@@ -262,9 +266,51 @@ impl ControlBffState {
                 .connect_timeout(Duration::from_secs(15))
                 .build()
                 .expect("control-bff streaming proxy http client"),
+            jit_public_host: std::env::var("SUPACLOUD_JIT_PUBLIC_HOST")
+                .or_else(|_| std::env::var("JIT_GATEWAY_BIND_HOST"))
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_owned()),
+            jit_backend: {
+                let bind_host = std::env::var("JIT_GATEWAY_BIND_HOST")
+                    .unwrap_or_else(|_| "127.0.0.1".to_owned());
+                let upstream_host = std::env::var("JIT_GATEWAY_UPSTREAM_HOST")
+                    .unwrap_or_else(|_| "127.0.0.1".to_owned());
+                let upstream_port = std::env::var("JIT_GATEWAY_UPSTREAM_PORT")
+                    .ok()
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(5432);
+                let manager = Arc::new(supacloud_jit_gateway::GatewayManager::new(
+                    bind_host,
+                    upstream_host,
+                    upstream_port,
+                ));
+                let control_url = std::env::var("SUPACLOUD_JIT_GATEWAY_CONTROL_URL").ok();
+                let control_token = std::env::var("JIT_GATEWAY_CONTROL_TOKEN").ok();
+                let jit_http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .expect("control-bff jit client");
+                Arc::new(crate::project_jit_credentials::LiveJitGatewayBackend::new(
+                    manager,
+                    control_url,
+                    control_token,
+                    jit_http,
+                ))
+            },
             ops: Arc::new(NoopPlatformOps),
             mem: Mutex::new(store),
         }
+    }
+
+    pub fn with_jit_binding_backend(
+        mut self,
+        backend: Arc<dyn crate::project_jit_credentials::JitBindingBackend>,
+    ) -> Self {
+        self.jit_backend = backend;
+        self
     }
 
     pub fn with_platform_ops(mut self, ops: Arc<dyn PlatformOps>) -> Self {

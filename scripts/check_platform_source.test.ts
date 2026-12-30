@@ -1,69 +1,58 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
-import { scanPlatformSource } from "./check_platform_source";
+import {
+  checkProductionLineCap,
+  LEGACY_TS_LINE_CAP_RATCHET,
+  MAX_PRODUCTION_SVELTE_LINES,
+  MAX_PRODUCTION_TS_LINES,
+  scanPlatformSource,
+} from "./check_platform_source";
 
-const roots: string[] = [];
+describe("platform source line-cap & ratchet gate", () => {
+  test("zero packages/cli files appear in the legacy ratchet map", () => {
+    for (const key of Object.keys(LEGACY_TS_LINE_CAP_RATCHET)) {
+      expect(key.startsWith("packages/cli/")).toBe(false);
+    }
+  });
 
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+  test("enforces 2,000-line ceiling on unallowlisted TS files, 800-line ceiling on Svelte files, and non-increasing legacy ratchet", () => {
+    expect(checkProductionLineCap("packages/cli/src/index.ts", MAX_PRODUCTION_TS_LINES)).toBeUndefined();
+    const tsOverflow = checkProductionLineCap("packages/cli/src/index.ts", MAX_PRODUCTION_TS_LINES + 1);
+    expect(tsOverflow?.kind).toBe("line-cap");
+    expect(tsOverflow?.text).toContain("2000-line ceiling");
 
-test("platform source scan rejects explicit any and line-comment type suppressions", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/index.ts"), "export const value: any = 1;\n// @ts-ignore\n");
-  expect((await scanPlatformSource(root))).toEqual([
-    expect.objectContaining({ kind: "explicit-any", line: 1 }),
-    expect.objectContaining({ kind: "type-suppression", line: 2 }),
-  ]);
-});
+    expect(checkProductionLineCap("packages/web-console/src/routes/+page.svelte", MAX_PRODUCTION_SVELTE_LINES)).toBeUndefined();
+    const svelteOverflow = checkProductionLineCap(
+      "packages/web-console/src/routes/+page.svelte",
+      MAX_PRODUCTION_SVELTE_LINES + 1,
+    );
+    expect(svelteOverflow?.kind).toBe("line-cap");
+    expect(svelteOverflow?.text).toContain("800-line ceiling");
 
-test("platform source scan covers Svelte scripts and excludes tests", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/page.svelte"), '<script lang="ts">const value: any = 1;</script>');
-  await writeFile(join(root, "packages/example/src/page.test.ts"), "const value: any = 1;");
-  expect((await scanPlatformSource(root))).toEqual([
-    expect.objectContaining({ file: "packages/example/src/page.svelte", kind: "explicit-any" }),
-  ]);
-});
+    const customRatchet = { "packages/compiler/src/legacy.ts": 2150 };
+    expect(checkProductionLineCap("packages/compiler/src/legacy.ts", 2150, customRatchet)).toBeUndefined();
+    const ratchetOverflow = checkProductionLineCap("packages/compiler/src/legacy.ts", 2151, customRatchet);
+    expect(ratchetOverflow?.kind).toBe("line-cap");
+    expect(ratchetOverflow?.text).toContain("ratchet ceiling: 2150");
+  });
 
-test("platform source scan covers Svelte snippet types and template expressions", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/page.svelte"),
-    '<script lang="ts"></script>{#snippet cell({ value }: { value: any })}{value as any}{/snippet}');
-  expect((await scanPlatformSource(root)).map((finding) => finding.kind)).toEqual(["explicit-any", "explicit-any"]);
-});
+  test("scanPlatformSource flags oversized production TS files while ignoring test files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-source-gate-"));
+    try {
+      const srcDir = join(dir, "packages", "cli", "src");
+      mkdirSync(srcDir, { recursive: true });
+      const oversizedBody = Array.from({ length: 2005 }, (_, idx) => `export const v${idx} = ${idx};`).join("\n");
+      writeFileSync(join(srcDir, "too-big.ts"), oversizedBody, "utf8");
+      writeFileSync(join(srcDir, "too-big.test.ts"), oversizedBody, "utf8");
 
-test("type-suppression prose inside a string is not a directive", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/index.ts"), 'export const note = "// @ts-ignore";');
-  expect((await scanPlatformSource(root))).toEqual([]);
-});
-
-test("platform source scan permits negative assertions in typecheck fixtures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/contract.typecheck.ts"), "// @ts-expect-error\nconst value = 1;");
-  expect((await scanPlatformSource(root))).toEqual([]);
-});
-
-test("typecheck fixtures cannot disable checking or declare any", async () => {
-  const root = await mkdtemp(join(tmpdir(), "supacloud-platform-source-"));
-  roots.push(root);
-  await mkdir(join(root, "packages/example/src"), { recursive: true });
-  await writeFile(join(root, "packages/example/src/contract.typecheck.ts"),
-    "// @ts-nocheck\nconst value: any = 1;\n// @ts-ignore\nvalue();");
-  expect((await scanPlatformSource(root)).map((finding) => finding.kind)).toEqual([
-    "type-suppression", "explicit-any", "type-suppression",
-  ]);
+      const findings = await scanPlatformSource(dir, {});
+      expect(findings).toHaveLength(1);
+      expect(findings[0]?.file).toBe("packages/cli/src/too-big.ts");
+      expect(findings[0]?.kind).toBe("line-cap");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

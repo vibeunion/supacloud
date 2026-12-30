@@ -231,22 +231,31 @@ export type {
 export {
   createBodyLimitPolicy,
   createHttpPolicySuite,
+  createPenaltyLockoutPolicy,
 } from "./http-policy-suite.js";
 export type {
   BodyLimitPolicyOptions,
   BuiltinHttpPolicyDeclaration,
   HttpPolicySuiteOptions,
+  PenaltyLockoutPolicyOptions,
+  PenaltyLockoutScopeMode,
+  StandalonePenaltyLockoutPolicyOptions,
 } from "./http-policy-suite.js";
 
 export {
   createMemoryHttpCacheStore,
+  createMemoryHttpPenaltyLockoutStore,
   createMemoryHttpRateLimitStore,
+  createOutcomePenaltyLockoutStore,
 } from "./http-policy-stores.js";
 export type {
   HttpCacheEntry,
   HttpCacheStore,
+  HttpPenaltyLockoutStatus,
+  HttpPenaltyLockoutStore,
   HttpRateLimitResult,
   HttpRateLimitStore,
+  OutcomePenaltyLockoutStore,
 } from "./http-policy-stores.js";
 
 export {
@@ -296,6 +305,23 @@ export type { PersistentCommandHandler } from "./persistent-command.js";
 
 export { createTransactionalCommandGovernance } from "./transactional-command.js";
 export type { TransactionalCommandGovernanceOptions } from "./transactional-command.js";
+
+export {
+  createMemoryCommandIdempotencyStore,
+  createModuleCommandGovernance,
+  IDEMPOTENT_REPLAY_HEADER,
+  markIdempotentReplay,
+  wasIdempotentReplay,
+} from "./module-command-governance.js";
+export type {
+  MemoryCommandIdempotencyStoreOptions,
+  ModuleCommandAuditHooks,
+  ModuleCommandGovernanceHandle,
+  ModuleCommandGovernanceOptions,
+  ModuleCommandIdempotencyRecord,
+  ModuleCommandIdempotencyStore,
+  ModuleCommandTransactionRunner,
+} from "./module-command-governance.js";
 
 export { createMemoryPolicy } from "./memory_policy.js";
 export type { MemoryPolicy } from "./memory_policy.js";

@@ -8731,6 +8731,7 @@ dependencies = [
  "supacloud-auth-broker",
  "supacloud-contracts",
  "supacloud-fs-authority",
+ "supacloud-jit-gateway",
  "supacloud-meta-db",
  "supacloud-runtime-core",
  "tempfile",

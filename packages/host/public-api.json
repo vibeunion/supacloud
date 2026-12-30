@@ -91,7 +91,7 @@
     {
       "name": "ApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly moduleCommandGovernance?: ModuleCommandGovernanceOptions<unknown>;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
       "name": "AspectHttpErrorDetail",
@@ -166,7 +166,7 @@
     {
       "name": "BuiltinHttpPolicyDeclaration",
       "kind": "type",
-      "signature": "export type BuiltinHttpPolicyDeclaration = {\n    name: \"authenticated\";\n    options?: never;\n} | {\n    name: \"tenant\";\n    options: {\n        param: string;\n    };\n} | {\n    name: \"permission\";\n    options: {\n        allOf: readonly string[];\n    };\n} | {\n    name: \"rateLimit\";\n    options: {\n        limit: number;\n        windowMs: number;\n    };\n} | {\n    name: \"cache\";\n    options: {\n        ttlMs: number;\n        maxBodyBytes?: number;\n    };\n} | {\n    name: \"bodyLimit\";\n    options: BodyLimitPolicyOptions;\n};"
+      "signature": "export type BuiltinHttpPolicyDeclaration = {\n    name: \"authenticated\";\n    options?: never;\n} | {\n    name: \"tenant\";\n    options: {\n        param: string;\n    };\n} | {\n    name: \"permission\";\n    options: {\n        allOf: readonly string[];\n    };\n} | {\n    name: \"rateLimit\";\n    options: {\n        limit: number;\n        windowMs: number;\n    };\n} | {\n    name: \"penaltyLockout\";\n    options: PenaltyLockoutPolicyOptions;\n} | {\n    name: \"cache\";\n    options: {\n        ttlMs: number;\n        maxBodyBytes?: number;\n    };\n} | {\n    name: \"bodyLimit\";\n    options: BodyLimitPolicyOptions;\n};"
     },
     {
       "name": "BUN_NATIVE_HTTP_METHODS",
@@ -186,7 +186,7 @@
     {
       "name": "BunNativeApplicationOptions",
       "kind": "type",
-      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly moduleCommandGovernance?: ModuleCommandGovernanceOptions<unknown>;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly normalize?: boolean;\n    readonly requireStaticValidators?: boolean;\n    readonly production?: boolean;\n    readonly freezeAspectResults?: boolean;\n    readonly staticRoutes?: Readonly<Record<string, Response>>;\n    readonly sseHeartbeatMs?: number;\n}"
     },
     {
       "name": "BunNativeAspect",
@@ -659,9 +659,19 @@
       "signature": "export declare function createMembersSlicePort<TInviteInput = unknown, TUpdateRoleInput = unknown, TRevokeInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal>(options: MembersSlicePortOptions<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision, TPrincipal>): MembersSlicePort<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision>;"
     },
     {
+      "name": "createMemoryCommandIdempotencyStore",
+      "kind": "value",
+      "signature": "export declare function createMemoryCommandIdempotencyStore(options?: MemoryCommandIdempotencyStoreOptions): ModuleCommandIdempotencyStore<unknown>;"
+    },
+    {
       "name": "createMemoryHttpCacheStore",
       "kind": "value",
       "signature": "export declare function createMemoryHttpCacheStore(options?: {\n    maxEntries?: number;\n    maxBytes?: number;\n    now?: () => number;\n}): HttpCacheStore;"
+    },
+    {
+      "name": "createMemoryHttpPenaltyLockoutStore",
+      "kind": "value",
+      "signature": "export declare function createMemoryHttpPenaltyLockoutStore(options?: {\n    maxEntries?: number;\n    now?: () => number;\n}): HttpPenaltyLockoutStore;"
     },
     {
       "name": "createMemoryHttpRateLimitStore",
@@ -694,9 +704,24 @@
       "signature": "export declare function createModelSlicePort<TRow = unknown, TCreateInput = unknown, TApproveInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TUpdateInput = unknown, TDeleteInput = unknown>(options: ModelSlicePortOptions<TRow, TCreateInput, TApproveInput, TDecision, TPrincipal, TUpdateInput, TDeleteInput>): ModelSlicePort<TRow, TCreateInput, TApproveInput, TDecision, TUpdateInput, TDeleteInput>;"
     },
     {
+      "name": "createModuleCommandGovernance",
+      "kind": "value",
+      "signature": "export declare function createModuleCommandGovernance<Transaction = unknown>(options: ModuleCommandGovernanceOptions<Transaction>): ModuleCommandGovernanceHandle<Transaction>;"
+    },
+    {
       "name": "createOtlpHttpTelemetryObserver",
       "kind": "value",
       "signature": "export declare function createOtlpHttpTelemetryObserver(exporter: OtlpSpanExporter, options?: {\n    readonly spanPrefix?: string;\n}): HttpTelemetryObserver;"
+    },
+    {
+      "name": "createOutcomePenaltyLockoutStore",
+      "kind": "value",
+      "signature": "export declare const createOutcomePenaltyLockoutStore: any;"
+    },
+    {
+      "name": "createPenaltyLockoutPolicy",
+      "kind": "value",
+      "signature": "export declare function createPenaltyLockoutPolicy<HttpCtx extends HttpPolicyMinimalHttpContext = HttpPolicyMinimalHttpContext>(value: StandalonePenaltyLockoutPolicyOptions<HttpCtx> | unknown, route?: Readonly<Pick<HttpPolicyRouteRef, \"method\" | \"path\" | \"command\">>): HttpPolicyFor<HttpCtx>;"
     },
     {
       "name": "createPersistentCommandAdapter",
@@ -706,7 +731,7 @@
     {
       "name": "createPostgresHttpPolicyStores",
       "kind": "value",
-      "signature": "export declare function createPostgresHttpPolicyStores(database: HttpPolicyDatabase): {\n    rateLimitStore: HttpRateLimitStore;\n    cacheStore: HttpCacheStore;\n    prune(): Promise<void>;\n};"
+      "signature": "export declare function createPostgresHttpPolicyStores(database: HttpPolicyDatabase): {\n    rateLimitStore: HttpRateLimitStore;\n    penaltyLockoutStore: HttpPenaltyLockoutStore;\n    cacheStore: HttpCacheStore;\n    prune(): Promise<void>;\n};"
     },
     {
       "name": "createQueueWorkerGovernance",
@@ -946,7 +971,7 @@
     {
       "name": "HTTP_POLICY_STORE_SQL",
       "kind": "value",
-      "signature": "export declare const HTTP_POLICY_STORE_SQL = \"\\nCREATE SCHEMA IF NOT EXISTS supacloud_http;\\nREVOKE ALL ON SCHEMA supacloud_http FROM PUBLIC;\\nCREATE TABLE IF NOT EXISTS supacloud_http.rate_limits (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  used bigint NOT NULL CHECK (used > 0),\\n  reset_at timestamptz NOT NULL\\n);\\nCREATE INDEX IF NOT EXISTS http_rate_limit_expiry ON supacloud_http.rate_limits(reset_at);\\nCREATE TABLE IF NOT EXISTS supacloud_http.response_cache (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  body text NOT NULL CHECK (octet_length(body) <= 16777216),\\n  expires_at timestamptz NOT NULL,\\n  generation uuid NOT NULL\\n);\\nALTER TABLE supacloud_http.response_cache ADD COLUMN IF NOT EXISTS generation uuid\\n  NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';\\nCREATE TABLE IF NOT EXISTS supacloud_http.cache_generation (\\n  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),\\n  generation uuid NOT NULL DEFAULT gen_random_uuid()\\n);\\nINSERT INTO supacloud_http.cache_generation(singleton) VALUES (true) ON CONFLICT DO NOTHING;\\nCREATE INDEX IF NOT EXISTS http_response_cache_expiry ON supacloud_http.response_cache(expires_at);\\nREVOKE ALL ON ALL TABLES IN SCHEMA supacloud_http FROM PUBLIC;\\nCREATE OR REPLACE FUNCTION supacloud_http.consume_rate_limit(p_key text, p_limit bigint, p_window_ms integer)\\nRETURNS TABLE(allowed boolean, remaining bigint, reset_at_ms numeric)\\nLANGUAGE plpgsql SET search_path = pg_catalog, supacloud_http AS $rate$\\nDECLARE\\n  entry supacloud_http.rate_limits%ROWTYPE;\\n  observed_at timestamptz;\\nBEGIN\\n  IF p_limit < 1 OR p_limit > 1000000000 OR p_window_ms < 1 OR p_window_ms > 86400000 THEN\\n    RAISE EXCEPTION 'Invalid rate limit window';\\n  END IF;\\n  LOOP\\n    INSERT INTO supacloud_http.rate_limits(key, used, reset_at)\\n      VALUES (p_key, 1, '-infinity') ON CONFLICT DO NOTHING;\\n    SELECT key, used, reset_at INTO entry FROM supacloud_http.rate_limits WHERE key=p_key FOR UPDATE;\\n    EXIT WHEN FOUND;\\n    -- Expiry pruning may remove a conflicting row before we acquire its lock.\\n  END LOOP;\\n  observed_at := clock_timestamp();\\n  IF entry.reset_at <= observed_at THEN\\n    entry.used := 1;\\n    entry.reset_at := observed_at + p_window_ms * interval '1 millisecond';\\n  ELSE\\n    entry.used := least(entry.used + 1, p_limit + 1);\\n  END IF;\\n  UPDATE supacloud_http.rate_limits SET used=entry.used, reset_at=entry.reset_at WHERE key=p_key;\\n  RETURN QUERY SELECT entry.used <= p_limit, greatest(p_limit-entry.used,0),\\n    extract(epoch FROM entry.reset_at)*1000;\\nEND\\n$rate$;\\nREVOKE ALL ON FUNCTION supacloud_http.consume_rate_limit(text,bigint,integer) FROM PUBLIC;\\n\";"
+      "signature": "export declare const HTTP_POLICY_STORE_SQL = \"\\nCREATE SCHEMA IF NOT EXISTS supacloud_http;\\nREVOKE ALL ON SCHEMA supacloud_http FROM PUBLIC;\\nCREATE TABLE IF NOT EXISTS supacloud_http.rate_limits (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  used bigint NOT NULL CHECK (used > 0),\\n  reset_at timestamptz NOT NULL\\n);\\nCREATE INDEX IF NOT EXISTS http_rate_limit_expiry ON supacloud_http.rate_limits(reset_at);\\nCREATE TABLE IF NOT EXISTS supacloud_http.penalty_locks (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  failures bigint NOT NULL CHECK (failures > 0),\\n  window_reset_at timestamptz NOT NULL,\\n  locked_until timestamptz\\n);\\nCREATE INDEX IF NOT EXISTS http_penalty_lock_expiry ON supacloud_http.penalty_locks(window_reset_at);\\nCREATE TABLE IF NOT EXISTS supacloud_http.response_cache (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  body text NOT NULL CHECK (octet_length(body) <= 16777216),\\n  expires_at timestamptz NOT NULL,\\n  generation uuid NOT NULL\\n);\\nALTER TABLE supacloud_http.response_cache ADD COLUMN IF NOT EXISTS generation uuid\\n  NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';\\nCREATE TABLE IF NOT EXISTS supacloud_http.cache_generation (\\n  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),\\n  generation uuid NOT NULL DEFAULT gen_random_uuid()\\n);\\nINSERT INTO supacloud_http.cache_generation(singleton) VALUES (true) ON CONFLICT DO NOTHING;\\nCREATE INDEX IF NOT EXISTS http_response_cache_expiry ON supacloud_http.response_cache(expires_at);\\nREVOKE ALL ON ALL TABLES IN SCHEMA supacloud_http FROM PUBLIC;\\nCREATE OR REPLACE FUNCTION supacloud_http.consume_rate_limit(p_key text, p_limit bigint, p_window_ms integer)\\nRETURNS TABLE(allowed boolean, remaining bigint, reset_at_ms numeric)\\nLANGUAGE plpgsql SET search_path = pg_catalog, supacloud_http AS $rate$\\nDECLARE\\n  entry supacloud_http.rate_limits%ROWTYPE;\\n  observed_at timestamptz;\\nBEGIN\\n  IF p_limit < 1 OR p_limit > 1000000000 OR p_window_ms < 1 OR p_window_ms > 86400000 THEN\\n    RAISE EXCEPTION 'Invalid rate limit window';\\n  END IF;\\n  LOOP\\n    INSERT INTO supacloud_http.rate_limits(key, used, reset_at)\\n      VALUES (p_key, 1, '-infinity') ON CONFLICT DO NOTHING;\\n    SELECT key, used, reset_at INTO entry FROM supacloud_http.rate_limits WHERE key=p_key FOR UPDATE;\\n    EXIT WHEN FOUND;\\n    -- Expiry pruning may remove a conflicting row before we acquire its lock.\\n  END LOOP;\\n  observed_at := clock_timestamp();\\n  IF entry.reset_at <= observed_at THEN\\n    entry.used := 1;\\n    entry.reset_at := observed_at + p_window_ms * interval '1 millisecond';\\n  ELSE\\n    entry.used := least(entry.used + 1, p_limit + 1);\\n  END IF;\\n  UPDATE supacloud_http.rate_limits SET used=entry.used, reset_at=entry.reset_at WHERE key=p_key;\\n  RETURN QUERY SELECT entry.used <= p_limit, greatest(p_limit-entry.used,0),\\n    extract(epoch FROM entry.reset_at)*1000;\\nEND\\n$rate$;\\nREVOKE ALL ON FUNCTION supacloud_http.consume_rate_limit(text,bigint,integer) FROM PUBLIC;\\nCREATE OR REPLACE FUNCTION supacloud_http.check_penalty_lockout(p_key text, p_max_failures bigint)\\nRETURNS TABLE(locked boolean, failures bigint, remaining_attempts bigint, retry_after_sec bigint, locked_until_ms numeric)\\nLANGUAGE plpgsql SET search_path = pg_catalog, supacloud_http AS $pcheck$\\nDECLARE\\n  entry supacloud_http.penalty_locks%ROWTYPE;\\n  observed_at timestamptz;\\nBEGIN\\n  IF p_max_failures < 1 OR p_max_failures > 1000000 THEN\\n    RAISE EXCEPTION 'Invalid penalty lockout threshold';\\n  END IF;\\n  observed_at := clock_timestamp();\\n  SELECT key, failures, window_reset_at, locked_until\\n    INTO entry FROM supacloud_http.penalty_locks WHERE key = p_key;\\n  IF NOT FOUND THEN\\n    RETURN QUERY SELECT false, 0::bigint, p_max_failures, 0::bigint, 0::numeric;\\n    RETURN;\\n  END IF;\\n  IF entry.locked_until IS NOT NULL AND entry.locked_until > observed_at THEN\\n    RETURN QUERY SELECT true, entry.failures, 0::bigint,\\n      greatest(1::bigint, ceil(extract(epoch FROM (entry.locked_until - observed_at)))::bigint),\\n      extract(epoch FROM entry.locked_until) * 1000;\\n    RETURN;\\n  END IF;\\n  IF entry.locked_until IS NOT NULL OR entry.window_reset_at <= observed_at THEN\\n    DELETE FROM supacloud_http.penalty_locks WHERE key = p_key AND (locked_until IS NULL OR locked_until <= observed_at);\\n    RETURN QUERY SELECT false, 0::bigint, p_max_failures, 0::bigint, 0::numeric;\\n    RETURN;\\n  END IF;\\n  RETURN QUERY SELECT false, entry.failures, greatest(0::bigint, p_max_failures - entry.failures), 0::bigint, 0::numeric;\\nEND\\n$pcheck$;\\nREVOKE ALL ON FUNCTION supacloud_http.check_penalty_lockout(text,bigint) FROM PUBLIC;\\nCREATE OR REPLACE FUNCTION supacloud_http.record_penalty_failure(p_key text, p_max_failures bigint, p_window_ms integer, p_lockout_ms integer)\\nRETURNS TABLE(locked boolean, failures bigint, remaining_attempts bigint, retry_after_sec bigint, locked_until_ms numeric)\\nLANGUAGE plpgsql SET search_path = pg_catalog, supacloud_http AS $pfail$\\nDECLARE\\n  entry supacloud_http.penalty_locks%ROWTYPE;\\n  observed_at timestamptz;\\nBEGIN\\n  IF p_max_failures < 1 OR p_max_failures > 1000000\\n    OR p_window_ms < 1 OR p_window_ms > 86400000\\n    OR p_lockout_ms < 1 OR p_lockout_ms > 86400000 THEN\\n    RAISE EXCEPTION 'Invalid penalty lockout window';\\n  END IF;\\n  LOOP\\n    INSERT INTO supacloud_http.penalty_locks(key, failures, window_reset_at, locked_until)\\n      VALUES (p_key, 1, '-infinity', NULL) ON CONFLICT DO NOTHING;\\n    SELECT key, failures, window_reset_at, locked_until\\n      INTO entry FROM supacloud_http.penalty_locks WHERE key = p_key FOR UPDATE;\\n    EXIT WHEN FOUND;\\n  END LOOP;\\n  observed_at := clock_timestamp();\\n  IF entry.locked_until IS NOT NULL AND entry.locked_until > observed_at THEN\\n    RETURN QUERY SELECT true, entry.failures, 0::bigint,\\n      greatest(1::bigint, ceil(extract(epoch FROM (entry.locked_until - observed_at)))::bigint),\\n      extract(epoch FROM entry.locked_until) * 1000;\\n    RETURN;\\n  END IF;\\n  IF entry.locked_until IS NOT NULL OR entry.window_reset_at <= observed_at THEN\\n    entry.failures := 1;\\n    entry.window_reset_at := observed_at + p_window_ms * interval '1 millisecond';\\n    entry.locked_until := NULL;\\n  ELSE\\n    entry.failures := entry.failures + 1;\\n  END IF;\\n  IF entry.failures >= p_max_failures THEN\\n    entry.locked_until := observed_at + p_lockout_ms * interval '1 millisecond';\\n    IF entry.window_reset_at < entry.locked_until THEN\\n      entry.window_reset_at := entry.locked_until;\\n    END IF;\\n  END IF;\\n  UPDATE supacloud_http.penalty_locks\\n    SET failures = entry.failures,\\n        window_reset_at = entry.window_reset_at,\\n        locked_until = entry.locked_until\\n    WHERE key = p_key;\\n  IF entry.locked_until IS NOT NULL THEN\\n    RETURN QUERY SELECT true, entry.failures, 0::bigint,\\n      greatest(1::bigint, ceil(extract(epoch FROM (entry.locked_until - observed_at)))::bigint),\\n      extract(epoch FROM entry.locked_until) * 1000;\\n  ELSE\\n    RETURN QUERY SELECT false, entry.failures, greatest(0::bigint, p_max_failures - entry.failures), 0::bigint, 0::numeric;\\n  END IF;\\nEND\\n$pfail$;\\nREVOKE ALL ON FUNCTION supacloud_http.record_penalty_failure(text,bigint,integer,integer) FROM PUBLIC;\\n\";"
     },
     {
       "name": "HttpCacheEntry",
@@ -962,6 +987,16 @@
       "name": "HttpCoerceKind",
       "kind": "type",
       "signature": "export type HttpCoerceKind = \"numeric\" | \"integer\" | \"boolean\" | \"array\" | \"json-object\";"
+    },
+    {
+      "name": "HttpPenaltyLockoutStatus",
+      "kind": "type",
+      "signature": "export interface HttpPenaltyLockoutStatus {\n    readonly locked: boolean;\n    readonly failures: number;\n    readonly remainingAttempts: number;\n    readonly retryAfterSeconds: number;\n    readonly lockedUntil: number;\n}"
+    },
+    {
+      "name": "HttpPenaltyLockoutStore",
+      "kind": "type",
+      "signature": "export interface HttpPenaltyLockoutStore {\n    check(key: string, maxFailures: number): HttpPenaltyLockoutStatus | Promise<HttpPenaltyLockoutStatus>;\n    recordFailure(key: string, maxFailures: number, windowMs: number, lockoutMs: number): HttpPenaltyLockoutStatus | Promise<HttpPenaltyLockoutStatus>;\n    recordSuccess(key: string): void | Promise<void>;\n}"
     },
     {
       "name": "HttpPolicy",
@@ -1031,7 +1066,7 @@
     {
       "name": "HttpPolicySuiteOptions",
       "kind": "type",
-      "signature": "export interface HttpPolicySuiteOptions {\n    auth: SupAuthContextOptions;\n    rateLimitStore?: HttpRateLimitStore;\n    cacheStore?: HttpCacheStore;\n    cacheNamespace?: string;\n    onCacheWriteError?: () => void;\n}"
+      "signature": "export interface HttpPolicySuiteOptions {\n    auth: SupAuthContextOptions;\n    rateLimitStore?: HttpRateLimitStore;\n    penaltyLockoutStore?: HttpPenaltyLockoutStore;\n    cacheStore?: HttpCacheStore;\n    cacheNamespace?: string;\n    onCacheWriteError?: () => void;\n    onPenaltyStoreError?: () => void;\n}"
     },
     {
       "name": "HttpRateLimitResult",
@@ -1077,6 +1112,11 @@
       "name": "IDEMPOTENCY_KEY_HEADER",
       "kind": "value",
       "signature": "export declare const IDEMPOTENCY_KEY_HEADER = \"idempotency-key\";"
+    },
+    {
+      "name": "IDEMPOTENT_REPLAY_HEADER",
+      "kind": "value",
+      "signature": "export declare const IDEMPOTENT_REPLAY_HEADER = \"x-idempotent-replay\";"
     },
     {
       "name": "InMemoryModelDatabaseOptions",
@@ -1184,6 +1224,11 @@
       "signature": "export interface LiteModelBridgeOptions extends ModelDelegateMapOptions {\n    readonly liteUrl: string;\n    readonly bridgeToken: string;\n    readonly fetchImpl?: typeof fetch;\n}"
     },
     {
+      "name": "markIdempotentReplay",
+      "kind": "value",
+      "signature": "export declare function markIdempotentReplay(request: Request): void;"
+    },
+    {
       "name": "matchNativeRouteSegments",
       "kind": "value",
       "signature": "export declare function matchNativeRouteSegments(segments: readonly BunNativeCompiledPatternSegment[], pathParts: readonly string[]): Record<string, string> | undefined;"
@@ -1222,6 +1267,11 @@
       "name": "MembersSliceStoreTx",
       "kind": "type",
       "signature": "export interface MembersSliceStoreTx {\n    upsertMember(tenantId: string, actorId: string, input: {\n        readonly email: string;\n        readonly role: MembersSliceRole;\n        readonly permissions: readonly string[];\n    }): Promise<MembersSliceRow>;\n    updateRole(tenantId: string, actorId: string, input: {\n        readonly id: string;\n        readonly role: MembersSliceRole;\n        readonly permissions: readonly string[];\n    }): Promise<MembersSliceRow | null>;\n    revokeMember(tenantId: string, actorId: string, input: {\n        readonly id: string;\n    }): Promise<MembersSliceRow | null>;\n}"
+    },
+    {
+      "name": "MemoryCommandIdempotencyStoreOptions",
+      "kind": "type",
+      "signature": "export interface MemoryCommandIdempotencyStoreOptions {\n    readonly maxEntries?: number;\n    readonly ttlMs?: number;\n    readonly now?: () => number;\n}"
     },
     {
       "name": "MemoryDatabase",
@@ -1349,6 +1399,36 @@
       "signature": "export interface ModelSliceReadDelegate<TRow = unknown> {\n    findMany(args?: {\n        readonly where?: Record<string, unknown>;\n        readonly orderBy?: Record<string, unknown> | readonly Record<string, unknown>[];\n        readonly take?: number;\n        readonly skip?: number;\n    }): Promise<TRow[]>;\n    findFirst(args?: {\n        readonly where?: Record<string, unknown>;\n    }): Promise<TRow | null>;\n}"
     },
     {
+      "name": "ModuleCommandAuditHooks",
+      "kind": "type",
+      "signature": "export interface ModuleCommandAuditHooks<Transaction = unknown> {\n    details?(invocation: CommandInvocation, result: unknown): unknown;\n    succeeded?(invocation: CommandInvocation, result: unknown, transaction?: Transaction): void | Promise<void>;\n    failed?(invocation: CommandInvocation, error: unknown): void | Promise<void>;\n}"
+    },
+    {
+      "name": "ModuleCommandGovernanceHandle",
+      "kind": "type",
+      "signature": "export interface ModuleCommandGovernanceHandle<Transaction = unknown> {\n    readonly governance: CommandGovernance;\n    currentTransaction(): Transaction;\n    findCurrentTransaction(): Transaction | undefined;\n    transactionFor(requestOrContext: Request | object): Transaction;\n    findTransactionFor(requestOrContext: Request | object | null | undefined): Transaction | undefined;\n    wasIdempotentReplay(request: Request): boolean;\n}"
+    },
+    {
+      "name": "ModuleCommandGovernanceOptions",
+      "kind": "type",
+      "signature": "export interface ModuleCommandGovernanceOptions<Transaction = unknown> {\n    readonly identity: (invocation: CommandInvocation) => CommandIdentity | null | Promise<CommandIdentity | null>;\n    readonly authorize?: (invocation: CommandInvocation, identity: CommandIdentity | null) => void | Promise<void>;\n    readonly permissions?: (invocation: CommandInvocation, identity: CommandIdentity) => readonly string[] | Promise<readonly string[]>;\n    readonly requireAuthenticationForPublicCommands?: boolean;\n    readonly anonymousTenantId?: string;\n    readonly store?: CommandStore<Transaction>;\n    readonly inputCodec?: CommandInputCodec;\n    readonly transaction?: ModuleCommandTransactionRunner<Transaction>;\n    readonly idempotencyStore?: ModuleCommandIdempotencyStore<Transaction>;\n    readonly idempotencyTtlMs?: number;\n    readonly input?: (invocation: CommandInvocation) => unknown;\n    readonly rejection?: (error: unknown, invocation: CommandInvocation) => CommandError | undefined;\n    readonly audit?: ModuleCommandAuditHooks<Transaction>;\n    readonly rpc?: CommandGovernance[\"rpc\"];\n    readonly replayHeader?: boolean;\n}"
+    },
+    {
+      "name": "ModuleCommandIdempotencyRecord",
+      "kind": "type",
+      "signature": "export interface ModuleCommandIdempotencyRecord {\n    readonly inputFingerprint: string;\n    readonly result: unknown;\n    readonly storedAt: number;\n    readonly expiresAt: number;\n}"
+    },
+    {
+      "name": "ModuleCommandIdempotencyStore",
+      "kind": "type",
+      "signature": "export interface ModuleCommandIdempotencyStore<Transaction = unknown> {\n    get(scopeKey: string, transaction?: Transaction): ModuleCommandIdempotencyRecord | undefined | Promise<ModuleCommandIdempotencyRecord | undefined>;\n    set(scopeKey: string, record: ModuleCommandIdempotencyRecord, transaction?: Transaction): void | Promise<void>;\n}"
+    },
+    {
+      "name": "ModuleCommandTransactionRunner",
+      "kind": "type",
+      "signature": "export type ModuleCommandTransactionRunner<Transaction> = <T>(run: (transaction: Transaction) => Promise<T>, invocation: CommandInvocation) => Promise<T>;"
+    },
+    {
       "name": "normalizeRouterPath",
       "kind": "value",
       "signature": "export declare function normalizeRouterPath(path: string): string;"
@@ -1357,6 +1437,11 @@
       "name": "OpenApiDocumentationOptions",
       "kind": "type",
       "signature": "export interface OpenApiDocumentationOptions {\n    document: DocumentationSource<unknown>;\n    specPath?: string;\n    uiPath?: string;\n    title?: string;\n}"
+    },
+    {
+      "name": "OutcomePenaltyLockoutStore",
+      "kind": "type",
+      "signature": "export type OutcomePenaltyLockoutStore = HttpPenaltyLockoutStore;"
     },
     {
       "name": "parseCookieHeader",
@@ -1372,6 +1457,16 @@
       "name": "parseNativeRouteSegments",
       "kind": "value",
       "signature": "export declare function parseNativeRouteSegments(path: string, onInvalidWildcard?: (routePath: string) => Error): {\n    readonly segments: readonly BunNativeCompiledPatternSegment[];\n    readonly isBunServeNativePath: boolean;\n};"
+    },
+    {
+      "name": "PenaltyLockoutPolicyOptions",
+      "kind": "type",
+      "signature": "export interface PenaltyLockoutPolicyOptions {\n    maxFailures: number;\n    windowMs: number;\n    lockoutMs: number;\n    failStatuses?: readonly number[];\n    resetStatuses?: readonly number[];\n    scope?: PenaltyLockoutScopeMode;\n    scopeParams?: readonly string[];\n    scopeQuery?: readonly string[];\n    scopeHeaders?: readonly string[];\n    trustedIpHeaders?: readonly string[];\n    code?: string;\n}"
+    },
+    {
+      "name": "PenaltyLockoutScopeMode",
+      "kind": "type",
+      "signature": "export type PenaltyLockoutScopeMode = \"principal\" | \"ip\" | \"principal-or-ip\";"
     },
     {
       "name": "PersistentCommandHandler",
@@ -1519,6 +1614,11 @@
       "signature": "export type SchemaNormalizeMode = boolean | \"exactMirror\" | \"typebox\";"
     },
     {
+      "name": "StandalonePenaltyLockoutPolicyOptions",
+      "kind": "type",
+      "signature": "export interface StandalonePenaltyLockoutPolicyOptions<HttpCtx extends HttpPolicyMinimalHttpContext = HttpPolicyMinimalHttpContext> extends PenaltyLockoutPolicyOptions {\n    store: HttpPenaltyLockoutStore;\n    routeKey?: string;\n    requirePrincipal?: (request: Request) => SupAuthRequestContext;\n    findPrincipal?: (request: Request) => SupAuthRequestContext | undefined;\n    resolveScope?: (context: HttpPolicyContextFor<HttpCtx>) => unknown;\n    onStoreError?: () => void;\n}"
+    },
+    {
       "name": "STANDARD_EFFECT_ERRORS",
       "kind": "value",
       "signature": "export declare const STANDARD_EFFECT_ERRORS: readonly CompiledEffectError[];"
@@ -1647,6 +1747,11 @@
       "name": "verifyModelHostRole",
       "kind": "value",
       "signature": "export declare function verifyModelHostRole(pool: ModelHostPool, requiredRole: string, ownedTables?: readonly string[]): Promise<void>;"
+    },
+    {
+      "name": "wasIdempotentReplay",
+      "kind": "value",
+      "signature": "export declare function wasIdempotentReplay(request: Request): boolean;"
     },
     {
       "name": "WorkerAcknowledge",

@@ -425,7 +425,12 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         )
         .route(
             "/v1/projects/{project_ref}/database/jit/credentials",
-            post(dbp::database_jit_credentials_handler),
+            get(dbp::list_database_jit_credentials_handler)
+                .post(dbp::database_jit_credentials_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/jit/credentials/{credential_id}",
+            delete(dbp::revoke_database_jit_credential_handler),
         )
         // Notebooks item CRUD & Webhooks actions
         .route(

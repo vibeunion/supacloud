@@ -40,6 +40,14 @@
         "title": "SupaCloud: Preview ADE Semantic Aspect Review"
       },
       {
+        "command": "supacloud.previewAspectDivorce",
+        "title": "SupaCloud: Preview Static Aspect Divorce (Materialize)"
+      },
+      {
+        "command": "supacloud.inspectFalsification",
+        "title": "SupaCloud: Inspect Mechanized Governance Falsification"
+      },
+      {
         "command": "supacloud.applyDiagnosticFix",
         "title": "SupaCloud: Apply Verified Compiler Fix"
       },

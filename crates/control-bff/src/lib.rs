@@ -21,6 +21,7 @@ pub mod project_database_compat;
 pub mod project_frontend;
 pub mod project_functions;
 pub mod project_gateway;
+pub mod project_jit_credentials;
 pub mod project_lifecycle_compat;
 pub mod project_migrations;
 pub mod project_rbac;
