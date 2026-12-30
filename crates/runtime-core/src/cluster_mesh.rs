@@ -57,6 +57,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum MeshChannel {
     RealtimeBroadcast,
     RealtimePresence,
+    RealtimeCdc,
+    RealtimeCrdt,
+    RealtimeCdcDemand,
     PgredisInvalidate,
     SnapshotGeneration,
     ArtifactWake,

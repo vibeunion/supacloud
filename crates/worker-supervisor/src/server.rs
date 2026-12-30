@@ -96,7 +96,16 @@ pub struct CancelTaskRequest {
     pub attempt: Option<i32>,
 }
 
+pub type OptionalWorkerClusterSync = Option<Arc<crate::cluster_sync::WorkerClusterSync>>;
+
 pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
+    build_supervisor_router_with_cluster_sync(state, None)
+}
+
+pub fn build_supervisor_router_with_cluster_sync(
+    state: Arc<SupervisorHttpState>,
+    cluster_sync: OptionalWorkerClusterSync,
+) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/healthcheck", get(health))
@@ -146,6 +155,7 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
             "/dispatch/{project_ref}/{slug}/{*rest}",
             any(dispatch_subpath).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
+        .layer(axum::Extension(cluster_sync))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -408,14 +418,29 @@ async fn cancel_active_task(
 
 async fn preheat_batch(
     State(state): State<Arc<SupervisorHttpState>>,
+    cluster_sync: Option<axum::Extension<OptionalWorkerClusterSync>>,
     headers: HeaderMap,
     Json(req): Json<PreheatBatchRequest>,
 ) -> Response {
     if !verify_internal_request(&state, &headers) {
         return unauthorized_response();
     }
+    let sync_handle = cluster_sync.and_then(|axum::Extension(cs)| cs);
     let mut attestations = Vec::with_capacity(req.members.len());
     for m in &req.members {
+        if let Some(ref cs) = sync_handle {
+            if let Err(err) = cs
+                .ensure_function_materialized(&req.project_ref, &m.slug)
+                .await
+            {
+                tracing::warn!(
+                    project_ref = %req.project_ref,
+                    slug = %m.slug,
+                    %err,
+                    "preheat_batch cluster CAS materialization warning"
+                );
+            }
+        }
         let epoch = m.compat_epoch.unwrap_or(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH);
         match state.pool.compat_window.check_admission(epoch) {
             Ok(warning) => attestations.push(json!({
@@ -632,6 +657,7 @@ fn map_sup_err(err: SupervisorError) -> Response {
 
 async fn dispatch_root(
     State(state): State<Arc<SupervisorHttpState>>,
+    cluster_sync: Option<axum::Extension<OptionalWorkerClusterSync>>,
     method: Method,
     headers: HeaderMap,
     Path((project_ref, slug)): Path<(String, String)>,
@@ -640,11 +666,10 @@ async fn dispatch_root(
 ) -> Response {
     forward_to_bun_worker(
         state,
+        cluster_sync.and_then(|axum::Extension(cs)| cs),
         method,
         headers,
-        project_ref,
-        slug,
-        append_query(String::new(), query),
+        (project_ref, slug, append_query(String::new(), query)),
         body,
     )
     .await
@@ -652,21 +677,21 @@ async fn dispatch_root(
 
 async fn dispatch_subpath(
     State(state): State<Arc<SupervisorHttpState>>,
+    cluster_sync: Option<axum::Extension<OptionalWorkerClusterSync>>,
     method: Method,
     headers: HeaderMap,
     Path((project_ref, slug, _)): Path<(String, String, String)>,
     uri: axum::http::Uri,
-    RawQuery(query): RawQuery,
     body: axum::body::Body,
 ) -> Response {
     let rest = uri.path().splitn(5, '/').nth(4).unwrap_or_default();
+    let query = uri.query().map(str::to_owned);
     forward_to_bun_worker(
         state,
+        cluster_sync.and_then(|axum::Extension(cs)| cs),
         method,
         headers,
-        project_ref,
-        slug,
-        append_query(format!("/{rest}"), query),
+        (project_ref, slug, append_query(format!("/{rest}"), query)),
         body,
     )
     .await
@@ -760,11 +785,10 @@ fn append_query(path: String, query: Option<String>) -> String {
 
 async fn forward_to_bun_worker(
     state: Arc<SupervisorHttpState>,
+    cluster_sync: OptionalWorkerClusterSync,
     method: Method,
     headers: HeaderMap,
-    project_ref: String,
-    slug: String,
-    subpath: String,
+    (project_ref, slug, subpath): (String, String, String),
     body: axum::body::Body,
 ) -> Response {
     if !verify_internal_request(&state, &headers) {
@@ -783,6 +807,16 @@ async fn forward_to_bun_worker(
 
     if !supacloud_runtime_core::edge_guard::is_dispatch_slug(&slug) {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Some(ref cs) = cluster_sync {
+        if let Err(err) = cs.ensure_function_materialized(&project_ref, &slug).await {
+            tracing::warn!(
+                project_ref = %project_ref,
+                slug = %slug,
+                %err,
+                "dispatch cluster CAS materialization warning"
+            );
+        }
     }
     // Plain handlers see the public URL; router handlers normalize it in Edge Runtime.
     let path = format!("/functions/v1/{slug}{subpath}");

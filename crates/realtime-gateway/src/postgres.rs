@@ -1,8 +1,10 @@
 use crate::broadcast::ChannelHub;
+use crate::cluster_cdc::RealtimeClusterCoordinator;
 use crate::shape_stream::ShapeStreamHub;
 use crate::tenant::TenantConfig;
 use crate::wal::{self, ChangeFeed, PublicationFilter};
 use dashmap::DashMap;
+use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -330,6 +332,7 @@ pub struct PostgresListenerManager {
     hub: Arc<ChannelHub>,
     shape_hub: Option<Arc<ShapeStreamHub>>,
     active_listeners: Arc<DashMap<String, TenantListenerControl>>,
+    cluster: RwLock<Option<Arc<RealtimeClusterCoordinator>>>,
 }
 
 impl PostgresListenerManager {
@@ -339,6 +342,19 @@ impl PostgresListenerManager {
 
     pub fn with_shape_hub(hub: Arc<ChannelHub>, shape_hub: Arc<ShapeStreamHub>) -> Arc<Self> {
         Self::build(hub, Some(shape_hub))
+    }
+
+    /// Attaches a [`RealtimeClusterCoordinator`] so multiple `realtime-gateway` replicas
+    /// elect a single active `wal2json` logical replication slot holder per tenant and
+    /// fan out CDC / Shape / DB-broadcast events in 1-hop over `PeerMeshNode`.
+    pub fn attach_cluster_coordinator(&self, coord: Arc<RealtimeClusterCoordinator>) {
+        let listeners_for_cluster = Arc::clone(&self.active_listeners);
+        coord.set_leader_wake_hook(Arc::new(move |tenant_id: &str| {
+            if let Some(ctrl) = listeners_for_cluster.get(tenant_id) {
+                ctrl.sync.wake_notify.notify_one();
+            }
+        }));
+        *self.cluster.write() = Some(coord);
     }
 
     fn build(hub: Arc<ChannelHub>, shape_hub: Option<Arc<ShapeStreamHub>>) -> Arc<Self> {
@@ -362,6 +378,7 @@ impl PostgresListenerManager {
             hub,
             shape_hub,
             active_listeners,
+            cluster: RwLock::new(None),
         })
     }
 
@@ -391,8 +408,9 @@ impl PostgresListenerManager {
 
         let hub = self.hub.clone();
         let shape_hub = self.shape_hub.clone();
+        let cluster = self.cluster.read().clone();
         tokio::spawn(async move {
-            run_listener_loop(hub, shape_hub, tenant, stop_rx, sync).await;
+            run_listener_loop(hub, shape_hub, cluster, tenant, stop_rx, sync).await;
         });
     }
 
@@ -527,12 +545,14 @@ fn change_feed(tenant: &TenantConfig) -> ChangeFeed {
 fn active_consumer_count(
     hub: &Arc<ChannelHub>,
     shape_hub: Option<&Arc<ShapeStreamHub>>,
+    cluster: Option<&Arc<RealtimeClusterCoordinator>>,
     tenant_id: &str,
 ) -> usize {
     hub.tenant_connection_count(tenant_id)
         + shape_hub
             .map(|sh| sh.tenant_active_subscriber_count(tenant_id))
             .unwrap_or(0)
+        + usize::from(cluster.is_some_and(|c| c.has_remote_demand(tenant_id)))
 }
 
 enum Outcome {
@@ -543,10 +563,12 @@ enum Outcome {
 
 const IDLE_DISCONNECT_GRACE: Duration = Duration::from_secs(2);
 const IDLE_SLOT_STANDBY_HEARTBEAT: Duration = Duration::from_secs(30);
+const FOLLOWER_LEASE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 async fn run_listener_loop(
     hub: Arc<ChannelHub>,
     shape_hub: Option<Arc<ShapeStreamHub>>,
+    cluster: Option<Arc<RealtimeClusterCoordinator>>,
     tenant: TenantConfig,
     mut stop_rx: oneshot::Receiver<()>,
     sync: ListenerSyncState,
@@ -573,10 +595,46 @@ async fn run_listener_loop(
     let mut attempts = 0_u32;
 
     loop {
+        // In multi-node cluster mode, ensure at most ONE replica opens and drains the
+        // single-consumer `wal2json` replication slot (`supabase_realtime_<ref>`) at a time.
+        if let Some(ref coord) = cluster {
+            match coord.try_acquire_slot_lease(&tenant_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    sync.slot_ready.store(false, Ordering::Release);
+                    sync.initial_probe_done.store(true, Ordering::Release);
+                    sync.poll_done_notify.notify_waiters();
+                    let local_demand = hub.tenant_connection_count(&tenant_id)
+                        + shape_hub
+                            .as_ref()
+                            .map(|sh| sh.tenant_active_subscriber_count(&tenant_id))
+                            .unwrap_or(0);
+                    if local_demand > 0 {
+                        coord.signal_remote_demand(&tenant_id);
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop_rx => return,
+                        _ = sync.wake_notify.notified() => {
+                            coord.signal_remote_demand(&tenant_id);
+                        }
+                        _ = tokio::time::sleep(FOLLOWER_LEASE_RETRY_INTERVAL) => {}
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    debug!(tenant = %tenant_id, %err, "slot lease check failed; proceeding conservatively");
+                }
+            }
+        }
+
         let config = connection_config(&tenant);
         let connection = tokio::select! {
             biased;
             _ = &mut stop_rx => {
+                if let Some(ref coord) = cluster {
+                    let _ = coord.release_slot_lease(&tenant_id).await;
+                }
                 sync.slot_ready.store(false, Ordering::Release);
                 sync.poll_done_notify.notify_waiters();
                 info!(tenant = %tenant_id, "Stopping Postgres listener (canceled)");
@@ -598,6 +656,7 @@ async fn run_listener_loop(
                 let outcome = poll_changes(
                     &hub,
                     shape_hub.as_ref(),
+                    cluster.as_ref(),
                     &tenant_id,
                     &client,
                     &feed,
@@ -608,6 +667,9 @@ async fn run_listener_loop(
                 driver.abort();
                 match outcome {
                     Outcome::Stopped => {
+                        if let Some(ref coord) = cluster {
+                            let _ = coord.release_slot_lease(&tenant_id).await;
+                        }
                         sync.slot_ready.store(false, Ordering::Release);
                         sync.poll_done_notify.notify_waiters();
                         info!(tenant = %tenant_id, "Stopping Postgres CDC poller");
@@ -619,7 +681,16 @@ async fn run_listener_loop(
                             "No active WebSocket subscribers; releasing Postgres socket for Scale-to-Zero standby"
                         );
                         drop(client);
-                        if active_consumer_count(&hub, shape_hub.as_ref(), &tenant_id) == 0 {
+                        if let Some(ref coord) = cluster {
+                            let _ = coord.release_slot_lease(&tenant_id).await;
+                        }
+                        if active_consumer_count(
+                            &hub,
+                            shape_hub.as_ref(),
+                            cluster.as_ref(),
+                            &tenant_id,
+                        ) == 0
+                        {
                             tokio::select! {
                                 biased;
                                 _ = &mut stop_rx => {
@@ -670,9 +741,11 @@ async fn run_listener_loop(
 /// exist, and releases the PG connection after `IDLE_DISCONNECT_GRACE` when 0
 /// sockets are connected (draining into `ShapeStreamHub` rather than discarding
 /// whenever the tenant has registered local-first shapes).
+#[allow(clippy::too_many_arguments)]
 async fn poll_changes(
     hub: &Arc<ChannelHub>,
     shape_hub: Option<&Arc<ShapeStreamHub>>,
+    cluster: Option<&Arc<RealtimeClusterCoordinator>>,
     tenant_id: &str,
     client: &tokio_postgres::Client,
     feed: &ChangeFeed,
@@ -730,6 +803,10 @@ async fn poll_changes(
     let mut publication_missing = false;
     let mut has_persisted_shapes = false;
     let mut refresh_at = std::time::Instant::now();
+    let mut lease_renew_at = std::time::Instant::now();
+    let lease_renew_every = cluster
+        .map(|c| Duration::from_millis((c.lease_ttl_ms() / 3).max(250)))
+        .unwrap_or(Duration::from_secs(3));
     let mut warned_missing_publication = false;
     let mut idle_since: Option<std::time::Instant> = None;
     let mut first_pass = true;
@@ -739,7 +816,7 @@ async fn poll_changes(
         if first_pass {
             first_pass = false;
         } else {
-            if active_consumer_count(hub, shape_hub, tenant_id) == 0 {
+            if active_consumer_count(hub, shape_hub, cluster, tenant_id) == 0 {
                 let since = *idle_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= IDLE_DISCONNECT_GRACE {
                     sync.poll_active.store(true, Ordering::Release);
@@ -755,6 +832,7 @@ async fn poll_changes(
                         let _ = poll_slot_once(
                             hub,
                             shape_hub,
+                            cluster,
                             tenant_id,
                             client,
                             feed,
@@ -793,6 +871,24 @@ async fn poll_changes(
             }
         }
 
+        if let Some(coord) = cluster {
+            if std::time::Instant::now() >= lease_renew_at {
+                match coord.try_acquire_slot_lease(tenant_id).await {
+                    Ok(true) => {
+                        lease_renew_at = std::time::Instant::now() + lease_renew_every;
+                    }
+                    Ok(false) => {
+                        return Outcome::Retry(
+                            "lost cluster WAL replication slot lease".to_owned(),
+                        );
+                    }
+                    Err(err) => {
+                        debug!(tenant = %tenant_id, %err, "transient cluster slot lease renewal failure");
+                    }
+                }
+            }
+        }
+
         if client.is_closed() {
             return Outcome::Retry("the change stream connection closed".to_owned());
         }
@@ -809,6 +905,7 @@ async fn poll_changes(
         if broadcast_polling {
             match poll_broadcasts(
                 hub,
+                cluster,
                 tenant_id,
                 client,
                 feed.max_changes,
@@ -888,6 +985,7 @@ async fn poll_changes(
         if let Err(error) = poll_slot_once(
             hub,
             shape_hub,
+            cluster,
             tenant_id,
             client,
             feed,
@@ -921,6 +1019,7 @@ async fn check_has_persisted_shapes(client: &tokio_postgres::Client, fallback: b
 async fn poll_slot_once(
     hub: &Arc<ChannelHub>,
     shape_hub: Option<&Arc<ShapeStreamHub>>,
+    cluster: Option<&Arc<RealtimeClusterCoordinator>>,
     tenant_id: &str,
     client: &tokio_postgres::Client,
     feed: &ChangeFeed,
@@ -956,6 +1055,9 @@ async fn poll_slot_once(
                 continue;
             }
             hub.dispatch_applied(tenant_id, &wal, &errors, &subscription_ids);
+            if let Some(coord) = cluster {
+                coord.relay_applied_wal(tenant_id, &wal, &errors, &subscription_ids);
+            }
             if index + 1 >= POLL_YIELD_AFTER {
                 tokio::task::yield_now().await;
             }
@@ -1000,6 +1102,9 @@ async fn poll_slot_once(
                         row.get::<_, Option<Vec<String>>>(3).unwrap_or_default();
                     if !subscription_ids.is_empty() {
                         hub.dispatch_applied(tenant_id, &wal, &errors, &subscription_ids);
+                        if let Some(coord) = cluster {
+                            coord.relay_applied_wal(tenant_id, &wal, &errors, &subscription_ids);
+                        }
                     }
                 } else if row_kind == 1 {
                     if let Err(err) = shape_hub.ingest_wal_change(tenant_id, &wal).await {
@@ -1008,6 +1113,8 @@ async fn poll_slot_once(
                             error = %err,
                             "Failed to route CDC WAL mutation into ShapeStreamHub"
                         );
+                    } else if let Some(coord) = cluster {
+                        coord.relay_shape_wal(tenant_id, &wal);
                     }
                 }
                 if index + 1 >= POLL_YIELD_AFTER {
@@ -1053,6 +1160,8 @@ async fn poll_slot_once(
                         error = %err,
                         "Failed to route shape-only WAL mutation into ShapeStreamHub"
                     );
+                } else if let Some(coord) = cluster {
+                    coord.relay_shape_wal(tenant_id, &wal);
                 }
                 if index + 1 >= POLL_YIELD_AFTER {
                     tokio::task::yield_now().await;
@@ -1089,6 +1198,7 @@ impl BroadcastCursor {
 
 async fn poll_broadcasts(
     hub: &Arc<ChannelHub>,
+    cluster: Option<&Arc<RealtimeClusterCoordinator>>,
     tenant_id: &str,
     client: &tokio_postgres::Client,
     limit: i32,
@@ -1125,9 +1235,12 @@ async fn poll_broadcasts(
             None,
             crate::protocol::PhoenixV2Message::broadcast(
                 full_topic.clone(),
-                json!({ "type": "broadcast", "event": event, "payload": payload }),
+                json!({ "type": "broadcast", "event": event.clone(), "payload": payload.clone() }),
             ),
         );
+        if let Some(coord) = cluster {
+            coord.relay_db_broadcast(tenant_id, &full_topic, &event, &payload);
+        }
     }
     Ok(())
 }

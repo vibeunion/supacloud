@@ -48,6 +48,9 @@ pub struct StudioHostState {
     pub cli_flows: CliLoginFlowState,
     pub draining: Arc<AtomicBool>,
     pub http: reqwest::Client,
+    pub cluster_mesh_bind_addr: Option<String>,
+    pub cluster_discovery:
+        Option<Arc<dyn supacloud_runtime_core::cluster_mesh::ClusterDiscoveryStore>>,
 }
 
 impl StudioHostState {
@@ -116,6 +119,66 @@ impl StudioHostState {
             Arc::clone(&projects),
         );
 
+        let maybe_mesh_pair =
+            supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("control-bff");
+        let cas_explicitly_enabled = std::env::var("SUPACLOUD_CLUSTER_CAS_ENABLED")
+            .ok()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            });
+        let cluster_enabled = maybe_mesh_pair.is_some() || cas_explicitly_enabled;
+
+        let cluster_write_pool = if cluster_enabled {
+            std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok())
+                .or_else(|| meta_pool.as_ref().map(|p| p.inner().clone()))
+        } else {
+            None
+        };
+        let cluster_read_pool = if cluster_enabled {
+            std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok())
+        } else {
+            None
+        };
+
+        let cluster_cas = cluster_write_pool.clone().map(|wp| {
+            let store = Arc::new(
+                supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
+                    wp,
+                    cluster_read_pool.clone(),
+                ),
+            );
+            supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(store)
+        });
+        let cluster_discovery: Option<
+            Arc<dyn supacloud_runtime_core::cluster_mesh::ClusterDiscoveryStore>,
+        > = if maybe_mesh_pair.is_some() {
+            cluster_write_pool.map(|wp| {
+                Arc::new(
+                    supacloud_runtime_core::cluster_mesh::PostgresClusterDiscovery::new(
+                        wp,
+                        cluster_read_pool,
+                        15_000,
+                    ),
+                )
+                    as Arc<dyn supacloud_runtime_core::cluster_mesh::ClusterDiscoveryStore>
+            })
+        } else {
+            None
+        };
+        let (cluster_mesh, cluster_mesh_bind_addr) = match maybe_mesh_pair {
+            Some((mesh, bind)) => (Some(mesh), Some(bind)),
+            None => (None, None),
+        };
+
         let bff_state = Arc::new(
             ControlBffState::new(
                 auth.clone(),
@@ -127,7 +190,9 @@ impl StudioHostState {
                 config.opsd_url.clone(),
             )
             .with_platform_ops(ops)
-            .with_database_url(config.database_url.clone()),
+            .with_database_url(config.database_url.clone())
+            .with_cluster_mesh(cluster_mesh)
+            .with_cluster_cas(cluster_cas),
         );
 
         let http = reqwest::Client::builder()
@@ -147,6 +212,8 @@ impl StudioHostState {
             cli_flows: CliLoginFlowState::new(),
             draining: Arc::new(AtomicBool::new(false)),
             http,
+            cluster_mesh_bind_addr,
+            cluster_discovery,
         }))
     }
 
@@ -275,6 +342,29 @@ pub async fn run_studio_host_with_ops(
     }
 
     let state = StudioHostState::from_config_with_ops(config.clone(), ops)?;
+    let mesh_cancel = tokio_util::sync::CancellationToken::new();
+    if let (Some(mesh), Some(mesh_bind)) = (
+        state.bff_state.cluster_mesh.as_ref(),
+        state.cluster_mesh_bind_addr.as_ref(),
+    ) {
+        if let Ok(mesh_listener) = tokio::net::TcpListener::bind(mesh_bind).await {
+            tracing::info!(
+                node_id = %mesh.node_id(),
+                bind = %mesh_bind,
+                advertise = %mesh.advertise_addr(),
+                "supacloud-studio-host control-bff cluster peer mesh active"
+            );
+            tokio::spawn(Arc::clone(mesh).serve_tcp_listener(mesh_listener, mesh_cancel.clone()));
+            if let Some(ref disc) = state.cluster_discovery {
+                mesh.spawn_discovery_loop(
+                    Arc::clone(disc),
+                    Duration::from_secs(3),
+                    mesh_cancel.clone(),
+                );
+            }
+        }
+    }
+
     let app = build_studio_host_router(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(&config.bind_addr)
         .await
@@ -287,17 +377,21 @@ pub async fn run_studio_host_with_ops(
     );
 
     let drain_state = Arc::clone(&state);
-    axum::serve(
+    let cancel_on_drain = mesh_cancel.clone();
+    let res = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         drain_state.set_draining(true);
+        cancel_on_drain.cancel();
         tracing::info!("supacloud-studio-host entering graceful drain");
     })
     .await
-    .map_err(|e| format!("studio-host server error: {e}"))
+    .map_err(|e| format!("studio-host server error: {e}"));
+    mesh_cancel.cancel();
+    res
 }
 
 async fn shutdown_signal() {

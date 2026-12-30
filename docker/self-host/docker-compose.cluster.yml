@@ -1,0 +1,54 @@
+# Zero-Middleware Multi-Node Horizontal Cluster Overlay (Rust PeerMesh + PostgreSQL 19 CAS)
+#
+# Usage on each stateless cluster node:
+#   1. Generate node .env (sharing the same SUPACLOUD_CLUSTER_MESH_SECRET & PG19 DSNs across nodes):
+#      supacloud-platformd init-env \
+#        --distributed-cluster \
+#        --cluster-node-id node-az1 \
+#        --cluster-advertise-addr 10.0.1.11:9440 \
+#        --cluster-database-url postgres://postgres:${POSTGRES_PASSWORD}@pg-primary:5432/postgres \
+#        --cluster-read-replica-url postgres://postgres:${POSTGRES_PASSWORD}@pg-replica-local:5432/postgres \
+#        --output .env
+#   2. Launch with overlay:
+#      docker compose -f docker-compose.yml -f docker-compose.cluster.yml up -d
+#
+# Single-node deployments DO NOT load this file and pay zero distributed mesh or TUS DB overhead.
+
+services:
+  management-api:
+    environment:
+      SUPACLOUD_NODE_ID: ${SUPACLOUD_NODE_ID:-node-1}-control-bff
+      SUPACLOUD_CLUSTER_MESH_ADDR: 0.0.0.0:${SUPACLOUD_CONTROL_MESH_PORT:-9440}
+      SUPACLOUD_CLUSTER_ADVERTISE_ADDR: ${SUPACLOUD_CLUSTER_HOST:-127.0.0.1}:${SUPACLOUD_CONTROL_MESH_PORT:-9440}
+      SUPACLOUD_CLUSTER_MESH_SECRET: ${SUPACLOUD_CLUSTER_MESH_SECRET:?SUPACLOUD_CLUSTER_MESH_SECRET is required in cluster mode}
+      SUPACLOUD_CLUSTER_DATABASE_URL: ${SUPACLOUD_CLUSTER_DATABASE_URL:?SUPACLOUD_CLUSTER_DATABASE_URL is required in cluster mode}
+      SUPACLOUD_CLUSTER_READ_REPLICA_URL: ${SUPACLOUD_CLUSTER_READ_REPLICA_URL:-}
+      SUPACLOUD_CLUSTER_CAS_ENABLED: "true"
+    ports:
+      - "${SUPACLOUD_CONTROL_MESH_PORT:-9440}:${SUPACLOUD_CONTROL_MESH_PORT:-9440}"
+
+  data-gateway:
+    environment:
+      DATABASE_URL: ${SUPACLOUD_CLUSTER_DATABASE_URL}
+      SUPACLOUD_NODE_ID: ${SUPACLOUD_NODE_ID:-node-1}-data-gateway
+      SUPACLOUD_CLUSTER_MESH_ADDR: 0.0.0.0:${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}
+      SUPACLOUD_CLUSTER_ADVERTISE_ADDR: ${SUPACLOUD_CLUSTER_HOST:-127.0.0.1}:${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}
+      SUPACLOUD_CLUSTER_MESH_SECRET: ${SUPACLOUD_CLUSTER_MESH_SECRET}
+      SUPACLOUD_CLUSTER_DATABASE_URL: ${SUPACLOUD_CLUSTER_DATABASE_URL}
+      SUPACLOUD_CLUSTER_READ_REPLICA_URL: ${SUPACLOUD_CLUSTER_READ_REPLICA_URL:-}
+      SUPACLOUD_CLUSTER_CAS_ENABLED: "true"
+      SUPACLOUD_DISTRIBUTED_TUS: "true"
+    ports:
+      - "${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}:${SUPACLOUD_DATA_GATEWAY_MESH_PORT:-9441}"
+
+  edge-runtime:
+    environment:
+      SUPACLOUD_NODE_ID: ${SUPACLOUD_NODE_ID:-node-1}-worker-supervisor
+      SUPACLOUD_CLUSTER_MESH_ADDR: 0.0.0.0:${SUPACLOUD_WORKER_MESH_PORT:-9443}
+      SUPACLOUD_CLUSTER_ADVERTISE_ADDR: ${SUPACLOUD_CLUSTER_HOST:-127.0.0.1}:${SUPACLOUD_WORKER_MESH_PORT:-9443}
+      SUPACLOUD_CLUSTER_MESH_SECRET: ${SUPACLOUD_CLUSTER_MESH_SECRET}
+      SUPACLOUD_CLUSTER_DATABASE_URL: ${SUPACLOUD_CLUSTER_DATABASE_URL}
+      SUPACLOUD_CLUSTER_READ_REPLICA_URL: ${SUPACLOUD_CLUSTER_READ_REPLICA_URL:-}
+      SUPACLOUD_CLUSTER_CAS_ENABLED: "true"
+    ports:
+      - "${SUPACLOUD_WORKER_MESH_PORT:-9443}:${SUPACLOUD_WORKER_MESH_PORT:-9443}"

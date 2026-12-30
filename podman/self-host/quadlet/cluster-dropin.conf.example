@@ -1,0 +1,16 @@
+# Podman Quadlet / systemd Multi-Node Cluster Port Drop-In Reference
+#
+# Single-node Podman installs require NO drop-ins (zero PeerMesh listeners opened).
+# To join multiple hosts into a zero-middleware SupaCloud cluster (Rust PeerMesh + PG19 CAS):
+#   1. Run `supacloud-platformd init-env --flavor podman --distributed-cluster ... --output /etc/supacloud/supacloud.env`
+#   2. Run `supacloud-platformd render-podman-env /etc/supacloud`
+#      (automatically projects non-colliding mesh ports: 9440 control-bff, 9441 data-gateway,
+#       9442 realtime-gateway, 9443 worker-supervisor)
+#   3. Copy the matching `[Container]` PublishPort drop-in into:
+#      - `/etc/containers/systemd/supacloud-management-api.container.d/cluster.conf` -> `PublishPort=9440:9440`
+#      - `/etc/containers/systemd/supacloud-data-gateway.container.d/cluster.conf`   -> `PublishPort=9441:9441`
+#      - `/etc/containers/systemd/supacloud-edge-runtime.container.d/cluster.conf`   -> `PublishPort=9443:9443`
+#      (`supacloud-realtime-gateway.service` runs natively on host network and binds `:9442` directly.)
+
+[Container]
+PublishPort=9441:9441

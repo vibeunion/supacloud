@@ -214,6 +214,13 @@ pub struct InitEnvOptions {
     pub dashboard_password: Option<String>,
     pub supaoauth_bff_signing_secret: Option<String>,
     pub pgredis_runtime_internal_token: Option<String>,
+    pub distributed_cluster: bool,
+    pub cluster_node_id: Option<String>,
+    pub cluster_mesh_addr: Option<String>,
+    pub cluster_advertise_addr: Option<String>,
+    pub cluster_mesh_secret: Option<String>,
+    pub cluster_database_url: Option<String>,
+    pub cluster_read_replica_url: Option<String>,
     pub output: Option<PathBuf>,
     pub timezone: Option<String>,
 }
@@ -235,6 +242,13 @@ impl Default for InitEnvOptions {
             dashboard_password: None,
             supaoauth_bff_signing_secret: None,
             pgredis_runtime_internal_token: None,
+            distributed_cluster: false,
+            cluster_node_id: None,
+            cluster_mesh_addr: None,
+            cluster_advertise_addr: None,
+            cluster_mesh_secret: None,
+            cluster_database_url: None,
+            cluster_read_replica_url: None,
             output: None,
             timezone: None,
         }
@@ -484,6 +498,78 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         "PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE=500".to_owned(),
     ]);
 
+    let cluster_enabled = opts.distributed_cluster
+        || opts.cluster_mesh_addr.is_some()
+        || opts.cluster_advertise_addr.is_some()
+        || opts.cluster_database_url.is_some()
+        || opts.cluster_read_replica_url.is_some();
+    if cluster_enabled {
+        let mesh_secret = opts
+            .cluster_mesh_secret
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_env_value(opts.output.as_deref(), "SUPACLOUD_CLUSTER_MESH_SECRET"))
+            .or_else(|| non_empty_env("SUPACLOUD_CLUSTER_MESH_SECRET"))
+            .map_or_else(|| token_urlsafe(32), Ok)?;
+        let cluster_reserved = BTreeSet::from([
+            master_token.as_str(),
+            secrets_encryption_key.as_str(),
+            bff_signing_secret.as_str(),
+            pgredis_runtime_token.as_str(),
+        ]);
+        if mesh_secret.chars().count() < 32 {
+            return Err(
+                "SUPACLOUD_CLUSTER_MESH_SECRET must contain at least 32 characters".to_owned(),
+            );
+        }
+        if cluster_reserved.contains(mesh_secret.as_str()) {
+            return Err(
+                "SUPACLOUD_CLUSTER_MESH_SECRET must be independent from management secrets"
+                    .to_owned(),
+            );
+        }
+        if contains_control_chars(&mesh_secret) {
+            return Err(
+                "SUPACLOUD_CLUSTER_MESH_SECRET must not contain control characters".to_owned(),
+            );
+        }
+        let mesh_addr = opts
+            .cluster_mesh_addr
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "0.0.0.0:9440".to_owned());
+        let advertise_addr = opts
+            .cluster_advertise_addr
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        let node_id = opts
+            .cluster_node_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        let cluster_db_url = opts
+            .cluster_database_url
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        let cluster_replica_url = opts
+            .cluster_read_replica_url
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        env_lines.extend([
+            format!("SUPACLOUD_NODE_ID={node_id}"),
+            format!("SUPACLOUD_CLUSTER_MESH_ADDR={mesh_addr}"),
+            format!("SUPACLOUD_CLUSTER_ADVERTISE_ADDR={advertise_addr}"),
+            format!("SUPACLOUD_CLUSTER_MESH_SECRET={mesh_secret}"),
+            format!("SUPACLOUD_CLUSTER_DATABASE_URL={cluster_db_url}"),
+            format!("SUPACLOUD_CLUSTER_READ_REPLICA_URL={cluster_replica_url}"),
+            "SUPACLOUD_CLUSTER_CAS_ENABLED=true".to_owned(),
+            "SUPACLOUD_DISTRIBUTED_TUS=true".to_owned(),
+        ]);
+    }
+
     let env_payload = format!("{}\n", env_lines.join("\n"));
     if let Some(ref output_path) = opts.output {
         prepare_realtime_container_env(&realtime_container_env_path, &jwt_secret)?;
@@ -512,9 +598,17 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
     let mut postrust = BTreeMap::new();
     let mut data_gateway = BTreeMap::new();
     let mut edge_runtime = BTreeMap::new();
+    let mut realtime_gateway = BTreeMap::new();
     let edge_gateway = BTreeMap::new();
     let victorialogs = BTreeMap::new();
     let mut management_api = BTreeMap::new();
+
+    let is_cluster_key = |k: &str| -> bool {
+        matches!(
+            k,
+            "SUPACLOUD_NODE_ID" | "SUPACLOUD_DISTRIBUTED_TUS" | "DATABASE_URL"
+        ) || k.starts_with("SUPACLOUD_CLUSTER_")
+    };
 
     for (key, value) in &values {
         let k = key.as_str();
@@ -534,8 +628,17 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
         if k.starts_with("PGRST_") {
             postrust.insert(key.clone(), value.clone());
         }
-        if k.starts_with("PGREDIS_RUNTIME_") || k.starts_with("DATA_GATEWAY_") {
+        if k.starts_with("PGREDIS_RUNTIME_") || k.starts_with("DATA_GATEWAY_") || is_cluster_key(k)
+        {
             data_gateway.insert(key.clone(), value.clone());
+        }
+        if matches!(
+            k,
+            "JWT_SECRET" | "API_JWT_SECRET" | "REALTIME_CONTROL_TOKEN"
+        ) || k.starts_with("REALTIME_")
+            || is_cluster_key(k)
+        {
+            realtime_gateway.insert(key.clone(), value.clone());
         }
         if matches!(
             k,
@@ -548,6 +651,7 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
         ) || k.starts_with("EDGE_RUNTIME_")
             || k.starts_with("EDGE_MAX_")
             || k.starts_with("PGREDIS_RUNTIME_")
+            || is_cluster_key(k)
         {
             edge_runtime.insert(key.clone(), value.clone());
         }
@@ -559,6 +663,49 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
             || k.starts_with("ENABLE_"))
         {
             management_api.insert(key.clone(), value.clone());
+        }
+    }
+
+    // When multi-service co-located pods share a host network and a base SUPACLOUD_CLUSTER_MESH_ADDR
+    // (e.g. 0.0.0.0:9440), derive non-colliding per-role mesh ports (+0 control-bff, +1 data-gateway,
+    // +2 realtime-gateway, +3 worker-supervisor) unless explicitly overridden.
+    if let Some(base_mesh) = values
+        .get("SUPACLOUD_CLUSTER_MESH_ADDR")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let derive_port = |addr: &str, offset: u16| -> Option<String> {
+            let (host, port_str) = addr.rsplit_once(':')?;
+            let base_port: u16 = port_str.parse().ok()?;
+            Some(format!("{host}:{}", base_port.saturating_add(offset)))
+        };
+        let adv_base = values
+            .get("SUPACLOUD_CLUSTER_ADVERTISE_ADDR")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let base_node_id = values
+            .get("SUPACLOUD_NODE_ID")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+
+        for (role_suffix, offset, target_map) in [
+            ("control-bff", 0u16, &mut management_api),
+            ("data-gateway", 1u16, &mut data_gateway),
+            ("realtime-gateway", 2u16, &mut realtime_gateway),
+            ("worker-supervisor", 3u16, &mut edge_runtime),
+        ] {
+            if let Some(derived_bind) = derive_port(base_mesh, offset) {
+                target_map.insert("SUPACLOUD_CLUSTER_MESH_ADDR".to_owned(), derived_bind);
+            }
+            if let Some(adv) = adv_base.and_then(|a| derive_port(a, offset)) {
+                target_map.insert("SUPACLOUD_CLUSTER_ADVERTISE_ADDR".to_owned(), adv);
+            }
+            if let Some(nid) = base_node_id {
+                target_map.insert(
+                    "SUPACLOUD_NODE_ID".to_owned(),
+                    format!("{nid}-{role_suffix}"),
+                );
+            }
         }
     }
 
@@ -588,6 +735,7 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
         ("postrust", postrust),
         ("data-gateway", data_gateway),
         ("edge-runtime", edge_runtime),
+        ("realtime-gateway", realtime_gateway),
         ("edge-gateway", edge_gateway),
         ("victorialogs", victorialogs),
         ("management-api", management_api),
@@ -733,6 +881,34 @@ pub fn run_init_env_cli(args: &[String]) -> Result<(), (i32, String)> {
             }
             "--pgredis-runtime-internal-token" => {
                 opts.pgredis_runtime_internal_token = Some(next_val()?);
+                idx += 2;
+            }
+            "--distributed-cluster" => {
+                opts.distributed_cluster = true;
+                idx += 1;
+            }
+            "--cluster-node-id" => {
+                opts.cluster_node_id = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-mesh-addr" => {
+                opts.cluster_mesh_addr = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-advertise-addr" => {
+                opts.cluster_advertise_addr = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-mesh-secret" => {
+                opts.cluster_mesh_secret = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-database-url" => {
+                opts.cluster_database_url = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-read-replica-url" => {
+                opts.cluster_read_replica_url = Some(next_val()?);
                 idx += 2;
             }
             "--output" => {
@@ -914,6 +1090,69 @@ mod tests {
         assert_eq!(
             gotrue.get("GOTRUE_JWT_SECRET").map(String::as_str),
             Some("jwt-val")
+        );
+    }
+
+    #[test]
+    fn distributed_cluster_init_env_projects_per_role_mesh_ports_and_zero_single_node_leakage() {
+        let single = generate_self_host_env(&InitEnvOptions::default())
+            .unwrap()
+            .unwrap();
+        assert!(
+            !single.contains("SUPACLOUD_CLUSTER_MESH_ADDR"),
+            "single-node default must emit zero distributed cluster variables"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let supacloud_env = dir.path().join("supacloud.env");
+        generate_self_host_env(&InitEnvOptions {
+            flavor: SelfHostFlavor::Podman,
+            distributed_cluster: true,
+            cluster_node_id: Some("tokyo-az1".to_owned()),
+            cluster_mesh_addr: Some("0.0.0.0:9440".to_owned()),
+            cluster_advertise_addr: Some("10.20.1.11:9440".to_owned()),
+            cluster_database_url: Some(
+                "postgres://postgres:pw@10.20.0.5:5432/supacloud".to_owned(),
+            ),
+            cluster_read_replica_url: Some(
+                "postgres://postgres:pw@10.20.0.6:5432/supacloud".to_owned(),
+            ),
+            output: Some(supacloud_env),
+            ..InitEnvOptions::default()
+        })
+        .unwrap();
+        render_podman_service_envs(dir.path()).unwrap();
+
+        let mgmt =
+            parse_env_map(&fs::read_to_string(dir.path().join("management-api.env")).unwrap());
+        let dg = parse_env_map(&fs::read_to_string(dir.path().join("data-gateway.env")).unwrap());
+        let rt =
+            parse_env_map(&fs::read_to_string(dir.path().join("realtime-gateway.env")).unwrap());
+        let worker =
+            parse_env_map(&fs::read_to_string(dir.path().join("edge-runtime.env")).unwrap());
+
+        assert_eq!(mgmt["SUPACLOUD_CLUSTER_MESH_ADDR"], "0.0.0.0:9440");
+        assert_eq!(mgmt["SUPACLOUD_CLUSTER_ADVERTISE_ADDR"], "10.20.1.11:9440");
+        assert_eq!(mgmt["SUPACLOUD_NODE_ID"], "tokyo-az1-control-bff");
+
+        assert_eq!(dg["SUPACLOUD_CLUSTER_MESH_ADDR"], "0.0.0.0:9441");
+        assert_eq!(dg["SUPACLOUD_CLUSTER_ADVERTISE_ADDR"], "10.20.1.11:9441");
+        assert_eq!(dg["SUPACLOUD_NODE_ID"], "tokyo-az1-data-gateway");
+        assert_eq!(dg["SUPACLOUD_DISTRIBUTED_TUS"], "true");
+
+        assert_eq!(rt["SUPACLOUD_CLUSTER_MESH_ADDR"], "0.0.0.0:9442");
+        assert_eq!(rt["SUPACLOUD_CLUSTER_ADVERTISE_ADDR"], "10.20.1.11:9442");
+        assert_eq!(rt["SUPACLOUD_NODE_ID"], "tokyo-az1-realtime-gateway");
+
+        assert_eq!(worker["SUPACLOUD_CLUSTER_MESH_ADDR"], "0.0.0.0:9443");
+        assert_eq!(
+            worker["SUPACLOUD_CLUSTER_ADVERTISE_ADDR"],
+            "10.20.1.11:9443"
+        );
+        assert_eq!(worker["SUPACLOUD_NODE_ID"], "tokyo-az1-worker-supervisor");
+        assert_eq!(
+            mgmt["SUPACLOUD_CLUSTER_MESH_SECRET"],
+            dg["SUPACLOUD_CLUSTER_MESH_SECRET"]
         );
     }
 }

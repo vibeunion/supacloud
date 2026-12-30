@@ -1,5 +1,8 @@
+#![forbid(unsafe_code)]
+
 pub mod authorize;
 pub mod broadcast;
+pub mod cluster_cdc;
 #[cfg(test)]
 mod contract;
 pub mod crdt;
@@ -21,6 +24,11 @@ pub mod tenant;
 pub mod wal;
 
 pub use broadcast::{ChannelHub, PostgresChangeEvent, PostgresChangeSubscription};
+pub use cluster_cdc::{
+    InMemorySlotLeaseStore, PostgresSlotLeaseStore, RealtimeCdcMeshPayload,
+    RealtimeClusterCoordinator, RealtimeCrdtMeshPayload, SlotLeaseRecord, SlotLeaseStore,
+    DEFAULT_SLOT_LEASE_TTL_MS,
+};
 pub use crdt::{CrdtPersistenceConfig, CrdtRoomHub, CrdtSubscriberLease};
 pub use crdt_retention::{
     CrdtRetentionConfig, CrdtRetentionHandle, CrdtSweepReport, CrdtTenantSweepReport,

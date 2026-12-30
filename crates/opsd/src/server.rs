@@ -93,7 +93,44 @@ fn extract_principal(headers: &HeaderMap) -> MutationPrincipal {
     }
 }
 
+#[derive(Clone)]
+pub struct OpsdClusterSnapshotPublisher {
+    pub mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
+    pub cas: Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>,
+}
+
+impl OpsdClusterSnapshotPublisher {
+    pub async fn publish_signed_file(&self, generation: u64, path: &std::path::Path) {
+        let Ok(raw_bytes) = tokio::fs::read(path).await else {
+            return;
+        };
+        let _ = self.cas.store().ensure_schema().await;
+        if let Err(err) = self
+            .cas
+            .publish_and_broadcast(
+                supacloud_runtime_core::cluster_cas::CasArtifactKind::DataPlaneSnapshot,
+                None,
+                supacloud_runtime_core::cluster_cas::SNAPSHOT_POINTER_KEY,
+                generation,
+                Bytes::from(raw_bytes),
+                serde_json::json!({ "source": "opsd" }),
+                self.mesh.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(generation, %err, "opsd failed to publish signed snapshot to cluster CAS");
+        }
+    }
+}
+
 pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
+    build_opsd_router_with_cluster_publisher(state, None)
+}
+
+pub fn build_opsd_router_with_cluster_publisher(
+    state: Arc<OpsdAppState>,
+    cluster_publisher: Option<OpsdClusterSnapshotPublisher>,
+) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/healthcheck", get(health))
@@ -208,6 +245,7 @@ pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
             "/v1/ops/postrust/attest",
             post(runtime_routes::ops_postrust_attest),
         )
+        .layer(axum::Extension(cluster_publisher))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -498,6 +536,7 @@ async fn gc_project(
 
 async fn publish_snapshot(
     State(state): State<Arc<OpsdAppState>>,
+    cluster_pub: Option<axum::Extension<Option<OpsdClusterSnapshotPublisher>>>,
     headers: HeaderMap,
     Json(mut snapshot): Json<DataPlaneSnapshot>,
 ) -> Response {
@@ -509,16 +548,23 @@ async fn publish_snapshot(
             .into_response();
     }
     match state.cutover.publish_control_snapshot(&mut snapshot) {
-        Ok(path) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "generation": snapshot.generation,
-                "signature_hmac_sha256": snapshot.signature_hmac_sha256,
-                "path": path.display().to_string(),
-            })),
-        )
-            .into_response(),
+        Ok(path) => {
+            if let Some(axum::Extension(Some(pub_handle))) = cluster_pub {
+                pub_handle
+                    .publish_signed_file(snapshot.generation, &path)
+                    .await;
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "generation": snapshot.generation,
+                    "signature_hmac_sha256": snapshot.signature_hmac_sha256,
+                    "path": path.display().to_string(),
+                })),
+            )
+                .into_response()
+        }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "message": err.to_string() })),
@@ -612,7 +658,11 @@ async fn reload_postrust_schema(
     }
 }
 
-async fn cutover_execute(State(state): State<Arc<OpsdAppState>>, headers: HeaderMap) -> Response {
+async fn cutover_execute(
+    State(state): State<Arc<OpsdAppState>>,
+    cluster_pub: Option<axum::Extension<Option<OpsdClusterSnapshotPublisher>>>,
+    headers: HeaderMap,
+) -> Response {
     if !authorized(&headers, state.control_token.as_deref()) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -625,7 +675,15 @@ async fn cutover_execute(State(state): State<Arc<OpsdAppState>>, headers: Header
         .execute_downtime_cutover(&state.functions_root, 3101)
         .await
     {
-        Ok(receipt) => (StatusCode::OK, Json(receipt)).into_response(),
+        Ok(receipt) => {
+            if let Some(axum::Extension(Some(pub_handle))) = cluster_pub {
+                let snap_path = state.cutover.snapshot_fs.snapshot_path();
+                pub_handle
+                    .publish_signed_file(receipt.snapshot_generation, &snap_path)
+                    .await;
+            }
+            (StatusCode::OK, Json(receipt)).into_response()
+        }
         Err(err) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "ok": false, "message": err.to_string() })),
