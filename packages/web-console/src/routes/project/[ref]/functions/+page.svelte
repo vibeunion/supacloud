@@ -1,27 +1,29 @@
 <script lang="ts">
   import { apiClient } from "$lib/api";
-
   import { page } from "$app/state";
-  import dayjs from "dayjs";
   import { t } from "svelte-i18n";
-  import { Loader2, Zap, Trash2, KeyRound, Clock, Plus, X, Upload, Code2, Copy, BookOpen, ArrowRight, Activity, RadioTower, ShieldCheck, RotateCcw, GitBranch, Bug, BarChart3 } from "lucide-svelte";
+  import { Activity, Clock, KeyRound, Loader2, Plus, Trash2, X, Zap } from "lucide-svelte";
   import { toast } from "svelte-sonner";
   import { createMutation } from "@tanstack/svelte-query";
   import { useList } from "$lib/admin/unsafe";
-  import type { BaseRecord } from "@svadmin/core";
   import { buildFunctionTasksPath, type FunctionTaskRecord } from "$lib/function-snippets";
   import { requestImmutableFunctionVersion } from "$lib/function-version-details";
-  import type { FunctionRuntimeSeverityFilter, FunctionRuntimeLogRecord } from "$lib/function-runtime-logs";
+  import type { FunctionRuntimeLogRecord, FunctionRuntimeSeverityFilter } from "$lib/function-runtime-logs";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import * as Table from "@svadmin/ui/components/ui/table/index.js";
-  import Drawer from "@svadmin/ui/components/Drawer.svelte";
   import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
   import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
   import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
   import FunctionBackgroundGuide from "./FunctionBackgroundGuide.svelte";
   import FunctionCreatePanel from "./FunctionCreatePanel.svelte";
-  import FunctionDrawerObservability from "./FunctionDrawerObservability.svelte";
-  import FunctionVersionInspector from "./FunctionVersionInspector.svelte";
+  import FunctionDetailDrawer from "./FunctionDetailDrawer.svelte";
+  import type {
+    EdgeFunction,
+    EdgeFunctionVersion,
+    EdgeFunctionVersionDetail,
+    FunctionTaskDetailSnapshot,
+    VerifyJwtRequest,
+  } from "./function-types";
   import {
     isObservedFunctionActivationId,
     parseAbsentFunctionIdentity,
@@ -30,41 +32,6 @@
     parseFunctionCreateReceipt,
     parseFunctionDeleteReceipt,
   } from "$lib/edge-function-mutation-receipts";
-
-  interface EdgeFunction extends BaseRecord {
-    id: string;
-    slug: string;
-    name: string;
-    status: string;
-    version: number;
-    activation_id: string;
-    verify_jwt: boolean;
-    created_at: string;
-    updated_at: string;
-  }
-
-  interface EdgeFunctionVersion {
-    version: string;
-    is_active: boolean;
-    created_at: string;
-    updated_at: string;
-    bundle_path: string | null;
-    source_path: string | null;
-    source_dir_path: string | null;
-    has_bundle: boolean;
-    has_source: boolean;
-    has_source_dir: boolean;
-  }
-
-  interface EdgeFunctionVersionDetail extends EdgeFunctionVersion {
-    bundle_code: string | null;
-    source_code: string | null;
-  }
-
-  interface VerifyJwtRequest {
-    slug: string;
-    verifyJwt: boolean;
-  }
 
   const projectRef = $derived(page.params.ref);
 
@@ -82,33 +49,9 @@
   let selectedFunction = $state<EdgeFunction | null>(null);
   let drawerOpen = $state(false);
   let jwtUpdatingSlug = $state<string | null>(null);
+  let confirmDeleteSlug = $state<string | null>(null);
   let functionTasks = $state<FunctionTaskRecord[]>([]);
-  let taskDetails = $state<Record<string, {
-    id: string;
-    status: string;
-    error?: string | null;
-    latest_logs?: Array<{
-      timestamp: string;
-      stream: "stdout" | "stderr";
-      level: string;
-      message: string;
-    }>;
-    attempts?: Array<{
-      attempt_no: number;
-      status: string;
-      started_at: string;
-      completed_at?: string | null;
-      duration_ms?: number | null;
-      error?: string | null;
-      response_status?: number | null;
-      logs?: Array<{
-        timestamp: string;
-        stream: "stdout" | "stderr";
-        level: string;
-        message: string;
-      }> | null;
-    }>;
-  }>>({});
+  let taskDetails = $state<Record<string, FunctionTaskDetailSnapshot>>({});
   let tasksLoading = $state(false);
   let tasksError = $state<string | null>(null);
   let taskDetailLoadingId = $state<string | null>(null);
@@ -140,15 +83,11 @@
     { headers: { "Content-Type": "application/json" } },
   );
 }`);
-  let deploying = $state(false);
   let deployMsg = $state<string | null>(null);
 
   $effect(() => {
     functions = fetchedFunctions;
   });
-
-  const currentDrawerSlug = $derived(selectedFunction?.slug || "");
-  const selectedVersionSnapshot = $derived(selectedVersion);
 
   function functionStatusLabel(status: string) {
     return status === "ACTIVE" ? $t("Functions.status_active") : status;
@@ -167,13 +106,9 @@
     tasksLoading = true;
     tasksError = null;
     try {
-      const res = await apiClient(
-        buildFunctionTasksPath(String(projectRef), slug, 8, version),
-      );
+      const res = await apiClient(buildFunctionTasksPath(String(projectRef), slug, 8, version));
       const payload = await res.json().catch(() => []);
-      if (!res.ok) {
-        throw new Error(payload?.message || "获取函数任务失败");
-      }
+      if (!res.ok) throw new Error(payload?.message || "获取函数任务失败");
       functionTasks = Array.isArray(payload) ? payload : [];
     } catch (error) {
       functionTasks = [];
@@ -187,20 +122,13 @@
     functionLogsLoading = true;
     functionLogsError = null;
     try {
-      const query = new URLSearchParams({
-        limit: String(limit),
-      });
-      if (version) {
-        query.set("version", version);
-      }
+      const queryParams = new URLSearchParams({ limit: String(limit) });
+      if (version) queryParams.set("version", version);
       const res = await apiClient(
-        `/v1/projects/${projectRef}/functions/${encodeURIComponent(slug)}/logs?${query.toString()}`,
+        `/v1/projects/${projectRef}/functions/${encodeURIComponent(slug)}/logs?${queryParams.toString()}`,
       );
       const payload = await res.json().catch(() => ({ logs: [] }));
-      if (!res.ok) {
-        throw new Error(payload?.message || "获取函数日志失败");
-      }
-
+      if (!res.ok) throw new Error(payload?.message || "获取函数日志失败");
       functionRuntimeLogs = Array.isArray(payload?.logs) ? payload.logs : [];
     } catch (error) {
       functionRuntimeLogs = [];
@@ -216,9 +144,7 @@
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/functions/${encodeURIComponent(slug)}/versions`);
       const payload = await res.json().catch(() => []);
-      if (!res.ok) {
-        throw new Error(payload?.message || "获取函数版本失败");
-      }
+      if (!res.ok) throw new Error(payload?.message || "获取函数版本失败");
       functionVersions = Array.isArray(payload) ? payload : [];
     } catch (error) {
       functionVersions = [];
@@ -232,11 +158,7 @@
     versionDetailLoading = version;
     versionDetailError = null;
     try {
-      const res = await requestImmutableFunctionVersion(apiClient, {
-        projectRef,
-        slug,
-        version,
-      });
+      const res = await requestImmutableFunctionVersion(apiClient, { projectRef, slug, version });
       if (res === null) {
         selectedVersion = null;
         selectedVersionKey = null;
@@ -244,9 +166,7 @@
         return;
       }
       const payload = await res.json().catch(() => null);
-      if (!res.ok) {
-        throw new Error(payload?.message || "获取函数版本详情失败");
-      }
+      if (!res.ok) throw new Error(payload?.message || "获取函数版本详情失败");
       selectedVersion = payload;
       selectedVersionKey = version;
       await Promise.all([
@@ -291,9 +211,7 @@
         }),
       });
       const payload = await res.json().catch(() => null);
-      if (!res.ok) {
-        throw new Error(payload?.message || "切换函数版本失败");
-      }
+      if (!res.ok) throw new Error(payload?.message || "切换函数版本失败");
       const receipt = parseFunctionActivationReceipt(payload, {
         projectRef: functionProjectRef,
         slug,
@@ -328,14 +246,8 @@
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/tasks/${encodeURIComponent(taskId)}`);
       const payload = await res.json().catch(() => null);
-      if (!res.ok) {
-        throw new Error(payload?.message || "获取任务详情失败");
-      }
-
-      taskDetails = {
-        ...taskDetails,
-        [taskId]: payload,
-      };
+      if (!res.ok) throw new Error(payload?.message || "获取任务详情失败");
+      taskDetails = { ...taskDetails, [taskId]: payload };
     } catch (error) {
       taskDetailError = error instanceof Error ? error.message : "获取任务详情失败";
     } finally {
@@ -429,18 +341,18 @@
       showCreate = false;
       newSlug = "";
       query.refetch();
-      setTimeout(() => deployMsg = null, 4000);
+      setTimeout(() => (deployMsg = null), 4000);
     },
     onError: (err: unknown) => {
       deployMsg = `❌ 部署失败: ${(err instanceof Error ? err.message : String(err))}`;
-      setTimeout(() => deployMsg = null, 4000);
-    }
+      setTimeout(() => (deployMsg = null), 4000);
+    },
   }));
 
   function deployFunction() {
     if (!newSlug.trim()) {
       deployMsg = "❌ 请输入函数名称（slug）";
-      setTimeout(() => deployMsg = null, 3000);
+      setTimeout(() => (deployMsg = null), 3000);
       return;
     }
     deployMsg = null;
@@ -467,19 +379,16 @@
       return { slug };
     },
     onSuccess: (data) => {
+      confirmDeleteSlug = null;
       deployMsg = `函数 "${data.slug}" 已删除`;
-      setTimeout(() => deployMsg = null, 3000);
+      setTimeout(() => (deployMsg = null), 3000);
       query.refetch();
     },
     onError: () => {
+      confirmDeleteSlug = null;
       toast.error("无法删除函数");
-    }
+    },
   }));
-
-  function deleteFunction(slug: string) {
-    if (!confirm(`确定删除 Edge Function "${slug}"？此操作不可恢复。`)) return;
-    deleteMutation.mutate(slug);
-  }
 
   const verifyJwtMutation = createMutation(() => ({
     mutationFn: async ({ slug, verifyJwt }: VerifyJwtRequest) => {
@@ -626,9 +535,38 @@
                 <span class="inline-flex items-center gap-1"><Clock size={12} />{new Date(fn.created_at).toLocaleDateString()}</span>
               </Table.Cell>
               <Table.Cell class="text-right">
-                <Button variant="ghost" size="icon-sm" type="button" onclick={() => deleteFunction(fn.slug)} disabled={deleteMutation.isPending} title={$t("Common.delete") || "Delete"}>
-                  <Trash2 size={14} class="text-destructive" />
-                </Button>
+                {#if confirmDeleteSlug === fn.slug}
+                  <div class="inline-flex items-center gap-1">
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      type="button"
+                      disabled={deleteMutation.isPending}
+                      onclick={() => deleteMutation.mutate(fn.slug)}
+                    >
+                      {$t("Common.delete")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      onclick={() => { confirmDeleteSlug = null; }}
+                    >
+                      {$t("Functions.cancel")}
+                    </Button>
+                  </div>
+                {:else}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    type="button"
+                    onclick={() => { confirmDeleteSlug = fn.slug; }}
+                    disabled={deleteMutation.isPending}
+                    title={$t("Common.delete") || "Delete"}
+                  >
+                    <Trash2 size={14} class="text-destructive" />
+                  </Button>
+                {/if}
               </Table.Cell>
             </Table.Row>
           {/each}
@@ -639,156 +577,37 @@
 </div>
 
 {#if selectedFunction}
-  <Drawer bind:open={drawerOpen} placement="right" width="48rem" footer={false} onCancel={closeFunctionDrawer}>
-    {#snippet title()}
-      <div>
-        <div class="font-mono text-base font-semibold">{selectedFunction?.slug}</div>
-        <p class="mt-0.5 text-xs font-normal text-muted-foreground">版本切换、调用示例、关联后台任务与原始运行日志</p>
-      </div>
-    {/snippet}
-
-    <div class="space-y-5">
-      <div class="grid gap-3 md:grid-cols-3">
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.status")}</div>
-          <div title={selectedFunction.status} class="mt-1 text-sm font-semibold">{functionStatusLabel(selectedFunction.status)}</div>
-        </div>
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.version")}</div>
-          <div class="mt-1 text-sm font-semibold">v{selectedFunction.version}</div>
-        </div>
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.jwt_verification")}</div>
-          <div class="mt-1 text-sm font-semibold">{selectedFunction.verify_jwt ? $t("Functions.enabled") : $t("Functions.disabled")}</div>
-        </div>
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.endpoint")}</div>
-          <div class="mt-1 break-all font-mono text-xs">/functions/v1/{selectedFunction?.slug}</div>
-        </div>
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.last_deploy")}</div>
-          <div class="mt-1 text-sm font-semibold">{dayjs(selectedFunction.updated_at).format("YYYY-MM-DD HH:mm:ss")}</div>
-        </div>
-        <div class="rounded-lg border bg-muted/20 p-3">
-          <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Functions.created_at")}</div>
-          <div class="mt-1 text-sm font-semibold">{dayjs(selectedFunction.created_at).format("YYYY-MM-DD HH:mm:ss")}</div>
-        </div>
-      </div>
-
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-semibold flex items-center gap-2">
-              <GitBranch size={15} class="text-primary" />
-              函数版本管理
-            </div>
-            <p class="text-xs text-muted-foreground mt-1">查看历史版本、检查源码/编译产物，并将当前激活版本切换到任意历史版本。</p>
-          </div>
-          <div class="text-[11px] text-muted-foreground">
-            {$t("Functions.active_version", { values: { version: selectedFunction.version } })}
-          </div>
-        </div>
-
-        {#if versionsLoading}
-          <div class="rounded-xl border border-border/50 bg-muted/20 py-10 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-            <Loader2 size={24} class="animate-spin" />
-            <p class="text-xs font-mono uppercase tracking-[0.16em]">正在加载函数版本...</p>
-          </div>
-        {:else if versionsError}
-          <div class="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-700">
-            {versionsError}
-          </div>
-        {:else}
-          <div class="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
-            <div class="space-y-3">
-              {#if functionVersions.length === 0}
-                <div class="rounded-xl border border-border/50 bg-muted/20 py-8 text-center text-sm text-muted-foreground">
-                  暂时没有可用的版本快照。
-                </div>
-              {:else}
-                {#each functionVersions as versionRecord}
-                  <div class={`rounded-xl border p-4 space-y-3 transition-colors ${
-                    versionRecord.is_active
-                      ? "border-primary/30 bg-primary/5"
-                      : "border-border/50 bg-muted/20"
-                  }`}>
-                    <div class="flex items-start justify-between gap-3">
-                      <div class="space-y-1">
-                        <div class="flex items-center gap-2 flex-wrap">
-                          <span class="font-mono font-semibold text-sm">v{versionRecord.version}</span>
-                          {#if versionRecord.is_active}
-                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary">{$t("Functions.status_active")}</span>
-                          {/if}
-                        </div>
-                        <div class="text-[11px] text-muted-foreground">
-                          {dayjs(versionRecord.updated_at).format("YYYY-MM-DD HH:mm:ss")}
-                        </div>
-                      </div>
-                      <div class="flex items-center gap-2">
-                        <button
-                          onclick={() => loadVersionDetail(currentDrawerSlug, versionRecord.version)}
-                          disabled={versionRecord.version === "0"}
-                          title={versionRecord.version === "0" ? "兼容版本 v0 不提供不可变版本详情" : "查看版本详情"}
-                          class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors disabled:opacity-50"
-                        >
-                          <Bug size={13} />
-                          查看详情
-                        </button>
-                        <button
-                          onclick={() => activateFunctionVersion(currentDrawerSlug, versionRecord.version)}
-                          disabled={versionRecord.version === "0" || versionRecord.is_active || versionSwitching === versionRecord.version}
-                          title={versionRecord.version === "0" ? "兼容版本 v0 仅供服务内部恢复" : "切换到此版本"}
-                          class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold hover:bg-muted/40 transition-colors disabled:opacity-50"
-                        >
-                          {#if versionSwitching === versionRecord.version}
-                            <Loader2 size={13} class="animate-spin" />
-                          {:else}
-                            <RotateCcw size={13} />
-                          {/if}
-                          切换到此版本
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                      <span class="px-2 py-1 rounded-md border bg-background/70">bundle: {versionRecord.has_bundle ? "yes" : "no"}</span>
-                      <span class="px-2 py-1 rounded-md border bg-background/70">source: {versionRecord.has_source ? "yes" : "no"}</span>
-                      <span class="px-2 py-1 rounded-md border bg-background/70">source dir: {versionRecord.has_source_dir ? "yes" : "no"}</span>
-                    </div>
-                  </div>
-                {/each}
-              {/if}
-            </div>
-
-            <FunctionVersionInspector
-              selectedVersion={selectedVersionSnapshot}
-              {versionDetailLoading}
-              {versionDetailError}
-              onCopy={(content, label) => void copySnippet(content, label)}
-            />
-          </div>
-        {/if}
-
-      <FunctionDrawerObservability
-        {projectRef}
-        slug={currentDrawerSlug}
-        {selectedVersionKey}
-        {functionTasks}
-        {tasksLoading}
-        {tasksError}
-        {expandedTaskId}
-        {taskDetailLoadingId}
-        {taskDetailError}
-        {taskDetails}
-        onToggleTask={(taskId) => void toggleExpandedTask(taskId)}
-        {functionRuntimeLogs}
-        {functionLogsLoading}
-        {functionLogsError}
-        bind:runtimeSeverityFilter
-        bind:runtimeLogSearch
-        {runtimeLogLimit}
-        onLoadMoreLogs={() => selectedFunction && void loadFunctionRuntimeLogs(selectedFunction.slug, runtimeLogLimit + 20, selectedVersionKey)}
-        onCopy={(content, label) => void copySnippet(content, label)}
-      />
-    </div>
-  </Drawer>
+  <FunctionDetailDrawer
+    bind:open={drawerOpen}
+    {projectRef}
+    {selectedFunction}
+    {functionVersions}
+    {versionsLoading}
+    {versionsError}
+    {selectedVersion}
+    {selectedVersionKey}
+    {versionDetailLoading}
+    {versionDetailError}
+    {versionSwitching}
+    {functionTasks}
+    {tasksLoading}
+    {tasksError}
+    {expandedTaskId}
+    {taskDetailLoadingId}
+    {taskDetailError}
+    {taskDetails}
+    {functionRuntimeLogs}
+    {functionLogsLoading}
+    {functionLogsError}
+    bind:runtimeSeverityFilter
+    bind:runtimeLogSearch
+    {runtimeLogLimit}
+    {functionStatusLabel}
+    onClose={closeFunctionDrawer}
+    onLoadVersionDetail={(slug, version) => void loadVersionDetail(slug, version)}
+    onActivateVersion={(slug, version) => void activateFunctionVersion(slug, version)}
+    onToggleTask={(taskId) => void toggleExpandedTask(taskId)}
+    onLoadMoreLogs={() => selectedFunction && void loadFunctionRuntimeLogs(selectedFunction.slug, runtimeLogLimit + 20, selectedVersionKey)}
+    onCopy={(content, label) => void copySnippet(content, label)}
+  />
 {/if}

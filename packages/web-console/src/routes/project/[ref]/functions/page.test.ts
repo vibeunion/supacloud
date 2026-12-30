@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-const source = readFileSync(new URL("./+page.svelte", import.meta.url), "utf8");
+const source = [
+  readFileSync(new URL("./+page.svelte", import.meta.url), "utf8"),
+  readFileSync(new URL("./FunctionDetailDrawer.svelte", import.meta.url), "utf8"),
+  readFileSync(new URL("./function-types.ts", import.meta.url), "utf8"),
+].join("\n");
 
 describe("edge function JWT toggle", () => {
   test("renders the confirmed server state without mutating query records", () => {
