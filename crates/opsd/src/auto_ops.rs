@@ -59,10 +59,7 @@ pub trait PreviewCleanupPort: Send + Sync {
 pub struct NoopPreviewCleanup;
 
 impl PreviewCleanupPort for NoopPreviewCleanup {
-    fn list_expired_previews(&self, _now_ms: u64) -> Vec<PreviewEnvironmentLease> {
-        Vec::new()
-    }
-
+    fn list_expired_previews(&self, _now_ms: u64) -> Vec<PreviewEnvironmentLease>;
     fn execute_ordered_reap(&self, _preview: &PreviewEnvironmentLease) -> Result<(), String> {
         Ok(())
     }
@@ -515,6 +512,9 @@ impl PlannedDowntimeCutoverEngine {
                     active_function_release_id: fn_auth.map(|a| a.mutation_id),
                     active_frontend_release_id: web_auth.map(|w| w.release_id),
                     ai_gateway_config: None,
+                    api_hosts: previous
+                        .map(|tenant| tenant.api_hosts.clone())
+                        .unwrap_or_default(),
                 },
             );
         }

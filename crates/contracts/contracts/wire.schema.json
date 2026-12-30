@@ -113,6 +113,12 @@
               ]
             },
             "aiGatewayConfig": true,
+            "apiHosts": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "backgroundRoutes": {
               "additionalProperties": {
                 "items": {

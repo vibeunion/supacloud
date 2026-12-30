@@ -90,6 +90,8 @@ pub struct TenantDataPlaneProjection {
     pub active_frontend_release_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_gateway_config: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

@@ -241,6 +241,7 @@ mod tests {
                 active_function_release_id: None,
                 active_frontend_release_id: None,
                 ai_gateway_config: None,
+                api_hosts: Vec::new(),
             },
         );
         let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T03:00:00.000Z", false, tenants);
