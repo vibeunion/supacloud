@@ -697,12 +697,17 @@ fn compile_rest_query(
     };
     let Some(q) = query else { return Ok(out) };
 
+    let mut seen_select = false;
+    let mut seen_on_conflict = false;
     for (k_cow, v_cow) in url::form_urlencoded::parse(q.as_bytes()) {
         let k = k_cow.as_ref();
         let v = v_cow.as_ref();
         match k {
             "select" => {
-                out.select_expr = compile_select_list(v, schema, table, valid_cols, catalog)?;
+                if !seen_select {
+                    seen_select = true;
+                    out.select_expr = compile_select_list(v, schema, table, valid_cols, catalog)?;
+                }
             }
             "order" => out.order_sql = compile_order_clause(v, valid_cols)?,
             "limit" => {
@@ -712,15 +717,18 @@ fn compile_rest_query(
                 out.offset = Some(v.parse().map_err(|_| format!("invalid offset '{v}'"))?);
             }
             "on_conflict" => {
-                let mut cols = Vec::new();
-                for c in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    if !valid_cols.contains(c) {
-                        return Err(format!("unknown on_conflict column '{c}'"));
+                if !seen_on_conflict {
+                    seen_on_conflict = true;
+                    let mut cols = Vec::new();
+                    for c in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if !valid_cols.contains(c) {
+                            return Err(format!("unknown on_conflict column '{c}'"));
+                        }
+                        cols.push(c.to_owned());
                     }
-                    cols.push(c.to_owned());
-                }
-                if !cols.is_empty() {
-                    out.on_conflict = Some(cols);
+                    if !cols.is_empty() {
+                        out.on_conflict = Some(cols);
+                    }
                 }
             }
             "columns" | "apikey" => {}
@@ -770,6 +778,80 @@ fn wants_single_object(headers: &HeaderMap) -> bool {
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.contains("application/vnd.pgrst.object+json"))
+}
+
+fn validate_postrust_v6_body_content_type(headers: &HeaderMap, is_rpc: bool) -> Result<(), String> {
+    let Some(ct_val) = headers.get(axum::http::header::CONTENT_TYPE) else {
+        return Ok(());
+    };
+    let ct_str = ct_val
+        .to_str()
+        .map_err(|_| "Invalid Content-Type header".to_owned())?;
+    let first = ct_str.split(',').next().unwrap_or(ct_str).trim();
+    let (raw_name, raw_params) = first.split_at(first.find(';').unwrap_or(first.len()));
+    let base = raw_name.trim().to_ascii_lowercase();
+    let strip_nulls = raw_params
+        .split(';')
+        .map(str::trim)
+        .any(|p| p.eq_ignore_ascii_case("nulls=stripped"));
+    let acceptable = match base.as_str() {
+        "application/json" | "application/x-www-form-urlencoded" | "text/csv" => true,
+        s if s.starts_with("application/vnd.pgrst.array") => !strip_nulls,
+        "application/octet-stream" | "text/plain" | "text/xml" => is_rpc,
+        _ => false,
+    };
+    if acceptable {
+        Ok(())
+    } else {
+        Err(format!("Content-Type not acceptable: {base}"))
+    }
+}
+
+fn is_postgrest_filter_value(val: &str) -> bool {
+    const OPS: &[&str] = &[
+        "eq.", "neq.", "gt.", "gte.", "lt.", "lte.", "like.", "ilike.", "is.", "in.", "cs.", "cd.",
+        "ov.", "not.", "fts.", "plfts.", "phfts.", "wfts.",
+    ];
+    OPS.iter().any(|op| val.starts_with(op))
+}
+
+fn extract_rpc_args(
+    method: &Method,
+    query: Option<&str>,
+    raw_bytes: &[u8],
+) -> Result<Value, String> {
+    if matches!(method, &Method::GET | &Method::HEAD) {
+        let mut map = serde_json::Map::new();
+        if let Some(q) = query {
+            for (k_cow, v_cow) in url::form_urlencoded::parse(q.as_bytes()) {
+                let k = k_cow.as_ref();
+                let v = v_cow.as_ref();
+                if matches!(
+                    k,
+                    "apikey" | "select" | "order" | "limit" | "offset" | "columns" | "and" | "or"
+                ) || is_postgrest_filter_value(v)
+                {
+                    continue;
+                }
+                map.insert(k.to_owned(), Value::String(v.to_owned()));
+            }
+        }
+        return Ok(Value::Object(map));
+    }
+    if raw_bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(raw_bytes).map_err(|_| "Empty or invalid json".to_owned())
+}
+
+fn postrust_invalid_body_response(msg: &str) -> Response {
+    with_cors(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "code": "PGRST102", "message": msg })),
+        )
+            .into_response(),
+    )
 }
 
 fn postrust_path_blocked_response() -> Response {
@@ -939,6 +1021,14 @@ async fn handle_rpc(
     if parts.method == Method::OPTIONS {
         return with_cors(StatusCode::NO_CONTENT.into_response());
     }
+    if !matches!(parts.method, Method::GET | Method::HEAD | Method::POST) {
+        return with_cors(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+    if parts.method == Method::POST {
+        if let Err(msg) = validate_postrust_v6_body_content_type(&parts.headers, true) {
+            return postrust_invalid_body_response(&msg);
+        }
+    }
     if !fn_name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -983,13 +1073,16 @@ async fn handle_rpc(
         );
     }
 
-    let raw_bytes = axum::body::to_bytes(body, 16 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
-    let args_val: Value = if raw_bytes.is_empty() {
-        json!({})
+    let raw_bytes = if parts.method == Method::POST {
+        axum::body::to_bytes(body, 16 * 1024 * 1024)
+            .await
+            .unwrap_or_default()
     } else {
-        serde_json::from_slice(&raw_bytes).unwrap_or_else(|_| json!({}))
+        Bytes::new()
+    };
+    let args_val = match extract_rpc_args(&parts.method, parts.uri.query(), &raw_bytes) {
+        Ok(v) => v,
+        Err(msg) => return postrust_invalid_body_response(&msg),
     };
 
     let Ok(mut conn) = state.pool.get().await else {
@@ -1060,11 +1153,16 @@ async fn handle_rpc(
             if tx.commit().await.is_err() {
                 return with_cors(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
+            let out_body = if parts.method == Method::HEAD {
+                String::new()
+            } else {
+                payload
+            };
             with_cors(
                 (
                     StatusCode::OK,
                     [("content-type", "application/json; charset=utf-8")],
-                    payload,
+                    out_body,
                 )
                     .into_response(),
             )
@@ -1098,6 +1196,11 @@ async fn handle_table(
 
     if method == Method::OPTIONS {
         return with_cors(StatusCode::NO_CONTENT.into_response());
+    }
+    if matches!(method, Method::POST | Method::PATCH | Method::PUT) {
+        if let Err(msg) = validate_postrust_v6_body_content_type(&headers, false) {
+            return postrust_invalid_body_response(&msg);
+        }
     }
 
     let cred = match verify_rest_principal(&headers, uri.query(), &state.secrets) {
@@ -1643,5 +1746,63 @@ mod tests {
             q.where_clauses[6],
             "(\"qty\" < ($8::text)::integer OR \"qty\" >= ($9::text)::integer)"
         );
+    }
+
+    #[test]
+    fn postrust_v6_first_duplicate_param_body_media_types_and_get_rpc_args_parity() {
+        let mut catalog = RestCatalogCache::default();
+        let cols: BTreeSet<String> = ["id", "qty", "label"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        catalog
+            .tables
+            .insert(("public".to_owned(), "orders".to_owned()), cols.clone());
+
+        let q = compile_rest_query(
+            Some("select=id&select=qty&on_conflict=id&on_conflict=label"),
+            "public",
+            "orders",
+            &cols,
+            &catalog,
+        )
+        .expect("duplicate query parameters take first value");
+        assert_eq!(q.select_expr, "\"orders\".\"id\"");
+        assert_eq!(q.on_conflict, Some(vec!["id".to_owned()]));
+
+        let mut headers = HeaderMap::new();
+        assert!(validate_postrust_v6_body_content_type(&headers, false).is_ok());
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        assert!(validate_postrust_v6_body_content_type(&headers, false).is_ok());
+        for raw_ct in ["text/plain", "text/xml", "application/octet-stream"] {
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static(raw_ct),
+            );
+            assert!(validate_postrust_v6_body_content_type(&headers, false).is_err());
+            assert!(validate_postrust_v6_body_content_type(&headers, true).is_ok());
+        }
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/vnd.unknown+json"),
+        );
+        assert!(validate_postrust_v6_body_content_type(&headers, false).is_err());
+        assert!(validate_postrust_v6_body_content_type(&headers, true).is_err());
+
+        let get_args = extract_rpc_args(
+            &Method::GET,
+            Some("p_issuer=https%3A%2F%2Fauth.local&p_subject=u1&select=*&id=eq.1"),
+            br#"{"p_subject":"ignored_from_body"}"#,
+        )
+        .expect("GET /rpc reads query string and ignores body");
+        assert_eq!(get_args["p_issuer"], "https://auth.local");
+        assert_eq!(get_args["p_subject"], "u1");
+        assert!(get_args.get("select").is_none());
+        assert!(get_args.get("id").is_none());
+
+        assert!(extract_rpc_args(&Method::POST, None, b"{bad json").is_err());
     }
 }

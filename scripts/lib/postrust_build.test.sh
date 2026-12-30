@@ -41,6 +41,8 @@ fi
 grep -Fq "$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256" "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'RUSTUP_TOOLCHAIN: "1.98.1"' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
+grep -Fq '"scripts/lib/postrust_pin.sh"' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
+grep -Fq 'Verify built layer digests match scripts/lib/postrust_pin.sh' "${SCRIPT_DIR}/../../.github/workflows/postrust-temporary-fixes.yml"
 grep -Fq 'install Rust 1.98.1' "$temp_build_script"
 grep -Fq 'postrust-v6.0.0-graphql-type-names.patch' "$temp_build_script"
 grep -Fq 'SUPACLOUD_POSTRUST_RUSTC_VERSION="1.98.1"' "${SCRIPT_DIR}/postrust_pin.sh"

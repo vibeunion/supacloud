@@ -8,14 +8,22 @@ name: Postrust Temporary Fixes
 # match scripts/lib/postrust_pin.sh.
 on:
   workflow_dispatch:
+    inputs:
+      verify_pin:
+        description: "Verify built layer and binary SHA-256 against scripts/lib/postrust_pin.sh (disable only when bootstrapping a new pin)"
+        required: false
+        default: true
+        type: boolean
   push:
     branches: [main]
     paths:
+      - "scripts/lib/postrust_pin.sh"
       - "scripts/build_postrust_temporary_fixes.sh"
       - "docs/patches/postrust-v6.0.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
   pull_request:
     paths:
+      - "scripts/lib/postrust_pin.sh"
       - "scripts/build_postrust_temporary_fixes.sh"
       - "docs/patches/postrust-v6.0.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
@@ -63,6 +71,24 @@ jobs:
       - name: Verify the published checksums
         working-directory: dist/postrust-v6.0.0-supacloud.1
         run: sha256sum -c SHA256SUMS
+
+      - name: Verify built layer digests match scripts/lib/postrust_pin.sh
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_pin != false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/postrust_pin.sh
+          [[ "$RELEASE_TAG" == "$SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG" ]]
+          pinned_version="$SUPACLOUD_POSTRUST_TEMPORARY_VERSION"
+          pinned_asset="$SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME"
+          pinned_layer="$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256"
+          pinned_binary="$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256"
+          source "dist/${RELEASE_TAG}/postrust-pin.env"
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" == "$pinned_version" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG" == "$RELEASE_TAG" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME" == "$pinned_asset" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256" == "$pinned_layer" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" == "$pinned_binary" ]]
 
       - name: Upload built layer artifact
         uses: actions/upload-artifact@v7
