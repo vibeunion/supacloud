@@ -788,7 +788,7 @@ impl Plugin for SupacloudCompatPlugin {
                 .and_then(|v| v.to_str().ok())
                 .map(str::trim)
             {
-                if apikey_raw.starts_with("eyJ") && !OPAQUE_KEY_RE.is_match(apikey_raw) {
+                if apikey_raw.starts_with("eyJ") && !is_opaque_api_key(apikey_raw) {
                     let observed_ref = canonical_ref.or(legacy_ref).unwrap_or("_unscoped_");
                     supacloud_contracts::record_deprecated_contract_signal(
                         observed_ref,

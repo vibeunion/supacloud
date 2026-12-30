@@ -23,7 +23,7 @@ use supacloud_contracts::{
     CURRENT_EDGE_RUNTIME_COMPAT_EPOCH, MIN_EDGE_RUNTIME_COMPAT_EPOCH, PLATFORM_CUTOVER_PLAN_SCHEMA,
     PLATFORM_CUTOVER_RECEIPT_SCHEMA, PLATFORM_LEGACY_KEY_RETIREMENT_RECEIPT_SCHEMA,
 };
-use supacloud_meta_db::AuditEvent;
+use supacloud_meta_db::AuditEventRecord;
 use supacloud_runtime_core::security::format_iso8601_utc_ms;
 use uuid::Uuid;
 
@@ -192,10 +192,11 @@ async fn inspect_live_tenant_catalog_gucs(
         return Vec::new();
     };
     parsed.set_path(&format!("/{db_name}"));
-    let Ok(pool) = state.tenant_pools.get_or_create(project_ref, parsed.as_str()) else {
-        return Vec::new();
-    };
-    let Ok(client) = pool.get().await else {
+    let Ok(client) = state
+        .tenant_pools
+        .checkout(project_ref, parsed.as_str(), parsed.as_str())
+        .await
+    else {
         return Vec::new();
     };
     let sql = r#"
@@ -532,12 +533,18 @@ pub async fn apply_platform_cutover(
 
     state
         .audit
-        .record(AuditEvent {
-            actor: format!("{principal:?}"),
-            action: "platform.cutover.apply".to_owned(),
+        .record_event(AuditEventRecord {
             project_ref: None,
-            outcome: "succeeded".to_owned(),
-            detail: json!({
+            actor: format!("{principal:?}"),
+            actor_type: "operator".to_owned(),
+            action: "platform.cutover.apply".to_owned(),
+            method: "POST".to_owned(),
+            path: "/v1/platform/cutover/apply".to_owned(),
+            status: 200,
+            ip_address: None,
+            user_agent: None,
+            request_id: cutover_id.clone(),
+            metadata: json!({
                 "cutoverId": cutover_id,
                 "targetVersion": target_version,
                 "verifiedPlanSha256": current_plan.plan_sha256,
@@ -681,12 +688,18 @@ pub async fn retire_platform_legacy_api_keys(
         }
         state
             .audit
-            .record(AuditEvent {
-                actor: format!("{principal:?}"),
-                action: "platform.api_keys.retire_legacy".to_owned(),
+            .record_event(AuditEventRecord {
                 project_ref: payload.project_ref.clone(),
-                outcome: "succeeded".to_owned(),
-                detail: json!({
+                actor: format!("{principal:?}"),
+                actor_type: "operator".to_owned(),
+                action: "platform.api_keys.retire_legacy".to_owned(),
+                method: "POST".to_owned(),
+                path: "/v1/platform/api-keys/retire-legacy".to_owned(),
+                status: 200,
+                ip_address: None,
+                user_agent: None,
+                request_id: Uuid::new_v4().to_string(),
+                metadata: json!({
                     "retiredCount": retired_count,
                     "windowHours": window_hours,
                     "forced": payload.force,

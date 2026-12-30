@@ -150,7 +150,7 @@ impl PlatformCutoverPlan {
             "blockedProjects": self.blocked_projects,
             "tenants": self.tenants,
         });
-        let normalized = canonicalize_json(&canonical_payload, 0)?;
+        let normalized = canonicalize_json(&canonical_payload);
         stable_sha256(&normalized)
     }
 }
@@ -391,22 +391,18 @@ pub fn render_compat_telemetry_prometheus() -> String {
 /// Parses and validates a `PlatformCutoverPlan` JSON value.
 pub fn parse_platform_cutover_plan(raw: Value) -> Result<PlatformCutoverPlan, ContractError> {
     let plan: PlatformCutoverPlan =
-        serde_json::from_value(raw).map_err(|e| ContractError::Schema(e.to_string()))?;
+        serde_json::from_value(raw).map_err(|e| ContractError::Validation(e.to_string()))?;
     if plan.schema != PLATFORM_CUTOVER_PLAN_SCHEMA {
-        return Err(ContractError::InvalidField {
-            field: "schema",
-            reason: format!("expected '{PLATFORM_CUTOVER_PLAN_SCHEMA}'"),
-        });
+        return Err(ContractError::Validation(format!(
+            "invalid field 'schema': expected '{PLATFORM_CUTOVER_PLAN_SCHEMA}'"
+        )));
     }
     let expected_sha = plan.compute_plan_sha256()?;
     if plan.plan_sha256 != expected_sha {
-        return Err(ContractError::InvalidField {
-            field: "planSha256",
-            reason: format!(
-                "planSha256 mismatch: expected '{expected_sha}', got '{}'",
-                plan.plan_sha256
-            ),
-        });
+        return Err(ContractError::Validation(format!(
+            "invalid field 'planSha256': planSha256 mismatch: expected '{expected_sha}', got '{}'",
+            plan.plan_sha256
+        )));
     }
     Ok(plan)
 }
