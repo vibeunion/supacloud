@@ -1,5 +1,5 @@
 use crate::gateway::{current_epoch_ms, registered_api_key, SnapshotRegistry};
-use crate::server::resolve_project_ref_header;
+use crate::server::resolve_project_ref_with_snapshots;
 use axum::http::{header::AUTHORIZATION, HeaderMap, HeaderValue, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -41,7 +41,8 @@ impl AuthAdmin {
         snapshots: &SnapshotRegistry,
         headers: &mut HeaderMap,
     ) -> Result<u16, StatusCode> {
-        let project = resolve_project_ref_header(headers).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let project = resolve_project_ref_with_snapshots(snapshots, headers)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
         let tenant = snapshots
             .resolve_active_tenant(&project)
             .map_err(|_| StatusCode::UNAUTHORIZED)?;

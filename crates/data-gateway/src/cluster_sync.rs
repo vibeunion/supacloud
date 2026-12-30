@@ -304,6 +304,7 @@ mod tests {
                 active_function_release_id: None,
                 active_frontend_release_id: None,
                 ai_gateway_config: None,
+                api_hosts: Vec::new(),
             },
         );
         let mut next_snap = DataPlaneSnapshot::unsigned(2, "2026-12-30T01:00:00Z", false, tenants);
@@ -366,6 +367,7 @@ mod tests {
                 active_function_release_id: None,
                 active_frontend_release_id: None,
                 ai_gateway_config: None,
+                api_hosts: Vec::new(),
             },
         );
         let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-30T00:00:00Z", false, tenants);

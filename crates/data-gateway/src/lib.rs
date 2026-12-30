@@ -455,6 +455,7 @@ mod tests {
             active_function_release_id: None,
             active_frontend_release_id: None,
             ai_gateway_config: None,
+            api_hosts: Vec::new(),
         };
 
         let mut tenants = BTreeMap::new();
