@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.111.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.110.0...compiler-v0.111.0) (2026-12-30)
+
+
+### Features
+
+* **platform:** complete Waves 2-5 JIT credentials, host lockout, compiler LSP, CLI &lt;2kL split & VS Code quickfixes ([#3653](https://github.com/vibeunion/supacloud/issues/3653)) ([fc48915](https://github.com/vibeunion/supacloud/commit/fc48915df0620db2a0592d1f8fb29a1408ec5ecf))
+
 ## [0.110.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.109.0...compiler-v0.110.0) (2026-12-30)
 
 
