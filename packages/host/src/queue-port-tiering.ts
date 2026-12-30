@@ -7,7 +7,7 @@ import type {
   WorkerQueueReleaseOptions,
 } from "./worker.js";
 
-export type QueueDriverKind = "pgmq" | "rabbitmq";
+export type QueueDriverKind = "pgmq" | "federated-pgmq" | "rabbitmq";
 
 /**
  * Resolves the active queue backend driver from environment variables
@@ -22,11 +22,14 @@ export function resolveQueueDriverFromEnv(
   if (!raw || raw === "pgmq" || raw === "postgres" || raw === "postgresql") {
     return "pgmq";
   }
+  if (raw === "federated-pgmq" || raw === "federated_pgmq" || raw === "pgmq-federated") {
+    return "federated-pgmq";
+  }
   if (raw === "rabbitmq" || raw === "amqp") {
     return "rabbitmq";
   }
   throw new TypeError(
-    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq" or "rabbitmq"`,
+    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq", "federated-pgmq", or "rabbitmq"`,
   );
 }
 
@@ -58,36 +61,38 @@ export type TieredQueuePortSource<
 
 export interface TieredQueuePortOptions {
   /**
-   * Active driver selector (`"pgmq"` or `"rabbitmq"`). Accepts a static string
-   * or a dynamic getter function for live control-plane / feature-flag cutover
-   * without restarting `@Job` workers. Defaults to `resolveQueueDriverFromEnv()`.
+   * Active driver selector (`"pgmq"`, `"federated-pgmq"`, or `"rabbitmq"`).
+   * Accepts a static string or a dynamic getter function for live control-plane
+   * cutover without restarting `@Job` workers. Defaults to `resolveQueueDriverFromEnv()`.
    */
   readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);
-  /** PostgreSQL PGMQ governed queue port (or lazy factory). */
+  /** Single-instance PostgreSQL PGMQ governed queue port (or lazy factory). */
   readonly pgmq?: TieredQueuePortSource;
+  /** Share-Nothing Multi-Cell Federated PostgreSQL 19 PGMQ queue pool (or lazy factory). */
+  readonly federatedPgmq?: TieredQueuePortSource;
   /** RabbitMQ governed queue port (or lazy factory). */
   readonly rabbitmq?: TieredQueuePortSource;
   /**
-   * When `true` (the default) and the active driver switches from `"pgmq"` to
-   * `"rabbitmq"`, `receive()` continues draining any residual `"pgmq"` backlog
-   * whenever `"rabbitmq"` has no immediate message, backing off for
-   * `fallbackDrainIdleCheckMs` once `"pgmq"` observes an empty queue.
+   * When `true` (the default) and the active driver cuts over from `"pgmq"` to
+   * `"federated-pgmq"` or `"rabbitmq"`, `receive()` continues draining any residual
+   * `"pgmq"` backlog whenever the primary driver has no immediate message, backing off
+   * for `fallbackDrainIdleCheckMs` once `"pgmq"` observes an empty queue.
    */
   readonly drainFallbackOnCutover?: boolean;
   /**
    * Cooldown in milliseconds before re-probing `"pgmq"` after an empty drain read
-   * while `"rabbitmq"` is active. Defaults to `5000` ms (`0..300000`).
+   * while `"federated-pgmq"` or `"rabbitmq"` is active. Defaults to `5000` ms (`0..300000`).
    */
   readonly fallbackDrainIdleCheckMs?: number;
 }
 
 export interface TieredQueuePort
   extends GovernedWorkerQueuePort<TieredWorkerQueueMessage, unknown> {
-  /** Resolves the currently active primary driver (`"pgmq"` or `"rabbitmq"`). */
+  /** Resolves the currently active primary driver (`"pgmq"`, `"federated-pgmq"`, or `"rabbitmq"`). */
   activeDriver(): Promise<QueueDriverKind>;
   /**
-   * Publishes a message to the currently active primary driver (`"pgmq"` or `"rabbitmq"`),
-   * enabling zero-code-change producer cutover alongside `@Job` consumers.
+   * Publishes a message to the currently active primary driver, enabling
+   * zero-code-change producer cutover alongside `@Job` consumers.
    */
   send(payload: unknown, delaySec?: number): Promise<unknown>;
   /** Closes any initialized underlying queue ports. */
@@ -107,30 +112,37 @@ function extractAttemptFromRawMessage(message: WorkerQueueMessage): number | und
     : undefined;
 }
 
+const DRIVER_PREFIXES: readonly QueueDriverKind[] = ["federated-pgmq", "pgmq", "rabbitmq"];
+
 function parsePrefixedMessageId(
   compositeId: string | number,
 ): InFlightRouteEntry | undefined {
   if (typeof compositeId !== "string") return undefined;
-  if (compositeId.startsWith("pgmq:")) {
-    const raw = compositeId.slice("pgmq:".length);
-    return raw.length > 0 ? { driver: "pgmq", rawId: raw } : undefined;
-  }
-  if (compositeId.startsWith("rabbitmq:")) {
-    const raw = compositeId.slice("rabbitmq:".length);
-    return raw.length > 0 ? { driver: "rabbitmq", rawId: raw } : undefined;
+  for (const driver of DRIVER_PREFIXES) {
+    const prefix = `${driver}:`;
+    if (compositeId.startsWith(prefix)) {
+      const raw = compositeId.slice(prefix.length);
+      return raw.length > 0 ? { driver, rawId: raw } : undefined;
+    }
   }
   return undefined;
 }
 
 /**
- * Wraps `"pgmq"` and `"rabbitmq"` governed queue ports behind a single
- * `GovernedWorkerQueuePort` so compiled `@Job` modules and `createGovernedQueueWorker`
- * switch smoothly between PostgreSQL PGMQ and RabbitMQ via config/env with zero
- * business code changes and collision-free in-flight backlog draining.
+ * Wraps `"pgmq"`, `"federated-pgmq"` (Share-Nothing Multi-Cell PG19 Pool), and
+ * `"rabbitmq"` governed queue ports behind a single `GovernedWorkerQueuePort` so
+ * compiled `@Job` modules and `createGovernedQueueWorker` scale horizontally via
+ * config/env with zero business code changes and collision-free backlog draining.
  */
 export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQueuePort {
-  if (!options || typeof options !== "object" || (!options.pgmq && !options.rabbitmq)) {
-    throw new TypeError("createTieredQueuePort requires at least one of pgmq or rabbitmq");
+  if (
+    !options ||
+    typeof options !== "object" ||
+    (!options.pgmq && !options.federatedPgmq && !options.rabbitmq)
+  ) {
+    throw new TypeError(
+      "createTieredQueuePort requires at least one of pgmq, federatedPgmq, or rabbitmq",
+    );
   }
   const idleCheckMs = options.fallbackDrainIdleCheckMs ?? 5_000;
   if (!Number.isSafeInteger(idleCheckMs) || idleCheckMs < 0 || idleCheckMs > 300_000) {
@@ -139,37 +151,40 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
   const drainFallback = options.drainFallbackOnCutover ?? true;
   const inFlight = new Map<string, InFlightRouteEntry>();
 
-  let pgmqPromise: Promise<TieredPublishableQueuePort> | undefined;
-  let rabbitPromise: Promise<TieredPublishableQueuePort> | undefined;
+  const portPromises = new Map<QueueDriverKind, Promise<TieredPublishableQueuePort>>();
   let nextFallbackProbeAt = 0;
 
   const resolveDriver = async (): Promise<QueueDriverKind> => {
     const raw = typeof options.driver === "function"
       ? await options.driver()
       : options.driver ?? resolveQueueDriverFromEnv();
-    if (raw !== "pgmq" && raw !== "rabbitmq") {
-      throw new TypeError(`Invalid queue driver "${String(raw)}": expected "pgmq" or "rabbitmq"`);
+    if (raw !== "pgmq" && raw !== "federated-pgmq" && raw !== "rabbitmq") {
+      throw new TypeError(
+        `Invalid queue driver "${String(raw)}": expected "pgmq", "federated-pgmq", or "rabbitmq"`,
+      );
     }
     return raw;
   };
 
+  const getSource = (driver: QueueDriverKind): TieredQueuePortSource | undefined => {
+    if (driver === "pgmq") return options.pgmq;
+    if (driver === "federated-pgmq") return options.federatedPgmq;
+    return options.rabbitmq;
+  };
+
   const getPort = async (driver: QueueDriverKind): Promise<TieredPublishableQueuePort> => {
-    if (driver === "pgmq") {
-      if (!options.pgmq) {
-        throw new Error("TIERED_QUEUE_PGMQ_UNCONFIGURED: active driver is pgmq but pgmq port was not provided");
-      }
-      pgmqPromise ??= Promise.resolve(
-        typeof options.pgmq === "function" ? options.pgmq() : options.pgmq,
+    const source = getSource(driver);
+    if (!source) {
+      throw new Error(
+        `TIERED_QUEUE_DRIVER_UNCONFIGURED: active driver is "${driver}" but its port was not provided`,
       );
-      return pgmqPromise;
     }
-    if (!options.rabbitmq) {
-      throw new Error("TIERED_QUEUE_RABBITMQ_UNCONFIGURED: active driver is rabbitmq but rabbitmq port was not provided");
+    let pending = portPromises.get(driver);
+    if (!pending) {
+      pending = Promise.resolve(typeof source === "function" ? source() : source);
+      portPromises.set(driver, pending);
     }
-    rabbitPromise ??= Promise.resolve(
-      typeof options.rabbitmq === "function" ? options.rabbitmq() : options.rabbitmq,
-    );
-    return rabbitPromise;
+    return pending;
   };
 
   const wrapLeasedMessage = (
@@ -220,24 +235,18 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
         return wrapLeasedMessage(primaryDriver, primaryMsg);
       }
 
-      const fallbackDriver: QueueDriverKind = primaryDriver === "rabbitmq" ? "pgmq" : "rabbitmq";
-      const hasFallback = fallbackDriver === "pgmq" ? Boolean(options.pgmq) : Boolean(options.rabbitmq);
-      if (!drainFallback || !hasFallback) {
-        return null;
-      }
-      // Only probe fallback if it was already initialized OR primary switched to rabbitmq with pgmq configured
-      if (fallbackDriver === "rabbitmq" && !rabbitPromise) {
+      if (!drainFallback || primaryDriver === "pgmq" || !options.pgmq) {
         return null;
       }
       const now = performance.now();
       if (now < nextFallbackProbeAt) {
         return null;
       }
-      const fallbackPort = await getPort(fallbackDriver);
+      const fallbackPort = await getPort("pgmq");
       const drainedMsg = await fallbackPort.receive(receiveOptions);
       if (drainedMsg !== null) {
         nextFallbackProbeAt = 0;
-        return wrapLeasedMessage(fallbackDriver, drainedMsg);
+        return wrapLeasedMessage("pgmq", drainedMsg);
       }
       nextFallbackProbeAt = performance.now() + idleCheckMs;
       return null;
@@ -264,11 +273,8 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
     },
     async close(): Promise<void> {
       const ports: TieredPublishableQueuePort[] = [];
-      if (pgmqPromise) {
-        try { ports.push(await pgmqPromise); } catch { /* ignore failed lazy init */ }
-      }
-      if (rabbitPromise) {
-        try { ports.push(await rabbitPromise); } catch { /* ignore failed lazy init */ }
+      for (const promise of portPromises.values()) {
+        try { ports.push(await promise); } catch { /* ignore failed lazy init */ }
       }
       await Promise.all(
         ports.map((p) => (typeof p.close === "function" ? Promise.resolve(p.close()) : Promise.resolve())),

@@ -1,0 +1,17 @@
+## SupaCloud Control-BFF Multi-Tenant HTTP Auth & Topic ACL Integration
+## Caches authenticated TCP sessions (`X-Cache: -1`) and enforces `tenants/{project_ref}/#`.
+
+http_timeout = "5s"
+deny_if_error = true
+
+[http_auth_req]
+url = "http://management-api:9090/internal/v1/rmqtt/auth"
+method = "POST"
+headers = { content-type = "application/json" }
+params = { clientid = "%c", username = "%u", password = "%P", ipaddr = "%a" }
+
+[http_acl_req]
+url = "http://management-api:9090/internal/v1/rmqtt/acl"
+method = "POST"
+headers = { content-type = "application/json" }
+params = { access = "%A", username = "%u", clientid = "%c", ipaddr = "%a", topic = "%t" }

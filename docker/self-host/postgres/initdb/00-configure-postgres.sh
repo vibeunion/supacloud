@@ -69,6 +69,11 @@ ALTER SYSTEM SET max_replication_slots = '10';
 ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'wal2json';
 ALTER SYSTEM SET track_io_timing = 'on';
 ALTER SYSTEM SET log_min_duration_statement = '1000';
+-- High-throughput PGMQ dead-tuple reclamation defaults (paired with per-queue scale_factor = 0.01)
+ALTER SYSTEM SET autovacuum_naptime = '5s';
+ALTER SYSTEM SET autovacuum_max_workers = '6';
+ALTER SYSTEM SET autovacuum_vacuum_cost_limit = '2000';
+ALTER SYSTEM SET autovacuum_vacuum_cost_delay = '2ms';
 SQL
 
 if truthy "${ENABLE_PGSODIUM:-false}"; then

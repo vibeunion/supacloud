@@ -1491,7 +1491,7 @@
     {
       "name": "QueueDriverKind",
       "kind": "type",
-      "signature": "export type QueueDriverKind = \"pgmq\" | \"rabbitmq\";"
+      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\" | \"rabbitmq\";"
     },
     {
       "name": "QueueWorkerGovernance",
@@ -1726,7 +1726,7 @@
     {
       "name": "TieredQueuePortOptions",
       "kind": "type",
-      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly rabbitmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
+      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly rabbitmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
     },
     {
       "name": "TieredQueuePortSource",

@@ -27,6 +27,7 @@ pub mod project_migrations;
 pub mod project_mqtt_auth;
 pub mod project_pgmq_queues;
 pub mod project_rbac;
+pub mod project_rmqtt_bridge;
 pub mod project_schedules;
 pub mod project_tasks_queues;
 pub mod runtime_material;

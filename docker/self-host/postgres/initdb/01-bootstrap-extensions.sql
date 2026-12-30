@@ -17,6 +17,7 @@ BEGIN
     'http',
     'pg_net',
     'pg_jsonschema',
+    'pg_partman',
     'pgmq',
     'wrappers'
   ] LOOP

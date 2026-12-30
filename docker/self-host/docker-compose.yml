@@ -106,12 +106,35 @@ services:
     ports:
       - "${FERRETDB_PORT:-27017}:27017"
 
+  rmqtt:
+    image: ${RMQTT_IMAGE:-rmqtt/rmqtt:latest}
+    restart: unless-stopped
+    profiles:
+      - rmqtt
+      - mqtt-rust
+    depends_on:
+      management-api:
+        condition: service_healthy
+    ports:
+      - "${RMQTT_MQTT_PORT:-1883}:1883"
+      - "${RMQTT_WS_PORT:-8083}:8080"
+      - "${RMQTT_HTTP_API_PORT:-6060}:6060"
+    volumes:
+      - ./rmqtt/rmqtt.toml:/app/rmqtt/etc/rmqtt.toml:ro
+      - ./rmqtt/plugins:/app/rmqtt/etc/plugins:ro
+      - rmqtt-data:/var/log/rmqtt
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --output-document=/dev/null http://localhost:6060/api/v1/brokers || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
   rabbitmq:
     build:
       context: ./rabbitmq
     restart: unless-stopped
     profiles:
-      - mqtt
+      - mqtt-legacy
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-supacloud}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
@@ -186,12 +209,14 @@ services:
       SUPACLOUD_PIPELINE_RUNTIME_MODE: unavailable
       SUPACLOUD_REALTIME_CONTAINER_ENV_FILE: /run/secrets/supacloud-realtime-container.env
       MQTT_ENABLED: ${MQTT_ENABLED:-false}
-      MQTT_PROVIDER: ${MQTT_PROVIDER:-rabbitmq}
-      MQTT_BROKER_URL: ${MQTT_BROKER_URL:-mqtt://rabbitmq:1883}
-      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-rabbitmq}
-      MQTT_BROKER_PORT: ${RABBITMQ_MQTT_PORT:-1883}
+      MQTT_PROVIDER: ${MQTT_PROVIDER:-rmqtt}
+      MQTT_BROKER_URL: ${MQTT_BROKER_URL:-mqtt://rmqtt:1883}
+      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-rmqtt}
+      MQTT_BROKER_PORT: ${RMQTT_MQTT_PORT:-1883}
       MQTT_BROKER_USERNAME: ${RABBITMQ_DEFAULT_USER:-supacloud}
       MQTT_BROKER_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-}
+      RMQTT_HTTP_API_URL: ${RMQTT_HTTP_API_URL:-http://rmqtt:6060}
+      RMQTT_HTTP_BEARER_TOKEN: ${RMQTT_HTTP_BEARER_TOKEN:-}
     volumes:
       - tenant-config:/etc/supabase/tenants
       - pgredis-tenant-config:/etc/supabase/pgredis-tenants
@@ -328,6 +353,7 @@ volumes:
   pingap-managed-state:
   victorialogs-data:
   log-collector-state:
+  rmqtt-data:
   rabbitmq-data:
 
 networks:

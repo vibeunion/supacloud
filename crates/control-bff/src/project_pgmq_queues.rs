@@ -205,6 +205,43 @@ fn default_queue_settings_json() -> Value {
     })
 }
 
+/// Applies aggressive table-level `autovacuum` (`scale_factor = 0.01`, `cost_delay = 0`)
+/// and HOT heap `fillfactor = 80` to `pgmq."q_<queue>"` and `pgmq."a_<queue>"` so high-churn
+/// `DELETE` / `UPDATE vt` workloads reclaim dead tuples continuously without heap bloat.
+pub async fn apply_pgmq_high_throughput_storage_tuning(
+    client: &tokio_postgres::Client,
+    queue_name: &str,
+) {
+    let q_ident = sqlparser::ast::Ident::with_quote('"', format!("q_{queue_name}")).to_string();
+    let a_ident = sqlparser::ast::Ident::with_quote('"', format!("a_{queue_name}")).to_string();
+    let tuning_sql = format!(
+        "ALTER TABLE IF EXISTS pgmq.{q_ident} SET (
+            autovacuum_enabled = true,
+            autovacuum_vacuum_scale_factor = 0.01,
+            autovacuum_vacuum_threshold = 50,
+            autovacuum_analyze_scale_factor = 0.02,
+            autovacuum_vacuum_cost_delay = 0,
+            fillfactor = 80
+        );
+        ALTER TABLE IF EXISTS pgmq.{a_ident} SET (
+            autovacuum_enabled = true,
+            autovacuum_vacuum_scale_factor = 0.02,
+            autovacuum_vacuum_threshold = 100,
+            autovacuum_vacuum_cost_delay = 0
+        );"
+    );
+    let _ = client.batch_execute(&tuning_sql).await;
+}
+
+fn is_safe_partman_interval(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 32
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+}
+
 pub async fn queues_collection_handler(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -243,7 +280,26 @@ pub async fn queues_collection_handler(
             .or_else(|| parsed.get("is_unlogged"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let partitioned = !unlogged
+            && parsed
+                .get("partitioned")
+                .or_else(|| parsed.get("is_partitioned"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let partition_interval = parsed
+            .get("partition_interval")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_partman_interval(s))
+            .unwrap_or("100000")
+            .to_owned();
+        let retention_interval = parsed
+            .get("retention_interval")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_partman_interval(s))
+            .unwrap_or("1000000")
+            .to_owned();
 
+        let mut actual_partitioned = partitioned;
         if has_live_tenant_pg(&state) {
             let client = match resolve_tenant_client(&state, &project_ref).await {
                 Ok(c) => c,
@@ -252,18 +308,46 @@ pub async fn queues_collection_handler(
             let _ = client
                 .batch_execute("CREATE EXTENSION IF NOT EXISTS pgmq;")
                 .await;
-            let create_sql = if unlogged {
-                "SELECT pgmq.create_unlogged($1)"
+            if partitioned {
+                let _ = client
+                    .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_partman;")
+                    .await;
+                if client
+                    .execute(
+                        "SELECT pgmq.create_partitioned($1, $2, $3)",
+                        &[&queue_name, &partition_interval, &retention_interval],
+                    )
+                    .await
+                    .is_err()
+                {
+                    // Fallback cleanly to basic queue + aggressive autovacuum if pg_partman is absent
+                    actual_partitioned = false;
+                    if let Err(err) = client
+                        .execute("SELECT pgmq.create($1)", &[&queue_name])
+                        .await
+                    {
+                        return json_error(
+                            StatusCode::BAD_GATEWAY,
+                            "PGMQ_CREATE_FAILED",
+                            format!("Failed to create PGMQ queue '{queue_name}': {err}"),
+                        );
+                    }
+                }
             } else {
-                "SELECT pgmq.create($1)"
-            };
-            if let Err(err) = client.execute(create_sql, &[&queue_name]).await {
-                return json_error(
-                    StatusCode::BAD_GATEWAY,
-                    "PGMQ_CREATE_FAILED",
-                    format!("Failed to create PGMQ queue '{queue_name}': {err}"),
-                );
+                let create_sql = if unlogged {
+                    "SELECT pgmq.create_unlogged($1)"
+                } else {
+                    "SELECT pgmq.create($1)"
+                };
+                if let Err(err) = client.execute(create_sql, &[&queue_name]).await {
+                    return json_error(
+                        StatusCode::BAD_GATEWAY,
+                        "PGMQ_CREATE_FAILED",
+                        format!("Failed to create PGMQ queue '{queue_name}': {err}"),
+                    );
+                }
             }
+            apply_pgmq_high_throughput_storage_tuning(&client, &queue_name).await;
         }
 
         let created_at = {
@@ -271,16 +355,21 @@ pub async fn queues_collection_handler(
             let entry = mem
                 .pgmq_queues
                 .entry((project_ref, queue_name.clone()))
-                .or_insert_with(|| InMemoryPgmqQueue::new(queue_name.clone(), unlogged));
+                .or_insert_with(|| {
+                    let mut q = InMemoryPgmqQueue::new(queue_name.clone(), unlogged);
+                    q.is_partitioned = actual_partitioned;
+                    q
+                });
             entry.created_at.clone()
         };
 
         return Json(json!({
             "queue_name": queue_name,
             "created_at": created_at,
-            "is_partitioned": false,
+            "is_partitioned": actual_partitioned,
             "is_unlogged": unlogged,
-            "type": if unlogged { "unlogged" } else { "basic" },
+            "type": if unlogged { "unlogged" } else if actual_partitioned { "partitioned" } else { "basic" },
+            "autovacuum_profile": "high_throughput",
         }))
         .into_response();
     }

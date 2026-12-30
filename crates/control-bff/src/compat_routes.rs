@@ -3,7 +3,8 @@
 use crate::{
     auth_and_dataplane_compat as adp, project_database_compat as dbp,
     project_lifecycle_compat as plc, project_mqtt_auth as mqa, project_pgmq_queues as pgq,
-    project_rbac as rbac, project_tasks_queues as ptq, system_and_platform as sap, ControlBffState,
+    project_rbac as rbac, project_rmqtt_bridge as rmq, project_tasks_queues as ptq,
+    system_and_platform as sap, ControlBffState,
 };
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, delete, get, post, put};
@@ -586,6 +587,22 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         .route(
             "/internal/v1/mqtt/auth/topic",
             get(mqa::rabbitmq_http_auth_topic_handler).post(mqa::rabbitmq_http_auth_topic_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/mqtt/publish",
+            post(rmq::project_mqtt_downlink_publish_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/auth",
+            get(rmq::rmqtt_http_auth_handler).post(rmq::rmqtt_http_auth_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/acl",
+            get(rmq::rmqtt_http_acl_handler).post(rmq::rmqtt_http_acl_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/webhook",
+            post(rmq::rmqtt_webhook_ingress_handler),
         )
         // System, monitor, platform settings, diagnostics, maintenance, offline packages
         .route("/v1/system/info", get(sap::get_system_info))

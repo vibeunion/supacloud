@@ -28,6 +28,8 @@ pub struct MqttBrokerRuntimeConfig {
     pub broker_port: u16,
     pub operator_username: Option<String>,
     pub operator_password: Option<String>,
+    pub rmqtt_http_api_url: Option<String>,
+    pub rmqtt_http_bearer_token: Option<String>,
 }
 
 impl MqttBrokerRuntimeConfig {
@@ -35,17 +37,31 @@ impl MqttBrokerRuntimeConfig {
         let enabled = std::env::var("MQTT_ENABLED").ok().is_some_and(|v| {
             matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
         });
+        let rmqtt_http_api_url = std::env::var("RMQTT_HTTP_API_URL")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let rmqtt_http_bearer_token = std::env::var("RMQTT_HTTP_BEARER_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
         let provider = std::env::var("MQTT_PROVIDER")
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "rabbitmq".to_owned());
+            .unwrap_or_else(|| "rmqtt".to_owned());
+        let default_host = if provider == "rabbitmq" {
+            "rabbitmq"
+        } else {
+            "rmqtt"
+        };
         let broker_host = std::env::var("MQTT_BROKER_HOST")
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "rabbitmq".to_owned());
+            .unwrap_or_else(|| default_host.to_owned());
         let broker_port = std::env::var("MQTT_BROKER_PORT")
+            .or_else(|_| std::env::var("RMQTT_MQTT_PORT"))
             .or_else(|_| std::env::var("RABBITMQ_MQTT_PORT"))
             .ok()
             .and_then(|v| v.trim().parse::<u16>().ok())
@@ -74,6 +90,8 @@ impl MqttBrokerRuntimeConfig {
             broker_port,
             operator_username,
             operator_password,
+            rmqtt_http_api_url,
+            rmqtt_http_bearer_token,
         }
     }
 }
@@ -253,6 +271,21 @@ fn lookup_valid_credential(
     None
 }
 
+/// Shared login verifier across RabbitMQ `rabbitmq_auth_backend_http` and pure-Rust
+/// `RMQTT` `rmqtt-auth-http`. Returns `Some(true)` for cluster operator superuser,
+/// `Some(false)` for valid project-scoped credential, or `None` when authentication fails.
+pub fn verify_project_mqtt_login(
+    state: &ControlBffState,
+    username: &str,
+    password: &str,
+) -> Option<bool> {
+    if is_operator_credentials(&state.mqtt_config, username, password) {
+        return Some(true);
+    }
+    let (project_ref, _) = parse_project_mqtt_username(username)?;
+    lookup_valid_credential(state, project_ref, username, password).map(|_| false)
+}
+
 pub async fn get_project_mqtt_config_handler(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -291,10 +324,16 @@ pub async fn get_project_mqtt_config_handler(
         })
         .unwrap_or_default();
 
+    let mqtt_protocol_version = if cfg.provider == "rabbitmq" {
+        "3.1.1"
+    } else {
+        "5.0"
+    };
     Json(json!({
         "project_ref": project_ref,
         "enabled": cfg.enabled,
         "provider": cfg.provider,
+        "mqtt_protocol_version": mqtt_protocol_version,
         "broker_url": cfg.broker_url,
         "broker_host": cfg.broker_host,
         "broker_port": cfg.broker_port,
@@ -303,6 +342,8 @@ pub async fn get_project_mqtt_config_handler(
         "topic_namespace": {
             "mqtt_prefix": format!("tenants/{project_ref}"),
             "mqtt_subscribe_wildcard": format!("tenants/{project_ref}/#"),
+            "job_ingress_topic_pattern": format!("tenants/{project_ref}/jobs/{{queue_name}}"),
+            "downlink_publish_endpoint": format!("/v1/projects/{project_ref}/mqtt/publish"),
             "amqp_exchange": "amq.topic",
             "amqp_routing_prefix": format!("tenants.{project_ref}."),
         },

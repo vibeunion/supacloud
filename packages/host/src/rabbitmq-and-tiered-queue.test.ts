@@ -394,4 +394,87 @@ describe("Governed RabbitMQ queue port & zero-code-change createTieredQueuePort"
       await tiered.close();
     }
   });
+
+  test("createTieredQueuePort scales seamlessly from single-node pgmq to multi-cell federated-pgmq while draining single-node backlog", async () => {
+    expect(resolveQueueDriverFromEnv({ SUPACLOUD_QUEUE_DRIVER: "federated-pgmq" })).toBe(
+      "federated-pgmq",
+    );
+
+    let activeDriver: QueueDriverKind = "pgmq";
+    const singlePgmq = createInMemoryPgmqPort({ max_attempts: 2, max_in_flight: 8 });
+    const cellA = createInMemoryPgmqPort({ max_attempts: 2, max_in_flight: 8 });
+    const cellB = createInMemoryPgmqPort({ max_attempts: 2, max_in_flight: 8 });
+    let rr = 0;
+
+    // Simulates a 2-cell Share-Nothing Federated PG19 Queue Pool (`cellA:id` / `cellB:id`)
+    const federatedPool: TieredPublishableQueuePort = {
+      async send(payload: unknown) {
+        const useA = rr++ % 2 === 0;
+        const raw = await (useA ? cellA.port.send!(payload) : cellB.port.send!(payload));
+        return `${useA ? "cellA" : "cellB"}:${String(raw)}`;
+      },
+      async receive() {
+        const first = (await cellA.port.receive()) ?? null;
+        if (first) return { ...first, id: `cellA:${String(first.id)}` };
+        const second = (await cellB.port.receive()) ?? null;
+        if (second) return { ...second, id: `cellB:${String(second.id)}` };
+        return null;
+      },
+      async ack(id) {
+        const [cell, raw] = String(id).split(":");
+        return cell === "cellA" ? cellA.port.ack(raw!) : cellB.port.ack(raw!);
+      },
+      async fail(id, opts) {
+        const [cell, raw] = String(id).split(":");
+        return cell === "cellA" ? cellA.port.fail(raw!, opts) : cellB.port.fail(raw!, opts);
+      },
+      async release(id, opts) {
+        const [cell, raw] = String(id).split(":");
+        return cell === "cellA" ? cellA.port.release(raw!, opts) : cellB.port.release(raw!, opts);
+      },
+      getSettings: () => ({ max_attempts: 2, max_in_flight: 8 }),
+    };
+
+    const tiered = createTieredQueuePort({
+      driver: () => activeDriver,
+      pgmq: singlePgmq.port,
+      federatedPgmq: federatedPool,
+      drainFallbackOnCutover: true,
+      fallbackDrainIdleCheckMs: 50,
+    });
+
+    const settled: string[] = [];
+    const governed = await createGovernedQueueWorker({
+      queue: tiered,
+      modules: [createOrderJobModule(settled, { count: 1 })],
+      retry: { maxAttempts: 2, delaySeconds: 0, deadLetter: true },
+      pollIntervalMs: 60_000,
+      decodeClaim: (msg): WorkerClaim => ({
+        id: msg.id,
+        jobName: "order.settle",
+        input: msg.payload,
+        ...(msg.readCount !== undefined ? { attempt: msg.readCount } : {}),
+      }),
+      messageId: (claim) => claim.id,
+    });
+
+    const signal = new AbortController().signal;
+    await governed.worker.start();
+    try {
+      await tiered.send({ orderId: "legacy-single-pg-1", mode: "ok" });
+      activeDriver = "federated-pgmq";
+      await tiered.send({ orderId: "fed-cellA-1", mode: "flaky" });
+      await tiered.send({ orderId: "fed-cellB-1", mode: "ok" });
+
+      for (let step = 0; step < 5; step += 1) {
+        const claim = await governed.transport.claim(signal);
+        if (!claim) break;
+        await governed.worker.processClaim(claim);
+      }
+      expect(settled.sort()).toEqual(["fed-cellA-1", "fed-cellB-1", "legacy-single-pg-1"]);
+    } finally {
+      await governed.worker.stop();
+      await tiered.close();
+    }
+  });
 });

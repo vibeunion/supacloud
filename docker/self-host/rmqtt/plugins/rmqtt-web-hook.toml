@@ -1,0 +1,14 @@
+## SupaCloud 5ms Micro-Batched PG19 `pgmq.send_batch` Ingression Bridge
+## Only forwards `tenants/+/jobs/#` and `tenants/+/queues/#` QoS 1/2 business events
+## to `control-bff`, keeping high-frequency device heartbeats in pure-Rust memory fan-out.
+
+worker_threads = 4
+queue_capacity = 300000
+concurrency_limit = 512
+
+urls = ["http://management-api:9090/internal/v1/rmqtt/webhook"]
+http_timeout = "8s"
+
+rules = { message_publish = [
+  { topics = ["tenants/+/jobs/#", "tenants/+/queues/#"] }
+] }

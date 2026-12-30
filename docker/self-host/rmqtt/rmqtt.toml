@@ -1,0 +1,42 @@
+## SupaCloud Pure-Rust RMQTT Broker Configuration (MQTT v3.1.1 & MQTT v5.0 + Raft Cluster Ready)
+
+[node]
+id = 1
+
+[rpc]
+server_addr = "0.0.0.0:5363"
+server_workers = 4
+reuseaddr = true
+
+[plugins]
+dir = "/app/rmqtt/etc/plugins/"
+default_startups = [
+  "rmqtt-retainer",
+  "rmqtt-auth-http",
+  "rmqtt-acl",
+  "rmqtt-web-hook",
+  "rmqtt-http-api"
+]
+
+## To scale horizontally into a 3-node pure-Rust Raft cluster, uncomment `rmqtt-cluster-raft`
+## in `default_startups` and list peer node RPC addresses (`node_addrs`) in `rmqtt-cluster-raft.toml`.
+
+[listener.tcp.external]
+addr = "0.0.0.0:1883"
+workers = 8
+max_connections = 1024000
+max_handshaking_limit = 8192
+handshake_timeout = "30s"
+max_packet_size = "1m"
+backlog = 4096
+allow_anonymous = false
+max_inflight = 64
+max_mqueue_len = 2048
+
+[listener.ws.external]
+addr = "0.0.0.0:8080"
+workers = 4
+max_connections = 256000
+handshake_timeout = "30s"
+max_packet_size = "1m"
+allow_anonymous = false
