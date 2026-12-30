@@ -2,6 +2,7 @@
 
 pub mod cluster_bundle;
 pub mod cluster_cas;
+pub mod cluster_lsn;
 pub mod cluster_mesh;
 pub mod edge_guard;
 pub mod jwt;

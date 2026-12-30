@@ -215,8 +215,20 @@ pub struct SnapshotShapeQuery {
     pub cursor: Option<String>,
     pub snapshot_id: Option<String>,
     pub subscriber_jwt: Option<String>,
+    pub min_lsn: Option<String>,
     #[serde(default)]
     pub chunk_index: usize,
+}
+
+fn resolve_requested_min_lsn(query_lsn: Option<&str>, headers: &HeaderMap) -> Option<u64> {
+    query_lsn
+        .and_then(crate::shape_snapshot::parse_pg_lsn)
+        .or_else(|| {
+            headers
+                .get("x-supacloud-min-lsn")
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::shape_snapshot::parse_pg_lsn)
+        })
 }
 
 /// Dedicated `GET /api/tenants/{id}/shapes/{shape}/snapshot` endpoint supporting:
@@ -275,8 +287,9 @@ pub async fn api_snapshot_shape(
         .limit
         .unwrap_or_else(|| state.shape_hub.max_snapshot_rows());
 
+    let min_lsn = resolve_requested_min_lsn(query.min_lsn.as_deref(), &headers);
     let raw = match provider
-        .query_table_snapshot_page(
+        .query_table_snapshot_page_fenced(
             &tenant_id,
             &definition,
             SnapshotPageRequest {
@@ -286,6 +299,7 @@ pub async fn api_snapshot_shape(
                 rls: rls.clone(),
                 export_lease_if_truncated: true,
             },
+            min_lsn,
         )
         .await
     {
@@ -348,6 +362,7 @@ pub(crate) struct PullAlignedOptions {
     pub snapshot_limit: Option<usize>,
     pub snapshot_cursor: Option<String>,
     pub snapshot_id: Option<String>,
+    pub min_lsn: Option<u64>,
     pub rls: Option<SnapshotRlsContext>,
 }
 
@@ -458,7 +473,7 @@ pub(crate) async fn pull_shape_aligned(
 
     let has_explicit_rls = opts.rls.is_some();
     let raw = match provider
-        .query_table_snapshot_page(
+        .query_table_snapshot_page_fenced(
             tenant_id,
             &definition,
             SnapshotPageRequest {
@@ -468,6 +483,7 @@ pub(crate) async fn pull_shape_aligned(
                 rls: opts.rls.clone(),
                 export_lease_if_truncated: true,
             },
+            opts.min_lsn,
         )
         .await
     {

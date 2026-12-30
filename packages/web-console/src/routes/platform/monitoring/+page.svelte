@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { BarChart3, ExternalLink, Maximize2, RefreshCw } from "lucide-svelte";
+  import { ArrowRightLeft, BarChart3, ExternalLink, Maximize2, RefreshCw, Trash2 } from "lucide-svelte";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
@@ -8,6 +8,16 @@
   import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
   import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
   import Modal from "@svadmin/ui/components/Modal.svelte";
+  import { apiClient } from "$lib/api";
+  import {
+    drainPlatformClusterNode,
+    evaluateClockSkewTone,
+    evaluateReplicaLagTone,
+    formatClusterBytes,
+    loadPlatformClusterTopology,
+    triggerPlatformClusterGc,
+    type PlatformClusterTopology,
+  } from "$lib/platform-cluster";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
 
@@ -19,6 +29,12 @@
   let dashboardQuery = $state("");
   let isFullscreen = $state(false);
   let iframeLoadFailed = $state(false);
+
+  let clusterTopology = $state<PlatformClusterTopology | null>(null);
+  let clusterLoading = $state(false);
+  let clusterError = $state<string | null>(null);
+  let gcRunning = $state(false);
+  let drainingKey = $state<string | null>(null);
 
   const DASHBOARDS = [
     { id: "pgsql-overview", label: "PG Overview" },
@@ -43,6 +59,71 @@
   const activeDashboardLabel = $derived(
     DASHBOARDS.find((db) => db.id === selectedDashboard)?.label ?? selectedDashboard,
   );
+
+  const replicaLagDisplay = $derived.by(() => {
+    if (!clusterTopology) return "—";
+    const rep = clusterTopology.readReplica;
+    if (!rep.configured) return $t("PlatformMonitoring.cluster_replica_not_configured");
+    if (!rep.reachable) return $t("PlatformMonitoring.cluster_replica_unreachable");
+    return rep.lagBytes !== null ? formatClusterBytes(rep.lagBytes) : (rep.replayLsn ?? "0 B");
+  });
+
+  async function refreshClusterTopology() {
+    clusterLoading = true;
+    clusterError = null;
+    try {
+      clusterTopology = await loadPlatformClusterTopology(apiClient);
+    } catch (err) {
+      clusterError = err instanceof Error && err.message ? err.message : $t("PlatformMonitoring.cluster_load_failed");
+    } finally {
+      clusterLoading = false;
+    }
+  }
+
+  async function handleTriggerCasGc() {
+    gcRunning = true;
+    try {
+      const receipt = await triggerPlatformClusterGc({}, apiClient);
+      toast.success(
+        $t("PlatformMonitoring.cluster_gc_succeeded", {
+          values: {
+            count: receipt.deletedArtifacts,
+            bytes: formatClusterBytes(receipt.reclaimedBytes),
+          },
+        }),
+      );
+      await refreshClusterTopology();
+    } catch {
+      toast.error($t("PlatformMonitoring.cluster_gc_failed"));
+    } finally {
+      gcRunning = false;
+    }
+  }
+
+  function leaseRowKey(nodeId: string, tenantId: string): string {
+    return `${nodeId}:${tenantId}`;
+  }
+
+  async function handleDrainLease(nodeId: string, tenantId?: string) {
+    const key = tenantId ? leaseRowKey(nodeId, tenantId) : nodeId;
+    drainingKey = key;
+    try {
+      const receipt = await drainPlatformClusterNode({ nodeId, tenantId }, apiClient);
+      toast.success(
+        $t("PlatformMonitoring.cluster_drain_succeeded", {
+          values: {
+            count: receipt.releasedTenants.length,
+            peers: receipt.notifiedPeers,
+          },
+        }),
+      );
+      await refreshClusterTopology();
+    } catch {
+      toast.error($t("PlatformMonitoring.cluster_drain_failed"));
+    } finally {
+      drainingKey = null;
+    }
+  }
 
   async function checkGrafanaHealth(url: string) {
     const trimmed = url.trim().replace(/\/+$/, "");
@@ -121,11 +202,204 @@
   const grafanaUrl = $derived(`${grafanaHost}/d/${selectedDashboard}?orgId=1&kiosk=tv&theme=dark`);
 
   onMount(() => {
+    void refreshClusterTopology();
     void detectGrafanaHost();
   });
 </script>
 
 <div class="space-y-4">
+  <DataPanel
+    title={$t("PlatformMonitoring.cluster_panel_title")}
+    description={$t("PlatformMonitoring.cluster_panel_desc")}
+  >
+    {#snippet actions()}
+      <div class="flex items-center gap-2">
+        {#if clusterTopology && clusterTopology.mode === "distributed"}
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            onclick={handleTriggerCasGc}
+            disabled={gcRunning || clusterLoading}
+            aria-busy={gcRunning}
+          >
+            <Trash2 size={12} />
+            {gcRunning ? $t("PlatformMonitoring.cluster_gc_running") : $t("PlatformMonitoring.cluster_gc_button")}
+          </Button>
+        {/if}
+        <Button
+          variant="outline"
+          size="sm"
+          type="button"
+          onclick={refreshClusterTopology}
+          disabled={clusterLoading}
+          aria-busy={clusterLoading}
+        >
+          <RefreshCw size={12} class={clusterLoading ? "animate-spin" : ""} />
+          {clusterLoading ? $t("PlatformMonitoring.cluster_refreshing") : $t("PlatformMonitoring.cluster_refresh")}
+        </Button>
+      </div>
+    {/snippet}
+
+    <div class="space-y-4">
+      {#if clusterError}
+        <FeedbackNotice tone="warning" message={clusterError} />
+      {/if}
+
+      {#if clusterTopology}
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <MetricBlock
+            label={$t("PlatformMonitoring.cluster_mode_label")}
+            value={clusterTopology.mode === "distributed"
+              ? $t("PlatformMonitoring.cluster_mode_distributed")
+              : $t("PlatformMonitoring.cluster_mode_standalone")}
+            detail={clusterTopology.meshSecretFingerprint
+              ? $t("PlatformMonitoring.cluster_mesh_fingerprint", {
+                  values: { fp: clusterTopology.meshSecretFingerprint },
+                })
+              : $t("PlatformMonitoring.cluster_mesh_unconfigured")}
+            trendTone={clusterTopology.mode === "distributed" ? "positive" : "neutral"}
+          />
+          <MetricBlock
+            label={$t("PlatformMonitoring.cluster_mesh_peers")}
+            value={clusterTopology.localNode
+              ? `${clusterTopology.localNode.activePeers}`
+              : `${clusterTopology.nodes.filter((n) => n.healthy).length}`}
+            detail={clusterTopology.localNode
+              ? `${clusterTopology.localNode.nodeId} (${clusterTopology.localNode.role})`
+              : "—"}
+            trendTone={clusterTopology.localNode && clusterTopology.localNode.authFailures > 0 ? "negative" : "positive"}
+          />
+          <MetricBlock
+            label={$t("PlatformMonitoring.cluster_clock_skew")}
+            value={clusterTopology.clockSkewMs !== null ? `${clusterTopology.clockSkewMs} ms` : "—"}
+            detail={clusterTopology.readReplica.primaryLsn ?? "—"}
+            trendTone={evaluateClockSkewTone(clusterTopology.clockSkewMs)}
+          />
+          <MetricBlock
+            label={$t("PlatformMonitoring.cluster_replica_lag")}
+            value={replicaLagDisplay}
+            detail={clusterTopology.readReplica.replayLsn ?? "—"}
+            trendTone={evaluateReplicaLagTone(clusterTopology.readReplica)}
+          />
+          <MetricBlock
+            label={$t("PlatformMonitoring.cluster_cas_usage")}
+            value={`${clusterTopology.cas.artifactCount} (${formatClusterBytes(clusterTopology.cas.totalBytes)})`}
+            detail={$t("PlatformMonitoring.cluster_cas_orphan_detail", {
+              values: {
+                count: clusterTopology.cas.unreferencedArtifacts,
+                bytes: formatClusterBytes(clusterTopology.cas.unreferencedBytes),
+              },
+            })}
+            trendTone={clusterTopology.cas.unreferencedArtifacts > 0 ? "warning" : "positive"}
+          />
+        </div>
+
+        {#if clusterTopology.mode === "standalone"}
+          <FeedbackNotice tone="info" message={$t("PlatformMonitoring.cluster_standalone_notice")} />
+        {:else}
+          <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div class="space-y-2 rounded-lg border bg-card p-3">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_nodes_heading")}
+              </h3>
+              {#if clusterTopology.nodes.length === 0}
+                <p class="py-4 text-xs text-muted-foreground">{$t("PlatformMonitoring.cluster_nodes_empty")}</p>
+              {:else}
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead class="border-b text-muted-foreground">
+                      <tr>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_node")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_role")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_addr")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_generation")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_heartbeat")}</th>
+                        <th class="py-1.5 font-medium">{$t("PlatformMonitoring.cluster_col_status")}</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y">
+                      {#each clusterTopology.nodes as node (node.nodeId)}
+                        <tr>
+                          <td class="py-1.5 pr-2 font-mono">{node.nodeId}</td>
+                          <td class="py-1.5 pr-2">{node.role}</td>
+                          <td class="py-1.5 pr-2 font-mono text-muted-foreground">{node.meshAddr}</td>
+                          <td class="py-1.5 pr-2 font-mono">#{node.generation}</td>
+                          <td class="py-1.5 pr-2 font-mono">{Math.round(node.ageMs / 100) / 10}s</td>
+                          <td class="py-1.5">
+                            <span class={node.healthy ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
+                              {node.healthy ? $t("Common.healthy") : $t("Common.unhealthy")}
+                            </span>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </div>
+
+            <div class="space-y-2 rounded-lg border bg-card p-3">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_leases_heading")}
+              </h3>
+              {#if clusterTopology.slotLeases.length === 0}
+                <p class="py-4 text-xs text-muted-foreground">{$t("PlatformMonitoring.cluster_leases_empty")}</p>
+              {:else}
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead class="border-b text-muted-foreground">
+                      <tr>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_tenant")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_holder")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_epoch")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_ttl")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_status")}</th>
+                        <th class="py-1.5 text-right font-medium">{$t("PlatformMonitoring.cluster_col_actions")}</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y">
+                      {#each clusterTopology.slotLeases as lease (lease.tenantId)}
+                        <tr>
+                          <td class="py-1.5 pr-2 font-mono">{lease.tenantId}</td>
+                          <td class="py-1.5 pr-2 font-mono">{lease.holderNodeId}</td>
+                          <td class="py-1.5 pr-2 font-mono">e{lease.epoch}</td>
+                          <td class="py-1.5 pr-2 font-mono">{Math.round(lease.remainingMs / 100) / 10}s</td>
+                          <td class="py-1.5 pr-2">
+                            <span class={lease.expired ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}>
+                              {lease.expired
+                                ? $t("PlatformMonitoring.cluster_lease_expired")
+                                : $t("PlatformMonitoring.cluster_lease_active")}
+                            </span>
+                          </td>
+                          <td class="py-1.5 text-right">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              type="button"
+                              onclick={() => handleDrainLease(lease.holderNodeId, lease.tenantId)}
+                              disabled={drainingKey === leaseRowKey(lease.holderNodeId, lease.tenantId)}
+                              aria-busy={drainingKey === leaseRowKey(lease.holderNodeId, lease.tenantId)}
+                            >
+                              <ArrowRightLeft size={12} />
+                              {drainingKey === leaseRowKey(lease.holderNodeId, lease.tenantId)
+                                ? $t("PlatformMonitoring.cluster_draining")
+                                : $t("PlatformMonitoring.cluster_drain_button")}
+                            </Button>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  </DataPanel>
+
   <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
     <MetricBlock
       label={$t("PlatformMonitoring.health_check")}

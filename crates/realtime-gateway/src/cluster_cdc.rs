@@ -76,6 +76,16 @@ pub trait SlotLeaseStore: Send + Sync {
         tenant_id: &'a str,
         node_id: &'a str,
     ) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Atomically releases all WAL replication slot leases owned by `node_id` during
+    /// graceful shutdown / rolling upgrade drain, returning the released `tenant_id`s.
+    fn release_all_for_node<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        let _ = node_id;
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// PostgreSQL 19 implementation of [`SlotLeaseStore`].
@@ -178,6 +188,32 @@ impl SlotLeaseStore for PostgresSlotLeaseStore {
             Ok(deleted > 0)
         })
     }
+
+    fn release_all_for_node<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            if !self.schema_ready.load(Ordering::Acquire) {
+                return Ok(Vec::new());
+            }
+            let client = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| format!("slot lease PG checkout failed: {e}"))?;
+            let rows = client
+                .query(
+                    "DELETE FROM public.supacloud_realtime_slot_leases
+                     WHERE holder_node_id = $1
+                     RETURNING tenant_id",
+                    &[&node_id],
+                )
+                .await
+                .map_err(|e| format!("slot lease drain release_all failed: {e}"))?;
+            Ok(rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
+        })
+    }
 }
 
 /// Deterministic in-memory [`SlotLeaseStore`] for multi-node cluster unit/integration tests.
@@ -251,6 +287,31 @@ impl SlotLeaseStore for InMemorySlotLeaseStore {
                 .is_some())
         })
     }
+
+    fn release_all_for_node<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let owned: Vec<String> = self
+                .leases
+                .iter()
+                .filter(|e| e.value().holder_node_id == node_id)
+                .map(|e| e.key().clone())
+                .collect();
+            let mut released = Vec::with_capacity(owned.len());
+            for tid in owned {
+                if self
+                    .leases
+                    .remove_if(&tid, |_, rec| rec.holder_node_id == node_id)
+                    .is_some()
+                {
+                    released.push(tid);
+                }
+            }
+            Ok(released)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +367,7 @@ pub struct RealtimeClusterCoordinator {
     lease_ttl_ms: u64,
     remote_demand_until_ms: DashMap<String, u64>,
     leader_wake_hook: RwLock<Option<LeaderWakeFn>>,
+    draining: std::sync::atomic::AtomicBool,
     cdc_frames_relayed: AtomicU64,
     crdt_frames_relayed: AtomicU64,
 }
@@ -342,6 +404,7 @@ impl RealtimeClusterCoordinator {
             lease_ttl_ms: lease_ttl_ms.max(500),
             remote_demand_until_ms: DashMap::new(),
             leader_wake_hook: RwLock::new(None),
+            draining: std::sync::atomic::AtomicBool::new(false),
             cdc_frames_relayed: AtomicU64::new(0),
             crdt_frames_relayed: AtomicU64::new(0),
         });
@@ -373,6 +436,18 @@ impl RealtimeClusterCoordinator {
                         tenant_id.to_owned(),
                         now_ms.saturating_add(REMOTE_DEMAND_TTL_MS),
                     );
+                    let wake = this.leader_wake_hook.read().clone();
+                    if let Some(cb) = wake {
+                        cb(tenant_id);
+                    }
+                }
+                MeshChannel::RealtimeSlotHandoff => {
+                    let Some(this) = weak_rx.upgrade() else {
+                        return;
+                    };
+                    if this.is_draining() {
+                        return;
+                    }
                     let wake = this.leader_wake_hook.read().clone();
                     if let Some(cb) = wake {
                         cb(tenant_id);
@@ -480,7 +555,14 @@ impl RealtimeClusterCoordinator {
         )
     }
 
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
     pub async fn try_acquire_slot_lease(&self, tenant_id: &str) -> Result<bool, String> {
+        if self.is_draining() {
+            return Ok(false);
+        }
         let now_ms = system_time_to_ms(std::time::SystemTime::now());
         self.lease_store
             .try_acquire_or_renew(tenant_id, self.mesh.node_id(), now_ms, self.lease_ttl_ms)
@@ -491,6 +573,29 @@ impl RealtimeClusterCoordinator {
         self.lease_store
             .release(tenant_id, self.mesh.node_id())
             .await
+    }
+
+    /// Marks this node as draining, releases all owned WAL replication slot leases in one
+    /// atomic store call, and wakes remote follower replicas in 1-hop (`< 100ms` rolling
+    /// upgrade failover without waiting for `lease_ttl_ms` expiration).
+    pub async fn drain_and_handoff_all(&self) -> Vec<String> {
+        self.draining.store(true, Ordering::Release);
+        let released = self
+            .lease_store
+            .release_all_for_node(self.mesh.node_id())
+            .await
+            .unwrap_or_default();
+        if !self.mesh.is_single_node() {
+            for tenant_id in &released {
+                self.mesh.broadcast(
+                    MeshChannel::RealtimeSlotHandoff,
+                    Some(tenant_id.as_str()),
+                    "slot:handoff",
+                    Bytes::from_static(b"drain"),
+                );
+            }
+        }
+        released
     }
 
     pub fn relay_applied_wal(
@@ -815,5 +920,73 @@ mod tests {
         );
         // Zero echo loop back from Node B!
         assert_eq!(coord_b.relay_stats().1, 0);
+    }
+
+    #[tokio::test]
+    async fn graceful_sigterm_drain_releases_leases_and_triggers_sub_100ms_follower_takeover() {
+        let secret = b"realtime-graceful-drain-secret!!";
+        let mesh_a = PeerMeshNode::new("rt-drain-a", "realtime-gateway", "10.0.0.1:9462", secret);
+        let mesh_b = PeerMeshNode::new("rt-drain-b", "realtime-gateway", "10.0.0.2:9462", secret);
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_b);
+
+        let lease_store = InMemorySlotLeaseStore::new();
+        let coord_a = RealtimeClusterCoordinator::attach_with_ttl(
+            mesh_a,
+            lease_store.clone(),
+            10_000, // Long 10s TTL to prove takeover does NOT wait for TTL expiry!
+            ChannelHub::new(),
+            None,
+            None,
+        );
+        let coord_b = RealtimeClusterCoordinator::attach_with_ttl(
+            mesh_b,
+            lease_store.clone(),
+            10_000,
+            ChannelHub::new(),
+            None,
+            None,
+        );
+
+        let notify_b = Arc::new(tokio::sync::Notify::new());
+        let notify_b_hook = Arc::clone(&notify_b);
+        let coord_b_for_hook = Arc::clone(&coord_b);
+        coord_b.set_leader_wake_hook(Arc::new(move |tenant_id: &str| {
+            let cb = Arc::clone(&coord_b_for_hook);
+            let nb = Arc::clone(&notify_b_hook);
+            let tid = tenant_id.to_owned();
+            tokio::spawn(async move {
+                if cb.try_acquire_slot_lease(&tid).await == Ok(true) {
+                    nb.notify_one();
+                }
+            });
+        }));
+
+        assert!(coord_a
+            .try_acquire_slot_lease("proj_rolling")
+            .await
+            .unwrap());
+        assert!(!coord_b
+            .try_acquire_slot_lease("proj_rolling")
+            .await
+            .unwrap());
+
+        let started = std::time::Instant::now();
+        let released = coord_a.drain_and_handoff_all().await;
+        assert_eq!(released, vec!["proj_rolling".to_owned()]);
+        assert!(coord_a.is_draining());
+        assert!(!coord_a
+            .try_acquire_slot_lease("proj_rolling")
+            .await
+            .unwrap());
+
+        tokio::time::timeout(Duration::from_millis(100), notify_b.notified())
+            .await
+            .expect("follower must take over WAL slot lease in < 100ms on graceful drain");
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let now_ms = system_time_to_ms(std::time::SystemTime::now());
+        assert_eq!(
+            lease_store.holder("proj_rolling", now_ms).as_deref(),
+            Some("rt-drain-b")
+        );
     }
 }

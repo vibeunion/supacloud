@@ -117,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    let pg_manager_shutdown = pg_manager.clone();
     let state = AppState {
         registry,
         hub,
@@ -135,7 +136,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let handed_off = pg_manager_shutdown.shutdown_and_drain().await;
+        if !handed_off.is_empty() {
+            info!(
+                tenants = handed_off.len(),
+                "Handed off WAL replication slot leases before graceful shutdown"
+            );
+        }
+    })
     .await?;
 
     mesh_cancel.cancel();

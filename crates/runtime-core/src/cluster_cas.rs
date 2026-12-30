@@ -91,6 +91,35 @@ pub struct ClusterPointerRecord {
     pub updated_at_ms: u64,
 }
 
+/// Default 24-hour grace window before unreferenced CAS blobs become eligible for GC,
+/// protecting newly staged artifacts that have not yet been linked by `advance_pointer`.
+pub const DEFAULT_CAS_GC_MIN_AGE_MS: u64 = 24 * 60 * 60 * 1_000;
+/// Default 5-minute TTL before dead `supacloud_cluster_nodes` rows are swept.
+pub const DEFAULT_STALE_NODE_GC_TTL_MS: u64 = 5 * 60 * 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CasGcPolicy {
+    pub min_age_ms: u64,
+    pub stale_node_ttl_ms: u64,
+}
+
+impl Default for CasGcPolicy {
+    fn default() -> Self {
+        Self {
+            min_age_ms: DEFAULT_CAS_GC_MIN_AGE_MS,
+            stale_node_ttl_ms: DEFAULT_STALE_NODE_GC_TTL_MS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CasGcReport {
+    pub deleted_artifacts: u64,
+    pub reclaimed_bytes: u64,
+    pub deleted_stale_nodes: u64,
+    pub deleted_expired_slot_leases: u64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CasError {
     #[error("CAS artifact size {0} exceeds limit {MAX_CAS_ARTIFACT_BYTES}")]
@@ -143,6 +172,16 @@ pub trait ClusterCasStore: Send + Sync {
         &'a self,
         artifact_sha256: &'a str,
     ) -> BoxFuture<'a, Result<Option<Bytes>, CasError>>;
+
+    /// Sweeps unreferenced CAS blobs older than `policy.min_age_ms` alongside
+    /// dead cluster node heartbeats and expired WAL replication slot leases.
+    fn gc_unreferenced_artifacts(
+        &self,
+        _policy: CasGcPolicy,
+        _now_ms: u64,
+    ) -> BoxFuture<'_, Result<CasGcReport, CasError>> {
+        Box::pin(async { Ok(CasGcReport::default()) })
+    }
 }
 
 /// PostgreSQL 19 implementation of [`ClusterCasStore`] with automatic read-replica
@@ -369,6 +408,100 @@ impl ClusterCasStore for PostgresClusterCasStore {
             Self::query_artifact_on_pool(&self.write_pool, artifact_sha256).await
         })
     }
+
+    fn gc_unreferenced_artifacts(
+        &self,
+        policy: CasGcPolicy,
+        now_ms: u64,
+    ) -> BoxFuture<'_, Result<CasGcReport, CasError>> {
+        Box::pin(async move {
+            let client = self
+                .write_pool
+                .get()
+                .await
+                .map_err(|e| CasError::Database(format!("PG write checkout failed: {e}")))?;
+            let mut report = CasGcReport::default();
+
+            let cas_exists: bool = client
+                .query_one(
+                    "SELECT to_regclass('public.supacloud_cluster_artifacts') IS NOT NULL
+                        AND to_regclass('public.supacloud_cluster_pointers') IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map(|r| r.get(0))
+                .unwrap_or(false);
+            if cas_exists {
+                let cutoff_i64 =
+                    i64::try_from(now_ms.saturating_sub(policy.min_age_ms)).unwrap_or(0);
+                let rows = client
+                    .query(
+                        "DELETE FROM public.supacloud_cluster_artifacts a
+                         WHERE a.created_at_ms <= $1
+                           AND NOT EXISTS (
+                               SELECT 1 FROM public.supacloud_cluster_pointers p
+                               WHERE p.artifact_sha256 = a.artifact_sha256
+                           )
+                         RETURNING a.size_bytes",
+                        &[&cutoff_i64],
+                    )
+                    .await
+                    .map_err(|e| CasError::Database(format!("CAS artifact GC failed: {e}")))?;
+                report.deleted_artifacts = rows.len() as u64;
+                for row in rows {
+                    let sz: i64 = row.get(0);
+                    report.reclaimed_bytes = report
+                        .reclaimed_bytes
+                        .saturating_add(u64::try_from(sz.max(0)).unwrap_or(0));
+                }
+            }
+
+            let nodes_exist: bool = client
+                .query_one(
+                    "SELECT to_regclass('public.supacloud_cluster_nodes') IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map(|r| r.get(0))
+                .unwrap_or(false);
+            if nodes_exist {
+                let node_cutoff_i64 =
+                    i64::try_from(now_ms.saturating_sub(policy.stale_node_ttl_ms)).unwrap_or(0);
+                if let Ok(n) = client
+                    .execute(
+                        "DELETE FROM public.supacloud_cluster_nodes WHERE updated_at_ms <= $1",
+                        &[&node_cutoff_i64],
+                    )
+                    .await
+                {
+                    report.deleted_stale_nodes = n;
+                }
+            }
+
+            let leases_exist: bool = client
+                .query_one(
+                    "SELECT to_regclass('public.supacloud_realtime_slot_leases') IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map(|r| r.get(0))
+                .unwrap_or(false);
+            if leases_exist {
+                let lease_cutoff_i64 =
+                    i64::try_from(now_ms.saturating_sub(policy.stale_node_ttl_ms)).unwrap_or(0);
+                if let Ok(n) = client
+                    .execute(
+                        "DELETE FROM public.supacloud_realtime_slot_leases WHERE lease_until_ms <= $1",
+                        &[&lease_cutoff_i64],
+                    )
+                    .await
+                {
+                    report.deleted_expired_slot_leases = n;
+                }
+            }
+            Ok(report)
+        })
+    }
 }
 
 /// Deterministic in-memory [`ClusterCasStore`] (supports simulated lagging read
@@ -376,6 +509,7 @@ impl ClusterCasStore for PostgresClusterCasStore {
 #[derive(Default)]
 pub struct InMemoryClusterCasStore {
     primary_artifacts: DashMap<String, Bytes>,
+    artifact_created_at_ms: DashMap<String, u64>,
     replica_artifacts: DashMap<String, Bytes>,
     primary_pointers: DashMap<String, ClusterPointerRecord>,
     replica_pointers: DashMap<String, ClusterPointerRecord>,
@@ -387,6 +521,15 @@ pub struct InMemoryClusterCasStore {
 impl InMemoryClusterCasStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn backdate_artifact_for_test(&self, sha: &str, created_at_ms: u64) {
+        self.artifact_created_at_ms
+            .insert(sha.to_owned(), created_at_ms);
+    }
+
+    pub fn artifact_count(&self) -> usize {
+        self.primary_artifacts.len()
     }
 
     pub fn set_simulate_replica_lag(&self, lag: bool) {
@@ -436,9 +579,13 @@ impl ClusterCasStore for InMemoryClusterCasStore {
                 return Err(CasError::ArtifactTooLarge(content.len()));
             }
             let sha = compute_sha256_hex(&content);
+            let now_ms = system_time_to_ms(std::time::SystemTime::now());
             self.primary_artifacts
                 .entry(sha.clone())
                 .or_insert_with(|| content.clone());
+            self.artifact_created_at_ms
+                .entry(sha.clone())
+                .or_insert(now_ms);
             if !self
                 .simulate_replica_lag
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -550,6 +697,46 @@ impl ClusterCasStore for InMemoryClusterCasStore {
                 });
             }
             Ok(Some(bytes))
+        })
+    }
+
+    fn gc_unreferenced_artifacts(
+        &self,
+        policy: CasGcPolicy,
+        now_ms: u64,
+    ) -> BoxFuture<'_, Result<CasGcReport, CasError>> {
+        Box::pin(async move {
+            let cutoff = now_ms.saturating_sub(policy.min_age_ms);
+            let live_shas: std::collections::HashSet<String> = self
+                .primary_pointers
+                .iter()
+                .map(|e| e.value().artifact_sha256.clone())
+                .collect();
+            let mut candidates = Vec::new();
+            for entry in self.primary_artifacts.iter() {
+                let sha = entry.key();
+                if live_shas.contains(sha) {
+                    continue;
+                }
+                let created = self
+                    .artifact_created_at_ms
+                    .get(sha)
+                    .map(|c| *c.value())
+                    .unwrap_or(0);
+                if created <= cutoff {
+                    candidates.push((sha.clone(), entry.value().len() as u64));
+                }
+            }
+            let mut report = CasGcReport::default();
+            for (sha, sz) in candidates {
+                if self.primary_artifacts.remove(&sha).is_some() {
+                    self.artifact_created_at_ms.remove(&sha);
+                    self.replica_artifacts.remove(&sha);
+                    report.deleted_artifacts += 1;
+                    report.reclaimed_bytes += sz;
+                }
+            }
+            Ok(report)
         })
     }
 }
@@ -833,5 +1020,73 @@ mod tests {
             .await
             .expect_err("corrupted blob must fail SHA-256 check");
         assert!(matches!(corrupt_err, CasError::DigestMismatch { .. }));
+    }
+
+    #[tokio::test]
+    async fn cas_gc_reclaims_aged_unreferenced_artifacts_while_preserving_active_and_grace_blobs() {
+        let cas = Arc::new(InMemoryClusterCasStore::new());
+        let old_v1 = Bytes::from_static(b"fn-bundle-v1-obsolete");
+        let active_v2 = Bytes::from_static(b"fn-bundle-v2-active!!");
+        let staged_v3 = Bytes::from_static(b"fn-bundle-v3-staging-within-grace");
+
+        let sha_v1 = cas
+            .put_artifact(
+                CasArtifactKind::FunctionBundle,
+                Some("proj_gc"),
+                old_v1.clone(),
+            )
+            .await
+            .unwrap();
+        let sha_v2 = cas
+            .put_artifact(
+                CasArtifactKind::FunctionBundle,
+                Some("proj_gc"),
+                active_v2.clone(),
+            )
+            .await
+            .unwrap();
+        let sha_v3 = cas
+            .put_artifact(
+                CasArtifactKind::FunctionBundle,
+                Some("proj_gc"),
+                staged_v3.clone(),
+            )
+            .await
+            .unwrap();
+
+        cas.advance_pointer("fn:proj_gc:api", 1, &sha_v1, json!({}))
+            .await
+            .unwrap();
+        cas.advance_pointer("fn:proj_gc:api", 2, &sha_v2, json!({}))
+            .await
+            .unwrap();
+
+        let now_ms = 100_000_000u64;
+        cas.backdate_artifact_for_test(&sha_v1, 1_000);
+        cas.backdate_artifact_for_test(&sha_v2, 1_000);
+        cas.backdate_artifact_for_test(&sha_v3, now_ms - 60_000);
+
+        let report = cas
+            .gc_unreferenced_artifacts(
+                CasGcPolicy {
+                    min_age_ms: 3_600_000,
+                    stale_node_ttl_ms: 300_000,
+                },
+                now_ms,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.deleted_artifacts, 1);
+        assert_eq!(report.reclaimed_bytes, old_v1.len() as u64);
+        assert_eq!(cas.artifact_count(), 2);
+        assert!(cas.get_verified_artifact(&sha_v1).await.unwrap().is_none());
+        assert_eq!(
+            cas.get_verified_artifact(&sha_v2).await.unwrap(),
+            Some(active_v2)
+        );
+        assert_eq!(
+            cas.get_verified_artifact(&sha_v3).await.unwrap(),
+            Some(staged_v3)
+        );
     }
 }

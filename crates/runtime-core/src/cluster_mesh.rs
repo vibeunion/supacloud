@@ -60,6 +60,8 @@ pub enum MeshChannel {
     RealtimeCdc,
     RealtimeCrdt,
     RealtimeCdcDemand,
+    RealtimeSlotHandoff,
+    CausalWriteLsn,
     PgredisInvalidate,
     SnapshotGeneration,
     ArtifactWake,
