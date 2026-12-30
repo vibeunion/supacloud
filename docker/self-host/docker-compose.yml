@@ -72,7 +72,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/self-host/postrust/Dockerfile
-    image: supacloud-postrust:5.1.0-graphql-types
+    image: supacloud-postrust:6.0.0-graphql-types
     pull_policy: build
     restart: unless-stopped
     depends_on:

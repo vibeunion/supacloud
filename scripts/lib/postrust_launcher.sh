@@ -162,7 +162,7 @@ else
     exit 1
 fi
 
-# Postrust v5.1.0 reads environment variables and has no config-file argument.
+# Postrust v6.0.0 reads environment variables and has no config-file argument.
 # The trusted per-tenant file stays the write contract; this launcher is the
 # only place that turns it into Postrust's environment. Haskell +RTS flags from
 # existing units are ignored. PGRST_COMPAT_MODE stays on so project REST paths

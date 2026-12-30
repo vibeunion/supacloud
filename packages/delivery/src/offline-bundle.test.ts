@@ -24,7 +24,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
     const upgradeClass = classifyComponentUpgradeRisk(id);
     return {
       id,
-      version: id === "postrust" ? "5.1.0+supacloud.1" : "0.159.0",
+      version: id === "postrust" ? "6.0.0+supacloud.1" : "0.159.0",
       category: "core",
       delivery_kind:
         id === "postgres"
@@ -38,7 +38,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
       size_bytes: 10 * 1024 * 1024,
       requires_db_backup: upgradeClass === "class-b",
       supports_arm64_64k_page: true,
-      ...(id === "postrust" ? { patch_stamp: "postrust-v5.1.0-graphql-type-names" } : {}),
+      ...(id === "postrust" ? { patch_stamp: "postrust-v6.0.0-graphql-type-names" } : {}),
       health_endpoint: "http://127.0.0.1:9090/health",
     };
   });
@@ -219,7 +219,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
     const keys = generateOfflineBundleSigningKeyPair();
     const patchManifest = parseOfflineBundleManifest({
       schema: OFFLINE_BUNDLE_MANIFEST_SCHEMA,
-      bundle_id: "patch-postrust-5.1.0-supacloud.1-linux-amd64",
+      bundle_id: "patch-postrust-6.0.0-supacloud.1-linux-amd64",
       bundle_kind: "patch",
       release_version: "0.163.0",
       architecture: "amd64",
@@ -232,7 +232,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
       components: [
         {
           id: "postrust",
-          version: "5.1.0+supacloud.1",
+          version: "6.0.0+supacloud.1",
           category: "core",
           delivery_kind: "native-binary",
           upgrade_class: "class-a",
@@ -241,7 +241,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
           size_bytes: 25 * 1024 * 1024,
           requires_db_backup: false,
           supports_arm64_64k_page: true,
-          patch_stamp: "postrust-v5.1.0-graphql-type-names",
+          patch_stamp: "postrust-v6.0.0-graphql-type-names",
         },
       ],
     });

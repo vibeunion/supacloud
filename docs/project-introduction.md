@@ -103,7 +103,7 @@ Every project provisions a dedicated database `supa_<ref>`, login role `role_<re
 
 Authentication supports two explicit modes:
 
-- **Local Mode (default)**: Dedicated `supacloud-gotrue@<ref>.service` (`GoTrue v2.200.0`, ports `>= 4100`) and `supacloud-postrust@<ref>.service` (`Postrust v5.1.0`, ports `>= 3100`) per project, backed by `enc:v2:` encrypted secrets and asymmetric ES256 `JWT_KEYS`.
+- **Local Mode (default)**: Dedicated `supacloud-gotrue@<ref>.service` (`GoTrue v2.200.0`, ports `>= 4100`) and `supacloud-postrust@<ref>.service` (`Postrust v6.0.0`, ports `>= 3100`) per project, backed by `enc:v2:` encrypted secrets and asymmetric ES256 `JWT_KEYS`.
 - **SupAuth Shared Authority Mode**: Delegates identity issuance to one owner project enforcing asymmetric ES256/RS256 signing; subordinate projects skip local GoTrue, verify tokens via public JWKS, and keep full local ownership of domain tables, memberships, and PostgreSQL RLS.
 
 ### 4.2 Unified Release Saga & Reverse-Topological Auto-Rollback

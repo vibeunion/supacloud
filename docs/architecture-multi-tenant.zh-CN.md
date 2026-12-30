@@ -62,7 +62,7 @@ SupaCloud 在数据库、进程、加密密钥、网关路由、对象存储与 
 | `supacloud-realtime-gateway.service`（`crates/realtime-gateway`） | `127.0.0.1:4000` | 纯 Rust 逻辑复制 CDC（`wal2json`）、私有频道 RLS、Broadcast 与 Presence |
 | `supacloud-image-gateway.service`（`crates/image-gateway`） | 本机媒体服务端口 | 纯 Rust imgproxy 光栅/ICC/C2PA/HDR/PDF（`hayro`/`pdfium`）与可选 `candle` `.safetensors` 视觉推理 |
 | `supacloud-jit-gateway.service`（`crates/jit-gateway`） | 按 CIDR 受限的临时端口段 | Just-In-Time 临时 PostgreSQL 数据库代理（支持按需唤醒与 TTL 自动吊销） |
-| `supacloud-postrust@<ref>.service` | `127.0.0.1:3100+` | 每项目独立 Postrust `v5.1.0` REST 与只读 Hasura 方言 GraphQL |
+| `supacloud-postrust@<ref>.service` | `127.0.0.1:3100+` | 每项目独立 Postrust `v6.0.0` REST 与只读 Hasura 方言 GraphQL |
 | `supacloud-gotrue@<ref>.service` | `127.0.0.1:4100+` | 每项目独立 GoTrue `v2.200.0`（开启 SupAuth 共享认证模式时从属项目不启动本地 GoTrue） |
 
 ## 2. 控制平面与自治运维（`platformd` 与 `opsd`）

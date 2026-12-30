@@ -7,7 +7,7 @@ This stack is isolated from `docker/dev` and is intended for one-command self-ho
 - PostgreSQL 19 (`postgres:19-bookworm` with Pigsty/PGEXT extensions)
 - Pingap (API gateway, managed via Admin API)
 - GoTrue (`v2.200.0`)
-- Postrust (`v5.1.0`)
+- Postrust (`v6.0.0`)
 - SupaCloud Control & Data Plane (`supacloud-platformd`)
 - SupaCloud Bun Edge Runtime
 - VictoriaLogs (persistent project logs)

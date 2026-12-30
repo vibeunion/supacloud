@@ -1,22 +1,31 @@
 name: Postrust Temporary Fixes
 
-# Build the patched Postrust v5.1.0+supacloud.2 layer (multi-schema GraphQL
-# type-name sanitization atop upstream v5.1.0, which already incorporates
-# null-RPC arguments, '+' URL query decoding, and sqlx 0.9.1) inside
+# Build the patched Postrust v6.0.0+supacloud.1 layer (multi-schema GraphQL
+# type-name sanitization atop upstream v6.0.0, which already incorporates
+# null-RPC arguments, '+' URL query decoding, sqlx 0.9.1, and the v4-v6 REST
+# compatibility fixes) inside
 # rust:1.98.1-bookworm so glibc <= 2.36 compatibility and toolchain parity
 # match scripts/lib/postrust_pin.sh.
 on:
   workflow_dispatch:
+    inputs:
+      verify_pin:
+        description: "Verify built layer and binary SHA-256 against scripts/lib/postrust_pin.sh (disable only when bootstrapping a new pin)"
+        required: false
+        default: true
+        type: boolean
   push:
     branches: [main]
     paths:
+      - "scripts/lib/postrust_pin.sh"
       - "scripts/build_postrust_temporary_fixes.sh"
-      - "docs/patches/postrust-v5.1.0-graphql-type-names.patch"
+      - "docs/patches/postrust-v6.0.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
   pull_request:
     paths:
+      - "scripts/lib/postrust_pin.sh"
       - "scripts/build_postrust_temporary_fixes.sh"
-      - "docs/patches/postrust-v5.1.0-graphql-type-names.patch"
+      - "docs/patches/postrust-v6.0.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
 
 permissions:
@@ -28,7 +37,7 @@ concurrency:
 
 env:
   RUSTUP_TOOLCHAIN: "1.98.1"
-  RELEASE_TAG: postrust-v5.1.0-supacloud.2
+  RELEASE_TAG: postrust-v6.0.0-supacloud.1
 
 jobs:
   publish:
@@ -60,14 +69,32 @@ jobs:
           cat "dist/${RELEASE_TAG}/postrust-pin.env"
 
       - name: Verify the published checksums
-        working-directory: dist/postrust-v5.1.0-supacloud.2
+        working-directory: dist/postrust-v6.0.0-supacloud.1
         run: sha256sum -c SHA256SUMS
+
+      - name: Verify built layer digests match scripts/lib/postrust_pin.sh
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_pin != false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/postrust_pin.sh
+          [[ "$RELEASE_TAG" == "$SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG" ]]
+          pinned_version="$SUPACLOUD_POSTRUST_TEMPORARY_VERSION"
+          pinned_asset="$SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME"
+          pinned_layer="$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256"
+          pinned_binary="$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256"
+          source "dist/${RELEASE_TAG}/postrust-pin.env"
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" == "$pinned_version" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG" == "$RELEASE_TAG" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME" == "$pinned_asset" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256" == "$pinned_layer" ]]
+          [[ "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" == "$pinned_binary" ]]
 
       - name: Upload built layer artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.RELEASE_TAG }}
-          path: dist/postrust-v5.1.0-supacloud.2/*
+          path: dist/postrust-v6.0.0-supacloud.1/*
           if-no-files-found: error
 
       - name: Publish the temporary release assets
@@ -77,8 +104,8 @@ jobs:
         run: |
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
-              --title "Postrust v5.1.0+supacloud.2 temporary SupaCloud patch (multi-schema GraphQL type names)" \
-              --notes "Temporary patched Postrust v5.1.0 layer with deterministic multi-schema GraphQL scalar descriptions built on rust:1.98.1-bookworm. See docs/postrust-v5.1.0-adoption.md." \
+              --title "Postrust v6.0.0+supacloud.1 temporary SupaCloud patch (multi-schema GraphQL type names)" \
+              --notes "Temporary patched Postrust v6.0.0 layer with PostgREST-compatible REST and deterministic multi-schema GraphQL scalar descriptions built on rust:1.98.1-bookworm. See docs/postrust-v6.0.0-adoption.md." \
               --prerelease --latest=false
           fi
           gh release upload "$RELEASE_TAG" "dist/${RELEASE_TAG}/"* --clobber

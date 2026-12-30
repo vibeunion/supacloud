@@ -414,12 +414,12 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("docs/self-hosted-stable-baseline.md"),
-            "v4.7.0 PG_VERSION=19 v5.1.0 v2.200.0",
+            "v4.7.0 PG_VERSION=19 v6.0.0 v2.200.0",
         )
         .unwrap();
         fs::write(
             root.join("docs/self-hosted-stable-baseline.zh-CN.md"),
-            "v4.7.0 PG_VERSION=19 v5.1.0 v2.200.0",
+            "v4.7.0 PG_VERSION=19 v6.0.0 v2.200.0",
         )
         .unwrap();
         fs::write(root.join("docs/request-task-tracing.md"), "# Runbooks\n").unwrap();
@@ -435,7 +435,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("docs/production-readiness-matrix.json"),
-            r#"{"schema":"supacloud.production-readiness-matrix.v1","primaryBaseline":{"postgresMajor":19,"pigstyVersion":"v4.7.0","postrustVersion":"v5.1.0","gotrueVersion":"v2.200.0"},"crateTiers":{"alpha":"ga_core","studio-host":"ga_core"},"packageTiers":{"ui":"ga_core"}}"#,
+            r#"{"schema":"supacloud.production-readiness-matrix.v1","primaryBaseline":{"postgresMajor":19,"pigstyVersion":"v4.7.0","postrustVersion":"v6.0.0","gotrueVersion":"v2.200.0"},"crateTiers":{"alpha":"ga_core","studio-host":"ga_core"},"packageTiers":{"ui":"ga_core"}}"#,
         )
         .unwrap();
 

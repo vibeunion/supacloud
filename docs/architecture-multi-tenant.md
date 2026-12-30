@@ -62,7 +62,7 @@ SupaCloud isolates tenants across database, process, cryptographic secret, gatew
 | `supacloud-realtime-gateway.service` (`crates/realtime-gateway`) | `127.0.0.1:4000` | Pure-Rust logical replication CDC (`wal2json`), private-channel RLS, Broadcast, and Presence |
 | `supacloud-image-gateway.service` (`crates/image-gateway`) | Loopback media port | Pure-Rust imgproxy raster/ICC/C2PA/HDR/PDF (`hayro`/`pdfium`) and optional `candle` `.safetensors` vision |
 | `supacloud-jit-gateway.service` (`crates/jit-gateway`) | Ephemeral CIDR-guarded bindings | Just-In-Time temporary PostgreSQL access proxy with TTL auto-revocation and wake-on-connect |
-| `supacloud-postrust@<ref>.service` | `127.0.0.1:3100+` | Per-project Postrust `v5.1.0` REST and read-only Hasura-dialect GraphQL |
+| `supacloud-postrust@<ref>.service` | `127.0.0.1:3100+` | Per-project Postrust `v6.0.0` REST and read-only Hasura-dialect GraphQL |
 | `supacloud-gotrue@<ref>.service` | `127.0.0.1:4100+` | Per-project GoTrue `v2.200.0` (omitted on dependents when SupAuth shared mode is active) |
 
 ## 2. Control Plane & Autonomous Operations (`platformd` & `opsd`)
