@@ -335,6 +335,7 @@ pub async fn patch_auth_config(
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
     }
+    crate::auth_surfaces::sync_gotrue_sms_via_opsd(&state, &project_ref).await;
     Json(canonical_auth_config_response(&merged_value)).into_response()
 }
 

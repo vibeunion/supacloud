@@ -533,6 +533,24 @@ pub async fn runtime_gotrue_action(
                 .into_response(),
         };
     }
+    if action == "sync-sms" {
+        return match state
+            .tenant_runtime
+            .sync_gotrue_sms_runtime_env(&project_ref)
+            .await
+        {
+            Ok(reloaded) => (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "reloaded": reloaded })),
+            )
+                .into_response(),
+            Err(msg) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": msg })),
+            )
+                .into_response(),
+        };
+    }
     if action == "apply-auth" {
         let Some(mat) = payload.material else {
             return (

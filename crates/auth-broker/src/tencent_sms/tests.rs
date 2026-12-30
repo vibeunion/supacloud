@@ -121,19 +121,30 @@ struct MockSmsServer {
     endpoint: String,
     requests: CapturedRequests,
     reject: Arc<AtomicBool>,
+    custom_response: Arc<parking_lot::Mutex<Option<(StatusCode, Value)>>>,
     handle: tokio::task::JoinHandle<()>,
 }
 
+type MockState = (
+    CapturedRequests,
+    Arc<AtomicBool>,
+    Arc<parking_lot::Mutex<Option<(StatusCode, Value)>>>,
+);
+
 async fn mock_sms_handler(
-    State((requests, reject)): State<(CapturedRequests, Arc<AtomicBool>)>,
+    State((requests, reject, custom_response)): State<MockState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     requests.lock().push((headers, parsed));
+    if let Some((status, payload)) = custom_response.lock().clone() {
+        return (status, Json(payload)).into_response();
+    }
     if reject.load(Ordering::SeqCst) {
         return Json(json!({
             "Response": {
+                "RequestId": "req-err-1",
                 "Error": {
                     "Code": "FailedOperation.TemplateIncorrect",
                     "Message": "rejected by mock"
@@ -146,7 +157,7 @@ async fn mock_sms_handler(
     Json(json!({
         "Response": {
             "RequestId": "request-1",
-            "SendStatusSet": [{ "Code": "Ok" }]
+            "SendStatusSet": [{ "Code": "Ok", "SerialNo": "serial-1" }]
         }
     }))
     .into_response()
@@ -155,9 +166,14 @@ async fn mock_sms_handler(
 async fn spawn_mock_sms_server() -> MockSmsServer {
     let requests: CapturedRequests = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let reject = Arc::new(AtomicBool::new(false));
+    let custom_response = Arc::new(parking_lot::Mutex::new(None));
     let app = axum::Router::new()
         .route("/", post(mock_sms_handler))
-        .with_state((Arc::clone(&requests), Arc::clone(&reject)));
+        .with_state((
+            Arc::clone(&requests),
+            Arc::clone(&reject),
+            Arc::clone(&custom_response),
+        ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock SMS server");
@@ -169,6 +185,7 @@ async fn spawn_mock_sms_server() -> MockSmsServer {
         endpoint: format!("http://{addr}/"),
         requests,
         reject,
+        custom_response,
         handle,
     }
 }
@@ -708,6 +725,11 @@ async fn test_send_uses_saved_config_and_maps_provider_rejection_to_502() {
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["code"], json!("SMS_PROVIDER_FAILED"));
+    assert_eq!(
+        body["provider_code"],
+        json!("FailedOperation.TemplateIncorrect")
+    );
+    assert_eq!(body["request_id"], json!("req-err-1"));
 
     let (status, body) = response_json(
         post_auth_sms_test(
@@ -854,11 +876,17 @@ async fn hook_releases_replay_lock_when_delivery_fails() {
         .await,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(error["code"], json!("SMS_PROVIDER_FAILED"));
+    // GoTrue HTTP hooks require 200 OK with `{ "error": { "http_code", "message" } }`
+    // rather than HTTP 502, while releasing the replay guard for retries.
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(error["error"]["http_code"], json!(500));
+    assert_eq!(
+        error["error"]["message"],
+        json!("Unable to send the verification code")
+    );
 
     mock.reject.store(false, Ordering::SeqCst);
-    let (status, _) = response_json(
+    let (status, ok_body) = response_json(
         post_auth_sms_tencent_hook(
             State(Arc::clone(&state)),
             Path(project_ref.to_owned()),
@@ -869,6 +897,7 @@ async fn hook_releases_replay_lock_when_delivery_fails() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(ok_body, json!({}));
     assert_eq!(mock.requests.lock().len(), 2);
     mock.handle.abort();
 }
@@ -930,4 +959,146 @@ fn builds_hook_uri_with_percent_encoding() {
         build_send_sms_hook_uri("https://api.example.com", "a/b"),
         "https://api.example.com/v1/projects/a%2Fb/auth/sms/tencent"
     );
+}
+
+#[tokio::test]
+async fn hook_maps_tencent_rate_limit_to_gotrue_200_error_429_and_invalid_phone_to_422() {
+    let mock = spawn_mock_sms_server().await;
+    let (state, project_ref, hook_secret) = configured_webhook_state(&mock.endpoint).await;
+    let now = now_secs();
+    let body = serde_json::to_vec(&json!({
+        "sms": { "otp": "654321", "phone": "8613800138000" }
+    }))
+    .unwrap();
+
+    *mock.custom_response.lock() = Some((
+        StatusCode::OK,
+        json!({
+            "Response": {
+                "RequestId": "req-limit-1",
+                "SendStatusSet": [{
+                    "SerialNo": "5000:10456",
+                    "PhoneNumber": "+8613800138000",
+                    "Fee": 0,
+                    "Code": "LimitExceeded.PhoneNumberDailyLimit",
+                    "Message": "the number of sms messages sent from a single mobile number every day exceeds the upper limit"
+                }]
+            }
+        }),
+    ));
+    let (status, rate_err) = response_json(
+        post_auth_sms_tencent_hook(
+            State(Arc::clone(&state)),
+            Path(project_ref.to_owned()),
+            sign_webhook_headers(&hook_secret, "hook-limit-1", now, &body),
+            Bytes::from(body.clone()),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rate_err["error"]["http_code"], json!(429));
+    assert_eq!(
+        rate_err["error"]["message"],
+        json!("SMS rate limit exceeded, please try again later")
+    );
+
+    *mock.custom_response.lock() = Some((
+        StatusCode::OK,
+        json!({
+            "Response": {
+                "RequestId": "req-phone-1",
+                "SendStatusSet": [{
+                    "Code": "InvalidParameterValue.IncorrectPhoneNumber",
+                    "Message": "incorrect phone number"
+                }]
+            }
+        }),
+    ));
+    let (status, phone_err) = response_json(
+        post_auth_sms_tencent_hook(
+            State(Arc::clone(&state)),
+            Path(project_ref.to_owned()),
+            sign_webhook_headers(&hook_secret, "hook-limit-1", now, &body),
+            Bytes::from(body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(phone_err["error"]["http_code"], json!(422));
+    assert_eq!(
+        phone_err["error"]["message"],
+        json!("Unable to send verification SMS to this phone number")
+    );
+    mock.handle.abort();
+}
+
+#[test]
+fn masks_phone_numbers_without_exposing_full_subscriber_digits() {
+    let masked_cn = mask_sms_phone("+8613800138000");
+    assert_eq!(masked_cn, "+86138****8000");
+    assert!(!masked_cn.contains("13800138000"));
+    assert_eq!(mask_sms_phone("+821012345678"), "+8210****5678");
+    assert_eq!(mask_sms_phone("+85291234567"), "+852****4567");
+    assert_eq!(mask_sms_phone("12345"), "***");
+}
+
+#[test]
+fn derives_gotrue_sms_otp_exp_and_hook_runtime_env_lines() {
+    let uri = build_send_sms_hook_uri("http://localhost:8000", "demo");
+    let auth_5m = json!({
+        "external_phone_enabled": true,
+        "sms": {
+            "provider": "tencent_cloud",
+            "otp_validity_minutes": 5
+        },
+        "hooks": {
+            "send_sms_hook": {
+                "enabled": true,
+                "uri": uri
+            }
+        }
+    });
+    assert_eq!(resolve_gotrue_sms_otp_exp_seconds(&auth_5m), Some(300));
+    let lines = render_gotrue_sms_runtime_env_lines(
+        &auth_5m,
+        Some("v1,whsec_dGVzdHNlY3JldGtleTEyMzQ1Njc4OTA="),
+    )
+    .expect("render sms env lines");
+    assert_eq!(
+        lines,
+        vec![
+            "GOTRUE_EXTERNAL_PHONE_ENABLED=true".to_owned(),
+            "GOTRUE_SMS_OTP_EXP=300".to_owned(),
+            "GOTRUE_HOOK_SEND_SMS_ENABLED=true".to_owned(),
+            format!("GOTRUE_HOOK_SEND_SMS_URI=\"{uri}\""),
+            r#"GOTRUE_HOOK_SEND_SMS_SECRETS="v1,whsec_dGVzdHNlY3JldGtleTEyMzQ1Njc4OTA=""#
+                .to_owned(),
+        ]
+    );
+
+    // Unset otp_validity_minutes under active Tencent SMS defaults to 300s (5m) rather than 60s.
+    let auth_default = json!({
+        "sms": { "provider": "tencent_cloud" }
+    });
+    assert_eq!(resolve_gotrue_sms_otp_exp_seconds(&auth_default), Some(300));
+
+    // Disabled provider disables send_sms_hook and omits Tencent default OTP exp.
+    let auth_disabled = json!({
+        "external_phone_enabled": false,
+        "sms": { "provider": "none", "otp_validity_minutes": 5 },
+        "hooks": { "send_sms_hook": { "enabled": false } }
+    });
+    assert_eq!(resolve_gotrue_sms_otp_exp_seconds(&auth_disabled), None);
+    assert_eq!(
+        render_gotrue_sms_runtime_env_lines(&auth_disabled, None).unwrap(),
+        vec![
+            "GOTRUE_EXTERNAL_PHONE_ENABLED=false",
+            "GOTRUE_HOOK_SEND_SMS_ENABLED=false",
+        ]
+    );
+
+    // Control characters in hook secrets are rejected fail-closed.
+    assert!(render_gotrue_sms_runtime_env_lines(&auth_5m, Some("v1,whsec_bad\nINJECT=1")).is_err());
 }
