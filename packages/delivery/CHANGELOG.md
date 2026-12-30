@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.50.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.49.0...delivery-v0.50.0) (2026-12-30)
+
+
+### Features
+
+* **postrust:** upgrade runtime pin to v5.1.0, retire upstreamed patches, and enable PGRST_OPENAPI_ROOT ([#3663](https://github.com/vibeunion/supacloud/issues/3663)) ([5aa0099](https://github.com/vibeunion/supacloud/commit/5aa009920e6677dd29983fdfb14fde6f9cc991ce))
+
 ## [0.49.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.48.1...delivery-v0.49.0) (2026-12-30)
 
 
