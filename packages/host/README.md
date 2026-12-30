@@ -70,7 +70,26 @@ Supported coercion helpers: `t.Numeric`, `t.IntegerString`, `t.BooleanString`, `
 - **Multi-Worker ReusePort Cluster (`startBunNativeCluster`)**: Spawns supervised `Bun.Worker` listeners sharing sockets via Linux `SO_REUSEPORT` (`reusePort: true`).
 - **Queue Workers (`createWorker` / `createGovernedQueueWorker`)**: Executes compiled `@Job` pipelines over PGMQ or custom `WorkerQueuePort` adapters, routing deterministic protocol rejections (`isNonRetryableAspectProtocolError`) straight to dead-letter queues without burning retry budgets.
 
-`createTieredQueuePort` defaults to `pgmq` with a single PostgreSQL queue. Provide a `pgmq` port and an optional lazy `federatedPgmq` factory using `createBunPgmqQueuePort` and `createFederatedPgmqQueuePort` from `@supacloud/db/bun`. Set `SUPACLOUD_QUEUE_DRIVER=federated-pgmq` to switch producers and workers without changing `@Job` handlers. In-flight messages settle on their original backend; the worker checks the local backlog when the federated queue is empty.
+`createTieredQueuePort` defaults to `pgmq` with a single PostgreSQL queue. Provide a `pgmq` port and an optional lazy `federatedPgmq` factory using `createBunPgmqQueuePort` and `createFederatedPgmqQueuePort` from `@supacloud/db/bun`. Set `SUPACLOUD_QUEUE_DRIVER=federated-pgmq` to switch producers and workers without changing `@Job` handlers. Leases settle on their original backend. During cutover the worker alternates with the old local queue even under sustained traffic, backing off for `fallbackDrainIdleCheckMs` after an empty local read.
+
+Use `send(payload, 0, { jobKey })` for retriable writes with the tenant `pgmq_public.send_idempotent` module. A job key pins the send to a single ledger (FNV-1a over the key modulo the sorted cell IDs), overriding `partitionKey`. Unkeyed writes only fail over on explicit connection refusal. **Before changing drivers or cell membership**, pause producers and resolve pending retries on the original topology. There is no cross-database deduplication or shared transaction. Keep transactional enqueues in the business database transaction, and keep job side effects idempotent.
+
+`createMicroBatchPgmqProducer` is for unkeyed writes. Its limits include the in-flight batch (`maxPending` defaults to four batches, `maxPendingBytes` to 16 MiB of JSON). On `MICRO_BATCH_PGMQ_BACKPRESSURE`, slow the source or return a retryable overload response. A resolved enqueue, not admission into memory, confirms persistence. Drain `close()` on shutdown.
+
+For a shared worker, pass a trusted binding for each **independent** project queue to `createFairTenantQueuePort`, then pass that port to `createGovernedQueueWorker`. Never derive project identity from the payload. Use `message.id` as the opaque claim/settlement ID and `message.tenantId` for tenant context.
+
+```ts
+const queue = createFairTenantQueuePort({
+  maxInFlight: 24,
+  settings: { max_attempts: 4, default_visibility_timeout_sec: 120 },
+  tenants: [
+    { tenantId: "alpha", queue: alphaPort, maxInFlight: 16, weight: 2, rateLimitPerMinute: 600, burst: 10 },
+    { tenantId: "beta", queue: betaPort, maxInFlight: 8 },
+  ],
+});
+```
+
+Concurrency and token-bucket permits are reserved before polling, with one lease per read. Set an explicit `burst` for rate-limited queues (default: tenant concurrency). For multiple processes, supply `replica: { index, count }` with a unique zero-based slot, identical bindings and a fixed replica count. Budgets are divided statically; stopped slots do not lend permits, and restart refills local tokens. This is not a distributed lease coordinator. Use separate bindings and worker pools for slow work; choose a visibility timeout longer than execution. Malformed claims and exhausted retries go to the originating queue's archive. A missing settlement receipt is an error, not proof of rollback.
 
 <a id="static-route-registration-migration"></a>
 ## 4. Static Route Registration Migration
