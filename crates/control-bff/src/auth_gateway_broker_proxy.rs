@@ -433,4 +433,3 @@ pub(crate) async fn proxy_gotrue_oauth_clients_request(
         )),
     }
 }
-
