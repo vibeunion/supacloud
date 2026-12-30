@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.0](https://github.com/vibeunion/supacloud/compare/admin-v0.46.1...admin-v0.47.0) (2026-12-30)
+
+
+### Features
+
+* **platform,compiler,db-zenstack,docs:** converge zero-downtime cutover, jsonb & zero-eval fixes, Rust ceiling splits, and 100% zh-CN docs ([#3647](https://github.com/vibeunion/supacloud/issues/3647)) ([374ae60](https://github.com/vibeunion/supacloud/commit/374ae6022bade59a3059966f205e141937c1244e))
+
 ## [0.46.1](https://github.com/vibeunion/supacloud/compare/admin-v0.46.0...admin-v0.46.1) (2026-12-29)
 
 
