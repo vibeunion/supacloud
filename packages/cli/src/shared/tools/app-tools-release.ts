@@ -1,50 +1,24 @@
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ApplicationActivationHistorySchema, parseApplicationActivationHistory } from "@supacloud/delivery";
 import { parseApplicationDeployPlan } from "@supacloud/delivery";
 import { parseApplicationReleaseTransferPlan, parseApplicationReleaseTransferResult, parseApplicationPromotionPlan } from "@supacloud/delivery";
 import {
-    applyDiagnosticFix,
-    assessGovernanceUpgrade,
-    assessMigration,
     buildDeliveryProject,
-    checkProject,
-    compileProject,
     compileOptionsFromConfig,
     computeApplicationCodeMetrics,
-    createContextPack,
-    createExecutionContextPack,
-    createDiagnosticRepairPlan,
-    createInferencePlan,
-    diffProjectContracts,
-    formatInferencePlan,
-    doctorProject,
-    extractStaticSqlQueriesFromSource,
-    formatContractDiffReport,
-    formatDoctorCheck,
     formatAspectInspectionText,
-    formatGovernancePrSummaryMarkdown,
-    formatMigrationAssessment,
     formatAspectDiffText,
-    generateMultiLangClient,
     inspectApplicationAspects,
     materializeProjectAspects,
     renderAspectDiffPreview,
     loadSupacloudConfig,
-    migrateProject,
-    parseDataCatalogDocument,
     formatDeliveryPlan,
     planDeliveryProject,
-    readOpenApiJson,
     resolveSupacloudConfig,
-    readExecutionMetadata,
-    runGitGovernanceRatchet,
-    createProjectSemanticSnapshot,
-    createSemanticLens,
-    watchProject,
     type AsyncApiDocument,
     type DataCatalogDocument,
     type Diagnostic,
@@ -54,9 +28,8 @@ import {
     type RlsPolicySnapshot,
     type SqlPrepareCacheDocument,
     type SqlPrepareExecutor,
-    verifySqlQueriesAgainstPostgres,
 } from "@supacloud/compiler";
-import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
+import { validateToolArguments } from "../schema";
 import { buildToolDefinitions, type AppManifest } from "./app-tool-export";
 import { checkAppDatabaseSources } from "./app-database-check";
 import { APPLICATION_TOOL_SCHEMA } from "./application-tools";
@@ -66,7 +39,7 @@ import { RELEASE_CONTROL_RESPONSE_SCHEMA, releaseControlFailure, releaseControlS
 import {
     ApplicationPromotionResultSchema, parsePreviewReceipt, parsePreviewList, parsePromotionStatus,
 } from "./application-workflow-schemas";
-import { buildSliceScaffold, parseSliceOperations, splitCompactSlice, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
+import { splitCompactSlice } from "./app-slice";
 import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
 import {
     type AppToolArguments,

@@ -1,10 +1,6 @@
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import {
-    compileDataCatalog,
-    emitCatalogGrants,
     extractPredicateColumnsFromRlsExpr,
-    generateModelSchemasFromCatalog,
-    generateTypedCommandTxFromCatalog,
     type DataCatalogDocument,
 } from "@supacloud/compiler";
 import {
@@ -12,11 +8,6 @@ import {
     type SliceIncomingRelationSpec,
     type SliceOutgoingRelationSpec,
     type SliceUiFieldSpec,
-    UI_PRIMITIVES_SOURCE,
-    buildSliceUiFile,
-    buildSliceUiTestFile,
-    detectProjectFrontendFramework,
-    resolveFrontendFramework,
 } from "./app-frontend-templates";
 
 export const DEFAULT_SLICE_OPERATIONS = ["list", "detail", "create", "approve"] as const;
