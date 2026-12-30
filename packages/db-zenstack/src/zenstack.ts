@@ -126,7 +126,7 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
   // Only private CommandStore SQL can access raw methods. Public facades contain no client,
   // query builder, raw SQL, plugin controls, identity setter or nested transaction methods.
   const client = new ZenStackClient(schema, {
-    ...clientOptions, ...typing, dialect: new BunPostgresDialect(pool),
+    ...clientOptions, ...typing, dialect: new BunPostgresDialect(pool, { schema }),
     plugins: [new PolicyPlugin({ dangerouslyAllowRawSql: true })],
   } as unknown as ClientOptions<S>);
   let disposed = false;

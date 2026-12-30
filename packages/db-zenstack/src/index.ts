@@ -21,6 +21,10 @@ export {
   BUN_POSTGRES_DIALECT_CAPABILITIES,
   BunPostgresDialect,
   BunSqlCursorStreamingUnsupportedError,
+  extractZenStackJsonColumns,
   type BunPostgresDialectCapabilities,
+  type BunPostgresDialectOptions,
+  type JsonColumnTypeMap,
+  type PgJsonColumnKind,
   type BunSqlPool,
 } from "./bun-dialect";
