@@ -117,16 +117,8 @@ pub async fn rmqtt_http_acl_handler(
 ) -> Response {
     let params = parse_rmqtt_params(&uri, &headers, &body);
     let username = params.get("username").map(String::as_str).unwrap_or("");
-    let topic = params
-        .get("topic")
-        .or_else(|| params.get("routing_key"))
-        .map(String::as_str)
-        .unwrap_or("");
-    let access = params
-        .get("access")
-        .or_else(|| params.get("permission"))
-        .map(String::as_str)
-        .unwrap_or("");
+    let topic = params.get("topic").map(String::as_str).unwrap_or("");
+    let access = params.get("access").map(String::as_str).unwrap_or("");
 
     if state
         .mqtt_config

@@ -744,11 +744,6 @@
       "signature": "export declare function createQueueWorkerTransport<TMessage extends WorkerQueueMessage, TClaim, TReceipt>(options: QueueWorkerTransportOptions<TMessage, TClaim, TReceipt>): WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;"
     },
     {
-      "name": "createRabbitMqQueuePort",
-      "kind": "value",
-      "signature": "export declare function createRabbitMqQueuePort(options: RabbitMqQueuePortOptions): GovernedWorkerQueuePort<RabbitMqWorkerQueueMessage> & {\n    close(): Promise<void>;\n};"
-    },
-    {
       "name": "createSchemaDecoder",
       "kind": "value",
       "signature": "export declare function createSchemaDecoder<const Schema extends TSchema>(schema: Schema, options?: SchemaDecoderOptions): (value: unknown) => StaticDecode<Schema>;"
@@ -1491,7 +1486,7 @@
     {
       "name": "QueueDriverKind",
       "kind": "type",
-      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\" | \"rabbitmq\";"
+      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\";"
     },
     {
       "name": "QueueWorkerGovernance",
@@ -1532,36 +1527,6 @@
       "name": "QueueWorkerTransportOptions",
       "kind": "type",
       "signature": "export interface QueueWorkerTransportOptions<TMessage extends WorkerQueueMessage, TClaim, TReceipt> {\n    queue: WorkerQueuePort<TMessage, TReceipt>;\n    decodeClaim: (message: TMessage) => TClaim;\n    messageId: (claim: TClaim) => string | number;\n    receive?: WorkerQueueReceiveOptions;\n    retry?: QueueWorkerRetryPolicy | QueueWorkerRetryPolicySource;\n    governance?: QueueWorkerGovernanceOptions;\n}"
-    },
-    {
-      "name": "RabbitMqChannel",
-      "kind": "type",
-      "signature": "export interface RabbitMqChannel {\n    prefetch(count: number): Promise<void> | void;\n    consume(queue: string, onMessage: (message: RabbitMqMessage | null) => void, options?: {\n        noAck?: boolean;\n    }): Promise<{\n        consumerTag: string;\n    }>;\n    ack(message: RabbitMqMessage): void;\n    nack(message: RabbitMqMessage, allUpTo?: boolean, requeue?: boolean): void;\n    cancel(consumerTag: string): Promise<void> | void;\n    publish?(exchange: string, routingKey: string, content: Uint8Array, options?: RabbitMqPublishOptions): boolean | Promise<boolean>;\n}"
-    },
-    {
-      "name": "RabbitMqMessage",
-      "kind": "type",
-      "signature": "export interface RabbitMqMessage {\n    content: Uint8Array;\n    fields: {\n        deliveryTag: number;\n        redelivered?: boolean;\n    };\n    properties?: Readonly<Record<string, unknown>>;\n}"
-    },
-    {
-      "name": "RabbitMqPublishOptions",
-      "kind": "type",
-      "signature": "export interface RabbitMqPublishOptions {\n    readonly persistent?: boolean;\n    readonly contentType?: string;\n    readonly expiration?: string;\n    readonly headers?: Readonly<Record<string, unknown>>;\n    readonly messageId?: string;\n    readonly correlationId?: string;\n    readonly timestamp?: number;\n}"
-    },
-    {
-      "name": "RabbitMqQueuePortOptions",
-      "kind": "type",
-      "signature": "export interface RabbitMqQueuePortOptions {\n    queue: string;\n    channel: RabbitMqChannel;\n    prefetch?: number;\n    receiveTimeoutMs?: number;\n    retryExchange?: string;\n    retryRoutingKey?: string;\n    settings?: QueueWorkerSettingsLike | (() => QueueWorkerSettingsLike | Promise<QueueWorkerSettingsLike>);\n}"
-    },
-    {
-      "name": "RabbitMqReleaseSettlement",
-      "kind": "type",
-      "signature": "export interface RabbitMqReleaseSettlement {\n    readonly outcome: \"released\" | \"requeued\";\n    readonly messageId: string;\n    readonly attempt: number;\n    readonly delayMs: number;\n}"
-    },
-    {
-      "name": "RabbitMqWorkerQueueMessage",
-      "kind": "type",
-      "signature": "export interface RabbitMqWorkerQueueMessage extends WorkerQueueMessage {\n    readonly id: string;\n    readonly payload: unknown;\n    readonly read_ct: number;\n    readonly readCount: number;\n}"
     },
     {
       "name": "RequestContextFactory",
@@ -1726,7 +1691,7 @@
     {
       "name": "TieredQueuePortOptions",
       "kind": "type",
-      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly rabbitmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
+      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
     },
     {
       "name": "TieredQueuePortSource",

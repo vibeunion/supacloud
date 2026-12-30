@@ -70,6 +70,8 @@ Supported coercion helpers: `t.Numeric`, `t.IntegerString`, `t.BooleanString`, `
 - **Multi-Worker ReusePort Cluster (`startBunNativeCluster`)**: Spawns supervised `Bun.Worker` listeners sharing sockets via Linux `SO_REUSEPORT` (`reusePort: true`).
 - **Queue Workers (`createWorker` / `createGovernedQueueWorker`)**: Executes compiled `@Job` pipelines over PGMQ or custom `WorkerQueuePort` adapters, routing deterministic protocol rejections (`isNonRetryableAspectProtocolError`) straight to dead-letter queues without burning retry budgets.
 
+`createTieredQueuePort` defaults to `pgmq` with a single PostgreSQL queue. Provide a `pgmq` port and an optional lazy `federatedPgmq` factory using `createBunPgmqQueuePort` and `createFederatedPgmqQueuePort` from `@supacloud/db/bun`. Set `SUPACLOUD_QUEUE_DRIVER=federated-pgmq` to switch producers and workers without changing `@Job` handlers. In-flight messages settle on their original backend; the worker checks the local backlog when the federated queue is empty.
+
 <a id="static-route-registration-migration"></a>
 ## 4. Static Route Registration Migration
 

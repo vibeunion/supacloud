@@ -1,6 +1,6 @@
 //! Multi-tenant MQTT broker configuration, scoped credential issuance,
 //! and shared login/Topic ACL verification enforcing strict
-//! `tenants/{project_ref}/#` (`tenants.{project_ref}.#`) topic isolation.
+//! `tenants/{project_ref}/#` topic isolation.
 
 use crate::state::{authorize_project_route, json_error, now_utc_iso, ControlBffState};
 use axum::body::Bytes;
@@ -95,7 +95,6 @@ pub struct IssuedMqttCredentialRecord {
     pub username: String,
     pub token_sha256_hex: String,
     pub topic_prefix_mqtt: String,
-    pub topic_prefix_amqp: String,
     pub can_publish: bool,
     pub can_subscribe: bool,
     pub expires_at_ms: Option<u64>,
@@ -135,29 +134,18 @@ pub fn parse_project_mqtt_username(username: &str) -> Option<(&str, Option<&str>
     Some((project_ref, client_slug))
 }
 
-/// Verifies that an MQTT topic (`tenants/<project_ref>/...`) or legacy dot-form
-/// topic (`tenants.<project_ref>....`) stays strictly inside `project_ref`
-/// and contains no cross-tenant wildcard prefixes.
-pub fn is_topic_authorized_for_project(project_ref: &str, routing_key: &str) -> bool {
-    let key = routing_key.trim();
+/// Only allow MQTT topics within the project's `tenants/<project_ref>` namespace.
+pub fn is_topic_authorized_for_project(project_ref: &str, topic: &str) -> bool {
+    let key = topic.trim();
     if key.is_empty() || key.len() > 512 || key.bytes().any(|b| b <= 0x1f || b == 0x7f) {
         return false;
     }
-    let dot_exact = format!("tenants.{project_ref}");
-    let dot_prefix = format!("tenants.{project_ref}.");
-    let slash_exact = format!("tenants/{project_ref}");
-    let slash_prefix = format!("tenants/{project_ref}/");
-
-    if key == dot_exact || key == slash_exact {
-        return true;
-    }
-    if let Some(tail) = key.strip_prefix(&dot_prefix) {
-        return !tail.is_empty() && !tail.contains("..");
-    }
-    if let Some(tail) = key.strip_prefix(&slash_prefix) {
-        return !tail.is_empty() && !tail.contains("//");
-    }
-    false
+    let namespace = format!("tenants/{project_ref}");
+    key == namespace
+        || key
+            .strip_prefix(&namespace)
+            .and_then(|suffix| suffix.strip_prefix('/'))
+            .is_some_and(|tail| !tail.is_empty() && !tail.contains("//"))
 }
 
 fn is_operator_credentials(cfg: &MqttBrokerRuntimeConfig, username: &str, password: &str) -> bool {
@@ -208,7 +196,6 @@ fn lookup_valid_credential(
                     username: username.to_owned(),
                     token_sha256_hex: candidate_hash,
                     topic_prefix_mqtt: format!("tenants/{project_ref}"),
-                    topic_prefix_amqp: format!("tenants.{project_ref}"),
                     can_publish: true,
                     can_subscribe: true,
                     expires_at_ms: None,
@@ -262,7 +249,6 @@ pub async fn get_project_mqtt_config_handler(
                         "label": c.label,
                         "username": c.username,
                         "topic_prefix_mqtt": c.topic_prefix_mqtt,
-                        "topic_prefix_amqp": c.topic_prefix_amqp,
                         "can_publish": c.can_publish,
                         "can_subscribe": c.can_subscribe,
                         "expires_at_ms": c.expires_at_ms,
@@ -282,14 +268,11 @@ pub async fn get_project_mqtt_config_handler(
         "broker_host": cfg.broker_host,
         "broker_port": cfg.broker_port,
         "isolation_mode": "topic_namespace_acl",
-        "vhost": "/",
         "topic_namespace": {
             "mqtt_prefix": format!("tenants/{project_ref}"),
             "mqtt_subscribe_wildcard": format!("tenants/{project_ref}/#"),
             "job_ingress_topic_pattern": format!("tenants/{project_ref}/jobs/{{queue_name}}"),
             "downlink_publish_endpoint": format!("/v1/projects/{project_ref}/mqtt/publish"),
-            "amqp_exchange": "amq.topic",
-            "amqp_routing_prefix": format!("tenants.{project_ref}."),
         },
         "credentials": active_credentials,
     }))
@@ -390,7 +373,6 @@ pub async fn issue_project_mqtt_credential_handler(
         username: username.clone(),
         token_sha256_hex: sha256_hex(&raw_token),
         topic_prefix_mqtt: format!("tenants/{project_ref}"),
-        topic_prefix_amqp: format!("tenants.{project_ref}"),
         can_publish,
         can_subscribe,
         expires_at_ms,
@@ -611,9 +593,11 @@ mod tests {
         .await;
         assert_eq!(body_str(topic_own_read).await, "deny");
 
-        // 4. Topic ACL blocks cross-tenant and global wildcard topics
+        // 4. Only slash-delimited topics in the authenticated project are valid.
         for forbidden_topic in [
             "tenants/proj-beta/telemetry",
+            "tenants/proj-alpha-other/telemetry",
+            "tenants.proj-alpha.telemetry",
             "tenants.proj-beta.telemetry",
             "#",
             "tenants/#",

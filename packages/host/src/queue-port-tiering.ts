@@ -7,7 +7,7 @@ import type {
   WorkerQueueReleaseOptions,
 } from "./worker.js";
 
-export type QueueDriverKind = "pgmq" | "federated-pgmq" | "rabbitmq";
+export type QueueDriverKind = "pgmq" | "federated-pgmq";
 
 /**
  * Resolves the active queue backend driver from environment variables
@@ -25,11 +25,8 @@ export function resolveQueueDriverFromEnv(
   if (raw === "federated-pgmq" || raw === "federated_pgmq" || raw === "pgmq-federated") {
     return "federated-pgmq";
   }
-  if (raw === "rabbitmq" || raw === "amqp") {
-    return "rabbitmq";
-  }
   throw new TypeError(
-    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq", "federated-pgmq", or "rabbitmq"`,
+    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq" or "federated-pgmq"`,
   );
 }
 
@@ -61,7 +58,7 @@ export type TieredQueuePortSource<
 
 export interface TieredQueuePortOptions {
   /**
-   * Active driver selector (`"pgmq"`, `"federated-pgmq"`, or `"rabbitmq"`).
+   * Active driver selector (`"pgmq"` or `"federated-pgmq"`).
    * Accepts a static string or a dynamic getter function for live control-plane
    * cutover without restarting `@Job` workers. Defaults to `resolveQueueDriverFromEnv()`.
    */
@@ -70,25 +67,23 @@ export interface TieredQueuePortOptions {
   readonly pgmq?: TieredQueuePortSource;
   /** Share-Nothing Multi-Cell Federated PostgreSQL 19 PGMQ queue pool (or lazy factory). */
   readonly federatedPgmq?: TieredQueuePortSource;
-  /** RabbitMQ governed queue port (or lazy factory). */
-  readonly rabbitmq?: TieredQueuePortSource;
   /**
    * When `true` (the default) and the active driver cuts over from `"pgmq"` to
-   * `"federated-pgmq"` or `"rabbitmq"`, `receive()` continues draining any residual
+   * `"federated-pgmq"`, `receive()` continues draining any residual
    * `"pgmq"` backlog whenever the primary driver has no immediate message, backing off
    * for `fallbackDrainIdleCheckMs` once `"pgmq"` observes an empty queue.
    */
   readonly drainFallbackOnCutover?: boolean;
   /**
    * Cooldown in milliseconds before re-probing `"pgmq"` after an empty drain read
-   * while `"federated-pgmq"` or `"rabbitmq"` is active. Defaults to `5000` ms (`0..300000`).
+   * while `"federated-pgmq"` is active. Defaults to `5000` ms (`0..300000`).
    */
   readonly fallbackDrainIdleCheckMs?: number;
 }
 
 export interface TieredQueuePort
   extends GovernedWorkerQueuePort<TieredWorkerQueueMessage, unknown> {
-  /** Resolves the currently active primary driver (`"pgmq"`, `"federated-pgmq"`, or `"rabbitmq"`). */
+  /** Resolves the currently active primary driver. */
   activeDriver(): Promise<QueueDriverKind>;
   /**
    * Publishes a message to the currently active primary driver, enabling
@@ -112,7 +107,7 @@ function extractAttemptFromRawMessage(message: WorkerQueueMessage): number | und
     : undefined;
 }
 
-const DRIVER_PREFIXES: readonly QueueDriverKind[] = ["federated-pgmq", "pgmq", "rabbitmq"];
+const DRIVER_PREFIXES: readonly QueueDriverKind[] = ["federated-pgmq", "pgmq"];
 
 function parsePrefixedMessageId(
   compositeId: string | number,
@@ -129,19 +124,17 @@ function parsePrefixedMessageId(
 }
 
 /**
- * Wraps `"pgmq"`, `"federated-pgmq"` (Share-Nothing Multi-Cell PG19 Pool), and
- * `"rabbitmq"` governed queue ports behind a single `GovernedWorkerQueuePort` so
- * compiled `@Job` modules and `createGovernedQueueWorker` scale horizontally via
- * config/env with zero business code changes and collision-free backlog draining.
+ * Wraps local and federated PGMQ behind a single `GovernedWorkerQueuePort`.
+ * Leased messages settle on their original backend even after a driver switch.
  */
 export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQueuePort {
   if (
     !options ||
     typeof options !== "object" ||
-    (!options.pgmq && !options.federatedPgmq && !options.rabbitmq)
+    (!options.pgmq && !options.federatedPgmq)
   ) {
     throw new TypeError(
-      "createTieredQueuePort requires at least one of pgmq, federatedPgmq, or rabbitmq",
+      "createTieredQueuePort requires pgmq or federatedPgmq",
     );
   }
   const idleCheckMs = options.fallbackDrainIdleCheckMs ?? 5_000;
@@ -158,22 +151,16 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
     const raw = typeof options.driver === "function"
       ? await options.driver()
       : options.driver ?? resolveQueueDriverFromEnv();
-    if (raw !== "pgmq" && raw !== "federated-pgmq" && raw !== "rabbitmq") {
+    if (raw !== "pgmq" && raw !== "federated-pgmq") {
       throw new TypeError(
-        `Invalid queue driver "${String(raw)}": expected "pgmq", "federated-pgmq", or "rabbitmq"`,
+        `Invalid queue driver "${String(raw)}": expected "pgmq" or "federated-pgmq"`,
       );
     }
     return raw;
   };
 
-  const getSource = (driver: QueueDriverKind): TieredQueuePortSource | undefined => {
-    if (driver === "pgmq") return options.pgmq;
-    if (driver === "federated-pgmq") return options.federatedPgmq;
-    return options.rabbitmq;
-  };
-
   const getPort = async (driver: QueueDriverKind): Promise<TieredPublishableQueuePort> => {
-    const source = getSource(driver);
+    const source = driver === "pgmq" ? options.pgmq : options.federatedPgmq;
     if (!source) {
       throw new Error(
         `TIERED_QUEUE_DRIVER_UNCONFIGURED: active driver is "${driver}" but its port was not provided`,
