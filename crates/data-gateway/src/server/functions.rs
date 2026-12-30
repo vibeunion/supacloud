@@ -39,7 +39,7 @@ pub(super) async fn handle_function_dispatch(
     let now = current_epoch_ms();
     let request_id = Uuid::new_v4().to_string();
 
-    let project_ref = match resolve_project_ref_header(&headers) {
+    let project_ref = match resolve_project_ref_with_snapshots(&state.snapshots, &headers) {
         Ok(r) => r,
         Err(err) => return map_gateway_err(err),
     };

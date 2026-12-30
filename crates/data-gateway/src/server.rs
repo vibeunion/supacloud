@@ -565,17 +565,48 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
     {
         return Ok(explicit.to_owned());
     }
-    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        let first_host = host.split(',').next().unwrap_or(host).trim();
-        let hostname = first_host
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
-            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
-            .trim();
-        if hostname.parse::<std::net::IpAddr>().is_err() {
-            if let Some((subdomain, _)) = hostname.split_once('.') {
-                if supacloud_contracts::is_operational_project_ref(subdomain) {
-                    return Ok(subdomain.to_owned());
+    for header_name in ["host", "x-forwarded-host"] {
+        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(hostname) = crate::gateway::normalize_lookup_hostname(raw_host) {
+                if let Some((subdomain, _)) = hostname.split_once('.') {
+                    if supacloud_contracts::is_operational_project_ref(subdomain) {
+                        return Ok(subdomain.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Err(DataGatewayError::TenantUnavailable(
+        "missing project reference".to_owned(),
+    ))
+}
+
+pub(crate) fn resolve_project_ref_with_snapshots(
+    snapshots: &SnapshotRegistry,
+    headers: &HeaderMap,
+) -> Result<String, DataGatewayError> {
+    if let Some(explicit) = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
+    {
+        return Ok(explicit.to_owned());
+    }
+    for header_name in ["host", "x-forwarded-host"] {
+        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(tenant) = snapshots.resolve_active_tenant_by_host(raw_host)? {
+                return Ok(tenant.project_ref.clone());
+            }
+        }
+    }
+    for header_name in ["host", "x-forwarded-host"] {
+        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(hostname) = crate::gateway::normalize_lookup_hostname(raw_host) {
+                if let Some((subdomain, _)) = hostname.split_once('.') {
+                    if supacloud_contracts::is_operational_project_ref(subdomain) {
+                        return Ok(subdomain.to_owned());
+                    }
                 }
             }
         }

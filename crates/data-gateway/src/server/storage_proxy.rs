@@ -160,7 +160,7 @@ pub async fn handle_storage_proxy_streaming(
     let method = parts.method;
     let headers = parts.headers;
 
-    let project_ref = match resolve_project_ref_header(&headers) {
+    let project_ref = match resolve_project_ref_with_snapshots(&state.snapshots, &headers) {
         Ok(r) => r,
         Err(err) => return map_gateway_err(err),
     };

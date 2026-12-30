@@ -408,25 +408,14 @@ fn resolve_sdk_tenant(
             return Ok(Some((tenant, role)));
         }
     }
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-    {
-        let first_host = host.split(',').next().unwrap_or(host).trim();
-        let hostname = first_host
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
-            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
-            .trim();
-        if hostname.parse::<std::net::IpAddr>().is_err() {
-            if let Some((sub, _)) = hostname.split_once('.') {
-                if supacloud_contracts::is_operational_project_ref(sub) {
-                    if let Ok(tenant) = state.snapshots.resolve_active_tenant(sub) {
-                        let role =
-                            verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
-                        return Ok(Some((tenant, role)));
-                    }
-                }
+    for header_name in [
+        axum::http::header::HOST,
+        axum::http::HeaderName::from_static("x-forwarded-host"),
+    ] {
+        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(tenant) = state.snapshots.resolve_active_tenant_by_host(raw_host)? {
+                let role = verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
+                return Ok(Some((tenant, role)));
             }
         }
     }
