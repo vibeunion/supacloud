@@ -162,11 +162,13 @@ else
     exit 1
 fi
 
-# Postrust v3.5.0 reads environment variables and has no config-file argument.
+# Postrust v5.1.0 reads environment variables and has no config-file argument.
 # The trusted per-tenant file stays the write contract; this launcher is the
 # only place that turns it into Postrust's environment. Haskell +RTS flags from
 # existing units are ignored. PGRST_COMPAT_MODE stays on so project REST paths
-# and RPC bodies stay Postrust-shaped.
+# and RPC bodies stay PostgREST-shaped, and PGRST_OPENAPI_ROOT stays on unless
+# openapi-mode is disabled so opsd schema convergence and service_role OpenAPI
+# inspection keep working while edge gateways reject anon/authenticated root.
 postrust_env_name_for_key() {
     case "$1" in
         db-uri) printf 'PGRST_DB_URI' ;;
@@ -184,6 +186,8 @@ postrust_env_name_for_key() {
         log-format) printf 'PGRST_LOG_FORMAT' ;;
         log-level) printf 'PGRST_LOG_LEVEL' ;;
         openapi-mode) printf 'PGRST_OPENAPI_MODE' ;;
+        openapi-root) printf 'PGRST_OPENAPI_ROOT' ;;
+        openapi-security-active) printf 'PGRST_OPENAPI_SECURITY_ACTIVE' ;;
         openapi-server-proxy-uri) printf 'PGRST_OPENAPI_SERVER_PROXY_URI' ;;
         db-pre-request) printf 'PGRST_DB_PRE_REQUEST' ;;
         db-max-rows) printf 'PGRST_DB_MAX_ROWS' ;;
@@ -248,6 +252,7 @@ postrust_decode_config_value() {
 
 postrust_config_assignments=()
 postrust_seen_keys=" "
+postrust_openapi_mode=""
 while IFS= read -r postrust_line || [[ -n "$postrust_line" ]]; do
     postrust_line="${postrust_line%$'\r'}"
     [[ -z "${postrust_line//[[:space:]]/}" || "$postrust_line" =~ ^[[:space:]]*# ]] && continue
@@ -270,6 +275,9 @@ while IFS= read -r postrust_line || [[ -n "$postrust_line" ]]; do
         echo "ERROR: Invalid Postrust configuration value" >&2
         exit 1
     }
+    if [[ "$postrust_key" == "openapi-mode" ]]; then
+        postrust_openapi_mode="$postrust_value"
+    fi
     postrust_seen_keys+="${postrust_key} "
     postrust_config_assignments+=("${postrust_env_name}=${postrust_value}")
 done < "$config_path"
@@ -277,6 +285,14 @@ done < "$config_path"
 if [[ "$postrust_seen_keys" == *" db-channel "* && "$postrust_seen_keys" != *" db-channel-enabled "* ]]; then
     postrust_config_assignments+=("PGRST_DB_CHANNEL_ENABLED=true")
 fi
+case "$postrust_openapi_mode" in
+    [Dd][Ii][Ss][Aa][Bb][Ll][Ee][Dd]) ;;
+    *)
+        if [[ "$postrust_seen_keys" != *" openapi-root "* ]]; then
+            postrust_config_assignments+=("PGRST_OPENAPI_ROOT=true")
+        fi
+        ;;
+esac
 postrust_config_assignments+=("PGRST_COMPAT_MODE=true")
 
 while [[ $# -gt 0 ]]; do

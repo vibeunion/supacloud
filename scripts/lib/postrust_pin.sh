@@ -1,40 +1,44 @@
 #!/usr/bin/env bash
 
-# Pinned inputs for Postrust v3.5.0.
+# Pinned inputs for Postrust v5.1.0.
 # The official image is not installed. The host installer and tenant runtime
 # default to the published temporary layer below.
-# POSTRUST_VERSION=v3.5.0 builds the source archive with the null-RPC,
-# form-encoded query-string, and sqlx 0.9.1 compatibility patch using rustc 1.98.1.
-# The previous v3.4.0 temporary layer is an explicit rollback artifact.
-# Docs: docs/postrust-v3.5.0-adoption.md
+# POSTRUST_VERSION=v5.1.0 builds the source archive with the multi-schema
+# GraphQL type-name sanitization patch using rustc 1.98.1 (upstream v5.1.0
+# already incorporates null-RPC arguments, '+' URL query decoding, and sqlx 0.9.1).
+# Previous v3.5.0 / v3.4.0 temporary layers remain explicit rollback artifacts.
+# Docs: docs/postrust-v5.1.0-adoption.md
 
-SUPACLOUD_POSTRUST_UPSTREAM_VERSION="v3.5.0"
-SUPACLOUD_POSTRUST_SOURCE_URL="https://github.com/postrust/postrust/archive/refs/tags/v3.5.0.tar.gz"
-SUPACLOUD_POSTRUST_SOURCE_SHA256="0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9"
-SUPACLOUD_POSTRUST_PATCH_ID="postrust-v3.5.0-null-rpc-plus-query"
-SUPACLOUD_POSTRUST_PATCH_SHA256="d8680932859334a2f05a4e8bcf3f67e850dbb238d58e14f52d24547cb8ada79d"
+SUPACLOUD_POSTRUST_GITHUB_ORIGIN="https://github.com"
+SUPACLOUD_POSTRUST_UPSTREAM_VERSION="v5.1.0"
+SUPACLOUD_POSTRUST_SOURCE_URL="${SUPACLOUD_POSTRUST_GITHUB_ORIGIN}/postrust/postrust/archive/refs/tags/${SUPACLOUD_POSTRUST_UPSTREAM_VERSION}.tar.gz"
+SUPACLOUD_POSTRUST_SOURCE_SHA256="32ee492e470842b861aeaf2991ea848c7843cc1994d5dd5e220cded005b7517e"
+SUPACLOUD_POSTRUST_PATCH_ID="postrust-v5.1.0-graphql-type-names"
+SUPACLOUD_POSTRUST_PATCH_SHA256="770efb4569c5fa8126a27350a76959524539306c97e6b264980ac1a3a42407b8"
 SUPACLOUD_POSTRUST_RUSTC_VERSION="1.98.1"
 SUPACLOUD_POSTRUST_FEATURES="admin-ui,otel"
 SUPACLOUD_POSTRUST_RUST_DIST_SHA256_X86_64="24ba1338a2d35c5a3247936546429e163fa674d726102af18bdf624582c57aea"
 SUPACLOUD_POSTRUST_RUST_DIST_SHA256_AARCH64="f00ba576645cef658e1deed96fab8f707958e9d58808b16343448b5d1c4f7407"
 
-# Published temporary layer. It carries the null-RPC, form-encoded query-string
-# and GraphQL type-name fixes plus the sqlx 0.9.1 pool/transaction fixes.
-# scripts/build_postrust_temporary_fixes.sh reproduces these digests with
-# Rust 1.94.1. That toolchain is not SUPACLOUD_POSTRUST_RUSTC_VERSION.
-SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v3.5.0+supacloud.2"
-SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v3.5.0-supacloud.2"
-SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL="https://github.com/vibeunion/supacloud/releases/download/postrust-v3.5.0-supacloud.2/postrust-v3.5.0-supacloud.2-linux-amd64.tar.gz"
-SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="a5792beff02fcde9acd15ce41bc9e381fa59f26a231ac4e332b4c621024f0cdc"
-SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="db11b7d7f2091a5c0a84d58e81be001330ee163e48dc3f7e9a29f0bfda13daf6"
+# Published temporary layer. It carries the multi-schema GraphQL type-name
+# sanitization fix atop upstream v5.1.0 (which already ships null-RPC,
+# form-encoded '+' query decoding, and sqlx 0.9.1).
+# scripts/build_postrust_temporary_fixes.sh reproduces these digests inside
+# rust:1.98.1-bookworm (matching SUPACLOUD_POSTRUST_RUSTC_VERSION).
+SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v5.1.0+supacloud.1"
+SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v5.1.0-supacloud.1"
+SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME="postrust-v5.1.0-supacloud.1-linux-amd64.tar.gz"
+SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL="${SUPACLOUD_POSTRUST_GITHUB_ORIGIN}/vibeunion/supacloud/releases/download/${SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG}/${SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME}"
+SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="f88d2674f647cf44085d94bdcec83ffd5b84198d591aaf7abb6c821157855ffe"
+SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="229f68b33e41cf0cd28528ef65e7bb8783cc963fd81a2408121266cc26642c77"
 
-# Official v3.5.0 image. SupaCloud does not install this unpatched member.
-SUPACLOUD_POSTRUST_UNPATCHED_IMAGE="docker.io/postrust/postrust:v3.5.0"
-SUPACLOUD_POSTRUST_UNPATCHED_INDEX_DIGEST="sha256:9a784c0345cbc4e7c6e129f4bc63b24347d82d9491afb9daef8c9fecc52fd7df"
-SUPACLOUD_POSTRUST_UNPATCHED_MANIFEST_AMD64="sha256:29f786a16615b02a7763ec14898e1351fbaaca35c4f86d838eb2430596824abe"
-SUPACLOUD_POSTRUST_UNPATCHED_LAYER_AMD64="sha256:8723c8da80d21fa3fa511b1f6d4b723d7f9434148da46f3ba14aef58a3c279ba"
+# Official v5.1.0 image. SupaCloud does not install this unpatched member.
+SUPACLOUD_POSTRUST_UNPATCHED_IMAGE="docker.io/postrust/postrust:v5.1.0"
+SUPACLOUD_POSTRUST_UNPATCHED_INDEX_DIGEST="sha256:880ce2fe57129b9f844f5b9cc991d33ac917023197f5855632379fa80c4d3967"
+SUPACLOUD_POSTRUST_UNPATCHED_MANIFEST_AMD64="sha256:55d22a0ddecf247e4422236e2e3b82befcb7a2dc97442f79fafdac189558d75f"
+SUPACLOUD_POSTRUST_UNPATCHED_LAYER_AMD64="sha256:d3fc998f71f7c0f030e27472f8424fd01cf973a1f908d1de63f45c068715b46f"
 SUPACLOUD_POSTRUST_LAYER_MEMBER="usr/local/bin/postrust"
-SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256="286d7268b39bfed6542baf47222c395c2924e7aa903f536fd89fcb7781f5a1aa"
+SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256="f5eca8796aff0ac937449154170eaf699592803552e9844a78af2b40f79b533c"
 
 # True when the binary beside this stamp is the patched default build.
 supacloud_postrust_patch_stamp_matches() {

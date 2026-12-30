@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Postrust v3.5.0 from the pinned tag archive with the null-RPC patch.
-# The official image is not an input. See docs/postrust-v3.5.0-adoption.md.
+# Build Postrust v5.1.0 from the pinned tag archive with the GraphQL type-name patch.
+# The official image is not an input. See docs/postrust-v5.1.0-adoption.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,7 @@ mkdir -p "$OUT_DIR"
 
 patch_file="${SUPACLOUD_POSTRUST_PATCH:-${SCRIPT_DIR}/../docs/patches/${SUPACLOUD_POSTRUST_PATCH_ID}.patch}"
 [[ -f "$patch_file" && ! -L "$patch_file" ]] || {
-    printf 'Postrust null-RPC patch is missing: %s\n' "$patch_file" >&2
+    printf 'Postrust GraphQL type-name patch is missing: %s\n' "$patch_file" >&2
     exit 1
 }
 command -v patch >/dev/null 2>&1 || {
@@ -31,7 +31,7 @@ sha256_file() {
 
 actual_patch=$(sha256_file "$patch_file")
 [[ "$actual_patch" == "$SUPACLOUD_POSTRUST_PATCH_SHA256" ]] || {
-    printf 'Postrust null-RPC patch SHA256 mismatch\n' >&2
+    printf 'Postrust GraphQL type-name patch SHA256 mismatch\n' >&2
     exit 1
 }
 
@@ -154,7 +154,7 @@ printf '%s\n%s\n%s\n%s\n%s\n' \
     > "${OUT_DIR}/postrust.postrust-patch"
 chmod 0644 "${OUT_DIR}/postrust.postrust-patch"
 supacloud_postrust_patch_stamp_matches "${OUT_DIR}/postrust" || {
-    printf 'Built Postrust binary does not match the null-RPC patch stamp\n' >&2
+    printf 'Built Postrust binary does not match the GraphQL type-name patch stamp\n' >&2
     exit 1
 }
 

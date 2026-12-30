@@ -19,7 +19,7 @@ Repository build orchestrators, static architecture gates, documentation parity 
 | `scripts/build-standalone-single-file.ts` | Packs `supacloud-standalone` (`crates/standalone`) with the embedded `SCR1` BunJS + `@supacloud/host` worker and `/_studio` bundle |
 | `scripts/build-aot-barrels.mjs` | Generates and validates type-preserving `.aot.ts` package barrels for leading `"aot"` export conditions |
 | `scripts/build_supacloud_rust_ops.sh` & `scripts/cutover_rust_ops.sh` | Builds static musl Rust control/data-plane binaries (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`) and executes planned-downtime host cutovers |
-| `scripts/build_supacloud_{edge_gateway,realtime_gateway,jit_gateway,postrust}.sh` | Builds Pingap edge gateway, pure-Rust Realtime gateway, JIT DB proxy, and patched Postrust `v3.5.0` artifacts |
+| `scripts/build_supacloud_{edge_gateway,realtime_gateway,jit_gateway,postrust}.sh` | Builds Pingap edge gateway, pure-Rust Realtime gateway, JIT DB proxy, and patched Postrust `v5.1.0` artifacts |
 | `scripts/build_supacloud_{image,pdf,office,openxml,media_tools}.sh` | Builds `supacloud-image-gateway` (optional `--candle` safetensors vision), PDF helper, and sandboxed Office/OpenXML document helpers |
 | `scripts/vibecoding-eval.ts` | End-to-end Vibecoding benchmark and diagnostic repair-loop evaluation harness |
 

@@ -1,23 +1,22 @@
 name: Postrust Temporary Fixes
 
-# Build the patched Postrust v3.5.0+supacloud.2 layer (including sqlx 0.9.1
-# pool/transaction fixes) that the host installer pins while the four fixes wait
-# for an upstream release. The release tag is deliberately separate from the
-# upstream Postrust tags and from release-please's tags.
+# Build the patched Postrust v5.1.0+supacloud.1 layer (multi-schema GraphQL
+# type-name sanitization atop upstream v5.1.0, which already incorporates
+# null-RPC arguments, '+' URL query decoding, and sqlx 0.9.1) inside
+# rust:1.98.1-bookworm so glibc <= 2.36 compatibility and toolchain parity
+# match scripts/lib/postrust_pin.sh.
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "scripts/build_postrust_temporary_fixes.sh"
-      - "docs/patches/postrust-v3.5.0-temporary-fixes.patch"
-      - "docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch"
+      - "docs/patches/postrust-v5.1.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
   pull_request:
     paths:
       - "scripts/build_postrust_temporary_fixes.sh"
-      - "docs/patches/postrust-v3.5.0-temporary-fixes.patch"
-      - "docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch"
+      - "docs/patches/postrust-v5.1.0-graphql-type-names.patch"
       - ".github/workflows/postrust-temporary-fixes.yml"
 
 permissions:
@@ -28,8 +27,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RUSTUP_TOOLCHAIN: "1.94.1"
-  RELEASE_TAG: postrust-v3.5.0-supacloud.2
+  RUSTUP_TOOLCHAIN: "1.98.1"
+  RELEASE_TAG: postrust-v5.1.0-supacloud.1
 
 jobs:
   publish:
@@ -39,12 +38,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-
-      - name: Build the patched layer
+      - name: Build the patched layer in rust:1.98.1-bookworm
         run: |
-          bash scripts/build_postrust_temporary_fixes.sh "dist/${RELEASE_TAG}"
+          mkdir -p "dist/${RELEASE_TAG}"
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/tmp/cargo \
+            -v "$PWD:/work" \
+            -w /work \
+            "rust:${RUSTUP_TOOLCHAIN}-bookworm" \
+            bash scripts/build_postrust_temporary_fixes.sh "dist/${RELEASE_TAG}"
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             {
               echo "### Postrust Temporary Layer (${RELEASE_TAG})"
@@ -56,14 +60,14 @@ jobs:
           cat "dist/${RELEASE_TAG}/postrust-pin.env"
 
       - name: Verify the published checksums
-        working-directory: dist/postrust-v3.5.0-supacloud.2
+        working-directory: dist/postrust-v5.1.0-supacloud.1
         run: sha256sum -c SHA256SUMS
 
       - name: Upload built layer artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.RELEASE_TAG }}
-          path: dist/postrust-v3.5.0-supacloud.2/*
+          path: dist/postrust-v5.1.0-supacloud.1/*
           if-no-files-found: error
 
       - name: Publish the temporary release assets
@@ -73,8 +77,8 @@ jobs:
         run: |
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
-              --title "Postrust v3.5.0+supacloud.2 temporary SupaCloud patch (sqlx 0.9.1)" \
-              --notes "Temporary patched Postrust v3.5.0 layer with null-RPC, plus-query, GraphQL type-name, and sqlx 0.9.1 pool fixes. See docs/postrust-v3.5.0-adoption.md." \
+              --title "Postrust v5.1.0+supacloud.1 temporary SupaCloud patch (multi-schema GraphQL type names)" \
+              --notes "Temporary patched Postrust v5.1.0 layer with multi-schema GraphQL type-name sanitization built on rust:1.98.1-bookworm. See docs/postrust-v5.1.0-adoption.md." \
               --prerelease --latest=false
           fi
           gh release upload "$RELEASE_TAG" "dist/${RELEASE_TAG}/"* --clobber

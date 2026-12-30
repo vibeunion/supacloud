@@ -6,7 +6,7 @@
 
 ## 首要支持组合
 
-首要生产基线为 Ubuntu 24.04 LTS（`amd64`）+ systemd，运行 Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 受管 Pingap 网关（`crates/pingap-edge`）、纯 Rust 控制与数据平面（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、每租户独立 Postrust `v3.5.0` 与 GoTrue `v2.200.0`、Edge Runtime、Web Console 及 VictoriaLogs，全部采用通过 SHA256 与构建来源证明核验的正式发布制品。
+首要生产基线为 Ubuntu 24.04 LTS（`amd64`）+ systemd，运行 Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 受管 Pingap 网关（`crates/pingap-edge`）、纯 Rust 控制与数据平面（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、每租户独立 Postrust `v5.1.0` 与 GoTrue `v2.200.0`、Edge Runtime、Web Console 及 VictoriaLogs，全部采用通过 SHA256 与构建来源证明核验的正式发布制品。
 
 单机基线不声明跨节点高可用。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，仓库合入代码不等于生产已验收（合码≠上线）。`docker/self-host` 仅启动单实例 GoTrue 与 Postrust，不能替代多项目 Pigsty 隔离验收。
 

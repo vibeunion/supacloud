@@ -23,7 +23,7 @@ SupaCloud 在**项目级客户端协议与开发工作流**上保持与 `@supaba
 
 SupaCloud 对标准 `@supabase/supabase-js` 核心工作流保持实测兼容：
 
-- **REST 与 RPC**：每项目独立运行经源码构建的 Postrust `v3.5.0`（含 `docs/patches/` 中经审计的 `null` RPC 参数、`+` 查询串解码与 GraphQL 类型名稳定补丁集）。
+- **REST 与 RPC**：每项目独立运行经源码构建的 Postrust `v5.1.0`（含 `docs/patches/` 中经审计的多 Schema GraphQL 类型名消毒补丁；原 `null` RPC 参数、`+` 查询串解码与 `sqlx 0.9.1` 补丁已由上游原生合入）。
 - **只读 GraphQL**：通过 Postrust GraphQL 暴露强类型只读查询面（`GRAPHQL_SURFACE_POLICY`）；写变更统一走 Postrust REST、受治理 RPC 或持久化 `@Command` 接口。
 - **身份认证（Auth）**：GoTrue `v2.200.0` 支持 Local 独立认证模式与 SupAuth 非对称 JWKS 共享认证模式，并扩展项目级 OAuth 2.1 / OIDC 服务端及国内 OAuth/短信能力。
 - **对象存储（Storage）**：兼容 Supabase 存储桶与对象接口、一次性原子签名上传、TUS 断点续传、向量桶以及项目级独立外部 S3 绑定（严格失败关闭，绝不静默回退全局存储）。

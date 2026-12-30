@@ -24,7 +24,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
     const upgradeClass = classifyComponentUpgradeRisk(id);
     return {
       id,
-      version: id === "postrust" ? "3.5.0+supacloud.2" : "0.159.0",
+      version: id === "postrust" ? "5.1.0+supacloud.1" : "0.159.0",
       category: "core",
       delivery_kind:
         id === "postgres"
@@ -38,7 +38,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
       size_bytes: 10 * 1024 * 1024,
       requires_db_backup: upgradeClass === "class-b",
       supports_arm64_64k_page: true,
-      ...(id === "postrust" ? { patch_stamp: "postrust-v3.5.0-null-rpc-plus-query" } : {}),
+      ...(id === "postrust" ? { patch_stamp: "postrust-v5.1.0-graphql-type-names" } : {}),
       health_endpoint: "http://127.0.0.1:9090/health",
     };
   });
@@ -176,7 +176,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
       availableDiskBytes: 5 * 1024 * 1024 * 1024,
       installedComponentVersions: {
         "management-api": "0.158.0",
-        postrust: "3.5.0+supacloud.1",
+        postrust: "3.5.0+supacloud.2",
       },
       artifactDigestsVerified: true,
     });
@@ -219,11 +219,11 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
     const keys = generateOfflineBundleSigningKeyPair();
     const patchManifest = parseOfflineBundleManifest({
       schema: OFFLINE_BUNDLE_MANIFEST_SCHEMA,
-      bundle_id: "patch-postrust-3.5.0-supacloud.2-linux-amd64",
+      bundle_id: "patch-postrust-5.1.0-supacloud.1-linux-amd64",
       bundle_kind: "patch",
-      release_version: "0.159.1",
+      release_version: "0.163.0",
       architecture: "amd64",
-      built_at: "2026-12-16T08:30:00.000Z",
+      built_at: "2026-12-30T08:30:00.000Z",
       source_commit: "9ba0954d40000000000000000000000000000000",
       min_glibc_version: "2.28",
       supported_distro_families: ["debian", "ubuntu", "rhel", "openeuler", "anolis", "opencloudos"],
@@ -232,7 +232,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
       components: [
         {
           id: "postrust",
-          version: "3.5.0+supacloud.2",
+          version: "5.1.0+supacloud.1",
           category: "core",
           delivery_kind: "native-binary",
           upgrade_class: "class-a",
@@ -241,7 +241,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
           size_bytes: 25 * 1024 * 1024,
           requires_db_backup: false,
           supports_arm64_64k_page: true,
-          patch_stamp: "postrust-v3.5.0-sqlx-0.9.1",
+          patch_stamp: "postrust-v5.1.0-graphql-type-names",
         },
       ],
     });
@@ -260,7 +260,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
       trustedPublicKeyPem: keys.publicKeyPem,
       hostCompatibility: host,
       availableDiskBytes: 2 * 1024 * 1024 * 1024,
-      installedComponentVersions: { postrust: "3.5.0+supacloud.1" },
+      installedComponentVersions: { postrust: "3.5.0+supacloud.2" },
       artifactDigestsVerified: true,
     });
 

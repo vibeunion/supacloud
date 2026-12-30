@@ -6,7 +6,7 @@ This manual covers Day-0 installation and Day-2 operations for the primary Full 
 
 ## Primary supported profile
 
-The primary platform baseline is Linux with systemd on Ubuntu 24.04 LTS (`amd64`), running Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap (`crates/pingap-edge`), the pure-Rust control and data plane (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), per-tenant Postrust `v3.5.0` and GoTrue `v2.200.0`, Edge Runtime, Web Console, and VictoriaLogs from published, checksum- and provenance-verified artifacts.
+The primary platform baseline is Linux with systemd on Ubuntu 24.04 LTS (`amd64`), running Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap (`crates/pingap-edge`), the pure-Rust control and data plane (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`), per-tenant Postrust `v5.1.0` and GoTrue `v2.200.0`, Edge Runtime, Web Console, and VictoriaLogs from published, checksum- and provenance-verified artifacts.
 
 This single-host baseline does not claim multi-node high availability. Gates 2–4 and HA require dated passes on a real host; repository merges do not establish production acceptance (`合码≠上线`). `docker/self-host` runs a single GoTrue and Postrust container and never substitutes for multi-project Pigsty verification.
 

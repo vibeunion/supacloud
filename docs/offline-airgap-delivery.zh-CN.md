@@ -14,7 +14,7 @@ GitHub Releases 中每次离线发版均同时提供两种归档形态及配套�
 
 ### 内置核心组件清单
 
-每个完整离线包均包含静态 musl 编译的纯 Rust 核心二进制（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`、`supacloud-edge-gateway` / Pingap、`supacloud-realtime-gateway`、内置纯 Rust `candle` safetensors 视觉模型权重的 `supacloud-image-gateway`）、Edge Runtime（`@supacloud/edge-runtime` + Bun 运行时）、Postrust `v3.5.0`、GoTrue `v2.200.0`、Web Console 前端静态产物、VictoriaLogs、主流发行版（Ubuntu 24.04、Debian 12、RHEL/Rocky/AlmaLinux 9、openEuler、Anolis OS、OpenCloudOS）的 PostgreSQL 19 / Pigsty `v4.7.0` 离线包，以及 `install.sh` 与 `supacloudctl`。
+每个完整离线包均包含静态 musl 编译的纯 Rust 核心二进制（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`、`supacloud-edge-gateway` / Pingap、`supacloud-realtime-gateway`、内置纯 Rust `candle` safetensors 视觉模型权重的 `supacloud-image-gateway`）、Edge Runtime（`@supacloud/edge-runtime` + Bun 运行时）、Postrust `v5.1.0`、GoTrue `v2.200.0`、Web Console 前端静态产物、VictoriaLogs、主流发行版（Ubuntu 24.04、Debian 12、RHEL/Rocky/AlmaLinux 9、openEuler、Anolis OS、OpenCloudOS）的 PostgreSQL 19 / Pigsty `v4.7.0` 离线包，以及 `install.sh` 与 `supacloudctl`。
 
 需要 PDF 页面栅格化或 Office 文档转换的主机，可按需一并放入可选的 `supacloud-pdf-helper`（含 `pdfium`）与 `supacloud-office-converter` 离线扩展包。
 

@@ -105,7 +105,7 @@ SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务
 
 身份认证支持两种显式模式：
 
-- **Local 本地模式（默认）**：每项目启动独立的 `supacloud-gotrue@<ref>.service`（`GoTrue v2.200.0`，端口自 `4100` 起）与 `supacloud-postrust@<ref>.service`（`Postrust v3.5.0`，端口自 `3100` 起），持有独立 `enc:v2:` 加密存储的密钥与非对称 ES256 `JWT_KEYS`。
+- **Local 本地模式（默认）**：每项目启动独立的 `supacloud-gotrue@<ref>.service`（`GoTrue v2.200.0`，端口自 `4100` 起）与 `supacloud-postrust@<ref>.service`（`Postrust v5.1.0`，端口自 `3100` 起），持有独立 `enc:v2:` 加密存储的密钥与非对称 ES256 `JWT_KEYS`。
 - **SupAuth 共享认证模式**：指定单一 owner 项目作为统一认证源（强制 ES256/RS256 非对称签名），依赖项目不启动本地 GoTrue，通过公开 JWKS 验签，本地数据库仍独立掌管业务表、成员关系与 RLS。
 
 ### 4.2 统一 Release Saga 与逆拓扑自动回滚

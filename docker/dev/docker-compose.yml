@@ -56,6 +56,7 @@ services:
       PGRST_DB_SCHEMAS: public,storage
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_OPENAPI_ROOT: "true"
       PGRST_COMPAT_MODE: "true"
       PGRST_DB_CHANNEL: pgrst
       PGRST_DB_CHANNEL_ENABLED: "true"

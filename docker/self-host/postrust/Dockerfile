@@ -1,9 +1,9 @@
-# Patched Postrust v3.5.0.
-# Upstream release: https://github.com/postrust/postrust/releases/tag/v3.5.0
+# Patched Postrust v5.1.0.
+# Upstream repository: https://github.com/postrust/postrust (tag v5.1.0)
 # Toolchain and features match the official Dockerfile (admin-ui,otel on
-# rust 1.98.1). The null-RPC patch is applied to the pinned tag archive
-# before cargo build. This image is not docker.io/postrust/postrust:v3.5.0.
-# See docs/postrust-v3.5.0-adoption.md.
+# rust 1.98.1). The multi-schema GraphQL type-name sanitization patch is
+# applied to the pinned tag archive before cargo build. This image is not
+# docker.io/postrust/postrust:v5.1.0. See docs/postrust-v5.1.0-adoption.md.
 
 FROM rust:1.98.1-bookworm AS builder
 
@@ -14,11 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/lib/postrust_pin.sh /usr/local/lib/supacloud/postrust_pin.sh
+COPY scripts/lib/rust_zig_build.sh /usr/local/bin/lib/rust_zig_build.sh
 COPY scripts/build_supacloud_postrust.sh /usr/local/bin/build_supacloud_postrust.sh
-COPY docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch /opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch
+COPY docs/patches/postrust-v5.1.0-graphql-type-names.patch /opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch
 
 ENV SUPACLOUD_POSTRUST_PIN=/usr/local/lib/supacloud/postrust_pin.sh \
-    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch \
+    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch \
     SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1 \
     OUT_DIR=/out
 
@@ -39,8 +40,8 @@ COPY --from=builder /out/postrust /usr/local/bin/postrust
 COPY --from=builder /out/postrust.postrust-patch /usr/local/lib/supacloud/postrust-patch
 COPY --from=builder /out/SHA256SUMS.postrust /usr/local/lib/supacloud/SHA256SUMS.postrust
 
-LABEL org.supacloud.postrust.version="v3.5.0" \
-      org.supacloud.postrust.patch="postrust-v3.5.0-null-rpc-plus-query" \
+LABEL org.supacloud.postrust.version="v5.1.0" \
+      org.supacloud.postrust.patch="postrust-v5.1.0-graphql-type-names" \
       org.supacloud.postrust.features="admin-ui,otel" \
       org.supacloud.postrust.rustc="1.98.1"
 

@@ -14,7 +14,7 @@ Each official offline release in GitHub Releases provides two equivalent archive
 
 ### Included Components
 
-Every complete core bundle contains static musl Rust platform binaries (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`, `supacloud-edge-gateway` / Pingap, `supacloud-realtime-gateway`, `supacloud-image-gateway` with pure-Rust `candle` safetensors vision weights), Edge Runtime (`@supacloud/edge-runtime` + Bun runtime), Postrust `v3.5.0`, GoTrue `v2.200.0`, Web Console static assets, VictoriaLogs, offline PostgreSQL 19 / Pigsty `v4.7.0` packages (for supported distros: Ubuntu 24.04, Debian 12, RHEL/Rocky/AlmaLinux 9, openEuler, Anolis OS, OpenCloudOS), `install.sh`, and `supacloudctl`.
+Every complete core bundle contains static musl Rust platform binaries (`supacloud-platformd`, `supacloud-opsd`, `supacloud-data-gateway`, `supacloud-worker-supervisor`, `supacloud-edge-gateway` / Pingap, `supacloud-realtime-gateway`, `supacloud-image-gateway` with pure-Rust `candle` safetensors vision weights), Edge Runtime (`@supacloud/edge-runtime` + Bun runtime), Postrust `v5.1.0`, GoTrue `v2.200.0`, Web Console static assets, VictoriaLogs, offline PostgreSQL 19 / Pigsty `v4.7.0` packages (for supported distros: Ubuntu 24.04, Debian 12, RHEL/Rocky/AlmaLinux 9, openEuler, Anolis OS, OpenCloudOS), `install.sh`, and `supacloudctl`.
 
 Optional heavy document helpers (`supacloud-pdf-helper` with `pdfium` and `supacloud-office-converter`) can be staged alongside the core bundle when PDF/Office conversion is required.
 

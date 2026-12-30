@@ -100,8 +100,9 @@ try {
     "-e", "PGRST_DB_ANON_ROLE=anon", "-e", "PGRST_DB_EXTRA_SEARCH_PATH=public",
     "-e", "PGRST_DB_POOL=4", "-e", "PGRST_DB_MAX_ROWS=100",
     "-e", "PGRST_COMPAT_MODE=true",
+    "-e", "PGRST_OPENAPI_ROOT=true",
     "-e", "PGRST_DB_CHANNEL=pgrst", "-e", "PGRST_DB_CHANNEL_ENABLED=true",
-    "supacloud-postrust:3.5.0-null-rpc"], undefined, {
+    "supacloud-postrust:5.1.0-graphql-types"], undefined, {
       PGRST_DB_URI: `postgres://authenticator:${password}@${pg}:5432/graphql_pilot`,
       PGRST_JWT_SECRET: secret,
     });
