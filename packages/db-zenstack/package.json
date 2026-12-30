@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/db-zenstack",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Required ZenStack model adapter for the SupaCloud Vibecoding stack.",
   "type": "module",
   "main": "./dist/index.js",

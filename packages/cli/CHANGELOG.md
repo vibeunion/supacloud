@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.163.0](https://github.com/vibeunion/supacloud/compare/cli-v0.162.3...cli-v0.163.0) (2026-12-30)
+
+
+### Features
+
+* **platform,compiler,db-zenstack,docs:** converge zero-downtime cutover, jsonb & zero-eval fixes, Rust ceiling splits, and 100% zh-CN docs ([#3647](https://github.com/vibeunion/supacloud/issues/3647)) ([374ae60](https://github.com/vibeunion/supacloud/commit/374ae6022bade59a3059966f205e141937c1244e))
+
 ## [0.162.3](https://github.com/vibeunion/supacloud/compare/cli-v0.162.2...cli-v0.162.3) (2026-12-29)
 
 

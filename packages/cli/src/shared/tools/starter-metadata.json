@@ -3,10 +3,10 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.109.0"
+      "version": "0.110.0"
     },
     "app": {
-      "version": "0.66.0",
+      "version": "0.67.0",
       "dependencies": {
         "rxjs": "7.8.2"
       }
@@ -29,7 +29,7 @@
       }
     },
     "dbZenstack": {
-      "version": "0.12.2",
+      "version": "0.13.0",
       "dependencies": {
         "@zenstackhq/orm": "3.10.0",
         "@zenstackhq/schema": "3.10.0",

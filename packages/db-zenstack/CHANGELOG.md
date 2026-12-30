@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.12.2...db-zenstack-v0.13.0) (2026-12-30)
+
+
+### Features
+
+* **platform,compiler,db-zenstack,docs:** converge zero-downtime cutover, jsonb & zero-eval fixes, Rust ceiling splits, and 100% zh-CN docs ([#3647](https://github.com/vibeunion/supacloud/issues/3647)) ([374ae60](https://github.com/vibeunion/supacloud/commit/374ae6022bade59a3059966f205e141937c1244e))
+
 ## [0.12.2](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.12.1...db-zenstack-v0.12.2) (2026-12-29)
 
 
