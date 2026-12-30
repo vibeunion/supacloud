@@ -159,6 +159,59 @@ pub fn render_postrust_db_schemas(include_pgmq_public: bool, custom: &[String]) 
     items.join(", ")
 }
 
+pub const MANAGED_GOTRUE_SMS_ENV_KEYS: &[&str] = &[
+    "GOTRUE_EXTERNAL_PHONE_ENABLED",
+    "GOTRUE_SMS_OTP_EXP",
+    "GOTRUE_HOOK_SEND_SMS_ENABLED",
+    "GOTRUE_HOOK_SEND_SMS_URI",
+    "GOTRUE_HOOK_SEND_SMS_SECRETS",
+];
+
+fn env_line_key(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    trimmed.split_once('=').map(|(k, _)| k.trim())
+}
+
+pub fn extract_preserved_gotrue_sms_env_lines(existing_content: &str) -> Vec<String> {
+    existing_content
+        .lines()
+        .filter(|line| {
+            env_line_key(line).is_some_and(|key| MANAGED_GOTRUE_SMS_ENV_KEYS.contains(&key))
+        })
+        .map(|line| line.trim().to_owned())
+        .collect()
+}
+
+pub fn upsert_managed_gotrue_env_lines(existing_content: &str, managed_lines: &[String]) -> String {
+    let mut out = Vec::new();
+    let mut inserted = false;
+    for line in existing_content.lines() {
+        if env_line_key(line).is_some_and(|key| MANAGED_GOTRUE_SMS_ENV_KEYS.contains(&key)) {
+            continue;
+        }
+        if !inserted && line.trim() == "# Admin Operator Token (P0-6)" {
+            for m in managed_lines {
+                if !m.trim().is_empty() {
+                    out.push(m.clone());
+                }
+            }
+            inserted = true;
+        }
+        out.push(line.to_owned());
+    }
+    if !inserted {
+        for m in managed_lines {
+            if !m.trim().is_empty() {
+                out.push(m.clone());
+            }
+        }
+    }
+    out.join("\n")
+}
+
 pub fn render_tenant_internal_runtime_env(pgrst_port: u16, gotrue_port: u16) -> String {
     format!(
         "SUPACLOUD_INTERNAL_POSTRUST_PORT={pgrst_port}\nSUPACLOUD_INTERNAL_GOTRUE_PORT={gotrue_port}\nSUPACLOUD_INTERNAL_REST_URL=http://127.0.0.1:{pgrst_port}"
@@ -1319,9 +1372,32 @@ impl TenantRuntimeHostEngine {
                 }
             }
         }
+        let managed_sms_lines = match self.load_gotrue_sms_env_lines_from_meta(project_ref).await {
+            Ok(Some(lines)) => lines,
+            Ok(None) | Err(_) => {
+                let existing_runtime_env = dir
+                    .join(format!("{project_ref}_gotrue.d"))
+                    .join("runtime.env");
+                fs::read_to_string(&existing_runtime_env)
+                    .or_else(|_| fs::read_to_string(dir.join(format!("{project_ref}_gotrue.env"))))
+                    .map(|raw| extract_preserved_gotrue_sms_env_lines(&raw))
+                    .unwrap_or_default()
+            }
+        };
         for extra_line in &mat.extra_gotrue_env_lines {
             if !extra_line.trim().is_empty() {
                 gotrue_lines.push(extra_line.clone());
+            }
+        }
+        for sms_line in managed_sms_lines {
+            if let Some(key) = env_line_key(&sms_line) {
+                let already_present = mat
+                    .extra_gotrue_env_lines
+                    .iter()
+                    .any(|line| env_line_key(line) == Some(key));
+                if !already_present {
+                    gotrue_lines.push(sms_line);
+                }
             }
         }
         gotrue_lines.push("# Admin Operator Token (P0-6)".to_owned());
@@ -1394,6 +1470,120 @@ impl TenantRuntimeHostEngine {
             .await?;
         Ok(runtime_user)
     }
+
+    async fn load_gotrue_sms_env_lines_from_meta(
+        &self,
+        project_ref: &str,
+    ) -> Result<Option<Vec<String>>, String> {
+        let Some(ref pool) = self.pg_pool else {
+            return Ok(None);
+        };
+        let client = pool.get().await.map_err(|e| e.to_string())?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT COALESCE(config->'auth', '{}'::jsonb)
+                 FROM public.projects
+                 WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let auth: Value = row.get(0);
+        let secret_row = client
+            .query_opt(
+                "SELECT value_encrypted
+                 FROM public.project_control_secrets
+                 WHERE project_ref = $1 AND scope = $2 AND name = $3",
+                &[
+                    &project_ref,
+                    &supacloud_auth_broker::tencent_sms::AUTH_HOOK_SCOPE,
+                    &supacloud_auth_broker::tencent_sms::SEND_SMS_HOOK_SECRET_NAME,
+                ],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let hook_secret = if let Some(srow) = secret_row {
+            let encrypted: String = srow.get(0);
+            let raw_key = std::env::var("SECRETS_ENCRYPTION_KEY").unwrap_or_default();
+            let active_key = if raw_key.trim().len() >= 32 {
+                raw_key.trim().to_owned()
+            } else {
+                supacloud_auth_broker::tencent_sms::sha256_hex(raw_key.trim())
+            };
+            let legacy_key = supacloud_meta_db::crypto::previous_secrets_encryption_key_from_env();
+            let ctx = supacloud_meta_db::crypto::EnvelopeContext {
+                project_ref: Some(project_ref.to_owned()),
+                scope: Some(supacloud_auth_broker::tencent_sms::AUTH_HOOK_SCOPE.to_owned()),
+                name: Some(
+                    supacloud_auth_broker::tencent_sms::SEND_SMS_HOOK_SECRET_NAME.to_owned(),
+                ),
+                purpose: None,
+            };
+            supacloud_meta_db::crypto::decrypt_secret_with_context_if_needed(
+                &encrypted,
+                &active_key,
+                legacy_key.as_deref(),
+                Some(&ctx),
+            )
+            .ok()
+        } else {
+            None
+        };
+        let lines = supacloud_auth_broker::tencent_sms::render_gotrue_sms_runtime_env_lines(
+            &auth,
+            hook_secret.as_deref(),
+        )?;
+        Ok(Some(lines))
+    }
+
+    /// Synchronizes `GOTRUE_EXTERNAL_PHONE_ENABLED`, `GOTRUE_SMS_OTP_EXP`, and
+    /// `GOTRUE_HOOK_SEND_SMS_*` in existing tenant GoTrue `runtime.env` files
+    /// from `supacloud_meta` and signals GoTrue to reload live when active.
+    pub async fn sync_gotrue_sms_runtime_env(&self, project_ref: &str) -> Result<bool, String> {
+        if !TENANT_REF_RE.is_match(project_ref) {
+            return Err("Invalid project ref".to_owned());
+        }
+        let dir = self.tenant_config_dir();
+        if dir.join(format!("{project_ref}_gotrue.shared")).exists() {
+            return Ok(false);
+        }
+        let lock = self.tenant_lock(project_ref).await;
+        let _guard = lock.lock().await;
+        let Some(managed_lines) = self
+            .load_gotrue_sms_env_lines_from_meta(project_ref)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let runtime_user = format!("supacloud-{project_ref}");
+        let targets = [
+            dir.join(format!("{project_ref}_gotrue.d"))
+                .join("runtime.env"),
+            dir.join(format!("{project_ref}_gotrue.env")),
+        ];
+        let mut changed = false;
+        for target in &targets {
+            if !target.is_file() {
+                continue;
+            }
+            let existing = fs::read_to_string(target).map_err(|e| e.to_string())?;
+            let updated = upsert_managed_gotrue_env_lines(&existing, &managed_lines);
+            if updated != existing {
+                self.write_tenant_secret_file(target, &updated, Some(&runtime_user), None)
+                    .await?;
+                changed = true;
+            }
+        }
+        if changed && self.gotrue.is_active(project_ref).await {
+            let unit = GotrueRuntimeController::unit(project_ref);
+            run_systemctl_or_throw("reload-or-restart", Some(&unit)).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -1432,5 +1622,29 @@ mod tests {
         assert!(is_gotrue_passkey_version_supported("v2.194.0"));
         assert!(is_gotrue_passkey_version_supported("v2.199.0+supacloud"));
         assert!(!is_gotrue_passkey_version_supported("v3.0.0"));
+    }
+
+    #[test]
+    fn upserts_and_preserves_managed_gotrue_sms_env_lines() {
+        let existing = r#"# Managed by SupaCloud Management API
+GOTRUE_API_PORT=4101
+GOTRUE_EXTERNAL_PHONE_ENABLED=true
+GOTRUE_HOOK_SEND_SMS_ENABLED=true
+GOTRUE_HOOK_SEND_SMS_URI="https://old.invalid/hook"
+GOTRUE_HOOK_SEND_SMS_SECRETS="v1,whsec_old"
+# Admin Operator Token (P0-6)
+GOTRUE_OPERATOR_TOKEN="tok""#;
+        let managed = vec![
+            "GOTRUE_EXTERNAL_PHONE_ENABLED=true".to_owned(),
+            "GOTRUE_SMS_OTP_EXP=300".to_owned(),
+            "GOTRUE_HOOK_SEND_SMS_ENABLED=true".to_owned(),
+            r#"GOTRUE_HOOK_SEND_SMS_URI="https://new.invalid/hook""#.to_owned(),
+            r#"GOTRUE_HOOK_SEND_SMS_SECRETS="v1,whsec_new""#.to_owned(),
+        ];
+        let updated = upsert_managed_gotrue_env_lines(existing, &managed);
+        assert!(updated.contains("GOTRUE_SMS_OTP_EXP=300\n"));
+        assert!(updated.contains(r#"GOTRUE_HOOK_SEND_SMS_URI="https://new.invalid/hook""#));
+        assert!(!updated.contains("old.invalid"));
+        assert_eq!(extract_preserved_gotrue_sms_env_lines(&updated), managed);
     }
 }

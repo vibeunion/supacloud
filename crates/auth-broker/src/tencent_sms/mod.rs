@@ -40,6 +40,7 @@ const MAX_HOOK_BODY_BYTES: usize = 512 * 1024;
 const MAX_TIMESTAMP_SKEW_SECONDS: i64 = 300;
 const OTP_VALIDITY_MINUTES_MIN: u32 = 1;
 const OTP_VALIDITY_MINUTES_MAX: u32 = 60;
+pub const DEFAULT_OTP_VALIDITY_MINUTES: u32 = 5;
 const SMS_PROVIDER_NONE: &str = "none";
 const SMS_PROVIDER_TENCENT_CLOUD: &str = "tencent_cloud";
 pub const SMS_PROVIDER_SCOPE: &str = "sms-provider";
@@ -229,16 +230,20 @@ mod state;
 mod webhook;
 
 pub use provider::{
-    build_send_sms_hook_uri, build_tencent_sms_authorization, create_tencent_sms_hook_secret,
-    normalize_destination_phone, normalize_international_trunk_zero, normalize_korean_phone,
-    normalize_provider_read, normalize_sms_phone, parse_gotrue_sms_hook_payload,
-    parse_provider_strict, parse_tencent_sms_hook_payload, read_sms_config,
-    resolve_route_for_phone, send_tencent_sms, sha256_hex, tencent_sms_endpoint,
-    validate_tencent_sms_config, SendTencentSmsInput, SendTencentSmsResult, SmsRoute,
-    TencentSmsAuthorization, TencentSmsConfig, TencentSmsCredentials, TencentSmsError,
-    TencentSmsHookPayload, TencentSmsHookPayloadError,
+    build_send_sms_hook_uri, build_tencent_sms_authorization, classify_tencent_sms_hook_error,
+    create_tencent_sms_hook_secret, mask_sms_phone, normalize_destination_phone,
+    normalize_international_trunk_zero, normalize_korean_phone, normalize_provider_read,
+    normalize_sms_phone, parse_gotrue_sms_hook_payload, parse_provider_strict,
+    parse_tencent_sms_hook_payload, read_sms_config, render_gotrue_sms_runtime_env_lines,
+    resolve_gotrue_sms_otp_exp_seconds, resolve_route_for_phone, send_tencent_sms, sha256_hex,
+    tencent_sms_endpoint, validate_tencent_sms_config, SendTencentSmsInput, SendTencentSmsResult,
+    SmsRoute, TencentSmsAuthorization, TencentSmsConfig, TencentSmsCredentials, TencentSmsError,
+    TencentSmsHookPayload, TencentSmsHookPayloadError, TencentSmsProviderRejection,
 };
-pub use routes::{get_auth_sms, post_auth_sms_tencent_hook, post_auth_sms_test, put_auth_sms};
+pub use routes::{
+    get_auth_sms, gotrue_hook_error_response, post_auth_sms_tencent_hook, post_auth_sms_test,
+    put_auth_sms,
+};
 pub use webhook::{verify_standard_webhook, TencentSmsWebhookVerifyError};
 
 #[cfg(test)]

@@ -306,10 +306,23 @@ pub async fn put_auth_sms<S: AuthBrokerState>(
                 );
             }
         };
+        let otp_exp_secs = validated
+            .otp_validity_minutes
+            .unwrap_or(DEFAULT_OTP_VALIDITY_MINUTES)
+            .clamp(OTP_VALIDITY_MINUTES_MIN, OTP_VALIDITY_MINUTES_MAX)
+            .saturating_mul(60);
         let mut hook = existing_hook;
         hook.insert("enabled".to_owned(), Value::Bool(true));
         hook.insert("uri".to_owned(), Value::String(hook_uri));
-        persist_auth_sms(&state, &project_ref, &sms_value, &Value::Object(hook), true).await;
+        persist_auth_sms(
+            &state,
+            &project_ref,
+            &sms_value,
+            &Value::Object(hook),
+            true,
+            Some(otp_exp_secs),
+        )
+        .await;
     } else {
         let mut hook = existing_hook;
         hook.insert("enabled".to_owned(), Value::Bool(false));
@@ -329,6 +342,7 @@ pub async fn put_auth_sms<S: AuthBrokerState>(
             &sms_value,
             &Value::Object(hook),
             false,
+            None,
         )
         .await;
     }
@@ -413,25 +427,91 @@ pub async fn post_auth_sms_test<S: AuthBrokerState>(
         now: None,
     })
     .await;
+    let masked_phone = mask_sms_phone(&normalized_phone);
     match result {
-        Ok(result) => Json(json!({
-            "ok": true,
-            "project_ref": project_ref,
-            "phone": normalized_phone,
-            "request_id": result.request_id,
-        }))
-        .into_response(),
+        Ok(result) => {
+            tracing::info!(
+                project_ref = %project_ref,
+                phone = %masked_phone,
+                request_id = ?result.request_id,
+                serial_no = ?result.serial_no,
+                "Tencent Cloud SMS test delivered"
+            );
+            Json(json!({
+                "ok": true,
+                "project_ref": project_ref,
+                "phone": normalized_phone,
+                "request_id": result.request_id,
+            }))
+            .into_response()
+        }
         Err(TencentSmsError::Config(message))
         | Err(TencentSmsError::InvalidPhone(message))
         | Err(TencentSmsError::InvalidCode(message)) => {
             json_error(StatusCode::BAD_REQUEST, "INVALID_SMS_CONFIG", message)
         }
-        Err(TencentSmsError::Provider(_)) | Err(TencentSmsError::Transport(_)) => json_error(
-            StatusCode::BAD_GATEWAY,
-            "SMS_PROVIDER_FAILED",
-            "Tencent Cloud SMS test failed",
-        ),
+        Err(TencentSmsError::ProviderRejected(rej)) => {
+            tracing::warn!(
+                project_ref = %project_ref,
+                phone = %masked_phone,
+                provider_http_status = rej.http_status,
+                provider_code = ?rej.provider_code,
+                provider_message = ?rej.provider_message,
+                request_id = ?rej.request_id,
+                serial_no = ?rej.serial_no,
+                "Tencent Cloud SMS test rejected by provider"
+            );
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "Tencent Cloud SMS test failed",
+                    "message": "Tencent Cloud SMS test failed",
+                    "code": "SMS_PROVIDER_FAILED",
+                    "provider_code": rej.provider_code,
+                    "request_id": rej.request_id,
+                })),
+            )
+                .into_response()
+        }
+        Err(TencentSmsError::Provider(reason)) | Err(TencentSmsError::Transport(reason)) => {
+            tracing::warn!(
+                project_ref = %project_ref,
+                phone = %masked_phone,
+                reason = %reason,
+                "Tencent Cloud SMS test transport failure"
+            );
+            json_error(
+                StatusCode::BAD_GATEWAY,
+                "SMS_PROVIDER_FAILED",
+                "Tencent Cloud SMS test failed",
+            )
+        }
     }
+}
+
+/// Builds GoTrue's HTTP Auth Hook `200 OK` JSON error envelope
+/// (`{ "error": { "http_code": <code>, "message": "<msg>" } }`).
+///
+/// GoTrue (`supabase/auth` v2.x) parses structured HTTP hook errors only when
+/// the hook endpoint responds with HTTP `200 OK` and `Content-Type: application/json`;
+/// non-2xx responses (such as `502`) are converted by GoTrue into opaque
+/// `500: Unexpected status code returned from hook` failures.
+pub fn gotrue_hook_error_response(http_code: u16, message: impl Into<String>) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "error": {
+                "http_code": http_code,
+                "message": message.into(),
+            }
+        })),
+    )
+        .into_response()
+}
+
+pub(super) enum VerifiedHookFailure {
+    Protocol(StatusCode, &'static str, String),
+    HookError(u16, String),
 }
 
 pub async fn post_auth_sms_tencent_hook<S: AuthBrokerState>(
@@ -479,12 +559,16 @@ pub async fn post_auth_sms_tencent_hook<S: AuthBrokerState>(
             "SMS hook replay detected",
         );
     }
-    let outcome = process_verified_hook(&state, &project_ref, &body).await;
+    let outcome = process_verified_hook(&state, &project_ref, webhook_id, &body).await;
     match outcome {
         Ok(response) => response,
-        Err((status, code, message)) => {
+        Err(VerifiedHookFailure::Protocol(status, code, message)) => {
             release_webhook_id(&state, &project_ref, webhook_id).await;
             json_error(status, code, message)
+        }
+        Err(VerifiedHookFailure::HookError(http_code, message)) => {
+            release_webhook_id(&state, &project_ref, webhook_id).await;
+            gotrue_hook_error_response(http_code, message)
         }
     }
 }
@@ -492,10 +576,11 @@ pub async fn post_auth_sms_tencent_hook<S: AuthBrokerState>(
 pub(super) async fn process_verified_hook<S: AuthBrokerState>(
     state: &S,
     project_ref: &str,
+    webhook_id: &str,
     body: &[u8],
-) -> Result<Response, (StatusCode, &'static str, String)> {
+) -> Result<Response, VerifiedHookFailure> {
     let payload: Value = serde_json::from_slice(body).map_err(|_| {
-        (
+        VerifiedHookFailure::Protocol(
             StatusCode::BAD_REQUEST,
             "INVALID_SMS_HOOK_PAYLOAD",
             "SMS hook payload is invalid".to_owned(),
@@ -514,17 +599,40 @@ pub(super) async fn process_verified_hook<S: AuthBrokerState>(
         );
         return Ok(Json(json!({ "supaoauth_hook_probe": Value::Object(out) })).into_response());
     }
+    let message = parse_tencent_sms_hook_payload(&payload).map_err(|error| {
+        VerifiedHookFailure::Protocol(
+            StatusCode::BAD_REQUEST,
+            "INVALID_SMS_HOOK_PAYLOAD",
+            error.to_string(),
+        )
+    })?;
+    let masked_phone = mask_sms_phone(&message.phone);
     let auth = load_auth_object(state, project_ref).await;
     let raw_config = read_sms_config(&auth);
     if raw_config.provider != SMS_PROVIDER_TENCENT_CLOUD {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "SMS_PROVIDER_FAILED",
-            "Tencent Cloud SMS is not configured".to_owned(),
+        tracing::warn!(
+            project_ref = %project_ref,
+            webhook_id = %webhook_id,
+            phone = %masked_phone,
+            hook_http_code = 500u16,
+            "Tencent Cloud SMS hook invoked while provider is not configured"
+        );
+        return Err(VerifiedHookFailure::HookError(
+            500,
+            "Unable to send the verification code".to_owned(),
         ));
     }
-    let config = validate_tencent_sms_config(&raw_config)
-        .map_err(|message| (StatusCode::BAD_GATEWAY, "SMS_PROVIDER_FAILED", message))?;
+    let config = validate_tencent_sms_config(&raw_config).map_err(|reason| {
+        tracing::warn!(
+            project_ref = %project_ref,
+            webhook_id = %webhook_id,
+            phone = %masked_phone,
+            hook_http_code = 500u16,
+            reason = %reason,
+            "Tencent Cloud SMS hook has invalid configuration"
+        );
+        VerifiedHookFailure::HookError(500, "Unable to send the verification code".to_owned())
+    })?;
     let secret_id = read_control_secret_plain(
         state,
         project_ref,
@@ -542,19 +650,18 @@ pub(super) async fn process_verified_hook<S: AuthBrokerState>(
     .await
     .unwrap_or_default();
     if secret_id.trim().is_empty() || secret_key.trim().is_empty() {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "SMS_PROVIDER_FAILED",
-            "Tencent SMS credentials are missing".to_owned(),
+        tracing::warn!(
+            project_ref = %project_ref,
+            webhook_id = %webhook_id,
+            phone = %masked_phone,
+            hook_http_code = 500u16,
+            "Tencent Cloud SMS hook is missing provider credentials"
+        );
+        return Err(VerifiedHookFailure::HookError(
+            500,
+            "Unable to send the verification code".to_owned(),
         ));
     }
-    let message = parse_tencent_sms_hook_payload(&payload).map_err(|error| {
-        (
-            StatusCode::BAD_REQUEST,
-            "INVALID_SMS_HOOK_PAYLOAD",
-            error.to_string(),
-        )
-    })?;
     match send_tencent_sms(SendTencentSmsInput {
         config,
         credentials: TencentSmsCredentials {
@@ -568,11 +675,37 @@ pub(super) async fn process_verified_hook<S: AuthBrokerState>(
     })
     .await
     {
-        Ok(_) => Ok(Json(json!({})).into_response()),
-        Err(error) => Err((
-            StatusCode::BAD_GATEWAY,
-            "SMS_PROVIDER_FAILED",
-            format!("Unable to send the verification code: {error}"),
-        )),
+        Ok(result) => {
+            tracing::info!(
+                project_ref = %project_ref,
+                webhook_id = %webhook_id,
+                phone = %masked_phone,
+                request_id = ?result.request_id,
+                serial_no = ?result.serial_no,
+                "Tencent Cloud SMS hook delivered OTP"
+            );
+            Ok(Json(json!({})).into_response())
+        }
+        Err(error) => {
+            let (hook_http_code, safe_message) = classify_tencent_sms_hook_error(&error);
+            let rej = error.provider_rejection();
+            tracing::warn!(
+                project_ref = %project_ref,
+                webhook_id = %webhook_id,
+                phone = %masked_phone,
+                hook_http_code,
+                provider_http_status = ?rej.map(|r| r.http_status),
+                provider_code = ?rej.and_then(|r| r.provider_code.as_deref()),
+                provider_message = ?rej.and_then(|r| r.provider_message.as_deref()),
+                request_id = ?rej.and_then(|r| r.request_id.as_deref()),
+                serial_no = ?rej.and_then(|r| r.serial_no.as_deref()),
+                error = %error,
+                "Tencent Cloud SMS hook delivery failed"
+            );
+            Err(VerifiedHookFailure::HookError(
+                hook_http_code,
+                safe_message.to_owned(),
+            ))
+        }
     }
 }

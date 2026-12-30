@@ -35,22 +35,35 @@ pub(super) async fn persist_auth_sms<S: AuthBrokerState>(
     sms: &Value,
     hook: &Value,
     external_phone_enabled: bool,
+    sms_otp_exp_seconds: Option<u32>,
 ) {
     state.persist_auth_sms_memory(project_ref, sms, hook);
     if let Some(pool) = state.meta_pool() {
         if let Ok(client) = pool.inner().get().await {
+            let otp_exp_i32 = sms_otp_exp_seconds.and_then(|secs| i32::try_from(secs).ok());
             let _ = client
                 .execute(
-                    "UPDATE projects SET config = jsonb_set(
-                       jsonb_set(
+                    "UPDATE projects SET config = CASE
+                       WHEN $5::integer IS NOT NULL THEN jsonb_set(
                          jsonb_set(
-                           jsonb_set(COALESCE(config, '{}'::jsonb), '{auth}', COALESCE(config->'auth', '{}'::jsonb), true),
-                           '{auth,sms}', $2::jsonb, true),
-                         '{auth,hooks,send_sms_hook}', $3::jsonb, true),
-                       '{auth,external_phone_enabled}', to_jsonb($4::boolean), true),
-                       updated_at = NOW()
+                           jsonb_set(
+                             jsonb_set(
+                               jsonb_set(COALESCE(config, '{}'::jsonb), '{auth}', COALESCE(config->'auth', '{}'::jsonb), true),
+                               '{auth,sms}', $2::jsonb, true),
+                             '{auth,hooks,send_sms_hook}', $3::jsonb, true),
+                           '{auth,external_phone_enabled}', to_jsonb($4::boolean), true),
+                         '{auth,sms_otp_exp}', to_jsonb($5::integer), true)
+                       ELSE jsonb_set(
+                         jsonb_set(
+                           jsonb_set(
+                             jsonb_set(COALESCE(config, '{}'::jsonb), '{auth}', COALESCE(config->'auth', '{}'::jsonb), true),
+                             '{auth,sms}', $2::jsonb, true),
+                           '{auth,hooks,send_sms_hook}', $3::jsonb, true),
+                         '{auth,external_phone_enabled}', to_jsonb($4::boolean), true)
+                     END,
+                     updated_at = NOW()
                      WHERE ref = $1",
-                    &[&project_ref, sms, hook, &external_phone_enabled],
+                    &[&project_ref, sms, hook, &external_phone_enabled, &otp_exp_i32],
                 )
                 .await;
         }

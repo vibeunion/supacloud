@@ -1,12 +1,41 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TencentSmsProviderRejection {
+    pub http_status: u16,
+    pub provider_code: Option<String>,
+    pub provider_message: Option<String>,
+    pub request_id: Option<String>,
+    pub serial_no: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TencentSmsError {
     Config(String),
     InvalidPhone(String),
     InvalidCode(String),
     Provider(String),
+    ProviderRejected(TencentSmsProviderRejection),
     Transport(String),
+}
+
+impl TencentSmsError {
+    pub fn provider_rejection(&self) -> Option<&TencentSmsProviderRejection> {
+        match self {
+            Self::ProviderRejected(rej) => Some(rej),
+            _ => None,
+        }
+    }
+
+    pub fn provider_code(&self) -> Option<&str> {
+        self.provider_rejection()
+            .and_then(|rej| rej.provider_code.as_deref())
+    }
+
+    pub fn request_id(&self) -> Option<&str> {
+        self.provider_rejection()
+            .and_then(|rej| rej.request_id.as_deref())
+    }
 }
 
 impl std::fmt::Display for TencentSmsError {
@@ -17,6 +46,10 @@ impl std::fmt::Display for TencentSmsError {
             | Self::InvalidCode(m)
             | Self::Provider(m)
             | Self::Transport(m) => f.write_str(m),
+            Self::ProviderRejected(rej) => match rej.provider_code.as_deref() {
+                Some(code) => write!(f, "Tencent SMS provider rejected the request ({code})"),
+                None => f.write_str("Tencent SMS provider rejected the request"),
+            },
         }
     }
 }
@@ -74,6 +107,7 @@ pub struct SendTencentSmsInput {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendTencentSmsResult {
     pub request_id: Option<String>,
+    pub serial_no: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -643,6 +677,7 @@ pub async fn send_tencent_sms(
         .send()
         .await
         .map_err(|e| TencentSmsError::Transport(format!("Tencent SMS request failed: {e}")))?;
+    let http_status = response.status().as_u16();
     let http_ok = response.status().is_success();
     let body: Value = response.json().await.unwrap_or(Value::Null);
     let response_map = record(&body)
@@ -651,6 +686,11 @@ pub async fn send_tencent_sms(
         .cloned()
         .unwrap_or_default();
     let has_response = record(&body).contains_key("Response");
+    let request_id = response_map
+        .get("RequestId")
+        .and_then(Value::as_str)
+        .and_then(non_empty);
+    let error_obj = response_map.get("Error").and_then(Value::as_object);
     let error_present = match response_map.get("Error") {
         Some(Value::Object(map)) => !map.is_empty(),
         Some(Value::Null) | None => false,
@@ -662,24 +702,53 @@ pub async fn send_tencent_sms(
         .cloned()
         .unwrap_or_default();
     if !http_ok || !has_response || error_present || send_status_set.is_empty() {
-        return Err(TencentSmsError::Provider(
-            "Tencent SMS provider rejected the request".to_owned(),
+        let provider_code = error_obj
+            .and_then(|err| err.get("Code"))
+            .and_then(Value::as_str)
+            .and_then(non_empty);
+        let provider_message = error_obj
+            .and_then(|err| err.get("Message"))
+            .and_then(Value::as_str)
+            .and_then(non_empty);
+        return Err(TencentSmsError::ProviderRejected(
+            TencentSmsProviderRejection {
+                http_status,
+                provider_code,
+                provider_message,
+                request_id,
+                serial_no: None,
+            },
         ));
     }
-    let status_code = record(&send_status_set[0])
+    let first_status = record(&send_status_set[0]);
+    let status_code = first_status
         .get("Code")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let serial_no = first_status
+        .get("SerialNo")
+        .and_then(Value::as_str)
+        .and_then(non_empty);
     if status_code != "Ok" {
-        return Err(TencentSmsError::Provider(
-            "Tencent SMS provider rejected the request".to_owned(),
+        let provider_code = non_empty(status_code);
+        let provider_message = first_status
+            .get("Message")
+            .and_then(Value::as_str)
+            .and_then(non_empty);
+        return Err(TencentSmsError::ProviderRejected(
+            TencentSmsProviderRejection {
+                http_status,
+                provider_code,
+                provider_message,
+                request_id,
+                serial_no,
+            },
         ));
     }
-    let request_id = response_map
-        .get("RequestId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Ok(SendTencentSmsResult { request_id })
+    Ok(SendTencentSmsResult {
+        request_id,
+        serial_no,
+    })
 }
 
 pub(super) fn hmac_sha256_bytes(key: &[u8], value: &[u8]) -> Vec<u8> {
@@ -715,4 +784,156 @@ pub(super) fn api_base_url() -> String {
         .map(|v| v.trim().trim_end_matches('/').to_owned())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "http://localhost:8000".to_owned())
+}
+
+/// Masks an E.164 or raw phone number for structured diagnostics so full
+/// subscriber identities and OTP digits never appear in logs.
+pub fn mask_sms_phone(phone: &str) -> String {
+    let trimmed = phone.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 7 {
+        return "***".to_owned();
+    }
+    let prefix_len = chars.len().saturating_sub(8).clamp(2, 6);
+    let prefix: String = chars[..prefix_len].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}****{suffix}")
+}
+
+/// Maps a Tencent SMS runtime error onto GoTrue's `send_sms_hook` `HookError`
+/// HTTP status code and a public-safe message.
+pub fn classify_tencent_sms_hook_error(error: &TencentSmsError) -> (u16, &'static str) {
+    match error {
+        TencentSmsError::InvalidPhone(_) => {
+            (422, "Unable to send verification SMS to this phone number")
+        }
+        TencentSmsError::ProviderRejected(rej) => {
+            let code = rej.provider_code.as_deref().unwrap_or("");
+            if code == "LimitExceeded"
+                || code.starts_with("LimitExceeded.")
+                || code == "RequestLimitExceeded"
+                || code.starts_with("RequestLimitExceeded.")
+            {
+                (429, "SMS rate limit exceeded, please try again later")
+            } else if matches!(
+                code,
+                "InvalidParameterValue.IncorrectPhoneNumber"
+                    | "FailedOperation.PhoneNumberInBlacklist"
+                    | "UnsupportedOperation"
+                    | "UnsupportedOperation.ChineseMainland"
+                    | "UnsupportedOperation.Global"
+                    | "UnsupportedOperation.UnsupportedRegion"
+            ) {
+                (422, "Unable to send verification SMS to this phone number")
+            } else {
+                (500, "Unable to send the verification code")
+            }
+        }
+        TencentSmsError::Config(_)
+        | TencentSmsError::InvalidCode(_)
+        | TencentSmsError::Provider(_)
+        | TencentSmsError::Transport(_) => (500, "Unable to send the verification code"),
+    }
+}
+
+/// Resolves GoTrue `GOTRUE_SMS_OTP_EXP` (in seconds) from a project's `auth`
+/// configuration so GoTrue's OTP TTL matches `sms.otp_validity_minutes` rather
+/// than falling back to GoTrue's 60-second upstream default.
+pub fn resolve_gotrue_sms_otp_exp_seconds(auth: &Value) -> Option<u32> {
+    let auth_map = record(auth);
+    let sms = read_sms_config(auth);
+    let explicit_exp = otp_validity_from_value(auth_map.get("sms_otp_exp"))
+        .filter(|secs| (60..=3_600).contains(secs));
+    if sms.provider == SMS_PROVIDER_TENCENT_CLOUD {
+        if let Some(minutes) = sms
+            .otp_validity_minutes
+            .filter(|m| (OTP_VALIDITY_MINUTES_MIN..=OTP_VALIDITY_MINUTES_MAX).contains(m))
+        {
+            return Some(minutes.saturating_mul(60));
+        }
+        return Some(explicit_exp.unwrap_or(DEFAULT_OTP_VALIDITY_MINUTES * 60));
+    }
+    explicit_exp
+}
+
+fn quote_gotrue_env_value(label: &str, value: &str) -> Result<String, String> {
+    if value.contains(['\r', '\n', '\0']) || value.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(format!("{label} contains an unsupported control character"));
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(out)
+}
+
+/// Renders systemd-safe GoTrue SMS & `send_sms_hook` runtime environment lines
+/// (`GOTRUE_EXTERNAL_PHONE_ENABLED`, `GOTRUE_SMS_OTP_EXP`, and
+/// `GOTRUE_HOOK_SEND_SMS_*`) from `projects.config->'auth'` and the decrypted
+/// `send_sms_hook` control secret.
+pub fn render_gotrue_sms_runtime_env_lines(
+    auth: &Value,
+    send_sms_hook_secret: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let auth_map = record(auth);
+    let sms = read_sms_config(auth);
+    let hook = auth_map
+        .get("hooks")
+        .and_then(Value::as_object)
+        .and_then(|hooks| hooks.get("send_sms_hook"))
+        .and_then(Value::as_object);
+    let hook_enabled = hook.and_then(|h| h.get("enabled")).and_then(Value::as_bool);
+    let hook_uri = hook
+        .and_then(|h| h.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hook_secret = send_sms_hook_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut lines = Vec::new();
+    let phone_enabled = auth_map
+        .get("external_phone_enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            (sms.provider == SMS_PROVIDER_TENCENT_CLOUD && hook_enabled == Some(true))
+                .then_some(true)
+        });
+    if let Some(enabled) = phone_enabled {
+        lines.push(format!(
+            "GOTRUE_EXTERNAL_PHONE_ENABLED={}",
+            if enabled { "true" } else { "false" }
+        ));
+    }
+    if let Some(exp_secs) = resolve_gotrue_sms_otp_exp_seconds(auth) {
+        lines.push(format!("GOTRUE_SMS_OTP_EXP={exp_secs}"));
+    }
+    match hook_enabled {
+        Some(true) => {
+            if let (Some(uri), Some(secret)) = (hook_uri, hook_secret) {
+                lines.push("GOTRUE_HOOK_SEND_SMS_ENABLED=true".to_owned());
+                lines.push(format!(
+                    "GOTRUE_HOOK_SEND_SMS_URI={}",
+                    quote_gotrue_env_value("GOTRUE_HOOK_SEND_SMS_URI", uri)?
+                ));
+                lines.push(format!(
+                    "GOTRUE_HOOK_SEND_SMS_SECRETS={}",
+                    quote_gotrue_env_value("GOTRUE_HOOK_SEND_SMS_SECRETS", secret)?
+                ));
+            }
+        }
+        Some(false) => {
+            lines.push("GOTRUE_HOOK_SEND_SMS_ENABLED=false".to_owned());
+        }
+        None => {}
+    }
+    Ok(lines)
 }

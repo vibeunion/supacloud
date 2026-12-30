@@ -8686,6 +8686,7 @@ dependencies = [
  "supacloud-meta-db",
  "tempfile",
  "tokio",
+ "tracing",
  "url",
 ]
 
@@ -9127,8 +9128,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supacloud-auth-broker",
  "supacloud-contracts",
  "supacloud-fs-authority",
+ "supacloud-meta-db",
  "supacloud-runtime-core",
  "tempfile",
  "thiserror 2.0.21",

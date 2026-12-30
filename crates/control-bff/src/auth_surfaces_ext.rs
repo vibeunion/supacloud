@@ -361,15 +361,55 @@ pub async fn get_auth_sms(
     crate::tencent_sms::get_auth_sms(state, project_ref, method, uri, headers).await
 }
 
+pub(crate) async fn sync_gotrue_sms_via_opsd(state: &ControlBffState, project_ref: &str) {
+    if state.meta_pool.is_none() {
+        return;
+    }
+    let url = format!(
+        "{}/v1/projects/{project_ref}/runtime/gotrue/sync-sms",
+        state.opsd_url.trim_end_matches('/')
+    );
+    let mut request = state
+        .http
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(3))
+        .json(&json!({}));
+    if let Ok(token) = std::env::var("OPSD_CONTROL_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+    }
+    if let Err(err) = request.send().await {
+        tracing::warn!(
+            project_ref = %project_ref,
+            error = %err,
+            "Best-effort opsd GoTrue SMS runtime sync skipped"
+        );
+    }
+}
+
 pub async fn put_auth_sms(
-    state: State<Arc<ControlBffState>>,
-    project_ref: Path<String>,
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     payload: Json<Value>,
 ) -> Response {
-    crate::tencent_sms::put_auth_sms(state, project_ref, method, uri, headers, payload).await
+    let resp = crate::tencent_sms::put_auth_sms(
+        State(Arc::clone(&state)),
+        Path(project_ref.clone()),
+        method,
+        uri,
+        headers,
+        payload,
+    )
+    .await;
+    if resp.status().is_success() {
+        sync_gotrue_sms_via_opsd(&state, &project_ref).await;
+    }
+    resp
 }
 
 pub async fn post_auth_sms_test(
