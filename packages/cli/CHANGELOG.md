@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.165.0](https://github.com/vibeunion/supacloud/compare/cli-v0.164.0...cli-v0.165.0) (2026-12-30)
+
+
+### Features
+
+* **cli:** support profile proxies, XDG named profiles, and ship status ([#3654](https://github.com/vibeunion/supacloud/issues/3654)) ([b4a2840](https://github.com/vibeunion/supacloud/commit/b4a2840be8de362a8698381684abd08c738bdd40))
+
 ## [0.164.0](https://github.com/vibeunion/supacloud/compare/cli-v0.163.1...cli-v0.164.0) (2026-12-30)
 
 
