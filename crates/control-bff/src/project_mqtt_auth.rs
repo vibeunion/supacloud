@@ -272,6 +272,9 @@ pub async fn get_project_mqtt_config_handler(
             "mqtt_prefix": format!("tenants/{project_ref}"),
             "mqtt_subscribe_wildcard": format!("tenants/{project_ref}/#"),
             "job_ingress_topic_pattern": format!("tenants/{project_ref}/jobs/{{queue_name}}"),
+            "job_ingress_user_property": "job_key",
+            "job_ingress_min_qos": 1,
+            "job_receipt_topic_pattern": format!("tenants/{project_ref}/receipts/{{queue_name}}/{{job_key}}"),
             "downlink_publish_endpoint": format!("/v1/projects/{project_ref}/mqtt/publish"),
         },
         "credentials": active_credentials,
@@ -321,9 +324,12 @@ pub async fn issue_project_mqtt_credential_handler(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // Reserve the bare project username for service credentials. Revoking an
+    // issued token must never make its existing session look like a service.
+    let credential_id = Uuid::new_v4().to_string();
     let username = match client_slug {
         Some(slug) => format!("proj:{project_ref}:{slug}"),
-        None => format!("proj:{project_ref}"),
+        None => format!("proj:{project_ref}:{credential_id}"),
     };
     if parse_project_mqtt_username(&username).is_none() {
         return json_error(
@@ -364,7 +370,6 @@ pub async fn issue_project_mqtt_credential_handler(
         );
     }
     let raw_token = format!("sc_mqtt_{project_ref}_{}", hex::encode(secret_bytes));
-    let credential_id = Uuid::new_v4().to_string();
     let created_at = now_utc_iso();
     let record = IssuedMqttCredentialRecord {
         id: credential_id.clone(),

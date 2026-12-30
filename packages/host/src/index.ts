@@ -387,6 +387,9 @@ export type {
   TieredWorkerQueueMessage,
 } from "./queue-port-tiering.js";
 
+export { createFairTenantQueuePort } from "./tenant-queue.js";
+export type { TenantQueueBinding, TenantQueueMessage, TenantQueueOptions } from "./tenant-queue.js";
+
 export {
   computeJobBackoffMs,
   createInMemoryModelDatabase,

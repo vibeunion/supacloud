@@ -118,16 +118,41 @@ services:
     ports:
       - "${RMQTT_MQTT_PORT:-1883}:1883"
       - "${RMQTT_WS_PORT:-8083}:8080"
-      - "${RMQTT_HTTP_API_PORT:-6060}:6060"
     volumes:
-      - ./rmqtt/rmqtt.toml:/app/rmqtt/etc/rmqtt.toml:ro
-      - ./rmqtt/plugins:/app/rmqtt/etc/plugins:ro
+      - ./rmqtt/rmqtt.toml:/app/rmqtt/rmqtt.toml:ro
+      - ./rmqtt/plugins/rmqtt-auth-http.toml:/app/rmqtt/rmqtt-plugins/rmqtt-auth-http.toml:ro
+      - ./rmqtt/plugins/rmqtt-acl.toml:/app/rmqtt/rmqtt-plugins/rmqtt-acl.toml:ro
+      - ./rmqtt/plugins/rmqtt-http-api.toml:/app/rmqtt/rmqtt-plugins/rmqtt-http-api.toml:ro
+      - ./rmqtt/plugins/rmqtt-session-storage.toml:/app/rmqtt/rmqtt-plugins/rmqtt-session-storage.toml:ro
       - rmqtt-data:/var/log/rmqtt
     healthcheck:
       test: ["CMD-SHELL", "wget --quiet --tries=1 --output-document=/dev/null http://localhost:6060/api/v1/brokers || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
+
+  mqtt-ingress:
+    profiles: [rmqtt, mqtt-rust]
+    build:
+      context: ../..
+      dockerfile: docker/self-host/data-gateway.Dockerfile
+      target: mqtt-ingress
+    restart: unless-stopped
+    depends_on:
+      rmqtt:
+        condition: service_started
+    environment:
+      MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-rmqtt}
+      MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-1883}
+      MQTT_BROKER_USERNAME: ${MQTT_BROKER_USERNAME:-supacloud}
+      MQTT_BROKER_PASSWORD: ${MQTT_BROKER_PASSWORD:-}
+    volumes:
+      - type: bind
+        source: ${MQTT_INGRESS_FILE:-/etc/supabase/mqtt-ingress.json}
+        target: /run/secrets/mqtt-ingress.json
+        read_only: true
+        bind:
+          create_host_path: false
 
   management-api:
     build:
@@ -214,7 +239,7 @@ services:
       - "${API_PORT:-9090}:9090"
       - "${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}:${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}"
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:9090/health'); if(!r.ok) process.exit(1)"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9090/health"]
       interval: 15s
       timeout: 5s
       retries: 10

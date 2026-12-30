@@ -1,18 +1,12 @@
 //! Pure-Rust `RMQTT` cluster integration for SupaCloud:
 //! 1. `rmqtt-auth-http` authentication & Fail-Closed Topic ACL endpoints (`/internal/v1/rmqtt/{auth,acl}`)
-//!    with `X-Cache: -1` active-connection caching.
-//! 2. 5ms Tokio Micro-Batched `pgmq.send_batch` Ingression Bridge (`/internal/v1/rmqtt/webhook`)
-//!    coalescing high-concurrency MQTT 5.0 QoS 1/2 publishes into single-RTT PG19 batch inserts.
-//! 3. Stateless `@Job` Downlink MQTT 5.0 Publish proxy (`POST /v1/projects/{ref}/mqtt/publish`)
+//! 2. Stateless `@Job` Downlink MQTT 5.0 Publish proxy (`POST /v1/projects/{ref}/mqtt/publish`)
 //!    forwarding tenant-scoped commands & MQTT 5.0 `user_properties` to `rmqtt-http-api`.
+//!
+//! Queue ingress runs separately in `supacloud-mqtt-ingress`.
 
-use crate::project_migrations::resolve_tenant_client;
 use crate::project_mqtt_auth::{
     is_topic_authorized_for_project, parse_project_mqtt_username, verify_project_mqtt_login,
-};
-use crate::project_pgmq_queues::{
-    apply_pgmq_high_throughput_storage_tuning, validate_public_pgmq_queue_name,
-    InMemoryPgmqMessage, InMemoryPgmqQueue,
 };
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::body::Bytes;
@@ -20,19 +14,14 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::time::Duration;
-use subtle::ConstantTimeEq;
-use supacloud_contracts::is_operational_project_ref;
 use supacloud_runtime_core::security::system_time_to_ms;
-use tokio::sync::{mpsc, oneshot};
 
-const MICRO_BATCH_WINDOW_MS: u64 = 5;
-const MICRO_BATCH_MAX_SIZE: usize = 500;
+fn reserved_receipt_topic(topic: &str) -> bool {
+    topic.trim().split('/').nth(2) == Some("receipts")
+}
 
 fn rmqtt_plain_reply(body: &'static str, cache_connection: bool) -> Response {
     let mut resp = (
@@ -101,6 +90,13 @@ pub async fn rmqtt_http_auth_handler(
                 .insert("x-superuser", HeaderValue::from_static("true"));
             resp
         }
+        Some(false)
+            if params
+                .get("clientid")
+                .is_some_and(|id| id.starts_with("sc-ingress-")) =>
+        {
+            rmqtt_plain_reply("deny", false)
+        }
         Some(false) => rmqtt_plain_reply("allow", true),
         None => rmqtt_plain_reply("deny", false),
     }
@@ -124,7 +120,7 @@ pub async fn rmqtt_http_acl_handler(
         .mqtt_config
         .operator_username
         .as_deref()
-        .is_some_and(|op| op == username)
+        .is_some_and(|op| op == username && !op.starts_with("proj:"))
     {
         return rmqtt_plain_reply("allow", false);
     }
@@ -143,7 +139,7 @@ pub async fn rmqtt_http_acl_handler(
         access.trim().to_ascii_lowercase().as_str(),
         "1" | "subscribe" | "read" | "pubsub"
     );
-    if !is_write && !is_read {
+    if (!is_write && !is_read) || (is_write && reserved_receipt_topic(topic)) {
         return rmqtt_plain_reply("deny", false);
     }
 
@@ -155,358 +151,34 @@ pub async fn rmqtt_http_acl_handler(
             .filter(|c| c.username == username && c.expires_at_ms.is_none_or(|exp| exp > now_ms))
             .collect();
         if !matching.is_empty() {
-            let permitted = (is_write && matching.iter().any(|c| c.can_publish))
-                || (is_read && matching.iter().any(|c| c.can_subscribe));
+            let permitted = matching
+                .iter()
+                .all(|c| (!is_write || c.can_publish) && (!is_read || c.can_subscribe));
             return if permitted {
-                // RMQTT supports X-Cache on publish ACLs (`is_write`), not subscription ACLs.
-                rmqtt_plain_reply("allow", is_write && !is_read)
+                let mut response = rmqtt_plain_reply("allow", false);
+                if is_write && !is_read {
+                    let ttl = matching
+                        .iter()
+                        .filter_map(|c| c.expires_at_ms)
+                        .fold(5_000, |ttl, expiry| ttl.min(expiry.saturating_sub(now_ms)));
+                    response
+                        .headers_mut()
+                        .insert("x-cache", HeaderValue::from(ttl));
+                }
+                response
             } else {
                 rmqtt_plain_reply("deny", false)
             };
         }
     }
 
-    rmqtt_plain_reply("allow", is_write && !is_read)
-}
-
-// ── 5ms Tokio Micro-Batch Coalescer (`RMQTT` -> PG19 `pgmq.send_batch`) ──────
-
-struct MicroBatchRequest {
-    payload: Value,
-    reply: oneshot::Sender<Result<String, String>>,
-}
-
-#[derive(Clone, Hash, PartialEq, Eq)]
-struct BatchWorkerKey {
-    state_ptr: usize,
-    project_ref: String,
-    queue_name: String,
-}
-
-static BATCH_WORKERS: OnceLock<Mutex<HashMap<BatchWorkerKey, mpsc::Sender<MicroBatchRequest>>>> =
-    OnceLock::new();
-
-fn worker_registry() -> &'static Mutex<HashMap<BatchWorkerKey, mpsc::Sender<MicroBatchRequest>>> {
-    BATCH_WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-async fn flush_micro_batch(
-    state: &Arc<ControlBffState>,
-    project_ref: &str,
-    queue_name: &str,
-    batch: Vec<MicroBatchRequest>,
-) {
-    if batch.is_empty() {
-        return;
-    }
-    let has_live_pg = state.meta_pool.is_some() && state.database_url.is_some();
-    if has_live_pg {
-        let client = match resolve_tenant_client(state, project_ref).await {
-            Ok(c) => c,
-            Err(_) => {
-                for item in batch {
-                    let _ = item
-                        .reply
-                        .send(Err("Failed resolving tenant PostgreSQL connection".into()));
-                }
-                return;
-            }
-        };
-        let payloads: Vec<Value> = batch.iter().map(|r| r.payload.clone()).collect();
-        let sleep_sec: i32 = 0;
-        let query_res = client
-            .query(
-                "SELECT msg_id::text FROM pgmq_public.send_batch($1, $2, $3) AS msg_id",
-                &[&queue_name, &payloads, &sleep_sec],
-            )
-            .await;
-
-        match query_res {
-            Ok(rows) if rows.len() == batch.len() => {
-                for (req, row) in batch.into_iter().zip(rows) {
-                    let msg_id: String = row.get(0);
-                    let _ = req.reply.send(Ok(msg_id));
-                }
-                return;
-            }
-            Ok(_) => {
-                for req in batch {
-                    let _ = req
-                        .reply
-                        .send(Err("PGMQ send_batch returned mismatched row count".into()));
-                }
-                return;
-            }
-            Err(first_err) => {
-                // Auto-create high-throughput queue + aggressive autovacuum on first MQTT publish if missing
-                let _ = client
-                    .batch_execute("CREATE EXTENSION IF NOT EXISTS pgmq;")
-                    .await;
-                let _ = client
-                    .execute("SELECT pgmq.create($1)", &[&queue_name])
-                    .await;
-                apply_pgmq_high_throughput_storage_tuning(&client, queue_name).await;
-                match client
-                    .query(
-                        "SELECT msg_id::text FROM pgmq_public.send_batch($1, $2, $3) AS msg_id",
-                        &[&queue_name, &payloads, &sleep_sec],
-                    )
-                    .await
-                {
-                    Ok(rows) if rows.len() == batch.len() => {
-                        for (req, row) in batch.into_iter().zip(rows) {
-                            let msg_id: String = row.get(0);
-                            let _ = req.reply.send(Ok(msg_id));
-                        }
-                    }
-                    _ => {
-                        let msg = format!("PGMQ send_batch failed: {first_err}");
-                        for req in batch {
-                            let _ = req.reply.send(Err(msg.clone()));
-                        }
-                    }
-                }
-                return;
-            }
-        }
-    }
-
-    // Deterministic in-memory fallback (single lock acquisition amortizes the entire 5ms batch)
-    let now_ms = system_time_to_ms(std::time::SystemTime::now());
-    let ids: Vec<String> = {
-        let mut mem = state.mem.lock();
-        let q = mem
-            .pgmq_queues
-            .entry((project_ref.to_owned(), queue_name.to_owned()))
-            .or_insert_with(|| InMemoryPgmqQueue::new(queue_name.to_owned(), false));
-        let mut out = Vec::with_capacity(batch.len());
-        for req in &batch {
-            let id = q.next_msg_id;
-            q.next_msg_id += 1;
-            q.active.push(InMemoryPgmqMessage {
-                msg_id: id,
-                read_ct: 0,
-                enqueued_at_ms: now_ms,
-                vt_ms: now_ms,
-                message: req.payload.clone(),
-                last_error: None,
-                dead_letter: false,
-            });
-            out.push(id.to_string());
-        }
-        out
-    };
-    for (req, id) in batch.into_iter().zip(ids) {
-        let _ = req.reply.send(Ok(id));
-    }
-}
-
-async fn enqueue_via_micro_batch(
-    state: Arc<ControlBffState>,
-    project_ref: String,
-    queue_name: String,
-    payload: Value,
-) -> Result<String, String> {
-    let key = BatchWorkerKey {
-        state_ptr: Arc::as_ptr(&state) as usize,
-        project_ref: project_ref.clone(),
-        queue_name: queue_name.clone(),
-    };
-    let sender = {
-        let mut reg = worker_registry().lock();
-        if let Some(existing) = reg.get(&key).filter(|tx| !tx.is_closed()) {
-            existing.clone()
-        } else {
-            let (tx, mut rx) = mpsc::channel::<MicroBatchRequest>(MICRO_BATCH_MAX_SIZE * 4);
-            let worker_state = state.clone();
-            let worker_proj = project_ref.clone();
-            let worker_queue = queue_name.clone();
-            let worker_key = key.clone();
-            tokio::spawn(async move {
-                loop {
-                    let Some(first) = rx.recv().await else {
-                        break;
-                    };
-                    let mut batch = Vec::with_capacity(64);
-                    batch.push(first);
-                    let deadline =
-                        tokio::time::Instant::now() + Duration::from_millis(MICRO_BATCH_WINDOW_MS);
-                    while batch.len() < MICRO_BATCH_MAX_SIZE {
-                        match tokio::time::timeout_at(deadline, rx.recv()).await {
-                            Ok(Some(next)) => batch.push(next),
-                            Ok(None) | Err(_) => break,
-                        }
-                    }
-                    flush_micro_batch(&worker_state, &worker_proj, &worker_queue, batch).await;
-                    // Reap idle worker channel when no further messages remain queued
-                    if rx.is_empty() {
-                        let mut reg = worker_registry().lock();
-                        if rx.is_empty() {
-                            reg.remove(&worker_key);
-                            break;
-                        }
-                    }
-                }
-            });
-            reg.insert(key, tx.clone());
-            tx
-        }
-    };
-
-    let (reply_tx, reply_rx) = oneshot::channel();
-    if sender
-        .send(MicroBatchRequest {
-            payload,
-            reply: reply_tx,
-        })
-        .await
-        .is_err()
+    // Runtime service credentials are authenticated separately from issued device credentials.
+    if username == format!("proj:{project_ref}")
+        && mem.project_runtime_materials.contains_key(project_ref)
     {
-        // Worker exited right on idle boundary; flush inline cleanly
-        let (retry_tx, retry_rx) = oneshot::channel();
-        flush_micro_batch(
-            &state,
-            &project_ref,
-            &queue_name,
-            vec![MicroBatchRequest {
-                payload: json!({}),
-                reply: retry_tx,
-            }],
-        )
-        .await;
-        return retry_rx
-            .await
-            .map_err(|_| "Micro-batch channel closed".to_owned())?;
+        return rmqtt_plain_reply("allow", false);
     }
-    reply_rx
-        .await
-        .map_err(|_| "Micro-batch flush worker dropped".to_owned())?
-}
-
-/// Parses `tenants/<project_ref>/jobs/<queue_name>[/<subtopic>...]` or
-/// `tenants/<project_ref>/queues/<queue_name>[/<subtopic>...]`.
-pub fn parse_rmqtt_job_topic(topic: &str) -> Option<(&str, &str, Option<&str>)> {
-    let trimmed = topic.trim();
-    let rest = trimmed.strip_prefix("tenants/")?;
-    let (project_ref, after_proj) = rest.split_once('/')?;
-    if !is_operational_project_ref(project_ref) {
-        return None;
-    }
-    let after_kind = after_proj
-        .strip_prefix("jobs/")
-        .or_else(|| after_proj.strip_prefix("queues/"))?;
-    let (queue_name, subtopic) = match after_kind.split_once('/') {
-        Some((q, tail)) if !tail.is_empty() => (q, Some(tail)),
-        Some((q, _)) => (q, None),
-        None => (after_kind, None),
-    };
-    validate_public_pgmq_queue_name(queue_name).ok()?;
-    Some((project_ref, queue_name, subtopic))
-}
-
-fn verify_rmqtt_webhook_token(headers: &HeaderMap) -> Result<(), Response> {
-    let Ok(expected) = std::env::var("RMQTT_WEBHOOK_INTERNAL_TOKEN") else {
-        return Ok(());
-    };
-    let expected = expected.trim();
-    if expected.is_empty() {
-        return Ok(());
-    }
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .or_else(|| {
-            headers
-                .get("x-supacloud-internal-token")
-                .and_then(|v| v.to_str().ok())
-        })
-        .unwrap_or("")
-        .trim();
-    if supplied.as_bytes().ct_eq(expected.as_bytes()).into() {
-        Ok(())
-    } else {
-        Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "RMQTT_WEBHOOK_UNAUTHORIZED",
-            "Invalid or missing RMQTT internal webhook token",
-        ))
-    }
-}
-
-/// `POST /internal/v1/rmqtt/webhook` — ingests `rmqtt-web-hook` `message_publish` events
-/// and coalesces `tenants/{project_ref}/jobs/{queue_name}` messages into 5ms `pgmq.send_batch` flushes.
-pub async fn rmqtt_webhook_ingress_handler(
-    State(state): State<Arc<ControlBffState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(resp) = verify_rmqtt_webhook_token(&headers) {
-        return resp;
-    }
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_JSON",
-                "Invalid JSON body from rmqtt-web-hook",
-            )
-        }
-    };
-    let action = parsed
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("message_publish");
-    if action != "message_publish" {
-        return Json(json!({ "ok": true, "ignored": true, "action": action })).into_response();
-    }
-
-    let topic = parsed.get("topic").and_then(Value::as_str).unwrap_or("");
-    let Some((project_ref, queue_name, subtopic)) = parse_rmqtt_job_topic(topic) else {
-        // Non-job MQTT topics stay in RMQTT memory fan-out and are acknowledged as no-op
-        return Json(json!({ "ok": true, "queued": false, "reason": "non_job_topic" }))
-            .into_response();
-    };
-
-    let raw_payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
-    let decoded_body = match &raw_payload {
-        Value::String(s) => {
-            serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone()))
-        }
-        other => other.clone(),
-    };
-    let envelope = json!({
-        "source": "rmqtt",
-        "topic": topic,
-        "subtopic": subtopic,
-        "client_id": parsed.get("from_clientid").or_else(|| parsed.get("clientid")).cloned().unwrap_or(Value::Null),
-        "username": parsed.get("from_username").or_else(|| parsed.get("username")).cloned().unwrap_or(Value::Null),
-        "qos": parsed.get("qos").cloned().unwrap_or_else(|| json!(1)),
-        "retain": parsed.get("retain").cloned().unwrap_or(Value::Bool(false)),
-        "user_properties": parsed.get("user_properties").or_else(|| parsed.pointer("/properties/user_properties")).cloned().unwrap_or_else(|| json!({})),
-        "ts": parsed.get("ts").cloned().unwrap_or_else(|| json!(system_time_to_ms(std::time::SystemTime::now()))),
-        "data": decoded_body,
-    });
-
-    match enqueue_via_micro_batch(
-        state,
-        project_ref.to_owned(),
-        queue_name.to_owned(),
-        envelope,
-    )
-    .await
-    {
-        Ok(msg_id) => Json(json!({
-            "ok": true,
-            "queued": true,
-            "project_ref": project_ref,
-            "queue_name": queue_name,
-            "msg_id": msg_id,
-        }))
-        .into_response(),
-        Err(err) => json_error(StatusCode::BAD_GATEWAY, "RMQTT_PGMQ_INGRESS_FAILED", err),
-    }
+    rmqtt_plain_reply("deny", false)
 }
 
 /// `POST /v1/projects/{project_ref}/mqtt/publish` — stateless downlink MQTT 5.0 publish API
@@ -554,7 +226,10 @@ pub async fn project_mqtt_downlink_publish_handler(
         raw_topic.to_owned()
     };
 
-    if !is_topic_authorized_for_project(&project_ref, &normalized_topic) {
+    if !is_topic_authorized_for_project(&project_ref, &normalized_topic)
+        || reserved_receipt_topic(&normalized_topic)
+        || normalized_topic.contains(['#', '+', ','])
+    {
         return json_error(
             StatusCode::FORBIDDEN,
             "MQTT_TOPIC_CROSS_TENANT_FORBIDDEN",
@@ -664,7 +339,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rmqtt_auth_acl_micro_batch_webhook_and_downlink_publish_enforce_tenant_boundaries() {
+    async fn rmqtt_auth_acl_and_downlink_publish_enforce_tenant_boundaries() {
         let state = test_state();
         let mut admin_headers = HeaderMap::new();
         admin_headers.insert(
@@ -718,7 +393,7 @@ mod tests {
             .unwrap();
         assert_eq!(&auth_text[..], b"allow");
 
-        // RMQTT publish ACL (`access = "2"`) on own topic -> allow + X-Cache: -1; cross-tenant -> deny
+        // Cache publish grants for a bounded time only.
         let acl_own = rmqtt_http_acl_handler(
             State(state.clone()),
             "/internal/v1/rmqtt/acl".parse().unwrap(),
@@ -733,7 +408,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(acl_own.headers().get("x-cache").unwrap(), "-1");
+        assert_eq!(acl_own.headers().get("x-cache").unwrap(), "5000");
         assert_eq!(
             &axum::body::to_bytes(acl_own.into_body(), 1024)
                 .await
@@ -762,43 +437,27 @@ mod tests {
             b"deny"
         );
 
-        // 2. Fire 32 concurrent RMQTT QoS 1 webhook events within the 5ms micro-batch window
-        let mut tasks = Vec::with_capacity(32);
-        for seq in 0..32_u32 {
-            let st = state.clone();
-            tasks.push(tokio::spawn(async move {
-                rmqtt_webhook_ingress_handler(
-                    State(st),
-                    HeaderMap::new(),
-                    Bytes::from(
-                        json!({
-                            "action": "message_publish",
-                            "from_clientid": "gateway-5g",
-                            "from_username": "proj:proj-rust:gateway-5g",
-                            "topic": "tenants/proj-rust/jobs/telemetry_ingest/v1",
-                            "qos": 1,
-                            "user_properties": { "schema": "v5" },
-                            "payload": json!({ "seq": seq }).to_string()
-                        })
-                        .to_string(),
-                    ),
-                )
-                .await
-            }));
+        for access in ["2", "pubsub"] {
+            let reply = rmqtt_http_acl_handler(
+                State(state.clone()),
+                "/internal/v1/rmqtt/acl".parse().unwrap(),
+                HeaderMap::new(),
+                Bytes::from(
+                    json!({
+                        "username": username, "access": access,
+                        "topic": "tenants/proj-rust/receipts/orders/key"
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(
+                &axum::body::to_bytes(reply.into_body(), 1024).await.unwrap()[..],
+                b"deny"
+            );
         }
-        for handle in tasks {
-            let resp = handle.await.unwrap();
-            assert_eq!(resp.status(), StatusCode::OK);
-        }
-        let queued_len = state
-            .mem
-            .lock()
-            .pgmq_queues
-            .get(&("proj-rust".into(), "telemetry_ingest".into()))
-            .map_or(0, |q| q.active.len());
-        assert_eq!(queued_len, 32);
 
-        // 3. Stateless @Job downlink publish blocks cross-tenant topic and auto-scopes relative topics
+        // Stateless downlink blocks cross-tenant topics and auto-scopes relative topics.
         let bad_downlink = project_mqtt_downlink_publish_handler(
             State(state.clone()),
             Path("proj-rust".into()),

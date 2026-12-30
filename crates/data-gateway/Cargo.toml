@@ -1,5 +1,6 @@
 [package]
 name = "supacloud-data-gateway"
+default-run = "supacloud-data-gateway"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -13,7 +14,16 @@ path = "src/lib.rs"
 name = "supacloud-data-gateway"
 path = "src/main.rs"
 
+[[bin]]
+name = "supacloud-mqtt-ingress"
+path = "src/mqtt_ingress/main.rs"
+required-features = ["mqtt-ingress"]
+
+[features]
+mqtt-ingress = ["dep:rumqttc"]
+
 [dependencies]
+rumqttc = { workspace = true, optional = true }
 supacloud-ai-gateway.workspace = true
 supacloud-runtime-core.workspace = true
 supacloud-dataplane-core.workspace = true

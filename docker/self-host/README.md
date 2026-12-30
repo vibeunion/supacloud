@@ -114,14 +114,58 @@ MQTT_ENABLED=true
 MQTT_PROVIDER=rmqtt
 COMPOSE_PROFILES=rmqtt
 MQTT_BROKER_PASSWORD=<random-password>
-docker compose --profile rmqtt up -d --build
+MQTT_INGRESS_FILE=/etc/supabase/mqtt-ingress.json
 ```
 
-The profile runs RMQTT with Control-BFF HTTP authentication and Topic ACLs and
-exposes MQTT on `1883`, MQTT over WebSocket on `8083`, and the HTTP API on
-`6060`. `MQTT_PROVIDER` defaults to `rmqtt`. Applications should use the standard
-MQTT endpoint and keep business acknowledgement/idempotency in their queue
-consumer; MQTT `PUBACK` only confirms broker receipt.
+The profile starts RMQTT and a separate `supacloud-mqtt-ingress` subscriber.
+Control-BFF handles authentication, topic ACLs and downlink, not message bodies
+on the way to PGMQ. The old webhook is removed. The broker HTTP API (`6060`)
+is private. MQTT (`1883`) and WebSocket (`8083`) listeners are plaintext;
+use a private network and terminate TLS at the boundary. The subscriber's
+MQTT and PostgreSQL connections also require trusted private transport.
+
+Before `docker compose --profile rmqtt up -d --build`, provision the database
+and queues on every cell. Ensure the tenant role can use `pgmq_public` and
+execute `send_idempotent(text,jsonb,text,integer)`. The subscriber never creates
+queues or obtains admin credentials. Mount a secret JSON file outside the build
+context, readable by container UID 1000 only. Example for one project:
+
+```json
+[{
+  "project_ref": "alpha",
+  "queues": ["orders"],
+  "cells": [
+    {"id": "local", "database_url": "postgresql://role_alpha:REPLACE_ME@postgres:5432/supa_alpha"}
+  ]
+}]
+```
+
+Use one subscriber per project (stable `sc-ingress-<ref>` client ID). Partition
+projects across processes without overlap. Each process permits 32 projects,
+64 tenant/cell pools with one connection each and 16 simultaneous writes.
+Each binding has its own MQTT session and bounded channel. Batches flush after
+5 ms, 500 messages or reaching 1 MiB of packets, whichever happens first.
+These are limits, not throughput guarantees.
+
+1. Subscribe to `tenants/alpha/receipts/orders/<job_key>` before publishing.
+2. Send a non-retained MQTT 5 QoS 1 or 2 message on `tenants/alpha/jobs/orders`
+   or `tenants/alpha/queues/orders` (optional `/subtopic`). Use UTF-8 text or
+   JSON and unique user-property names including `job_key` (`[A-Za-z0-9_.:@-]{1,195}`).
+3. Only `{"queued":true,"job_key":"...","cell":"local","msg_id":"..."}` confirms
+   enqueue, not job execution. The device's MQTT `PUBACK` confirms broker
+   receipt only. The subscriber receives at QoS 1 and queues its own ACK after
+   the database response. Invalid envelopes go to `tenants/alpha/receipts/rejected`;
+   rejected data or conflicting keys get a negative receipt. Fix these before retry.
+4. On missing confirmation, retry with backoff using **the same key, topic,
+   properties and payload**. The database key is `mqtt:<job_key>`. Database
+   timeouts trigger reconnect, never a write to a different cell. Sessions,
+   broker storage and expiry are bounded; keep unconfirmed events at the source.
+   The job must tolerate redelivery. A receipt is not proof of publisher identity.
+
+To scale, use the same stable cell IDs as the [host queue ports](../../packages/host/README.md).
+Stop admission and resolve outstanding receipts before changing the cell set or
+backend. Start workers draining the old queue during cutover. No message is
+copied across databases by this switch. Restart the subscriber to reload bindings.
 
 When upgrading data created by a release that derived `enc:v1` values from
 `MASTER_TOKEN`, generate the new `.env` once with the old token supplied as

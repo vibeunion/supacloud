@@ -43,7 +43,7 @@ export interface TieredPublishableQueuePort<
   TMessage extends WorkerQueueMessage = WorkerQueueMessage,
   TReceipt = unknown,
 > extends GovernedWorkerQueuePort<TMessage, TReceipt> {
-  send?(payload: unknown, delaySec?: number): Promise<unknown>;
+  send?(payload: unknown, delaySec?: number, options?: { readonly jobKey?: string }): Promise<unknown>;
   close?(): Promise<void> | void;
 }
 
@@ -70,7 +70,7 @@ export interface TieredQueuePortOptions {
   /**
    * When `true` (the default) and the active driver cuts over from `"pgmq"` to
    * `"federated-pgmq"`, `receive()` continues draining any residual
-   * `"pgmq"` backlog whenever the primary driver has no immediate message, backing off
+   * `"pgmq"` backlog in alternating turns with the primary, backing off
    * for `fallbackDrainIdleCheckMs` once `"pgmq"` observes an empty queue.
    */
   readonly drainFallbackOnCutover?: boolean;
@@ -89,7 +89,7 @@ export interface TieredQueuePort
    * Publishes a message to the currently active primary driver, enabling
    * zero-code-change producer cutover alongside `@Job` consumers.
    */
-  send(payload: unknown, delaySec?: number): Promise<unknown>;
+  send(payload: unknown, delaySec?: number, options?: { readonly jobKey?: string }): Promise<unknown>;
   /** Closes any initialized underlying queue ports. */
   close(): Promise<void>;
 }
@@ -146,6 +146,7 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
 
   const portPromises = new Map<QueueDriverKind, Promise<TieredPublishableQueuePort>>();
   let nextFallbackProbeAt = 0;
+  let localTurn = false;
 
   const resolveDriver = async (): Promise<QueueDriverKind> => {
     const raw = typeof options.driver === "function"
@@ -170,6 +171,7 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
     if (!pending) {
       pending = Promise.resolve(typeof source === "function" ? source() : source);
       portPromises.set(driver, pending);
+      void pending.catch(() => portPromises.delete(driver));
     }
     return pending;
   };
@@ -206,37 +208,42 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
 
   return {
     activeDriver: resolveDriver,
-    async send(payload: unknown, delaySec?: number): Promise<unknown> {
+    async send(payload: unknown, delaySec?: number, routing?: { readonly jobKey?: string }): Promise<unknown> {
       const driver = await resolveDriver();
       const port = await getPort(driver);
       if (typeof port.send !== "function") {
         throw new TypeError(`Configured "${driver}" queue port does not implement send()`);
       }
-      return port.send(payload, delaySec);
+      return port.send(payload, delaySec, routing);
     },
     async receive(receiveOptions?: WorkerQueueReceiveOptions): Promise<TieredWorkerQueueMessage | null> {
       const primaryDriver = await resolveDriver();
       const primaryPort = await getPort(primaryDriver);
+      const canDrain = drainFallback && primaryDriver !== "pgmq" && options.pgmq !== undefined;
+      if (!canDrain) nextFallbackProbeAt = 0;
+      const probe = canDrain && performance.now() >= nextFallbackProbeAt;
+      const localFirst = probe && localTurn;
+      localTurn = canDrain && !localFirst;
+      const drain = async () => {
+        nextFallbackProbeAt = performance.now() + idleCheckMs;
+        const local = await getPort("pgmq");
+        const message = await local.receive(receiveOptions);
+        nextFallbackProbeAt = message ? 0 : performance.now() + idleCheckMs;
+        return message ? wrapLeasedMessage("pgmq", message) : null;
+      };
+      if (localFirst) {
+        try {
+          const drained = await drain();
+          if (drained) return drained;
+        } catch (error) {
+          const available = await primaryPort.receive(receiveOptions);
+          if (available) return wrapLeasedMessage(primaryDriver, available);
+          throw error;
+        }
+      }
       const primaryMsg = await primaryPort.receive(receiveOptions);
-      if (primaryMsg !== null) {
-        return wrapLeasedMessage(primaryDriver, primaryMsg);
-      }
-
-      if (!drainFallback || primaryDriver === "pgmq" || !options.pgmq) {
-        return null;
-      }
-      const now = performance.now();
-      if (now < nextFallbackProbeAt) {
-        return null;
-      }
-      const fallbackPort = await getPort("pgmq");
-      const drainedMsg = await fallbackPort.receive(receiveOptions);
-      if (drainedMsg !== null) {
-        nextFallbackProbeAt = 0;
-        return wrapLeasedMessage("pgmq", drainedMsg);
-      }
-      nextFallbackProbeAt = performance.now() + idleCheckMs;
-      return null;
+      if (primaryMsg) return wrapLeasedMessage(primaryDriver, primaryMsg);
+      return probe && !localFirst ? drain() : null;
     },
     async ack(messageId: string | number): Promise<unknown> {
       const { port, rawId, key } = await resolveSettlementTarget(messageId);
