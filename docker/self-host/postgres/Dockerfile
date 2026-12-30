@@ -33,6 +33,7 @@ RUN set -eux; \
       postgresql-19-index-advisor \
       postgresql-19-pg-stat-kcache \
       postgresql-19-pg-plan-filter \
+      postgresql-19-partman \
       postgresql-19-pgmq \
       postgresql-19-plpgsql-check \
       postgresql-19-pgtap \

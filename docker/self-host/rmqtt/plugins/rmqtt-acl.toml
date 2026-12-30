@@ -1,0 +1,6 @@
+## Fail-Closed Terminal ACL Rules for SupaCloud Multi-Tenant RMQTT
+## `rmqtt-auth-http` runs first in the auth/ACL chain; any connection or topic
+## not explicitly permitted by `supacloud-control-bff` hits `["deny", "all"]`.
+rules = [
+  ["deny", "all"]
+]

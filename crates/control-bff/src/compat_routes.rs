@@ -2,7 +2,8 @@
 
 use crate::{
     auth_and_dataplane_compat as adp, project_database_compat as dbp,
-    project_lifecycle_compat as plc, project_rbac as rbac, project_tasks_queues as ptq,
+    project_lifecycle_compat as plc, project_mqtt_auth as mqa, project_pgmq_queues as pgq,
+    project_rbac as rbac, project_rmqtt_bridge as rmq, project_tasks_queues as ptq,
     system_and_platform as sap, ControlBffState,
 };
 use axum::extract::DefaultBodyLimit;
@@ -485,65 +486,106 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues",
-            get(ptq::tasks_collection_sub_handler).post(ptq::tasks_collection_sub_handler),
+            get(pgq::queues_collection_handler).post(pgq::queues_collection_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}",
-            get(ptq::task_queue_handler).delete(ptq::task_queue_handler),
+            get(pgq::queue_item_handler).delete(pgq::queue_item_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/stats",
-            get(ptq::task_queue_stats_handler),
+            get(pgq::queue_stats_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/settings",
-            get(ptq::task_queue_settings_handler)
-                .patch(ptq::task_queue_settings_handler)
-                .put(ptq::task_queue_settings_handler),
+            get(pgq::queue_settings_handler)
+                .patch(pgq::queue_settings_handler)
+                .put(pgq::queue_settings_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/purge",
-            post(ptq::task_queue_action_handler),
+            post(pgq::queue_purge_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/tasks/queues/{queue_name}/dlq",
+            get(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/dlq/replay",
-            post(ptq::task_queue_action_handler),
+            post(pgq::queue_dlq_replay_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/tasks/queues/{queue_name}/read",
+            post(pgq::queue_messages_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/tasks/queues/{queue_name}/pop",
+            post(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages",
-            get(ptq::task_queue_messages_handler).post(ptq::task_queue_messages_handler),
+            get(pgq::queue_messages_handler).post(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/batch",
-            post(ptq::task_queue_messages_handler),
+            post(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/receive",
-            post(ptq::task_queue_messages_handler),
+            post(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/pop",
-            post(ptq::task_queue_messages_handler),
+            post(pgq::queue_messages_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}",
-            get(ptq::task_queue_message_item_handler).delete(ptq::task_queue_message_item_handler),
+            get(pgq::queue_message_item_handler).delete(pgq::queue_message_item_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}/ack",
-            post(ptq::task_queue_message_item_handler),
+            post(pgq::queue_message_item_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}/release",
-            post(ptq::task_queue_message_item_handler),
+            post(pgq::queue_message_item_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}/fail",
-            post(ptq::task_queue_message_item_handler),
+            post(pgq::queue_message_item_handler),
         )
         .route(
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}/retry",
-            post(ptq::task_queue_message_item_handler),
+            post(pgq::queue_message_item_handler),
+        )
+        // Multi-tenant MQTT configuration, credential issuance & pure-Rust RMQTT hooks
+        .route(
+            "/v1/projects/{project_ref}/mqtt/config",
+            get(mqa::get_project_mqtt_config_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/mqtt/credentials",
+            post(mqa::issue_project_mqtt_credential_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/mqtt/credentials/{credential_id}",
+            delete(mqa::revoke_project_mqtt_credential_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/mqtt/publish",
+            post(rmq::project_mqtt_downlink_publish_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/auth",
+            get(rmq::rmqtt_http_auth_handler).post(rmq::rmqtt_http_auth_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/acl",
+            get(rmq::rmqtt_http_acl_handler).post(rmq::rmqtt_http_acl_handler),
+        )
+        .route(
+            "/internal/v1/rmqtt/webhook",
+            post(rmq::rmqtt_webhook_ingress_handler),
         )
         // System, monitor, platform settings, diagnostics, maintenance, offline packages
         .route("/v1/system/info", get(sap::get_system_info))

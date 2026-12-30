@@ -1066,193 +1066,33 @@ export function createCompiledReadQuery<
   });
 }
 
-/**
- * Frozen constant SQL templates for PostgreSQL PGMQ queue operations.
- * Matches `@supacloud/host` `GovernedWorkerQueuePort` structurally without
- * introducing a reverse package dependency from `@supacloud/db` to `@supacloud/host`.
- */
-export const PGMQ_SQL = Object.freeze({
-  send: "SELECT pgmq.send($1::text, $2::text::jsonb, $3::integer) AS msg_id",
-  read: `SELECT msg_id::text AS msg_id,
-       read_ct,
-       enqueued_at::text AS enqueued_at,
-       vt::text AS vt,
-       message::text AS message_json
-  FROM pgmq.read($1::text, $2::integer, 1)`,
-  delete: "SELECT pgmq.delete($1::text, $2::bigint) AS deleted",
-  archive: "SELECT pgmq.archive($1::text, $2::bigint) AS archived",
-  setVt: "SELECT msg_id::text AS msg_id FROM pgmq.set_vt($1::text, $2::bigint, $3::integer)",
-});
-
-export interface BunPgmqMessage {
-  id: string;
-  payload: unknown;
-  readCount?: number;
-  read_ct?: number;
-  enqueuedAt?: string;
-  vt?: string;
-}
-
-export interface BunPgmqReceiveOptions {
-  visibilityTimeoutSec?: number;
-  sleepSeconds?: number;
-  sleep_seconds?: number;
-}
-
-export interface BunPgmqFailureOptions {
-  error?: string;
-  deadLetter?: boolean;
-}
-
-export interface BunPgmqReleaseOptions {
-  sleepSeconds?: number;
-  sleep_seconds?: number;
-  delayMs?: number;
-  error?: string;
-}
-
-export interface BunPgmqWorkerSettings {
-  readonly max_attempts?: number;
-  readonly max_in_flight?: number;
-  readonly default_visibility_timeout_sec?: number;
-  readonly rate_limit_per_minute?: number;
-}
-
-export interface BunPgmqQueuePortOptions {
-  readonly queueName: string;
-  readonly defaultVisibilityTimeoutSec?: number;
-  readonly settings?: BunPgmqWorkerSettings;
-}
-
-export interface BunPgmqQueuePort {
-  readonly queueName: string;
-  send(payload: unknown, delaySec?: number): Promise<string>;
-  receive(options?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null>;
-  ack(messageId: string | number): Promise<boolean>;
-  fail(messageId: string | number, options?: BunPgmqFailureOptions): Promise<boolean>;
-  release(messageId: string | number, options?: BunPgmqReleaseOptions): Promise<void>;
-  getSettings(): Promise<BunPgmqWorkerSettings>;
-}
-
-const VALID_PGMQ_QUEUE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/;
-
-function normalizePgmqMessageId(messageId: string | number): string {
-  const normalized = typeof messageId === "number" ? String(messageId) : messageId.trim();
-  if (!/^[0-9]+$/.test(normalized)) {
-    throw new TypeError("Invalid PGMQ message id: expected unsigned integer");
-  }
-  return normalized;
-}
-
-function normalizePgmqSeconds(value: number | undefined, fallback: number, allowZero: boolean): number {
-  if (value === undefined) return fallback;
-  if (!Number.isFinite(value)) throw new TypeError("Invalid PGMQ timeout seconds");
-  const rounded = Math.ceil(value);
-  const minimum = allowZero ? 0 : 1;
-  if (rounded < minimum || rounded > 86_400) {
-    throw new TypeError(`PGMQ timeout seconds must be between ${minimum} and 86400`);
-  }
-  return rounded;
-}
-
-/**
- * Create a `Bun.sql`-backed PGMQ queue adapter using frozen `PGMQ_SQL` templates.
- * Structurally implements `@supacloud/host` `GovernedWorkerQueuePort`.
- */
-export function createBunPgmqQueuePort(
-  sql: SQL,
-  options: BunPgmqQueuePortOptions,
-): BunPgmqQueuePort {
-  const queueName = options.queueName?.trim();
-  if (!queueName || !VALID_PGMQ_QUEUE_NAME_RE.test(queueName)) {
-    throw new TypeError("Invalid PGMQ queueName");
-  }
-  const defaultVt = normalizePgmqSeconds(
-    options.defaultVisibilityTimeoutSec ?? options.settings?.default_visibility_timeout_sec,
-    30,
-    false,
-  );
-  const frozenSettings: BunPgmqWorkerSettings = Object.freeze({ ...(options.settings ?? {}) });
-
-  return Object.freeze({
-    queueName,
-    async send(payload: unknown, delaySec = 0): Promise<string> {
-      const normalizedDelay = normalizePgmqSeconds(delaySec, 0, true);
-      const serialized = JSON.stringify(payload ?? null);
-      if (serialized === undefined) {
-        throw new TypeError("PGMQ message payload must be JSON-serializable");
-      }
-      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.send, [
-        queueName,
-        serialized,
-        normalizedDelay,
-      ]);
-      const msgId = rows[0]?.["msg_id"];
-      if (msgId === undefined || msgId === null) {
-        throw new Error("PGMQ send did not return msg_id");
-      }
-      return String(msgId);
-    },
-    async receive(receiveOptions?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null> {
-      const vtSec = normalizePgmqSeconds(
-        receiveOptions?.visibilityTimeoutSec ?? receiveOptions?.sleepSeconds ?? receiveOptions?.sleep_seconds,
-        defaultVt,
-        false,
-      );
-      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.read, [
-        queueName,
-        vtSec,
-      ]);
-      const row = rows[0];
-      if (!row) return null;
-      const rawJson = row["message_json"];
-      const payload = typeof rawJson === "string" ? JSON.parse(rawJson) : row["message"];
-      const readCt = row["read_ct"];
-      const parsedReadCt =
-        typeof readCt === "number"
-          ? readCt
-          : typeof readCt === "string" && /^[0-9]+$/.test(readCt)
-            ? Number(readCt)
-            : undefined;
-      return {
-        id: String(row["msg_id"]),
-        payload,
-        ...(parsedReadCt !== undefined ? { readCount: parsedReadCt, read_ct: parsedReadCt } : {}),
-        ...(typeof row["enqueued_at"] === "string" ? { enqueuedAt: row["enqueued_at"] } : {}),
-        ...(typeof row["vt"] === "string" ? { vt: row["vt"] } : {}),
-      };
-    },
-    async ack(messageId: string | number): Promise<boolean> {
-      const id = normalizePgmqMessageId(messageId);
-      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.delete, [
-        queueName,
-        id,
-      ]);
-      return Boolean(rows[0]?.["deleted"]);
-    },
-    async fail(messageId: string | number, _failureOptions?: BunPgmqFailureOptions): Promise<boolean> {
-      const id = normalizePgmqMessageId(messageId);
-      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.archive, [
-        queueName,
-        id,
-      ]);
-      return Boolean(rows[0]?.["archived"]);
-    },
-    async release(messageId: string | number, releaseOptions?: BunPgmqReleaseOptions): Promise<void> {
-      const id = normalizePgmqMessageId(messageId);
-      const delayFromMs = releaseOptions?.delayMs !== undefined ? Math.ceil(releaseOptions.delayMs / 1000) : undefined;
-      const sleepSec = normalizePgmqSeconds(
-        releaseOptions?.sleepSeconds ?? releaseOptions?.sleep_seconds ?? delayFromMs,
-        0,
-        true,
-      );
-      await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.setVt, [queueName, id, sleepSec]);
-    },
-    async getSettings(): Promise<BunPgmqWorkerSettings> {
-      return frozenSettings;
-    },
-  });
-}
+export {
+  createBunPgmqQueuePort,
+  createFederatedPgmqQueuePort,
+  createMicroBatchPgmqProducer,
+  PGMQ_SQL,
+  renderPgmqHighThroughputTuningSql,
+} from "./pgmq-federated-bun";
+export type {
+  BunPgmqFailureOptions,
+  BunPgmqMessage,
+  BunPgmqQueuePort,
+  BunPgmqQueuePortOptions,
+  BunPgmqReceiveOptions,
+  BunPgmqReleaseOptions,
+  BunPgmqWorkerSettings,
+  FederatedPgmqCellConfig,
+  FederatedPgmqCellHealth,
+  FederatedPgmqMessage,
+  FederatedPgmqQueuePort,
+  FederatedPgmqQueuePortOptions,
+  FederatedPgmqSendOptions,
+  MicroBatchPgmqProducer,
+  MicroBatchPgmqProducerOptions,
+  MicroBatchPgmqProducerStats,
+  PgmqHighThroughputTuningOptions,
+  PgmqSqlExecutor,
+} from "./pgmq-federated-bun";
 
 export const DIRTY_SIGNAL_DEFAULT_CHANNEL = "sc_dirty";
 

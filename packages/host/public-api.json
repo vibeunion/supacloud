@@ -744,11 +744,6 @@
       "signature": "export declare function createQueueWorkerTransport<TMessage extends WorkerQueueMessage, TClaim, TReceipt>(options: QueueWorkerTransportOptions<TMessage, TClaim, TReceipt>): WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;"
     },
     {
-      "name": "createRabbitMqQueuePort",
-      "kind": "value",
-      "signature": "export declare function createRabbitMqQueuePort(options: RabbitMqQueuePortOptions): WorkerQueuePort & {\n    close(): Promise<void>;\n};"
-    },
-    {
       "name": "createSchemaDecoder",
       "kind": "value",
       "signature": "export declare function createSchemaDecoder<const Schema extends TSchema>(schema: Schema, options?: SchemaDecoderOptions): (value: unknown) => StaticDecode<Schema>;"
@@ -772,6 +767,11 @@
       "name": "createTestApp",
       "kind": "value",
       "signature": "export declare function createBunNativeApplication<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): BunNativeApplication;"
+    },
+    {
+      "name": "createTieredQueuePort",
+      "kind": "value",
+      "signature": "export declare function createTieredQueuePort(options: TieredQueuePortOptions): TieredQueuePort;"
     },
     {
       "name": "createTransactionalCommandGovernance",
@@ -1484,6 +1484,11 @@
       "signature": "export interface PublicApplicationError extends Error {\n    readonly expose: true;\n    readonly status: number;\n    readonly code: string;\n    readonly details?: unknown;\n    readonly metadata?: ErrorMetadata;\n}"
     },
     {
+      "name": "QueueDriverKind",
+      "kind": "type",
+      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\";"
+    },
+    {
       "name": "QueueWorkerGovernance",
       "kind": "type",
       "signature": "export interface QueueWorkerGovernance {\n    readonly retry: GovernedQueueWorkerRetryPolicy;\n    readonly concurrency: number;\n    readonly visibilityTimeoutSec?: number;\n    readonly rateLimitPerMinute?: number;\n}"
@@ -1524,21 +1529,6 @@
       "signature": "export interface QueueWorkerTransportOptions<TMessage extends WorkerQueueMessage, TClaim, TReceipt> {\n    queue: WorkerQueuePort<TMessage, TReceipt>;\n    decodeClaim: (message: TMessage) => TClaim;\n    messageId: (claim: TClaim) => string | number;\n    receive?: WorkerQueueReceiveOptions;\n    retry?: QueueWorkerRetryPolicy | QueueWorkerRetryPolicySource;\n    governance?: QueueWorkerGovernanceOptions;\n}"
     },
     {
-      "name": "RabbitMqChannel",
-      "kind": "type",
-      "signature": "export interface RabbitMqChannel {\n    prefetch(count: number): Promise<void> | void;\n    consume(queue: string, onMessage: (message: RabbitMqMessage | null) => void, options?: {\n        noAck?: boolean;\n    }): Promise<{\n        consumerTag: string;\n    }>;\n    ack(message: RabbitMqMessage): void;\n    nack(message: RabbitMqMessage, allUpTo?: boolean, requeue?: boolean): void;\n    cancel(consumerTag: string): Promise<void> | void;\n}"
-    },
-    {
-      "name": "RabbitMqMessage",
-      "kind": "type",
-      "signature": "export interface RabbitMqMessage {\n    content: Uint8Array;\n    fields: {\n        deliveryTag: number;\n    };\n    properties?: Readonly<Record<string, unknown>>;\n}"
-    },
-    {
-      "name": "RabbitMqQueuePortOptions",
-      "kind": "type",
-      "signature": "export interface RabbitMqQueuePortOptions {\n    queue: string;\n    channel: RabbitMqChannel;\n    prefetch?: number;\n    receiveTimeoutMs?: number;\n}"
-    },
-    {
       "name": "RequestContextFactory",
       "kind": "type",
       "signature": "export type RequestContextFactory = (request: Request) => unknown | Promise<unknown>;"
@@ -1562,6 +1552,11 @@
       "name": "resolveClusterWorkerCount",
       "kind": "value",
       "signature": "export declare function resolveClusterWorkerCount(requested: number | \"auto\" | undefined, options?: {\n    readonly platform?: NodeJS.Platform;\n    readonly reusePort?: boolean;\n    readonly forceMultiWorker?: boolean;\n    readonly maxWorkers?: number;\n    readonly detectedParallelism?: number;\n}): {\n    readonly workerCount: number;\n    readonly reusePort: boolean;\n};"
+    },
+    {
+      "name": "resolveQueueDriverFromEnv",
+      "kind": "value",
+      "signature": "export declare function resolveQueueDriverFromEnv(env?: Readonly<Record<string, string | undefined>>, envKey?: string): QueueDriverKind;"
     },
     {
       "name": "ResponseMapSelector",
@@ -1682,6 +1677,31 @@
       "name": "t",
       "kind": "value",
       "signature": "export declare const t: any;"
+    },
+    {
+      "name": "TieredPublishableQueuePort",
+      "kind": "type",
+      "signature": "export interface TieredPublishableQueuePort<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> extends GovernedWorkerQueuePort<TMessage, TReceipt> {\n    send?(payload: unknown, delaySec?: number): Promise<unknown>;\n    close?(): Promise<void> | void;\n}"
+    },
+    {
+      "name": "TieredQueuePort",
+      "kind": "type",
+      "signature": "export interface TieredQueuePort extends GovernedWorkerQueuePort<TieredWorkerQueueMessage, unknown> {\n    activeDriver(): Promise<QueueDriverKind>;\n    send(payload: unknown, delaySec?: number): Promise<unknown>;\n    close(): Promise<void>;\n}"
+    },
+    {
+      "name": "TieredQueuePortOptions",
+      "kind": "type",
+      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
+    },
+    {
+      "name": "TieredQueuePortSource",
+      "kind": "type",
+      "signature": "export type TieredQueuePortSource<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> = TieredPublishableQueuePort<TMessage, TReceipt> | (() => TieredPublishableQueuePort<TMessage, TReceipt> | Promise<TieredPublishableQueuePort<TMessage, TReceipt>>);"
+    },
+    {
+      "name": "TieredWorkerQueueMessage",
+      "kind": "type",
+      "signature": "export interface TieredWorkerQueueMessage extends WorkerQueueMessage {\n    readonly id: string;\n    readonly rawId: string | number;\n    readonly driver: QueueDriverKind;\n    readonly payload: unknown;\n    readonly read_ct?: number;\n    readonly readCount?: number;\n}"
     },
     {
       "name": "TProperties",

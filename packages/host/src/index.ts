@@ -340,7 +340,6 @@ export {
   createGovernedQueueWorker,
   createQueueWorkerGovernance,
   createQueueWorkerTransport,
-  createRabbitMqQueuePort,
   createWorker,
   isQueueWorkerRetrySettlement,
   SupaCloudWorker,
@@ -360,9 +359,6 @@ export type {
   QueueWorkerSettingsLike,
   QueueWorkerSettlement,
   QueueWorkerTransportOptions,
-  RabbitMqChannel,
-  RabbitMqMessage,
-  RabbitMqQueuePortOptions,
   WorkerAcknowledge,
   WorkerClaim,
   WorkerFail,
@@ -378,6 +374,18 @@ export type {
   WorkerState,
   WorkerTransport,
 } from "./worker.js";
+export {
+  createTieredQueuePort,
+  resolveQueueDriverFromEnv,
+} from "./queue-port-tiering.js";
+export type {
+  QueueDriverKind,
+  TieredPublishableQueuePort,
+  TieredQueuePort,
+  TieredQueuePortOptions,
+  TieredQueuePortSource,
+  TieredWorkerQueueMessage,
+} from "./queue-port-tiering.js";
 
 export {
   computeJobBackoffMs,

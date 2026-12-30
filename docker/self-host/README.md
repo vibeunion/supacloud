@@ -106,21 +106,20 @@ Then boot the stack:
 docker compose up -d --build
 ```
 
-MQTT is optional. To start the RabbitMQ MQTT plugin, add the following values
-to `.env`; the `mqtt` Compose profile keeps the default stack free of RabbitMQ:
+MQTT 5.0 is optional via the pure-Rust RMQTT broker. Add the following values
+to `.env`; the `rmqtt` Compose profile keeps the default stack free of MQTT:
 
 ```bash
 MQTT_ENABLED=true
-MQTT_PROVIDER=rabbitmq
-COMPOSE_PROFILES=mqtt
-RABBITMQ_DEFAULT_PASS=<random-password>
-MQTT_BROKER_PASSWORD=<same-random-password>
-docker compose --profile mqtt up -d --build
+MQTT_PROVIDER=rmqtt
+COMPOSE_PROFILES=rmqtt
+MQTT_BROKER_PASSWORD=<random-password>
+docker compose --profile rmqtt up -d --build
 ```
 
-The profile builds the pinned RabbitMQ image with `rabbitmq_mqtt` enabled and
-exposes MQTT on `1883`, AMQP on `5672`, and the management UI on `15672`.
-`MQTT_PROVIDER` defaults to `rabbitmq`. Applications should use the standard
+The profile runs RMQTT with Control-BFF HTTP authentication and Topic ACLs and
+exposes MQTT on `1883`, MQTT over WebSocket on `8083`, and the HTTP API on
+`6060`. `MQTT_PROVIDER` defaults to `rmqtt`. Applications should use the standard
 MQTT endpoint and keep business acknowledgement/idempotency in their queue
 consumer; MQTT `PUBACK` only confirms broker receipt.
 
