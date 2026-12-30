@@ -155,17 +155,27 @@ fn principal_actor(principal: &AuthPrincipal) -> (String, String) {
     }
 }
 
+struct JitAuditContext<'a> {
+    state: &'a ControlBffState,
+    principal: &'a AuthPrincipal,
+    project_ref: &'a str,
+    method: &'a Method,
+    uri: &'a Uri,
+    headers: &'a HeaderMap,
+}
+
 async fn emit_jit_audit(
-    state: &ControlBffState,
-    principal: &AuthPrincipal,
-    project_ref: &str,
-    method: &Method,
-    uri: &Uri,
-    headers: &HeaderMap,
+    context: &JitAuditContext<'_>,
     action: &str,
     status: StatusCode,
     metadata: Value,
 ) {
+    let state = context.state;
+    let principal = context.principal;
+    let project_ref = context.project_ref;
+    let method = context.method;
+    let uri = context.uri;
+    let headers = context.headers;
     let (actor, actor_type) = principal_actor(principal);
     let ip_address = headers
         .get("x-forwarded-for")
@@ -361,13 +371,16 @@ pub async fn database_jit_access_handler(
         } else {
             0
         };
+        let audit = JitAuditContext {
+            state: state.as_ref(),
+            principal: &principal,
+            project_ref: &project_ref,
+            method: &method,
+            uri: &uri,
+            headers: &headers,
+        };
         emit_jit_audit(
-            &state,
-            &principal,
-            &project_ref,
-            &method,
-            &uri,
-            &headers,
+            &audit,
             "database.jit_access.updated",
             StatusCode::OK,
             json!({ "state": next_state, "revoked_credentials": revoked_count }),
@@ -517,13 +530,16 @@ pub async fn database_jit_rules_handler(
             .get("user_roles")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
+        let audit = JitAuditContext {
+            state: state.as_ref(),
+            principal: &principal,
+            project_ref: &project_ref,
+            method: &method,
+            uri: &uri,
+            headers: &headers,
+        };
         emit_jit_audit(
-            &state,
-            &principal,
-            &project_ref,
-            &method,
-            &uri,
-            &headers,
+            &audit,
             "database.jit_rules.updated",
             StatusCode::OK,
             json!({ "rule_count": rule_count, "scoped_user_id": scoped_user_id }),
@@ -756,13 +772,16 @@ pub async fn database_jit_credentials_handler(
         .or_default()
         .push(record);
 
+    let audit = JitAuditContext {
+        state: state.as_ref(),
+        principal: &principal,
+        project_ref: &project_ref,
+        method: &method,
+        uri: &uri,
+        headers: &headers,
+    };
     emit_jit_audit(
-        &state,
-        &principal,
-        &project_ref,
-        &method,
-        &uri,
-        &headers,
+        &audit,
         "database.jit_credential.issued",
         StatusCode::CREATED,
         json!({
@@ -862,13 +881,16 @@ pub async fn revoke_database_jit_credential_handler(
         drop_ephemeral_pg_role(&state, &project_ref, &record.login_role).await;
     }
 
+    let audit = JitAuditContext {
+        state: state.as_ref(),
+        principal: &principal,
+        project_ref: &project_ref,
+        method: &method,
+        uri: &uri,
+        headers: &headers,
+    };
     emit_jit_audit(
-        &state,
-        &principal,
-        &project_ref,
-        &method,
-        &uri,
-        &headers,
+        &audit,
         "database.jit_credential.revoked",
         StatusCode::OK,
         json!({
