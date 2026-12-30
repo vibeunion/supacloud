@@ -231,6 +231,12 @@
           "default": "postgres",
           "type": "string"
         },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "external_id": {
           "default": null,
           "type": [
@@ -565,6 +571,12 @@
             "null"
           ]
         },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "extensions": {
           "default": [],
           "items": {
@@ -851,6 +863,12 @@
                 "string",
                 "null"
               ]
+            },
+            "domains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "extensions": {
               "default": [],
