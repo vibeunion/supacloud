@@ -1,6 +1,6 @@
-//! Multi-tenant RabbitMQ / MQTT broker configuration, scoped credential issuance,
-//! and official RabbitMQ `rabbitmq_auth_backend_http` webhook endpoints enforcing
-//! strict `tenants/{project_ref}/#` (`tenants.{project_ref}.#`) topic isolation.
+//! Multi-tenant MQTT broker configuration, scoped credential issuance,
+//! and shared login/Topic ACL verification enforcing strict
+//! `tenants/{project_ref}/#` (`tenants.{project_ref}.#`) topic isolation.
 
 use crate::state::{authorize_project_route, json_error, now_utc_iso, ControlBffState};
 use axum::body::Bytes;
@@ -11,7 +11,6 @@ use axum::Json;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use supacloud_contracts::is_operational_project_ref;
@@ -50,19 +49,13 @@ impl MqttBrokerRuntimeConfig {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "rmqtt".to_owned());
-        let default_host = if provider == "rabbitmq" {
-            "rabbitmq"
-        } else {
-            "rmqtt"
-        };
         let broker_host = std::env::var("MQTT_BROKER_HOST")
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| default_host.to_owned());
+            .unwrap_or_else(|| "rmqtt".to_owned());
         let broker_port = std::env::var("MQTT_BROKER_PORT")
             .or_else(|_| std::env::var("RMQTT_MQTT_PORT"))
-            .or_else(|_| std::env::var("RABBITMQ_MQTT_PORT"))
             .ok()
             .and_then(|v| v.trim().parse::<u16>().ok())
             .unwrap_or(1883);
@@ -72,12 +65,10 @@ impl MqttBrokerRuntimeConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| format!("mqtt://{broker_host}:{broker_port}"));
         let operator_username = std::env::var("MQTT_BROKER_USERNAME")
-            .or_else(|_| std::env::var("RABBITMQ_DEFAULT_USER"))
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
         let operator_password = std::env::var("MQTT_BROKER_PASSWORD")
-            .or_else(|_| std::env::var("RABBITMQ_DEFAULT_PASS"))
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
@@ -120,49 +111,7 @@ fn constant_time_str_eq(lhs: &str, rhs: &str) -> bool {
     lhs.as_bytes().ct_eq(rhs.as_bytes()).into()
 }
 
-fn plain_text_reply(body: &'static str) -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        body,
-    )
-        .into_response()
-}
-
-fn parse_auth_hook_params(uri: &Uri, headers: &HeaderMap, body: &Bytes) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    if let Some(q) = uri.query() {
-        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
-            map.insert(k.into_owned(), v.into_owned());
-        }
-    }
-    if body.is_empty() {
-        return map;
-    }
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.contains("application/json") {
-        if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(body) {
-            for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    map.insert(k, s.to_owned());
-                } else if !v.is_null() {
-                    map.insert(k, v.to_string());
-                }
-            }
-            return map;
-        }
-    }
-    for (k, v) in url::form_urlencoded::parse(body.as_ref()) {
-        map.insert(k.into_owned(), v.into_owned());
-    }
-    map
-}
-
-/// Parses a tenant-scoped MQTT/AMQP username of the form `proj:<project_ref>`
+/// Parses a tenant-scoped MQTT username of the form `proj:<project_ref>`
 /// or `proj:<project_ref>:<client_slug>`.
 pub fn parse_project_mqtt_username(username: &str) -> Option<(&str, Option<&str>)> {
     let rest = username.trim().strip_prefix("proj:")?;
@@ -186,8 +135,8 @@ pub fn parse_project_mqtt_username(username: &str) -> Option<(&str, Option<&str>
     Some((project_ref, client_slug))
 }
 
-/// Verifies that an MQTT topic (`tenants/<project_ref>/...`) or RabbitMQ `amq.topic`
-/// routing key (`tenants.<project_ref>....`) stays strictly inside `project_ref`
+/// Verifies that an MQTT topic (`tenants/<project_ref>/...`) or legacy dot-form
+/// topic (`tenants.<project_ref>....`) stays strictly inside `project_ref`
 /// and contains no cross-tenant wildcard prefixes.
 pub fn is_topic_authorized_for_project(project_ref: &str, routing_key: &str) -> bool {
     let key = routing_key.trim();
@@ -271,9 +220,9 @@ fn lookup_valid_credential(
     None
 }
 
-/// Shared login verifier across RabbitMQ `rabbitmq_auth_backend_http` and pure-Rust
-/// `RMQTT` `rmqtt-auth-http`. Returns `Some(true)` for cluster operator superuser,
-/// `Some(false)` for valid project-scoped credential, or `None` when authentication fails.
+/// Shared login verifier used by pure-Rust `RMQTT` `rmqtt-auth-http`.
+/// Returns `Some(true)` for cluster operator superuser, `Some(false)` for valid
+/// project-scoped credential, or `None` when authentication fails.
 pub fn verify_project_mqtt_login(
     state: &ControlBffState,
     username: &str,
@@ -324,16 +273,11 @@ pub async fn get_project_mqtt_config_handler(
         })
         .unwrap_or_default();
 
-    let mqtt_protocol_version = if cfg.provider == "rabbitmq" {
-        "3.1.1"
-    } else {
-        "5.0"
-    };
     Json(json!({
         "project_ref": project_ref,
         "enabled": cfg.enabled,
         "provider": cfg.provider,
-        "mqtt_protocol_version": mqtt_protocol_version,
+        "mqtt_protocol_version": "5.0",
         "broker_url": cfg.broker_url,
         "broker_host": cfg.broker_host,
         "broker_port": cfg.broker_port,
@@ -547,166 +491,10 @@ pub async fn revoke_project_mqtt_credential_handler(
     .into_response()
 }
 
-// ── Official RabbitMQ `rabbitmq_auth_backend_http` Endpoints ─────────────────
-
-pub async fn rabbitmq_http_auth_user_handler(
-    State(state): State<Arc<ControlBffState>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let params = parse_auth_hook_params(&uri, &headers, &body);
-    let username = params.get("username").map(String::as_str).unwrap_or("");
-    let password = params.get("password").map(String::as_str).unwrap_or("");
-
-    if is_operator_credentials(&state.mqtt_config, username, password) {
-        return plain_text_reply("allow administrator");
-    }
-    let Some((project_ref, _)) = parse_project_mqtt_username(username) else {
-        return plain_text_reply("deny");
-    };
-    if lookup_valid_credential(&state, project_ref, username, password).is_some() {
-        return plain_text_reply("allow");
-    }
-    plain_text_reply("deny")
-}
-
-pub async fn rabbitmq_http_auth_vhost_handler(
-    State(state): State<Arc<ControlBffState>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let params = parse_auth_hook_params(&uri, &headers, &body);
-    let username = params.get("username").map(String::as_str).unwrap_or("");
-    let vhost = params.get("vhost").map(String::as_str).unwrap_or("");
-
-    if state
-        .mqtt_config
-        .operator_username
-        .as_deref()
-        .is_some_and(|op| op == username)
-    {
-        return plain_text_reply("allow");
-    }
-    let Some((project_ref, _)) = parse_project_mqtt_username(username) else {
-        return plain_text_reply("deny");
-    };
-    if vhost == "/" || vhost == format!("proj_{project_ref}") {
-        return plain_text_reply("allow");
-    }
-    plain_text_reply("deny")
-}
-
-pub async fn rabbitmq_http_auth_resource_handler(
-    State(state): State<Arc<ControlBffState>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let params = parse_auth_hook_params(&uri, &headers, &body);
-    let username = params.get("username").map(String::as_str).unwrap_or("");
-    let resource = params.get("resource").map(String::as_str).unwrap_or("");
-    let name = params.get("name").map(String::as_str).unwrap_or("");
-    let permission = params.get("permission").map(String::as_str).unwrap_or("");
-
-    if state
-        .mqtt_config
-        .operator_username
-        .as_deref()
-        .is_some_and(|op| op == username)
-    {
-        return plain_text_reply("allow");
-    }
-    let Some((project_ref, _)) = parse_project_mqtt_username(username) else {
-        return plain_text_reply("deny");
-    };
-
-    match resource {
-        "exchange" => {
-            let is_standard_mqtt_exchange =
-                name == "amq.topic" || name == "amq.direct" || name.is_empty();
-            let is_tenant_exchange = name.starts_with(&format!("scx_{project_ref}_"));
-            if is_standard_mqtt_exchange && matches!(permission, "read" | "write") {
-                return plain_text_reply("allow");
-            }
-            if is_tenant_exchange && matches!(permission, "configure" | "read" | "write") {
-                return plain_text_reply("allow");
-            }
-            plain_text_reply("deny")
-        }
-        "queue" => {
-            // `rabbitmq_mqtt` creates per-session `mqtt-subscription-<client>qos<N>` queues.
-            let is_mqtt_sub_queue = name.starts_with("mqtt-subscription-");
-            let is_tenant_queue = name.starts_with(&format!("scq_{project_ref}_"));
-            if (is_mqtt_sub_queue || is_tenant_queue)
-                && matches!(permission, "configure" | "read" | "write")
-            {
-                return plain_text_reply("allow");
-            }
-            plain_text_reply("deny")
-        }
-        _ => plain_text_reply("deny"),
-    }
-}
-
-pub async fn rabbitmq_http_auth_topic_handler(
-    State(state): State<Arc<ControlBffState>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let params = parse_auth_hook_params(&uri, &headers, &body);
-    let username = params.get("username").map(String::as_str).unwrap_or("");
-    let routing_key = params.get("routing_key").map(String::as_str).unwrap_or("");
-    let permission = params.get("permission").map(String::as_str).unwrap_or("");
-
-    if state
-        .mqtt_config
-        .operator_username
-        .as_deref()
-        .is_some_and(|op| op == username)
-    {
-        return plain_text_reply("allow");
-    }
-    let Some((project_ref, _)) = parse_project_mqtt_username(username) else {
-        return plain_text_reply("deny");
-    };
-    if !is_topic_authorized_for_project(project_ref, routing_key) {
-        return plain_text_reply("deny");
-    }
-
-    // Enforce publish (`write`) vs subscribe (`read`) flags across active credentials for `username`.
-    let now_ms = system_time_to_ms(std::time::SystemTime::now());
-    let mem = state.mem.lock();
-    if let Some(list) = mem.mqtt_credentials.get(project_ref) {
-        let matching: Vec<&IssuedMqttCredentialRecord> = list
-            .iter()
-            .filter(|c| c.username == username && c.expires_at_ms.is_none_or(|exp| exp > now_ms))
-            .collect();
-        if !matching.is_empty() {
-            let permitted = match permission {
-                "write" => matching.iter().any(|c| c.can_publish),
-                "read" => matching.iter().any(|c| c.can_subscribe),
-                _ => false,
-            };
-            return if permitted {
-                plain_text_reply("allow")
-            } else {
-                plain_text_reply("deny")
-            };
-        }
-    }
-
-    if matches!(permission, "read" | "write") {
-        return plain_text_reply("allow");
-    }
-    plain_text_reply("deny")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_rmqtt_bridge::{rmqtt_http_acl_handler, rmqtt_http_auth_handler};
     use axum::http::HeaderValue;
     use supacloud_meta_db::{
         ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
@@ -771,66 +559,78 @@ mod tests {
         assert_eq!(username, "proj:proj-alpha:sensor-01");
 
         // 1. Valid password -> allow; wrong password -> deny
-        let mut form_headers = HeaderMap::new();
-        form_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
-        let auth_ok = rabbitmq_http_auth_user_handler(
+        let auth_ok = rmqtt_http_auth_handler(
             State(state.clone()),
-            "/internal/v1/mqtt/auth/user".parse().unwrap(),
-            form_headers.clone(),
-            Bytes::from(format!(
-                "username={}&password={}",
-                url::form_urlencoded::byte_serialize(username.as_bytes()).collect::<String>(),
-                url::form_urlencoded::byte_serialize(password.as_bytes()).collect::<String>()
-            )),
+            "/internal/v1/rmqtt/auth".parse().unwrap(),
+            HeaderMap::new(),
+            Bytes::from(json!({ "username": username, "password": password }).to_string()),
         )
         .await;
         assert_eq!(body_str(auth_ok).await, "allow");
 
-        let auth_bad = rabbitmq_http_auth_user_handler(
+        let auth_bad = rmqtt_http_auth_handler(
             State(state.clone()),
-            "/internal/v1/mqtt/auth/user".parse().unwrap(),
-            form_headers.clone(),
-            Bytes::from(format!("username={username}&password=wrong")),
+            "/internal/v1/rmqtt/auth".parse().unwrap(),
+            HeaderMap::new(),
+            Bytes::from(json!({ "username": username, "password": "wrong" }).to_string()),
         )
         .await;
         assert_eq!(body_str(auth_bad).await, "deny");
 
-        // 2. Topic ACL allows publish (`write`) under `tenants.proj-alpha.*`
-        let topic_own_write = rabbitmq_http_auth_topic_handler(
+        // 2. Topic ACL allows publish under `tenants/proj-alpha/...`
+        let topic_own_write = rmqtt_http_acl_handler(
             State(state.clone()),
-            "/internal/v1/mqtt/auth/topic".parse().unwrap(),
-            form_headers.clone(),
-            Bytes::from(format!(
-                "username={username}&vhost=%2F&resource=topic&name=amq.topic&permission=write&routing_key=tenants.proj-alpha.telemetry.temp"
-            )),
+            "/internal/v1/rmqtt/acl".parse().unwrap(),
+            HeaderMap::new(),
+            Bytes::from(
+                json!({
+                    "username": username,
+                    "access": "2",
+                    "topic": "tenants/proj-alpha/telemetry/temp"
+                })
+                .to_string(),
+            ),
         )
         .await;
         assert_eq!(body_str(topic_own_write).await, "allow");
 
-        // 3. Topic ACL blocks subscribe (`read`) because `can_subscribe: false`
-        let topic_own_read = rabbitmq_http_auth_topic_handler(
+        // 3. Topic ACL blocks subscribe because `can_subscribe: false`
+        let topic_own_read = rmqtt_http_acl_handler(
             State(state.clone()),
-            "/internal/v1/mqtt/auth/topic".parse().unwrap(),
-            form_headers.clone(),
-            Bytes::from(format!(
-                "username={username}&vhost=%2F&resource=topic&name=amq.topic&permission=read&routing_key=tenants.proj-alpha.#"
-            )),
+            "/internal/v1/rmqtt/acl".parse().unwrap(),
+            HeaderMap::new(),
+            Bytes::from(
+                json!({
+                    "username": username,
+                    "access": "1",
+                    "topic": "tenants/proj-alpha/telemetry/#"
+                })
+                .to_string(),
+            ),
         )
         .await;
         assert_eq!(body_str(topic_own_read).await, "deny");
 
-        // 4. Topic ACL blocks cross-tenant `tenants.proj-beta.*` and global `#` wildcard
-        for forbidden_key in ["tenants.proj-beta.telemetry", "#", "tenants.#", "tenants.*"] {
-            let cross = rabbitmq_http_auth_topic_handler(
+        // 4. Topic ACL blocks cross-tenant and global wildcard topics
+        for forbidden_topic in [
+            "tenants/proj-beta/telemetry",
+            "tenants.proj-beta.telemetry",
+            "#",
+            "tenants/#",
+            "tenants/*",
+        ] {
+            let cross = rmqtt_http_acl_handler(
                 State(state.clone()),
-                "/internal/v1/mqtt/auth/topic".parse().unwrap(),
-                form_headers.clone(),
-                Bytes::from(format!(
-                    "username={username}&vhost=%2F&resource=topic&name=amq.topic&permission=write&routing_key={forbidden_key}"
-                )),
+                "/internal/v1/rmqtt/acl".parse().unwrap(),
+                HeaderMap::new(),
+                Bytes::from(
+                    json!({
+                        "username": username,
+                        "access": "2",
+                        "topic": forbidden_topic
+                    })
+                    .to_string(),
+                ),
             )
             .await;
             assert_eq!(body_str(cross).await, "deny");
@@ -849,11 +649,11 @@ mod tests {
         .await;
         assert_eq!(revoke_resp.status(), StatusCode::OK);
 
-        let after_revoke = rabbitmq_http_auth_user_handler(
+        let after_revoke = rmqtt_http_auth_handler(
             State(state),
-            "/internal/v1/mqtt/auth/user".parse().unwrap(),
-            form_headers,
-            Bytes::from(format!("username={username}&password={password}")),
+            "/internal/v1/rmqtt/auth".parse().unwrap(),
+            HeaderMap::new(),
+            Bytes::from(json!({ "username": username, "password": password }).to_string()),
         )
         .await;
         assert_eq!(body_str(after_revoke).await, "deny");

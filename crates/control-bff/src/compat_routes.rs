@@ -558,7 +558,7 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/v1/projects/{project_ref}/tasks/queues/{queue_name}/messages/{message_id}/retry",
             post(pgq::queue_message_item_handler),
         )
-        // Multi-tenant RabbitMQ / MQTT configuration, credential issuance & HTTP auth hooks
+        // Multi-tenant MQTT configuration, credential issuance & pure-Rust RMQTT hooks
         .route(
             "/v1/projects/{project_ref}/mqtt/config",
             get(mqa::get_project_mqtt_config_handler),
@@ -570,23 +570,6 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
         .route(
             "/v1/projects/{project_ref}/mqtt/credentials/{credential_id}",
             delete(mqa::revoke_project_mqtt_credential_handler),
-        )
-        .route(
-            "/internal/v1/mqtt/auth/user",
-            get(mqa::rabbitmq_http_auth_user_handler).post(mqa::rabbitmq_http_auth_user_handler),
-        )
-        .route(
-            "/internal/v1/mqtt/auth/vhost",
-            get(mqa::rabbitmq_http_auth_vhost_handler).post(mqa::rabbitmq_http_auth_vhost_handler),
-        )
-        .route(
-            "/internal/v1/mqtt/auth/resource",
-            get(mqa::rabbitmq_http_auth_resource_handler)
-                .post(mqa::rabbitmq_http_auth_resource_handler),
-        )
-        .route(
-            "/internal/v1/mqtt/auth/topic",
-            get(mqa::rabbitmq_http_auth_topic_handler).post(mqa::rabbitmq_http_auth_topic_handler),
         )
         .route(
             "/v1/projects/{project_ref}/mqtt/publish",

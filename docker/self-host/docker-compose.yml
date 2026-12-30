@@ -129,27 +129,6 @@ services:
       timeout: 5s
       retries: 12
 
-  rabbitmq:
-    build:
-      context: ./rabbitmq
-    restart: unless-stopped
-    profiles:
-      - mqtt-legacy
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-supacloud}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
-    ports:
-      - "${RABBITMQ_MQTT_PORT:-1883}:1883"
-      - "${RABBITMQ_AMQP_PORT:-5672}:5672"
-      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
-    volumes:
-      - rabbitmq-data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-
   management-api:
     build:
       context: ../..
@@ -213,8 +192,8 @@ services:
       MQTT_BROKER_URL: ${MQTT_BROKER_URL:-mqtt://rmqtt:1883}
       MQTT_BROKER_HOST: ${MQTT_BROKER_HOST:-rmqtt}
       MQTT_BROKER_PORT: ${RMQTT_MQTT_PORT:-1883}
-      MQTT_BROKER_USERNAME: ${RABBITMQ_DEFAULT_USER:-supacloud}
-      MQTT_BROKER_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-}
+      MQTT_BROKER_USERNAME: ${MQTT_BROKER_USERNAME:-supacloud}
+      MQTT_BROKER_PASSWORD: ${MQTT_BROKER_PASSWORD:-}
       RMQTT_HTTP_API_URL: ${RMQTT_HTTP_API_URL:-http://rmqtt:6060}
       RMQTT_HTTP_BEARER_TOKEN: ${RMQTT_HTTP_BEARER_TOKEN:-}
     volumes:
@@ -354,7 +333,6 @@ volumes:
   victorialogs-data:
   log-collector-state:
   rmqtt-data:
-  rabbitmq-data:
 
 networks:
   pgredis-database:
