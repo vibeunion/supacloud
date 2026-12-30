@@ -373,6 +373,38 @@ async fn api_broadcast(
     Json(json!({ "status": "broadcasted" })).into_response()
 }
 
+fn resolve_ws_tenant(
+    registry: &TenantRegistry,
+    query: &WsQuery,
+    headers: &HeaderMap,
+    apikey: &str,
+) -> Option<TenantConfig> {
+    if let Some(explicit_query) = query
+        .ref_
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return registry.resolve_tenant(explicit_query);
+    }
+    if let Some(header_ref) = extract_ws_header_project_ref(headers) {
+        return registry.resolve_tenant(header_ref);
+    }
+    for header_name in ["host", "x-forwarded-host"] {
+        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(matched) = registry.resolve_tenant(raw_host) {
+                return Some(matched);
+            }
+        }
+    }
+    if !apikey.is_empty() {
+        if let Some(matched) = registry.resolve_tenant(apikey) {
+            return Some(matched);
+        }
+    }
+    registry.resolve_tenant("default")
+}
+
 fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-supacloud-project-ref")
@@ -388,28 +420,10 @@ async fn ws_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Resolve project/tenant reference
+    // Resolve project/tenant reference without letting an unmatched custom Host
+    // short-circuit valid custom-domain or API-key resolution.
     let apikey = query.apikey.clone().unwrap_or_default();
-    let header_ref = extract_ws_header_project_ref(&headers);
-
-    let host_ref = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split('.').next());
-
-    let candidate_ref = query
-        .ref_
-        .as_deref()
-        .or(header_ref)
-        .or(host_ref)
-        .or(if !apikey.is_empty() {
-            Some(&apikey)
-        } else {
-            None
-        })
-        .unwrap_or("default");
-
-    let Some(tenant) = state.registry.resolve_tenant(candidate_ref) else {
+    let Some(tenant) = resolve_ws_tenant(&state.registry, &query, &headers, &apikey) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if apikey.is_empty() {
@@ -1417,5 +1431,45 @@ mod tests {
             extract_ws_header_project_ref(&headers),
             Some("canonical-proj")
         );
+    }
+
+    #[test]
+    fn ws_tenant_resolution_supports_custom_domains_and_falls_back_to_apikey() {
+        let registry = TenantRegistry::new(None);
+        let tenant = TenantConfig::from_registration(json!({
+            "tenant": {
+                "external_id": "dglewlzugrtygzysqrce",
+                "jwt_secret": "0123456789abcdef0123456789abcdef",
+                "publishable_key": "sb_publishable_seagoo_ws",
+                "domains": ["sapi.seagoo.top"],
+                "extensions": []
+            }
+        }))
+        .unwrap();
+        registry.register(tenant);
+
+        // 1. Registered custom domain resolves directly from Host without x-supacloud-project-ref
+        let mut custom_headers = HeaderMap::new();
+        custom_headers.insert("host", "sapi.seagoo.top:443".parse().unwrap());
+        let empty_query = WsQuery {
+            apikey: None,
+            vsn: "2.0.0".to_owned(),
+            ref_: None,
+        };
+        let resolved = resolve_ws_tenant(&registry, &empty_query, &custom_headers, "")
+            .expect("registered custom domain must resolve");
+        assert_eq!(resolved.id, "dglewlzugrtygzysqrce");
+
+        // 2. Unregistered custom Host does not short-circuit opaque publishable apikey fallback
+        let mut unreg_headers = HeaderMap::new();
+        unreg_headers.insert("host", "other.seagoo.top".parse().unwrap());
+        let fallback = resolve_ws_tenant(
+            &registry,
+            &empty_query,
+            &unreg_headers,
+            "sb_publishable_seagoo_ws",
+        )
+        .expect("unmatched custom Host must fall back to apikey resolution");
+        assert_eq!(fallback.id, "dglewlzugrtygzysqrce");
     }
 }
