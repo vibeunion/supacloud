@@ -557,91 +557,10 @@ pub async fn database_sql_cancel_handler(
     )
 }
 
-pub async fn database_jit_access_handler(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let key = format!("{project_ref}:jit_access");
-    if matches!(method, Method::PUT | Method::POST | Method::PATCH) {
-        let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-        let next_state = parsed
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("disabled");
-        let val = json!({ "state": next_state });
-        state.mem.lock().egress_policies.insert(key, val.clone());
-        return Json(val).into_response();
-    }
-    let val = state
-        .mem
-        .lock()
-        .egress_policies
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| json!({ "state": "disabled" }));
-    Json(val).into_response()
-}
-
-pub async fn database_jit_rules_handler(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let key = format!("{project_ref}:jit_rules");
-    if matches!(method, Method::PUT | Method::POST | Method::PATCH) {
-        let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-        let val = json!({
-            "user_roles": parsed.get("user_roles").cloned().unwrap_or_else(|| json!([]))
-        });
-        state.mem.lock().egress_policies.insert(key, val.clone());
-        return Json(val).into_response();
-    }
-    let val = state
-        .mem
-        .lock()
-        .egress_policies
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| json!({ "user_roles": [] }));
-    Json(val).into_response()
-}
-
-pub async fn database_jit_credentials_handler(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        "JIT_CREDENTIALS_UNAVAILABLE",
-        format!(
-            "JIT credential issuance for project '{project_ref}' role '{}' is not active on this control-plane node",
-            body.get("role").and_then(Value::as_str).unwrap_or("")
-        ),
-    )
-}
+pub use crate::project_jit_credentials::{
+    database_jit_access_handler, database_jit_credentials_handler, database_jit_rules_handler,
+    list_database_jit_credentials_handler, revoke_database_jit_credential_handler,
+};
 
 #[cfg(test)]
 mod tests {

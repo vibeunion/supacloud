@@ -82,19 +82,32 @@ import {
 } from "./http-policy-postgres.js";
 import {
   createMemoryHttpCacheStore,
+  createMemoryHttpPenaltyLockoutStore,
   createMemoryHttpRateLimitStore,
+  createOutcomePenaltyLockoutStore,
   type HttpCacheEntry,
   type HttpCacheStore,
+  type HttpPenaltyLockoutStatus,
+  type HttpPenaltyLockoutStore,
   type HttpRateLimitResult,
   type HttpRateLimitStore,
+  type OutcomePenaltyLockoutStore,
 } from "./http-policy-stores.js";
 import {
   createBodyLimitPolicy,
   createHttpPolicySuite,
+  createPenaltyLockoutPolicy,
   type BodyLimitPolicyOptions,
   type BuiltinHttpPolicyDeclaration,
   type HttpPolicySuiteOptions,
+  type PenaltyLockoutPolicyOptions,
+  type PenaltyLockoutScopeMode,
+  type StandalonePenaltyLockoutPolicyOptions,
 } from "./http-policy-suite.js";
+import {
+  IDEMPOTENT_REPLAY_HEADER,
+  type ModuleCommandGovernanceOptions,
+} from "./module-command-governance.js";
 import {
   createSupAuthRequestContext,
   type SupAuthAccess,
@@ -128,8 +141,11 @@ export {
   createBodyLimitPolicy,
   createHttpPolicySuite,
   createMemoryHttpCacheStore,
+  createMemoryHttpPenaltyLockoutStore,
   createMemoryHttpRateLimitStore,
   createOtlpHttpTelemetryObserver,
+  createOutcomePenaltyLockoutStore,
+  createPenaltyLockoutPolicy,
   createPostgresHttpPolicyStores,
   createSupaCloudRequestContext,
   createSupAuthRequestContext,
@@ -139,6 +155,7 @@ export {
   httpRequestId,
   httpTraceContext,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAY_HEADER,
   requireTrustedIdentity,
   VERIFIED_JWT_SUBJECT_HEADER,
   type ApplicationDocumentationOptions,
@@ -155,6 +172,8 @@ export {
   type HealthProbePluginOptions,
   type HttpCacheEntry,
   type HttpCacheStore,
+  type HttpPenaltyLockoutStatus,
+  type HttpPenaltyLockoutStore,
   type HttpPolicyContextFor as BunNativeHttpPolicyContext,
   type HttpPolicyDatabase,
   type HttpPolicyDeclaration,
@@ -169,7 +188,11 @@ export {
   type HttpTelemetryObserver,
   type HttpTraceContext,
   type OpenApiDocumentationOptions,
+  type OutcomePenaltyLockoutStore,
+  type PenaltyLockoutPolicyOptions,
+  type PenaltyLockoutScopeMode,
   type PublicApplicationError,
+  type StandalonePenaltyLockoutPolicyOptions,
   type SupaCloudRequestContext,
   type SupAuthAccess,
   type SupAuthContextOptions,
@@ -489,6 +512,8 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
   readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;
   readonly authorizeRoute?: BunNativeRouteAuthorizer;
   readonly commandGovernance?: BunNativeCommandGovernance;
+  /** Declarative module-wide command governance assembling single-transaction execution & Idempotency-Key replay across all registered modules. */
+  readonly moduleCommandGovernance?: ModuleCommandGovernanceOptions<unknown>;
   readonly commandExecutor?: BunNativeCommandExecutor;
   readonly jobExecutor?: BunNativeJobExecutor;
   readonly errorMapper?: BunNativeErrorMapper;

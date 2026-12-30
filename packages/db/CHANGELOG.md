@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.3](https://github.com/vibeunion/supacloud/compare/db-v0.46.2...db-v0.46.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **db,model-tooling,cli:** admit db-zenstack 0.13 in peer and starter ranges ([#3651](https://github.com/vibeunion/supacloud/issues/3651)) ([c3cd118](https://github.com/vibeunion/supacloud/commit/c3cd1188a1f84f42ba422df5ffee1da5be77e331))
+
 ## [0.46.2](https://github.com/vibeunion/supacloud/compare/db-v0.46.1...db-v0.46.2) (2026-12-29)
 
 
