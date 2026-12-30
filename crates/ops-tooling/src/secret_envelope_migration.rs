@@ -668,7 +668,7 @@ async fn migrate_database_tables<C: GenericClient>(
             ) {
                 client
                     .execute(
-                        "UPDATE public.project_secrets SET value = $2, updated_at = NOW() WHERE id = $1::text::uuid",
+                        "UPDATE public.project_secrets SET value = $2, updated_at = NOW() WHERE id::text = $1",
                         &[&id, &v2_ct],
                     )
                     .await

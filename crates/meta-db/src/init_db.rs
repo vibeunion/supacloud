@@ -550,7 +550,7 @@ async fn migrate_legacy_v1_envelopes_in_tx(
             )?
         {
             tx.execute(
-                "UPDATE public.project_secrets SET value = $2, updated_at = NOW() WHERE id = $1::text::uuid",
+                "UPDATE public.project_secrets SET value = $2, updated_at = NOW() WHERE id::text = $1",
                 &[&id, &v2],
             )
             .await
