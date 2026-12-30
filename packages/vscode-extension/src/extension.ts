@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StreamMessageReader, StreamMessageWriter, type Message } from "vscode-jsonrpc/node";
+import { findPlatformMigrationFixes, rangesOverlap } from "./migration-quickfixes";
 
 interface VsCodePosition {
   readonly line: number;
@@ -70,7 +71,15 @@ interface VsCodeApi {
   DiagnosticSeverity: { Error: number; Warning: number };
   MarkdownString: new (value: string) => unknown;
   CodeLens: new (range: VsCodeRange, command?: { title: string; command: string; arguments?: unknown[] }) => unknown;
-  CodeAction: new (title: string, kind: unknown) => { command?: { title: string; command: string; arguments?: unknown[] } };
+  WorkspaceEdit?: new () => {
+    replace(uri: unknown, range: VsCodeRange, newText: string): void;
+  };
+  CodeAction: new (title: string, kind: unknown) => {
+    command?: { title: string; command: string; arguments?: unknown[] };
+    edit?: unknown;
+    isPreferred?: boolean;
+    diagnostics?: VsCodeDiagnosticItem[];
+  };
   CodeActionKind: { QuickFix: unknown };
   CompletionItem: new (label: string, kind?: number) => { detail?: string; insertText?: string };
   InlayHint: new (position: VsCodePosition, label: string, kind?: number) => { paddingLeft?: boolean };
@@ -103,7 +112,7 @@ interface VsCodeApi {
     ): VsCodeDisposable;
     registerCodeActionsProvider(
       selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
-      provider: { provideCodeActions(doc: VsCodeTextDocument): Promise<unknown[]> },
+      provider: { provideCodeActions(doc: VsCodeTextDocument, range?: VsCodeRange): Promise<unknown[]> },
     ): VsCodeDisposable;
   };
   window: {
@@ -479,6 +488,27 @@ export function activate(context: VsCodeExtensionContext): void {
       new vscode.Position(r.end.line, r.end.character),
     );
 
+  const latestLspDiagnostics = new Map<string, VsCodeDiagnosticItem[]>();
+  const buildMigrationDiagnostics = (doc: VsCodeTextDocument | undefined): VsCodeDiagnosticItem[] => {
+    if (!doc || doc.languageId !== "typescript") return [];
+    return findPlatformMigrationFixes(doc.getText()).map((fix) => {
+      const diag = new vscode.Diagnostic(
+        toVsRange(fix.range),
+        fix.message,
+        vscode.DiagnosticSeverity.Warning,
+      );
+      diag.source = "supacloud-migration";
+      diag.code = fix.code;
+      return diag;
+    });
+  };
+  const refreshCombinedDiagnostics = (uri: string, docOverride?: VsCodeTextDocument): void => {
+    const doc = docOverride ?? (vscode.workspace.textDocuments ?? []).find((d) => d.uri.toString() === uri);
+    const lspItems = latestLspDiagnostics.get(uri) ?? [];
+    const migrationItems = buildMigrationDiagnostics(doc);
+    diagnosticCollection.set(vscode.Uri.parse(uri), [...lspItems, ...migrationItems]);
+  };
+
   const bridge = new StdioLspBridge(
     compilerBin,
     existsSync(resolvedRoot) ? resolvedRoot : folder,
@@ -493,7 +523,8 @@ export function activate(context: VsCodeExtensionContext): void {
         if (d.code) item.code = d.code;
         return item;
       });
-      diagnosticCollection.set(vscode.Uri.parse(uri), mapped);
+      latestLspDiagnostics.set(uri, mapped);
+      refreshCombinedDiagnostics(uri);
     },
   );
   bridge.start();
@@ -520,7 +551,9 @@ export function activate(context: VsCodeExtensionContext): void {
   for (const doc of vscode.workspace.textDocuments ?? []) {
     const info = classifySupportedDoc(doc);
     if (info.supported) {
-      bridge.didOpenDocument(doc.uri.toString(), info.languageId, doc.getText());
+      const uri = doc.uri.toString();
+      bridge.didOpenDocument(uri, info.languageId, doc.getText());
+      refreshCombinedDiagnostics(uri, doc);
     }
   }
 
@@ -538,7 +571,9 @@ export function activate(context: VsCodeExtensionContext): void {
       vscode.workspace.onDidCloseTextDocument((doc) => {
         const info = classifySupportedDoc(doc);
         if (!info.supported) return;
-        bridge.didCloseDocument(doc.uri.toString());
+        const uri = doc.uri.toString();
+        latestLspDiagnostics.delete(uri);
+        bridge.didCloseDocument(uri);
       }),
     );
   }
@@ -548,12 +583,16 @@ export function activate(context: VsCodeExtensionContext): void {
     vscode.workspace.onDidOpenTextDocument((doc) => {
       const info = classifySupportedDoc(doc);
       if (!info.supported) return;
-      bridge.didOpenDocument(doc.uri.toString(), info.languageId, doc.getText());
+      const uri = doc.uri.toString();
+      bridge.didOpenDocument(uri, info.languageId, doc.getText());
+      refreshCombinedDiagnostics(uri, doc);
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
       const info = classifySupportedDoc(event.document);
       if (!info.supported) return;
-      bridge.scheduleDocumentChange(event.document.uri.toString(), info.languageId, event.document.getText());
+      const uri = event.document.uri.toString();
+      bridge.scheduleDocumentChange(uri, info.languageId, event.document.getText());
+      refreshCombinedDiagnostics(uri, event.document);
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const info = classifySupportedDoc(doc);
@@ -670,16 +709,30 @@ export function activate(context: VsCodeExtensionContext): void {
     vscode.languages.registerCodeActionsProvider(
       tsAndZmodelSelector,
       {
-        async provideCodeActions(doc) {
+        async provideCodeActions(doc, selectionRange) {
           const uri = doc.uri.toString();
           const raw = await requestForDoc<
             Array<{ title: string; command: { title: string; command: string; arguments?: unknown[] } }>
-          >("textDocument/codeAction", uri, { textDocument: { uri } });
-          return (raw ?? []).map((entry) => {
+          >("textDocument/codeAction", uri, { textDocument: { uri } }).catch(() => null);
+          const actions: unknown[] = (raw ?? []).map((entry) => {
             const action = new vscode.CodeAction(entry.title, vscode.CodeActionKind.QuickFix);
             action.command = entry.command;
             return action;
           });
+          if (doc.languageId === "typescript" && vscode.WorkspaceEdit) {
+            const migrationFixes = findPlatformMigrationFixes(doc.getText()).filter((fix) =>
+              selectionRange ? rangesOverlap(fix.range, selectionRange) : true,
+            );
+            for (const fix of migrationFixes) {
+              const action = new vscode.CodeAction(fix.title, vscode.CodeActionKind.QuickFix);
+              const wsEdit = new vscode.WorkspaceEdit();
+              wsEdit.replace(vscode.Uri.parse(uri), toVsRange(fix.range), fix.replacement);
+              action.edit = wsEdit;
+              action.isPreferred = true;
+              actions.push(action);
+            }
+          }
+          return actions;
         },
       },
     ),
@@ -749,6 +802,42 @@ export function activate(context: VsCodeExtensionContext): void {
         vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
       }
     }),
+    vscode.commands.registerCommand("supacloud.previewAspectDivorce", async (arg: unknown) => {
+      try {
+        const result = (await bridge.request("workspace/executeCommand", {
+          command: "supacloud.previewAspectDivorce",
+          arguments: [arg],
+        })) as { subject?: string; diff?: string };
+        const diff = result.diff ?? "# No static aspect divorce diff returned.";
+        if (vscode.workspace.openTextDocument && vscode.window.showTextDocument) {
+          const previewDoc = await vscode.workspace.openTextDocument({ content: diff, language: "diff" });
+          await vscode.window.showTextDocument(previewDoc, { preview: true });
+        } else {
+          output.appendLine(diff);
+          output.show(true);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
+    vscode.commands.registerCommand("supacloud.inspectFalsification", async (arg: unknown) => {
+      try {
+        const result = (await bridge.request("workspace/executeCommand", {
+          command: "supacloud.inspectFalsification",
+          arguments: [arg],
+        })) as { subject?: string; markdown?: string };
+        const markdown = result.markdown ?? "# Mechanized Governance Falsification Report\n\nNo report returned.";
+        if (vscode.workspace.openTextDocument && vscode.window.showTextDocument) {
+          const previewDoc = await vscode.workspace.openTextDocument({ content: markdown, language: "markdown" });
+          await vscode.window.showTextDocument(previewDoc, { preview: true });
+        } else {
+          output.appendLine(markdown);
+          output.show(true);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
     vscode.commands.registerCommand("supacloud.applyDiagnosticFix", async (arg: unknown) => {
       try {
         await bridge.request("workspace/executeCommand", {
@@ -761,6 +850,7 @@ export function activate(context: VsCodeExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand("supacloud.restartLanguageServer", () => {
+      latestLspDiagnostics.clear();
       diagnosticCollection.clear();
       bridge.stop();
       bridge.start();

@@ -1,5 +1,6 @@
 import { executionTrace, freezeAspectData, invokeAspect, observeExecution } from "@supacloud/app/execution";
 import { PendingWorkCapacityError, PendingWorkRegistry, PendingWorkTimeoutError } from "@supacloud/app/pending-work";
+import { IDEMPOTENT_REPLAY_HEADER, wasIdempotentReplay } from "./module-command-governance.js";
 import { buildBunNativeDocumentationRoutes, buildBunNativeHealthProbeRoutes } from "./mounts.js";
 import { runCompiledEffect, runCompiledEffectSyncOrAsync } from "./effect.js";
 import { compileHttpPoliciesFor } from "./http-policy.js";
@@ -1315,6 +1316,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
           };
 
           const output = await executeCommandOrRoute();
+          if (route.command && wasIdempotentReplay(request) && set.headers[IDEMPOTENT_REPLAY_HEADER] === undefined) {
+            set.headers[IDEMPOTENT_REPLAY_HEADER] = "true";
+          }
 
           let finalResponse: Response;
           if (streamFramePlan !== undefined && isStreamIterableOutput(output)) {

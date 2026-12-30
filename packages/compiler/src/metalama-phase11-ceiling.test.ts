@@ -550,7 +550,7 @@ export class OrdersModule {}
       }
     }
 
-    const appToolsText = await readFile(resolve(import.meta.dir, "../../cli/src/shared/tools/app-tools.ts"), "utf8");
+    const appToolsText = await readFile(resolve(import.meta.dir, "../../cli/src/shared/tools/app-tools-release.ts"), "utf8");
     expect(appToolsText).toContain("loadedConfig.contracts ? { contracts: loadedConfig.contracts }");
     expect(appToolsText).toContain("outDir,");
     expect(appToolsText).toContain("typeFabric: weave=");

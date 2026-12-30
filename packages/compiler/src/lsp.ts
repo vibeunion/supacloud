@@ -23,6 +23,7 @@ import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
 import { validateInfraDeepGovernance } from "./infra-governance";
+import { runLspAspectDivorcePreview, runLspFalsificationInspection } from "./lsp-migration-actions";
 import { resolveOperationRebacInspection, validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes } from "./rls-index-lint";
 import type { ApplicationGraph, CompileOptions, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
@@ -936,6 +937,9 @@ export class SupaCloudLanguageServer {
                 "supacloud.explainNode",
                 "supacloud.previewExpandedPipeline",
                 "supacloud.previewAspectDiff",
+                "supacloud.previewAspectAde",
+                "supacloud.previewAspectDivorce",
+                "supacloud.inspectFalsification",
               ],
             },
           },
@@ -1071,6 +1075,32 @@ export class SupaCloudLanguageServer {
                 arguments: [{ subject: decl.symbol, uri: td.uri }],
               },
             });
+            if (decl.decorator === "Module") {
+              lenses.push(
+                {
+                  range: {
+                    start: { line: decl.line, character: 0 },
+                    end: { line: decl.line, character: decl.symbol.length + 1 },
+                  },
+                  command: {
+                    title: "ADE Review",
+                    command: "supacloud.previewAspectAde",
+                    arguments: [{ subject: explainTarget, uri: td.uri }],
+                  },
+                },
+                {
+                  range: {
+                    start: { line: decl.line, character: 0 },
+                    end: { line: decl.line, character: decl.symbol.length + 1 },
+                  },
+                  command: {
+                    title: "Falsify Governance",
+                    command: "supacloud.inspectFalsification",
+                    arguments: [{ subject: explainTarget, uri: td.uri }],
+                  },
+                },
+              );
+            }
             if (decl.decorator === "Command" || decl.decorator === "Job" || decl.decorator === "Controller") {
               lenses.push({
                 range: {
@@ -1083,6 +1113,37 @@ export class SupaCloudLanguageServer {
                   arguments: [{ subject: decl.symbol, uri: td.uri }],
                 },
               });
+              const symbolHasWovenAspects = analysis.graph.modules.some((m) => {
+                const modHas = (m.aspects?.length ?? 0) > 0;
+                if (decl.decorator === "Command") {
+                  const matched = m.commands.find((c) => c.className === decl.symbol || c.name === decl.symbol);
+                  return Boolean(matched && (modHas || (matched.aspects?.length ?? 0) > 0));
+                }
+                if (decl.decorator === "Job") {
+                  const matched = (m.jobs ?? []).find((j) => j.className === decl.symbol || j.name === decl.symbol);
+                  return Boolean(matched && (modHas || (matched.aspects?.length ?? 0) > 0));
+                }
+                const ctrl = m.controllers.find((c) => c.className === decl.symbol);
+                return Boolean(
+                  ctrl
+                  && (modHas
+                    || (ctrl.aspects?.length ?? 0) > 0
+                    || ctrl.routes.some((r) => (r.aspects?.length ?? 0) > 0)),
+                );
+              });
+              if (symbolHasWovenAspects) {
+                lenses.push({
+                  range: {
+                    start: { line: decl.line, character: 0 },
+                    end: { line: decl.line, character: decl.symbol.length + 1 },
+                  },
+                  command: {
+                    title: "Preview Divorce",
+                    command: "supacloud.previewAspectDivorce",
+                    arguments: [{ subject: decl.symbol, uri: td.uri }],
+                  },
+                });
+              }
             }
           } else if (decl.ownerClass) {
             for (const mod of analysis.graph.modules) {
@@ -1614,6 +1675,21 @@ export class SupaCloudLanguageServer {
             markdown: formatAspectAdeReviewMarkdown(report),
             entries: report.entries,
           };
+        }
+        if (cmd === "supacloud.previewAspectDivorce") {
+          const arg = (args[0] ?? {}) as { subject?: string; uri?: string };
+          const targetPath = arg.uri ? uriToPath(arg.uri) : undefined;
+          const analysis = this.cachedAnalysis ?? (await this.runAnalysis(targetPath));
+          const analyzeRoot = analysis.rootDir ?? (targetPath ? inferProjectRoot(targetPath, this.rootDir) : this.rootDir);
+          const projectOptions = await this.loadOptionalProjectCompileOptions(analyzeRoot);
+          const configDir = findExplicitConfigDir(analyzeRoot);
+          return await runLspAspectDivorcePreview(analyzeRoot, projectOptions, arg.subject ?? "", configDir);
+        }
+        if (cmd === "supacloud.inspectFalsification") {
+          const arg = (args[0] ?? {}) as { subject?: string; uri?: string };
+          const targetPath = arg.uri ? uriToPath(arg.uri) : undefined;
+          const analysis = this.cachedAnalysis ?? (await this.runAnalysis(targetPath));
+          return runLspFalsificationInspection(analysis.graph, arg.subject ?? "");
         }
         throw new Error(`Unsupported SupaCloud LSP command: ${cmd}`);
       }

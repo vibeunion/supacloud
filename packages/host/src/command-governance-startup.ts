@@ -7,9 +7,35 @@ import {
   type BunNativeCommandGovernance,
   type BunNativeCompiledModule,
 } from "./bun-native.js";
+import { createModuleCommandGovernance } from "./module-command-governance.js";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resolveEffectiveCommandGovernance<RequestContext>(
+  options: BunNativeApplicationOptions<RequestContext>,
+): BunNativeCommandGovernance | undefined {
+  if (options.commandGovernance !== undefined && options.moduleCommandGovernance !== undefined) {
+    throw new BunNativeApplicationError(
+      "Configure either commandGovernance or moduleCommandGovernance, never both",
+      { code: "COMMAND_GOVERNANCE_CONFLICT" },
+    );
+  }
+  if (options.moduleCommandGovernance !== undefined) {
+    try {
+      return createModuleCommandGovernance(
+        options.moduleCommandGovernance,
+      ).governance as BunNativeCommandGovernance;
+    } catch (error) {
+      if (error instanceof BunNativeApplicationError) throw error;
+      throw new BunNativeApplicationError(
+        error instanceof Error ? error.message : "Invalid moduleCommandGovernance configuration",
+        { code: "COMMAND_GOVERNANCE_UNCONFIGURED" },
+      );
+    }
+  }
+  return options.commandGovernance;
 }
 
 function validNativeCommandBranchSelector(value: string): boolean {
@@ -146,6 +172,7 @@ export function assertNativeCommandGovernanceReady(
 export function assertNativeProductionReady<RequestContext = unknown>(
   options: BunNativeApplicationOptions<RequestContext> = {},
 ): void {
+  const resolvedCommandGovernance = resolveEffectiveCommandGovernance(options);
   if (options.authorizeRoute !== undefined && typeof options.authorizeRoute !== "function") {
     throw new BunNativeApplicationError("Application authorizeRoute must be a callable function", {
       code: "ROUTE_AUTHORIZATION_UNCONFIGURED",
@@ -157,7 +184,7 @@ export function assertNativeProductionReady<RequestContext = unknown>(
     });
   }
   for (const compiled of options.modules ?? []) {
-    assertNativeCommandGovernanceReady(compiled, options.commandGovernance, options.commandExecutor);
+    assertNativeCommandGovernanceReady(compiled, resolvedCommandGovernance, options.commandExecutor);
     if (compiled.controllers.some((c) => c.routes.length > 0) && typeof compiled.registerRoutes !== "function") {
       throw new BunNativeApplicationError(
         `Module "${compiled.name}" has HTTP routes without compiled static registerRoutes`,
@@ -190,6 +217,7 @@ export function assertNativeProductionReady<RequestContext = unknown>(
 export function createBunNativeApplication<RequestContext = unknown>(
   options: BunNativeApplicationOptions<RequestContext> = {},
 ): BunNativeApplication {
+  const resolvedCommandGovernance = resolveEffectiveCommandGovernance(options);
   if (options.authorizeRoute !== undefined && typeof options.authorizeRoute !== "function") {
     throw new BunNativeApplicationError("Application authorizeRoute must be a callable function", {
       code: "ROUTE_AUTHORIZATION_UNCONFIGURED",
@@ -201,14 +229,18 @@ export function createBunNativeApplication<RequestContext = unknown>(
     });
   }
   for (const compiled of options.modules ?? []) {
-    assertNativeCommandGovernanceReady(compiled, options.commandGovernance, options.commandExecutor);
+    assertNativeCommandGovernanceReady(compiled, resolvedCommandGovernance, options.commandExecutor);
   }
-  if (options.production === true) {
-    assertNativeProductionReady(options);
+  const effectiveOptions: BunNativeApplicationOptions<RequestContext> =
+    resolvedCommandGovernance !== undefined && options.commandGovernance === undefined
+      ? { ...options, commandGovernance: resolvedCommandGovernance }
+      : options;
+  if (effectiveOptions.production === true) {
+    assertNativeProductionReady(effectiveOptions);
     return createRawBunNativeApplication({
-      ...options,
-      requireStaticValidators: options.requireStaticValidators ?? true,
+      ...effectiveOptions,
+      requireStaticValidators: effectiveOptions.requireStaticValidators ?? true,
     });
   }
-  return createRawBunNativeApplication(options);
+  return createRawBunNativeApplication(effectiveOptions);
 }

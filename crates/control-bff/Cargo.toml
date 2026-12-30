@@ -10,6 +10,7 @@ supacloud-contracts.workspace = true
 supacloud-auth-broker.workspace = true
 supacloud-runtime-core.workspace = true
 supacloud-fs-authority.workspace = true
+supacloud-jit-gateway = { path = "../jit-gateway" }
 supacloud-meta-db = { path = "../meta-db" }
 axum.workspace = true
 http.workspace = true
