@@ -742,6 +742,11 @@ pub fn parse_project_row_with_keys(
         .and_then(Value::as_str)
         .map(normalize_host)
         .filter(|s| !s.is_empty());
+    let custom_hostname = obj
+        .get("custom_hostname")
+        .and_then(Value::as_str)
+        .map(normalize_host)
+        .filter(|s| !s.is_empty());
     let explicit_api = obj
         .get("api_domain")
         .and_then(Value::as_str)
@@ -762,18 +767,23 @@ pub fn parse_project_row_with_keys(
         format!("{project_ref}.api.{base_domain}"),
         format!("{project_ref}.{base_domain}"),
     ];
+    let mut push_api_host = |candidate: String| {
+        if !candidate.is_empty() && !api_hosts.contains(&candidate) {
+            api_hosts.push(candidate);
+        }
+    };
     if let Some(ref d) = explicit_api {
-        api_hosts.push(d.clone());
+        push_api_host(d.clone());
     } else if let Some(ref base) = custom_base {
-        api_hosts.push(format!("api.{base}"));
+        push_api_host(format!("api.{base}"));
+    }
+    if let Some(ch) = custom_hostname {
+        push_api_host(ch);
     }
     for key in ["additional_api_domains", "api_domains"] {
         if let Some(arr) = obj.get(key).and_then(Value::as_array) {
             for item in arr.iter().filter_map(Value::as_str) {
-                let nh = normalize_host(item);
-                if !nh.is_empty() {
-                    api_hosts.push(nh);
-                }
+                push_api_host(normalize_host(item));
             }
         }
     }

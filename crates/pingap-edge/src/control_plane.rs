@@ -530,19 +530,27 @@ fn fallback_project_domains(project_ref: &str, settings: &Map<String, Value>) ->
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "localhost".to_owned());
     let mut candidates = Vec::new();
-    for key in ["custom_domain", "api_domain", "studio_domain"] {
+    for key in [
+        "custom_domain",
+        "custom_hostname",
+        "api_domain",
+        "auth_domain",
+        "studio_domain",
+    ] {
         if let Some(d) = settings.get(key).and_then(Value::as_str)
             && let Some(nd) = normalize_cert_domain(d)
         {
             candidates.push(nd);
         }
     }
-    if let Some(arr) = settings.get("api_domains").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(s) = item.as_str()
-                && let Some(nd) = normalize_cert_domain(s)
-            {
-                candidates.push(nd);
+    for key in ["api_domains", "additional_api_domains"] {
+        if let Some(arr) = settings.get(key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str()
+                    && let Some(nd) = normalize_cert_domain(s)
+                {
+                    candidates.push(nd);
+                }
             }
         }
     }
