@@ -400,6 +400,7 @@ pub async fn execute_rust_ops_fault_drill() -> Result<Value, String> {
             active_function_release_id: None,
             active_frontend_release_id: Some(web_v1),
             ai_gateway_config: None,
+            api_hosts: Vec::new(),
         },
     );
     let mut active_snap =

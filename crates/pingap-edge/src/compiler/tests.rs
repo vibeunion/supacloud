@@ -411,3 +411,52 @@ fn local_auth_and_rest_opaque_keys_route_to_data_gateway_while_user_delete_and_s
         vec!["127.0.0.1:9090".to_owned()]
     );
 }
+
+#[test]
+fn custom_hostname_binds_api_hosts_and_preserves_client_forwarded_host_on_functions_and_storage() {
+    let spec = crate::truth_source::parse_project_row_with_keys(
+        "dglewlzugrtygzysqrce",
+        Some(3105),
+        None,
+        None,
+        &serde_json::json!({
+            "gotrue_port": 9995,
+            "custom_hostname": "https://SAPI.Seagoo.Top/"
+        }),
+        "supacloud.internal",
+    )
+    .expect("project row with custom_hostname parses");
+    assert!(
+        spec.api_hosts.contains(&"sapi.seagoo.top".to_owned()),
+        "custom_hostname must register in api_hosts: {:?}",
+        spec.api_hosts
+    );
+
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    world.projects = vec![spec];
+    let compiled = compile_world_to_pingap(&world).expect("compile custom_hostname world");
+
+    for loc_key in [
+        "loc_route_project_dglewlzugrtygzysqrce_rest",
+        "loc_route_project_dglewlzugrtygzysqrce_auth",
+        "loc_route_project_dglewlzugrtygzysqrce_functions",
+        "loc_route_project_dglewlzugrtygzysqrce_storage",
+        "loc_route_project_dglewlzugrtygzysqrce_realtime",
+    ] {
+        let loc = compiled.locations.get(loc_key).expect(loc_key);
+        let host = loc.host.as_deref().unwrap_or_default();
+        assert!(
+            host.split(',').any(|h| h == "sapi.seagoo.top"),
+            "{loc_key} must serve custom_hostname without extra client headers: {host}"
+        );
+        let hdrs = loc.proxy_set_headers.as_ref().expect("proxy_set_headers");
+        assert!(
+            hdrs.contains(&"x-supacloud-project-ref: dglewlzugrtygzysqrce".to_owned()),
+            "{loc_key} must stamp x-supacloud-project-ref at ingress"
+        );
+        assert!(
+            hdrs.contains(&"X-Forwarded-Host: $host".to_owned()),
+            "{loc_key} must preserve incoming client $host in X-Forwarded-Host: {hdrs:?}"
+        );
+    }
+}
