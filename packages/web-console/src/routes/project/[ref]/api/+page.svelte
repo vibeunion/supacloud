@@ -13,6 +13,7 @@
     generateTypedSdkSnippet,
     type CodegenTableSpec,
   } from "$lib/schema-codegen";
+  import LegacyApiKeyPolicyCard from "./LegacyApiKeyPolicyCard.svelte";
 
   interface TableEndpoint {
     table_name: string;
@@ -260,6 +261,8 @@ const { error: delErr } = await supabase
           </div>
         </div>
       </div>
+
+      <LegacyApiKeyPolicyCard {projectRef} />
 
       <!-- Quick Start + CLI -->
       <div class="grid gap-4 md:grid-cols-2">

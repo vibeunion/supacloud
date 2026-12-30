@@ -2,13 +2,20 @@
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { t } from "svelte-i18n";
-  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import * as Table from "@svadmin/ui/components/ui/table/index.js";
-  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
   import TaskTelemetryOverview from "./TaskTelemetryOverview.svelte";
   import TaskPgmqQueuesPanel from "./TaskPgmqQueuesPanel.svelte";
+  import TaskBackgroundSettingsPanel from "./TaskBackgroundSettingsPanel.svelte";
+  import TaskSelectedDetailCard from "./TaskSelectedDetailCard.svelte";
+  import {
+    fetchPgmqMessages,
+    fetchPgmqQueues,
+    replayPgmqDlqMessages,
+    type PgmqQueueMsgRow,
+    type PgmqQueueRow,
+  } from "./task-pgmq-api";
   import { toast } from "svelte-sonner";
-  import { Loader2, RefreshCw, RotateCcw, XCircle, Settings2, ArrowLeft } from "lucide-svelte";
+  import { Loader2, RefreshCw, RotateCcw } from "lucide-svelte";
   import {
     backgroundSettingLimits,
     canCancelTask,
@@ -30,32 +37,16 @@
   import { computeTaskTelemetry, formatTelemetryDuration } from "$lib/task-telemetry";
 
   const settingKeys = Object.keys(backgroundSettingLimits) as (keyof BackgroundSettings)[];
-
   const statusKeys: Record<string, string> = {
     pending: "pending", leased: "leased", running: "running", retry_scheduled: "retry_scheduled",
     succeeded: "succeeded", failed: "failed", dead_lettered: "dead_lettered", cancelled: "cancelled",
   };
-
   const projectRef = $derived(page.params.ref);
 
   let tasks = $state<TaskRecord[]>([]);
   let listError = $state(false);
   let loading = $state(false);
   let activeTab = $state<"tasks" | "dlq" | "queues" | "settings">("tasks");
-
-  interface PgmqQueueRow {
-    queue_name: string;
-    is_partitioned: boolean;
-    is_unlogged: boolean;
-  }
-  interface PgmqQueueMsgRow {
-    msg_id: string;
-    read_ct: number;
-    enqueued_at: string;
-    vt: string;
-    message: Record<string, unknown>;
-    status: string;
-  }
 
   let pgmqQueues = $state<PgmqQueueRow[]>([]);
   let selectedQueue = $state("");
@@ -281,12 +272,7 @@
     queueLoading = true;
     queueError = null;
     try {
-      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(queueName)}/messages?archived=${archived ? "true" : "false"}&limit=50`);
-      const data = await res.json().catch(() => ([])) as PgmqQueueMsgRow[] | { message?: string; error?: string };
-      if (!res.ok || !Array.isArray(data)) {
-        const msg = !Array.isArray(data) ? (data.message || data.error || $t("TaskCenter.load_failed")) : $t("TaskCenter.load_failed");
-        throw new Error(msg);
-      }
+      const data = await fetchPgmqMessages(ref, queueName, archived, $t("TaskCenter.load_failed"));
       queueMessages = data;
       if (data.length > 0) {
         const first = data.find((m) => m.msg_id === selectedQueueMsgId) ?? data[0]!;
@@ -307,11 +293,7 @@
     queueLoading = true;
     queueError = null;
     try {
-      const res = await apiClient(`/v1/projects/${ref}/tasks/queues`);
-      const data = await res.json().catch(() => ([])) as PgmqQueueRow[] | { message?: string; error?: string };
-      if (!res.ok || !Array.isArray(data)) {
-        throw new Error(!Array.isArray(data) ? (data.message || data.error || $t("TaskCenter.load_failed")) : $t("TaskCenter.load_failed"));
-      }
+      const data = await fetchPgmqQueues(ref, $t("TaskCenter.load_failed"));
       pgmqQueues = data;
       const targetQueue = selectedQueue && data.some((q) => q.queue_name === selectedQueue)
         ? selectedQueue
@@ -354,24 +336,13 @@
 
     queueReplaying = true;
     try {
-      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(selectedQueue)}/dlq/replay`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: [
-            {
-              msg_id: selectedQueueMsgId,
-              payload: parsedPayload,
-              delete_from_archive: deleteAfterReplay,
-            },
-          ],
-        }),
-      });
-      const receipt = await res.json().catch(() => ({})) as { replayed?: unknown[]; message?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(receipt.message || receipt.error || $t("TaskCenter.pgmq_replay_failed"));
-      }
-      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count: receipt.replayed?.length ?? 1 } }));
+      const count = await replayPgmqDlqMessages(
+        ref,
+        selectedQueue,
+        [{ msg_id: selectedQueueMsgId, payload: parsedPayload, delete_from_archive: deleteAfterReplay }],
+        $t("TaskCenter.pgmq_replay_failed"),
+      );
+      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count } }));
       await loadPgmqMessages(ref, selectedQueue, queueArchived);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : $t("TaskCenter.pgmq_replay_failed"));
@@ -389,16 +360,8 @@
         msg_id: m.msg_id,
         delete_from_archive: deleteAfterReplay,
       }));
-      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(selectedQueue)}/dlq/replay`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: batch }),
-      });
-      const receipt = await res.json().catch(() => ({})) as { replayed?: unknown[]; message?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(receipt.message || receipt.error || $t("TaskCenter.pgmq_replay_failed"));
-      }
-      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count: receipt.replayed?.length ?? batch.length } }));
+      const count = await replayPgmqDlqMessages(ref, selectedQueue, batch, $t("TaskCenter.pgmq_replay_failed"));
+      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count } }));
       await loadPgmqMessages(ref, selectedQueue, queueArchived);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : $t("TaskCenter.pgmq_replay_failed"));
@@ -609,44 +572,14 @@
   {/if}
 
   {#if activeTab === "settings"}
-    <div class="rounded-xl border bg-card p-4">
-      {#if settingsError}
-        <div role="alert" class="text-sm text-destructive">{$t("TaskCenter.settings_failed")}</div>
-      {:else if settings}
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <label class="space-y-1">
-            <span class="text-xs font-medium">{$t("TaskCenter.concurrency")}</span>
-            <input type="number" bind:value={draft.concurrency} disabled={savingSettings} class="w-full rounded-lg border px-3 py-2 text-sm" />
-          </label>
-          <label class="space-y-1">
-            <span class="text-xs font-medium">{$t("TaskCenter.max_attempts")}</span>
-            <input type="number" bind:value={draft.max_attempts} disabled={savingSettings} class="w-full rounded-lg border px-3 py-2 text-sm" />
-          </label>
-          <label class="space-y-1">
-            <span class="text-xs font-medium">{$t("TaskCenter.default_timeout")}</span>
-            <input type="number" bind:value={draft.timeout_sec_default} disabled={savingSettings} class="w-full rounded-lg border px-3 py-2 text-sm" />
-          </label>
-          <label class="space-y-1">
-            <span class="text-xs font-medium">{$t("TaskCenter.max_timeout")}</span>
-            <input type="number" bind:value={draft.timeout_sec_max} disabled={savingSettings} class="w-full rounded-lg border px-3 py-2 text-sm" />
-          </label>
-          <label class="space-y-1 md:col-span-2">
-            <span class="text-xs font-medium">{$t("TaskCenter.max_payload")}</span>
-            <input type="number" bind:value={draft.max_payload_bytes} disabled={savingSettings} class="w-full rounded-lg border px-3 py-2 text-sm" />
-          </label>
-        </div>
-      {/if}
-      <div class="mt-4 flex justify-end">
-        <button
-          onclick={saveSettings}
-          disabled={!canSave}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
-        >
-          {#if savingSettings}<Loader2 size={14} class="animate-spin" />{:else}<Settings2 size={14} />{/if}
-          {$t("TaskCenter.save_settings")}
-        </button>
-      </div>
-    </div>
+    <TaskBackgroundSettingsPanel
+      {settingsError}
+      {settings}
+      bind:draft
+      {savingSettings}
+      {canSave}
+      onSave={saveSettings}
+    />
   {:else if activeTab === "queues"}
     <TaskPgmqQueuesPanel
       {pgmqQueues}
@@ -667,131 +600,74 @@
     />
   {:else}
     {#if !listError}
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <input
-        type="search"
-        bind:value={searchQuery}
-        placeholder={$t("TaskCenter.search_placeholder")}
-        class="w-full max-w-xs rounded-lg border bg-background px-3 py-1.5 text-xs outline-none focus:border-primary"
-      />
-      <div class="flex flex-wrap items-center gap-1 text-xs">
-        <button
-          onclick={() => { statusFilter = "all"; }}
-          class="rounded-md px-2.5 py-1 {statusFilter === 'all' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
-        >{$t("TaskCenter.filter_all")}</button>
-        <button
-          onclick={() => { statusFilter = "active"; }}
-          class="rounded-md px-2.5 py-1 {statusFilter === 'active' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
-        >{$t("TaskCenter.filter_active")}</button>
-        <button
-          onclick={() => { statusFilter = "failed"; }}
-          class="rounded-md px-2.5 py-1 {statusFilter === 'failed' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
-        >{$t("TaskCenter.filter_failed")}</button>
-        <button
-          onclick={() => { statusFilter = "succeeded"; }}
-          class="rounded-md px-2.5 py-1 {statusFilter === 'succeeded' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
-        >{$t("TaskCenter.filter_succeeded")}</button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <input
+          type="search"
+          bind:value={searchQuery}
+          placeholder={$t("TaskCenter.search_placeholder")}
+          class="w-full max-w-xs rounded-lg border bg-background px-3 py-1.5 text-xs outline-none focus:border-primary"
+        />
+        <div class="flex flex-wrap items-center gap-1 text-xs">
+          <button
+            onclick={() => { statusFilter = "all"; }}
+            class="rounded-md px-2.5 py-1 {statusFilter === 'all' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+          >{$t("TaskCenter.filter_all")}</button>
+          <button
+            onclick={() => { statusFilter = "active"; }}
+            class="rounded-md px-2.5 py-1 {statusFilter === 'active' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+          >{$t("TaskCenter.filter_active")}</button>
+          <button
+            onclick={() => { statusFilter = "failed"; }}
+            class="rounded-md px-2.5 py-1 {statusFilter === 'failed' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+          >{$t("TaskCenter.filter_failed")}</button>
+          <button
+            onclick={() => { statusFilter = "succeeded"; }}
+            class="rounded-md px-2.5 py-1 {statusFilter === 'succeeded' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+          >{$t("TaskCenter.filter_succeeded")}</button>
+        </div>
       </div>
-    </div>
-    <div class="rounded-xl border bg-card overflow-hidden">
-      <Table.Root class="w-full text-left text-sm">
-        <Table.Header class="bg-muted/30 text-xs uppercase text-muted-foreground">
-          <Table.Row>
-            <Table.Head class="px-3 py-2">ID</Table.Head>
-            <Table.Head class="px-3 py-2">{$t("TaskCenter.function")}</Table.Head>
-            <Table.Head class="px-3 py-2">{$t("TaskCenter.status")}</Table.Head>
-            <Table.Head class="px-3 py-2">{$t("TaskCenter.attempts")}</Table.Head>
-          </Table.Row>
-        </Table.Header>
-        <Table.Body>
-          {#each filteredTasks as task (task.id)}
-            <Table.Row
-              class="cursor-pointer border-t hover:bg-muted/20 {selected?.id === task.id ? 'bg-muted/30' : ''}"
-              onclick={() => selectTask(task.id)}
-            >
-              <Table.Cell class="px-3 py-2 font-mono text-xs">{task.id}</Table.Cell>
-              <Table.Cell class="px-3 py-2 text-xs">{task.function_slug ?? task.task_type}</Table.Cell>
-              <Table.Cell class="px-3 py-2">
-                <span title={task.status} class="text-xs font-medium">{taskStatusLabel(task.status)}</span>
-              </Table.Cell>
-              <Table.Cell class="px-3 py-2 text-xs">{task.attempt}/{task.max_attempts}</Table.Cell>
+      <div class="rounded-xl border bg-card overflow-hidden">
+        <Table.Root class="w-full text-left text-sm">
+          <Table.Header class="bg-muted/30 text-xs uppercase text-muted-foreground">
+            <Table.Row>
+              <Table.Head class="px-3 py-2">ID</Table.Head>
+              <Table.Head class="px-3 py-2">{$t("TaskCenter.function")}</Table.Head>
+              <Table.Head class="px-3 py-2">{$t("TaskCenter.status")}</Table.Head>
+              <Table.Head class="px-3 py-2">{$t("TaskCenter.attempts")}</Table.Head>
             </Table.Row>
-          {/each}
-        </Table.Body>
-      </Table.Root>
-      {#if filteredTasks.length === 0 && !loading}
-        <div class="p-6 text-center text-sm text-muted-foreground">{$t("TaskCenter.no_tasks")}</div>
-      {/if}
-    </div>
+          </Table.Header>
+          <Table.Body>
+            {#each filteredTasks as task (task.id)}
+              <Table.Row
+                class="cursor-pointer border-t hover:bg-muted/20 {selected?.id === task.id ? 'bg-muted/30' : ''}"
+                onclick={() => selectTask(task.id)}
+              >
+                <Table.Cell class="px-3 py-2 font-mono text-xs">{task.id}</Table.Cell>
+                <Table.Cell class="px-3 py-2 text-xs">{task.function_slug ?? task.task_type}</Table.Cell>
+                <Table.Cell class="px-3 py-2">
+                  <span title={task.status} class="text-xs font-medium">{taskStatusLabel(task.status)}</span>
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2 text-xs">{task.attempt}/{task.max_attempts}</Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
+        {#if filteredTasks.length === 0 && !loading}
+          <div class="p-6 text-center text-sm text-muted-foreground">{$t("TaskCenter.no_tasks")}</div>
+        {/if}
+      </div>
     {/if}
 
     {#if selected}
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span class="font-mono text-xs">{selected.id}</span>
-            <span class="ml-2 text-xs text-muted-foreground">{selected.function_slug ?? selected.task_type}</span>
-          </div>
-          <span title={selected.status} class="text-xs font-medium">{taskStatusLabel(selected.status)}</span>
-        </div>
-        <div class="mt-2 grid gap-2 rounded-lg border bg-muted/20 p-2.5 text-xs text-muted-foreground sm:grid-cols-3">
-          <span>{$t("TaskCenter.attempts")}: {selected.attempt}/{selected.max_attempts}</span>
-          <span>{$t("TaskCenter.created_at")}: {selected.created_at}</span>
-          <span>{$t("TaskCenter.updated_at")}: {selected.updated_at}</span>
-        </div>
-        {#if selected.error}
-          <p class="mt-2 break-words rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{selected.error}</p>
-        {/if}
-        {#if selectedError}
-          <div role="alert" class="mt-2 text-xs text-destructive">{$t("TaskCenter.detail_failed")}</div>
-        {/if}
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <button
-            onclick={retryTask}
-            disabled={mutating || !canRetryTask(selected)}
-            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-          >
-            <RotateCcw size={14} />{$t("TaskCenter.retry")}
-          </button>
-          <button
-            onclick={cancelTask}
-            disabled={mutating || !canCancelTask(selected)}
-            class="inline-flex items-center gap-1.5 rounded-lg border border-destructive px-3 py-1.5 text-xs font-semibold text-destructive disabled:opacity-50"
-          >
-            <XCircle size={14} />{$t("TaskCenter.cancel_task")}
-          </button>
-          <a
-            href={`/project/${projectRef}/logs?search=${encodeURIComponent(selected.id)}`}
-            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-primary hover:bg-muted/50"
-          >
-            {$t("TraceWaterfall.inspect_task_trace")}
-          </a>
-        </div>
-        <section class="mt-5 space-y-2" aria-label={$t("TaskCenter.execution_timeline")}>
-          <h3 class="text-sm font-semibold">{$t("TaskCenter.execution_timeline")}</h3>
-          {#if selected.attempts.length === 0}
-            <p class="text-xs text-muted-foreground">{$t("TaskCenter.no_attempts")}</p>
-          {:else}
-            <ol class="space-y-2 border-l pl-4">
-              {#each selected.attempts as attempt (attempt.id)}
-                <li class="relative">
-                  <span class="absolute -left-[1.3rem] top-1.5 h-2 w-2 rounded-full bg-primary"></span>
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span class="font-medium">{$t("TaskCenter.attempt_number", { values: { count: attempt.attempt_no } })}</span>
-                    <span class="text-muted-foreground">{taskStatusLabel(attempt.status)}</span>
-                  </div>
-                  <div class="mt-1 grid gap-1 text-xs text-muted-foreground sm:grid-cols-3">
-                    <span>{$t("TaskCenter.started_at")}: {attempt.started_at}</span>
-                    <span>{$t("TaskCenter.completed_at")}: {attempt.completed_at ?? "—"}</span>
-                    <span>{$t("TaskCenter.duration")}: {attempt.duration_ms === null ? "—" : `${attempt.duration_ms} ms`}</span>
-                  </div>
-                  {#if attempt.error}<p class="mt-1 break-words text-xs text-destructive">{attempt.error}</p>{/if}
-                </li>
-              {/each}
-            </ol>
-          {/if}
-        </section>
-      </div>
+      <TaskSelectedDetailCard
+        {projectRef}
+        {selected}
+        {selectedError}
+        {mutating}
+        {taskStatusLabel}
+        onRetry={retryTask}
+        onCancel={cancelTask}
+      />
     {/if}
   {/if}
 </div>

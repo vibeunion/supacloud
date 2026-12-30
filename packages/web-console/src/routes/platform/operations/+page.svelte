@@ -12,6 +12,7 @@
   import { onMount } from "svelte";
   import { AlertTriangle, ArrowRightLeft, CheckCircle2, Loader2, Play, Plus, RefreshCw } from "lucide-svelte";
   import { t } from "svelte-i18n";
+  import PlatformCutoverPanel from "./PlatformCutoverPanel.svelte";
 
   interface Operation {
     id: string;
@@ -30,6 +31,7 @@
   }
 
   let activeOp: string | null = $state.raw(null);
+  let confirmDangerOpId: string | null = $state.raw(null);
   let opParams = $state<Record<string, string>>({});
   let isExecuting = $state(false);
   let logs: { time: string; op: string; result: string; success: boolean }[] = $state.raw([]);
@@ -139,13 +141,11 @@
         return;
       }
     }
-    if (
-      op.danger &&
-      !confirm(
-        `${$t("PlatformOperations.dangerous_operation_confirmation")}\n\n${$t("PlatformOperations.about_to_execute")}「${op.name}」\n${op.desc}\n\n${$t("PlatformOperations.continue")}`,
-      )
-    )
+    if (op.danger && confirmDangerOpId !== op.id) {
+      confirmDangerOpId = op.id;
       return;
+    }
+    confirmDangerOpId = null;
 
     isExecuting = true;
     try {
@@ -178,6 +178,7 @@
 
   function selectOp(id: string) {
     activeOp = activeOp === id ? null : id;
+    confirmDangerOpId = null;
     opParams = {};
   }
 
@@ -333,22 +334,43 @@
                 />
               </div>
             {/each}
-            <Button
-              variant={op.danger ? "destructive" : "default"}
-              size="sm"
-              type="button"
-              onclick={() => void executeOp(op)}
-              disabled={isExecuting}
-              class="w-full"
-            >
-              {#if isExecuting}<Loader2 size={14} class="animate-spin" />{:else}<Play size={14} />{/if}
-              {$t("PlatformOperations.execute")}
-            </Button>
+            {#if confirmDangerOpId === op.id}
+              <div class="flex items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  type="button"
+                  onclick={() => void executeOp(op)}
+                  disabled={isExecuting}
+                  class="flex-1"
+                >
+                  {#if isExecuting}<Loader2 size={14} class="animate-spin" />{:else}<Play size={14} />{/if}
+                  {$t("PlatformOperations.confirm_danger_op")}
+                </Button>
+                <Button variant="ghost" size="sm" type="button" onclick={() => { confirmDangerOpId = null; }}>
+                  {$t("Common.cancel")}
+                </Button>
+              </div>
+            {:else}
+              <Button
+                variant={op.danger ? "destructive" : "default"}
+                size="sm"
+                type="button"
+                onclick={() => void executeOp(op)}
+                disabled={isExecuting}
+                class="w-full"
+              >
+                {#if isExecuting}<Loader2 size={14} class="animate-spin" />{:else}<Play size={14} />{/if}
+                {$t("PlatformOperations.execute")}
+              </Button>
+            {/if}
           </div>
         {/if}
       </DataPanel>
     {/each}
   </div>
+
+  <PlatformCutoverPanel onLog={addLog} />
 
   <DataPanel title={$t("PlatformOperations.operation_logs")} padding="none" headingLevel="h3">
     {#snippet actions()}

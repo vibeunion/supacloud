@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-const pageSource = readFileSync(new URL("./+page.svelte", import.meta.url), "utf8");
+const pageSource = [
+  readFileSync(new URL("./+page.svelte", import.meta.url), "utf8"),
+  readFileSync(new URL("./PlatformHubHeaderTabs.svelte", import.meta.url), "utf8"),
+  readFileSync(new URL("./platform-hub-api.ts", import.meta.url), "utf8"),
+].join("\n");
 const sidebarSource = readFileSync(new URL("../../../../lib/components/Sidebar.svelte", import.meta.url), "utf8");
 const enLocale = JSON.parse(readFileSync(new URL("../../../../lib/i18n/locales/en.json", import.meta.url), "utf8")) as Record<string, unknown>;
 const zhLocale = JSON.parse(readFileSync(new URL("../../../../lib/i18n/locales/zh.json", import.meta.url), "utf8")) as Record<string, unknown>;
