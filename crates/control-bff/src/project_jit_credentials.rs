@@ -54,7 +54,10 @@ pub trait JitBindingBackend: Send + Sync {
         req: CreateBindingRequest,
     ) -> BoxFuture<'a, Result<u16, String>>;
 
-    fn release_ephemeral<'a>(&'a self, credential_id: &'a str) -> BoxFuture<'a, Result<bool, String>>;
+    fn release_ephemeral<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>>;
 }
 
 pub struct LiveJitGatewayBackend {
@@ -91,10 +94,7 @@ impl JitBindingBackend for LiveJitGatewayBackend {
     ) -> BoxFuture<'a, Result<u16, String>> {
         Box::pin(async move {
             if let Some(base_url) = self.control_url.as_deref() {
-                let mut builder = self
-                    .http
-                    .post(format!("{base_url}/v1/bindings"))
-                    .json(&req);
+                let mut builder = self.http.post(format!("{base_url}/v1/bindings")).json(&req);
                 if let Some(token) = self.control_token.as_deref() {
                     builder = builder.bearer_auth(token);
                 }
@@ -115,7 +115,10 @@ impl JitBindingBackend for LiveJitGatewayBackend {
         })
     }
 
-    fn release_ephemeral<'a>(&'a self, credential_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+    fn release_ephemeral<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             if let Some(base_url) = self.control_url.as_deref() {
                 let mut builder = self
@@ -145,9 +148,10 @@ fn principal_actor(principal: &AuthPrincipal) -> (String, String) {
         AuthPrincipal::Admin { principal_id, .. } => {
             (principal_id.clone(), "studio_admin".to_owned())
         }
-        AuthPrincipal::Project { project_ref, .. } => {
-            (format!("project:{project_ref}"), "project_service".to_owned())
-        }
+        AuthPrincipal::Project { project_ref, .. } => (
+            format!("project:{project_ref}"),
+            "project_service".to_owned(),
+        ),
     }
 }
 
@@ -350,11 +354,7 @@ pub async fn database_jit_access_handler(
             );
         }
         let val = json!({ "state": next_state });
-        state
-            .mem
-            .lock()
-            .egress_policies
-            .insert(key, val.clone());
+        state.mem.lock().egress_policies.insert(key, val.clone());
 
         let revoked_count = if next_state == "disabled" {
             revoke_all_project_jit_credentials(&state, &project_ref).await
@@ -629,8 +629,7 @@ pub async fn database_jit_credentials_handler(
             .and_then(|arr| {
                 arr.iter()
                     .find(|item| {
-                        item.get("user_id").and_then(Value::as_str).map(str::trim)
-                            == Some(user_id)
+                        item.get("user_id").and_then(Value::as_str).map(str::trim) == Some(user_id)
                             && item.get("role").and_then(Value::as_str).map(str::trim)
                                 == Some(target_role)
                     })
@@ -1172,9 +1171,10 @@ mod tests {
         assert_eq!(listed["credentials"].as_array().unwrap().len(), 2);
 
         // Explicit revocation releases cred_one_id immediately.
-        let revoke_uri: Uri = format!("/v1/projects/proj-demo/database/jit/credentials/{cred_one_id}")
-            .parse()
-            .unwrap();
+        let revoke_uri: Uri =
+            format!("/v1/projects/proj-demo/database/jit/credentials/{cred_one_id}")
+                .parse()
+                .unwrap();
         let revoke_resp = revoke_database_jit_credential_handler(
             State(state.clone()),
             Path(("proj-demo".into(), cred_one_id.clone())),
