@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.15.0](https://github.com/vibeunion/supacloud/compare/host-v0.14.0...host-v0.15.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mq,mqtt:** @supacloud/host no longer exports createRabbitMqQueuePort or RabbitMq types. Use a PGMQ port or supply a custom WorkerQueuePort. MQTT tenants use slash-delimited topics only.
+
+### Features
+
+* **mq,mqtt:** pure-Rust RMQTT 5.0 bridge, federated sharded PG19 PGMQ pool & multi-tenant governed queues ([#3656](https://github.com/vibeunion/supacloud/issues/3656)) ([30f7e0e](https://github.com/vibeunion/supacloud/commit/30f7e0e3412889e011f8a72a139eb30a5d707320))
+
 ## [0.14.0](https://github.com/vibeunion/supacloud/compare/host-v0.13.0...host-v0.14.0) (2026-12-30)
 
 
