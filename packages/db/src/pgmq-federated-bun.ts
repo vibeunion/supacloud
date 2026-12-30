@@ -18,7 +18,9 @@ export interface PgmqSqlExecutor {
  * transaction pooling (`prepare=false`), and embedded PGlite harnesses.
  */
 export const PGMQ_SQL = Object.freeze({
-  send: "SELECT pgmq.send($1::text, $2::text::jsonb, $3::integer) AS msg_id",
+  send: "SELECT pgmq.send($1::text, $2::text::jsonb, $3::integer)::text AS msg_id",
+  sendIdempotent:
+    "SELECT msg_id FROM pgmq_public.send_idempotent($1::text, $2::text::jsonb, $3::text, $4::integer)",
   sendBatch:
     "SELECT msg_id::text AS msg_id FROM pgmq.send_batch($1::text, ARRAY(SELECT jsonb_array_elements($2::text::jsonb)), $3::integer) AS msg_id",
   read: `SELECT msg_id::text AS msg_id,
@@ -52,6 +54,7 @@ export interface BunPgmqMessage {
 }
 
 export interface BunPgmqReceiveOptions {
+  maxPrefetch?: number;
   visibilityTimeoutSec?: number;
   sleepSeconds?: number;
   sleep_seconds?: number;
@@ -84,7 +87,7 @@ export interface BunPgmqQueuePortOptions {
 
 export interface BunPgmqQueuePort {
   readonly queueName: string;
-  send(payload: unknown, delaySec?: number): Promise<string>;
+  send(payload: unknown, delaySec?: number, options?: { readonly jobKey?: string }): Promise<string>;
   sendBatch(payloads: readonly unknown[], delaySec?: number): Promise<string[]>;
   receive(options?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null>;
   receiveBatch(maxMessages: number, options?: BunPgmqReceiveOptions): Promise<BunPgmqMessage[]>;
@@ -114,6 +117,14 @@ function normalizePgmqMessageId(messageId: string | number): string {
     throw new TypeError("Invalid PGMQ message id: expected unsigned integer");
   }
   return normalized;
+}
+
+function requireReceipts(rows: readonly Record<string, unknown>[], count: number): string[] {
+  const ids = rows.map((row) => String(row["msg_id"]));
+  if (ids.length !== count || ids.some((id) => !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== count) {
+    throw new Error("PGMQ_SEND_UNCONFIRMED");
+  }
+  return ids;
 }
 
 function normalizePgmqSeconds(value: number | undefined, fallback: number, allowZero: boolean): number {
@@ -276,22 +287,21 @@ export function createBunPgmqQueuePort(
 
   return Object.freeze({
     queueName,
-    async send(payload: unknown, delaySec = 0): Promise<string> {
+    async send(payload: unknown, delaySec = 0, options?: { readonly jobKey?: string }): Promise<string> {
       const normalizedDelay = normalizePgmqSeconds(delaySec, 0, true);
       const serialized = JSON.stringify(payload ?? null);
       if (serialized === undefined) {
         throw new TypeError("PGMQ message payload must be JSON-serializable");
       }
-      const rows = await executor.unsafe<Record<string, unknown>[]>(PGMQ_SQL.send, [
-        queueName,
-        serialized,
-        normalizedDelay,
-      ]);
-      const msgId = rows[0]?.["msg_id"];
-      if (msgId === undefined || msgId === null) {
-        throw new Error("PGMQ send did not return msg_id");
+      const key = options?.jobKey;
+      if (key !== undefined && !/^[A-Za-z0-9_.:@/-]{1,200}$/.test(key)) {
+        throw new TypeError("Invalid PGMQ jobKey");
       }
-      return String(msgId);
+      const rows = await executor.unsafe<Record<string, unknown>[]>(
+        key === undefined ? PGMQ_SQL.send : PGMQ_SQL.sendIdempotent,
+        key === undefined ? [queueName, serialized, normalizedDelay] : [queueName, serialized, key, normalizedDelay],
+      );
+      return requireReceipts(rows, 1)[0]!;
     },
     async sendBatch(payloads: readonly unknown[], delaySec = 0): Promise<string[]> {
       if (!Array.isArray(payloads) || payloads.length === 0 || payloads.length > 10_000) {
@@ -310,7 +320,7 @@ export function createBunPgmqQueuePort(
         JSON.stringify(normalizedPayloads),
         normalizedDelay,
       ]);
-      return rows.map((row) => String(row["msg_id"]));
+      return requireReceipts(rows, payloads.length);
     },
     async receive(receiveOptions?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null> {
       const vtSec = normalizePgmqSeconds(
@@ -383,7 +393,8 @@ export function createBunPgmqQueuePort(
         0,
         true,
       );
-      await executor.unsafe<Record<string, unknown>[]>(PGMQ_SQL.setVt, [queueName, id, sleepSec]);
+      const rows = await executor.unsafe<Record<string, unknown>[]>(PGMQ_SQL.setVt, [queueName, id, sleepSec]);
+      if (rows.length !== 1 || String(rows[0]?.["msg_id"]) !== id) throw new Error("PGMQ_RELEASE_UNCONFIRMED");
     },
     async getSettings(): Promise<BunPgmqWorkerSettings> {
       return frozenSettings;
@@ -398,12 +409,18 @@ export interface MicroBatchPgmqProducerOptions {
   readonly flushIntervalMs?: number;
   /** Maximum messages per `send_batch` SQL call (defaults to `500`, `1..10000`). */
   readonly maxBatchSize?: number;
+  /** Includes the batch currently waiting on the database. */
+  readonly maxPending?: number;
+  /** UTF-8 JSON bytes, including in-flight sends. Defaults to 16 MiB. */
+  readonly maxPendingBytes?: number;
 }
 
 export interface MicroBatchPgmqProducerStats {
   readonly totalEnqueued: number;
   readonly totalBatchesFlushed: number;
   readonly pendingCount: number;
+  readonly pendingBytes: number;
+  readonly rejectedCount: number;
 }
 
 export interface MicroBatchPgmqProducer {
@@ -414,7 +431,8 @@ export interface MicroBatchPgmqProducer {
 }
 
 interface PendingMicroBatchItem {
-  readonly payload: unknown;
+  readonly encoded: string;
+  readonly bytes: number;
   readonly delaySec: number;
   readonly resolve: (msgId: string) => void;
   readonly reject: (error: unknown) => void;
@@ -432,6 +450,12 @@ export function createMicroBatchPgmqProducer(
 ): MicroBatchPgmqProducer {
   const flushIntervalMs = options.flushIntervalMs ?? 5;
   const maxBatchSize = options.maxBatchSize ?? 500;
+  const maxPending = options.maxPending ?? maxBatchSize * 4;
+  const maxPendingBytes = options.maxPendingBytes ?? 16 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxPending) || maxPending < 1 ||
+      !Number.isSafeInteger(maxPendingBytes) || maxPendingBytes < 1) {
+    throw new TypeError("MicroBatchPgmqProducer pending limits must be positive integers");
+  }
   if (!Number.isSafeInteger(flushIntervalMs) || flushIntervalMs < 1 || flushIntervalMs > 1_000) {
     throw new TypeError("MicroBatchPgmqProducer flushIntervalMs must be between 1 and 1000");
   }
@@ -441,7 +465,10 @@ export function createMicroBatchPgmqProducer(
 
   const queue: PendingMicroBatchItem[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let activeFlush: Promise<void> = Promise.resolve();
+  let activeFlush: Promise<void> | undefined;
+  let pendingCount = 0;
+  let pendingBytes = 0;
+  let rejectedCount = 0;
   let closed = false;
   let totalEnqueued = 0;
   let totalBatchesFlushed = 0;
@@ -453,48 +480,55 @@ export function createMicroBatchPgmqProducer(
     }
     while (queue.length > 0) {
       const leadDelay = queue[0]!.delaySec;
-      const chunk: PendingMicroBatchItem[] = [];
-      while (queue.length > 0 && chunk.length < maxBatchSize && queue[0]!.delaySec === leadDelay) {
-        chunk.push(queue.shift()!);
-      }
+      let size = 1;
+      while (size < maxBatchSize && queue[size]?.delaySec === leadDelay) size++;
+      const chunk = queue.splice(0, size);
       try {
         const ids = await target.sendBatch(
-          chunk.map((item) => item.payload),
+          chunk.map((item): unknown => JSON.parse(item.encoded)),
           leadDelay,
         );
-        totalBatchesFlushed += 1;
-        for (let idx = 0; idx < chunk.length; idx += 1) {
-          const id = ids[idx];
-          if (id === undefined) {
-            chunk[idx]!.reject(new Error("PGMQ sendBatch returned fewer receipts than payloads"));
-          } else {
-            chunk[idx]!.resolve(id);
-          }
+        if (ids.length !== chunk.length || ids.some((id) => !id) || new Set(ids).size !== ids.length) {
+          throw new Error("PGMQ_SEND_UNCONFIRMED");
         }
+        totalBatchesFlushed += 1;
+        chunk.forEach((item, idx) => item.resolve(ids[idx]!));
       } catch (err) {
         for (const item of chunk) {
           item.reject(err);
         }
+      } finally {
+        pendingCount -= chunk.length;
+        for (const item of chunk) pendingBytes -= item.bytes;
       }
     }
+    activeFlush = undefined;
   };
 
   const triggerFlush = (): Promise<void> => {
-    const run = activeFlush.then(() => drainPending());
-    activeFlush = run.catch(() => undefined);
-    return run;
+    return activeFlush ??= Promise.resolve().then(drainPending);
   };
 
   return Object.freeze({
-    enqueue(payload: unknown, delaySec = 0): Promise<string> {
+    async enqueue(payload: unknown, delaySec = 0): Promise<string> {
       if (closed) {
-        return Promise.reject(new Error("MICRO_BATCH_PGMQ_PRODUCER_CLOSED"));
+        throw new Error("MICRO_BATCH_PGMQ_PRODUCER_CLOSED");
       }
       const normalizedDelay = normalizePgmqSeconds(delaySec, 0, true);
+      const encoded = JSON.stringify(payload ?? null);
+      if (encoded === undefined) throw new TypeError("PGMQ message payload must be JSON-serializable");
+      const bytes = Buffer.byteLength(encoded);
+      if (pendingCount >= maxPending || bytes > maxPendingBytes - pendingBytes) {
+        rejectedCount++;
+        throw new Error("MICRO_BATCH_PGMQ_BACKPRESSURE");
+      }
+      pendingCount++;
+      pendingBytes += bytes;
       totalEnqueued += 1;
       return new Promise<string>((resolve, reject) => {
-        queue.push({ payload, delaySec: normalizedDelay, resolve, reject });
-        if (queue.length >= maxBatchSize) {
+        queue.push({ encoded, bytes, delaySec: normalizedDelay, resolve, reject });
+        if (activeFlush) return;
+        if (queue.length >= maxBatchSize || pendingCount === maxPending) {
           void triggerFlush();
         } else if (timer === undefined) {
           timer = setTimeout(() => {
@@ -511,7 +545,9 @@ export function createMicroBatchPgmqProducer(
       return {
         totalEnqueued,
         totalBatchesFlushed,
-        pendingCount: queue.length,
+        pendingCount,
+        pendingBytes,
+        rejectedCount,
       };
     },
     async close(): Promise<void> {
@@ -531,6 +567,8 @@ export interface FederatedPgmqCellConfig {
 }
 
 export interface FederatedPgmqSendOptions {
+  /** Pins single sends to one cell's durable receipt ledger. Takes precedence over partitionKey. */
+  readonly jobKey?: string;
   /**
    * Optional partition key (e.g. IoT `deviceId` or `tenantId`) hashed via FNV-1a
    * to keep related messages routed to the same healthy PG19 shard while
@@ -582,7 +620,7 @@ export interface FederatedPgmqQueuePort {
   sendBatch(
     payloads: readonly unknown[],
     delaySec?: number,
-    routing?: FederatedPgmqSendOptions,
+    routing?: Omit<FederatedPgmqSendOptions, "jobKey">,
   ): Promise<string[]>;
   receive(options?: BunPgmqReceiveOptions): Promise<FederatedPgmqMessage | null>;
   ack(messageId: string | number): Promise<boolean>;
@@ -623,6 +661,13 @@ function fnv1aHash32(input: string): number {
   return hash >>> 0;
 }
 
+// A disconnect or timeout may follow a successful COMMIT. Only retry errors
+// explicitly indicating that the connection was refused before execution.
+function refusedBeforeWrite(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error &&
+    (error.code === "ECONNREFUSED" || error.code === "57P03");
+}
+
 function parseCellMessageId(compositeId: string | number): { cellId: string; rawId: string } {
   const text = String(compositeId).trim();
   const sep = text.indexOf(":");
@@ -641,10 +686,9 @@ function parseCellMessageId(compositeId: string | number): { cellId: string; raw
 
 /**
  * Share-Nothing Federated PG19 Queue Pool (`[pg_cell_1, ..., pg_cell_N]`):
- * - Scales persistent queue throughput linearly across $N$ independent NVMe PG19 HA cells
- *   with zero cross-node locking (`FOR UPDATE SKIP LOCKED` remains 100% shard-local).
- * - Automatically quarantines degraded cells on write/read errors and fails writes over
- *   to the remaining $N-1$ healthy cells with zero producer downtime.
+ * - Independent cells keep `FOR UPDATE SKIP LOCKED` shard-local.
+ * - Keyed retries always use the same ledger on a fixed topology. Unkeyed writes
+ *   may fail over only when the connection was refused before execution.
  * - Fair-polls across shards using batched `pgmq.read(queue, vt, readBatchSize)` and routes
  *   `${cellId}:${msgId}` settlements back to the exact originating shard.
  */
@@ -703,6 +747,7 @@ export function createFederatedPgmqQueuePort(
     cellsById.set(id, state);
   }
 
+  const pinnedCells = [...cells].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   let writeCursor = 0;
   let readCursor = 0;
 
@@ -781,14 +826,18 @@ export function createFederatedPgmqQueuePort(
       delaySec = 0,
       routing?: FederatedPgmqSendOptions,
     ): Promise<string> {
-      const candidates = candidateWriteOrder(routing?.partitionKey);
+      const key = routing?.jobKey;
+      const candidates = key === undefined
+        ? candidateWriteOrder(routing?.partitionKey)
+        : [pinnedCells[fnv1aHash32(key) % pinnedCells.length]!];
       let lastError: unknown;
       for (const cell of candidates) {
         try {
-          const rawId = await cell.port.send(payload, delaySec);
+          const rawId = await cell.port.send(payload, delaySec, routing);
           markCellHealthy(cell);
           return `${cell.id}:${rawId}`;
         } catch (err) {
+          if (!refusedBeforeWrite(err)) throw err;
           lastError = err;
           quarantineCell(cell);
         }
@@ -798,8 +847,9 @@ export function createFederatedPgmqQueuePort(
     async sendBatch(
       payloads: readonly unknown[],
       delaySec = 0,
-      routing?: FederatedPgmqSendOptions,
+      routing?: Omit<FederatedPgmqSendOptions, "jobKey">,
     ): Promise<string[]> {
+      if (routing && "jobKey" in routing) throw new TypeError("jobKey requires a single send");
       const candidates = candidateWriteOrder(routing?.partitionKey);
       let lastError: unknown;
       for (const cell of candidates) {
@@ -808,6 +858,7 @@ export function createFederatedPgmqQueuePort(
           markCellHealthy(cell);
           return rawIds.map((id) => `${cell.id}:${id}`);
         } catch (err) {
+          if (!refusedBeforeWrite(err)) throw err;
           lastError = err;
           quarantineCell(cell);
         }
@@ -815,6 +866,10 @@ export function createFederatedPgmqQueuePort(
       throw lastError ?? new Error("All federated PGMQ cells failed during sendBatch()");
     },
     async receive(receiveOptions?: BunPgmqReceiveOptions): Promise<FederatedPgmqMessage | null> {
+      const prefetch = receiveOptions?.maxPrefetch ?? readBatchSize;
+      if (!Number.isSafeInteger(prefetch) || prefetch < 1 || prefetch > 1000) {
+        throw new TypeError("maxPrefetch must be between 1 and 1000");
+      }
       const vtSec = normalizePgmqSeconds(
         receiveOptions?.visibilityTimeoutSec ?? receiveOptions?.sleepSeconds ?? receiveOptions?.sleep_seconds,
         defaultVt,
@@ -837,10 +892,11 @@ export function createFederatedPgmqQueuePort(
         const cell = cells[(start + offset) % cells.length]!;
         if (cell.quarantinedUntilMs > Date.now()) continue;
         try {
-          const fetched = await cell.port.receiveBatch(readBatchSize, { visibilityTimeoutSec: vtSec });
-          markCellHealthy(cell);
-          if (fetched.length === 0) continue;
           const leaseExpiresAtMs = Date.now() + vtSec * 1_000;
+          const size = vtSec === 1 ? 1 : Math.min(readBatchSize, prefetch);
+          const fetched = await cell.port.receiveBatch(size, { visibilityTimeoutSec: vtSec });
+          markCellHealthy(cell);
+          if (fetched.length === 0 || leaseExpiresAtMs <= Date.now()) continue;
           const wrapped: FederatedPgmqMessage[] = fetched.map((msg) => ({
             ...msg,
             id: `${cell.id}:${msg.id}`,

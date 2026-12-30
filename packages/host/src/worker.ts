@@ -42,6 +42,8 @@ export interface WorkerQueueMessage {
 
 export interface WorkerQueueReceiveOptions {
   visibilityTimeoutSec?: number;
+  /** Upper bound on leased messages for ports that prefetch. */
+  maxPrefetch?: number;
   sleepSeconds?: number;
   sleep_seconds?: number;
 }
@@ -298,7 +300,9 @@ export function createQueueWorkerTransport<
   }
   const receiveOptions = options.receive === undefined ? undefined : { ...options.receive };
   const queue = options.queue as QueuePortWithRelease<TMessage, TReceipt>;
-  const messagesById = new Map<string, TMessage>();
+  // Application IDs can collide across tenants. Keep each decoded claim bound
+  // to its own opaque queue lease until the first settlement.
+  const messagesByClaim = new Map<TClaim, TMessage>();
   const throttle = createMinuteRateLimiter(options.governance?.rateLimitPerMinute);
   let policyPromise: Promise<GovernedQueueWorkerRetryPolicy> | undefined;
   const resolvePolicy = (): Promise<GovernedQueueWorkerRetryPolicy> => {
@@ -323,21 +327,34 @@ export function createQueueWorkerTransport<
       if (throttle) await throttle(signal);
       signal.throwIfAborted();
       const message = await options.queue.receive(receiveOptions);
-      signal.throwIfAborted();
       if (message === null) return null;
-      const claim = options.decodeClaim(message);
-      messagesById.set(String(options.messageId(claim)), message);
-      return claim;
+      if (signal.aborted) {
+        await queue.release?.(message.id, { sleepSeconds: 0 });
+        signal.throwIfAborted();
+      }
+      try {
+        const claim = options.decodeClaim(message);
+        if (messagesByClaim.has(claim)) throw new TypeError("Queue decoder must return a distinct claim");
+        messagesByClaim.set(claim, message);
+        return claim;
+      } catch (error) {
+        // A malformed payload cannot be retried through the job handler.
+        const receipt = await queue.fail(message.id, { error: workerFailureMessage(error), deadLetter: true });
+        if (receipt === false) throw new WorkerReceiptUnconfirmedError("fail", String(message.id));
+        throw error;
+      }
     },
-    ack: (claim) => {
-      const id = options.messageId(claim);
-      messagesById.delete(String(id));
-      return options.queue.ack(id);
+    ack: async (claim) => {
+      const id = messagesByClaim.get(claim)?.id ?? options.messageId(claim);
+      messagesByClaim.delete(claim);
+      const receipt = await options.queue.ack(id);
+      if (receipt === false) throw new WorkerReceiptUnconfirmedError("ack", String(id));
+      return receipt;
     },
     fail: async (claim, error) => {
-      const id = options.messageId(claim);
-      const sourceMessage = messagesById.get(String(id));
-      messagesById.delete(String(id));
+      const sourceMessage = messagesByClaim.get(claim);
+      const id = sourceMessage?.id ?? options.messageId(claim);
+      messagesByClaim.delete(claim);
       const policy = await resolvePolicy();
       const rawAttempt = typeof claim === "object" && claim !== null && "attempt" in claim
         ? (claim as { attempt?: unknown }).attempt
@@ -356,10 +373,11 @@ export function createQueueWorkerTransport<
           throw new TypeError("Queue worker retry requires queue release support");
         }
         const delaySeconds = retryDelaySeconds(policy, attempt);
-        await queue.release(id, {
+        const released = await queue.release(id, {
           sleepSeconds: delaySeconds,
           error: failure,
         });
+        if (released === false) throw new WorkerReceiptUnconfirmedError("fail", String(id));
         return {
           outcome: "retry",
           messageId: String(id),
@@ -369,10 +387,12 @@ export function createQueueWorkerTransport<
           error: failure,
         } satisfies QueueWorkerRetrySettlement;
       }
-      return options.queue.fail(id, {
+      const receipt = await options.queue.fail(id, {
         error: failure,
         deadLetter: policy.deadLetter ?? true,
       });
+      if (receipt === false) throw new WorkerReceiptUnconfirmedError("fail", String(id));
+      return receipt;
     },
   };
   return transport;
@@ -926,7 +946,11 @@ export async function createGovernedQueueWorker<
   }
   const transport = createQueueWorkerTransport<TMessage, TClaim, TReceipt>({
     queue: options.queue,
-    decodeClaim: options.decodeClaim,
+    decodeClaim(message) {
+      const claim = options.decodeClaim(message);
+      if (!options.mapClaim) safeClaim(claim as unknown as WorkerClaim);
+      return claim;
+    },
     messageId: options.messageId,
     receive: {
       ...(governance.visibilityTimeoutSec === undefined

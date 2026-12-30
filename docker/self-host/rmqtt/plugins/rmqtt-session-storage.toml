@@ -1,0 +1,3 @@
+storage.type = "sled"
+storage.sled.path = "/var/log/rmqtt/.cache/session/{node}"
+storage.sled.cache_capacity = "64MB"

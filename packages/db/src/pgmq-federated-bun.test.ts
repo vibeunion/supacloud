@@ -38,7 +38,7 @@ function createMockPgmqCellSql(cellLabel: string) {
     ): Promise<T> {
       sqlCallCount += 1;
       if (offline) {
-        throw new Error(`PG19 cell "${cellLabel}" is undergoing primary/standby switchover`);
+        throw Object.assign(new Error(`PG19 cell "${cellLabel}" refused connection`), { code: "ECONNREFUSED" });
       }
       if (text.startsWith("ALTER TABLE IF EXISTS")) {
         appliedDdls.push(text);

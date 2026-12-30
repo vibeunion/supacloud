@@ -9,12 +9,12 @@ server_workers = 4
 reuseaddr = true
 
 [plugins]
-dir = "/app/rmqtt/etc/plugins/"
+dir = "/app/rmqtt/rmqtt-plugins/"
 default_startups = [
   "rmqtt-retainer",
+  "rmqtt-session-storage",
   "rmqtt-auth-http",
   "rmqtt-acl",
-  "rmqtt-web-hook",
   "rmqtt-http-api"
 ]
 
@@ -27,10 +27,10 @@ workers = 8
 max_connections = 1024000
 max_handshaking_limit = 8192
 handshake_timeout = "30s"
-max_packet_size = "1m"
+max_packet_size = "1MB"
 backlog = 4096
 allow_anonymous = false
-max_inflight = 64
+max_inflight = 500
 max_mqueue_len = 2048
 
 [listener.ws.external]
@@ -38,5 +38,5 @@ addr = "0.0.0.0:8080"
 workers = 4
 max_connections = 256000
 handshake_timeout = "30s"
-max_packet_size = "1m"
+max_packet_size = "1MB"
 allow_anonymous = false

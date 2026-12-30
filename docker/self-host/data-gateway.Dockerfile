@@ -9,10 +9,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY crates ./crates
 
+FROM builder AS mqtt-builder
+RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
+      -p supacloud-data-gateway --features mqtt-ingress --bin supacloud-mqtt-ingress
+
+FROM builder AS gateway-builder
 RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
       -p supacloud-data-gateway --bin supacloud-data-gateway
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -23,7 +28,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /etc/supabase/pgredis-tenants \
     && chown bun:bun /etc/supabase/pgredis-tenants
 
-COPY --from=builder --chmod=0755 /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway
+FROM runtime AS mqtt-ingress
+COPY --from=mqtt-builder --chmod=0755 /app/crates/target/release/supacloud-mqtt-ingress /usr/local/bin/supacloud-mqtt-ingress
+USER bun
+CMD ["/usr/local/bin/supacloud-mqtt-ingress"]
+
+FROM runtime AS gateway
+COPY --from=gateway-builder --chmod=0755 /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway
 
 ENV DATA_GATEWAY_BIND_HOST=0.0.0.0 \
     DATA_GATEWAY_PORT=9112 \

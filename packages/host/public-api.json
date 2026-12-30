@@ -619,6 +619,11 @@
       "signature": "export declare function createEffectRuntimeFromLayer<Services>(layer: Layer.Layer<Services, never, never>): SupaCloudEffectRuntime;"
     },
     {
+      "name": "createFairTenantQueuePort",
+      "kind": "value",
+      "signature": "export declare function createFairTenantQueuePort(options: TenantQueueOptions): GovernedWorkerQueuePort<TenantQueueMessage>;"
+    },
+    {
       "name": "createGovernedQueueWorker",
       "kind": "value",
       "signature": "export declare function createGovernedQueueWorker<TMessage extends WorkerQueueMessage, TClaim, TReceipt>(options: GovernedQueueWorkerOptions<TMessage, TClaim, TReceipt>): Promise<GovernedQueueWorker<TClaim, TReceipt>>;"
@@ -1679,14 +1684,29 @@
       "signature": "export declare const t: any;"
     },
     {
+      "name": "TenantQueueBinding",
+      "kind": "type",
+      "signature": "export interface TenantQueueBinding {\n    readonly tenantId: string;\n    readonly queue: GovernedWorkerQueuePort;\n    readonly maxInFlight: number;\n    readonly weight?: number;\n    readonly rateLimitPerMinute?: number;\n    readonly burst?: number;\n}"
+    },
+    {
+      "name": "TenantQueueMessage",
+      "kind": "type",
+      "signature": "export interface TenantQueueMessage extends WorkerQueueMessage {\n    readonly id: string;\n    readonly tenantId: string;\n    readonly rawId: string | number;\n    readonly readCount?: number;\n    readonly read_ct?: number;\n}"
+    },
+    {
+      "name": "TenantQueueOptions",
+      "kind": "type",
+      "signature": "export interface TenantQueueOptions {\n    readonly tenants: readonly TenantQueueBinding[];\n    readonly maxInFlight: number;\n    readonly settings?: Omit<QueueWorkerSettingsLike, \"max_in_flight\" | \"rate_limit_per_minute\">;\n    readonly replica?: {\n        readonly index: number;\n        readonly count: number;\n    };\n}"
+    },
+    {
       "name": "TieredPublishableQueuePort",
       "kind": "type",
-      "signature": "export interface TieredPublishableQueuePort<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> extends GovernedWorkerQueuePort<TMessage, TReceipt> {\n    send?(payload: unknown, delaySec?: number): Promise<unknown>;\n    close?(): Promise<void> | void;\n}"
+      "signature": "export interface TieredPublishableQueuePort<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> extends GovernedWorkerQueuePort<TMessage, TReceipt> {\n    send?(payload: unknown, delaySec?: number, options?: {\n        readonly jobKey?: string;\n    }): Promise<unknown>;\n    close?(): Promise<void> | void;\n}"
     },
     {
       "name": "TieredQueuePort",
       "kind": "type",
-      "signature": "export interface TieredQueuePort extends GovernedWorkerQueuePort<TieredWorkerQueueMessage, unknown> {\n    activeDriver(): Promise<QueueDriverKind>;\n    send(payload: unknown, delaySec?: number): Promise<unknown>;\n    close(): Promise<void>;\n}"
+      "signature": "export interface TieredQueuePort extends GovernedWorkerQueuePort<TieredWorkerQueueMessage, unknown> {\n    activeDriver(): Promise<QueueDriverKind>;\n    send(payload: unknown, delaySec?: number, options?: {\n        readonly jobKey?: string;\n    }): Promise<unknown>;\n    close(): Promise<void>;\n}"
     },
     {
       "name": "TieredQueuePortOptions",
@@ -1811,7 +1831,7 @@
     {
       "name": "WorkerQueueReceiveOptions",
       "kind": "type",
-      "signature": "export interface WorkerQueueReceiveOptions {\n    visibilityTimeoutSec?: number;\n    sleepSeconds?: number;\n    sleep_seconds?: number;\n}"
+      "signature": "export interface WorkerQueueReceiveOptions {\n    visibilityTimeoutSec?: number;\n    maxPrefetch?: number;\n    sleepSeconds?: number;\n    sleep_seconds?: number;\n}"
     },
     {
       "name": "WorkerQueueReleaseOptions",

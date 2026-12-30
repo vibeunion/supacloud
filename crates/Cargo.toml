@@ -122,6 +122,7 @@ arc-swap = "1.7"
 dashmap = "6.1"
 smallvec = { version = "1.13", features = ["union", "const_generics"] }
 governor = { version = "0.8", default-features = false, features = ["std", "dashmap", "jitter"] }
+rumqttc = { version = "0.25.1", default-features = false }
 cap-std = "3.4"
 rustix = { version = "1.0", default-features = false, features = ["std", "fs", "process"] }
 sqlparser = { version = "0.55", default-features = false, features = ["std"] }

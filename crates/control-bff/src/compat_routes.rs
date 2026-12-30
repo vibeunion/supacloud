@@ -583,10 +583,6 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/internal/v1/rmqtt/acl",
             get(rmq::rmqtt_http_acl_handler).post(rmq::rmqtt_http_acl_handler),
         )
-        .route(
-            "/internal/v1/rmqtt/webhook",
-            post(rmq::rmqtt_webhook_ingress_handler),
-        )
         // System, monitor, platform settings, diagnostics, maintenance, offline packages
         .route("/v1/system/info", get(sap::get_system_info))
         .route("/v1/monitor/system", get(sap::get_monitor_system))
