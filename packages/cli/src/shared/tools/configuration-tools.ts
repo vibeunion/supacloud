@@ -9,10 +9,12 @@ import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
 import { findStoredCredential } from "../auth-store";
-import type { ResolvedContext } from "../context";
+import { findExternalEnvironmentProfile, type ResolvedContext } from "../context";
+import { isProxyConfigKey, redactProxyUrl } from "../transports/proxy";
 
 export interface ConfigurationToolOptions {
     cwd?: string;
+    env?: NodeJS.ProcessEnv;
     activeContext?: ResolvedContext;
 }
 
@@ -127,9 +129,18 @@ function derivedValues(values: Record<string, string>): Record<string, string> {
 
 function classify(name: string, value: string | undefined): "secret" | "platform" | "override" | "default" {
     if (SECRET_KEY.test(name)) return "secret";
-    if (PLATFORM_KEY.test(name)) return "platform";
+    if (PLATFORM_KEY.test(name) || isProxyConfigKey(name)) return "platform";
     if (value === undefined || value === "") return "default";
     return "override";
+}
+
+function displayConfigurationValue(name: string, kind: string, value: string | undefined): string | null {
+    if (kind === "secret") return value ? "********" : null;
+    if (value === undefined) return null;
+    if (isProxyConfigKey(name) && !/NO_PROXY$/i.test(name) && value) {
+        return redactProxyUrl(value) || "********";
+    }
+    return value;
 }
 
 function configurationEntries(
@@ -148,7 +159,7 @@ function configurationEntries(
                 ? "platform-default"
                 : (values[name] === undefined ? "absent" : (sources[name] ?? "profile")),
             configured: value !== undefined && value !== "",
-            value: kind === "secret" ? (value ? "********" : null) : (value ?? null),
+            value: displayConfigurationValue(name, kind, value),
         };
     });
 }
@@ -268,7 +279,10 @@ async function runConfiguration(args: Record<string, unknown>, options: Configur
     const configContext = contextFromConfig(config);
     const defaultEnv = typeof configContext.default_environment === "string" ? configContext.default_environment.trim() : "";
     const environment = options.activeContext?.environment || defaultEnv;
-    const namedProfilePath = environment ? join(root, `.env.supacloud.${environment}`) : "";
+    const worktreeProfilePath = environment ? join(root, `.env.supacloud.${environment}`) : "";
+    const namedProfilePath = worktreeProfilePath && existsSync(worktreeProfilePath)
+        ? worktreeProfilePath
+        : (environment && options.env ? (findExternalEnvironmentProfile(options.env, root, environment) ?? "") : "");
     const hasNamedProfile = Boolean(namedProfilePath && existsSync(namedProfilePath));
     const profileValues = hasNamedProfile
         ? parseEnvironment(await readFile(namedProfilePath, "utf8"))
@@ -355,14 +369,17 @@ export async function syncEnvironmentProfile(args: Record<string, unknown>, opti
         ? args.environment.trim()
         : options.activeContext?.environment;
     if (!environment) throw new Error("env sync requires --env <name>, default_environment in supacloud.json, or SUPACLOUD_ENV");
-    const profilePath = join(root, `.env.supacloud.${environment}`);
+    const worktreeProfilePath = join(root, `.env.supacloud.${environment}`);
+    const profilePath = existsSync(worktreeProfilePath)
+        ? worktreeProfilePath
+        : (options.env ? (findExternalEnvironmentProfile(options.env, root, environment) ?? worktreeProfilePath) : worktreeProfilePath);
     if (!existsSync(profilePath)) throw new Error(`Environment profile not found: ${profilePath}`);
     const values = parseEnvironment(await readFile(profilePath, "utf8"));
     const configPath = projectConfigPath(root);
     const config = await readJsonObject(configPath);
     const context = contextFromConfig(config);
     const environments = record(context.environments) ?? {};
-    const publicValues = Object.fromEntries(Object.entries(values).filter(([name]) => !SECRET_KEY.test(name) && !PLATFORM_KEY.test(name)));
+    const publicValues = Object.fromEntries(Object.entries(values).filter(([name]) => !SECRET_KEY.test(name) && !PLATFORM_KEY.test(name) && !isProxyConfigKey(name)));
     const secretNames = Object.keys(values).filter(name => SECRET_KEY.test(name));
     const nextEnvironment = {
         api_url: values.SUPACLOUD_API_URL ?? null,

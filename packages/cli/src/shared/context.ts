@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { findStoredCredential, type StoredCredentialProfile } from "./auth-store";
+import { findStoredCredential, resolveAuthConfigDir, type StoredCredentialProfile } from "./auth-store";
 import { normalizeEnvironmentName } from "./global-options";
 import { findProjectConfigFile, parseJsonc } from "./jsonc";
+import { isProxyConfigKey, resolveContextProxyConfig } from "./transports/proxy";
 
 export type ContextSourceKind =
     | "process_env"
@@ -45,6 +46,10 @@ export interface ResolvedContext {
     applicationConfigurationId: string;
     applicationManifestPath: string;
     insecureTls: boolean;
+    proxyUrl?: string;
+    httpsProxyUrl?: string;
+    httpProxyUrl?: string;
+    noProxy?: string;
 }
 
 interface ContextSource {
@@ -78,7 +83,7 @@ const CORE_CONTEXT_KEYS = [
 
 const PUBLIC_CONFIG_KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 const SECRET_CONFIG_KEY = /(?:PASSWORD|PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|AUTHORIZATION|COOKIE|SESSION|DATABASE_URL|CONNECTION_STRING|DSN)/i;
-const PLATFORM_CONFIG_KEY = /^(?:SUPACLOUD|SUPABASE)_(?:API|PROJECT|ENV|HOST|SSH|APPLICATION|SERVICE_ROLE|ACCESS|URL|READ_ONLY|TLS|ANON|PUBLISHABLE)/;
+const PLATFORM_CONFIG_KEY = /^(?:SUPACLOUD|SUPABASE)_(?:API|PROJECT|ENV|HOST|SSH|APPLICATION|SERVICE_ROLE|ACCESS|URL|READ_ONLY|TLS|ANON|PUBLISHABLE|PROXY|NO_PROXY)/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -110,7 +115,7 @@ function collectSafePublicVars(candidate: unknown): Record<string, string> {
     for (const [key, value] of Object.entries(candidate)) {
         if (typeof value !== "string") continue;
         if (!PUBLIC_CONFIG_KEY_PATTERN.test(key)) continue;
-        if (SECRET_CONFIG_KEY.test(key) || PLATFORM_CONFIG_KEY.test(key)) continue;
+        if (SECRET_CONFIG_KEY.test(key) || PLATFORM_CONFIG_KEY.test(key) || isProxyConfigKey(key)) continue;
         vars[key] = value;
     }
     return vars;
@@ -231,9 +236,75 @@ export function findProjectRoot(startDirectory: string, environmentName?: string
     }
 }
 
-function readEnvFile(path: string, required: boolean): Record<string, string> {
+export function expandEnvFilePath(
+    cwd: string,
+    envFile: string,
+    env: NodeJS.ProcessEnv = process.env,
+): string {
+    const trimmed = envFile.trim();
+    if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+        const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+        const suffix = trimmed.slice(1).replace(/^[/\\]+/, "");
+        return suffix ? resolve(home, suffix) : resolve(home);
+    }
+    return resolve(cwd, trimmed);
+}
+
+function unexpandedEnvFileHint(rawInput: string | undefined): string {
+    const trimmed = (rawInput ?? "").trim();
+    if (!trimmed) return "";
+    if (/^f["']?\{/i.test(trimmed)
+        || /\{HOME\}/i.test(trimmed)
+        || /\$\{?HOME\b/i.test(trimmed)
+        || /%USERPROFILE%/i.test(trimmed)) {
+        return ` (detected unexpanded path template '${trimmed}'; use "$HOME/..." in shell or place named profiles under ~/.config/supacloud/profiles/<project>/<env>.env and pass --env <env>)`;
+    }
+    return "";
+}
+
+export function projectProfileSlug(cwd: string): string | null {
+    const slug = basename(resolve(cwd));
+    return /^[A-Za-z0-9._-]+$/.test(slug) && slug !== "." && slug !== ".." ? slug : null;
+}
+
+export function findExternalEnvironmentProfile(
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    selector: string,
+): string | null {
+    const configDir = resolveAuthConfigDir(env);
+    if (!configDir) return null;
+    const environment = normalizeEnvironmentName(selector);
+    const slug = projectProfileSlug(cwd);
+    const candidates: string[] = [];
+    if (slug) {
+        const projectProfilesDir = join(configDir, "profiles", slug);
+        candidates.push(
+            join(projectProfilesDir, `${selector}.env`),
+            join(projectProfilesDir, `${environment}.env`),
+            join(projectProfilesDir, `.env.supacloud.${selector}`),
+            join(projectProfilesDir, `.env.supacloud.${environment}`),
+        );
+    }
+    const sharedProfilesDir = join(configDir, "profiles");
+    candidates.push(
+        join(sharedProfilesDir, `${selector}.env`),
+        join(sharedProfilesDir, `${environment}.env`),
+    );
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+        if (seen.has(candidate)) continue;
+        seen.add(candidate);
+        if (existsSync(candidate)) return candidate;
+    }
+    return null;
+}
+
+function readEnvFile(path: string, required: boolean, rawInput?: string): Record<string, string> {
     if (!existsSync(path)) {
-        if (required) throw new Error(`SupaCloud environment file not found: ${path}`);
+        if (required) {
+            throw new Error(`SupaCloud environment file not found: ${path}${unexpandedEnvFileHint(rawInput)}`);
+        }
         return {};
     }
     try {
@@ -359,9 +430,8 @@ function storedToEnv(profile: StoredCredentialProfile): Record<string, string> {
     };
 }
 
-function namedEnvironmentSource(cwd: string, selector: string): ContextSource {
+function namedEnvironmentSourceFromPath(path: string, selector: string): ContextSource {
     const environment = normalizeEnvironmentName(selector);
-    const path = resolve(cwd, `.env.supacloud.${selector}`);
     const values = readEnvFile(path, true);
     if (values.SUPACLOUD_ENV && normalizeEnvironmentName(values.SUPACLOUD_ENV) !== environment) {
         throw new Error(`SUPACLOUD_ENV in ${path} does not match selector ${selector}`);
@@ -369,9 +439,17 @@ function namedEnvironmentSource(cwd: string, selector: string): ContextSource {
     return { values, kind: "named_env_file", path, environment };
 }
 
-function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource {
-    const path = resolve(cwd, envFile);
-    const values = readEnvFile(path, true);
+function namedEnvironmentSource(cwd: string, selector: string): ContextSource {
+    return namedEnvironmentSourceFromPath(resolve(cwd, `.env.supacloud.${selector}`), selector);
+}
+
+function explicitEnvironmentSource(
+    cwd: string,
+    envFile: string,
+    env: NodeJS.ProcessEnv = process.env,
+): ContextSource {
+    const path = expandEnvFilePath(cwd, envFile, env);
+    const values = readEnvFile(path, true, envFile);
     if (!values.SUPACLOUD_ENV) throw new Error(`SUPACLOUD_ENV is required in ${path}`);
     return {
         values,
@@ -379,6 +457,29 @@ function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource 
         path,
         environment: normalizeEnvironmentName(values.SUPACLOUD_ENV),
     };
+}
+
+function mergeNamedSourceWithStoredCredentials(
+    source: ContextSource,
+    configValues: Record<string, string>,
+    environment: string,
+    env: NodeJS.ProcessEnv,
+): ContextSource {
+    const merged = { ...configValues, ...source.values };
+    if (!merged.SUPACLOUD_API_TOKEN?.trim()) {
+        const stored = findStoredCredential(env, {
+            environment,
+            apiUrl: merged.SUPACLOUD_API_URL,
+            projectRef: merged.SUPACLOUD_PROJECT_REF,
+        });
+        if (stored) {
+            return {
+                ...source,
+                values: { ...storedToEnv(stored.profile), ...merged, SUPACLOUD_API_TOKEN: stored.profile.apiToken },
+            };
+        }
+    }
+    return { ...source, values: merged };
 }
 
 function resolveSelectedEnvironment(
@@ -394,22 +495,22 @@ function resolveSelectedEnvironment(
     const hasConfigEnvironment = Boolean(projectConfig && Object.hasOwn(projectConfig.environments, environment));
 
     if (existsSync(filePath)) {
-        const source = namedEnvironmentSource(cwd, selector);
-        const merged = { ...configValues, ...source.values };
-        if (!merged.SUPACLOUD_API_TOKEN?.trim()) {
-            const stored = findStoredCredential(env, {
-                environment,
-                apiUrl: merged.SUPACLOUD_API_URL,
-                projectRef: merged.SUPACLOUD_PROJECT_REF,
-            });
-            if (stored) {
-                return {
-                    ...source,
-                    values: { ...storedToEnv(stored.profile), ...merged, SUPACLOUD_API_TOKEN: stored.profile.apiToken },
-                };
-            }
-        }
-        return { ...source, values: merged };
+        return mergeNamedSourceWithStoredCredentials(
+            namedEnvironmentSource(cwd, selector),
+            configValues,
+            environment,
+            env,
+        );
+    }
+
+    const externalPath = findExternalEnvironmentProfile(env, cwd, selector);
+    if (externalPath) {
+        return mergeNamedSourceWithStoredCredentials(
+            namedEnvironmentSourceFromPath(externalPath, selector),
+            configValues,
+            environment,
+            env,
+        );
     }
 
     if (hasConfigEnvironment && projectConfig) {
@@ -461,7 +562,7 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
     }
 
     if (selection.envFile) {
-        const source = explicitEnvironmentSource(cwd, selection.envFile);
+        const source = explicitEnvironmentSource(cwd, selection.envFile, env);
         return {
             ...source,
             values: { ...projectConfigValuesForEnvironment(projectConfig, source.environment), ...source.values },
@@ -533,7 +634,10 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
     if (projectConfig) {
         const defaultEnv = inferDefaultEnvironment(projectConfig);
         const configValues = projectConfigValuesForEnvironment(projectConfig, defaultEnv);
-        const namedPath = defaultEnv ? resolve(cwd, `.env.supacloud.${defaultEnv}`) : "";
+        const worktreeNamedPath = defaultEnv ? resolve(cwd, `.env.supacloud.${defaultEnv}`) : "";
+        const namedPath = worktreeNamedPath && existsSync(worktreeNamedPath)
+            ? worktreeNamedPath
+            : (defaultEnv ? (findExternalEnvironmentProfile(env, cwd, defaultEnv) ?? "") : "");
         const hasNamedFile = Boolean(namedPath && existsSync(namedPath));
         const fileValues = hasNamedFile ? readEnvFile(namedPath, false) : {};
         const targetApiUrl = fileValues.SUPACLOUD_API_URL || configValues.SUPACLOUD_API_URL;
@@ -609,6 +713,7 @@ export function resolveSupaCloudContext(
     const host = source.values.SUPACLOUD_HOST || hostFromUrl(core.apiUrl || core.supabaseUrl);
     const readOnly = env.SUPACLOUD_READ_ONLY === "true" || source.values.SUPACLOUD_READ_ONLY === "true";
     const insecureTls = parseInsecureTls(source.values);
+    const proxy = resolveContextProxyConfig(source.values, env);
 
     return {
         host,
@@ -634,5 +739,9 @@ export function resolveSupaCloudContext(
         applicationConfigurationId: source.values.SUPACLOUD_APPLICATION_CONFIGURATION_ID?.trim() || "",
         applicationManifestPath: source.values.SUPACLOUD_APPLICATION_MANIFEST_PATH?.trim() || "",
         insecureTls,
+        proxyUrl: proxy.proxyUrl,
+        httpsProxyUrl: proxy.httpsProxyUrl,
+        httpProxyUrl: proxy.httpProxyUrl,
+        noProxy: proxy.noProxy,
     };
 }

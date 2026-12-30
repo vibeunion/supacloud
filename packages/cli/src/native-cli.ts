@@ -2,6 +2,14 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+import {
+    expandEnvFilePath,
+    findExternalEnvironmentProfile,
+    findProjectRoot,
+} from "./shared/context";
+import { normalizeEnvironmentName } from "./shared/global-options";
+import { resolveContextProxyConfig } from "./shared/transports/proxy";
 
 const REMOTE_NATIVE_APP_ACTIONS = new Set([
     "status",
@@ -57,6 +65,7 @@ const TS_ONLY_COMMANDS = new Set([
     "dev",
     "onboard",
     "preview",
+    "ship",
     "config",
     "env",
     "permissions",
@@ -322,6 +331,126 @@ export function shouldPreferNativeProjectCli(
     return true;
 }
 
+function readProfileVarsForNativeForwarding(filePath: string): Record<string, string> {
+    try {
+        const parsed = parseEnv(readFileSync(filePath, "utf8"));
+        const out: Record<string, string> = {};
+        for (const [key, value] of Object.entries(parsed)) {
+            if (typeof value === "string") out[key] = value;
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Normalizes `--env-file` / `--env` before delegating to the native Rust CLI:
+ *
+ * 1. Fails closed (returns `null` so TS `resolveSupaCloudContext` emits an explicit error)
+ *    whenever `--env-file` points to a missing path (e.g. an unexpanded `f"{HOME}/..."` typo)
+ *    instead of letting an older native binary silently ignore the missing file.
+ * 2. Rewrites `--env <name>` to `--env-file <xdgProfile>` when the profile lives outside
+ *    the worktree under `~/.config/supacloud/profiles/...`.
+ * 3. Forwards `SUPACLOUD_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` declared inside
+ *    the selected profile file into the native child environment.
+ */
+export function prepareNativeCliInvocation(
+    args: readonly string[],
+    env: NodeJS.ProcessEnv = process.env,
+    cwd: string = process.cwd(),
+): { args: string[]; env: NodeJS.ProcessEnv } | null {
+    const rewrittenArgs: string[] = [];
+    const childEnv: NodeJS.ProcessEnv = {
+        ...env,
+        SUPACLOUD_FROM_TS_CLI: "1",
+    };
+    let profilePathToInspect: string | null = null;
+    let selectedEnvName: string | null = null;
+
+    for (let i = 0; i < args.length; i += 1) {
+        const token = args[i]!;
+        if (token === "--") {
+            rewrittenArgs.push(...args.slice(i));
+            break;
+        }
+        if (token === "--env-file") {
+            const rawValue = args[i + 1];
+            if (!rawValue) return null;
+            const resolvedPath = expandEnvFilePath(cwd, rawValue, env);
+            if (!existsSync(resolvedPath)) return null;
+            profilePathToInspect = resolvedPath;
+            rewrittenArgs.push("--env-file", resolvedPath);
+            i += 1;
+            continue;
+        }
+        if (token.startsWith("--env-file=")) {
+            const rawValue = token.slice("--env-file=".length);
+            if (!rawValue) return null;
+            const resolvedPath = expandEnvFilePath(cwd, rawValue, env);
+            if (!existsSync(resolvedPath)) return null;
+            profilePathToInspect = resolvedPath;
+            rewrittenArgs.push(`--env-file=${resolvedPath}`);
+            continue;
+        }
+        if (token === "--env" || token === "-e" || token.startsWith("--env=")) {
+            const isInline = token.startsWith("--env=");
+            const selector = isInline ? token.slice("--env=".length) : args[i + 1];
+            if (!selector) return null;
+            let normalized: string;
+            try {
+                normalized = normalizeEnvironmentName(selector);
+            } catch {
+                return null;
+            }
+            selectedEnvName = normalized;
+            const projectRoot = findProjectRoot(cwd, selector);
+            const worktreeProfile = resolve(projectRoot, `.env.supacloud.${selector}`);
+            if (existsSync(worktreeProfile)) {
+                profilePathToInspect = worktreeProfile;
+                if (isInline) rewrittenArgs.push(token);
+                else {
+                    rewrittenArgs.push(token, selector);
+                    i += 1;
+                }
+                continue;
+            }
+            const externalProfile = findExternalEnvironmentProfile(env, projectRoot, selector);
+            if (externalProfile) {
+                profilePathToInspect = externalProfile;
+                rewrittenArgs.push("--env-file", externalProfile);
+                if (!isInline) i += 1;
+                continue;
+            }
+            if (isInline) rewrittenArgs.push(token);
+            else {
+                rewrittenArgs.push(token, selector);
+                i += 1;
+            }
+            continue;
+        }
+        rewrittenArgs.push(token);
+    }
+
+    if (profilePathToInspect) {
+        const profileVars = readProfileVarsForNativeForwarding(profilePathToInspect);
+        if (selectedEnvName && !profileVars.SUPACLOUD_ENV && !childEnv.SUPACLOUD_ENV) {
+            childEnv.SUPACLOUD_ENV = selectedEnvName;
+        }
+        try {
+            const proxy = resolveContextProxyConfig(profileVars, env);
+            if (proxy.httpsProxyUrl) childEnv.HTTPS_PROXY = proxy.httpsProxyUrl;
+            if (proxy.httpProxyUrl) childEnv.HTTP_PROXY = proxy.httpProxyUrl;
+            if (proxy.noProxy) childEnv.NO_PROXY = proxy.noProxy;
+        } catch {
+            // Invalid proxy URL in profile: let TS CLI report the validation error cleanly.
+            return null;
+        }
+    }
+
+    return { args: rewrittenArgs, env: childEnv };
+}
+
 function findOnPath(name: string, env: NodeJS.ProcessEnv, selfFilePath: string): string | null {
     const pathVar = env.PATH;
     if (!pathVar) return null;
@@ -400,14 +529,15 @@ export function tryRunNativeProjectCli(
     if (!shouldPreferNativeProjectCli(env, args, cwd)) {
         return null;
     }
+    const prepared = prepareNativeCliInvocation(args, env, cwd);
+    if (!prepared) {
+        return null;
+    }
     const resolved = resolveNativeProjectCliBinary(env);
     if (!resolved) return null;
-    const outcome = spawnSync(resolved.binaryPath, [...resolved.prefixArgs, ...args], {
+    const outcome = spawnSync(resolved.binaryPath, [...resolved.prefixArgs, ...prepared.args], {
         stdio: "inherit",
-        env: {
-            ...env,
-            SUPACLOUD_FROM_TS_CLI: "1",
-        },
+        env: prepared.env,
     });
     return outcome.status ?? 1;
 }

@@ -732,4 +732,124 @@ describe("resolveSupaCloudContext", () => {
         }, workspace);
         expect(explicitApp.credentialScope).toBe("project_application");
     });
+
+    test("resolves external XDG named profile under ~/.config/supacloud/profiles/<project>/<env>.env without worktree .env files", () => {
+        const rootParent = temporaryWorkspace();
+        const projectDir = join(rootParent, "xigu-fa");
+        const configDir = temporaryWorkspace();
+        mkdirSync(projectDir, { recursive: true });
+        writeFileSync(join(projectDir, "supacloud.json"), JSON.stringify({
+            frontend: { name: "fa-web", root: "app/fa-web", outputDirectory: "dist" },
+        }) + "\n");
+
+        const profilesDir = join(configDir, "profiles", "xigu-fa");
+        mkdirSync(profilesDir, { recursive: true });
+        const stagingProfile = writeEnvironment(profilesDir, "staging.env", {
+            SUPACLOUD_ENV: "staging",
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "staging-xdg-token",
+            SUPACLOUD_PROJECT_REF: "stmiwixcxpdjuftnjxqu",
+            SUPACLOUD_PROXY: "http://127.0.0.1:18081",
+            SUPACLOUD_NO_PROXY: "127.0.0.1,localhost",
+        });
+
+        const context = resolveSupaCloudContext(
+            { SUPACLOUD_CONFIG_DIR: configDir },
+            projectDir,
+            { environmentName: "staging" },
+        );
+
+        expect(context).toMatchObject({
+            environment: "staging",
+            source: "named_env_file",
+            sourcePath: stagingProfile,
+            apiUrl: "https://studio.example.com",
+            apiToken: "staging-xdg-token",
+            projectRef: "stmiwixcxpdjuftnjxqu",
+            proxyUrl: "http://127.0.0.1:18081",
+            httpsProxyUrl: "http://127.0.0.1:18081",
+            httpProxyUrl: "http://127.0.0.1:18081",
+            noProxy: "127.0.0.1,localhost",
+        });
+
+        // Worktree .env.supacloud.<env> takes precedence when explicitly present
+        const worktreeProfile = writeEnvironment(projectDir, ".env.supacloud.staging", {
+            SUPACLOUD_ENV: "staging",
+            SUPACLOUD_API_URL: "https://management.example.com",
+            SUPACLOUD_API_TOKEN: "worktree-token",
+            SUPACLOUD_PROJECT_REF: "worktree-ref",
+        });
+        const overridden = resolveSupaCloudContext(
+            { SUPACLOUD_CONFIG_DIR: configDir },
+            projectDir,
+            { environmentName: "staging" },
+        );
+        expect(overridden.sourcePath).toBe(worktreeProfile);
+        expect(overridden.apiToken).toBe("worktree-token");
+    });
+
+    test("expands ~/ in --env-file and diagnoses unexpanded f-string or shell templates", () => {
+        const fakeHome = temporaryWorkspace();
+        const workspace = temporaryWorkspace();
+        const externalDir = join(fakeHome, ".config", "xigu-fa");
+        mkdirSync(externalDir, { recursive: true });
+        const envPath = writeEnvironment(externalDir, "fa.staging.env", {
+            SUPACLOUD_ENV: "staging",
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "tilde-token",
+            SUPACLOUD_PROJECT_REF: "stmiwixcxpdjuftnjxqu",
+            HTTPS_PROXY: "http://127.0.0.1:18081",
+        });
+
+        const resolved = resolveSupaCloudContext(
+            { HOME: fakeHome },
+            workspace,
+            { envFile: "~/.config/xigu-fa/fa.staging.env" },
+        );
+        expect(resolved).toMatchObject({
+            environment: "staging",
+            source: "explicit_env_file",
+            sourcePath: envPath,
+            apiToken: "tilde-token",
+            httpsProxyUrl: "http://127.0.0.1:18081",
+        });
+
+        expect(() => resolveSupaCloudContext(
+            { HOME: fakeHome },
+            workspace,
+            { envFile: 'f"{HOME}/.config/xigu-fa/fa.staging.env"' },
+        )).toThrow("detected unexpanded path template");
+    });
+
+    test("never treats proxy configuration keys in supacloud.json as public build variables", () => {
+        const workspace = temporaryWorkspace();
+        const proxyWithAuth = ["http://", "user:secret@", "127.0.0.1:18081"].join("");
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            vars: {
+                VITE_APP_TITLE: "FA",
+                HTTPS_PROXY: proxyWithAuth,
+                SUPACLOUD_PROXY: proxyWithAuth,
+            },
+            context: {
+                default_environment: "staging",
+                environments: {
+                    staging: {
+                        api_url: "https://studio.example.com",
+                        project_ref: "staging-ref",
+                        public: {
+                            HTTP_PROXY: proxyWithAuth,
+                            NO_PROXY: "127.0.0.1",
+                        },
+                    },
+                },
+            },
+        }) + "\n");
+
+        const context = resolveSupaCloudContext({ SUPACLOUD_API_TOKEN: "ci-token" }, workspace);
+        expect(context.environmentVariables.VITE_APP_TITLE).toBe("FA");
+        expect(context.environmentVariables.HTTPS_PROXY).toBeUndefined();
+        expect(context.environmentVariables.HTTP_PROXY).toBeUndefined();
+        expect(context.environmentVariables.SUPACLOUD_PROXY).toBeUndefined();
+        expect(context.environmentVariables.NO_PROXY).toBeUndefined();
+    });
 });

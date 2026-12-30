@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.164.0](https://github.com/vibeunion/supacloud/compare/cli-v0.163.1...cli-v0.164.0) (2026-12-30)
+
+
+### Features
+
+* **platform:** complete Waves 2-5 JIT credentials, host lockout, compiler LSP, CLI &lt;2kL split & VS Code quickfixes ([#3653](https://github.com/vibeunion/supacloud/issues/3653)) ([fc48915](https://github.com/vibeunion/supacloud/commit/fc48915df0620db2a0592d1f8fb29a1408ec5ecf))
+
 ## [0.163.1](https://github.com/vibeunion/supacloud/compare/cli-v0.163.0...cli-v0.163.1) (2026-12-30)
 
 
