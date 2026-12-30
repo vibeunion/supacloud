@@ -391,6 +391,44 @@ export { createFairTenantQueuePort } from "./tenant-queue.js";
 export type { TenantQueueBinding, TenantQueueMessage, TenantQueueOptions } from "./tenant-queue.js";
 
 export {
+  connectBunNatsWireClient,
+  createInMemoryNatsBroker,
+  createNatsJetStreamQueuePort,
+  createNatsRpcBus,
+  createNatsWireProtocolEngine,
+  NatsNoRespondersError,
+  NatsRequestTimeoutError,
+  NatsRpcRemoteError,
+  natsSubjectMatches,
+  parseJetStreamAckReplySubject,
+  parseNatsHeaderBlock,
+} from "./nats-bus.js";
+export type {
+  BunNatsConnectOptions,
+  NatsDuplexTransport,
+  NatsEventEnvelope,
+  NatsEventSubscribeOptions,
+  NatsHeaders,
+  NatsInboundMessage,
+  NatsJetStreamQueueMessage,
+  NatsJetStreamQueuePort,
+  NatsJetStreamQueuePortOptions,
+  NatsJetStreamSendOptions,
+  NatsPublishOptions,
+  NatsRequestOptions,
+  NatsRpcBus,
+  NatsRpcBusOptions,
+  NatsRpcCallOptions,
+  NatsRpcContext,
+  NatsRpcServeOptions,
+  NatsSubscribeOptions,
+  NatsSubscription,
+  NatsWireClient,
+  NatsWireProtocolEngine,
+  NatsWireProtocolOptions,
+} from "./nats-bus.js";
+
+export {
   computeJobBackoffMs,
   createInMemoryModelDatabase,
   createJobSlicePort,

@@ -154,6 +154,27 @@ services:
         bind:
           create_host_path: false
 
+  nats:
+    image: ${NATS_IMAGE:-nats:2.11-alpine}
+    restart: unless-stopped
+    profiles:
+      - nats
+      - hotbus
+    command:
+      - -c
+      - /etc/nats/nats-server.conf
+    ports:
+      - "${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - ./nats/nats-server.conf:/etc/nats/nats-server.conf:ro
+      - nats-data:/data/jetstream
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 4222 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   management-api:
     build:
       context: ../..
@@ -358,6 +379,7 @@ volumes:
   victorialogs-data:
   log-collector-state:
   rmqtt-data:
+  nats-data:
 
 networks:
   pgredis-database:

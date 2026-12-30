@@ -119,9 +119,12 @@ describe("Tiered PGMQ queues", () => {
     for (const driver of ["federated-pgmq", "federated_pgmq", "pgmq-federated"]) {
       expect(resolveQueueDriverFromEnv({ SUPACLOUD_QUEUE_DRIVER: driver })).toBe("federated-pgmq");
     }
+    for (const driver of ["nats", "nats-jetstream", "jetstream"]) {
+      expect(resolveQueueDriverFromEnv({ SUPACLOUD_QUEUE_DRIVER: driver })).toBe("nats");
+    }
     for (const driver of ["rabbitmq", "amqp", "unknown"]) {
       expect(() => resolveQueueDriverFromEnv({ SUPACLOUD_QUEUE_DRIVER: driver })).toThrow(
-        'expected "pgmq" or "federated-pgmq"',
+        'expected "pgmq", "federated-pgmq", or "nats"',
       );
     }
   });

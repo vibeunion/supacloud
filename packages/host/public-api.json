@@ -369,6 +369,11 @@
       "signature": "export interface BunNativeServer {\n    readonly url: string;\n    readonly port: number;\n    stop(closeActiveConnections?: boolean): Promise<void>;\n}"
     },
     {
+      "name": "BunNatsConnectOptions",
+      "kind": "type",
+      "signature": "export interface BunNatsConnectOptions extends NatsWireProtocolOptions {\n    readonly url?: string;\n    readonly connectTimeoutMs?: number;\n}"
+    },
+    {
       "name": "BunServerTimeoutLike",
       "kind": "type",
       "signature": "export interface BunServerTimeoutLike {\n    timeout?(request: Request, seconds: number): void;\n}"
@@ -569,6 +574,11 @@
       "signature": "export declare function computeJobBackoffMs(attempts: number, baseDelayMs?: number, maxDelayMs?: number): number;"
     },
     {
+      "name": "connectBunNatsWireClient",
+      "kind": "value",
+      "signature": "export declare function connectBunNatsWireClient(options?: BunNatsConnectOptions): Promise<NatsWireClient>;"
+    },
+    {
       "name": "createAiGatewayHookHandler",
       "kind": "value",
       "signature": "export declare function createAiGatewayHookHandler(handlers: AiGatewayHookHandlers, options?: {\n    prefix?: string;\n}): (req: Request) => Promise<Response>;"
@@ -637,6 +647,11 @@
       "name": "createInMemoryModelDatabase",
       "kind": "value",
       "signature": "export declare function createInMemoryModelDatabase(options?: InMemoryModelDatabaseOptions): ModelHostDatabaseFacade<ModelHostPrincipal>;"
+    },
+    {
+      "name": "createInMemoryNatsBroker",
+      "kind": "value",
+      "signature": "export declare function createInMemoryNatsBroker(): {\n    connect(): NatsWireClient;\n    inspectStream(name: string): {\n        readonly messageCount: number;\n        readonly subjects: readonly string[];\n    } | undefined;\n};"
     },
     {
       "name": "createJobSlicePort",
@@ -712,6 +727,21 @@
       "name": "createModuleCommandGovernance",
       "kind": "value",
       "signature": "export declare function createModuleCommandGovernance<Transaction = unknown>(options: ModuleCommandGovernanceOptions<Transaction>): ModuleCommandGovernanceHandle<Transaction>;"
+    },
+    {
+      "name": "createNatsJetStreamQueuePort",
+      "kind": "value",
+      "signature": "export declare function createNatsJetStreamQueuePort(options: NatsJetStreamQueuePortOptions): NatsJetStreamQueuePort;"
+    },
+    {
+      "name": "createNatsRpcBus",
+      "kind": "value",
+      "signature": "export declare function createNatsRpcBus(options: NatsRpcBusOptions): NatsRpcBus;"
+    },
+    {
+      "name": "createNatsWireProtocolEngine",
+      "kind": "value",
+      "signature": "export declare function createNatsWireProtocolEngine(duplex: NatsDuplexTransport, options?: NatsWireProtocolOptions): NatsWireProtocolEngine;"
     },
     {
       "name": "createOtlpHttpTelemetryObserver",
@@ -1434,6 +1464,131 @@
       "signature": "export type ModuleCommandTransactionRunner<Transaction> = <T>(run: (transaction: Transaction) => Promise<T>, invocation: CommandInvocation) => Promise<T>;"
     },
     {
+      "name": "NatsDuplexTransport",
+      "kind": "type",
+      "signature": "export interface NatsDuplexTransport {\n    write(chunk: Uint8Array): void;\n    end(): void;\n}"
+    },
+    {
+      "name": "NatsEventEnvelope",
+      "kind": "type",
+      "signature": "export interface NatsEventEnvelope<T = unknown> {\n    readonly topic: string;\n    readonly subject: string;\n    readonly data: T;\n    readonly headers: NatsHeaders;\n}"
+    },
+    {
+      "name": "NatsEventSubscribeOptions",
+      "kind": "type",
+      "signature": "export interface NatsEventSubscribeOptions {\n    readonly queueGroup?: string;\n}"
+    },
+    {
+      "name": "NatsHeaders",
+      "kind": "type",
+      "signature": "export type NatsHeaders = Readonly<Record<string, string>>;"
+    },
+    {
+      "name": "NatsInboundMessage",
+      "kind": "type",
+      "signature": "export interface NatsInboundMessage {\n    readonly subject: string;\n    readonly sid: string;\n    readonly replyTo?: string;\n    readonly payload: Uint8Array;\n    readonly headers?: NatsHeaders;\n    readonly statusCode?: number;\n    readonly statusText?: string;\n}"
+    },
+    {
+      "name": "NatsJetStreamQueueMessage",
+      "kind": "type",
+      "signature": "export interface NatsJetStreamQueueMessage extends WorkerQueueMessage {\n    readonly id: string;\n    readonly payload: unknown;\n    readonly subject: string;\n    readonly streamSequence?: number;\n    readonly readCount: number;\n    readonly read_ct: number;\n}"
+    },
+    {
+      "name": "NatsJetStreamQueuePort",
+      "kind": "type",
+      "signature": "export interface NatsJetStreamQueuePort extends GovernedWorkerQueuePort<NatsJetStreamQueueMessage, boolean> {\n    readonly streamName: string;\n    readonly consumerName: string;\n    readonly subject: string;\n    send(payload: unknown, delaySec?: number, options?: NatsJetStreamSendOptions): Promise<string>;\n    close(): Promise<void>;\n}"
+    },
+    {
+      "name": "NatsJetStreamQueuePortOptions",
+      "kind": "type",
+      "signature": "export interface NatsJetStreamQueuePortOptions {\n    readonly wire: NatsWireClient;\n    readonly queueName: string;\n    readonly tenantId?: string;\n    readonly streamName?: string;\n    readonly consumerName?: string;\n    readonly retention?: \"workqueue\" | \"limits\";\n    readonly defaultVisibilityTimeoutSec?: number;\n    readonly prefetchBatchSize?: number;\n    readonly ensureTopology?: boolean;\n    readonly doubleAck?: boolean;\n    readonly deadLetterSubject?: string | false;\n    readonly requestTimeoutMs?: number;\n    readonly settings?: QueueWorkerSettingsLike;\n}"
+    },
+    {
+      "name": "NatsJetStreamSendOptions",
+      "kind": "type",
+      "signature": "export interface NatsJetStreamSendOptions {\n    readonly jobKey?: string;\n    readonly headers?: NatsHeaders;\n}"
+    },
+    {
+      "name": "NatsNoRespondersError",
+      "kind": "both",
+      "signature": "export declare class NatsNoRespondersError extends Error {\n    readonly subject: string;\n    readonly code: \"NATS_NO_RESPONDERS\";\n    constructor(subject: string);\n}"
+    },
+    {
+      "name": "NatsPublishOptions",
+      "kind": "type",
+      "signature": "export interface NatsPublishOptions {\n    readonly replyTo?: string;\n    readonly headers?: NatsHeaders;\n}"
+    },
+    {
+      "name": "NatsRequestOptions",
+      "kind": "type",
+      "signature": "export interface NatsRequestOptions {\n    readonly timeoutMs?: number;\n    readonly headers?: NatsHeaders;\n    readonly allowStatusMessages?: boolean;\n}"
+    },
+    {
+      "name": "NatsRequestTimeoutError",
+      "kind": "both",
+      "signature": "export declare class NatsRequestTimeoutError extends Error {\n    readonly subject: string;\n    readonly timeoutMs: number;\n    readonly code: \"NATS_REQUEST_TIMEOUT\";\n    constructor(subject: string, timeoutMs: number);\n}"
+    },
+    {
+      "name": "NatsRpcBus",
+      "kind": "type",
+      "signature": "export interface NatsRpcBus {\n    call<TReq = unknown, TRes = unknown>(method: string, request: TReq, options?: NatsRpcCallOptions): Promise<TRes>;\n    serve<TReq = unknown, TRes = unknown>(method: string, handler: (request: TReq, context: NatsRpcContext) => TRes | Promise<TRes>, options?: NatsRpcServeOptions): NatsSubscription;\n    publishEvent<T = unknown>(topic: string, data: T, headers?: NatsHeaders): void;\n    subscribeEvents<T = unknown>(topicFilter: string, handler: (event: NatsEventEnvelope<T>) => void | Promise<void>, options?: NatsEventSubscribeOptions): NatsSubscription;\n}"
+    },
+    {
+      "name": "NatsRpcBusOptions",
+      "kind": "type",
+      "signature": "export interface NatsRpcBusOptions {\n    readonly wire: NatsWireClient;\n    readonly tenantId?: string;\n    readonly defaultTimeoutMs?: number;\n    readonly defaultQueueGroup?: string;\n}"
+    },
+    {
+      "name": "NatsRpcCallOptions",
+      "kind": "type",
+      "signature": "export interface NatsRpcCallOptions {\n    readonly timeoutMs?: number;\n    readonly headers?: NatsHeaders;\n}"
+    },
+    {
+      "name": "NatsRpcContext",
+      "kind": "type",
+      "signature": "export interface NatsRpcContext {\n    readonly method: string;\n    readonly subject: string;\n    readonly headers: NatsHeaders;\n}"
+    },
+    {
+      "name": "NatsRpcRemoteError",
+      "kind": "both",
+      "signature": "export declare class NatsRpcRemoteError extends Error {\n    readonly method: string;\n    readonly code: string;\n    constructor(method: string, code: string, message: string);\n}"
+    },
+    {
+      "name": "NatsRpcServeOptions",
+      "kind": "type",
+      "signature": "export interface NatsRpcServeOptions {\n    readonly queueGroup?: string;\n}"
+    },
+    {
+      "name": "natsSubjectMatches",
+      "kind": "value",
+      "signature": "export declare function natsSubjectMatches(filter: string, subject: string): boolean;"
+    },
+    {
+      "name": "NatsSubscribeOptions",
+      "kind": "type",
+      "signature": "export interface NatsSubscribeOptions {\n    readonly queueGroup?: string;\n    readonly maxMsgs?: number;\n}"
+    },
+    {
+      "name": "NatsSubscription",
+      "kind": "type",
+      "signature": "export interface NatsSubscription {\n    readonly sid: string;\n    unsubscribe(maxMsgs?: number): void;\n}"
+    },
+    {
+      "name": "NatsWireClient",
+      "kind": "type",
+      "signature": "export interface NatsWireClient {\n    publish(subject: string, payload?: Uint8Array | string, options?: NatsPublishOptions): void;\n    subscribe(subject: string, handler: (message: NatsInboundMessage) => void, options?: NatsSubscribeOptions): NatsSubscription;\n    request(subject: string, payload?: Uint8Array | string, options?: NatsRequestOptions): Promise<NatsInboundMessage>;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n}"
+    },
+    {
+      "name": "NatsWireProtocolEngine",
+      "kind": "type",
+      "signature": "export interface NatsWireProtocolEngine {\n    readonly client: NatsWireClient;\n    readonly ready: Promise<void>;\n    feed(chunk: Uint8Array): void;\n    notifyDisconnect(reason?: Error): void;\n}"
+    },
+    {
+      "name": "NatsWireProtocolOptions",
+      "kind": "type",
+      "signature": "export interface NatsWireProtocolOptions {\n    readonly user?: string;\n    readonly pass?: string;\n    readonly token?: string;\n    readonly name?: string;\n    readonly defaultRequestTimeoutMs?: number;\n    readonly onError?: (error: Error) => void;\n}"
+    },
+    {
       "name": "normalizeRouterPath",
       "kind": "value",
       "signature": "export declare function normalizeRouterPath(path: string): string;"
@@ -1454,6 +1609,11 @@
       "signature": "export declare function parseCookieHeader(header: string | null): Record<string, string>;"
     },
     {
+      "name": "parseJetStreamAckReplySubject",
+      "kind": "value",
+      "signature": "export declare function parseJetStreamAckReplySubject(replyTo: string): ParsedJetStreamAckMeta;"
+    },
+    {
       "name": "parseLowercaseHeaders",
       "kind": "value",
       "signature": "export declare function parseLowercaseHeaders(headers: Headers): Record<string, string>;"
@@ -1462,6 +1622,11 @@
       "name": "parseNativeRouteSegments",
       "kind": "value",
       "signature": "export declare function parseNativeRouteSegments(path: string, onInvalidWildcard?: (routePath: string) => Error): {\n    readonly segments: readonly BunNativeCompiledPatternSegment[];\n    readonly isBunServeNativePath: boolean;\n};"
+    },
+    {
+      "name": "parseNatsHeaderBlock",
+      "kind": "value",
+      "signature": "export declare function parseNatsHeaderBlock(block: Uint8Array): {\n    statusCode?: number;\n    statusText?: string;\n    headers: Record<string, string>;\n};"
     },
     {
       "name": "PenaltyLockoutPolicyOptions",
@@ -1491,7 +1656,7 @@
     {
       "name": "QueueDriverKind",
       "kind": "type",
-      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\";"
+      "signature": "export type QueueDriverKind = \"pgmq\" | \"federated-pgmq\" | \"nats\";"
     },
     {
       "name": "QueueWorkerGovernance",
@@ -1711,7 +1876,7 @@
     {
       "name": "TieredQueuePortOptions",
       "kind": "type",
-      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
+      "signature": "export interface TieredQueuePortOptions {\n    readonly driver?: QueueDriverKind | (() => QueueDriverKind | Promise<QueueDriverKind>);\n    readonly pgmq?: TieredQueuePortSource;\n    readonly federatedPgmq?: TieredQueuePortSource;\n    readonly nats?: TieredQueuePortSource;\n    readonly drainFallbackOnCutover?: boolean;\n    readonly fallbackDrainIdleCheckMs?: number;\n}"
     },
     {
       "name": "TieredQueuePortSource",

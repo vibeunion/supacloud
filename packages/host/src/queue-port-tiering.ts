@@ -7,7 +7,7 @@ import type {
   WorkerQueueReleaseOptions,
 } from "./worker.js";
 
-export type QueueDriverKind = "pgmq" | "federated-pgmq";
+export type QueueDriverKind = "pgmq" | "federated-pgmq" | "nats";
 
 /**
  * Resolves the active queue backend driver from environment variables
@@ -25,8 +25,11 @@ export function resolveQueueDriverFromEnv(
   if (raw === "federated-pgmq" || raw === "federated_pgmq" || raw === "pgmq-federated") {
     return "federated-pgmq";
   }
+  if (raw === "nats" || raw === "nats-jetstream" || raw === "jetstream") {
+    return "nats";
+  }
   throw new TypeError(
-    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq" or "federated-pgmq"`,
+    `Invalid ${envKey} value "${source[envKey]}": expected "pgmq", "federated-pgmq", or "nats"`,
   );
 }
 
@@ -67,6 +70,8 @@ export interface TieredQueuePortOptions {
   readonly pgmq?: TieredQueuePortSource;
   /** Share-Nothing Multi-Cell Federated PostgreSQL 19 PGMQ queue pool (or lazy factory). */
   readonly federatedPgmq?: TieredQueuePortSource;
+  /** NATS JetStream high-concurrency peak-shaving & multi-consumer work queue port (or lazy factory). */
+  readonly nats?: TieredQueuePortSource;
   /**
    * When `true` (the default) and the active driver cuts over from `"pgmq"` to
    * `"federated-pgmq"`, `receive()` continues draining any residual
@@ -107,7 +112,7 @@ function extractAttemptFromRawMessage(message: WorkerQueueMessage): number | und
     : undefined;
 }
 
-const DRIVER_PREFIXES: readonly QueueDriverKind[] = ["federated-pgmq", "pgmq"];
+const DRIVER_PREFIXES: readonly QueueDriverKind[] = ["federated-pgmq", "nats", "pgmq"];
 
 function parsePrefixedMessageId(
   compositeId: string | number,
@@ -131,10 +136,10 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
   if (
     !options ||
     typeof options !== "object" ||
-    (!options.pgmq && !options.federatedPgmq)
+    (!options.pgmq && !options.federatedPgmq && !options.nats)
   ) {
     throw new TypeError(
-      "createTieredQueuePort requires pgmq or federatedPgmq",
+      "createTieredQueuePort requires pgmq, federatedPgmq, or nats",
     );
   }
   const idleCheckMs = options.fallbackDrainIdleCheckMs ?? 5_000;
@@ -152,16 +157,16 @@ export function createTieredQueuePort(options: TieredQueuePortOptions): TieredQu
     const raw = typeof options.driver === "function"
       ? await options.driver()
       : options.driver ?? resolveQueueDriverFromEnv();
-    if (raw !== "pgmq" && raw !== "federated-pgmq") {
+    if (raw !== "pgmq" && raw !== "federated-pgmq" && raw !== "nats") {
       throw new TypeError(
-        `Invalid queue driver "${String(raw)}": expected "pgmq" or "federated-pgmq"`,
+        `Invalid queue driver "${String(raw)}": expected "pgmq", "federated-pgmq", or "nats"`,
       );
     }
     return raw;
   };
 
   const getPort = async (driver: QueueDriverKind): Promise<TieredPublishableQueuePort> => {
-    const source = driver === "pgmq" ? options.pgmq : options.federatedPgmq;
+    const source = driver === "pgmq" ? options.pgmq : driver === "federated-pgmq" ? options.federatedPgmq : options.nats;
     if (!source) {
       throw new Error(
         `TIERED_QUEUE_DRIVER_UNCONFIGURED: active driver is "${driver}" but its port was not provided`,
