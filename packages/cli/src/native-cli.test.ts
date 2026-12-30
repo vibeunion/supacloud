@@ -117,9 +117,7 @@ describe("native-cli one-way Rust/TS boundary", () => {
         const dir = mkdtempSync(join(tmpdir(), "supacloud-native-cli-bin-"));
         try {
             const bunShim = join(dir, "supacloud-cli");
-            writeFileSync(bunShim, "#!/usr/bin/env bun
-console.log('shim');
-");
+            writeFileSync(bunShim, "#!/usr/bin/env bun\nconsole.log('shim');\n");
             chmodSync(bunShim, 0o755);
 
             expect(
