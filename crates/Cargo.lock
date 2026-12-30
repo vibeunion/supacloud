@@ -9268,6 +9268,7 @@ dependencies = [
  "axum",
  "backon",
  "base64 0.23.1",
+ "bytes",
  "dashmap 6.2.1",
  "deadpool-postgres",
  "futures-util",
@@ -9292,6 +9293,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite 0.28.0",
+ "tokio-util",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -9354,6 +9356,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]

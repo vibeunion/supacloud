@@ -188,6 +188,10 @@ impl SnapshotRegistry {
         Arc::clone(&self.active.load().raw)
     }
 
+    pub fn snapshot_path(&self) -> std::path::PathBuf {
+        self.store.snapshot_path()
+    }
+
     pub fn reload_from_disk(&self) -> Result<u64, String> {
         let loaded = self
             .store

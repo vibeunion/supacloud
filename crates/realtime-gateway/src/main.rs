@@ -37,6 +37,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let hub = ChannelHub::new();
+    let mesh_cancel = tokio_util::sync::CancellationToken::new();
+    if let Some((mesh, mesh_bind_addr)) =
+        supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("realtime-gateway")
+    {
+        hub.attach_cluster_mesh(mesh.clone());
+        let mesh_listener = tokio::net::TcpListener::bind(&mesh_bind_addr).await?;
+        info!(
+            node_id = %mesh.node_id(),
+            bind = %mesh_bind_addr,
+            advertise = %mesh.advertise_addr(),
+            "Realtime Gateway cluster peer mesh enabled"
+        );
+        tokio::spawn(
+            mesh.clone()
+                .serve_tcp_listener(mesh_listener, mesh_cancel.clone()),
+        );
+        if let Some(cluster_db_url) = env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+            .or_else(|_| env::var("META_DATABASE_URL"))
+            .or_else(|_| env::var("DATABASE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Ok(write_pool) =
+                supacloud_runtime_core::pg_pool::build_pg_pool(&cluster_db_url, 2)
+            {
+                let read_pool = env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok());
+                let discovery = std::sync::Arc::new(
+                    supacloud_runtime_core::cluster_mesh::PostgresClusterDiscovery::new(
+                        write_pool, read_pool, 15_000,
+                    ),
+                );
+                mesh.spawn_discovery_loop(
+                    discovery,
+                    std::time::Duration::from_secs(3),
+                    mesh_cancel.clone(),
+                );
+            }
+        }
+    }
     let registry = TenantRegistry::new(global_jwt_secret);
 
     let crdt_hub = CrdtRoomHub::with_tenant_registry(registry.clone());
@@ -77,6 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    mesh_cancel.cancel();
     crdt_retention_worker.shutdown().await;
     shape_retention_worker.shutdown().await;
     crdt_hub_shutdown.flush_all().await;

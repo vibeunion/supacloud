@@ -6,10 +6,14 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[derive(Clone)]
 struct MemKvItem {
     raw: Bytes,
     expires_at_ms: Option<u64>,
 }
+
+#[derive(Clone, Default)]
+pub struct SharedMemKvStore(Arc<Mutex<HashMap<String, MemKvItem>>>);
 
 struct MemCounterItem {
     value: i64,
@@ -28,27 +32,56 @@ struct MemBucketItem {
 
 pub struct InMemoryTenantBackend {
     l1: Arc<TenantL1Cache>,
-    kv: Mutex<HashMap<String, MemKvItem>>,
+    kv: SharedMemKvStore,
     counters: Mutex<HashMap<String, MemCounterItem>>,
     fixed: Mutex<HashMap<(String, i64), MemFixedItem>>,
     sliding: Mutex<HashMap<(String, i64), MemFixedItem>>,
     buckets: Mutex<HashMap<String, MemBucketItem>>,
+    cluster_hook: parking_lot::RwLock<Option<backend_port::ClusterInvalidationHook>>,
 }
 
 impl InMemoryTenantBackend {
     pub fn new(l1_opts: TenantL1Options) -> Arc<Self> {
+        Self::with_shared_store(l1_opts, SharedMemKvStore::default())
+    }
+
+    pub fn with_shared_store(l1_opts: TenantL1Options, kv: SharedMemKvStore) -> Arc<Self> {
         Arc::new(Self {
             l1: Arc::new(TenantL1Cache::new(l1_opts, false)),
-            kv: Mutex::new(HashMap::new()),
+            kv,
             counters: Mutex::new(HashMap::new()),
             fixed: Mutex::new(HashMap::new()),
             sliding: Mutex::new(HashMap::new()),
             buckets: Mutex::new(HashMap::new()),
+            cluster_hook: parking_lot::RwLock::new(None),
         })
     }
 
     pub fn l1(&self) -> &Arc<TenantL1Cache> {
         &self.l1
+    }
+
+    fn emit_cluster_invalidation(&self, op: &str, key: Option<&str>) {
+        let guard = self.cluster_hook.read();
+        let Some(ref hook) = *guard else {
+            return;
+        };
+        let payload = match key {
+            Some(k) => serde_json::json!({
+                "namespace": PGREDIS_NAMESPACE,
+                "senderId": self.l1.instance_id(),
+                "op": op,
+                "key": k,
+            })
+            .to_string(),
+            None => serde_json::json!({
+                "namespace": PGREDIS_NAMESPACE,
+                "senderId": self.l1.instance_id(),
+                "op": op,
+            })
+            .to_string(),
+        };
+        hook(&payload);
     }
 }
 
@@ -59,7 +92,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
             match self.l1.get(key, now) {
                 L1Lookup::Hit(val) => Ok(val),
                 L1Lookup::Miss { generation } => {
-                    let mut g = self.kv.lock();
+                    let mut g = self.kv.0.lock();
                     if g.get(key)
                         .is_some_and(|it| it.expires_at_ms.is_some_and(|exp| exp <= now))
                     {
@@ -100,7 +133,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
         Box::pin(async move {
             let now = current_epoch_ms();
             let exp = ttl_ms.map(|t| now.saturating_add(t));
-            self.kv.lock().insert(
+            self.kv.0.lock().insert(
                 key.to_owned(),
                 MemKvItem {
                     raw: raw_json.clone(),
@@ -108,6 +141,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
                 },
             );
             self.l1.put(key, raw_json, exp, now, None);
+            self.emit_cluster_invalidation("set", Some(key));
             Ok(true)
         })
     }
@@ -127,8 +161,9 @@ impl TenantBackendPort for InMemoryTenantBackend {
 
     fn kv_delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool, PgredisError>> {
         Box::pin(async move {
-            let existed = self.kv.lock().remove(key).is_some();
+            let existed = self.kv.0.lock().remove(key).is_some();
             self.l1.invalidate(key);
+            self.emit_cluster_invalidation("delete", Some(key));
             Ok(existed)
         })
     }
@@ -136,7 +171,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
     fn kv_ttl<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<i64>, PgredisError>> {
         Box::pin(async move {
             let now = current_epoch_ms();
-            let mut g = self.kv.lock();
+            let mut g = self.kv.0.lock();
             if g.get(key)
                 .is_some_and(|it| it.expires_at_ms.is_some_and(|exp| exp <= now))
             {
@@ -156,7 +191,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
         Box::pin(async move {
             let now = current_epoch_ms();
             let prev = {
-                let mut g = self.kv.lock();
+                let mut g = self.kv.0.lock();
                 let old = g.remove(key).and_then(|it| {
                     if it.expires_at_ms.is_some_and(|exp| exp <= now) {
                         None
@@ -174,6 +209,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
                 old
             };
             self.l1.put(key, raw_json, None, now, None);
+            self.emit_cluster_invalidation("set", Some(key));
             Ok(prev)
         })
     }
@@ -181,7 +217,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
     fn kv_getdel<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Bytes>, PgredisError>> {
         Box::pin(async move {
             let now = current_epoch_ms();
-            let old = self.kv.lock().remove(key).and_then(|it| {
+            let old = self.kv.0.lock().remove(key).and_then(|it| {
                 if it.expires_at_ms.is_some_and(|exp| exp <= now) {
                     None
                 } else {
@@ -189,16 +225,18 @@ impl TenantBackendPort for InMemoryTenantBackend {
                 }
             });
             self.l1.invalidate(key);
+            self.emit_cluster_invalidation("delete", Some(key));
             Ok(old)
         })
     }
 
     fn kv_flush(&self) -> BoxFuture<'_, Result<usize, PgredisError>> {
         Box::pin(async move {
-            let mut g = self.kv.lock();
+            let mut g = self.kv.0.lock();
             let n = g.len();
             g.clear();
             self.l1.invalidate_all();
+            self.emit_cluster_invalidation("clearNamespace", None);
             Ok(n)
         })
     }
@@ -206,7 +244,7 @@ impl TenantBackendPort for InMemoryTenantBackend {
     fn cleanup_expired(&self, _limit: i64) -> BoxFuture<'_, Result<usize, PgredisError>> {
         Box::pin(async move {
             let now = current_epoch_ms();
-            let mut g = self.kv.lock();
+            let mut g = self.kv.0.lock();
             let before = g.len();
             g.retain(|_, v| v.expires_at_ms.is_none_or(|exp| exp > now));
             Ok(before.saturating_sub(g.len()))
@@ -550,6 +588,14 @@ impl TenantBackendPort for InMemoryTenantBackend {
 
     fn rl_counter_delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool, PgredisError>> {
         Box::pin(async move { Ok(self.counters.lock().remove(key).is_some()) })
+    }
+
+    fn apply_invalidation_payload(&self, payload: &str) -> bool {
+        self.l1.handle_notification(payload)
+    }
+
+    fn set_cluster_invalidation_hook(&self, hook: backend_port::ClusterInvalidationHook) {
+        *self.cluster_hook.write() = Some(hook);
     }
 
     fn shutdown(&self) {}

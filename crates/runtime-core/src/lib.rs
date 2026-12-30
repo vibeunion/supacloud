@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod cluster_cas;
+pub mod cluster_mesh;
 pub mod edge_guard;
 pub mod jwt;
 pub mod lifecycle;

@@ -31,6 +31,8 @@ pub struct TokenBucketResult {
     pub retry_after_ms: i64,
 }
 
+pub type ClusterInvalidationHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 pub trait TenantBackendPort: Send + Sync {
     fn kv_get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Bytes>, PgredisError>>;
     fn kv_mget<'a>(
@@ -177,6 +179,12 @@ pub trait TenantBackendPort: Send + Sync {
     ) -> BoxFuture<'a, Option<Result<IdempotencyFailResult, LockError>>> {
         Box::pin(async move { None })
     }
+
+    fn apply_invalidation_payload(&self, _payload: &str) -> bool {
+        false
+    }
+
+    fn set_cluster_invalidation_hook(&self, _hook: ClusterInvalidationHook) {}
 
     fn shutdown(&self);
 }

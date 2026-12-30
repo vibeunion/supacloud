@@ -222,6 +222,17 @@ pub(super) async fn read_config_response<S: AuthBrokerState>(
 const REPLAY_CLEANUP_TTL_SECONDS: u64 = 600;
 const MAX_REPLAY_CACHE_ENTRIES: usize = 16_384;
 
+const ENSURE_WEBHOOK_REPLAY_GUARDS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS public.supacloud_webhook_replay_guards (
+    project_ref TEXT NOT NULL,
+    webhook_id TEXT NOT NULL,
+    expires_at_secs BIGINT NOT NULL,
+    PRIMARY KEY (project_ref, webhook_id)
+);
+CREATE INDEX IF NOT EXISTS idx_supacloud_webhook_replay_guards_exp
+    ON public.supacloud_webhook_replay_guards (expires_at_secs);
+";
+
 pub(super) async fn consume_webhook_id<S: AuthBrokerState>(
     state: &S,
     project_ref: &str,
@@ -231,6 +242,40 @@ pub(super) async fn consume_webhook_id<S: AuthBrokerState>(
         return false;
     }
     let now = now_secs().max(0) as u64;
+    if let Some(pool) = state.meta_pool() {
+        if let Ok(client) = pool.inner().get().await {
+            if client
+                .batch_execute(ENSURE_WEBHOOK_REPLAY_GUARDS_SQL)
+                .await
+                .is_ok()
+            {
+                let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+                let exp_i64 = i64::try_from(now.saturating_add(REPLAY_CLEANUP_TTL_SECONDS))
+                    .unwrap_or(i64::MAX);
+                let _ = client
+                    .execute(
+                        "DELETE FROM public.supacloud_webhook_replay_guards
+                         WHERE expires_at_secs <= $1",
+                        &[&now_i64],
+                    )
+                    .await;
+                if let Ok(inserted) = client
+                    .execute(
+                        "INSERT INTO public.supacloud_webhook_replay_guards
+                            (project_ref, webhook_id, expires_at_secs)
+                         VALUES ($1, $2, $3)
+                         ON CONFLICT (project_ref, webhook_id) DO UPDATE
+                         SET expires_at_secs = EXCLUDED.expires_at_secs
+                         WHERE public.supacloud_webhook_replay_guards.expires_at_secs <= $4",
+                        &[&project_ref, &webhook_id, &exp_i64, &now_i64],
+                    )
+                    .await
+                {
+                    return inserted > 0;
+                }
+            }
+        }
+    }
     state.with_sms_hook_replays(|replays| {
         replays.retain(|_, seen| now.saturating_sub(*seen) <= REPLAY_CLEANUP_TTL_SECONDS);
         let key = (project_ref.to_owned(), webhook_id.to_owned());
@@ -256,6 +301,17 @@ pub(super) async fn release_webhook_id<S: AuthBrokerState>(
     project_ref: &str,
     webhook_id: &str,
 ) {
+    if let Some(pool) = state.meta_pool() {
+        if let Ok(client) = pool.inner().get().await {
+            let _ = client
+                .execute(
+                    "DELETE FROM public.supacloud_webhook_replay_guards
+                     WHERE project_ref = $1 AND webhook_id = $2",
+                    &[&project_ref, &webhook_id],
+                )
+                .await;
+        }
+    }
     state.with_sms_hook_replays(|replays| {
         replays.remove(&(project_ref.to_owned(), webhook_id.to_owned()));
     });

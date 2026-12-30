@@ -1,0 +1,929 @@
+//! Embedded Safe-Rust Peer Mesh & PostgreSQL 19 Node Discovery.
+//!
+//! Enables zero-middleware dual-mode operation across SupaCloud Rust daemons
+//! (`data-gateway`, `realtime-gateway`, `control-bff`):
+//! - **Single-Node Mode (`peer_count == 0`)**: `PeerMeshNode::broadcast` short-circuits
+//!   in `O(1)` via a single atomic load with zero serialization, zero HMAC hashing,
+//!   and zero heap allocations.
+//! - **Distributed Cluster Mode (`peer_count >= 1`)**: Nodes discover each other via
+//!   PostgreSQL (`public.supacloud_cluster_nodes`, supporting primary writes + read-replica
+//!   reads) and maintain direct 1-hop Tokio TCP streams authenticated per-frame with
+//!   `ring::hmac` (`HMAC-SHA256`) and bounded clock-skew replay protection.
+
+use bytes::{BufMut, Bytes, BytesMut};
+use dashmap::DashMap;
+use deadpool_postgres::Pool;
+use parking_lot::RwLock;
+use ring::hmac;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::security::system_time_to_ms;
+
+const FRAME_MAGIC: &[u8; 4] = b"SCMS";
+const HMAC_TAG_LEN: usize = 32;
+/// Hard ceiling per mesh frame (4 MiB) to prevent untrusted socket OOM attacks.
+pub const MAX_MESH_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// Default maximum allowed clock skew for replay defense (60 seconds).
+pub const DEFAULT_MESH_CLOCK_SKEW_MS: u64 = 60_000;
+/// Default per-peer outbound bounded channel capacity.
+pub const DEFAULT_PEER_OUTBOX_CAPACITY: usize = 2_048;
+
+pub const ENSURE_CLUSTER_NODES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS public.supacloud_cluster_nodes (
+    node_id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    mesh_addr TEXT NOT NULL,
+    generation BIGINT NOT NULL DEFAULT 0,
+    updated_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supacloud_cluster_nodes_role_updated
+    ON public.supacloud_cluster_nodes (role, updated_at_ms DESC);
+";
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshChannel {
+    RealtimeBroadcast,
+    RealtimePresence,
+    PgredisInvalidate,
+    SnapshotGeneration,
+    ArtifactWake,
+    GatewayReload,
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshEnvelope {
+    pub origin_node_id: String,
+    pub timestamp_ms: u64,
+    pub channel: MeshChannel,
+    pub tenant_id: Option<String>,
+    pub topic: String,
+    pub payload: Bytes,
+}
+
+#[derive(Debug, Serialize)]
+struct WireEnvelopeMeta<'a> {
+    origin_node_id: &'a str,
+    timestamp_ms: u64,
+    channel: &'a MeshChannel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant_id: Option<&'a str>,
+    topic: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct OwnedWireEnvelopeMeta {
+    origin_node_id: String,
+    timestamp_ms: u64,
+    channel: MeshChannel,
+    #[serde(default)]
+    tenant_id: Option<String>,
+    topic: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MeshError {
+    #[error("mesh frame magic mismatch")]
+    InvalidMagic,
+    #[error("mesh frame length {0} is out of allowed bounds 4..={MAX_MESH_FRAME_BYTES}")]
+    FrameSizeOutOfBounds(usize),
+    #[error("mesh frame HMAC-SHA256 verification failed")]
+    HmacVerificationFailed,
+    #[error("mesh frame timestamp {observed_ms} outside skew window around {now_ms}")]
+    ReplaySkewExceeded { observed_ms: u64, now_ms: u64 },
+    #[error("mesh metadata decode error: {0}")]
+    MalformedMetadata(String),
+    #[error("mesh I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("cluster discovery error: {0}")]
+    Discovery(String),
+}
+
+/// Encodes and signs a [`MeshEnvelope`] into a single contiguous binary frame:
+/// `[4B "SCMS"][4B body_len BE][32B HMAC-SHA256][4B meta_len BE][meta_json][raw_payload]`.
+pub fn encode_signed_mesh_frame(
+    key: &hmac::Key,
+    envelope: &MeshEnvelope,
+) -> Result<Bytes, MeshError> {
+    let meta = WireEnvelopeMeta {
+        origin_node_id: &envelope.origin_node_id,
+        timestamp_ms: envelope.timestamp_ms,
+        channel: &envelope.channel,
+        tenant_id: envelope.tenant_id.as_deref(),
+        topic: &envelope.topic,
+    };
+    let meta_bytes =
+        serde_json::to_vec(&meta).map_err(|e| MeshError::MalformedMetadata(e.to_string()))?;
+    let body_len = 4usize
+        .saturating_add(meta_bytes.len())
+        .saturating_add(envelope.payload.len());
+    if !(4..=MAX_MESH_FRAME_BYTES).contains(&body_len) {
+        return Err(MeshError::FrameSizeOutOfBounds(body_len));
+    }
+
+    let mut body = BytesMut::with_capacity(body_len);
+    body.put_u32(meta_bytes.len() as u32);
+    body.extend_from_slice(&meta_bytes);
+    body.extend_from_slice(&envelope.payload);
+
+    let tag = hmac::sign(key, &body);
+    let mut frame = BytesMut::with_capacity(4 + 4 + HMAC_TAG_LEN + body_len);
+    frame.extend_from_slice(FRAME_MAGIC);
+    frame.put_u32(body_len as u32);
+    frame.extend_from_slice(tag.as_ref());
+    frame.extend_from_slice(&body);
+    Ok(frame.freeze())
+}
+
+/// Verifies HMAC-SHA256 in constant time, enforces the clock-skew replay window,
+/// and decodes `body` + `tag` into a [`MeshEnvelope`].
+pub fn verify_and_decode_mesh_body(
+    key: &hmac::Key,
+    tag: &[u8],
+    body: Bytes,
+    now_ms: u64,
+    max_skew_ms: u64,
+) -> Result<MeshEnvelope, MeshError> {
+    if !(4..=MAX_MESH_FRAME_BYTES).contains(&body.len()) {
+        return Err(MeshError::FrameSizeOutOfBounds(body.len()));
+    }
+    hmac::verify(key, &body, tag).map_err(|_| MeshError::HmacVerificationFailed)?;
+
+    let meta_len = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
+    if 4usize.saturating_add(meta_len) > body.len() {
+        return Err(MeshError::MalformedMetadata(
+            "meta_len exceeds frame body".to_owned(),
+        ));
+    }
+    let meta_slice = &body[4..4 + meta_len];
+    let parsed: OwnedWireEnvelopeMeta = serde_json::from_slice(meta_slice)
+        .map_err(|e| MeshError::MalformedMetadata(e.to_string()))?;
+
+    if max_skew_ms > 0 && now_ms.abs_diff(parsed.timestamp_ms) > max_skew_ms {
+        return Err(MeshError::ReplaySkewExceeded {
+            observed_ms: parsed.timestamp_ms,
+            now_ms,
+        });
+    }
+
+    let payload = body.slice(4 + meta_len..);
+    Ok(MeshEnvelope {
+        origin_node_id: parsed.origin_node_id,
+        timestamp_ms: parsed.timestamp_ms,
+        channel: parsed.channel,
+        tenant_id: parsed.tenant_id,
+        topic: parsed.topic,
+        payload,
+    })
+}
+
+async fn read_next_signed_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    key: &hmac::Key,
+    max_skew_ms: u64,
+) -> Result<Option<MeshEnvelope>, MeshError> {
+    let mut header = [0u8; 8];
+    match reader.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(MeshError::Io(e)),
+    }
+    if &header[0..4] != FRAME_MAGIC {
+        return Err(MeshError::InvalidMagic);
+    }
+    let body_len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if !(4..=MAX_MESH_FRAME_BYTES).contains(&body_len) {
+        return Err(MeshError::FrameSizeOutOfBounds(body_len));
+    }
+    let mut tag = [0u8; HMAC_TAG_LEN];
+    reader.read_exact(&mut tag).await?;
+    let mut body = vec![0u8; body_len];
+    reader.read_exact(&mut body).await?;
+    let now_ms = system_time_to_ms(std::time::SystemTime::now());
+    let env = verify_and_decode_mesh_body(key, &tag, Bytes::from(body), now_ms, max_skew_ms)?;
+    Ok(Some(env))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterNodeRecord {
+    pub node_id: String,
+    pub role: String,
+    pub mesh_addr: String,
+    pub generation: u64,
+    pub updated_at_ms: u64,
+}
+
+pub trait ClusterDiscoveryStore: Send + Sync {
+    fn ensure_schema(&self) -> BoxFuture<'_, Result<(), MeshError>>;
+    fn heartbeat_and_list_peers<'a>(
+        &'a self,
+        self_record: &'a ClusterNodeRecord,
+        now_ms: u64,
+    ) -> BoxFuture<'a, Result<Vec<ClusterNodeRecord>, MeshError>>;
+}
+
+/// PostgreSQL-backed node discovery (`public.supacloud_cluster_nodes`).
+/// Writes heartbeats to `write_pool` (primary) and lists active peers from
+/// `read_pool` (read replica when supplied, or primary otherwise).
+pub struct PostgresClusterDiscovery {
+    write_pool: Pool,
+    read_pool: Option<Pool>,
+    lease_ttl_ms: u64,
+}
+
+impl PostgresClusterDiscovery {
+    pub fn new(write_pool: Pool, read_pool: Option<Pool>, lease_ttl_ms: u64) -> Self {
+        Self {
+            write_pool,
+            read_pool,
+            lease_ttl_ms: lease_ttl_ms.max(2_000),
+        }
+    }
+}
+
+impl ClusterDiscoveryStore for PostgresClusterDiscovery {
+    fn ensure_schema(&self) -> BoxFuture<'_, Result<(), MeshError>> {
+        Box::pin(async move {
+            let client = self
+                .write_pool
+                .get()
+                .await
+                .map_err(|e| MeshError::Discovery(format!("PG checkout failed: {e}")))?;
+            client
+                .batch_execute(ENSURE_CLUSTER_NODES_SQL)
+                .await
+                .map_err(|e| MeshError::Discovery(format!("ensure cluster_nodes failed: {e}")))?;
+            Ok(())
+        })
+    }
+
+    fn heartbeat_and_list_peers<'a>(
+        &'a self,
+        self_record: &'a ClusterNodeRecord,
+        now_ms: u64,
+    ) -> BoxFuture<'a, Result<Vec<ClusterNodeRecord>, MeshError>> {
+        Box::pin(async move {
+            let cutoff_ms = now_ms.saturating_sub(self.lease_ttl_ms) as i64;
+            let gen_i64 = i64::try_from(self_record.generation).unwrap_or(i64::MAX);
+            let now_i64 = i64::try_from(now_ms).unwrap_or(i64::MAX);
+
+            {
+                let writer =
+                    self.write_pool.get().await.map_err(|e| {
+                        MeshError::Discovery(format!("PG write checkout failed: {e}"))
+                    })?;
+                writer
+                    .execute(
+                        "INSERT INTO public.supacloud_cluster_nodes
+                            (node_id, role, mesh_addr, generation, updated_at_ms)
+                         VALUES ($1, $2, $3, $4, $5)
+                         ON CONFLICT (node_id) DO UPDATE SET
+                            role = EXCLUDED.role,
+                            mesh_addr = EXCLUDED.mesh_addr,
+                            generation = EXCLUDED.generation,
+                            updated_at_ms = EXCLUDED.updated_at_ms",
+                        &[
+                            &self_record.node_id,
+                            &self_record.role,
+                            &self_record.mesh_addr,
+                            &gen_i64,
+                            &now_i64,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| MeshError::Discovery(format!("node heartbeat failed: {e}")))?;
+                let _ = writer
+                    .execute(
+                        "DELETE FROM public.supacloud_cluster_nodes WHERE updated_at_ms < $1",
+                        &[&cutoff_ms],
+                    )
+                    .await;
+            }
+
+            let reader_pool = self.read_pool.as_ref().unwrap_or(&self.write_pool);
+            let reader = reader_pool
+                .get()
+                .await
+                .map_err(|e| MeshError::Discovery(format!("PG read checkout failed: {e}")))?;
+            let rows = reader
+                .query(
+                    "SELECT node_id, role, mesh_addr, generation, updated_at_ms
+                     FROM public.supacloud_cluster_nodes
+                     WHERE updated_at_ms >= $1 AND node_id <> $2
+                     ORDER BY node_id ASC",
+                    &[&cutoff_ms, &self_record.node_id],
+                )
+                .await
+                .map_err(|e| MeshError::Discovery(format!("list cluster_nodes failed: {e}")))?;
+
+            let mut peers = Vec::with_capacity(rows.len());
+            for row in rows {
+                let gen_raw: i64 = row.get(3);
+                let upd_raw: i64 = row.get(4);
+                peers.push(ClusterNodeRecord {
+                    node_id: row.get(0),
+                    role: row.get(1),
+                    mesh_addr: row.get(2),
+                    generation: u64::try_from(gen_raw.max(0)).unwrap_or(0),
+                    updated_at_ms: u64::try_from(upd_raw.max(0)).unwrap_or(0),
+                });
+            }
+            Ok(peers)
+        })
+    }
+}
+
+/// Deterministic in-memory [`ClusterDiscoveryStore`] for offline tests and DB-less harnesses.
+#[derive(Default)]
+pub struct InMemoryClusterDiscovery {
+    nodes: DashMap<String, ClusterNodeRecord>,
+    lease_ttl_ms: u64,
+}
+
+impl InMemoryClusterDiscovery {
+    pub fn new(lease_ttl_ms: u64) -> Self {
+        Self {
+            nodes: DashMap::new(),
+            lease_ttl_ms: lease_ttl_ms.max(100),
+        }
+    }
+}
+
+impl ClusterDiscoveryStore for InMemoryClusterDiscovery {
+    fn ensure_schema(&self) -> BoxFuture<'_, Result<(), MeshError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn heartbeat_and_list_peers<'a>(
+        &'a self,
+        self_record: &'a ClusterNodeRecord,
+        now_ms: u64,
+    ) -> BoxFuture<'a, Result<Vec<ClusterNodeRecord>, MeshError>> {
+        Box::pin(async move {
+            let cutoff = now_ms.saturating_sub(self.lease_ttl_ms);
+            let mut updated = self_record.clone();
+            updated.updated_at_ms = now_ms;
+            self.nodes.insert(self_record.node_id.clone(), updated);
+            self.nodes.retain(|_, v| v.updated_at_ms >= cutoff);
+
+            let mut out: Vec<ClusterNodeRecord> = self
+                .nodes
+                .iter()
+                .filter(|entry| entry.key() != &self_record.node_id)
+                .map(|entry| entry.value().clone())
+                .collect();
+            out.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+            Ok(out)
+        })
+    }
+}
+
+type InboundListener = Arc<dyn Fn(&MeshEnvelope) + Send + Sync>;
+type PeerDisconnectListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Clone)]
+struct PeerWriterHandle {
+    mesh_addr: String,
+    tx: mpsc::Sender<Bytes>,
+    generation: u64,
+}
+
+pub struct PeerMeshNode {
+    node_id: String,
+    role: String,
+    advertise_addr: String,
+    hmac_key: hmac::Key,
+    max_clock_skew_ms: u64,
+    outbox_capacity: usize,
+    peers: DashMap<String, PeerWriterHandle>,
+    active_peer_count: AtomicUsize,
+    next_conn_gen: AtomicU64,
+    local_generation: AtomicU64,
+    inbound_tx: broadcast::Sender<Arc<MeshEnvelope>>,
+    listeners: RwLock<Vec<InboundListener>>,
+    disconnect_listeners: RwLock<Vec<PeerDisconnectListener>>,
+    frames_sent: AtomicU64,
+    frames_received: AtomicU64,
+    frames_dropped: AtomicU64,
+    auth_failures: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PeerMeshStats {
+    pub active_peers: usize,
+    pub single_node_short_circuit: bool,
+    pub frames_sent: u64,
+    pub frames_received: u64,
+    pub frames_dropped: u64,
+    pub auth_failures: u64,
+}
+
+impl PeerMeshNode {
+    pub fn new(
+        node_id: impl Into<String>,
+        role: impl Into<String>,
+        advertise_addr: impl Into<String>,
+        shared_secret: &[u8],
+    ) -> Arc<Self> {
+        let (inbound_tx, _) = broadcast::channel(4_096);
+        Arc::new(Self {
+            node_id: node_id.into(),
+            role: role.into(),
+            advertise_addr: advertise_addr.into(),
+            hmac_key: hmac::Key::new(hmac::HMAC_SHA256, shared_secret),
+            max_clock_skew_ms: DEFAULT_MESH_CLOCK_SKEW_MS,
+            outbox_capacity: DEFAULT_PEER_OUTBOX_CAPACITY,
+            peers: DashMap::new(),
+            active_peer_count: AtomicUsize::new(0),
+            next_conn_gen: AtomicU64::new(1),
+            local_generation: AtomicU64::new(0),
+            inbound_tx,
+            listeners: RwLock::new(Vec::new()),
+            disconnect_listeners: RwLock::new(Vec::new()),
+            frames_sent: AtomicU64::new(0),
+            frames_received: AtomicU64::new(0),
+            frames_dropped: AtomicU64::new(0),
+            auth_failures: AtomicU64::new(0),
+        })
+    }
+
+    /// Bootstraps an optional [`PeerMeshNode`] from environment variables when
+    /// `SUPACLOUD_CLUSTER_MESH_ADDR` (or `CLUSTER_MESH_BIND_ADDR`) is set.
+    /// Returns `None` in pure single-process deployments with no mesh configured.
+    pub fn from_env_optional(default_role: &str) -> Option<(Arc<Self>, String)> {
+        let bind_addr = std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR")
+            .or_else(|_| std::env::var("CLUSTER_MESH_BIND_ADDR"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())?;
+        let advertise_addr = std::env::var("SUPACLOUD_CLUSTER_ADVERTISE_ADDR")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| bind_addr.clone());
+        let node_id = std::env::var("SUPACLOUD_NODE_ID")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{default_role}-{advertise_addr}"));
+        let secret = crate::security::resolve_required_or_ephemeral_secret(
+            "SUPACLOUD_CLUSTER_MESH_SECRET",
+            &["SUPACLOUD_INTERNAL_TOKEN", "MASTER_TOKEN"],
+        );
+        Some((
+            Self::new(node_id, default_role, advertise_addr, &secret),
+            bind_addr,
+        ))
+    }
+
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    pub fn advertise_addr(&self) -> &str {
+        &self.advertise_addr
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.active_peer_count.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` when zero remote peers are attached, allowing callers to
+    /// remain 100% single-node local with zero serialization cost.
+    pub fn is_single_node(&self) -> bool {
+        self.peer_count() == 0
+    }
+
+    pub fn set_local_generation(&self, generation: u64) {
+        self.local_generation.store(generation, Ordering::Release);
+    }
+
+    pub fn stats(&self) -> PeerMeshStats {
+        let active_peers = self.peer_count();
+        PeerMeshStats {
+            active_peers,
+            single_node_short_circuit: active_peers == 0,
+            frames_sent: self.frames_sent.load(Ordering::Relaxed),
+            frames_received: self.frames_received.load(Ordering::Relaxed),
+            frames_dropped: self.frames_dropped.load(Ordering::Relaxed),
+            auth_failures: self.auth_failures.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<MeshEnvelope>> {
+        self.inbound_tx.subscribe()
+    }
+
+    pub fn on_receive<F>(&self, callback: F)
+    where
+        F: Fn(&MeshEnvelope) + Send + Sync + 'static,
+    {
+        self.listeners.write().push(Arc::new(callback));
+    }
+
+    pub fn on_peer_disconnected<F>(&self, callback: F)
+    where
+        F: Fn(&str) + Send + Sync + 'static,
+    {
+        self.disconnect_listeners.write().push(Arc::new(callback));
+    }
+
+    /// Zero-overhead single-node fast-path: returns `0` immediately via one atomic
+    /// load when `peer_count == 0`. When peers exist, signs the frame once and
+    /// enqueues it non-blockingly to every active peer outbox.
+    pub fn broadcast(
+        &self,
+        channel: MeshChannel,
+        tenant_id: Option<&str>,
+        topic: &str,
+        payload: impl Into<Bytes>,
+    ) -> usize {
+        if self.active_peer_count.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let envelope = MeshEnvelope {
+            origin_node_id: self.node_id.clone(),
+            timestamp_ms: system_time_to_ms(std::time::SystemTime::now()),
+            channel,
+            tenant_id: tenant_id.map(ToOwned::to_owned),
+            topic: topic.to_owned(),
+            payload: payload.into(),
+        };
+        let Ok(frame) = encode_signed_mesh_frame(&self.hmac_key, &envelope) else {
+            self.frames_dropped.fetch_add(1, Ordering::Relaxed);
+            return 0;
+        };
+
+        let mut delivered = 0usize;
+        let mut closed_peers = Vec::new();
+        for entry in self.peers.iter() {
+            match entry.value().tx.try_send(frame.clone()) {
+                Ok(()) => {
+                    delivered += 1;
+                    self.frames_sent.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    closed_peers.push((entry.key().clone(), entry.value().generation));
+                }
+            }
+        }
+        for (peer_id, gen) in closed_peers {
+            self.remove_peer_if_generation(&peer_id, gen);
+        }
+        delivered
+    }
+
+    fn remove_peer_if_generation(&self, peer_id: &str, expected_gen: u64) {
+        if self
+            .peers
+            .remove_if(peer_id, |_, handle| handle.generation == expected_gen)
+            .is_some()
+        {
+            self.active_peer_count
+                .store(self.peers.len(), Ordering::Release);
+            let hooks = self.disconnect_listeners.read().clone();
+            for hook in hooks {
+                hook(peer_id);
+            }
+        }
+    }
+
+    pub fn evict_peer(&self, peer_id: &str) -> bool {
+        if self.peers.remove(peer_id).is_some() {
+            self.active_peer_count
+                .store(self.peers.len(), Ordering::Release);
+            let hooks = self.disconnect_listeners.read().clone();
+            for hook in hooks {
+                hook(peer_id);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Attaches an outbound `AsyncWrite` stream to `peer_id` (`mesh_addr`).
+    pub fn attach_outbound_writer<W>(
+        self: &Arc<Self>,
+        peer_id: impl Into<String>,
+        mesh_addr: impl Into<String>,
+        mut writer: W,
+    ) where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let peer_id = peer_id.into();
+        if peer_id == self.node_id {
+            return;
+        }
+        let mesh_addr = mesh_addr.into();
+        let (tx, mut rx) = mpsc::channel::<Bytes>(self.outbox_capacity);
+        let gen = self.next_conn_gen.fetch_add(1, Ordering::Relaxed);
+        self.peers.insert(
+            peer_id.clone(),
+            PeerWriterHandle {
+                mesh_addr,
+                tx,
+                generation: gen,
+            },
+        );
+        self.active_peer_count
+            .store(self.peers.len(), Ordering::Release);
+
+        let node = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if writer.write_all(&frame).await.is_err() {
+                    break;
+                }
+            }
+            let _ = writer.shutdown().await;
+            node.remove_peer_if_generation(&peer_id, gen);
+        });
+    }
+
+    /// Spawns a framed, HMAC-verified inbound stream reader.
+    pub fn spawn_inbound_reader<R>(self: &Arc<Self>, mut reader: R)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        let node = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                match read_next_signed_frame(&mut reader, &node.hmac_key, node.max_clock_skew_ms)
+                    .await
+                {
+                    Ok(Some(envelope)) => {
+                        if envelope.origin_node_id == node.node_id {
+                            continue;
+                        }
+                        node.frames_received.fetch_add(1, Ordering::Relaxed);
+                        let callbacks = node.listeners.read().clone();
+                        for cb in callbacks {
+                            cb(&envelope);
+                        }
+                        let _ = node.inbound_tx.send(Arc::new(envelope));
+                    }
+                    Ok(None) => break,
+                    Err(
+                        MeshError::HmacVerificationFailed
+                        | MeshError::InvalidMagic
+                        | MeshError::ReplaySkewExceeded { .. },
+                    ) => {
+                        node.auth_failures.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    /// Connects two [`PeerMeshNode`]s in-process using `tokio::io::duplex` streams,
+    /// exercising the exact production binary framing & HMAC-SHA256 wire protocol
+    /// without opening OS TCP ports.
+    pub fn connect_duplex_pair(node_a: &Arc<Self>, node_b: &Arc<Self>) {
+        let (ab_write, ab_read) = tokio::io::duplex(256 * 1024);
+        let (ba_write, ba_read) = tokio::io::duplex(256 * 1024);
+        node_a.attach_outbound_writer(
+            node_b.node_id().to_owned(),
+            node_b.advertise_addr().to_owned(),
+            ab_write,
+        );
+        node_b.spawn_inbound_reader(ab_read);
+        node_b.attach_outbound_writer(
+            node_a.node_id().to_owned(),
+            node_a.advertise_addr().to_owned(),
+            ba_write,
+        );
+        node_a.spawn_inbound_reader(ba_read);
+    }
+
+    /// Accepts inbound peer TCP streams until `cancel` is triggered.
+    pub async fn serve_tcp_listener(
+        self: Arc<Self>,
+        listener: TcpListener,
+        cancel: CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                accepted = listener.accept() => {
+                    if let Ok((stream, _peer_addr)) = accepted {
+                        let _ = stream.set_nodelay(true);
+                        self.spawn_inbound_reader(stream);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reconciles active outbound TCP streams with the latest PG-discovered peers:
+    /// evicts peers absent from discovery and dials newly discovered or changed endpoints.
+    pub async fn reconcile_discovered_peers(self: &Arc<Self>, discovered: &[ClusterNodeRecord]) {
+        let live_ids: HashSet<&str> = discovered.iter().map(|r| r.node_id.as_str()).collect();
+        let stale: Vec<String> = self
+            .peers
+            .iter()
+            .filter_map(|entry| {
+                (!live_ids.contains(entry.key().as_str())).then(|| entry.key().clone())
+            })
+            .collect();
+        for peer_id in stale {
+            self.evict_peer(&peer_id);
+        }
+
+        for peer in discovered {
+            if peer.node_id == self.node_id || peer.mesh_addr.is_empty() {
+                continue;
+            }
+            let already_current = self
+                .peers
+                .get(&peer.node_id)
+                .is_some_and(|h| h.mesh_addr == peer.mesh_addr && !h.tx.is_closed());
+            if already_current {
+                continue;
+            }
+            if let Ok(Ok(stream)) =
+                tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&peer.mesh_addr))
+                    .await
+            {
+                let _ = stream.set_nodelay(true);
+                self.attach_outbound_writer(peer.node_id.clone(), peer.mesh_addr.clone(), stream);
+            }
+        }
+    }
+
+    /// Spawns a periodic PG discovery heartbeat loop that keeps `supacloud_cluster_nodes`
+    /// fresh and reconciles active TCP peer connections automatically.
+    pub fn spawn_discovery_loop(
+        self: &Arc<Self>,
+        discovery: Arc<dyn ClusterDiscoveryStore>,
+        interval: Duration,
+        cancel: CancellationToken,
+    ) {
+        let node = Arc::clone(self);
+        let tick_every = interval.max(Duration::from_millis(500));
+        tokio::spawn(async move {
+            let _ = discovery.ensure_schema().await;
+            let mut ticker = tokio::time::interval(tick_every);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let now_ms = system_time_to_ms(std::time::SystemTime::now());
+                        let self_rec = ClusterNodeRecord {
+                            node_id: node.node_id.clone(),
+                            role: node.role.clone(),
+                            mesh_addr: node.advertise_addr.clone(),
+                            generation: node.local_generation.load(Ordering::Acquire),
+                            updated_at_ms: now_ms,
+                        };
+                        if let Ok(peers) = discovery.heartbeat_and_list_peers(&self_rec, now_ms).await {
+                            node.reconcile_discovered_peers(&peers).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn single_node_short_circuits_with_zero_work_and_duplex_mesh_relays_authenticated_frames()
+    {
+        let secret = b"cluster-mesh-hmac-secret-key-32b!";
+        let node1 = PeerMeshNode::new("node-1", "realtime", "10.0.0.1:9440", secret);
+
+        // 1. Single-node mode: zero peers -> immediate O(1) short-circuit
+        assert!(node1.is_single_node());
+        assert_eq!(
+            node1.broadcast(
+                MeshChannel::RealtimeBroadcast,
+                Some("proj_a"),
+                "room:lobby",
+                Bytes::from_static(b"{\"hello\":1}"),
+            ),
+            0
+        );
+        assert_eq!(node1.stats().frames_sent, 0);
+
+        // 2. Connect node-2 and node-3 into a 3-node full mesh over duplex streams
+        let node2 = PeerMeshNode::new("node-2", "realtime", "10.0.0.2:9440", secret);
+        let node3 = PeerMeshNode::new("node-3", "realtime", "10.0.0.3:9440", secret);
+        PeerMeshNode::connect_duplex_pair(&node1, &node2);
+        PeerMeshNode::connect_duplex_pair(&node1, &node3);
+        PeerMeshNode::connect_duplex_pair(&node2, &node3);
+        assert!(!node1.is_single_node());
+        assert_eq!(node1.peer_count(), 2);
+
+        let mut rx2 = node2.subscribe();
+        let mut rx3 = node3.subscribe();
+
+        let raw_binary = Bytes::from_static(&[0x00, 0xff, 0x42, 0x99, 0x10]);
+        let sent = node1.broadcast(
+            MeshChannel::RealtimeBroadcast,
+            Some("proj_a"),
+            "room:binary",
+            raw_binary.clone(),
+        );
+        assert_eq!(sent, 2);
+
+        let msg2 = tokio::time::timeout(Duration::from_secs(1), rx2.recv())
+            .await
+            .expect("node2 timeout")
+            .expect("node2 recv");
+        let msg3 = tokio::time::timeout(Duration::from_secs(1), rx3.recv())
+            .await
+            .expect("node3 timeout")
+            .expect("node3 recv");
+        assert_eq!(msg2.origin_node_id, "node-1");
+        assert_eq!(msg2.tenant_id.as_deref(), Some("proj_a"));
+        assert_eq!(msg2.topic, "room:binary");
+        assert_eq!(msg2.payload, raw_binary);
+        assert_eq!(msg3.payload, raw_binary);
+
+        // 3. Forged / wrong-secret frame is rejected fail-closed and increments auth_failures
+        let attacker = PeerMeshNode::new("rogue", "realtime", "10.0.0.9:9440", b"wrong-secret");
+        let (rogue_w, rogue_r) = tokio::io::duplex(16 * 1024);
+        attacker.attach_outbound_writer("node-2", "10.0.0.2:9440", rogue_w);
+        node2.spawn_inbound_reader(rogue_r);
+        attacker.broadcast(
+            MeshChannel::GatewayReload,
+            None,
+            "reload",
+            Bytes::from_static(b"forged"),
+        );
+        for _ in 0..30 {
+            if node2.stats().auth_failures > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(node2.stats().auth_failures, 1);
+
+        // 4. Discovery store expires stale peers and triggers disconnect hooks
+        let disconnected = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let disc_capture = Arc::clone(&disconnected);
+        node1.on_peer_disconnected(move |peer| disc_capture.lock().push(peer.to_owned()));
+
+        let discovery = InMemoryClusterDiscovery::new(5_000);
+        let peers_t0 = discovery
+            .heartbeat_and_list_peers(
+                &ClusterNodeRecord {
+                    node_id: "node-2".into(),
+                    role: "realtime".into(),
+                    mesh_addr: "10.0.0.2:9440".into(),
+                    generation: 1,
+                    updated_at_ms: 1_000,
+                },
+                1_000,
+            )
+            .await
+            .unwrap();
+        assert!(peers_t0.is_empty());
+
+        // At t = 10_000 (> 1_000 + 5_000), node-2 expires when node-1 heartbeats
+        let peers_t10 = discovery
+            .heartbeat_and_list_peers(
+                &ClusterNodeRecord {
+                    node_id: "node-1".into(),
+                    role: "realtime".into(),
+                    mesh_addr: "10.0.0.1:9440".into(),
+                    generation: 2,
+                    updated_at_ms: 10_000,
+                },
+                10_000,
+            )
+            .await
+            .unwrap();
+        assert!(peers_t10.is_empty());
+        node1.reconcile_discovered_peers(&peers_t10).await;
+        assert!(node1.is_single_node());
+        assert_eq!(disconnected.lock().len(), 2);
+    }
+}

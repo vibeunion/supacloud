@@ -8,7 +8,7 @@ pub mod wire_exec;
 
 pub use backend_port::{FixedWindowResult, TenantBackendPort, TokenBucketResult};
 pub use l1_cache::{L1Lookup, L1StatsSnapshot, TenantL1Cache, TenantL1Options};
-pub use mem_backend::InMemoryTenantBackend;
+pub use mem_backend::{InMemoryTenantBackend, SharedMemKvStore};
 pub use pg_backend::TenantPostgresBackend;
 pub use registry::{
     AggregatedL1Snapshot, CustomBackendFactory, PgredisConfig, PgredisMetricsCollector,

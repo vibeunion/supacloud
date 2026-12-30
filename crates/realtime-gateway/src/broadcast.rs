@@ -1,5 +1,6 @@
 use crate::presence::{PresenceDiff, PresenceManager};
 use crate::protocol::PhoenixV2Message;
+use bytes::Bytes;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use smallvec::SmallVec;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode, PeerMeshStats};
 use tokio::sync::{mpsc, Notify};
 
 pub const CONN_OUTBOX_CAPACITY: usize = 512;
@@ -88,6 +90,34 @@ pub struct PostgresChangeEvent {
     pub commit_timestamp: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum RealtimeMeshBroadcastPayload {
+    Json {
+        payload: Value,
+    },
+    RawBinary {
+        user_event: String,
+        payload: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum RealtimeMeshPresencePayload {
+    Track {
+        connection_id: String,
+        key: Option<String>,
+        payload: Value,
+    },
+    Untrack {
+        connection_id: String,
+    },
+    Disconnect {
+        connection_id: String,
+    },
+}
+
 type WakeTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// Inverted index entry: `(connection_id, topic, echoed_client_sub_id)`
 type InvertedSubTargets = SmallVec<[(String, String, String); 4]>;
@@ -100,6 +130,7 @@ pub struct ChannelHub {
     tenant_conn_counts: DashMap<String, usize>,
     presence: RwLock<PresenceManager>,
     wake_hook: RwLock<Option<WakeTenantFn>>,
+    cluster_mesh: RwLock<Option<Arc<PeerMeshNode>>>,
     lagging_drops: AtomicU64,
 }
 
@@ -112,8 +143,180 @@ impl ChannelHub {
             tenant_conn_counts: DashMap::new(),
             presence: RwLock::new(PresenceManager::new()),
             wake_hook: RwLock::new(None),
+            cluster_mesh: RwLock::new(None),
             lagging_drops: AtomicU64::new(0),
         })
+    }
+
+    /// Attaches an embedded [`PeerMeshNode`] backplane for 1-hop multi-node WebSocket
+    /// broadcasts, raw binary frames, and distributed presence with dead-peer eviction.
+    /// Single-node deployments with `peer_count == 0` pay zero serialization cost.
+    pub fn attach_cluster_mesh(self: &Arc<Self>, mesh: Arc<PeerMeshNode>) {
+        let weak_rx = Arc::downgrade(self);
+        mesh.on_receive(move |env| {
+            let Some(hub) = weak_rx.upgrade() else {
+                return;
+            };
+            let Some(tenant_id) = env.tenant_id.as_deref() else {
+                return;
+            };
+            match env.channel {
+                MeshChannel::RealtimeBroadcast => {
+                    let Ok(decoded) =
+                        serde_json::from_slice::<RealtimeMeshBroadcastPayload>(&env.payload)
+                    else {
+                        return;
+                    };
+                    match decoded {
+                        RealtimeMeshBroadcastPayload::Json { payload } => {
+                            let msg = PhoenixV2Message::broadcast(&env.topic, payload);
+                            hub.send_to_topic(tenant_id, &env.topic, None, msg);
+                        }
+                        RealtimeMeshBroadcastPayload::RawBinary {
+                            user_event,
+                            payload,
+                        } => {
+                            let msg = PhoenixV2Message::binary_user_broadcast(
+                                &env.topic, user_event, &payload,
+                            );
+                            hub.send_to_topic(tenant_id, &env.topic, None, msg);
+                        }
+                    }
+                }
+                MeshChannel::RealtimePresence => {
+                    let Ok(decoded) =
+                        serde_json::from_slice::<RealtimeMeshPresencePayload>(&env.payload)
+                    else {
+                        return;
+                    };
+                    match decoded {
+                        RealtimeMeshPresencePayload::Track {
+                            connection_id,
+                            key,
+                            payload,
+                        } => {
+                            let diff = hub.presence.write().track_remote(
+                                &env.origin_node_id,
+                                tenant_id,
+                                &connection_id,
+                                &env.topic,
+                                key,
+                                payload,
+                            );
+                            if !diff.is_empty() {
+                                let msg = PhoenixV2Message::presence_diff(
+                                    &env.topic,
+                                    json!(diff.joins),
+                                    json!(diff.leaves),
+                                );
+                                hub.send_to_topic(tenant_id, &env.topic, None, msg);
+                            }
+                        }
+                        RealtimeMeshPresencePayload::Untrack { connection_id } => {
+                            let maybe_diff = hub.presence.write().untrack_remote(
+                                &env.origin_node_id,
+                                tenant_id,
+                                &connection_id,
+                                &env.topic,
+                            );
+                            if let Some(diff) = maybe_diff {
+                                if !diff.is_empty() {
+                                    let msg = PhoenixV2Message::presence_diff(
+                                        &env.topic,
+                                        json!(diff.joins),
+                                        json!(diff.leaves),
+                                    );
+                                    hub.send_to_topic(tenant_id, &env.topic, None, msg);
+                                }
+                            }
+                        }
+                        RealtimeMeshPresencePayload::Disconnect { connection_id } => {
+                            let diffs = hub.presence.write().untrack_remote_all(
+                                &env.origin_node_id,
+                                tenant_id,
+                                &connection_id,
+                            );
+                            for (topic, diff) in diffs {
+                                if !diff.is_empty() {
+                                    let msg = PhoenixV2Message::presence_diff(
+                                        &topic,
+                                        json!(diff.joins),
+                                        json!(diff.leaves),
+                                    );
+                                    hub.send_to_topic(tenant_id, &topic, None, msg);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        let weak_disc = Arc::downgrade(self);
+        mesh.on_peer_disconnected(move |dead_peer_id| {
+            let Some(hub) = weak_disc.upgrade() else {
+                return;
+            };
+            let evicted = hub.presence.write().evict_remote_node(dead_peer_id);
+            for (tenant_id, topic, diff) in evicted {
+                let msg =
+                    PhoenixV2Message::presence_diff(&topic, json!(diff.joins), json!(diff.leaves));
+                hub.send_to_topic(&tenant_id, &topic, None, msg);
+            }
+        });
+
+        *self.cluster_mesh.write() = Some(mesh);
+    }
+
+    pub fn cluster_mesh_stats(&self) -> Option<PeerMeshStats> {
+        self.cluster_mesh.read().as_ref().map(|m| m.stats())
+    }
+
+    fn relay_mesh_broadcast(
+        &self,
+        tenant_id: &str,
+        topic: &str,
+        payload: &RealtimeMeshBroadcastPayload,
+    ) {
+        let guard = self.cluster_mesh.read();
+        let Some(ref mesh) = *guard else {
+            return;
+        };
+        if mesh.is_single_node() {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(payload) {
+            mesh.broadcast(
+                MeshChannel::RealtimeBroadcast,
+                Some(tenant_id),
+                topic,
+                Bytes::from(bytes),
+            );
+        }
+    }
+
+    fn relay_mesh_presence(
+        &self,
+        tenant_id: &str,
+        topic: &str,
+        payload: &RealtimeMeshPresencePayload,
+    ) {
+        let guard = self.cluster_mesh.read();
+        let Some(ref mesh) = *guard else {
+            return;
+        };
+        if mesh.is_single_node() {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(payload) {
+            mesh.broadcast(
+                MeshChannel::RealtimePresence,
+                Some(tenant_id),
+                topic,
+                Bytes::from(bytes),
+            );
+        }
     }
 
     pub fn set_tenant_wake_hook(&self, hook: WakeTenantFn) {
@@ -338,9 +541,20 @@ impl ChannelHub {
             self.topic_subscribers.remove_if(&key, |_, s| s.is_empty());
         }
 
-        self.presence
+        let diff = self
+            .presence
             .write()
-            .untrack(tenant_id, connection_id, topic)
+            .untrack(tenant_id, connection_id, topic);
+        if diff.is_some() {
+            self.relay_mesh_presence(
+                tenant_id,
+                topic,
+                &RealtimeMeshPresencePayload::Untrack {
+                    connection_id: connection_id.to_owned(),
+                },
+            );
+        }
+        diff
     }
 
     pub fn subscription_db_ids(&self, connection_id: &str) -> Vec<String> {
@@ -406,6 +620,15 @@ impl ChannelHub {
                 diffs.push((topic, diff));
             }
         }
+        if !diffs.is_empty() {
+            self.relay_mesh_presence(
+                &tenant_id,
+                "",
+                &RealtimeMeshPresencePayload::Disconnect {
+                    connection_id: connection_id.to_owned(),
+                },
+            );
+        }
         diffs
     }
 
@@ -416,8 +639,40 @@ impl ChannelHub {
     }
 
     pub fn broadcast(&self, sender_id: Option<&str>, tenant_id: &str, topic: &str, payload: Value) {
-        let msg = PhoenixV2Message::broadcast(topic, payload);
+        let msg = PhoenixV2Message::broadcast(topic, payload.clone());
         self.send_to_topic(tenant_id, topic, sender_id, msg);
+        self.relay_mesh_broadcast(
+            tenant_id,
+            topic,
+            &RealtimeMeshBroadcastPayload::Json { payload },
+        );
+    }
+
+    pub fn broadcast_binary(
+        &self,
+        sender_id: Option<&str>,
+        tenant_id: &str,
+        topic: &str,
+        user_event: &str,
+        payload: &[u8],
+    ) {
+        let outbound = PhoenixV2Message::binary_user_broadcast(topic, user_event, payload);
+        self.send_to_topic(tenant_id, topic, sender_id, outbound);
+        let needs_mesh = self
+            .cluster_mesh
+            .read()
+            .as_ref()
+            .is_some_and(|m| !m.is_single_node());
+        if needs_mesh {
+            self.relay_mesh_broadcast(
+                tenant_id,
+                topic,
+                &RealtimeMeshBroadcastPayload::RawBinary {
+                    user_event: user_event.to_owned(),
+                    payload: payload.to_vec(),
+                },
+            );
+        }
     }
 
     pub fn send_to_topic(
@@ -460,9 +715,23 @@ impl ChannelHub {
         key: Option<String>,
         payload: Value,
     ) -> PresenceDiff {
-        self.presence
-            .write()
-            .track(tenant_id, connection_id, topic, key, payload)
+        let diff = self.presence.write().track(
+            tenant_id,
+            connection_id,
+            topic,
+            key.clone(),
+            payload.clone(),
+        );
+        self.relay_mesh_presence(
+            tenant_id,
+            topic,
+            &RealtimeMeshPresencePayload::Track {
+                connection_id: connection_id.to_owned(),
+                key,
+                payload,
+            },
+        );
+        diff
     }
 
     pub fn presence_key(&self, connection_id: &str, topic: &str) -> Option<String> {
@@ -480,9 +749,20 @@ impl ChannelHub {
         tenant_id: &str,
         topic: &str,
     ) -> Option<PresenceDiff> {
-        self.presence
+        let diff = self
+            .presence
             .write()
-            .untrack(tenant_id, connection_id, topic)
+            .untrack(tenant_id, connection_id, topic);
+        if diff.is_some() {
+            self.relay_mesh_presence(
+                tenant_id,
+                topic,
+                &RealtimeMeshPresencePayload::Untrack {
+                    connection_id: connection_id.to_owned(),
+                },
+            );
+        }
+        diff
     }
 
     pub fn get_presence_state(&self, tenant_id: &str, topic: &str) -> Value {
@@ -546,6 +826,21 @@ impl ChannelHub {
 mod tests {
     use super::*;
 
+    fn default_sub_config() -> TopicSubscriptionConfig {
+        TopicSubscriptionConfig {
+            join_ref: Some("1".into()),
+            broadcast_self: false,
+            broadcast_ack: false,
+            presence_key: None,
+            presence_enabled: true,
+            crdt_enabled: false,
+            crdt_lease: None,
+            private: false,
+            can_broadcast: true,
+            postgres_changes: vec![],
+        }
+    }
+
     #[tokio::test]
     async fn test_broadcast_and_subscription() {
         let hub = ChannelHub::new();
@@ -557,23 +852,7 @@ mod tests {
         assert_eq!(hub.tenant_connection_count("tenant1"), 2);
 
         for conn in ["c1", "c2"] {
-            hub.subscribe(
-                conn,
-                "tenant1",
-                "room1",
-                TopicSubscriptionConfig {
-                    join_ref: Some("1".into()),
-                    broadcast_self: false,
-                    broadcast_ack: false,
-                    presence_key: None,
-                    presence_enabled: true,
-                    crdt_enabled: false,
-                    crdt_lease: None,
-                    private: false,
-                    can_broadcast: true,
-                    postgres_changes: vec![],
-                },
-            );
+            hub.subscribe(conn, "tenant1", "room1", default_sub_config());
         }
 
         hub.broadcast(Some("c1"), "tenant1", "room1", json!({"hello": "world"}));
@@ -619,23 +898,7 @@ mod tests {
         hub.add_connection("b".into(), "tenant_b".into(), "service_role".into(), tx_b);
 
         for (conn, tenant) in [("a", "tenant_a"), ("b", "tenant_b")] {
-            hub.subscribe(
-                conn,
-                tenant,
-                "room1",
-                TopicSubscriptionConfig {
-                    join_ref: Some("1".into()),
-                    broadcast_self: false,
-                    broadcast_ack: false,
-                    presence_enabled: true,
-                    presence_key: None,
-                    crdt_enabled: false,
-                    crdt_lease: None,
-                    private: false,
-                    can_broadcast: true,
-                    postgres_changes: vec![],
-                },
-            );
+            hub.subscribe(conn, tenant, "room1", default_sub_config());
         }
 
         hub.broadcast(Some("a"), "tenant_a", "room1", json!({"hello": "a"}));
@@ -650,29 +913,15 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(2);
         let lagged = hub.add_connection("c1".into(), "tenant_a".into(), "service_role".into(), tx);
 
-        hub.subscribe(
-            "c1",
-            "tenant_a",
-            "realtime:public:messages",
-            TopicSubscriptionConfig {
-                join_ref: Some("1".into()),
-                broadcast_self: false,
-                broadcast_ack: false,
-                presence_key: None,
-                presence_enabled: true,
-                crdt_enabled: false,
-                crdt_lease: None,
-                private: false,
-                can_broadcast: true,
-                postgres_changes: vec![PostgresChangeSubscription {
-                    id: Some("sub_1".into()),
-                    db_id: Some("11111111-1111-1111-1111-111111111111".into()),
-                    event: "INSERT".into(),
-                    schema: "public".into(),
-                    table: Some("messages".into()),
-                }],
-            },
-        );
+        let mut cfg = default_sub_config();
+        cfg.postgres_changes = vec![PostgresChangeSubscription {
+            id: Some("sub_1".into()),
+            db_id: Some("11111111-1111-1111-1111-111111111111".into()),
+            event: "INSERT".into(),
+            schema: "public".into(),
+            table: Some("messages".into()),
+        }];
+        hub.subscribe("c1", "tenant_a", "realtime:public:messages", cfg);
 
         let row = json!({
             "schema": "public",
@@ -700,7 +949,6 @@ mod tests {
         assert_eq!(event.payload["data"]["record"]["id"], 42);
         assert_eq!(event.payload["ids"], json!(["sub_1"]));
 
-        // Overflowing bounded capacity=2 signals lagged_notify without blocking or unbounded allocation!
         for _ in 0..3 {
             hub.dispatch_applied(
                 "tenant_a",
@@ -717,5 +965,103 @@ mod tests {
         hub.remove_connection("c1");
         assert_eq!(hub.tenant_connection_count("tenant_a"), 0);
         assert!(hub.db_sub_index.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_node_cluster_mesh_relays_json_binary_presence_and_evicts_dead_peer_without_echo_loops(
+    ) {
+        let secret = b"realtime-peer-mesh-secret-key-32";
+        let mesh_a = PeerMeshNode::new("rt-node-a", "realtime-gateway", "10.0.0.1:9450", secret);
+        let mesh_b = PeerMeshNode::new("rt-node-b", "realtime-gateway", "10.0.0.2:9450", secret);
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_b);
+
+        let hub_a = ChannelHub::new();
+        let hub_b = ChannelHub::new();
+        hub_a.attach_cluster_mesh(mesh_a.clone());
+        hub_b.attach_cluster_mesh(mesh_b.clone());
+
+        let (tx_a, mut rx_a) = mpsc::channel(CONN_OUTBOX_CAPACITY);
+        let (tx_b, mut rx_b) = mpsc::channel(CONN_OUTBOX_CAPACITY);
+        hub_a.add_connection(
+            "conn_a".into(),
+            "proj_x".into(),
+            "authenticated".into(),
+            tx_a,
+        );
+        hub_b.add_connection(
+            "conn_b".into(),
+            "proj_x".into(),
+            "authenticated".into(),
+            tx_b,
+        );
+        hub_a.subscribe("conn_a", "proj_x", "realtime:canvas", default_sub_config());
+        hub_b.subscribe("conn_b", "proj_x", "realtime:canvas", default_sub_config());
+
+        // 1. JSON broadcast from Node A reaches subscriber on Node B (1-hop, zero echo back to A)
+        hub_a.broadcast(
+            Some("conn_a"),
+            "proj_x",
+            "realtime:canvas",
+            json!({"event": "cursor", "x": 128, "y": 256}),
+        );
+        let msg_b = tokio::time::timeout(std::time::Duration::from_secs(1), rx_b.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg_b.event, "broadcast");
+        assert_eq!(msg_b.payload["x"], 128);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(rx_a.try_recv().is_err(), "no echo loop back to sender node");
+        assert_eq!(mesh_b.stats().frames_sent, 0);
+
+        // 2. Raw binary broadcast (e.g. Yjs CRDT / mouse delta) relays bit-exact across nodes
+        let raw_payload = [0xde, 0xad, 0xbe, 0xef];
+        hub_b.broadcast_binary(
+            Some("conn_b"),
+            "proj_x",
+            "realtime:canvas",
+            "yjs_update",
+            &raw_payload,
+        );
+        let bin_a = tokio::time::timeout(std::time::Duration::from_secs(1), rx_a.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let raw_frame = bin_a.raw_binary.expect("expected raw binary frame");
+        assert_eq!(raw_frame[0], 4);
+        assert!(raw_frame.ends_with(&raw_payload));
+
+        // 3. Presence tracked on Node A appears in Node B's presence_diff & presence_state
+        let _ = hub_a.track_presence(
+            "conn_a",
+            "proj_x",
+            "realtime:canvas",
+            Some("user_alice".into()),
+            json!({"status": "editing"}),
+        );
+        let pres_b = tokio::time::timeout(std::time::Duration::from_secs(1), rx_b.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pres_b.event, "presence_diff");
+        assert!(pres_b.payload["joins"].get("user_alice").is_some());
+        assert!(hub_b
+            .get_presence_state("proj_x", "realtime:canvas")
+            .get("user_alice")
+            .is_some());
+
+        // 4. Evicting Node A (simulating node crash / heartbeat timeout) immediately emits a
+        //    presence_diff leave on Node B and cleans up remote ghost presence!
+        assert!(mesh_b.evict_peer("rt-node-a"));
+        let leave_b = tokio::time::timeout(std::time::Duration::from_secs(1), rx_b.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(leave_b.event, "presence_diff");
+        assert!(leave_b.payload["leaves"].get("user_alice").is_some());
+        assert_eq!(
+            hub_b.get_presence_state("proj_x", "realtime:canvas"),
+            json!({})
+        );
     }
 }
