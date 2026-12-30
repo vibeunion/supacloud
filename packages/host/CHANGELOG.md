@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/vibeunion/supacloud/compare/host-v0.15.0...host-v0.16.0) (2026-12-30)
+
+
+### Features
+
+* **mq,mqtt:** bound tenant work and persist MQTT jobs directly to pinned PGMQ cells ([#3659](https://github.com/vibeunion/supacloud/issues/3659)) ([748931f](https://github.com/vibeunion/supacloud/commit/748931fff3c0b6e7d4ed92b5031b45ec0ca4bd69))
+
 ## [0.15.0](https://github.com/vibeunion/supacloud/compare/host-v0.14.0...host-v0.15.0) (2026-12-30)
 
 
