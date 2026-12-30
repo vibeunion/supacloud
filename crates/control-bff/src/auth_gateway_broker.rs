@@ -1492,7 +1492,6 @@ async fn broker_shared_gotrue_admin(
     )
 }
 
-
 #[path = "auth_gateway_broker_proxy.rs"]
 mod auth_gateway_broker_proxy;
 pub use auth_gateway_broker_proxy::proxy_auth_v1;

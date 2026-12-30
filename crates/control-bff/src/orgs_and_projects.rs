@@ -1074,7 +1074,6 @@ async fn load_project_secret_rows(
         .unwrap_or_default())
 }
 
-
 #[path = "orgs_and_projects_secrets.rs"]
 mod orgs_and_projects_secrets;
 pub(crate) use orgs_and_projects_secrets::load_project_backup_entries;

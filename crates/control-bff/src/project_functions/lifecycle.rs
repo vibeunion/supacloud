@@ -1268,6 +1268,8 @@ pub async fn delete_project_function(
     .into_response()
 }
 
+pub(crate) type FunctionsCompatInspection = (Vec<String>, Vec<String>, Vec<String>);
+
 /// Inspects active Edge Functions for `project_ref` against `min_supported_epoch` and optionally
 /// reactivates `auto_reactivatable` functions onto `target_epoch`.
 /// Returns `(auto_reactivatable_slugs, hard_blocked_slugs, reactivated_slugs)`.
@@ -1276,7 +1278,7 @@ pub(crate) fn inspect_and_reactivate_project_functions_compat(
     min_supported_epoch: u32,
     target_epoch: u32,
     apply_reactivation: bool,
-) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+) -> Result<FunctionsCompatInspection, String> {
     if !valid_project_ref(project_ref) {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
@@ -1327,11 +1329,10 @@ pub(crate) fn inspect_and_reactivate_project_functions_compat(
         if epoch < min_supported_epoch {
             auto_reactivatable.push(slug.to_owned());
             if apply_reactivation {
-                let mut config = current
-                    .config
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_else(|| default_config().as_object().cloned().unwrap_or_default());
+                let mut config =
+                    current.config.as_object().cloned().unwrap_or_else(|| {
+                        default_config().as_object().cloned().unwrap_or_default()
+                    });
                 config.insert("compat_epoch".to_owned(), json!(target_epoch));
                 config.remove("activation_id");
 

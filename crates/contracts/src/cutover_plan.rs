@@ -1,7 +1,9 @@
 //! Platform cutover telemetry admission plan, receipt contracts, and lock-free 3-plane
 //! deprecated contract signal collector (`supacloud.platform-cutover-plan.v1`).
 
-use crate::public_payload::{canonicalize_json, is_operational_project_ref, stable_sha256, ContractError};
+use crate::public_payload::{
+    canonicalize_json, is_operational_project_ref, stable_sha256, ContractError,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -456,8 +458,14 @@ mod tests {
         reset_deprecated_signals_for_test(Some(proj));
         reset_deprecated_signals_for_test(Some("_invalid_"));
 
-        record_deprecated_contract_signal(proj, DeprecatedContractSignal::LegacyHeaderXProjectRefOnly);
-        record_deprecated_contract_signal(proj, DeprecatedContractSignal::LegacyHeaderXProjectRefOnly);
+        record_deprecated_contract_signal(
+            proj,
+            DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,
+        );
+        record_deprecated_contract_signal(
+            proj,
+            DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,
+        );
         record_deprecated_contract_signal(
             "bad/ref/with/slashes/and/way/too/long/123456",
             DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,

@@ -527,7 +527,6 @@ pub async fn run_gate4(input: Gate4Input<'_>) -> Result<ProductionGateReceipt, S
     ))
 }
 
-
 pub struct RealtimeTrafficInput<'a> {
     pub realtime_url: &'a str,
     pub fallback_metrics_url: Option<&'a str>,
@@ -983,7 +982,10 @@ mod tests {
         assert!(rec.passed, "checks: {:?}", rec.checks);
         assert_eq!(rec.gate, "realtime-traffic");
         assert_eq!(rec.evidence_state, "locally_verified");
-        assert_eq!(rec.metadata.as_ref().unwrap()["rust_ws_upgrades_total"], 420);
+        assert_eq!(
+            rec.metadata.as_ref().unwrap()["rust_ws_upgrades_total"],
+            420
+        );
         assert_eq!(rec.metadata.as_ref().unwrap()["rust_share_percent"], 100.0);
     }
 }

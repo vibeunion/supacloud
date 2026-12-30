@@ -72,13 +72,13 @@ Invoke via `bunx supacloud-compiler <subcommand>` inside any `@supacloud/app` pr
 
 ### Atomic Multi-Function Manifest Contract
 
-Batch function updates use a deterministic manifest contract implemented by `edge_functions deploy_manifest --atomic`:
+Batch function updates use a deterministic manifest contract: the atomic Function manifest contract is implemented by `edge_functions deploy_manifest --atomic`:
 
 ```bash
 supacloud edge_functions deploy_manifest --atomic --manifest ./supacloud.functions.json
 ```
 
-`edge_functions deploy_manifest --atomic` validates `verifyZeroEval` and `compat_epoch >= 2` across every listed slug, preheats all candidate bundles (supporting multi-file bundles up to `600 MiB`), and swaps active function pointers atomically with CAS verification so partial rollouts never leave mixed function versions serving live traffic.
+Implemented `edge_functions deploy_manifest --atomic` validates `verifyZeroEval` and `compat_epoch >= 2` across every listed slug, preheats all candidate bundles (supporting multi-file bundles up to `600 MiB`), and swaps active function pointers atomically with CAS verification so partial rollouts never leave mixed function versions serving live traffic.
 
 <a id="bind-a-function-database"></a>
 ### Bind a Function Database & Secrets

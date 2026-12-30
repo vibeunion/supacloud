@@ -624,8 +624,14 @@ mod tests {
                 .iter()
                 .map(|f| f.claim_field.as_str())
                 .collect();
-            assert_eq!(actual_codes, expected_codes, "vector '{name}' ruleCodes mismatch");
-            assert_eq!(actual_claims, expected_claims, "vector '{name}' claims mismatch");
+            assert_eq!(
+                actual_codes, expected_codes,
+                "vector '{name}' ruleCodes mismatch"
+            );
+            assert_eq!(
+                actual_claims, expected_claims,
+                "vector '{name}' claims mismatch"
+            );
         }
     }
 

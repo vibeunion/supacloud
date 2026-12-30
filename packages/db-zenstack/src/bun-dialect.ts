@@ -269,7 +269,8 @@ class ZenStackPostgresQueryCompiler extends PostgresQueryCompiler {
 
   override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
     const effectiveNode = this.transformer ? this.transformer.transformNode(node) : node;
-    return super.compileQuery(effectiveNode, queryId);
+    const compiled = super.compileQuery(effectiveNode, queryId);
+    return effectiveNode === node ? compiled : { ...compiled, query: node };
   }
 }
 

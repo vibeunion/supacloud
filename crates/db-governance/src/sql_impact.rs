@@ -650,13 +650,17 @@ mod tests {
                 object_kind: "function".to_owned(),
                 schema_name: "public".to_owned(),
                 object_name: "legacy_uid".to_owned(),
-                definition_sql: "BEGIN RETURN current_setting('request.jwt.claim.sub', true)::uuid; END;".to_owned(),
+                definition_sql:
+                    "BEGIN RETURN current_setting('request.jwt.claim.sub', true)::uuid; END;"
+                        .to_owned(),
             },
             CatalogSqlObjectRow {
                 object_kind: "policy".to_owned(),
                 schema_name: "public".to_owned(),
                 object_name: "orders.safe_policy".to_owned(),
-                definition_sql: "(current_setting('request.jwt.claims', true)::jsonb ->> 'sub') <> ''".to_owned(),
+                definition_sql:
+                    "(current_setting('request.jwt.claims', true)::jsonb ->> 'sub') <> ''"
+                        .to_owned(),
             },
         ];
         let offenders = inspect_catalog_deprecated_gucs(&rows);
@@ -707,8 +711,9 @@ pub fn inspect_catalog_deprecated_gucs(
 ) -> Vec<supacloud_contracts::CatalogDeprecatedGucOffender> {
     let mut offenders = Vec::new();
     for row in rows {
-        let classification =
-            supacloud_contracts::classify_sql_runtime_compat(std::slice::from_ref(&row.definition_sql));
+        let classification = supacloud_contracts::classify_sql_runtime_compat(
+            std::slice::from_ref(&row.definition_sql),
+        );
         for finding in classification.findings {
             offenders.push(supacloud_contracts::CatalogDeprecatedGucOffender {
                 object_kind: row.object_kind.clone(),

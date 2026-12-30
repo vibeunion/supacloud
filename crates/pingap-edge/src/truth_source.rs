@@ -1315,11 +1315,10 @@ fn parse_custom_gateway_route(raw: &Value) -> Option<CustomGatewayRouteSpec> {
     })
 }
 
-
 #[path = "truth_source_scanners.rs"]
 mod truth_source_scanners;
+pub use truth_source_scanners::parse_application_active_json;
 use truth_source_scanners::{
     parse_allowed_ips, parse_read_replica_dials, resolve_application_activations,
     scan_frontend_deployments, scan_manual_certificates,
 };
-pub use truth_source_scanners::parse_application_active_json;

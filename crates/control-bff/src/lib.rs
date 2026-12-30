@@ -460,13 +460,15 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         method: "post",
         openapi_path: "/v1/platform/cutover",
         tag: "platform",
-        summary: "Execute CAS-verified multi-tenant platform cutover and optional compat reactivation",
+        summary:
+            "Execute CAS-verified multi-tenant platform cutover and optional compat reactivation",
     },
     DocumentedBffRoute {
         method: "post",
         openapi_path: "/v1/platform/api-keys/retire-legacy",
         tag: "security",
-        summary: "Retire legacy HS256 JWT project API keys behind ES256 and zero-traffic telemetry gates",
+        summary:
+            "Retire legacy HS256 JWT project API keys behind ES256 and zero-traffic telemetry gates",
     },
 ];
 

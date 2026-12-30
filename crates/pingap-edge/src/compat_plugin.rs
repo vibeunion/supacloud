@@ -787,14 +787,14 @@ impl Plugin for SupacloudCompatPlugin {
                 .get("apikey")
                 .and_then(|v| v.to_str().ok())
                 .map(str::trim)
+                && apikey_raw.starts_with("eyJ")
+                && !is_opaque_api_key(apikey_raw)
             {
-                if apikey_raw.starts_with("eyJ") && !is_opaque_api_key(apikey_raw) {
-                    let observed_ref = canonical_ref.or(legacy_ref).unwrap_or("_unscoped_");
-                    supacloud_contracts::record_deprecated_contract_signal(
-                        observed_ref,
-                        supacloud_contracts::DeprecatedContractSignal::LegacyJwtApiKey,
-                    );
-                }
+                let observed_ref = canonical_ref.or(legacy_ref).unwrap_or("_unscoped_");
+                supacloud_contracts::record_deprecated_contract_signal(
+                    observed_ref,
+                    supacloud_contracts::DeprecatedContractSignal::LegacyJwtApiKey,
+                );
             }
         }
 

@@ -910,7 +910,11 @@ fn build_platform_request(
             if sub_args.iter().any(|a| a == "--force") {
                 obj.insert("force".to_owned(), Value::Bool(true));
             }
-            if obj.get("expectedPlanSha256").and_then(Value::as_str).is_none() {
+            if obj
+                .get("expectedPlanSha256")
+                .and_then(Value::as_str)
+                .is_none()
+            {
                 return Err((
                     2,
                     "missing --expected-plan-sha256 <64-hex> (run `supacloud-admin platform cutover-plan` first)"
@@ -930,9 +934,12 @@ fn build_platform_request(
         }
         "retire_legacy_keys" | "retire-legacy-keys" => {
             let mut body = parse_json_payload_arg(sub_args)?;
-            let obj = body
-                .as_object_mut()
-                .ok_or_else(|| (2, "retire-legacy-keys payload must be a JSON object".to_owned()))?;
+            let obj = body.as_object_mut().ok_or_else(|| {
+                (
+                    2,
+                    "retire-legacy-keys payload must be a JSON object".to_owned(),
+                )
+            })?;
             let pref = flags
                 .project_ref
                 .clone()

@@ -710,8 +710,7 @@ pub async fn inspect_pdf(
     inspect_pdf_unlocked(&input, config).await
 }
 
-
 #[path = "media_video.rs"]
 mod media_video;
-use media_video::{run_media_command, run_media_command_to_file};
 pub use media_video::*;
+use media_video::{run_media_command, run_media_command_to_file};

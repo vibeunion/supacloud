@@ -264,13 +264,14 @@ async fn build_platform_cutover_plan(
                 continue;
             }
         }
-        let (auto_reactivatable, hard_blocked, _) = inspect_and_reactivate_project_functions_compat(
-            &project_ref,
-            min_supported_epoch,
-            target_epoch,
-            false,
-        )
-        .unwrap_or_default();
+        let (auto_reactivatable, hard_blocked, _) =
+            inspect_and_reactivate_project_functions_compat(
+                &project_ref,
+                min_supported_epoch,
+                target_epoch,
+                false,
+            )
+            .unwrap_or_default();
 
         let key_policy = evaluate_legacy_api_key_policy(state, &project_ref).await;
         let legacy_api_keys_enabled = key_policy
@@ -572,13 +573,13 @@ pub async fn retire_platform_legacy_api_keys(
     let window_hours = clamp_window_hours(Some(payload.window_hours));
     let mut signals_by_project = collect_windowed_signals(&state, window_hours).await;
 
-    let target_projects: Vec<String> = if let Some(ref single) = payload
+    let target_projects: Vec<String> = if let Some(single) = payload
         .project_ref
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        vec![(*single).to_owned()]
+        vec![single.to_owned()]
     } else {
         match list_active_projects(&state).await {
             Ok(list) => list.into_iter().map(|(r, _)| r).collect(),

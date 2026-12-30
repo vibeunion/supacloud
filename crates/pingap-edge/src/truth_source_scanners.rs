@@ -182,7 +182,9 @@ pub(super) fn scan_frontend_deployments(
     sites
 }
 
-pub(super) fn scan_application_activations(applications_dir: &Path) -> Vec<ApplicationActivationSpec> {
+pub(super) fn scan_application_activations(
+    applications_dir: &Path,
+) -> Vec<ApplicationActivationSpec> {
     let Ok(meta) = std::fs::symlink_metadata(applications_dir) else {
         return Vec::new();
     };
