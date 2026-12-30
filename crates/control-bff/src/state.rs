@@ -384,6 +384,80 @@ impl ControlBffState {
         )
     }
 
+    /// Publishes an Edge Function slug bundle (`<slug>.config.json`, `.project-release.json`,
+    /// and `.versions/<slug>/<version>/**`) into PostgreSQL CAS (`fn:<project_ref>:<slug>`)
+    /// and wakes remote `worker-supervisor` peers in 1-hop via [`PeerMeshNode`].
+    /// No-op (`0ns`) when running in single-node mode (`cluster_cas == None`).
+    pub async fn publish_function_slug_to_cluster(
+        &self,
+        functions_root: &std::path::Path,
+        project_ref: &str,
+        slug: &str,
+        active_version: Option<&str>,
+        generation: u64,
+    ) -> usize {
+        let Some(ref cas) = self.cluster_cas else {
+            return 0;
+        };
+        match cas
+            .publish_function_slug_bundle(
+                functions_root,
+                project_ref,
+                slug,
+                active_version,
+                generation,
+                self.cluster_mesh.as_deref(),
+            )
+            .await
+        {
+            Ok(notified) => notified,
+            Err(err) => {
+                tracing::warn!(
+                    project_ref,
+                    slug,
+                    %err,
+                    "failed to publish Edge Function slug bundle to cluster CAS"
+                );
+                0
+            }
+        }
+    }
+
+    /// Publishes an atomic multi-function project release archive (`fn_release:<project_ref>`)
+    /// into PostgreSQL CAS and wakes remote `worker-supervisor` peers via [`PeerMeshNode`].
+    /// No-op (`0ns`) when running in single-node mode (`cluster_cas == None`).
+    pub async fn publish_function_release_to_cluster(
+        &self,
+        functions_root: &std::path::Path,
+        project_ref: &str,
+        active_members: Vec<(String, String)>,
+        generation: u64,
+    ) -> usize {
+        let Some(ref cas) = self.cluster_cas else {
+            return 0;
+        };
+        match cas
+            .publish_project_release_bundle(
+                functions_root,
+                project_ref,
+                active_members,
+                generation,
+                self.cluster_mesh.as_deref(),
+            )
+            .await
+        {
+            Ok(notified) => notified,
+            Err(err) => {
+                tracing::warn!(
+                    project_ref,
+                    %err,
+                    "failed to publish project Edge Function release archive to cluster CAS"
+                );
+                0
+            }
+        }
+    }
+
     pub fn with_mqtt_config(
         mut self,
         mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig,

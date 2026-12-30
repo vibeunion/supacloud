@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod async_scheduler;
+pub mod cluster_sync;
 pub mod cron;
 pub mod crypto;
 pub mod egress_policy;
@@ -142,20 +143,95 @@ pub async fn run_worker_supervisor_from_env() {
     )
     .expect("invalid WORKER_SUPERVISOR bind address");
 
+    let maybe_mesh_pair =
+        supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("worker-supervisor");
+    let cas_explicitly_enabled = std::env::var("SUPACLOUD_CLUSTER_CAS_ENABLED")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+    let cluster_sync = if maybe_mesh_pair.is_some() || cas_explicitly_enabled {
+        let cluster_write_pool = std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+            .or_else(|_| std::env::var("META_DATABASE_URL"))
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok());
+        let cluster_read_pool = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok());
+        let (mesh_opt, bind_opt) = match maybe_mesh_pair {
+            Some((m, b)) => (Some(m), Some(b)),
+            None => (None, None),
+        };
+        if let (Some(ref mesh), Some(ref mesh_bind)) = (&mesh_opt, &bind_opt) {
+            if let Ok(mesh_listener) = tokio::net::TcpListener::bind(mesh_bind).await {
+                tracing::info!(
+                    node_id = %mesh.node_id(),
+                    bind = %mesh_bind,
+                    advertise = %mesh.advertise_addr(),
+                    "supacloud-worker-supervisor cluster peer mesh active"
+                );
+                let cancel = lifecycle.child_token();
+                let mesh_srv = Arc::clone(mesh);
+                lifecycle.spawn(async move {
+                    mesh_srv.serve_tcp_listener(mesh_listener, cancel).await;
+                });
+                if let Some(ref wp) = cluster_write_pool {
+                    let discovery = Arc::new(
+                        supacloud_runtime_core::cluster_mesh::PostgresClusterDiscovery::new(
+                            wp.clone(),
+                            cluster_read_pool.clone(),
+                            15_000,
+                        ),
+                    );
+                    mesh.spawn_discovery_loop(
+                        discovery,
+                        Duration::from_secs(3),
+                        lifecycle.child_token(),
+                    );
+                }
+            }
+        }
+        cluster_write_pool.map(|wp| {
+            let cas = supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(Arc::new(
+                supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
+                    wp,
+                    cluster_read_pool,
+                ),
+            ));
+            let functions_root = std::path::PathBuf::from(
+                std::env::var("SUPACLOUD_FUNCTIONS_DIR")
+                    .or_else(|_| std::env::var("EDGE_FUNCTIONS_DIR"))
+                    .unwrap_or_else(|_| "/opt/supacloud/functions".to_owned()),
+            );
+            cluster_sync::WorkerClusterSync::new(functions_root, mesh_opt, cas)
+        })
+    } else {
+        None
+    };
+
     let has_auth_token = internal_token.is_some();
-    let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
-        pool,
-        bun_worker_url,
-        bun_worker_tcp_fallback_url,
-        http,
-        scheduler_metrics,
-        task_aborts,
-        scheduler_runtime: scheduler_runtime.clone(),
-        log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
-        poller_coordinator: Arc::new(poller_wakeup::AdaptivePollerCoordinator::new()),
-        bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
-        internal_token,
-    }));
+    let app = server::build_supervisor_router_with_cluster_sync(
+        Arc::new(server::SupervisorHttpState {
+            pool,
+            bun_worker_url,
+            bun_worker_tcp_fallback_url,
+            http,
+            scheduler_metrics,
+            task_aborts,
+            scheduler_runtime: scheduler_runtime.clone(),
+            log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+            poller_coordinator: Arc::new(poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
+            internal_token,
+        }),
+        cluster_sync,
+    );
 
     let disable_tcp = is_worker_supervisor_tcp_disabled(
         std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")

@@ -146,6 +146,9 @@ impl Drop for CrdtSubscriberLease {
     }
 }
 
+pub type CrdtMeshRelayHook =
+    Arc<dyn Fn(&str, &crate::cluster_cdc::RealtimeCrdtMeshPayload) + Send + Sync>;
+
 pub struct CrdtRoomHub {
     rooms: DashMap<(String, String), Arc<RoomSlot>>,
     store: Option<Arc<dyn CrdtSnapshotStore>>,
@@ -154,6 +157,7 @@ pub struct CrdtRoomHub {
     deleted_epochs: DashMap<(String, String), u64>,
     sweep_lock: Mutex<()>,
     swept_snapshots_total: AtomicU64,
+    mesh_relay: RwLock<Option<CrdtMeshRelayHook>>,
 }
 
 impl std::fmt::Debug for CrdtRoomHub {
@@ -181,6 +185,7 @@ impl Default for CrdtRoomHub {
             deleted_epochs: DashMap::new(),
             sweep_lock: Mutex::new(()),
             swept_snapshots_total: AtomicU64::new(0),
+            mesh_relay: RwLock::new(None),
         }
     }
 }
@@ -232,6 +237,7 @@ impl CrdtRoomHub {
             deleted_epochs: DashMap::new(),
             sweep_lock: Mutex::new(()),
             swept_snapshots_total: AtomicU64::new(0),
+            mesh_relay: RwLock::new(None),
         })
     }
 
@@ -683,6 +689,17 @@ impl CrdtRoomHub {
         };
         let _ = slot.tx.send(frame);
         self.mark_dirty_and_schedule(tenant_id, &room_id, &slot);
+        if let Some(ref relay) = *self.mesh_relay.read() {
+            relay(
+                tenant_id,
+                &crate::cluster_cdc::RealtimeCrdtMeshPayload::RawYjs {
+                    room_id,
+                    client_id: client_id.to_owned(),
+                    clock_ms,
+                    raw_yjs: raw_yjs.to_vec(),
+                },
+            );
+        }
         Ok(compacted)
     }
 
@@ -798,12 +815,23 @@ impl CrdtRoomHub {
                     "CRDT room '{room_id}' is locked to binary_base64 mode"
                 ));
             }
-            let frame = state.apply_lww_ops(client_id, clock_ms, ops);
+            let frame = state.apply_lww_ops(client_id, clock_ms, ops.clone());
             let snapshot = state.snapshot(frame.seq.saturating_sub(1));
             (frame, snapshot)
         };
         let receivers = slot.tx.send(frame.clone()).unwrap_or(0);
         self.mark_dirty_and_schedule(tenant_id, &room_id, &slot);
+        if let Some(ref relay) = *self.mesh_relay.read() {
+            relay(
+                tenant_id,
+                &crate::cluster_cdc::RealtimeCrdtMeshPayload::LwwOps {
+                    room_id,
+                    client_id: client_id.to_owned(),
+                    clock_ms,
+                    ops,
+                },
+            );
+        }
         Ok((frame, snapshot, receivers))
     }
 
@@ -827,12 +855,23 @@ impl CrdtRoomHub {
             if state.mode != CrdtMode::BinaryBase64 {
                 return Err(format!("CRDT room '{room_id}' is locked to lww_json mode"));
             }
-            let frame = state.append_binary_update(client_id, clock_ms, update_base64);
+            let frame = state.append_binary_update(client_id, clock_ms, update_base64.clone());
             let snapshot = state.snapshot(frame.seq.saturating_sub(1));
             (frame, snapshot)
         };
         let receivers = slot.tx.send(frame.clone()).unwrap_or(0);
         self.mark_dirty_and_schedule(tenant_id, &room_id, &slot);
+        if let Some(ref relay) = *self.mesh_relay.read() {
+            relay(
+                tenant_id,
+                &crate::cluster_cdc::RealtimeCrdtMeshPayload::BinaryBase64 {
+                    room_id,
+                    client_id: client_id.to_owned(),
+                    clock_ms,
+                    update_base64,
+                },
+            );
+        }
         Ok((frame, snapshot, receivers))
     }
 
@@ -891,7 +930,131 @@ impl CrdtRoomHub {
         } else {
             false
         };
+        if removed_mem || removed_db {
+            if let Some(ref relay) = *self.mesh_relay.read() {
+                relay(
+                    tenant_id,
+                    &crate::cluster_cdc::RealtimeCrdtMeshPayload::DeleteRoom { room_id },
+                );
+            }
+        }
         Ok(removed_mem || removed_db)
+    }
+
+    pub(crate) fn set_mesh_relay_hook(&self, hook: CrdtMeshRelayHook) {
+        *self.mesh_relay.write() = Some(hook);
+    }
+
+    pub(crate) async fn apply_remote_mesh_payload(
+        self: &Arc<Self>,
+        tenant_id: &str,
+        payload: crate::cluster_cdc::RealtimeCrdtMeshPayload,
+    ) {
+        match payload {
+            crate::cluster_cdc::RealtimeCrdtMeshPayload::LwwOps {
+                room_id,
+                client_id,
+                clock_ms,
+                ops,
+            } => {
+                let rid = canonical_room_id(&room_id);
+                if !self
+                    .rooms
+                    .contains_key(&(tenant_id.to_owned(), rid.clone()))
+                {
+                    return;
+                }
+                let slot = self
+                    .ensure_hydrated(tenant_id, &rid, CrdtMode::LwwJson)
+                    .await;
+                let maybe_frame = {
+                    let mut state = slot.state.write();
+                    if state.is_empty() {
+                        state.mode = CrdtMode::LwwJson;
+                    }
+                    (state.mode == CrdtMode::LwwJson)
+                        .then(|| state.apply_lww_ops(&client_id, clock_ms, ops))
+                };
+                if let Some(frame) = maybe_frame {
+                    slot.touch();
+                    let _ = slot.tx.send(frame);
+                }
+            }
+            crate::cluster_cdc::RealtimeCrdtMeshPayload::BinaryBase64 {
+                room_id,
+                client_id,
+                clock_ms,
+                update_base64,
+            } => {
+                let rid = canonical_room_id(&room_id);
+                if !self
+                    .rooms
+                    .contains_key(&(tenant_id.to_owned(), rid.clone()))
+                {
+                    return;
+                }
+                let slot = self
+                    .ensure_hydrated(tenant_id, &rid, CrdtMode::BinaryBase64)
+                    .await;
+                let maybe_frame = {
+                    let mut state = slot.state.write();
+                    if state.is_empty() {
+                        state.mode = CrdtMode::BinaryBase64;
+                    }
+                    (state.mode == CrdtMode::BinaryBase64)
+                        .then(|| state.append_binary_update(&client_id, clock_ms, update_base64))
+                };
+                if let Some(frame) = maybe_frame {
+                    slot.touch();
+                    let _ = slot.tx.send(frame);
+                }
+            }
+            crate::cluster_cdc::RealtimeCrdtMeshPayload::RawYjs {
+                room_id,
+                client_id,
+                clock_ms,
+                raw_yjs,
+            } => {
+                let rid = canonical_room_id(&room_id);
+                if !self
+                    .rooms
+                    .contains_key(&(tenant_id.to_owned(), rid.clone()))
+                {
+                    return;
+                }
+                let slot = self
+                    .ensure_hydrated(tenant_id, &rid, CrdtMode::BinaryBase64)
+                    .await;
+                let maybe_frame = {
+                    let mut state = slot.state.write();
+                    if state.is_empty() {
+                        state.mode = CrdtMode::BinaryBase64;
+                    }
+                    if state.mode == CrdtMode::BinaryBase64 {
+                        state
+                            .apply_raw_yjs_bytes(&client_id, clock_ms, &raw_yjs)
+                            .ok()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(frame) = maybe_frame {
+                    slot.touch();
+                    let _ = slot.tx.send(frame);
+                }
+            }
+            crate::cluster_cdc::RealtimeCrdtMeshPayload::DeleteRoom { room_id } => {
+                let rid = canonical_room_id(&room_id);
+                let key = (tenant_id.to_owned(), rid);
+                {
+                    let mut ep = self.deleted_epochs.entry(key.clone()).or_insert(0);
+                    *ep += 1;
+                }
+                if let Some((_, slot)) = self.rooms.remove(&key) {
+                    slot.deleted.store(true, Ordering::Release);
+                }
+            }
+        }
     }
 
     // ── Synchronous in-memory compatibility surface ─────────────────────

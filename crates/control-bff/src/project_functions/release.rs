@@ -520,6 +520,13 @@ pub async fn publish_function_release(
     for entry in &inputs {
         prune_obsolete_function_versions(&root, &project_ref, &entry.slug);
     }
+    let cas_members: Vec<(String, String)> = inputs
+        .iter()
+        .map(|entry| (entry.slug.clone(), entry.version.clone()))
+        .collect();
+    let _ = state
+        .publish_function_release_to_cluster(&root, &project_ref, cas_members, generation)
+        .await;
     let after = read_release(&root, &project_ref).ok().flatten();
     Json(release_status_json(
         &project_ref,

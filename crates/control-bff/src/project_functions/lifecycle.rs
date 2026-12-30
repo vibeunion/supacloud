@@ -625,6 +625,15 @@ pub async fn deploy_project_function(
         );
     }
     prune_obsolete_function_versions(&root, &project_ref, &slug);
+    let _ = state
+        .publish_function_slug_to_cluster(
+            &root,
+            &project_ref,
+            &slug,
+            Some(&version_text),
+            new_authority.activation_generation,
+        )
+        .await;
 
     let mut receipt_config = config.clone();
     receipt_config.insert("activation_id".to_owned(), json!(new_activation_id));
@@ -971,6 +980,15 @@ pub async fn deploy_project_function_bundle(
         );
     }
     prune_obsolete_function_versions(&root, &project_ref, &slug);
+    let _ = state
+        .publish_function_slug_to_cluster(
+            &root,
+            &project_ref,
+            &slug,
+            Some(&version_text),
+            new_authority.activation_generation,
+        )
+        .await;
 
     let mut receipt_config = config.clone();
     receipt_config.insert("activation_id".to_owned(), json!(new_activation_id));
@@ -1110,6 +1128,8 @@ pub async fn patch_function_config(
             err,
         );
     }
+    let patch_gen = new_authority.activation_generation;
+    let patch_ver = version_text.clone();
     if !current.absent {
         if let Err(err) = sync_project_release_member(
             &root,
@@ -1128,6 +1148,15 @@ pub async fn patch_function_config(
                 err,
             );
         }
+        let _ = state
+            .publish_function_slug_to_cluster(
+                &root,
+                &project_ref,
+                &slug,
+                Some(&patch_ver),
+                patch_gen,
+            )
+            .await;
     }
     let mut response_obj = config;
     response_obj.insert("success".to_owned(), Value::Bool(true));
@@ -1248,6 +1277,15 @@ pub async fn delete_project_function(
                 err,
             );
         }
+        let _ = state
+            .publish_function_slug_to_cluster(
+                &root,
+                &project_ref,
+                &slug,
+                None,
+                new_authority.activation_generation,
+            )
+            .await;
     }
     if let Some(map) = state.mem.lock().functions.get_mut(&project_ref) {
         map.remove(&slug);

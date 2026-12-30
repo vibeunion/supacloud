@@ -588,6 +588,62 @@ impl ShapeStreamHub {
 
         Ok(delivered_shapes)
     }
+
+    /// Invalidates the cached tenant shape table catalog when a remote peer registers
+    /// or deletes a shape stream.
+    pub(crate) fn invalidate_tenant_catalog_cache(&self, tenant_id: &str) {
+        self.catalog_loaded.remove(tenant_id);
+    }
+
+    /// Applies a WAL mutation relayed over `PeerMeshNode` from the single-leader
+    /// replication slot holder, fanning live `ShapeChangeEvent`s out to active
+    /// WebSocket subscribers on this follower replica without double-flushing to PG.
+    pub(crate) async fn ingest_remote_wal_change(
+        self: &Arc<Self>,
+        tenant_id: &str,
+        raw_wal: &Value,
+    ) -> Result<usize, String> {
+        let Some(mutation) = parse_wal2json_v2_mutation(raw_wal) else {
+            return Ok(0);
+        };
+        self.ensure_tenant_catalog_indexed(tenant_id).await;
+        let mut shape_keys =
+            self.candidate_shapes_for_table(tenant_id, &mutation.schema, &mutation.table);
+        if shape_keys.is_empty() && self.tenant_active_subscriber_count(tenant_id) > 0 {
+            self.catalog_loaded.remove(tenant_id);
+            self.ensure_tenant_catalog_indexed(tenant_id).await;
+            shape_keys =
+                self.candidate_shapes_for_table(tenant_id, &mutation.schema, &mutation.table);
+        }
+        if shape_keys.is_empty() {
+            return Ok(0);
+        }
+
+        let mut delivered_shapes = 0usize;
+        for shape_key in shape_keys {
+            let key = (tenant_id.to_owned(), canonical_shape_key(&shape_key));
+            if !self.shapes.contains_key(&key) {
+                continue;
+            }
+            let slot = self.ensure_hydrated(tenant_id, &shape_key).await;
+            if apply_wal_mutation_to_slot(&slot, &mutation) {
+                {
+                    let mut state = slot.inner.write();
+                    if state.next_offset > state.persisted_offset {
+                        state.persisted_offset = state.next_offset;
+                    }
+                }
+                slot.touch();
+                delivered_shapes += 1;
+                self.cdc_events_total.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("supacloud_realtime_shape_cdc_events_total").increment(1);
+            }
+            if slot.active_subscribers.load(Ordering::Acquire) == 0 {
+                self.schedule_idle_eviction(tenant_id, &shape_key, &slot);
+            }
+        }
+        Ok(delivered_shapes)
+    }
 }
 
 fn apply_wal_mutation_to_slot(slot: &Arc<ShapeSlot>, mutation: &WalTableMutation) -> bool {

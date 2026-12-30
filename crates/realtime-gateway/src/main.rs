@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let hub = ChannelHub::new();
     let mesh_cancel = tokio_util::sync::CancellationToken::new();
+    let mut active_mesh_and_lease_pool = None;
     if let Some((mesh, mesh_bind_addr)) =
         supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("realtime-gateway")
     {
@@ -53,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             mesh.clone()
                 .serve_tcp_listener(mesh_listener, mesh_cancel.clone()),
         );
+        let mut lease_write_pool = None;
         if let Some(cluster_db_url) = env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
             .or_else(|_| env::var("META_DATABASE_URL"))
             .or_else(|_| env::var("DATABASE_URL"))
@@ -62,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(write_pool) =
                 supacloud_runtime_core::pg_pool::build_pg_pool(&cluster_db_url, 2)
             {
+                lease_write_pool = Some(write_pool.clone());
                 let read_pool = env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
                     .ok()
                     .filter(|s| !s.trim().is_empty())
@@ -78,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        active_mesh_and_lease_pool = Some((mesh, lease_write_pool));
     }
     let registry = TenantRegistry::new(global_jwt_secret);
 
@@ -90,6 +94,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shape_hub_shutdown = shape_hub.clone();
 
     let pg_manager = PostgresListenerManager::with_shape_hub(hub.clone(), shape_hub.clone());
+    if let Some((mesh, maybe_write_pool)) = active_mesh_and_lease_pool {
+        let lease_store: std::sync::Arc<dyn supacloud_realtime_gateway::SlotLeaseStore> =
+            match maybe_write_pool {
+                Some(wp) => supacloud_realtime_gateway::PostgresSlotLeaseStore::new(wp),
+                None => supacloud_realtime_gateway::InMemorySlotLeaseStore::new(),
+            };
+        let coord = supacloud_realtime_gateway::RealtimeClusterCoordinator::attach(
+            mesh,
+            lease_store,
+            hub.clone(),
+            Some(shape_hub.clone()),
+            Some(crdt_hub.clone()),
+        );
+        pg_manager.attach_cluster_coordinator(coord);
+    }
 
     let control_token = env::var("REALTIME_CONTROL_TOKEN").unwrap_or_default();
     if control_token.is_empty() {

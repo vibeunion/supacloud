@@ -621,7 +621,122 @@ printf '{"ok":true,"artifactPath":"%s/index.js","sha256":"%s","sizeBytes":%s,"ze
         .await
         .unwrap();
     assert_eq!(reserved_resp.status(), reqwest::StatusCode::BAD_REQUEST);
-
     server.abort();
+    std::env::remove_var("SUPACLOUD_FUNCTIONS_DIR");
+}
+
+#[tokio::test]
+async fn deploy_project_function_automatically_publishes_scba_bundle_to_cluster_cas_and_wakes_workers(
+) {
+    use supacloud_meta_db::{
+        ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+    use supacloud_runtime_core::cluster_bundle::function_pointer_key;
+    use supacloud_runtime_core::cluster_cas::{InMemoryClusterCasStore, LocalCasMaterializer};
+    use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode};
+
+    let _guard = FUNCTIONS_ROOT_LOCK.lock().await;
+    let ctrl_fn_dir = tempfile::tempdir().unwrap();
+    let remote_worker_dir = tempfile::tempdir().unwrap();
+    std::env::set_var("SUPACLOUD_FUNCTIONS_DIR", ctrl_fn_dir.path());
+
+    let secret = b"bff-worker-e2e-mesh-secret-32b!!";
+    let bff_mesh = PeerMeshNode::new("ctrl-1", "control-bff", "10.0.0.1:9440", secret);
+    let worker_mesh = PeerMeshNode::new("worker-1", "worker-supervisor", "10.0.0.2:9443", secret);
+    PeerMeshNode::connect_duplex_pair(&bff_mesh, &worker_mesh);
+    let mut worker_rx = worker_mesh.subscribe();
+
+    let cas_store = Arc::new(InMemoryClusterCasStore::new());
+    let ctrl_cas = LocalCasMaterializer::new(cas_store.clone());
+    let worker_cas = LocalCasMaterializer::new(cas_store);
+
+    let sessions = StudioSessionManager::new(
+        Arc::new(InMemoryStudioSessionStore::new()),
+        "admin",
+        "test-password",
+    );
+    let auth = ControlPlaneAuthResolver::new(
+        Some("master-secret-token".to_owned()),
+        sessions,
+        Arc::new(InMemoryProjectCatalogStore::default()),
+    );
+    let state = Arc::new(
+        ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:9110",
+        )
+        .with_master_token(Some("master-secret-token".to_owned()))
+        .with_cluster_mesh(Some(bff_mesh))
+        .with_cluster_cas(Some(ctrl_cas)),
+    );
+
+    let bundled_js =
+        "export default { async fetch() { return new Response('cluster-distributed-ok'); } };";
+    let resp = deploy_project_function(
+        State(state),
+        Path(("proj_cluster".to_owned(), "payments".to_owned())),
+        Method::POST,
+        "/v1/projects/proj_cluster/functions/payments"
+            .parse()
+            .unwrap(),
+        auth_headers(),
+        Json(DeployProjectFunctionRequest {
+            code: bundled_js.to_owned(),
+            prebundled: true,
+            expected_sha256: None,
+            artifact_sha256: None,
+            expected_active_version: None,
+            expected_activation_id: None,
+            verify_jwt: Some(true),
+            bytecode: None,
+            compat_epoch: Some(2),
+            compat_flags: None,
+            background_routes: None,
+            framework: Some("fetch".to_owned()),
+            capabilities: None,
+            limits: None,
+            minify: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(1), worker_rx.recv())
+        .await
+        .expect("worker mesh wake timeout")
+        .expect("worker mesh wake frame");
+    assert_eq!(wake.channel, MeshChannel::ArtifactWake);
+    assert_eq!(wake.topic, "fn:proj_cluster:payments");
+
+    let (gen, written) = worker_cas
+        .materialize_archive_pointer_to_dir(
+            &function_pointer_key("proj_cluster", "payments"),
+            remote_worker_dir.path(),
+            Some(1),
+        )
+        .await
+        .unwrap()
+        .expect("CAS pointer exists");
+    assert_eq!(gen, 1);
+    assert!(written >= 4);
+    assert_eq!(
+        std::fs::read_to_string(
+            remote_worker_dir
+                .path()
+                .join("proj_cluster/.versions/1")
+                .parent()
+                .unwrap()
+                .join("payments/1/src/.supacloud-entry.js")
+        )
+        .unwrap(),
+        bundled_js
+    );
+
     std::env::remove_var("SUPACLOUD_FUNCTIONS_DIR");
 }

@@ -325,7 +325,7 @@ impl ShapeSlot {
         })
     }
 
-    fn touch(&self) {
+    pub(crate) fn touch(&self) {
         self.last_activity_ms
             .store(now_epoch_ms(), Ordering::Release);
     }

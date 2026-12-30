@@ -3,7 +3,7 @@ use crate::{
     mutation_store::{BoxFuture, InMemoryMutationStore, MutationStorePort},
     postrust_gate::{ExpectedSchemaSurface, HostPostrustRuntime, PostrustGateTimings},
     saga_engine::{CanaryObservationMetrics, PlatformAdaptersPort, ReleaseSagaOrchestrator},
-    server::{build_opsd_router, OpsdAppState},
+    server::OpsdAppState,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -837,17 +837,84 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         functions_root.clone(),
         snapshot_dir.clone(),
     );
-    let app = build_opsd_router(Arc::new(OpsdAppState {
-        orchestrator,
-        cutover,
-        dataplane,
-        tenant_runtime,
-        frontend_release,
-        functions_root,
-        control_token: std::env::var("OPSD_CONTROL_TOKEN").ok(),
-    }));
-
     let uds_cancel = tokio_util::sync::CancellationToken::new();
+    let maybe_mesh_pair =
+        supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("opsd");
+    let cas_explicit = std::env::var("SUPACLOUD_CLUSTER_CAS_ENABLED")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+    let cluster_publisher = if maybe_mesh_pair.is_some() || cas_explicit {
+        let cluster_write_pool = std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok())
+            .or_else(|| pg_pool.clone());
+        let cluster_read_pool = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok());
+        let (mesh_opt, bind_opt) = match maybe_mesh_pair {
+            Some((m, b)) => (Some(m), Some(b)),
+            None => (None, None),
+        };
+        if let (Some(ref mesh), Some(ref mesh_bind)) = (&mesh_opt, &bind_opt) {
+            if let Ok(mesh_listener) = tokio::net::TcpListener::bind(mesh_bind).await {
+                info!(
+                    node_id = %mesh.node_id(),
+                    bind = %mesh_bind,
+                    advertise = %mesh.advertise_addr(),
+                    "supacloud-opsd cluster peer mesh active"
+                );
+                tokio::spawn(
+                    Arc::clone(mesh).serve_tcp_listener(mesh_listener, uds_cancel.clone()),
+                );
+                if let Some(ref wp) = cluster_write_pool {
+                    let discovery = Arc::new(
+                        supacloud_runtime_core::cluster_mesh::PostgresClusterDiscovery::new(
+                            wp.clone(),
+                            cluster_read_pool.clone(),
+                            15_000,
+                        ),
+                    );
+                    mesh.spawn_discovery_loop(
+                        discovery,
+                        Duration::from_secs(3),
+                        uds_cancel.clone(),
+                    );
+                }
+            }
+        }
+        cluster_write_pool.map(|wp| crate::server::OpsdClusterSnapshotPublisher {
+            mesh: mesh_opt,
+            cas: supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(Arc::new(
+                supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
+                    wp,
+                    cluster_read_pool,
+                ),
+            )),
+        })
+    } else {
+        None
+    };
+
+    let app = crate::server::build_opsd_router_with_cluster_publisher(
+        Arc::new(OpsdAppState {
+            orchestrator,
+            cutover,
+            dataplane,
+            tenant_runtime,
+            frontend_release,
+            functions_root,
+            control_token: std::env::var("OPSD_CONTROL_TOKEN").ok(),
+        }),
+        cluster_publisher,
+    );
+
     let _reconciler_telemetry = crate::control_reconcilers::spawn_control_reconcilers(
         pg_pool,
         Duration::from_secs(30),
