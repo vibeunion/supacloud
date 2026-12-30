@@ -385,10 +385,10 @@ export class HttpTransport {
         this.apiKey = config.apiKey ?? "";
         this.insecureTls = config.insecureTls ?? true;
         this.proxyConfig = {
-            proxyUrl: config.proxyUrl,
-            httpsProxyUrl: config.httpsProxyUrl,
-            httpProxyUrl: config.httpProxyUrl,
-            noProxy: config.noProxy,
+            ...(config.proxyUrl !== undefined ? { proxyUrl: config.proxyUrl } : {}),
+            ...(config.httpsProxyUrl !== undefined ? { httpsProxyUrl: config.httpsProxyUrl } : {}),
+            ...(config.httpProxyUrl !== undefined ? { httpProxyUrl: config.httpProxyUrl } : {}),
+            ...(config.noProxy !== undefined ? { noProxy: config.noProxy } : {}),
         };
     }
 
