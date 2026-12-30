@@ -5,7 +5,7 @@
 use crate::state::{authorize_project_route, json_error, now_utc_iso, ControlBffState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -525,7 +525,7 @@ mod tests {
 
         let mut admin_headers = HeaderMap::new();
         admin_headers.insert(
-            header::AUTHORIZATION,
+            axum::http::header::AUTHORIZATION,
             HeaderValue::from_static("Bearer master-tok"),
         );
 

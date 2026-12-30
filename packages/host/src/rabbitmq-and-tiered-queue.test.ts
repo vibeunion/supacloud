@@ -11,6 +11,7 @@ import {
   type RabbitMqChannel,
   type RabbitMqMessage,
   type RabbitMqPublishOptions,
+  type RabbitMqReleaseSettlement,
   type TieredPublishableQueuePort,
   type WorkerClaim,
   type WorkerQueueMessage,
@@ -170,12 +171,7 @@ function createOrderJobModule(
 ): CompiledModule {
   return {
     name: "OrderSettlementModule",
-    providers: [],
-    imports: [],
-    exports: ["OrderSettlementJob"],
     controllers: [],
-    routes: [],
-    commands: [],
     jobs: [
       {
         className: "OrderSettlementJob",
@@ -284,7 +280,7 @@ describe("Governed RabbitMQ queue port & zero-code-change createTieredQueuePort"
     expect(broker.ackedTags).toHaveLength(0);
 
     // Subsequent release succeeds and acknowledges the original delivery tag
-    const released = await rabbitPort.release("1", { sleepSeconds: 5 });
+    const released = await rabbitPort.release("1", { sleepSeconds: 5 }) as RabbitMqReleaseSettlement;
     expect(released.outcome).toBe("released");
     expect(broker.ackedTags).toEqual([1]);
     await rabbitPort.close();
