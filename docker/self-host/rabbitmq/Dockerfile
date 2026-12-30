@@ -1,7 +1,7 @@
 FROM rabbitmq:4.1.4-management-alpine
 
-# The MQTT listener is optional at the Compose profile level, but once the
-# profile is selected this plugin must be available before the broker starts.
-RUN rabbitmq-plugins enable --offline rabbitmq_mqtt
+# Enable MQTT and HTTP auth backend offline so RabbitMQ enforces per-project
+# credentials and `tenants/{project_ref}/#` Topic ACLs via control-bff.
+RUN rabbitmq-plugins enable --offline rabbitmq_mqtt rabbitmq_auth_backend_http
 
 COPY rabbitmq.conf /etc/rabbitmq/rabbitmq.conf

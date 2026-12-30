@@ -362,7 +362,10 @@ export type {
   QueueWorkerTransportOptions,
   RabbitMqChannel,
   RabbitMqMessage,
+  RabbitMqPublishOptions,
   RabbitMqQueuePortOptions,
+  RabbitMqReleaseSettlement,
+  RabbitMqWorkerQueueMessage,
   WorkerAcknowledge,
   WorkerClaim,
   WorkerFail,
@@ -378,6 +381,18 @@ export type {
   WorkerState,
   WorkerTransport,
 } from "./worker.js";
+export {
+  createTieredQueuePort,
+  resolveQueueDriverFromEnv,
+} from "./queue-port-tiering.js";
+export type {
+  QueueDriverKind,
+  TieredPublishableQueuePort,
+  TieredQueuePort,
+  TieredQueuePortOptions,
+  TieredQueuePortSource,
+  TieredWorkerQueueMessage,
+} from "./queue-port-tiering.js";
 
 export {
   computeJobBackoffMs,

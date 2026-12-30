@@ -159,6 +159,9 @@ pub struct InMemoryBffStore {
     pub project_collaborators: BTreeMap<(String, String), ProjectCollaboratorGrant>,
     pub jit_issued_credentials:
         BTreeMap<String, Vec<crate::project_jit_credentials::IssuedJitCredentialRecord>>,
+    pub pgmq_queues: BTreeMap<(String, String), crate::project_pgmq_queues::InMemoryPgmqQueue>,
+    pub mqtt_credentials:
+        BTreeMap<String, Vec<crate::project_mqtt_auth::IssuedMqttCredentialRecord>>,
 }
 
 pub type ProjectCollaboratorGrant = (CollaboratorRole, bool, Option<Vec<String>>);
@@ -183,6 +186,7 @@ pub struct ControlBffState {
     pub proxy_http: reqwest::Client,
     pub jit_public_host: String,
     pub jit_backend: Arc<dyn crate::project_jit_credentials::JitBindingBackend>,
+    pub mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
 }
@@ -300,9 +304,18 @@ impl ControlBffState {
                     jit_http,
                 ))
             },
+            mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig::from_env(),
             ops: Arc::new(NoopPlatformOps),
             mem: Mutex::new(store),
         }
+    }
+
+    pub fn with_mqtt_config(
+        mut self,
+        mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig,
+    ) -> Self {
+        self.mqtt_config = mqtt_config;
+        self
     }
 
     pub fn with_jit_binding_backend(
