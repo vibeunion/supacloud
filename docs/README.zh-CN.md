@@ -31,7 +31,7 @@
 - [平台安装与运维手册](./platform-operations.zh-CN.md) — 官方引导安装、四层免 SSH 日常运维平面、独立临时 systemd 升级事务、pgBackRest 备份与灾备恢复边界 ([English](./platform-operations.md))
 - [环境变量、配置文件与运行参数全量手册](./environment-reference.zh-CN.md) — 覆盖 `config.env` / `/etc/supabase/install.env`、Rust 守护进程参数、显式 `.env.supacloud.<name>` / `supacloud.json` 解析优先级、项目级 `enc:v2:` 密钥与前端 `envSchema` ([English](./environment-reference.md))
 - [PostgreSQL 19 与 Pigsty v4.7 升级操作单](./postgres-major-upgrade.zh-CN.md) — Pigsty `v4.7.0` / PostgreSQL 19 版本锁定、前置预检、`18 -> 19` 跨大版本升级演练与回滚边界 ([English](./postgres-major-upgrade.md))
-- [Postrust v5.1.0 运行时锁定与生命周期](./postrust-v5.1.0-adoption.zh-CN.md) — `docs/patches/` 补丁收敛说明、组件级暂停/恢复/重载对账与 OpenAPI Schema 收敛检查 ([English](./postrust-v5.1.0-adoption.md))
+- [Postrust v6.0.0 运行时锁定与生命周期](./postrust-v6.0.0-adoption.zh-CN.md) — `docs/patches/` 补丁收敛说明、组件级暂停/恢复/重载对账、OpenAPI Schema 收敛检查与 REST 兼容性说明 ([English](./postrust-v6.0.0-adoption.md))
 - [可观测性、VictoriaLogs 与 Prometheus 指标](./observability.zh-CN.md) — VictoriaLogs 日志持久化、Prometheus 采集端点、SSE 实时日志流与外部日志 Drain 配置 ([English](./observability.md))
 - [SLO 告警处置单与请求/任务全链路追踪](./request-task-tracing.zh-CN.md) — 对应 `supacloud-slo.rules.yml` 全部十项线上告警排查手册、五大紧急止血三命令单，以及跨 HTTP、队列与异步任务的链路追踪上下文 ([English](./request-task-tracing.md))
 - [配置模板与运维目录参考](./supacloud.yml.example) — 平台运行配置示例、[项目引导最小输入示例](./project-bootstrap.yml.example)、[宿主机配置模板（`infra/`）](../infra/README.md)、[监控与 systemd 资产（`infrastructure/`）](../infrastructure/README.md)、[构建与门禁脚本（`scripts/`）](../scripts/README.md) 与 [辅助工具目录（`tools/`）](../tools/README.md)

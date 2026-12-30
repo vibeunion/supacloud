@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 
-# Postrust v5.1.0 (MIT, Copyright 2024 Postrust Contributors).
-# Upstream repository: https://github.com/postrust/postrust (tag v5.1.0)
+# Postrust v6.0.0 (MIT, Copyright 2024 Postrust Contributors).
+# Upstream repository: https://github.com/postrust/postrust (tag v6.0.0)
 # The host installer default is the published temporary layer
-# v5.1.0+supacloud.2. It verifies that layer and the binary inside it.
-# POSTRUST_VERSION=v5.1.0 builds the pinned source archive and applies
-# docs/patches/postrust-v5.1.0-graphql-type-names.patch with rustc 1.98.1.
+# v6.0.0+supacloud.1. It verifies that layer and the binary inside it.
+# POSTRUST_VERSION=v6.0.0 builds the pinned source archive and applies
+# docs/patches/postrust-v6.0.0-graphql-type-names.patch with rustc 1.98.1.
 # That path does not download the official image. Pins live in postrust_pin.sh.
 # shellcheck source=postrust_pin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"
@@ -109,7 +109,7 @@ supacloud_build_patched_postrust() {
 }
 
 # Returns 0 when url, layer digest, or binary digest is the official unpatched
-# v5.1.0 artifact. The caller must not install that artifact.
+# v6.0.0 artifact. The caller must not install that artifact.
 supacloud_postrust_official_unpatched_refused() {
     local url="${1:-}"
     local layer_sha256="${2:-}"
@@ -440,7 +440,7 @@ supacloud_upgrade_postrust_binary_transaction() (
             }
         fi
     fi
-    # Explicit v5.1.0 is the patched source build. The default temporary layer
+    # Explicit v6.0.0 is the patched source build. The default temporary layer
     # is a verified download and must not take this branch.
     if [[ "$target_version" == "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" ]]; then
         use_source_build=true

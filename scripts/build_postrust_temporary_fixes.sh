@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 
-# Build the temporary SupaCloud Postrust v5.1.0 layer.
+# Build the temporary SupaCloud Postrust v6.0.0 layer.
 #
-# This is not an upstream Postrust release. Upstream v5.1.0 already incorporates
-# null-RPC arguments, '+' URL query decoding, and sqlx 0.9.1; this script applies
-# the remaining multi-schema GraphQL type-name sanitization patch, then produces
+# This is not an upstream Postrust release. Upstream v6.0.0 already incorporates
+# the retired null-RPC, '+' query decoding, sqlx 0.9.1, and REST compatibility
+# fixes; this script applies the remaining multi-schema GraphQL type-name
+# sanitization patch, then produces
 # a deterministic OCI-style layer for the installer. The resulting binary and
 # layer digests are pinned in scripts/lib/postrust_pin.sh.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE_VERSION="${POSTRUST_SOURCE_VERSION:-v5.1.0}"
-SOURCE_SHA256="32ee492e470842b861aeaf2991ea848c7843cc1994d5dd5e220cded005b7517e"
-PATCH_FILE="${ROOT_DIR}/docs/patches/postrust-v5.1.0-graphql-type-names.patch"
+SOURCE_VERSION="${POSTRUST_SOURCE_VERSION:-v6.0.0}"
+SOURCE_SHA256="0bb1f0a7578b2ba0c9767d57841c9b0e2453c03be86d3671802ea11f4de08510"
+PATCH_FILE="${ROOT_DIR}/docs/patches/postrust-v6.0.0-graphql-type-names.patch"
 PATCH_SHA256="8c893f1882fdc5d679afd5b89aec645f0bee5e9476bcbca9fb9bd36954e6fc8e"
-UNPATCHED_BINARY_SHA256="f5eca8796aff0ac937449154170eaf699592803552e9844a78af2b40f79b533c"
+UNPATCHED_BINARY_SHA256="4bb6634fd745a83bb2138699aef70d70e79f88d65919806f3bd2f50b39e262d9"
 EXPECTED_BINARY_SHA256="${POSTRUST_EXPECTED_BINARY_SHA256:-}"
 EXPECTED_LAYER_SHA256="${POSTRUST_EXPECTED_LAYER_SHA256:-}"
-OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v5.1.0-supacloud.2}"
-ASSET_NAME="postrust-v5.1.0-supacloud.2-linux-amd64.tar.gz"
+OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v6.0.0-supacloud.1}"
+ASSET_NAME="postrust-v6.0.0-supacloud.1-linux-amd64.tar.gz"
 
 fail() {
     printf 'build_postrust_temporary_fixes: %s\n' "$*" >&2
@@ -83,17 +84,17 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 install -m 0644 "${work_dir}/${ASSET_NAME}" "${OUTPUT_DIR}/${ASSET_NAME}"
-install -m 0644 "$PATCH_FILE" "${OUTPUT_DIR}/postrust-v5.1.0-graphql-type-names.patch"
+install -m 0644 "$PATCH_FILE" "${OUTPUT_DIR}/postrust-v6.0.0-graphql-type-names.patch"
 cat > "${OUTPUT_DIR}/postrust-pin.env" <<EOF
-SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v5.1.0+supacloud.2"
-SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v5.1.0-supacloud.2"
+SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v6.0.0+supacloud.1"
+SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v6.0.0-supacloud.1"
 SUPACLOUD_POSTRUST_TEMPORARY_ASSET_NAME="${ASSET_NAME}"
 SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="${actual_layer_sha256}"
 SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="${actual_binary_sha256}"
 EOF
 (
     cd "$OUTPUT_DIR"
-    sha256sum "$ASSET_NAME" postrust-v5.1.0-graphql-type-names.patch postrust-pin.env > SHA256SUMS
+    sha256sum "$ASSET_NAME" postrust-v6.0.0-graphql-type-names.patch postrust-pin.env > SHA256SUMS
 )
 
 printf 'built %s\n' "${OUTPUT_DIR}/${ASSET_NAME}"

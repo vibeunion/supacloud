@@ -32,7 +32,7 @@ TypeScript 应用工程框架（`@supacloud/app`、`@supacloud/compiler`、`@sup
 | 首要架构验收目标 | `amd64` |
 | 数据库底座 | Pigsty `v4.7.0`、PostgreSQL 19（`PG_VERSION=19`） |
 | 边缘网关 | SupaCloud 托管的 Pingap 服务（`crates/pingap-edge`），默认启用安全 `zstd`/`gzip` 压缩与静态资源缓存头策略 |
-| 控制面与数据面 | 静态 musl Rust 守护进程（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、每租户 Postrust `v5.1.0` 与 GoTrue `v2.200.0`、Rust `realtime-gateway`、Rust `image-gateway`、Edge Runtime、Web Console 与 VictoriaLogs |
+| 控制面与数据面 | 静态 musl Rust 守护进程（`supacloud-platformd`、`supacloud-opsd`、`supacloud-data-gateway`、`supacloud-worker-supervisor`）、每租户 Postrust `v6.0.0` 与 GoTrue `v2.200.0`、Rust `realtime-gateway`、Rust `image-gateway`、Edge Runtime、Web Console 与 VictoriaLogs |
 | 对象存储 | 默认采用 PostgreSQL 元数据的 JuiceFS；或按项目显式绑定外部 S3 兼容后端 |
 | 制品信任模式 | 已发布且通过 SHA256 与构建来源证明 / Ed25519 验签的 Release 制品 |
 | 高可用声明 | 单机基线不声明高可用 |

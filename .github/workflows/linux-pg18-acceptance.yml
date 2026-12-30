@@ -63,7 +63,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/supacloud
-          key: postrust-v5.1.0-graphql-type-names-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v5.1.0-graphql-type-names.patch') }}
+          key: postrust-v6.0.0-graphql-type-names-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v6.0.0-graphql-type-names.patch') }}
 
       - name: Install PostgreSQL 18 (PGDG)
         run: |

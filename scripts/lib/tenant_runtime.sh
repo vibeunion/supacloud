@@ -22,12 +22,12 @@ SUPACLOUD_META_DB="${SUPACLOUD_META_DB:-supacloud_meta}"
 POSTRUST_RTS="${POSTRUST_RTS:-${POSTGREST_RTS:--N1 -M256m -I0.5 -A4m}}"
 POSTRUST_MEMORY_MAX="${POSTRUST_MEMORY_MAX:-${POSTGREST_MEMORY_MAX:-384M}}"
 POSTRUST_CPU_WEIGHT="${POSTRUST_CPU_WEIGHT:-${POSTGREST_CPU_WEIGHT:-40}}"
-POSTRUST_DEFAULT_VERSION="v5.1.0+supacloud.2"
-# Host default is the published temporary layer. Explicit POSTRUST_VERSION=v5.1.0
+POSTRUST_DEFAULT_VERSION="v6.0.0+supacloud.1"
+# Host default is the published temporary layer. Explicit POSTRUST_VERSION=v6.0.0
 # is the patched source build. The official unpatched binary is not accepted.
 # shellcheck source=postrust_pin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"
-# Postrust v5.1.0 publishes no official linux/arm64 image or release binary.
+# Postrust v6.0.0 publishes no official linux/arm64 image or release binary.
 GOTRUE_DEFAULT_VERSION="v2.200.0"
 
 postrust_binary_version() {

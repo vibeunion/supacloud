@@ -35,10 +35,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY scripts/lib/postrust_pin.sh /usr/local/lib/supacloud/postrust_pin.sh
 COPY scripts/lib/rust_zig_build.sh /usr/local/bin/lib/rust_zig_build.sh
 COPY scripts/build_supacloud_postrust.sh /usr/local/bin/build_supacloud_postrust.sh
-COPY docs/patches/postrust-v5.1.0-graphql-type-names.patch /opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch
+COPY docs/patches/postrust-v6.0.0-graphql-type-names.patch /opt/supacloud/patches/postrust-v6.0.0-graphql-type-names.patch
 
 ENV SUPACLOUD_POSTRUST_PIN=/usr/local/lib/supacloud/postrust_pin.sh \
-    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch \
+    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v6.0.0-graphql-type-names.patch \
     SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1 \
     OUT_DIR=/out
 

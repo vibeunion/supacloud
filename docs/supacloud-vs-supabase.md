@@ -23,7 +23,7 @@ SupaCloud targets **project-level protocol and developer-workflow compatibility*
 
 SupaCloud maintains tested compatibility with standard `@supabase/supabase-js` workflows:
 
-- **REST & RPC**: Per-project Postrust `v5.1.0` (with SupaCloud's reviewed multi-schema GraphQL type-name sanitization patch in `docs/patches/`).
+- **REST & RPC**: Per-project Postrust `v6.0.0` (with SupaCloud's reviewed multi-schema GraphQL type-name sanitization patch in `docs/patches/`).
 - **Read-Only GraphQL**: Postrust GraphQL exposed for typed query consumption (`GRAPHQL_SURFACE_POLICY`); mutations stay on Postrust REST, governed RPCs, or durable `@Command` endpoints.
 - **Auth**: GoTrue `v2.200.0` in Local mode or SupAuth shared asymmetric-JWKS authority mode, plus project-scoped OAuth 2.1 / OIDC and China OAuth/SMS extensions.
 - **Storage**: Supabase-compatible bucket/object APIs, one-time atomic signed uploads, TUS resumable uploads, vector buckets, and optional per-project external S3 bindings (strictly fail-closed without global fallback).

@@ -32,7 +32,7 @@
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service`（`@supacloud/edge-runtime`） | 外部独立托管的 `/proc/self/fd` 认证零 `eval` Bun Worker 线程池（`EDGE_RUNTIME_MODE=external`） |
 | `:4000` | `supacloud-realtime-gateway`（`crates/realtime-gateway`） | 纯 Rust Realtime WebSocket 网关（`wal2json` 逻辑复制 CDC、Broadcast、Presence、`realtime.messages` RLS） |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway`（`crates/jit-gateway`） | 控制端口（`:9012`）与按 CIDR 白名单授权的临时数据库连接代理端口池（`6600-6699`） |
-| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | 每项目独立隔离的 Postrust `v5.1.0` REST/GraphQL 与 GoTrue `v2.200.0` 认证服务实例 |
+| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | 每项目独立隔离的 Postrust `v6.0.0` REST/GraphQL 与 GoTrue `v2.200.0` 认证服务实例 |
 
 ## 3. 引导安装、离线验签与升级变量（`setup.sh`、`install.sh`、`crates/installer`、`crates/ops-tooling`）
 

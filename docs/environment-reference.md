@@ -32,7 +32,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service` (`@supacloud/edge-runtime`) | External Bun Worker Thread Pool executing `/proc/self/fd`-attested zero-eval Edge Function bundles (`EDGE_RUNTIME_MODE=external`) |
 | `:4000` | `supacloud-realtime-gateway` (`crates/realtime-gateway`) | Pure-Rust Realtime WebSocket server (`wal2json` logical replication CDC, Broadcast, Presence, `realtime.messages` RLS) |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway` (`crates/jit-gateway`) | Control listener (`:9012`) and CIDR-allowlisted ephemeral TCP PostgreSQL proxy range (`6600-6699`) |
-| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | Per-project isolated Postrust `v5.1.0` REST/GraphQL and GoTrue `v2.200.0` Auth instances |
+| `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | Per-project isolated Postrust `v6.0.0` REST/GraphQL and GoTrue `v2.200.0` Auth instances |
 
 ## 3. Bootstrap, Installation & Upgrade Variables (`setup.sh`, `install.sh`, `crates/installer`, `crates/ops-tooling`)
 

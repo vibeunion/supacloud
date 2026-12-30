@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Postrust v5.1.0 from the pinned tag archive with the GraphQL type-name patch.
-# The official image is not an input. See docs/postrust-v5.1.0-adoption.md.
+# Build Postrust v6.0.0 from the pinned tag archive with the GraphQL type-name patch.
+# The official image is not an input. See docs/postrust-v6.0.0-adoption.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
