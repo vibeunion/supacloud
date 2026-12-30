@@ -316,6 +316,56 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
     );
 }
 
+#[test]
+fn resolve_project_ref_with_snapshots_resolves_custom_domain_without_extra_headers() {
+    use crate::server::resolve_project_ref_with_snapshots;
+    use supacloud_contracts::{DataPlaneSnapshot, TenantDataPlaneProjection, TenantServingStatus};
+    use supacloud_fs_authority::SnapshotFileStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let key = b"0123456789abcdef0123456789abcdef".to_vec();
+    let mut tenants = std::collections::BTreeMap::new();
+    tenants.insert(
+        "dglewlzugrtygzysqrce".to_owned(),
+        TenantDataPlaneProjection {
+            project_ref: "dglewlzugrtygzysqrce".to_owned(),
+            status: TenantServingStatus::Active,
+            postrust_port: 3101,
+            rate_limit_rps: 200,
+            storage_max_object_bytes: 1024 * 1024,
+            opaque_keys: Vec::new(),
+            jwks_public_keys: Vec::new(),
+            background_routes: std::collections::BTreeMap::new(),
+            active_function_release_id: None,
+            active_frontend_release_id: None,
+            ai_gateway_config: None,
+            api_hosts: vec!["sapi.seagoo.top".to_owned()],
+        },
+    );
+    let snap = DataPlaneSnapshot::unsigned(1, "2026-12-30T00:00:00Z", false, tenants);
+    let registry = SnapshotRegistry::new(SnapshotFileStore::new(tmp.path()), key, snap);
+
+    let mut custom_host = HeaderMap::new();
+    custom_host.insert("host", HeaderValue::from_static("sapi.seagoo.top:443"));
+    assert_eq!(
+        resolve_project_ref_with_snapshots(&registry, &custom_host)
+            .expect("configured custom domain must resolve without x-supacloud-project-ref"),
+        "dglewlzugrtygzysqrce"
+    );
+
+    let mut forwarded = HeaderMap::new();
+    forwarded.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    forwarded.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("SAPI.Seagoo.Top"),
+    );
+    assert_eq!(
+        resolve_project_ref_with_snapshots(&registry, &forwarded)
+            .expect("x-forwarded-host custom domain fallback must resolve"),
+        "dglewlzugrtygzysqrce"
+    );
+}
+
 #[tokio::test]
 async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_work() {
     use crate::ai_gateway::{
