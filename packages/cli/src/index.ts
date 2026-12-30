@@ -21,6 +21,11 @@ import {
     validateExecutionPolicyCoverage,
 } from "./shared/execution-policy";
 import { HttpTransport } from "./shared/transports/http";
+import {
+    redactProxyUrl,
+    resolveProxyForUrl,
+    type ProxyTransportConfig,
+} from "./shared/transports/proxy";
 import { registerDatabaseTools } from "./shared/tools/database-tools";
 import { registerAuthTools } from "./shared/tools/auth-tools";
 import { registerOAuthClientTools } from "./shared/tools/oauth-client-tools";
@@ -99,15 +104,22 @@ function failedEndpointProbe(error: unknown): EndpointProbe {
     return { reachable: false, ok: false, httpStatus: null, error: timedOut ? "timeout" : "unreachable" };
 }
 
-async function probeEndpoint(url: string, headers?: HeadersInit, insecureTls = false): Promise<EndpointProbe> {
+async function probeEndpoint(
+    url: string,
+    headers?: HeadersInit,
+    insecureTls = false,
+    proxyConfig?: ProxyTransportConfig,
+): Promise<EndpointProbe> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3_000);
+    const proxy = resolveProxyForUrl(url, proxyConfig);
     try {
         const response = await fetch(url, {
             method: "GET",
             headers,
             redirect: "error",
             ...(new URL(url).protocol === "https:" ? { tls: { rejectUnauthorized: !insecureTls } } : {}),
+            ...(proxy ? { proxy } : {}),
             signal: controller.signal,
         });
         return successfulEndpointProbe(response);
@@ -221,7 +233,7 @@ async function collectProjectStatusChecks(context: ResolvedContext): Promise<Pro
     const missing = missingProjectContextFields(context);
     const probePlan = projectStatusProbePlan(context);
     const connectivity = probePlan.apiUrl
-        ? await probeEndpoint(`${probePlan.apiUrl}${probePlan.connectivityPath}`, undefined, context.insecureTls)
+        ? await probeEndpoint(`${probePlan.apiUrl}${probePlan.connectivityPath}`, undefined, context.insecureTls, context)
         : null;
     const connectivityOk = connectivityProbeIsHealthy(context.credentialScope, connectivity);
     const authentication = missing.length === 0 && connectivityOk
@@ -229,6 +241,7 @@ async function collectProjectStatusChecks(context: ResolvedContext): Promise<Pro
             `${probePlan.apiUrl}${probePlan.authenticationPath}`,
             probePlan.authenticationHeaders,
             context.insecureTls,
+            context,
         )
         : null;
     return projectStatusChecks(context.credentialScope, missing, connectivity, authentication, connectivityOk);
@@ -260,6 +273,7 @@ async function createProjectStatusResult(context: ResolvedContext) {
         source: { kind: context.source, path: context.sourcePath },
         projectRef: context.projectRef || null,
         apiUrl: statusApiUrl || null,
+        ...(context.proxyUrl ? { proxyUrl: redactProxyUrl(context.proxyUrl) } : {}),
         readOnly: context.readOnly,
         production: context.production,
         autoLinked: Boolean(context.inferredSupabaseUrl && context.inferredServiceRoleKey),
@@ -315,7 +329,7 @@ USAGE
   ${preferredCommand} dev [--project-dir <dir>] [--port <n>] [--studio] [--apphost]
   ${preferredCommand} [global flags] deploy [--create-site] [--flags]
   ${preferredCommand} [global flags] preview [up|preflight|list|down] [--flags]
-  ${preferredCommand} [global flags] ship [deploy|preflight] [--flags]
+  ${preferredCommand} [global flags] ship [deploy|preflight|status] [--flags]
   ${preferredCommand} [global flags] logs [type] [--follow|-f] [-n <limit>]
   ${preferredCommand} [global flags] tail [type] [-n <limit>]   (alias for logs --follow)
   ${preferredCommand} [global flags] <module> <action> [--flags]
@@ -591,6 +605,7 @@ function createCliTools(
     })));
     Object.assign(tools, captureTools((server) => registerConfigurationTools(server, {
         cwd: contextDirectory,
+        env: process.env,
         activeContext: context,
     })));
     Object.assign(tools, captureTools((server) => registerPermissionTools(server, {
@@ -797,6 +812,10 @@ function createCliTools(
         baseUrl: context.apiUrl,
         token: context.apiToken,
         insecureTls: context.insecureTls,
+        proxyUrl: context.proxyUrl,
+        httpsProxyUrl: context.httpsProxyUrl,
+        httpProxyUrl: context.httpProxyUrl,
+        noProxy: context.noProxy,
     });
     workspaceHttp = http;
     const applicationHttp = context.inferredSupabaseUrl && context.inferredServiceRoleKey
@@ -805,6 +824,10 @@ function createCliTools(
             token: context.inferredServiceRoleKey,
             apiKey: context.inferredServiceRoleKey,
             insecureTls: context.insecureTls,
+            proxyUrl: context.proxyUrl,
+            httpsProxyUrl: context.httpsProxyUrl,
+            httpProxyUrl: context.httpProxyUrl,
+            noProxy: context.noProxy,
         })
         : undefined;
 

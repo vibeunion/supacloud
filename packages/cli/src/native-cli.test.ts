@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     isTsOwnedLocalProjectCliInvocation,
+    prepareNativeCliInvocation,
     resolveNativeProjectCliBinary,
     shouldPreferNativeProjectCli,
 } from "./native-cli";
@@ -128,6 +129,68 @@ describe("native-cli one-way Rust/TS boundary", () => {
             ).toBeNull();
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test("keeps `supacloud ship` actions in TypeScript graduation-tools", () => {
+        expect(isTsOwnedLocalProjectCliInvocation(["ship", "status"])).toBe(true);
+        expect(isTsOwnedLocalProjectCliInvocation(["--env", "staging", "ship", "status"])).toBe(true);
+        expect(isTsOwnedLocalProjectCliInvocation(["ship", "preflight"])).toBe(true);
+        expect(isTsOwnedLocalProjectCliInvocation(["ship", "deploy"])).toBe(true);
+        expect(
+            shouldPreferNativeProjectCli(
+                { SUPACLOUD_PREFER_NATIVE_CLI: "true" },
+                ["--env", "staging", "ship", "status"],
+            ),
+        ).toBe(false);
+    });
+
+    test("fails closed on missing --env-file and forwards XDG profile + proxy vars for native commands", () => {
+        const root = mkdtempSync(join(tmpdir(), "supacloud-native-prep-"));
+        try {
+            const projectDir = join(root, "xigu-fa");
+            const configDir = join(root, "xdg-supacloud");
+            mkdirSync(projectDir, { recursive: true });
+            writeFileSync(join(projectDir, "supacloud.json"), JSON.stringify({ frontend: { name: "fa-web" } }));
+
+            // Missing --env-file (such as unexpanded f"{HOME}/...") must return null so TS fails closed
+            expect(
+                prepareNativeCliInvocation(
+                    ["--env-file", 'f"{HOME}/.config/xigu-fa/fa.staging.env"', "app", "status", "--id", "fa"],
+                    { SUPACLOUD_CONFIG_DIR: configDir },
+                    projectDir,
+                ),
+            ).toBeNull();
+
+            // External XDG profile rewrites --env staging -> --env-file <profile> and forwards proxy vars
+            const xdgProfilesDir = join(configDir, "profiles", "xigu-fa");
+            mkdirSync(xdgProfilesDir, { recursive: true });
+            const stagingProfile = join(xdgProfilesDir, "staging.env");
+            writeFileSync(
+                stagingProfile,
+                [
+                    "SUPACLOUD_ENV=staging",
+                    "SUPACLOUD_API_URL=https://studio.example.com",
+                    "SUPACLOUD_API_TOKEN=token",
+                    "SUPACLOUD_PROJECT_REF=stmiwixcxpdjuftnjxqu",
+                    "SUPACLOUD_PROXY=http://127.0.0.1:18081",
+                    "SUPACLOUD_NO_PROXY=127.0.0.1,localhost",
+                ].join("\n") + "\n",
+            );
+
+            const prepared = prepareNativeCliInvocation(
+                ["--env", "staging", "project", "get"],
+                { SUPACLOUD_CONFIG_DIR: configDir },
+                projectDir,
+            );
+            expect(prepared).not.toBeNull();
+            expect(prepared!.args).toEqual(["--env-file", stagingProfile, "project", "get"]);
+            expect(prepared!.env.HTTPS_PROXY).toBe("http://127.0.0.1:18081");
+            expect(prepared!.env.HTTP_PROXY).toBe("http://127.0.0.1:18081");
+            expect(prepared!.env.NO_PROXY).toBe("127.0.0.1,localhost");
+            expect(prepared!.env.SUPACLOUD_FROM_TS_CLI).toBe("1");
+        } finally {
+            rmSync(root, { recursive: true, force: true });
         }
     });
 });

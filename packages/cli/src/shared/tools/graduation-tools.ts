@@ -23,6 +23,7 @@ import {
     type HostedCompatPreflightReport,
     type HostedCompatStorageBucket,
 } from "./hosted-compat-preflight";
+import { runShipStatus } from "./ship-status";
 import { registerStorageTools } from "./storage-tools";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -1665,9 +1666,9 @@ export function registerGraduationTools(
     registerTool(
         server,
         "ship",
-        "Ship local project (migrations, storage buckets, edge functions, schedules, frontend) to target hosted SupaCloud project after compatibility preflight.",
+        "Ship local project (migrations, storage buckets, edge functions, schedules, frontend) to target hosted SupaCloud project after compatibility preflight, or inspect live ship topology status.",
         {
-            action: optional(stringEnum(["deploy", "preflight"]), "Action (default: deploy)"),
+            action: optional(stringEnum(["deploy", "preflight", "status"]), "Action (default: deploy)"),
             ref: optional(Type.String(), "[*] Target project ref (defaults to linked project)"),
             cwd: optional(Type.String(), "[*] Project directory (default: current directory)"),
             lite_url: optional(Type.String(), "[*] Optional running Lite URL for live RLS check"),
@@ -1722,6 +1723,15 @@ export function registerGraduationTools(
             }
 
             const targetRef = requireProjectRef(args.ref, options.projectRef);
+            if (action === "status") {
+                return runShipStatus({
+                    http: options.http,
+                    projectRef: targetRef,
+                    projectDir,
+                    environment: options.environment,
+                    json,
+                });
+            }
             const preflight = await runHostedCompatPreflight({
                 projectDir,
                 environment: options.environment,

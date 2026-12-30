@@ -274,8 +274,28 @@ migration history.
 ## Environment profiles and production safety
 
 Use named environment files to keep test and production configuration separate.
-`--env test` reads `.env.supacloud.test` from the current working directory;
-`--env prod` reads `.env.supacloud.prod` and treats the profile as production.
+`--env test` reads `.env.supacloud.test` from the current working directory, or
+falls back to `~/.config/supacloud/profiles/<project-dir>/test.env` (and
+`~/.config/supacloud/profiles/test.env`, honoring `SUPACLOUD_CONFIG_DIR` /
+`XDG_CONFIG_HOME`) when keeping the repository worktree free of `.env` files;
+`--env prod` reads `.env.supacloud.prod` (or `prod.env` under the XDG profiles
+directory) and treats the profile as production.
+
+Profiles and `--env-file` (`~/...` is expanded automatically) may also declare
+`SUPACLOUD_PROXY` or `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` (`SUPACLOUD_NO_PROXY`)
+so per-environment tunnels or corporate proxies work directly without prepending
+`env HTTPS_PROXY=...` to every command. Proxy credentials are redacted in status
+and configuration diagnostics and are never exported into public build variables.
+
+For projects deployed via `supacloud ship` (`frontend` + `backend.functions` /
+`backend.schedules` in `supacloud.json`), inspect live remote health, active
+frontend release, Edge Function versions, and schedules with the read-only:
+
+```bash
+supacloud --env staging ship status
+supacloud --env production ship status --format json
+```
+
 For example:
 
 ```dotenv
