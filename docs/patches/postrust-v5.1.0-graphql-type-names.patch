@@ -1,42 +1,46 @@
 diff --git a/crates/postrust-graphql/src/handler.rs b/crates/postrust-graphql/src/handler.rs
-index 6deb976..f321a26 100644
+index 6deb976..e1e2155 100644
 --- a/crates/postrust-graphql/src/handler.rs
 +++ b/crates/postrust-graphql/src/handler.rs
-@@ -1508,7 +1508,10 @@ fn build_dynamic_schema(
+@@ -1508,7 +1508,15 @@ fn build_dynamic_schema(
          builder = builder.register(input);
      }
  
--    let mut scalar_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-+    // Each scalar's GraphQL name paired with the PostgreSQL type it came from.
-+    // A sanitized name would otherwise hide the real type in the description.
-+    let mut scalar_sources: std::collections::BTreeMap<String, String> =
++    // Every scalar the generated types name. A sanitized spelling also keeps
++    // the PostgreSQL type it came from, because that is what its description
++    // should show; a scalar whose name did not change is described by its
++    // GraphQL name. That keeps the description independent of which field --
++    // or which array spelling, `_uuid` beside `uuid` -- the schema visits
++    // first.
+     let mut scalar_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
++    let mut sanitized_sources: std::collections::BTreeMap<String, String> =
 +        std::collections::BTreeMap::new();
      for object in generated.object_types.values() {
          // Both halves. A column a role may set without seeing is named by the
          // insert input and by nothing a read produces, so collecting only the
-@@ -1516,17 +1519,27 @@ fn build_dynamic_schema(
+@@ -1516,7 +1524,11 @@ fn build_dynamic_schema(
          // schema mentions but never registers makes the whole schema
          // unbuildable, which costs the role every field it has.
          for field in object.fields.iter().chain(&object.writable_fields) {
 -            scalar_names.insert(leaf_scalar_name(&field.graphql_type));
 +            let name = leaf_scalar_name(&field.graphql_type);
-+            let source = field.source_type.clone().unwrap_or_else(|| name.clone());
-+            scalar_sources.entry(name).or_insert(source);
++            if let Some(source) = &field.sanitized_type {
++                sanitized_sources.insert(name.clone(), source.clone());
++            }
++            scalar_names.insert(name);
          }
      }
      // Used as an argument type in its own right, whether or not any column is
-     // one: `objects`, `_set` and the mutation inputs are still JSON.
--    scalar_names.insert("JSON".to_string());
-+    scalar_sources
-+        .entry("JSON".to_string())
-+        .or_insert_with(|| "JSON".to_string());
+@@ -1524,9 +1536,16 @@ fn build_dynamic_schema(
+     scalar_names.insert("JSON".to_string());
      // A function's arguments name scalars of their own: a table may have no
      // geometry column while a function takes one.
 +    let mut add_pg_type = |pg_type: &str| {
 +        let name = leaf_scalar_name(&crate::types::pg_type_to_graphql(pg_type));
-+        scalar_sources
-+            .entry(name)
-+            .or_insert_with(|| pg_type.to_string());
++        if let Some(source) = crate::types::sanitized_type_name(pg_type) {
++            sanitized_sources.insert(name.clone(), source);
++        }
++        scalar_names.insert(name);
 +    };
      for function in &generated.function_fields {
          for (_, pg_type, _) in &function.arguments {
@@ -45,7 +49,7 @@ index 6deb976..f321a26 100644
          }
      }
      // The same for the functions behind computed fields, whose arguments are
-@@ -1534,14 +1547,14 @@ fn build_dynamic_schema(
+@@ -1534,14 +1553,14 @@ fn build_dynamic_schema(
      for object in generated.object_types.values() {
          for field in &object.fields {
              for (_, pg_type, _) in &field.arguments {
@@ -62,30 +66,21 @@ index 6deb976..f321a26 100644
              }
          }
      }
-@@ -1551,9 +1564,11 @@ fn build_dynamic_schema(
-     // raster comparison names `geometry`. Taken from what was generated rather
-     // than listed here, because a list here is a second place to keep in step
-     // and it fell out of step twice.
--    scalar_names.extend(bool_exp_scalars);
-+    for name in bool_exp_scalars {
-+        scalar_sources.entry(name.clone()).or_insert(name);
-+    }
- 
--    for name in scalar_names {
-+    for (name, source) in scalar_sources {
-         if matches!(name.as_str(), "Int" | "Float" | "String" | "Boolean" | "ID") {
+@@ -1563,8 +1582,12 @@ fn build_dynamic_schema(
+         if generated.enum_types.contains_key(&name) {
              continue;
          }
-@@ -1564,7 +1579,7 @@ fn build_dynamic_schema(
-             continue;
-         }
++        let source = sanitized_sources
++            .get(&name)
++            .map(String::as_str)
++            .unwrap_or(name.as_str());
          builder = builder
 -            .register(Scalar::new(&name).description(format!("The PostgreSQL `{}` type.", name)));
 +            .register(Scalar::new(&name).description(format!("The PostgreSQL `{}` type.", source)));
      }
  
      // Register the boolean expression inputs -- one per table, plus one
-@@ -12495,7 +12510,10 @@ fn json_to_value(json: serde_json::Value) -> Value {
+@@ -12495,7 +12518,10 @@ fn json_to_value(json: serde_json::Value) -> Value {
  mod tests {
      use super::*;
      use indexmap::IndexMap;
@@ -97,7 +92,7 @@ index 6deb976..f321a26 100644
      use postrust_core::QualifiedIdentifier;
      use std::collections::{HashMap, HashSet};
  
-@@ -12870,6 +12888,97 @@ mod tests {
+@@ -12870,6 +12896,149 @@ mod tests {
          assert!(result.is_ok(), "Schema build failed: {:?}", result.err());
      }
  
@@ -192,6 +187,58 @@ index 6deb976..f321a26 100644
 +        );
 +    }
 +
++    #[test]
++    fn a_scalar_description_does_not_take_its_array_spelling() {
++        let mut cache = create_test_schema_cache();
++        let users = cache
++            .tables
++            .get_mut(&QualifiedIdentifier::new("public", "users"))
++            .unwrap();
++        users.columns.insert(
++            "identifiers".into(),
++            Column {
++                name: "identifiers".into(),
++                description: None,
++                nullable: true,
++                data_type: "ARRAY".into(),
++                nominal_type: "_uuid".into(),
++                qualified_type: String::new(),
++                foreign_type: false,
++                max_len: None,
++                default: None,
++                enum_values: vec![],
++                is_pk: false,
++                position: 3,
++                always_generated: false,
++                domain_type: None,
++            },
++        );
++
++        let config = SchemaConfig::default();
++        let generated = build_schema(&cache, &config);
++        let schema = build_dynamic_schema(
++            &generated,
++            &cache,
++            None,
++            None,
++            Arc::new(Default::default()),
++            std::time::Duration::from_secs(30),
++            None,
++            &[],
++        )
++        .expect("a schema with a uuid array column should build");
++        let sdl = schema.sdl();
++
++        assert!(
++            sdl.contains("The PostgreSQL `uuid` type."),
++            "the scalar is described by its GraphQL name:\n{sdl}"
++        );
++        assert!(
++            !sdl.contains("The PostgreSQL `_uuid` type."),
++            "the array spelling is not the scalar's type:\n{sdl}"
++        );
++    }
++
      #[test]
      fn a_column_type_override_reaches_fields_and_key_arguments() {
          let cache = create_test_schema_cache();
@@ -224,17 +271,17 @@ index a94cb35..abb3455 100644
  }
  
 diff --git a/crates/postrust-graphql/src/schema/object.rs b/crates/postrust-graphql/src/schema/object.rs
-index 69fafdd..41fa02e 100644
+index 69fafdd..4efadd1 100644
 --- a/crates/postrust-graphql/src/schema/object.rs
 +++ b/crates/postrust-graphql/src/schema/object.rs
 @@ -21,6 +21,10 @@ pub struct GraphQLField {
      /// PostgreSQL type, required)`. Empty for a column, and for a computed
      /// field that takes only the row and the session.
      pub arguments: Vec<(String, String, bool)>,
-+    /// The PostgreSQL type this field's scalar is spelled from, when it came
-+    /// from the database. The scalar's description names that type, even where
-+    /// its GraphQL name had to be sanitized to a different spelling.
-+    pub source_type: Option<String>,
++    /// The PostgreSQL type whose spelling had to be sanitized, when it differs
++    /// from the scalar's GraphQL name. The scalar's description names it; every
++    /// other scalar is described by its GraphQL name.
++    pub sanitized_type: Option<String>,
  }
  
  impl GraphQLField {
@@ -242,7 +289,7 @@ index 69fafdd..41fa02e 100644
              nullable,
              is_pk: column.is_pk,
              arguments: Vec::new(),
-+            source_type: Some(column.nominal_type.clone()),
++            sanitized_type: crate::types::sanitized_type_name(&column.nominal_type),
          }
      }
  
@@ -250,15 +297,23 @@ index 69fafdd..41fa02e 100644
              nullable: true,
              is_pk: false,
              arguments: Vec::new(),
-+            source_type: Some(computed.data_type.clone()),
++            sanitized_type: crate::types::sanitized_type_name(&computed.data_type),
          }
      }
  
+@@ -146,6 +152,7 @@ impl TableObjectType {
+                 // GraphQL contract.
+                 if let Some(given) = names.column_type(&table.schema, &table.name, &column.name) {
+                     field.graphql_type = given;
++                    field.sanitized_type = None;
+                 }
+                 // A column may be exposed under another name. This is the one
+                 // place the schema decides that; every resolver reads it back
 diff --git a/crates/postrust-graphql/src/types.rs b/crates/postrust-graphql/src/types.rs
-index eafc70e..0bfcaae 100644
+index eafc70e..1c0ac33 100644
 --- a/crates/postrust-graphql/src/types.rs
 +++ b/crates/postrust-graphql/src/types.rs
-@@ -119,10 +119,52 @@ pub fn pg_type_to_graphql(pg_type: &str) -> GraphQLType {
+@@ -119,10 +119,77 @@ pub fn pg_type_to_graphql(pg_type: &str) -> GraphQLType {
          // not exist as far as that query is concerned. This also covers user
          // types the database defines -- an enum arrives here as its own type
          // name and becomes a scalar under it.
@@ -309,10 +364,35 @@ index eafc70e..0bfcaae 100644
 +    sanitized
 +}
 +
++/// The PostgreSQL type name to name in a scalar's description, when sanitizing
++/// changed its spelling; `None` when the GraphQL name is already the
++/// PostgreSQL name.
++///
++/// Only the leaf type is considered, so `uuid[]` and `uuid` describe the same
++/// scalar as `uuid`. That keeps the description independent of which field the
++/// schema happens to visit first.
++pub(crate) fn sanitized_type_name(pg_type: &str) -> Option<String> {
++    let leaf = leaf_pg_type_name(pg_type);
++    let normalized = leaf.to_lowercase();
++    (graphql_type_name(&normalized) != normalized).then(|| leaf.to_string())
++}
++
++/// The leaf PostgreSQL type name, past any array wrapping.
++fn leaf_pg_type_name(pg_type: &str) -> &str {
++    let trimmed = pg_type.trim();
++    if let Some(inner) = trimmed.strip_prefix('_') {
++        return leaf_pg_type_name(inner);
++    }
++    if let Some(inner) = trimmed.strip_suffix("[]") {
++        return leaf_pg_type_name(inner);
++    }
++    trimmed
++}
++
  /// Check if a PostgreSQL type is nullable in GraphQL context.
  pub fn is_nullable_type(nullable: bool, is_pk: bool) -> bool {
      // Primary keys are never null in GraphQL
-@@ -137,6 +179,28 @@ mod tests {
+@@ -137,6 +204,55 @@ mod tests {
      use super::*;
      use pretty_assertions::assert_eq;
  
@@ -336,6 +416,33 @@ index eafc70e..0bfcaae 100644
 +            pg_type_to_graphql("pg_type__public_fa_cases"),
 +            GraphQLType::Custom("pg_type__pg_type__public_fa_cases".to_string())
 +        );
++    }
++
++    #[test]
++    fn test_sanitized_type_name_only_when_spelling_changed() {
++        assert_eq!(
++            sanitized_type_name("public.fa_cases"),
++            Some("public.fa_cases".to_string())
++        );
++        assert_eq!(
++            sanitized_type_name("app.fa_cases[]"),
++            Some("app.fa_cases".to_string())
++        );
++        assert_eq!(
++            sanitized_type_name("_app.fa_cases"),
++            Some("app.fa_cases".to_string())
++        );
++        assert_eq!(
++            sanitized_type_name("pg_type__public_fa_cases"),
++            Some("pg_type__public_fa_cases".to_string())
++        );
++        // Names GraphQL already allows describe themselves by the GraphQL
++        // scalar name, including their array spellings.
++        for pg_type in [
++            "uuid", "_uuid", "uuid[]", "int8", "_int8", "numeric", "_numeric",
++        ] {
++            assert_eq!(sanitized_type_name(pg_type), None, "{pg_type}");
++        }
 +    }
 +
      #[test]

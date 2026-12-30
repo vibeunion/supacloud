@@ -6,11 +6,11 @@ SupaCloud serves per-project PostgREST-compatible REST (`/rest/v1`) and read-onl
 
 ## 1. Audited Patch Set & Upstream Convergence (`docs/patches/`)
 
-Upgrading from `v3.5.0` to `v5.1.0` converges three previously carried SupaCloud patches into upstream Postrust (`v4.0.0`–`v5.1.0`), leaving **one** unified SupaCloud patch applied across both source builds (`POSTRUST_VERSION=v5.1.0`) and temporary layer artifacts (`v5.1.0+supacloud.1`):
+Upgrading from `v3.5.0` to `v5.1.0` converges three previously carried SupaCloud patches into upstream Postrust (`v4.0.0`–`v5.1.0`), leaving **one** unified SupaCloud patch applied across both source builds (`POSTRUST_VERSION=v5.1.0`) and temporary layer artifacts (`v5.1.0+supacloud.2`):
 
 | Patch File | `v5.1.0` Status | Disposition & Technical Rationale |
 | --- | --- | --- |
-| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **Active (Required)** | Sanitizes multi-schema PostgreSQL composite, domain, and custom GraphQL scalar/object type names (`graphql_type_name` + `pg_type__` collision guard) so non-default schemas (e.g. `app.fa_cases`, `public.users`) never break `async-graphql` schema construction or shadow table object types |
+| `docs/patches/postrust-v5.1.0-graphql-type-names.patch` | **Active (Required)** | Sanitizes multi-schema PostgreSQL composite, domain, and custom GraphQL scalar/object type names (`graphql_type_name` + `pg_type__` collision guard) so non-default schemas (e.g. `app.fa_cases`, `public.users`) never break `async-graphql` schema construction or shadow table object types. Scalar descriptions remain independent of field visit order: only sanitized spellings keep the original PostgreSQL type, and array spellings (`_uuid`/`uuid[]`) fold to their leaf type (`uuid`) |
 | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` | **Retired (Upstreamed)** | JSON `null` RPC argument preservation (`SqlParam::Null`) and `+` URL query-string decoding parity with `@supabase/postgrest-js` merged upstream in `v4.0.0+` |
 | `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch` | **Retired (Upstreamed)** | Upstream `v5.1.0` `Cargo.lock` natively pins `sqlx` `0.9.1` across all workspace crates |
 | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` | **Retired (Consolidated)** | Both `build_supacloud_postrust.sh` and `build_postrust_temporary_fixes.sh` now apply `postrust-v5.1.0-graphql-type-names.patch` uniformly |

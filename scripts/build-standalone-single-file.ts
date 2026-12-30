@@ -5,7 +5,7 @@
  * - Compiled BunJS Edge Function + Passwordless Studio Worker (`supacloud-standalone-worker`)
  * - Optional / auto-staged Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/`
  *   with SONAME symlinks & non-libc shared libs, `share/` with BKI & extensions like `pgvector`)
- * - Optional / pinned `postrust` (`v5.1.0+supacloud.1` `/rest/v1/*` + `/graphql/v1`)
+ * - Optional / pinned `postrust` (`v5.1.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`)
  * - Optional / pinned `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar)
  *
  * Because the `SCR1` bundle is embedded at Rust compile time via `crates/standalone/build.rs`
@@ -500,7 +500,7 @@ function fetchVerifiedPinnedSidecars(
   const result: { postrust?: string; gotrue?: string } = {};
   const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
 
-  const tempVer = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_VERSION"] ?? "v5.1.0+supacloud.1";
+  const tempVer = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_VERSION"] ?? "v5.1.0+supacloud.2";
   if (effectiveTarget === "linux-x64" && !hasFlag("--build-postrust-from-source")) {
     const layerUrl = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL"];
     const releaseTag = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG"];
