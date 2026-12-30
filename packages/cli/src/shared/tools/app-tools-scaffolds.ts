@@ -1,65 +1,27 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { Type } from "typebox";
 import type { ApplicationDeployRequest } from "@supacloud/delivery";
 import {
     applyDiagnosticFix,
-    assessGovernanceUpgrade,
-    assessMigration,
-    buildDeliveryProject,
     checkProject,
     compileProject,
     compileOptionsFromConfig,
-    computeApplicationCodeMetrics,
-    createContextPack,
-    createExecutionContextPack,
-    createDiagnosticRepairPlan,
     createInferencePlan,
-    diffProjectContracts,
-    formatInferencePlan,
-    doctorProject,
-    extractStaticSqlQueriesFromSource,
-    formatContractDiffReport,
-    formatDoctorCheck,
-    formatAspectInspectionText,
-    formatGovernancePrSummaryMarkdown,
-    formatMigrationAssessment,
-    formatAspectDiffText,
-    generateMultiLangClient,
-    inspectApplicationAspects,
-    materializeProjectAspects,
-    renderAspectDiffPreview,
     loadSupacloudConfig,
-    migrateProject,
-    parseDataCatalogDocument,
-    formatDeliveryPlan,
-    planDeliveryProject,
-    readOpenApiJson,
     resolveSupacloudConfig,
-    readExecutionMetadata,
-    runGitGovernanceRatchet,
-    createProjectSemanticSnapshot,
-    createSemanticLens,
-    watchProject,
-    type AsyncApiDocument,
-    type DataCatalogDocument,
     type Diagnostic,
     type GovernanceProfileName,
-    type ModuleNode,
     type MultiLangTarget,
-    type RlsPolicySnapshot,
-    type SqlPrepareCacheDocument,
-    type SqlPrepareExecutor,
-    verifySqlQueriesAgainstPostgres,
 } from "@supacloud/compiler";
 import { initializeAppProject } from "./app-starter";
 import { APPLICATION_TOOL_SCHEMA } from "./application-tools";
 import { resourceScaffold } from "./app-resource";
 import { featureScaffold, featureTestingScaffold } from "./app-feature";
-import { buildSliceScaffold, parseSliceOperations, splitCompactSlice, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
+import { buildSliceScaffold, parseSliceOperations, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
 import { buildTxCommandScaffold, parseTxCommandModels } from "./app-tx-command";
 import { buildMembersScaffold } from "./app-members";
 import { buildJobSliceScaffold } from "./app-job-slice";
@@ -67,7 +29,6 @@ import { graduateAppProject } from "./app-graduate";
 import { runAppHeal } from "./app-heal";
 import { runTargetSmokeGate } from "./app-smoke";
 import {
-    FRONTEND_FRAMEWORKS,
     type FrontendFramework,
     UI_PRIMITIVES_SOURCE,
     detectProjectFrontendFramework,

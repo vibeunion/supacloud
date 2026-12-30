@@ -7,7 +7,6 @@ import {
     type FrontendFramework,
     type SliceIncomingRelationSpec,
     type SliceOutgoingRelationSpec,
-    type SliceUiFieldSpec,
 } from "./app-frontend-templates";
 
 export const DEFAULT_SLICE_OPERATIONS = ["list", "detail", "create", "approve"] as const;

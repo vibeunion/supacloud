@@ -31,8 +31,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Type } from "typebox";
-import type { TSchema } from "typebox";
-import { Value } from "typebox/value";
 import {
     readDeliveryMigrationArchive, buildDeliveryMigrationPlan as deliveryMigrationPlan, type DeliveryMigrationArchive,
 } from "@supacloud/delivery";

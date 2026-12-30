@@ -1,18 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveLiteCommand } from "./lite-cli-command";
-import { FRONTEND_FRAMEWORKS, type FrontendFramework } from "./app-frontend-templates";
-import {
-    comparePreviewSnapshots,
-    detectBlankOrCrashedScreen,
-    diffPngBuffers,
-    readPngDimensions,
-    type PreviewSnapshotComparison,
-    type PreviewSnapshotMetadata,
-} from "./preview-snapshot-diff";
+import { FRONTEND_FRAMEWORKS } from "./app-frontend-templates";
+import { readPngDimensions } from "./preview-snapshot-diff";
 
 export const LOCAL_MCP_PROTOCOL_VERSION = "2025-06-18";
 export const LOCAL_MCP_SERVER_NAME = "supacloud-local";

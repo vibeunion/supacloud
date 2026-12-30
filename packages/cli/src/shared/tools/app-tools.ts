@@ -1,17 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
 import { formatDeploymentEvidence, parseDeploymentEvidence } from "@supacloud/delivery";
 import {
     applyDiagnosticFix,
     assessGovernanceUpgrade,
     assessMigration,
-    buildDeliveryProject,
     checkProject,
     compileProject,
     compileOptionsFromConfig,
-    computeApplicationCodeMetrics,
     createContextPack,
     createExecutionContextPack,
     createDiagnosticRepairPlan,
@@ -22,19 +20,13 @@ import {
     extractStaticSqlQueriesFromSource,
     formatContractDiffReport,
     formatDoctorCheck,
-    formatAspectInspectionText,
     formatGovernancePrSummaryMarkdown,
     formatMigrationAssessment,
-    formatAspectDiffText,
     generateMultiLangClient,
     inspectApplicationAspects,
-    materializeProjectAspects,
-    renderAspectDiffPreview,
     loadSupacloudConfig,
     migrateProject,
     parseDataCatalogDocument,
-    formatDeliveryPlan,
-    planDeliveryProject,
     readOpenApiJson,
     resolveSupacloudConfig,
     readExecutionMetadata,
@@ -45,9 +37,7 @@ import {
     type AsyncApiDocument,
     type DataCatalogDocument,
     type Diagnostic,
-    type GovernanceProfileName,
     type ModuleNode,
-    type MultiLangTarget,
     type RlsPolicySnapshot,
     type SqlPrepareCacheDocument,
     type SqlPrepareExecutor,
@@ -57,18 +47,12 @@ import { optional, stringEnum, validateToolArguments, withDescription } from "..
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolServer } from "../tool-server";
 import { resolveLocalDatabaseUrl } from "../local-vars";
-import { buildToolDefinitions, type AppManifest } from "./app-tool-export";
+import type { AppManifest } from "./app-tool-export";
 import { checkAppDatabaseSources } from "./app-database-check";
 import { APPLICATION_TOOL_SCHEMA } from "./application-tools";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
 import { adoptProjectSqlToZModel, syncProjectDeployManifest } from "./app-adopt-and-manifest";
-import {
-    FRONTEND_FRAMEWORKS,
-    type FrontendFramework,
-    UI_PRIMITIVES_SOURCE,
-    detectProjectFrontendFramework,
-    syncSliceFrontendRegistry,
-} from "./app-frontend-templates";
+import { FRONTEND_FRAMEWORKS } from "./app-frontend-templates";
 import { runLocalDevelopment } from "./app-local-dev";
 import {
     analyzeVibecodingProject,
@@ -77,7 +61,7 @@ import {
     type VibecodingRepairPlanItem,
 } from "./vibecoding-diagnostics";
 import { createVerificationPlan } from "./app-verification-plan";
-import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
+import { ScaffoldError } from "./app-scaffold-writes";
 import { readSecretGap } from "./configuration-tools";
 import {
     type AppToolArguments,

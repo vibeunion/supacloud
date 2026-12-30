@@ -103,8 +103,6 @@ export function syncSliceFrontendRegistry(
   return next === existingSource ? null : next;
 }
 
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
-
 export const DESIGN_TOKENS_CSS = `:root {
   --sc-bg: #020617;
   --sc-surface: #0f172a;

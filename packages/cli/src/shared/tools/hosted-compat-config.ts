@@ -1,13 +1,10 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import { parseStorageByteSize } from "../storage-byte-size";
 import { validScheduledFunctionCron } from "./schedule-cron";
-import {
-    reconcileMigrationDirectoryWithRemote,
-    type MigrationLedgerReconciliation,
-} from "./database-tools";
+import type { MigrationLedgerReconciliation } from "./database-tools";
 
 export type PreflightSeverity = "blocker" | "warning";
 

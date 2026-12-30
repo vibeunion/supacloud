@@ -4,15 +4,10 @@ import { join, relative, resolve } from "node:path";
 import {
     compileDataCatalog,
     emitCatalogGrants,
-    extractPredicateColumnsFromRlsExpr,
     generateModelSchemasFromCatalog,
     generateTypedCommandTxFromCatalog,
-    type DataCatalogDocument,
 } from "@supacloud/compiler";
 import {
-    type FrontendFramework,
-    type SliceIncomingRelationSpec,
-    type SliceOutgoingRelationSpec,
     type SliceUiFieldSpec,
     UI_PRIMITIVES_SOURCE,
     buildSliceUiFile,

@@ -1,5 +1,5 @@
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, readdir } from "node:fs/promises";
+import { basename, join, relative, resolve } from "node:path";
 import { analyzeHostedCompatMigrationSql, type HostedCompatMigrationSqlAnalysis } from "@supacloud/db";
 import { classifyMigrationRollbackSafety, classifySqlRuntimeCompat } from "@supacloud/delivery";
 import { parse as parseToml } from "smol-toml";

@@ -19,15 +19,7 @@ import {
     formatDeliveryPlan,
     planDeliveryProject,
     resolveSupacloudConfig,
-    type AsyncApiDocument,
-    type DataCatalogDocument,
-    type Diagnostic,
-    type GovernanceProfileName,
     type ModuleNode,
-    type MultiLangTarget,
-    type RlsPolicySnapshot,
-    type SqlPrepareCacheDocument,
-    type SqlPrepareExecutor,
 } from "@supacloud/compiler";
 import { validateToolArguments } from "../schema";
 import { buildToolDefinitions, type AppManifest } from "./app-tool-export";
@@ -40,7 +32,7 @@ import {
     ApplicationPromotionResultSchema, parsePreviewReceipt, parsePreviewList, parsePromotionStatus,
 } from "./application-workflow-schemas";
 import { splitCompactSlice } from "./app-slice";
-import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
+import { ScaffoldError } from "./app-scaffold-writes";
 import {
     type AppToolArguments,
     type AppToolOptions,
