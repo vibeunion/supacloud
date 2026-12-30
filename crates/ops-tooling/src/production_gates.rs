@@ -527,6 +527,170 @@ pub async fn run_gate4(input: Gate4Input<'_>) -> Result<ProductionGateReceipt, S
     ))
 }
 
+
+pub struct RealtimeTrafficInput<'a> {
+    pub realtime_url: &'a str,
+    pub fallback_metrics_url: Option<&'a str>,
+    pub min_rust_upgrades: u64,
+}
+
+fn parse_prom_metric_u64(metrics_body: &str, metric_name: &str) -> Option<u64> {
+    for raw_line in metrics_body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix(metric_name) else {
+            continue;
+        };
+        let value_token = if rest.starts_with('{') {
+            let Some((_labels, after)) = rest.split_once('}') else {
+                continue;
+            };
+            after.split_whitespace().next()
+        } else if rest.starts_with(char::is_whitespace) {
+            rest.split_whitespace().next()
+        } else {
+            None
+        };
+        if let Some(tok) = value_token {
+            if let Ok(parsed) = tok.parse::<u64>() {
+                return Some(parsed);
+            }
+            if let Ok(parsed_f) = tok.parse::<f64>() {
+                if parsed_f.is_finite() && parsed_f >= 0.0 {
+                    return Some(parsed_f as u64);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn run_realtime_traffic(
+    input: RealtimeTrafficInput<'_>,
+) -> Result<ProductionGateReceipt, String> {
+    let mut target_urls = vec![input.realtime_url];
+    if let Some(fb) = input.fallback_metrics_url.filter(|s| !s.is_empty()) {
+        target_urls.push(fb);
+    }
+    let client = build_client_for_urls(&target_urls)?;
+    let mut checks = Vec::new();
+
+    let mut engine_is_rust = false;
+    let mut active_connections: u64 = 0;
+    let mut health_upgrades: Option<u64> = None;
+
+    match get_status(&client, input.realtime_url, "/health", None).await {
+        Ok((code, body)) => {
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let engine = parsed
+                .get("engine")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            engine_is_rust = code == 200 && engine == "supacloud-realtime-gateway/rust";
+            active_connections = parsed
+                .get("connections")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            health_upgrades = parsed.get("ws_upgrades_total").and_then(Value::as_u64);
+            checks.push(GateCheckResult {
+                name: "realtime_rust_engine_health".to_owned(),
+                passed: engine_is_rust,
+                detail: format!("HTTP {code} engine={engine}"),
+            });
+        }
+        Err(e) => checks.push(GateCheckResult {
+            name: "realtime_rust_engine_health".to_owned(),
+            passed: false,
+            detail: e,
+        }),
+    }
+
+    let mut rust_upgrades: u64 = health_upgrades.unwrap_or(0);
+    match get_status(&client, input.realtime_url, "/metrics", None).await {
+        Ok((code, body)) => {
+            let prom_conns = parse_prom_metric_u64(&body, "supacloud_realtime_connections");
+            let prom_upgrades =
+                parse_prom_metric_u64(&body, "supacloud_realtime_ws_upgrades_total");
+            if let Some(c) = prom_conns {
+                active_connections = c;
+            }
+            if let Some(u) = prom_upgrades {
+                rust_upgrades = u;
+            }
+            let ok = code == 200 && prom_conns.is_some() && prom_upgrades.is_some();
+            checks.push(GateCheckResult {
+                name: "realtime_prometheus_counters".to_owned(),
+                passed: ok,
+                detail: format!(
+                    "HTTP {code} connections={:?} ws_upgrades_total={:?}",
+                    prom_conns, prom_upgrades
+                ),
+            });
+        }
+        Err(e) => checks.push(GateCheckResult {
+            name: "realtime_prometheus_counters".to_owned(),
+            passed: false,
+            detail: e,
+        }),
+    }
+
+    let mut fallback_upgrades: u64 = 0;
+    if let Some(fb_url) = input.fallback_metrics_url.filter(|s| !s.is_empty()) {
+        match get_status(&client, fb_url, "/metrics", None).await {
+            Ok((code, body)) => {
+                fallback_upgrades = parse_prom_metric_u64(&body, "realtime_connections_total")
+                    .or_else(|| parse_prom_metric_u64(&body, "phoenix_channel_joins_total"))
+                    .unwrap_or(0);
+                checks.push(GateCheckResult {
+                    name: "fallback_container_metrics".to_owned(),
+                    passed: code == 200,
+                    detail: format!("HTTP {code} fallback_upgrades={fallback_upgrades}"),
+                });
+            }
+            Err(e) => checks.push(GateCheckResult {
+                name: "fallback_container_metrics".to_owned(),
+                passed: false,
+                detail: e,
+            }),
+        }
+    }
+
+    let total_observed = rust_upgrades.saturating_add(fallback_upgrades);
+    let share_percent = if total_observed > 0 {
+        ((rust_upgrades as f64 / total_observed as f64) * 100.0 * 100.0).round() / 100.0
+    } else if engine_is_rust && fallback_upgrades == 0 {
+        100.0
+    } else {
+        0.0
+    };
+
+    checks.push(GateCheckResult {
+        name: "realtime_min_observed_upgrades".to_owned(),
+        passed: rust_upgrades >= input.min_rust_upgrades,
+        detail: format!(
+            "rust_ws_upgrades_total={rust_upgrades} (min_required={}) share_percent={share_percent:.2}%",
+            input.min_rust_upgrades
+        ),
+    });
+
+    Ok(finalize_receipt(
+        "realtime-traffic",
+        &target_urls,
+        checks,
+        None,
+        None,
+        Some(json!({
+            "realtime_url": input.realtime_url,
+            "active_connections": active_connections,
+            "rust_ws_upgrades_total": rust_upgrades,
+            "fallback_ws_upgrades_total": fallback_upgrades,
+            "rust_share_percent": share_percent,
+        })),
+    ))
+}
+
 fn opt(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
@@ -599,9 +763,21 @@ pub async fn run_production_gate_runner_cli(args: &[String]) -> Result<(), Strin
             })
             .await?
         }
+        "realtime-traffic" => {
+            let fallback_url = opt(args, "--fallback-metrics-url");
+            let min_rust_upgrades: u64 = opt(args, "--min-rust-upgrades")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1);
+            run_realtime_traffic(RealtimeTrafficInput {
+                realtime_url: &req_opt(args, "--realtime-url")?,
+                fallback_metrics_url: fallback_url.as_deref(),
+                min_rust_upgrades,
+            })
+            .await?
+        }
         other => {
             return Err(format!(
-                "usage: supacloud-platformd production-gate-runner <gate2|gate3|gate4> [flags...] (got '{other}')"
+                "usage: supacloud-platformd production-gate-runner <gate2|gate3|gate4|realtime-traffic> [flags...] (got '{other}')"
             ));
         }
     };
@@ -769,5 +945,45 @@ mod tests {
         assert_eq!(ok_rec.evidence_state, "locally_verified");
         assert_eq!(ok_rec.rpo_seconds, Some(60));
         assert_eq!(ok_rec.rto_seconds, Some(180));
+    }
+
+    #[tokio::test]
+    async fn realtime_traffic_gate_computes_rust_share_and_grades_loopback_honestly() {
+        let rt_app = Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    Json(json!({
+                        "status": "ok",
+                        "engine": "supacloud-realtime-gateway/rust",
+                        "connections": 18,
+                        "ws_upgrades_total": 420
+                    }))
+                }),
+            )
+            .route(
+                "/metrics",
+                get(|| async {
+                    "# TYPE supacloud_realtime_connections gauge\nsupacloud_realtime_connections 18\n# TYPE supacloud_realtime_ws_upgrades_total counter\nsupacloud_realtime_ws_upgrades_total 420\n"
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rt_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, rt_app).await;
+        });
+
+        let rec = run_realtime_traffic(RealtimeTrafficInput {
+            realtime_url: &rt_url,
+            fallback_metrics_url: None,
+            min_rust_upgrades: 100,
+        })
+        .await
+        .unwrap();
+        assert!(rec.passed, "checks: {:?}", rec.checks);
+        assert_eq!(rec.gate, "realtime-traffic");
+        assert_eq!(rec.evidence_state, "locally_verified");
+        assert_eq!(rec.metadata.as_ref().unwrap()["rust_ws_upgrades_total"], 420);
+        assert_eq!(rec.metadata.as_ref().unwrap()["rust_share_percent"], 100.0);
     }
 }
