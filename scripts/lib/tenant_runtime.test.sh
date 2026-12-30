@@ -7,19 +7,19 @@ RUNTIME_SCRIPT="${SCRIPT_DIR}/tenant_runtime.sh"
 
 grep -Eq '^umask 077$' "$RUNTIME_SCRIPT"
 grep -Fq 'PGPASSWORD="$db_password" psql' "$RUNTIME_SCRIPT"
-grep -Fq 'v3.5.0+supacloud.2' "$RUNTIME_SCRIPT"
-grep -Fq 'v3.5.0' "$RUNTIME_SCRIPT"
+grep -Fq 'v5.1.0+supacloud.1' "$RUNTIME_SCRIPT"
+grep -Fq 'v5.1.0' "$RUNTIME_SCRIPT"
 grep -Fq 'postrust_pin.sh' "$RUNTIME_SCRIPT"
-grep -Fq 'db11b7d7f2091a5c0a84d58e81be001330ee163e48dc3f7e9a29f0bfda13daf6' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq 'a5792beff02fcde9acd15ce41bc9e381fa59f26a231ac4e332b4c621024f0cdc' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq '0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq 'd8680932859334a2f05a4e8bcf3f67e850dbb238d58e14f52d24547cb8ada79d' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq 'postrust-v3.5.0-null-rpc-plus-query' "${SCRIPT_DIR}/postrust_pin.sh"
-if grep -Fq 'POSTRUST_X86_64_SHA256="286d7268b39bfed6542baf47222c395c2924e7aa903f536fd89fcb7781f5a1aa"' "$RUNTIME_SCRIPT"; then
+grep -Fq '229f68b33e41cf0cd28528ef65e7bb8783cc963fd81a2408121266cc26642c77' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq 'f88d2674f647cf44085d94bdcec83ffd5b84198d591aaf7abb6c821157855ffe' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq '32ee492e470842b861aeaf2991ea848c7843cc1994d5dd5e220cded005b7517e' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq '770efb4569c5fa8126a27350a76959524539306c97e6b264980ac1a3a42407b8' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq 'postrust-v5.1.0-graphql-type-names' "${SCRIPT_DIR}/postrust_pin.sh"
+if grep -Fq 'POSTRUST_X86_64_SHA256="f5eca8796aff0ac937449154170eaf699592803552e9844a78af2b40f79b533c"' "$RUNTIME_SCRIPT"; then
     echo "tenant runtime still pins the unpatched official Postrust binary" >&2
     exit 1
 fi
-grep -Fq 'Postrust v3.5.0 publishes no official linux/arm64 image' "$RUNTIME_SCRIPT"
+grep -Fq 'Postrust v5.1.0 publishes no official linux/arm64 image' "$RUNTIME_SCRIPT"
 grep -Fq 'v2.200.0' "$RUNTIME_SCRIPT"
 grep -Fq 'GOTRUE_EXPERIMENTAL_PROVIDER_LINKING_DOMAINS' "$RUNTIME_SCRIPT"
 grep -Fq 'run the explicit SupaCloud installer/upgrade' "$RUNTIME_SCRIPT"
@@ -58,10 +58,10 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 # shellcheck source=tenant_runtime.sh
 source "$RUNTIME_SCRIPT"
-[[ "$POSTRUST_DEFAULT_VERSION" == "v3.5.0+supacloud.2" ]]
+[[ "$POSTRUST_DEFAULT_VERSION" == "v5.1.0+supacloud.1" ]]
 [[ "$POSTRUST_DEFAULT_VERSION" == "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]]
 [[ "$SUPACLOUD_POSTRUST_RUSTC_VERSION" == "1.98.1" ]]
-[[ "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" == "v3.5.0" ]]
+[[ "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" == "v5.1.0" ]]
 export SECRETS_ENCRYPTION_KEY='tenant-runtime-test-encryption-key-0123456789abcdef'
 
 canonical_unit="$tmp_dir/canonical.service"
@@ -216,7 +216,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 (
     mkdir -p "$tmp_dir/postrust-bin"
     fake_postrust="$tmp_dir/postrust-bin/postrust"
-    printf '#!/bin/sh\nprintf "Postrust 3.5.0+supacloud.2\\n"\n' > "$fake_postrust"
+    printf '#!/bin/sh\nprintf "Postrust 5.1.0+supacloud.1\\n"\n' > "$fake_postrust"
     chmod 755 "$fake_postrust"
     PATH="$tmp_dir/postrust-bin:$PATH"
     POSTRUST_BIN="$fake_postrust"
@@ -233,9 +233,9 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
         exit 1
     fi
 
-    # Explicit v3.5.0 accepts a shell double. An ELF still needs the null-RPC stamp.
-    POSTRUST_VERSION=v3.5.0
-    printf '#!/bin/sh\nprintf "Postrust 3.5.0\\n"\n' > "$fake_postrust"
+    # Explicit v5.1.0 accepts a shell double. An ELF still needs the GraphQL type-name stamp.
+    POSTRUST_VERSION=v5.1.0
+    printf '#!/bin/sh\nprintf "Postrust 5.1.0\\n"\n' > "$fake_postrust"
     POSTRUST_BIN="$fake_postrust"
     ensure_postrust
     mkdir -p "$tmp_dir/elf-bin"
@@ -243,16 +243,16 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
     printf 'not-the-patched-build' > "$elf_postrust"
     chmod 755 "$elf_postrust"
     elf_sha=$(sha256sum "$elf_postrust" | awk '{print $1}')
-    printf 'v3.5.0\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
+    printf 'v5.1.0\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
     PATH="$tmp_dir/elf-bin:$PATH"
     POSTRUST_BIN="$elf_postrust"
     if ensure_postrust >/dev/null 2>&1; then
-        echo "tenant start accepted an unstamped v3.5.0 ELF" >&2
+        echo "tenant start accepted an unstamped v5.1.0 ELF" >&2
         exit 1
     fi
 
     unset POSTRUST_VERSION
-    printf 'v3.5.0+supacloud.2\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
+    printf 'v5.1.0+supacloud.1\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
     if ensure_postrust >/dev/null 2>&1; then
         echo "tenant start accepted a temporary version with the wrong binary digest" >&2
         exit 1
@@ -262,7 +262,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 (
     mkdir -p "$tmp_dir/postrust-bin"
     fake_postrust="$tmp_dir/postrust-bin/postrust"
-    printf '#!/bin/sh\nprintf "Postrust 3.5.0+supacloud.2\\n"\n' > "$fake_postrust"
+    printf '#!/bin/sh\nprintf "Postrust 5.1.0+supacloud.1\\n"\n' > "$fake_postrust"
     chmod 755 "$fake_postrust"
     PATH="$tmp_dir/postrust-bin:$PATH"
     POSTRUST_BIN="$tmp_dir/missing-postrust"
@@ -408,6 +408,8 @@ grep -Fqx "PGRST_SERVER_HOST=\"127.0.0.1\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_ADMIN_SERVER_PORT=13101" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_POOL_ACQUISITION_TIMEOUT=10" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_PREPARED_STATEMENTS=true" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_COMPAT_MODE=true" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_OPENAPI_ROOT=true" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_CHANNEL_ENABLED=true" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_LOG_FORMAT=\"json\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "db-uri = \"postgres://authenticator_abc123:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123.conf"

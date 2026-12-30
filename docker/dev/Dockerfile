@@ -24,7 +24,7 @@ COPY crates/meta-db/sql/task-output-journal.sql \
 RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd \
     && install -D -m 0755 crates/target/release/supacloud-platformd /out/supacloud-edge-gateway
 
-FROM rust:1.100.1-bookworm AS postrust-builder
+FROM rust:1.98.1-bookworm AS postrust-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -33,11 +33,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/lib/postrust_pin.sh /usr/local/lib/supacloud/postrust_pin.sh
+COPY scripts/lib/rust_zig_build.sh /usr/local/bin/lib/rust_zig_build.sh
 COPY scripts/build_supacloud_postrust.sh /usr/local/bin/build_supacloud_postrust.sh
-COPY docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch /opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch
+COPY docs/patches/postrust-v5.1.0-graphql-type-names.patch /opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch
 
 ENV SUPACLOUD_POSTRUST_PIN=/usr/local/lib/supacloud/postrust_pin.sh \
-    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch \
+    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v5.1.0-graphql-type-names.patch \
     SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1 \
     OUT_DIR=/out
 

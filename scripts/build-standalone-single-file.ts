@@ -5,7 +5,7 @@
  * - Compiled BunJS Edge Function + Passwordless Studio Worker (`supacloud-standalone-worker`)
  * - Optional / auto-staged Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/`
  *   with SONAME symlinks & non-libc shared libs, `share/` with BKI & extensions like `pgvector`)
- * - Optional / pinned `postrust` (`v3.5.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`)
+ * - Optional / pinned `postrust` (`v5.1.0+supacloud.1` `/rest/v1/*` + `/graphql/v1`)
  * - Optional / pinned `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar)
  *
  * Because the `SCR1` bundle is embedded at Rust compile time via `crates/standalone/build.rs`
@@ -104,9 +104,9 @@ function parseShellVars(scriptPath: string): Record<string, string> {
   for (const rawLine of readFileSync(scriptPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
-    const m = /^([A-Z0-9_]+)="([^"$]*)"$/.exec(line);
+    const m = /^([A-Z0-9_]+)="([^"]*)"$/.exec(line);
     if (m && m[1] && m[2] !== undefined) {
-      out[m[1]] = m[2];
+      out[m[1]] = m[2].replace(/\$\{([A-Z0-9_]+)\}/g, (_, k: string) => out[k] ?? "");
     }
   }
   return out;
@@ -369,18 +369,23 @@ function buildPatchedPostrustFromPinnedSource(
   rustTargetTriple: string | undefined,
   workDir: string,
 ): string {
-  const upstreamVer = postrustPins["SUPACLOUD_POSTRUST_UPSTREAM_VERSION"] ?? "v3.5.0";
+  const upstreamVer = postrustPins["SUPACLOUD_POSTRUST_UPSTREAM_VERSION"] ?? "v5.1.0";
   const sourceUrl = postrustPins["SUPACLOUD_POSTRUST_SOURCE_URL"];
   const sourceSha = postrustPins["SUPACLOUD_POSTRUST_SOURCE_SHA256"];
+  const patchId =
+    postrustPins["SUPACLOUD_POSTRUST_PATCH_ID"] ?? "postrust-v5.1.0-graphql-type-names";
+  const patchSha = postrustPins["SUPACLOUD_POSTRUST_PATCH_SHA256"];
   const unpatchedSha = postrustPins["SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256"];
   const features = postrustPins["SUPACLOUD_POSTRUST_FEATURES"] ?? "admin-ui,otel";
-  if (!sourceUrl || !sourceSha) {
-    throw new Error("Missing SUPACLOUD_POSTRUST_SOURCE_URL or SHA256 in scripts/lib/postrust_pin.sh");
+  if (!sourceUrl || !sourceSha || !patchSha) {
+    throw new Error("Missing SUPACLOUD_POSTRUST_SOURCE_URL or SHA256 pins in scripts/lib/postrust_pin.sh");
   }
-  const patch1 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-temporary-fixes.patch");
-  const patch2 = join(repoRoot, "docs", "patches", "postrust-v3.5.0-sqlx-0.9.1.patch");
-  if (!existsSync(patch1) || !existsSync(patch2)) {
-    throw new Error("Missing pinned Postrust v3.5.0+supacloud.2 patch files in docs/patches/");
+  const patchFile = join(repoRoot, "docs", "patches", `${patchId}.patch`);
+  if (!existsSync(patchFile)) {
+    throw new Error(`Missing pinned Postrust patch file in docs/patches/: ${patchFile}`);
+  }
+  if (sha256File(patchFile) !== patchSha.toLowerCase()) {
+    throw new Error(`Pinned Postrust patch SHA-256 mismatch for ${patchId}.patch`);
   }
   const sourceArchive = join(workDir, `postrust-${upstreamVer}.tar.gz`);
   runChecked(["curl", "-fsSL", "-o", sourceArchive, sourceUrl], workDir);
@@ -394,12 +399,11 @@ function buildPatchedPostrustFromPinnedSource(
   if (!existsSync(sourceDir)) {
     throw new Error(`Extracted Postrust source directory missing: ${sourceDir}`);
   }
-  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch1], sourceDir);
-  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patch2], sourceDir);
+  runChecked(["patch", "--batch", "--forward", "-p1", "-i", patchFile], sourceDir);
 
   const lockText = readFileSync(join(sourceDir, "Cargo.lock"), "utf8");
   if (!/name = "sqlx"\r?\nversion = "0\.9\.1"/u.test(lockText)) {
-    throw new Error("Patched Postrust Cargo.lock did not upgrade sqlx to 0.9.1");
+    throw new Error("Postrust Cargo.lock does not lock sqlx 0.9.1");
   }
 
   const { useZigbuild, glibcVersion } = resolveLinuxZigbuild(rustTargetTriple);
@@ -496,6 +500,7 @@ function fetchVerifiedPinnedSidecars(
   const result: { postrust?: string; gotrue?: string } = {};
   const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
 
+  const tempVer = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_VERSION"] ?? "v5.1.0+supacloud.1";
   if (effectiveTarget === "linux-x64" && !hasFlag("--build-postrust-from-source")) {
     const layerUrl = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL"];
     const releaseTag = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG"];
@@ -522,22 +527,42 @@ function fetchVerifiedPinnedSidecars(
           )
         : { exitCode: 1 };
       if (ghDl.exitCode !== 0 || !existsSync(tarPath)) {
-        runChecked(["curl", "-fsSL", "-o", tarPath, layerUrl], workDir);
+        const curlDl = Bun.spawnSync(["curl", "-fsSL", "-o", tarPath, layerUrl], {
+          cwd: workDir,
+          env: process.env,
+          stdout: "inherit",
+          stderr: "ignore",
+        });
+        if (curlDl.exitCode !== 0 && existsSync(tarPath)) {
+          rmSync(tarPath, { force: true });
+        }
       }
-      if (sha256File(tarPath) !== layerSha.toLowerCase()) {
-        throw new Error("Pinned Postrust layer archive SHA-256 mismatch");
+      if (existsSync(tarPath)) {
+        if (sha256File(tarPath) !== layerSha.toLowerCase()) {
+          throw new Error("Pinned Postrust layer archive SHA-256 mismatch");
+        }
+        const extractDir = join(workDir, "postrust-extract");
+        mkdirSync(extractDir, { recursive: true });
+        runChecked(["tar", "-xzf", tarPath, "-C", extractDir], workDir);
+        const cand = join(extractDir, "usr", "local", "bin", "postrust");
+        const alt = join(extractDir, "postrust");
+        const found = existsSync(cand) ? cand : existsSync(alt) ? alt : undefined;
+        if (!found || sha256File(found) !== binSha.toLowerCase()) {
+          throw new Error("Pinned Postrust binary SHA-256 mismatch");
+        }
+        chmodSync(found, 0o755);
+        result.postrust = found;
+      } else {
+        console.log(
+          `[0/4] Pinned release layer ${releaseTag ?? layerUrl} not yet published; building SHA-256 verified patched Postrust (${tempVer}) from pinned source...`,
+        );
+        result.postrust = buildPatchedPostrustFromPinnedSource(
+          repoRoot,
+          postrustPins,
+          rustTargetTriple,
+          workDir,
+        );
       }
-      const extractDir = join(workDir, "postrust-extract");
-      mkdirSync(extractDir, { recursive: true });
-      runChecked(["tar", "-xzf", tarPath, "-C", extractDir], workDir);
-      const cand = join(extractDir, "usr", "local", "bin", "postrust");
-      const alt = join(extractDir, "postrust");
-      const found = existsSync(cand) ? cand : existsSync(alt) ? alt : undefined;
-      if (!found || sha256File(found) !== binSha.toLowerCase()) {
-        throw new Error("Pinned Postrust binary SHA-256 mismatch");
-      }
-      chmodSync(found, 0o755);
-      result.postrust = found;
     }
   } else if (
     effectiveTarget === "darwin-arm64" ||
@@ -550,7 +575,7 @@ function fetchVerifiedPinnedSidecars(
       result.postrust = envPostrust;
     } else {
       console.log(
-        `[0/4] Building SHA-256 verified patched Postrust (v3.5.0+supacloud.2) for ${effectiveTarget ?? "host"}...`,
+        `[0/4] Building SHA-256 verified patched Postrust (${tempVer}) for ${effectiveTarget ?? "host"}...`,
       );
       result.postrust = buildPatchedPostrustFromPinnedSource(
         repoRoot,

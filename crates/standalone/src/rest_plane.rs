@@ -1,6 +1,6 @@
 //! Unified `/rest/v1/*` and `/graphql/v1` Data API plane for `supacloud-standalone`.
 //!
-//! 1. Primary path: supervises `postrust` (`v3.5.0+supacloud.2`) against the PostgreSQL UDS/TCP DSN,
+//! 1. Primary path: supervises `postrust` (`v5.1.0+supacloud.1`) against the PostgreSQL UDS/TCP DSN,
 //!    translates `sb_publishable_*` / `sb_secret_*` opaque keys into signed role JWTs, rewrites
 //!    upstream `Link` pagination headers to the public `/rest/v1` origin, governs GraphQL depth /
 //!    introspection, and routes `/graphql/v1` to Postrust's `/v1/graphql` endpoint with 100% parity.
@@ -92,6 +92,8 @@ pub async fn spawn_postrust_if_available(
         .env("PGRST_DB_URI", pg_dsn)
         .env("PGRST_DB_SCHEMAS", schemas.join(","))
         .env("PGRST_DB_ANON_ROLE", "anon")
+        .env("PGRST_COMPAT_MODE", "true")
+        .env("PGRST_OPENAPI_ROOT", "true")
         .env("PGRST_DB_CHANNEL_ENABLED", "true")
         .env("PGRST_DB_CHANNEL", "pgrst")
         .env("PGRST_JWT_SECRET", jwt_secret)

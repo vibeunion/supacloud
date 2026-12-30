@@ -2,7 +2,7 @@
 //!
 //! Solves single-file bundling of:
 //! - Compiled BunJS Edge Function + Studio Worker (`supacloud-standalone-worker`),
-//! - Embedded `postrust` (`v3.5.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`),
+//! - Embedded `postrust` (`v5.1.0+supacloud.1` `/rest/v1/*` + `/graphql/v1`),
 //! - Embedded `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar),
 //! - Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/` with SONAME symlinks,
 //!   `share/` with BKI & extensions such as `pgvector`, `pgmq`, `pgcrypto`, `pg_trgm`).

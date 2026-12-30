@@ -5,7 +5,7 @@
     "arch": "amd64",
     "pigstyVersion": "v4.7.0",
     "postgresMajor": 19,
-    "postrustVersion": "v3.5.0",
+    "postrustVersion": "v5.1.0",
     "gotrueVersion": "v2.200.0",
     "realtimeEngineDefault": "rust",
     "realtimeRollbackEngine": "container",
