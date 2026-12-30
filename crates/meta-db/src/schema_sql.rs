@@ -432,6 +432,31 @@ $$;
         statement: "UPDATE projects SET config = config || jsonb_build_object('postrust_port', config->'postgrest_port') WHERE config ? 'postgrest_port' AND NOT config ? 'postrust_port'",
     },
     MigrationStep {
+        description: "project_secrets.id_uuid",
+        swallow_error: false,
+        statement: r#"
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'project_secrets'
+      AND column_name = 'id' AND data_type <> 'uuid'
+  ) THEN
+    ALTER TABLE public.project_secrets ADD COLUMN IF NOT EXISTS id_uuid UUID;
+    UPDATE public.project_secrets SET id_uuid = gen_random_uuid() WHERE id_uuid IS NULL;
+    ALTER TABLE public.project_secrets ALTER COLUMN id_uuid SET DEFAULT gen_random_uuid();
+    ALTER TABLE public.project_secrets ALTER COLUMN id_uuid SET NOT NULL;
+    ALTER TABLE public.project_secrets DROP CONSTRAINT IF EXISTS project_secrets_pkey;
+    ALTER TABLE public.project_secrets DROP COLUMN id;
+    ALTER TABLE public.project_secrets RENAME COLUMN id_uuid TO id;
+    ALTER TABLE public.project_secrets ADD CONSTRAINT project_secrets_pkey PRIMARY KEY (id);
+    DROP SEQUENCE IF EXISTS public.project_secrets_id_seq;
+  END IF;
+END
+$$;
+"#,
+    },
+    MigrationStep {
         description: "organizations_and_projects_columns",
         swallow_error: false,
         statement: r#"
