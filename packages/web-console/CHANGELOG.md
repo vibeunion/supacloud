@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.78.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.3...web-console-v0.78.0) (2026-12-30)
+
+
+### Features
+
+* **web-console:** slim near-800L pages and wire cutover, legacy-key policy, and tar.zst promotion UI ([#3649](https://github.com/vibeunion/supacloud/issues/3649)) ([77a7a12](https://github.com/vibeunion/supacloud/commit/77a7a12e9c2d85c10e9f872080164995d5a0d9df))
+
 ## [0.77.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.2...web-console-v0.77.3) (2026-12-29)
 
 
