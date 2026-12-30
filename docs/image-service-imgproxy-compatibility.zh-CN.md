@@ -1,5 +1,7 @@
 # 对象存储、项目级 S3 与纯 Rust 媒体服务参考手册
 
+[English](image-service-imgproxy-compatibility.md) | [简体中文](image-service-imgproxy-compatibility.zh-CN.md)
+
 SupaCloud 将对象存储、TUS 断点续传、向量存储桶、imgproxy 兼容图像变换、PDF/视频帧渲染与 Office 文档转换全部实现在纯 Rust 数据平面（`crates/data-gateway`、`crates/dataplane-core`、`crates/image-gateway`、`crates/image-core`、`crates/pdf-helper`、`crates/office-converter`）中。
 
 ## 1. Storage 数据面与协议端点

@@ -1,5 +1,7 @@
 # Metalama Alignment Under SupaCloud's Static Architecture
 
+[English](metalama-alignment.md) | [简体中文](metalama-alignment.zh-CN.md)
+
 Status: **Metalama-first, implemented production compile-time layer** on top of the frozen static
 AOP and Angular-style DI contracts described in [static-aop.md](static-aop.md).
 

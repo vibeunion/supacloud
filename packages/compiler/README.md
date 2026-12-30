@@ -70,7 +70,7 @@ checks, not complete database coverage, ORM usage, runtime authorization, or SQL
 test behavior. Passing it is not deployment acceptance. Keep one existing
 append-only migration ledger, maintain ZModel structure and SQL sources
 separately, and explicitly generate/review RPC contracts before compiling.
-See `docs/database-governance.md` and `docs/database-governance.md` for
+See `docs/database-governance.md` for
 the database checks and their limitations.
 
 Generated HTTP clients export `ApiClientError` with `code`, `method`, route
@@ -81,7 +81,7 @@ response unions, caller decoders, binary/stream routes and GraphQL stay intact.
 These errors do not prove write rollback and do not add automatic retries.
 See [typed clients and recovery](../../docs/application-framework.md).
 
-For Elysia routes, the compiler governs Effect contracts by default:
+For `@supacloud/host` HTTP routes, the compiler governs Effect contracts by default:
 `effect.dependencies` documents the runtime environment, `effect.errors`
 documents safe HTTP mappings, and `effect.retry` requires explicit bounded
 attempts. The default policy requires `requireRouteEffects`,
@@ -413,7 +413,7 @@ bun add @supacloud/compiler
 
 需要完整运行入口时，使用 `supacloud app init --root ./orders --name orders`。
 模板将本包放在 `devDependencies`，预置状态规格、治理能力、类型检查和本地测试。
-编译产物的 HTTP method / scope 保留字面量联合类型，可直接传给 Elysia 适配器；
+编译产物的 HTTP method / scope 保留字面量联合类型，可直接传给 `@supacloud/host` 原生宿主；
 跨运行时依赖字典使用构造器/工厂参数类型连接，局部依赖保留类型推断和错误检查。
 
 在项目根目录执行：
@@ -649,8 +649,7 @@ facade，并在 `API_PROCEDURES` 中输出 Command/幂等元数据。声明
 decoder 即可；需要保留自定义转换时，将它作为第二个参数传入。旧的单一
 `response: Schema` 当前作为迁移桥接仍可编译，但新代码必须迁移到
 `responses: { 200: Schema }` 或实际的状态映射；该桥接字段不保证在下一次破坏性
-版本继续保留。Management API 的契约注册表
-由实际 Elysia `app.routes` 投影生成，不应再维护平行的路由清单。
+版本继续保留。控制面与应用的契约注册表直接由编译期路由图投影生成，不应再维护平行的手工路由清单。
 
 完整的破坏性升级步骤（包括 headers、cookie、客户端 decoder、OpenAPI 和生成物
 刷新）见 [route contract migration guide](../../docs/compatibility-and-deprecation-policy.md)。
@@ -992,6 +991,16 @@ supacloud-compiler explain-aot <entrypoint> [--app-only] [--limit <n>] [--json]
 ```
 
 See [DELIVERY.md](./DELIVERY.md) and [Tiered AOT Governance](../../docs/architecture/tiered-aot-governance.md).
+
+## Complete CLI Subcommand Reference (`supacloud-compiler`)
+
+| Group | Subcommands |
+| --- | --- |
+| Compilation & Watch | `compile [rootDir]`, `check [rootDir] [--strict-deprecations] [--offline]`, `dev [rootDir] [--debounce <ms>]` |
+| Graph, Diagnostics & AI Context | `diagnostics [--json]`, `doctor [--production]`, `graph`, `health-graph [--json]`, `explain <name>`, `context <name>`, `dev-context`, `environment-bindings` |
+| Metalama Fabrics, Lens & Repair | `aspects [--target <name>] [--diff] [--materialize] [--strip-config] [--write]`, `lens [--detail]`, `semantic-diff <base.json> <current.json>`, `preview-fix`, `fix <fix.json> [--write]`, `migrate [--write]`, `migration-assess` |
+| AOT, Delivery & Edge Bundling | `aot [--target <name>] [--zmodel <path>]`, `explain-aot <entry> [--app-only]`, `plan`, `build-delivery`, `derive-binary <bundlePath> --expected-sha256 <hex> --out <file> [--tier ...] [--pgo-auto]`, `release-evidence`, `bundle-edge <entry> [--verify-zero-eval]` |
+| Contracts, SDKs & Language Services | `openapi-export <module> <out.json>`, `openapi-diff <base.json> <current.json>`, `graphql-schema`, `graphql <compatibility\|diff\|roles>`, `database-contracts <config.json> [--check]`, `client-sdk --lang <python\|go\|dart>`, `lsp [--root <dir>]`, `content-mapper` |
 
 ## License
 

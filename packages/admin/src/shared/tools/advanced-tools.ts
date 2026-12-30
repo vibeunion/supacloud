@@ -251,8 +251,8 @@ Actions: list, upsert, delete`,
     // ═══ Platform (Admin Key HTTP control plane: settings, logs, services, GC, upgrades, HA maintenance, backups, network, orgs) ═══
     registerTool(server,
         "platform",
-        `Platform administration via Admin Key HTTP API (dynamic settings, system logs, shared service control, tenant runtime reconciliation, disk GC, out-of-process upgrades, DB HA maintenance, backups, network, and organizations).
-Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_settings, logs, service_control, runtime_reconcile, gc_plan, gc_apply, upgrade_trigger, upgrade_inspect, db_switchover, db_reload, db_add_replica, list_backups, create_backup, list_logical_backups, create_logical_backup, restore_logical_backup, network, update_network, list_orgs, get_org`,
+        `Platform administration via Admin Key HTTP API (dynamic settings, system logs, shared service control, tenant runtime reconciliation, disk GC, out-of-process upgrades, telemetry-gated cutover, legacy API key retirement, DB HA maintenance, backups, network, and organizations).
+Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_settings, logs, service_control, runtime_reconcile, gc_plan, gc_apply, upgrade_trigger, upgrade_inspect, cutover_plan, cutover_apply, retire_legacy_keys, db_switchover, db_reload, db_add_replica, list_backups, create_backup, list_logical_backups, create_logical_backup, restore_logical_backup, network, update_network, list_orgs, get_org`,
         {
             action: withDescription(stringEnum([
                 "doctor", "metrics",
@@ -260,6 +260,7 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                 "logs", "service_control", "runtime_reconcile",
                 "gc_plan", "gc_apply",
                 "upgrade_trigger", "upgrade_inspect",
+                "cutover_plan", "cutover_apply", "retire_legacy_keys",
                 "db_switchover", "db_reload", "db_add_replica",
                 "list_backups", "create_backup",
                 "list_logical_backups", "create_logical_backup", "restore_logical_backup",
@@ -311,8 +312,13 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                 Type.Array(stringEnum(PLATFORM_RUNTIME_RECONCILE_COMPONENTS)),
                 "[runtime_reconcile] Tenant runtime components to reconcile (default: postrust, gotrue)",
             ),
-            dry_run: optional(Type.Boolean(), "[runtime_reconcile] Scan 4D runtime spec drift without restarting services"),
-            force: optional(Type.Boolean(), "[runtime_reconcile] Force rolling restart even when runtime spec matches"),
+            dry_run: optional(Type.Boolean(), "[runtime_reconcile/retire_legacy_keys] Scan drift or retirement readiness without mutating state"),
+            force: optional(Type.Boolean(), "[runtime_reconcile/cutover_apply/retire_legacy_keys] Force override soft blockers (hard blockers still fail closed)"),
+            target_version: optional(Type.String(), "[cutover_plan/cutover_apply] Target SupaCloud release version"),
+            window_hours: optional(Type.Integer({ minimum: 1, maximum: 8760 }), "[cutover_plan/cutover_apply/retire_legacy_keys] Telemetry observation window in hours (default: 24)"),
+            expected_plan_sha256: optional(Type.String(), "[cutover_apply] Exact lowercase 64-hex planSha256 from cutover_plan for CAS execution"),
+            auto_reactivate_compat: optional(Type.Boolean(), "[cutover_apply] Automatically reactivate auto_reactivatable Edge Functions onto target compat_epoch"),
+            retire_legacy_keys: optional(Type.Boolean(), "[cutover_apply] Atomically retire legacy HS256 API keys on ready tenants during cutover"),
             canary_count: optional(Type.Integer({ minimum: 0, maximum: 50 }), "[runtime_reconcile] Sequential canary batch size"),
             concurrency: optional(Type.Integer({ minimum: 1, maximum: 4 }), "[runtime_reconcile] Bounded rolling wave concurrency (1..4)"),
             soak_ms: optional(Type.Integer({ minimum: 0, maximum: 30_000 }), "[runtime_reconcile] Canary health soak window in ms"),
@@ -328,7 +334,9 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                 cluster, candidate, node_ip,
                 backup_type, backup_id, expected_sha256,
                 confirmation, slug, allowed_cidrs,
-                refs, components, dry_run, force, canary_count, concurrency, soak_ms, max_failures,
+                refs, components, dry_run, force,
+                target_version, window_hours, expected_plan_sha256, auto_reactivate_compat, retire_legacy_keys,
+                canary_count, concurrency, soak_ms, max_failures,
             } = args;
             function need<T>(f: string, v: T): asserts v is NonNullable<T> {
                 if (v === undefined || v === null || v === "") {
@@ -552,6 +560,40 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                     text = (await http.put(`/v1/projects/${ref}/network-restrictions`, { allowedCidrs: allowed_cidrs })).ok
                         ? `✅ Network restrictions updated` : `❌ Failed`;
                     break;
+                case "cutover_plan": {
+                    const params = new URLSearchParams();
+                    const resolvedVersion = target_version ?? version;
+                    if (resolvedVersion) params.set("target_version", resolvedVersion);
+                    if (window_hours !== undefined) params.set("window_hours", String(window_hours));
+                    if (ref) params.set("project_ref", ref);
+                    const qs = params.toString();
+                    return formatJsonResult(await http.get(`/v1/platform/cutover-plan${qs ? `?${qs}` : ""}`, { maxResponseBytes: 512 * 1024 }));
+                }
+                case "cutover_apply": {
+                    const resolvedVersion = target_version ?? version;
+                    const resolvedExpectedSha = expected_plan_sha256 ?? plan_sha256;
+                    need("target_version", resolvedVersion);
+                    need("expected_plan_sha256", resolvedExpectedSha);
+                    if (!/^[0-9a-f]{64}$/.test(resolvedExpectedSha)) {
+                        throw new Error("'expected_plan_sha256' must be a 64-character lowercase SHA-256 hex digest");
+                    }
+                    return formatJsonResult(await http.post("/v1/platform/cutover", {
+                        targetVersion: resolvedVersion,
+                        expectedPlanSha256: resolvedExpectedSha,
+                        ...(window_hours !== undefined ? { windowHours: window_hours } : {}),
+                        ...(auto_reactivate_compat !== undefined ? { autoReactivateCompat: auto_reactivate_compat } : {}),
+                        ...(retire_legacy_keys !== undefined ? { retireLegacyKeys: retire_legacy_keys } : {}),
+                        ...(force !== undefined ? { force } : {}),
+                    }));
+                }
+                case "retire_legacy_keys": {
+                    return formatJsonResult(await http.post("/v1/platform/api-keys/retire-legacy", {
+                        ...(ref ? { projectRef: ref } : {}),
+                        ...(window_hours !== undefined ? { windowHours: window_hours } : {}),
+                        ...(dry_run !== undefined ? { dryRun: dry_run } : {}),
+                        ...(force !== undefined ? { force } : {}),
+                    }));
+                }
                 case "list_orgs":
                     text = JSON.stringify((await http.get("/v1/organizations")).data, null, 2);
                     break;

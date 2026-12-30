@@ -8,7 +8,7 @@ SupaCloud 由自托管多项目纯 Rust 控制与数据平面，以及可选的�
 
 [快速开始](#快速开始) · [选择运行边界](#选择运行边界) · [架构设计](#架构设计) · [文档导航](#文档导航)
 
-英文 README 是权威源。多语言同步规则与证据边界见[翻译策略](docs/translation-policy.md)。
+英文 README 是权威源。多语言同步规则与证据边界见[翻译策略](docs/translation-policy.zh-CN.md)。
 
 ![SupaCloud 将多项目纯 Rust 平台、可选静态应用工程层和单文件 Standalone 运行时划分为清晰的运维边界。](docs/assets/readme/overview.zh-CN.svg)
 
@@ -36,7 +36,7 @@ SupaCloud 面向既希望发挥 AI 辅助研发效率，又不愿让 Agent 在�
 | 不装 Pigsty，在单机快速部署 | [部署档次指南](docs/deployment-profiles.zh-CN.md) | `podman` 或 `solo` 单机档次、Quadlet/systemd 托管单元、显式外部 PostgreSQL 绑定与恢复边界。 |
 | 在物理隔离的 Linux 内网交付 | [内网离线交付手册](docs/offline-airgap-delivery.zh-CN.md) | Ed25519 签名的 Linux `amd64`/`arm64` `.run` 与 `.tar.xz` 完整离线包、内置或外部数据库、离线升级与回滚。 |
 | 在自有服务器上运营多个隔离项目 | [平台安装与运维手册](docs/platform-operations.zh-CN.md) | Pigsty `v4.7.0` / PostgreSQL 19、纯 Rust 控制与数据面、Pingap 网关、Web Console 与四层免 SSH 日常运维。 |
-| 开发模块化、强契约业务后端与全栈应用 | [应用开发框架手册](docs/application-framework.md) | 可选的 `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel 技术栈；脚手架演示配置不等于生产部署。 |
+| 开发模块化、强契约业务后端与全栈应用 | [应用开发框架手册](docs/application-framework.zh-CN.md) | 可选的 `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel 技术栈；脚手架演示配置不等于生产部署。 |
 | 本地开发、CI 工作树或小型单项目主机 | [SupaCloud 单文件版](#supacloud-lite) | 纯 Rust 单文件二进制（`crates/standalone`）+ 私有 Unix Socket PostgreSQL + 内嵌 `SCR1` Bun Worker 与 `/_studio`。 |
 
 需要共享控制平面、租户级 GoTrue/Postrust 独立进程与统一备份治理时选完整平台；单进程即可满足本地开发、每工作树隔离测试或轻量单项目托管时选单文件版。
@@ -91,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 
 ### 开发业务应用
 
-请使用已发布的 `@supacloud/cli` 及其配套框架版本。模板选型（`minimal`、`client`、`command`、`model-command`）与渐进治理档位（`starter`、`standard`、`enterprise`）见[应用开发框架手册](docs/application-framework.md)。
+请使用已发布的 `@supacloud/cli` 及其配套框架版本。模板选型（`minimal`、`client`、`command`、`model-command`）与渐进治理档位（`starter`、`standard`、`enterprise`）见[应用开发框架手册](docs/application-framework.zh-CN.md)。
 
 ```bash
 npm install -g @supacloud/cli
@@ -130,7 +130,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 | `supacloud-admin` | 平台运维人员：主机安装、升级事务、动态参数、备份恢复、SSH 带外急救与租户生命周期管理。 |
 | `supacloudctl` | 本地统一分发器；注意与受管服务器上的 `/usr/local/bin/supacloud` 守护二进制区分。 |
 
-可通过 `npm install -g supacloud` 一次安装两个本地 CLI（暴露 `supacloudctl`），也可分别安装 `@supacloud/cli` 与 `@supacloud/admin`。环境变量优先级与本地/远端 MCP 模式详见 [CLI 与 MCP 使用手册](docs/cli-guide.md)。
+可通过 `npm install -g supacloud` 一次安装两个本地 CLI（暴露 `supacloudctl`），也可分别安装 `@supacloud/cli` 与 `@supacloud/admin`。环境变量优先级与本地/远端 MCP 模式详见 [CLI 与 MCP 使用手册](docs/cli-guide.zh-CN.md)。
 
 <!-- section:architecture -->
 ## 架构设计
@@ -139,7 +139,7 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 ![应用路径从 TypeScript 声明经过静态编译，生成 AOT 契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务领域服务始终归应用所有。](docs/assets/readme/build-runtime.zh-CN.svg)
 
-常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持双模式 `publishAot` 治理（`aotProfile`: `"compatible"` | `"strict"`）与 Stage-2 派生交付（`compatible` / `native-aot`，以及托管态 `js-bundle` / `native-aot` / `auto`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.md)。
+常规查询与简单 CRUD 直接通过 `@supabase/supabase-js` 走 Postrust 与 PostgreSQL RLS。在编译器应用车道上，`@supacloud/app` 声明模块、控制器、持久化 Command、后台 Job 与静态切面；`@supacloud/compiler` 执行编译期 Fabric 架构约束（`SC1xxx`–`SC9xxx`），产出零 `eval` 的单态静态工厂、TypeBox AOT 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper 与强类型客户端；`@supacloud/host` 直接在原生 `Bun.serve` 上运行编译产物，并支持三档渐进式 `publishAot` 治理（`false` -> `"compatible"` -> `true` / `aotProfile`: `"compatible"` | `"aot-compatible"` | `"strict"`）与 Stage-2 派生交付（`compatible` / `aot-compatible` / `native-aot`，以及托管态 `js-bundle` / `native-aot` / `auto`）。设计取舍与五项架构上限详见[静态 AOP 规范](docs/architecture/static-aop.zh-CN.md)、[三档 AOT 治理规范](docs/architecture/tiered-aot-governance.zh-CN.md)与 [Metalama 编译期对齐手册](docs/architecture/metalama-alignment.zh-CN.md)。
 
 ### 从请求到项目级隔离存储
 
@@ -176,8 +176,8 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 | 边界 | 工程口径 |
 | --- | --- |
 | 仓库合码与正式发版 | 代码合入 `main` 不等于 npm 包或二进制已发布，更不等于生产已上线（合码≠上线）。`docker/self-host` 仅运行单实例 GoTrue 与 Postrust，不能证明多项目 Pigsty 隔离。第 2–4 道验收门与高可用须以真实主机带日期的验收记录为准，见[自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md)。 |
-| Pigsty 与 PostgreSQL 基线 | 新装默认锁定 Pigsty `v4.7.0` 与 PostgreSQL 19（`PG_VERSION=19`）。存量升级与跨大版本演练请按 [PostgreSQL 与 Pigsty 升级手册](docs/postgres-major-upgrade.md)执行。 |
-| 兼容窗口与自动退役 | 版本门控编译器自动退役（通过 `supacloud-compiler migrate --write` 自动迁移已退役的 `SC9001`–`SC9009`）、Edge Runtime 兼容纪元与网关零流量切换开关统一遵循[兼容性与自动退役策略](docs/compatibility-and-deprecation-policy.md)。 |
+| Pigsty 与 PostgreSQL 基线 | 新装默认锁定 Pigsty `v4.7.0` 与 PostgreSQL 19（`PG_VERSION=19`）。存量升级与跨大版本演练请按 [PostgreSQL 与 Pigsty 升级手册](docs/postgres-major-upgrade.zh-CN.md)执行。 |
+| 兼容窗口与自动退役 | 版本门控编译器自动退役（通过 `supacloud-compiler migrate --write` 自动迁移已退役的 `SC9001`–`SC9009`）、Edge Runtime 兼容纪元与网关零流量切换开关统一遵循[兼容性与自动退役策略](docs/compatibility-and-deprecation-policy.zh-CN.md)。 |
 | 生成契约协同升级 | `@supacloud/compiler`、`@supacloud/app`、`@supacloud/host`、`@supacloud/db` 与 `generated/` 产物须同步升级，并通过 `supacloud-compiler check` 校验零漂移。 |
 | Supabase 客户端与协议 | 兼容范围限定在已文档化并纳入测试的 REST、Auth、Storage、Realtime、Functions 与 PGMQ 工作流，不承诺复刻全部 Supabase Cloud 托管商业特性。 |
 | 单文件版（Standalone） | 进程内 Auth 面向本地开发与单项目轻量部署；需要完整独立 GoTrue 能力时请使用完整平台。 |
@@ -188,18 +188,18 @@ bun run scripts/build-standalone-single-file.ts --out dist/supacloud
 
 | 主题域 | 核心手册 |
 | --- | --- |
-| 产品总览与边界 | [项目全景介绍](docs/project-introduction.md) · [自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase 对比](docs/supacloud-vs-supabase.md) |
-| 平台架构与 Rust 底座 | [多租户控制与数据面架构](docs/architecture-multi-tenant.md) · [Rust 自治运维与 Release Saga](docs/rust-ops-cutover.md) · [静态 AOP 规范](docs/architecture/static-aop.md) · [Metalama 编译期对齐](docs/architecture/metalama-alignment.md) |
-| 安装部署与日常运维 | [部署档次指南](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [平台安装与运维](docs/platform-operations.zh-CN.md) · [PostgreSQL 19 升级](docs/postgres-major-upgrade.md) |
-| 应用工程与数据库治理 | [Vibecoding 黄金路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用开发框架](docs/application-framework.md) · [数据库治理与环境晋级](docs/database-governance.md) · [编译器诊断码速查](docs/errors/README.md) |
-| 运行时、交付与客户端 | [CLI 与 MCP 指南](docs/cli-guide.md) · [Edge Runtime 与异步队列](docs/edge-runtime-guide.md) · [前端静态托管](docs/frontend-hosting.md) · [持久化命令与审批流](docs/approval-durable.md) · [@supacloud/js 客户端 SDK](docs/supacloud-js.md) |
-| 安全、缓存、媒体与监控 | [认证与 ReBAC v1.2 授权边界](docs/authorization-boundary.md) · [私有缓存数据面](docs/pgredis-runtime.md) · [存储与 Candle 媒体服务](docs/image-service-imgproxy-compatibility.zh-CN.md) · [可观测性与 SLO](docs/observability.md) |
+| 产品总览与边界 | [项目全景介绍](docs/project-introduction.zh-CN.md) · [自托管稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase 对比](docs/supacloud-vs-supabase.zh-CN.md) |
+| 平台架构与 Rust 底座 | [多租户控制与数据面架构](docs/architecture-multi-tenant.zh-CN.md) · [Rust 自治运维与 Release Saga](docs/rust-ops-cutover.zh-CN.md) · [静态 AOP 规范](docs/architecture/static-aop.zh-CN.md) · [Metalama 编译期对齐](docs/architecture/metalama-alignment.zh-CN.md) |
+| 安装部署与日常运维 | [部署档次指南](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [平台安装与运维](docs/platform-operations.zh-CN.md) · [环境变量与运行配置](docs/environment-reference.zh-CN.md) · [PostgreSQL 19 升级](docs/postgres-major-upgrade.zh-CN.md) |
+| 应用工程与数据库治理 | [Vibecoding 黄金路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用开发框架](docs/application-framework.zh-CN.md) · [数据库治理与环境晋级](docs/database-governance.zh-CN.md) · [编译器诊断码速查](docs/errors/README.md) |
+| 运行时、交付与客户端 | [CLI 与 MCP 指南](docs/cli-guide.zh-CN.md) · [Edge Runtime 与异步队列](docs/edge-runtime-guide.zh-CN.md) · [前端静态托管](docs/frontend-hosting.zh-CN.md) · [持久化命令与审批流](docs/approval-durable.zh-CN.md) · [@supacloud/js 客户端 SDK](docs/supacloud-js.zh-CN.md) |
+| 安全、缓存、媒体与监控 | [认证与 ReBAC v1.2 授权边界](docs/authorization-boundary.zh-CN.md) · [私有缓存数据面](docs/pgredis-runtime.zh-CN.md) · [存储与 Candle 媒体服务](docs/image-service-imgproxy-compatibility.zh-CN.md) · [可观测性与 SLO](docs/observability.zh-CN.md) |
 
 全部手册索引见 [SupaCloud 文档中心](docs/README.zh-CN.md)。
 
 <!-- section:license -->
 ## 贡献与许可证
 
-提交变更前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。修改三语首页、代码示例或架构配图后须同步生成并校验，维护方式见 [README 配图说明](docs/readme-visuals.md)。
+提交变更前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。修改三语首页、代码示例或架构配图后须同步生成并校验，维护方式见 [README 配图说明](docs/readme-visuals.zh-CN.md)。
 
 SupaCloud 自有代码采用 Apache License 2.0（`Apache-2.0`）许可，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。第三方组件保留各自原有许可证。

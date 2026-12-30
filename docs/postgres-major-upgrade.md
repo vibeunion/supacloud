@@ -1,5 +1,7 @@
 # PostgreSQL 19 & Pigsty v4.7 Upgrade Runbook
 
+[English](postgres-major-upgrade.md) | [简体中文](postgres-major-upgrade.zh-CN.md)
+
 SupaCloud's primary self-hosted multi-project baseline pins **Pigsty `v4.7.0`** with **PostgreSQL 19 (`PG_VERSION=19`)**. Upgrading Pigsty infrastructure packages and upgrading a PostgreSQL major version (`18 -> 19`) are distinct operational transactions with separate rollback boundaries.
 
 ## 1. Current Infrastructure Pins

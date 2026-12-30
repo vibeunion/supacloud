@@ -107,6 +107,12 @@
       "supacloud-source": "./src/release-manifest.ts",
       "bun": "./src/release-manifest.ts",
       "import": "./dist/release-manifest.js"
+    },
+    "./platform-cutover-plan": {
+      "types": "./src/platform-cutover-plan.ts",
+      "supacloud-source": "./src/platform-cutover-plan.ts",
+      "bun": "./src/platform-cutover-plan.ts",
+      "import": "./dist/platform-cutover-plan.js"
     }
   },
   "files": [
@@ -117,7 +123,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "bun build src/index.ts src/worker-execution.ts src/tenant-capacity.ts src/runtime-compat.ts src/delivery-schema.ts src/delivery-build-schema.ts src/delivery-files.ts src/delivery-artifact.ts src/frontend-archive.ts src/frontend-archive-reader.ts src/application-activation.ts src/application-development.ts src/deployment-evidence.ts src/platform-deployment.ts src/delivery-tuple.ts src/contract-matrix.ts src/example-stability.ts src/release-contract.ts src/release-saga-contract.ts src/offline-bundle.ts src/release-manifest.ts --outdir dist --target node --splitting --entry-naming [name].[ext]",
+    "build": "bun build src/index.ts src/worker-execution.ts src/tenant-capacity.ts src/runtime-compat.ts src/delivery-schema.ts src/delivery-build-schema.ts src/delivery-files.ts src/delivery-artifact.ts src/frontend-archive.ts src/frontend-archive-reader.ts src/application-activation.ts src/application-development.ts src/deployment-evidence.ts src/platform-deployment.ts src/delivery-tuple.ts src/contract-matrix.ts src/example-stability.ts src/release-contract.ts src/release-saga-contract.ts src/platform-cutover-plan.ts src/offline-bundle.ts src/release-manifest.ts --outdir dist --target node --splitting --entry-naming [name].[ext]",
     "typecheck": "bun check --no-script -i",
     "test": "bun test",
     "prepublishOnly": "bun run build"

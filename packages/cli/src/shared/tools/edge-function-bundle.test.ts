@@ -62,3 +62,44 @@ test("enforces zero-eval unconditionally on edge bundles", async () => {
         await rm(f.directory, { recursive: true, force: true });
     }
 });
+
+import { mkdir } from "node:fs/promises";
+
+test("automatically neutralizes Zod v4 JIT probe and function-bind dynamic Function in node_modules without patches", async () => {
+    const f = await fixture([
+        'import bind from "function-bind";',
+        'import { jitProbe } from "zod/v4/core/doc.js";',
+        'export default { fetch: () => new Response(`${typeof bind}:${jitProbe()}`) };',
+        '',
+    ].join("\n"));
+    try {
+        const fbDir = join(f.directory, "node_modules", "function-bind");
+        await mkdir(fbDir, { recursive: true });
+        await writeFile(join(fbDir, "package.json"), JSON.stringify({ name: "function-bind", main: "index.js" }));
+        await writeFile(
+            join(fbDir, "index.js"),
+            'var implementation = require("./implementation"); module.exports = Function.prototype.bind || implementation;\n',
+        );
+        await writeFile(
+            join(fbDir, "implementation.js"),
+            'module.exports = function bind() { return Function("binder", "return binder")(); };\n',
+        );
+
+        const zodDir = join(f.directory, "node_modules", "zod", "v4", "core");
+        await mkdir(zodDir, { recursive: true });
+        await writeFile(
+            join(f.directory, "node_modules", "zod", "package.json"),
+            JSON.stringify({ name: "zod", type: "module" }),
+        );
+        await writeFile(
+            join(zodDir, "doc.js"),
+            'export function jitProbe() { try { const F = Function; new F(""); return "jit"; } catch { return "jitless"; } }\n',
+        );
+
+        const built = await bundleEdgeFunctionWithMetadata(f.entrypoint, "zod-fb-clean", f.directory);
+        expect(built.zeroEvalVerified).toBe(true);
+        expect(built.code).toContain("Zod JIT disabled under zero-eval policy");
+    } finally {
+        await rm(f.directory, { recursive: true, force: true });
+    }
+});

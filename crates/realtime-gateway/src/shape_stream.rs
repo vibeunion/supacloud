@@ -1556,6 +1556,7 @@ pub async fn shape_ws_handler(
         chunk_size: query.chunk_size,
         rls,
     };
+    crate::server::record_realtime_ws_upgrade();
     ws.on_upgrade(move |socket| serve_shape_websocket_aligned(socket, state, params))
 }
 

@@ -1,5 +1,7 @@
 # SupaCloud Multi-Tenant Control & Data Plane Architecture
 
+[English](architecture-multi-tenant.md) | [简体中文](architecture-multi-tenant.zh-CN.md)
+
 > Status: Implemented mainline architecture (`crates/*` + `packages/*`)
 >
 > Updated: 2026-12-25
@@ -65,7 +67,7 @@ SupaCloud isolates tenants across database, process, cryptographic secret, gatew
 
 ## 2. Control Plane & Autonomous Operations (`platformd` & `opsd`)
 
-- **`supacloud-platformd` (`crates/platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker`)**: Unified `#![forbid(unsafe_code)]` control-plane BFF and Web Console host. Owns project CRUD, collaborator RBAC (`operations.read`, `operations.manage`, capability allowlists), AES-256-GCM secret storage (`enc:v1:` / `enc:v2:`), dynamic `platform_settings`, Pingap route reconciliation, and HMAC-SHA256-signed `data-plane-snapshot.json` publication.
+- **`supacloud-platformd` (`crates/platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker`)**: Unified `#![forbid(unsafe_code)]` control-plane BFF and Web Console host. Owns project CRUD, collaborator RBAC (`operations.read`, `operations.manage`, capability allowlists), AES-256-GCM secret storage (`enc:v2:` HKDF-SHA256 + AAD at runtime; legacy `enc:v1:` auto-rewrapped during `init-db`), dynamic `platform_settings`, Pingap route reconciliation, and HMAC-SHA256-signed `data-plane-snapshot.json` publication.
 - **`supacloud-opsd` (`crates/opsd`, `127.0.0.1:9110`)**: Executes `supacloud.release-control.v2` Unified Release Sagas across SQL migrations, 3-tier Postrust schema reload verification, Edge Function preheating, Pages activation, Cron convergence, Canary SLO probes, reverse-topological Auto-CAS rollback, scheduled platform backups, and bounded function-version GC. See [rust-ops-cutover.md](rust-ops-cutover.md).
 - **Web Console (`packages/web-console`)**: SvelteKit + Svelte 5 + Tailwind CSS v4 + `@svadmin/*` hybrid management console. Communicates exclusively through authenticated `platformd` APIs; browsers never receive raw tenant DB credentials or private localhost daemon tokens.
 
@@ -90,7 +92,7 @@ Pingap runs as a managed systemd service configured atomically via the Pingap Ed
   - Evaluates lock-free signed tenant snapshots (`arc-swap`), verifies JWTs and constant-time `sb_*` opaque API keys, and routes synchronous Edge Functions (`30 MiB` body cap) plus direct `202 Accepted` PGMQ background admissions.
   - Hosts the private `pgredis` L1 + `LISTEN/NOTIFY` cache and rate-limit plane ([pgredis-runtime.md](pgredis-runtime.md)).
   - Enforces distributed leases (`/v1/projects/:ref/locks/{acquire,renew,release}`) and 4-state idempotency barriers (`/v1/projects/:ref/idempotency/{begin,complete,fail}`) with monotonic `fencing_token`, SSE tailing (`/v1/projects/:ref/tail`), deployment-addressed Pages previews (`/frontend/v1/projects/:ref/deployments/:id/*`), and SSH-free remote dev sessions (`/v1/projects/:ref/dev-sessions`).
-  - Serves Storage, atomic signed uploads, TUS resumable uploads, vector buckets, and zero-fallback project S3 bindings ([image-service-imgproxy-compatibility.zh-CN.md](image-service-imgproxy-compatibility.zh-CN.md)).
+  - Serves Storage, atomic signed uploads, TUS resumable uploads, vector buckets, and zero-fallback project S3 bindings ([image-service-imgproxy-compatibility.md](image-service-imgproxy-compatibility.md)).
 - **Built-In Rust AI Gateway (`crates/ai-gateway` mounted in `data-gateway`)**:
   - Exposes project-scoped (`/ai/v1/projects/:ref/{chat/completions,responses,messages,embeddings,models}`) and SHA-256 Virtual-Key (`/v1/{chat/completions,responses,messages,embeddings,models}`) endpoints.
   - Translates across OpenAI Chat/Responses, Anthropic Messages (tools, multimodal, thinking, prompt cache), and Gemini wire protocols with weighted key pools, failure-class circuit breakers, bidirectional TPM rate reconciliation, zero-buffering SSE usage taps, async shadow mirroring, and bounded `pre_request` / `post_response` governance hooks.

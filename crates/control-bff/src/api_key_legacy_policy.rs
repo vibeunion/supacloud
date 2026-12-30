@@ -31,6 +31,10 @@ pub fn record_legacy_api_key_use(project_ref: &str, role: &str, surface: &str) {
     if pref.is_empty() || role_trimmed.is_empty() || surf.is_empty() {
         return;
     }
+    supacloud_contracts::record_deprecated_contract_signal(
+        pref,
+        supacloud_contracts::DeprecatedContractSignal::LegacyJwtApiKey,
+    );
     let mut guard = LEGACY_API_KEY_USES.lock();
     let entry = guard
         .entry((pref.to_owned(), role_trimmed.to_owned(), surf.to_owned()))
@@ -55,6 +59,7 @@ pub fn project_legacy_api_key_uses(project_ref: &str) -> (u64, BTreeMap<String, 
 
 /// Clears observed counters for deterministic testing.
 pub fn reset_legacy_api_key_uses_for_test(project_ref: Option<&str>) {
+    supacloud_contracts::reset_deprecated_signals_for_test(project_ref);
     let mut guard = LEGACY_API_KEY_USES.lock();
     match project_ref {
         Some(target) => guard.retain(|(pref, _, _), _| pref != target),
@@ -139,7 +144,7 @@ pub struct PatchLegacyApiKeyPolicyRequest {
     pub force: bool,
 }
 
-async fn evaluate_legacy_api_key_policy(
+pub(crate) async fn evaluate_legacy_api_key_policy(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Option<LegacyApiKeyPolicyReport> {
@@ -356,7 +361,7 @@ pub(crate) async fn notify_dataplane_legacy_key_policy_change(
         .await;
 }
 
-async fn persist_legacy_api_keys_enabled(
+pub(crate) async fn persist_legacy_api_keys_enabled(
     state: &ControlBffState,
     project_ref: &str,
     enabled: bool,

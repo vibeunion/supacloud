@@ -1,156 +1,156 @@
-# SupaCloud 项目全景介绍
+# SupaCloud Project Introduction
 
-本文基于仓库当前 `main` 主线源码（29 个 Rust Crates 与 24 个 TypeScript Packages）编写，供研发成员、平台运维与架构评审人员快速把握 SupaCloud 的产品定位、子系统拓扑、关键工作流与验收边界。具体发布版本与生产主机验收结论以 `.release-please-manifest.json`、GitHub Releases 清单及带日期的实机验收记录为准。
+[English](project-introduction.md) | [简体中文](project-introduction.zh-CN.md)
 
-## 1. 产品定位
+This overview reflects the current `main` branch architecture across all 29 pure-Rust crates (`crates/*`) and 22 TypeScript workspace packages (`packages/*`). Published release artifacts and production host acceptance claims remain governed by `.release-please-manifest.json`, GitHub Releases, and dated Gate 2–4 host verification receipts.
 
-SupaCloud 是一个**自托管多项目应用平台**，让团队在自有服务器或私有云上统一创建、隔离、发布、观测和恢复多个 Supabase 兼容项目。
+## 1. Product Positioning
 
-官方自托管 Supabase 侧重于启动单套服务；SupaCloud 则把多租户长期运营所需的平台工程能力收敛为一套闭环系统：
+SupaCloud is a **self-hosted multi-project application platform** for provisioning, isolating, releasing, observing, and recovering many Supabase-compatible projects on your own Linux servers or private clouds.
 
-- 每个项目拥有独立 PostgreSQL 数据库（`supa_<ref>`）、独立数据库角色、独立 Postrust 与 GoTrue 进程、独立密码学边界与 Pingap 路由；
-- 纯 Rust 控制与数据平面（`platformd`、`opsd`、`data-gateway`、`worker-supervisor`）将租户控制编排、Release Saga 原子发布、零控制面数据网关与异步工作流监管解耦到独立 systemd 守护进程；
-- Web Console（Svelte 5 + `@svadmin/*`）、开发者 CLI（`supacloud`）与运维 CLI（`supacloud-admin`）覆盖日常交付与四层免 SSH 运维；
-- 可选的编译期应用工程层（`@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel）把架构约束、静态依赖注入、Metalama 风格编译期切面与行级安全策略前移到编译阶段；
-- 独立的纯 Rust 单文件运行时（`supacloud-standalone`）在单个可执行文件内集成私有 Unix Socket PostgreSQL、Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker，满足本地开发、每工作树 CI 与小型单项目部署。
+Whereas upstream self-hosted Supabase focuses on booting a single Compose project, SupaCloud closes the full multi-tenant platform engineering loop:
 
-## 2. 三个互补的产品层次
+- Every project gets its own PostgreSQL 19 database (`supa_<ref>`), dedicated database roles, isolated Postrust and GoTrue processes, `enc:v2:` HKDF-SHA256 + AAD cryptographic secret envelopes, and Pingap edge routes;
+- Pure-Rust control and data planes (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`) separate tenant lifecycle orchestration, atomic Release Sagas, zero-control-plane data routing, and background execution supervision into independent systemd cgroups;
+- Web Console (Svelte 5 + `@svadmin/*`) and Rust-by-default developer/operator CLIs (`supacloud`, `supacloud-admin`, `supacloudctl`) cover everyday delivery and four-plane SSH-free Day-2 operations;
+- An optional compile-time application engineering stack (`@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + ZModel) shifts architecture boundaries, static DI, Metalama-style compile-time Fabrics, 239 `SCxxxx` diagnostics, and `FORCE ROW LEVEL SECURITY` catalog reconciliation into build time;
+- An independent pure-Rust single-file runtime (`supacloud-standalone`) embeds private Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and an `SCR1` Bun Worker inside a single portable executable for local development, per-worktree CI, and compact single-project edge hosts.
 
-以下形态服务于不同运行边界，不是可互换的版本：
+## 2. Complementary Product Layers
 
-| 层次 | 定位与职责 | 是否运行完整平台所必需 |
+These surfaces serve distinct operational boundaries rather than interchangeable editions:
+
+| Layer | Scope & Responsibility | Required to Operate Full Platform? |
 | --- | --- | --- |
-| **Full Platform** | 主产品：多项目控制面、数据网关、Pingap 边缘路由、原子发布、可观测性、升级与灾备恢复 | 必需 |
-| **Web Console / `supacloud` / `supacloud-admin`** | 标准人类与自动化操作入口，日常研发与平台治理无需 SSH 登录宿主机或访问平台源码 | 必需 |
-| **应用工程栈（`@supacloud/app` / `compiler` / `host` / `db*`）** | 可选的 TypeScript + ZModel 编译期治理层，输出零反射静态 AOT 代码与强类型客户端 | 非必需（标准 `@supabase/supabase-js` 项目可直接运行在平台上） |
-| **SupaCloud Standalone（`crates/standalone`）** | 独立的纯 Rust 单文件单项目运行时 | 独立产品，不作为多项目平台的生产验收证据 |
+| **Full Platform** | Primary product: multi-project control plane, data gateway, Pingap edge routing, Release Sagas, observability, upgrades, and PITR recovery | Required |
+| **Web Console / `supacloud` / `supacloud-admin`** | Standard human and automation entrypoints without SSH into platform hosts or platform repository checkout | Required |
+| **Application Engineering Stack (`@supacloud/app` / `compiler` / `host` / `db*`)** | Optional TypeScript + ZModel compile-time governance emitting zero-reflection static AOT code and typed clients | Optional (standard `@supabase/supabase-js` apps run directly on the platform) |
+| **SupaCloud Standalone (`crates/standalone`)** | Independent pure-Rust single-file single-project runtime | Separate product; not Gate 2–4 multi-project platform evidence |
 
-## 3. 总体架构与进程拓扑
+## 3. Architecture & Process Topology
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                               操作与开发入口                                │
+│                        Operator & Developer Entrypoints                    │
 │    Web Console (SvelteKit 5)     supacloud     supacloud-admin     MCP     │
 └─────────────────────────────────────┬──────────────────────────────────────┘
                                       │ HTTPS / Admin Key / Project Key
 ┌─────────────────────────────────────▼──────────────────────────────────────┐
-│                     纯 Rust 控制与自治运维面 (crates/*)                      │
+│                 Pure-Rust Control & Autonomous Ops Plane (crates/*)        │
 │  supacloud-platformd (control-bff + studio-host + meta-db, :8080/:9090)    │
-│    ├─ 租户生命周期、加密密钥库、组织协作者 RBAC、Pingap 路由与设置对账       │
-│  supacloud-opsd (:9110, 独立 cgroup)                                        │
-│    ├─ Release Saga v2 状态机、Postrust 三级 Schema 重载门禁、自动 CAS 回滚   │
-│    └─ 定时平台级自动备份、函数历史版本有界保留、停机迁移与对账控制           │
+│    ├─ Tenant lifecycle, enc:v2: secret vault, org RBAC, Pingap route sync  │
+│  supacloud-opsd (:9110, dedicated cgroup)                                  │
+│    ├─ Release Saga v2, 3-Tier Postrust Schema Reload Gate, Auto-CAS Rollback│
+│    └─ Stage-2 binary derivation, scheduled backups, bounded artifact GC    │
 └──────────────┬──────────────────────────────────────────┬──────────────────┘
-               │ Admin API JSON 发布                       │ 签名数据面快照 / 任务调度
+               │ Admin API JSON publish                    │ Signed snapshots / schedules
 ┌──────────────▼────────────────────┐      ┌──────────────▼──────────────────┐
 │   Pingap Edge Gateway (:80/:443)  │      │ supacloud-worker-supervisor     │
-│   (`crates/pingap-edge`)          │      │ (:9114, 独立 cgroup)            │
-│   ├─ ACME TLS / Gzip / Zstd       │      │ ├─ Worker 生命周期与并发背压     │
-│   ├─ 项目级限流 / CORS / 安全头    │      │ ├─ 异步后台函数与 DLQ 投递       │
-│   └─ Pages 静态预压缩与 Sidecar   │      │ ├─ Cron / One-Shot 定时调度器    │
-└────┬─────────┬────────────────────┘      │ └─ Webhook Outbox 签名分发器     │
+│   (`crates/pingap-edge`)          │      │ (:9114, dedicated cgroup)       │
+│   ├─ ACME TLS / Gzip / Zstd       │      │ ├─ Worker lifecycle & quarantine│
+│   ├─ Per-project rate/CORS/headers│      │ ├─ Async background & DLQ       │
+│   └─ Pages precompressed sidecars │      │ ├─ Cron / One-Shot scheduler    │
+└────┬─────────┬────────────────────┘      │ └─ Signed Webhook Outbox        │
      │         │                           └──────────────┬──────────────────┘
      │         │ /functions/v1*, /storage/v1*, /internal  │
      │         ▼                                          ▼
      │  ┌────────────────────────────────────┐   ┌───────────────────────────┐
      │  │ supacloud-data-gateway (:9112)     │   │ Edge Runtime (:9005)      │
-     │  │ ├─ 无锁签名租户快照与 sb_* / JWT    │   │ (`packages/edge-runtime`) │
-     │  │ ├─ 内聚 pgredis L1 + NOTIFY 缓存   │   │ ├─ Bun Worker 线程池       │
-     │  │ ├─ 分布式锁与四态幂等屏障           │   │ └─ /proc/self/fd 摘要绑定 │
-     │  │ └─ Storage / TUS / 向量桶 / 媒体路由│   └───────────────────────────┘
+     │  │ ├─ Lock-free tenant snapshots & JWT│   │ (`packages/edge-runtime`) │
+     │  │ ├─ pgredis L1 + NOTIFY cache/limits│   │ ├─ Bun Worker Thread Pool │
+     │  │ ├─ Distributed locks & idempotency │   │ └─ /proc/self/fd attested │
+     │  │ └─ Storage / TUS / Vector / Media  │   └───────────────────────────┘
      │  └──────┬─────────────────────────────┘
      ▼         ▼
 ┌─────────────────────┐  ┌─────────────────────────┐  ┌──────────────────────┐
-│ Postrust (:310x)    │  │ GoTrue v2.200 (:410x)   │  │ Rust 专项数据面服务   │
-│ 每项目独立进程      │  │ 每项目独立或 SupAuth    │  │ ├─ realtime-gateway  │
-│ REST + 只读 GraphQL │  │ OAuth 2.1 / 国内 OAuth  │  │ ├─ image-gateway     │
+│ Postrust (:310x)    │  │ GoTrue v2.200 (:410x)   │  │ Rust Specialized Svc │
+│ Per-project process │  │ Local or SupAuth JWKS   │  │ ├─ realtime-gateway  │
+│ REST + RO GraphQL   │  │ OAuth 2.1 / China OAuth │  │ ├─ image-gateway     │
 └──────────┬──────────┘  └────────────┬────────────┘  │ └─ jit / ai-gateway  │
            ▼                          ▼               └──────────┬───────────┘
 ┌────────────────────────────────────────────────────────────────▼───────────┐
-│                 PostgreSQL 19 基础设施（Pigsty v4.7.0 基线）                │
-│     每项目独立数据库 supa_<ref> · HBA samerole 配对 · RLS · RPC · PGMQ      │
+│               PostgreSQL 19 Substrate (Pigsty v4.7.0 Baseline)             │
+│     Per-project DB supa_<ref> · HBA samerole pairing · RLS · RPC · PGMQ    │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 3.1 纯 Rust 控制与数据平面（29 个 Crates）
+### 3.1 Pure-Rust Control & Data Planes (`crates/*` — 29 Crates)
 
-仓库 `crates/` 工作区采用 `#![forbid(unsafe_code)]` 与 Linux 静态 musl（`mimalloc` 分配器、2 MiB 线程栈）构建，目标生产服务器无需安装 `rustc` 或 `cargo`：
+The `crates/` workspace compiles with `#![forbid(unsafe_code)]` into static Linux `musl` binaries (`mimalloc` global allocator, 2 MiB thread stack); production hosts never install `rustc` or `cargo`:
 
-| 分组 | 核心 Crates | 职责边界 |
+| Group | Core Crates | Responsibility Boundary |
 | --- | --- | --- |
-| 统一宿主与控制面 | `platformd`、`control-bff`、`studio-host`、`meta-db`、`auth-broker` | 多角色（Multicall）平台主二进制、项目与组织 RBAC BFF、Web Console 宿主、元数据库迁移与租户密钥 AES-256-GCM 加密存储 |
-| 自治发布与运维 | `opsd`、`ops-tooling`、`installer`、`repo-doctor` | `127.0.0.1:9110` Release Saga v2 编排、Postrust 三级 Schema 重载门禁、逆拓扑自动 CAS 回滚、主机升级锁、Sigstore/Ed25519 离线验签、pgBackRest 备份验收与健康巡检 |
-| 高吞吐数据网关 | `data-gateway`、`dataplane-core`、`fs-authority` | `127.0.0.1:9112` 无锁签名快照租户表、常量时间 `sb_*` / JWT 校验、内聚 `pgredis` 零拷贝 L1 缓存与四类限流器、分布式锁与四态幂等屏障、Storage / TUS 断点续传 / 向量桶及 `O_NOFOLLOW` 原子文件权威写入 |
-| 执行与边缘网关 | `worker-supervisor`、`edge-supervisor`、`pingap-edge`、`jit-gateway`、`ai-gateway` | `127.0.0.1:9114` Worker 生命周期与隔离检疫、异步后台函数、Cron 定时任务、Webhook Outbox 分发、受管 Pingap 边缘网关、临时 JIT 数据库访问代理与 AI 网关 |
-| 实时与媒体处理 | `realtime-gateway`、`realtime-core`、`image-gateway`、`image-core`、`pdf-helper`、`office-converter` | 默认端口 `:4000` 的 Rust 逻辑复制 CDC 与 WebSocket Realtime 网关、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型推理（零 ONNX Runtime / glibc 耦合）以及可选 `pdfium` / Office 文档转换 |
-| 命令行与单文件版 | `cli`、`admin-cli`、`db-governance`、`standalone`、`contracts`、`runtime-core` | 原生 CLI 支撑、SQL 影响分析与数据库治理 CLI、纯 Rust 单文件单项目运行时（`supacloud-standalone`）与跨语言 Wire Schema 契约 |
+| Unified Host & Control Plane | `platformd`, `control-bff`, `studio-host`, `meta-db`, `auth-broker` | Multicall platform binary, project/org RBAC BFF (`600 MiB` multi-file function bundle cap), Web Console static host, metadata DB migrations, and `enc:v2:` HKDF-SHA256 + AAD secret encryption |
+| Autonomous Release & Ops | `opsd`, `ops-tooling`, `installer`, `repo-doctor` | `127.0.0.1:9110` Release Saga v2 state machine, Stage-2 node-local binary derivation, 3-Tier Postrust Schema Reload Gate, reverse-topological Auto-CAS Rollback, host upgrade locks, Sigstore/Ed25519 verification, and pgBackRest drills |
+| High-Throughput Data Gateway | `data-gateway`, `dataplane-core`, `fs-authority` | `127.0.0.1:9112` lock-free signed tenant snapshots, constant-time `sb_*` / JWT verification, canonical `x-supacloud-project-ref`, consolidated `pgredis` zero-copy L1 cache and 4 rate limiters, Storage / TUS / Vector buckets, and `O_NOFOLLOW` atomic filesystem authority |
+| Execution & Edge Gateways | `worker-supervisor`, `edge-supervisor`, `pingap-edge`, `jit-gateway`, `ai-gateway` | `127.0.0.1:9114` worker pool supervision & quarantine (`compat_epoch >= 2`), async background jobs, Cron schedules, Webhook Outbox, managed Pingap gateway, ephemeral JIT DB proxy, and AI gateway |
+| Realtime & Media Services | `realtime-gateway`, `realtime-core`, `image-gateway`, `image-core`, `pdf-helper`, `office-converter` | Default `:4000` Rust logical-replication CDC & WebSocket Realtime gateway, imgproxy-compatible transforms, pure-Rust `candle` safetensors vision inference (zero ONNX Runtime / glibc coupling), and optional `pdfium` / Office conversion |
+| Native CLIs & Standalone | `cli`, `admin-cli`, `db-governance`, `standalone`, `contracts`, `runtime-core` | Rust-by-default `supacloud`, `supacloud-admin`, and `supacloudctl` CLIs (bridging `app *` to project-local `@supacloud/compiler`), SQL impact & DB governance CLI, single-binary `supacloud-standalone`, and cross-language wire contracts |
 
-### 3.2 TypeScript 应用工程、控制台与运行时（22 个 Packages）
+### 3.2 TypeScript Application Stack, Console & Runtime (`packages/*` — 22 Packages)
 
-`packages/` 工作区覆盖可选应用工程栈、Edge Worker 宿主、Web Console 与客户端 SDK：
-
-| 分组 | 核心 Packages | 职责边界 |
+| Group | Core Packages | Responsibility Boundary |
 | --- | --- | --- |
-| 应用声明与静态编译器 | `@supacloud/app`、`@supacloud/compiler`、`@supacloud/host`、`@supacloud/delivery`、`@supacloud/testing` | 模块/控制器/Command/Job 装饰器与静态切面原语；兼容与 Native AOT 双模式代码生成、`.aot.ts` 类型保留导出、Metalama 8 层级联 Fabric 治理与 LSP；零 Elysia 的 `Bun.serve` 原生宿主（`@supacloud/host`）；交付契约、Stage-2 `delivery_tier` 与测试工具 |
-| 数据库治理与持久化编排 | `@supacloud/db`、`@supacloud/db-zenstack`、`@supacloud/model-tooling`、`@supacloud/commands`、`@supacloud/contracts`、`@supacloud/approval`、`@supacloud/worker` | 运行期零 `eval` 数据库原语与延迟加载 `libpg-query` 的离线治理拆分；ZenStack v3 ZModelIR 与 `FORCE ROW LEVEL SECURITY` 策略编译；四态持久化事务 Command 与审计账本；Maker-Checker 持久化审批状态机与项目队列 Worker |
-| 边缘函数、控制台与 SDK | `@supacloud/edge-runtime`、`@supacloud/function-adapter`、`@supacloud/web-console`、`@supacloud/cli`、`@supacloud/admin`、`supacloud`、`@supacloud/supacloud-js`、`@supacloud/query`、`@supacloud/app-svelte`、`vscode-extension` | Bun Worker 线程池云函数运行时；Svelte 5 + Tailwind CSS v4 + `@svadmin/*` 自托管控制台；项目与运维 CLI（含内置 MCP 与 AI Skill）；平台增强 SDK、TanStack Query 标签/Realtime 失效绑定与 VS Code 语言服务扩展 |
+| Application Declarations & Static Compiler | `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, `@supacloud/delivery`, `@supacloud/testing` | Module/Controller/Command/Job decorators, `production: true` startup gate, cancellation guards, and static aspect primitives; compatible & Native AOT codegen (`bundle/index.aot.ts` sidecar enforcement), `doctor --production`, Metalama 8-tier Fabric cascade, mechanized falsification & semantic diff, and LSP; zero-Elysia `Bun.serve` host (`@supacloud/host`); `DeliveryObject` & Stage-2 `delivery_tier` contracts |
+| Database Governance & Durable Workflows | `@supacloud/db`, `@supacloud/db-zenstack`, `@supacloud/model-tooling`, `@supacloud/commands`, `@supacloud/contracts`, `@supacloud/approval`, `@supacloud/worker` | Zero-eval runtime DB primitives split from lazy `libpg-query` offline governance; ZenStack v3 ZModelIR, schema-bound `($N::text)::jsonb` parameter normalization, & `FORCE ROW LEVEL SECURITY` compilation; 4-state durable transactional Commands & audit ledger; Maker-Checker approval state machines and PGMQ workers |
+| Edge Runtime, Console & Client SDKs | `@supacloud/edge-runtime`, `@supacloud/function-adapter`, `@supacloud/web-console`, `@supacloud/cli`, `@supacloud/admin`, `supacloud`, `@supacloud/supacloud-js`, `@supacloud/query`, `@supacloud/app-svelte`, `vscode-extension` | Bun Worker Thread Pool runtime; Svelte 5 + Tailwind CSS v4 + `@svadmin/*` Web Console; native-first CLI npm launchers (with built-in zero-eval `zod`/`function-bind` bundling, unified zero-downtime deploy Saga, CAS platform cutover, MCP & AI Skill); platform client SDK, TanStack Query tag/Realtime invalidation, and VS Code extension |
 
-## 4. 关键工程机制
+## 4. Core Architectural Mechanisms
 
-### 4.1 租户级硬隔离与双认证模式
+### 4.1 Hard Per-Tenant Isolation & Dual Authentication Modes
 
-每个项目默认分配独立数据库 `supa_<ref>`、登录角色 `role_<ref>` 与 Postrust 鉴权角色 `authenticator_<ref>`，并对 `PUBLIC` 与 `supabase_realtime_admin` 撤销 `CONNECT`。在 Pigsty PostgreSQL 19 上，`ensure_pigsty_tenant_hba_rule` 通过与数据库同名的 `NOLOGIN` 角色建立 `db: samerole` 回环放行与未配对拒绝规则，避免 `authenticator_A` 借由宽松正则连入 `supa_B`。
+Every project provisions a dedicated database `supa_<ref>`, login role `role_<ref>`, and Postrust role `authenticator_<ref>` with `CONNECT` revoked from `PUBLIC` and `supabase_realtime_admin`. On Pigsty PostgreSQL 19, `ensure_pigsty_tenant_hba_rule` creates a matching `NOLOGIN` database-named role and enforces `db: samerole` loopback pairing so `authenticator_A` cannot authenticate against `supa_B`.
 
-身份认证支持两种显式模式：
+Authentication supports two explicit modes:
 
-- **Local 本地模式（默认）**：每项目启动独立的 `supacloud-gotrue@<ref>.service`（`GoTrue v2.200.0`，端口自 `4100` 起）与 `supacloud-postrust@<ref>.service`（`Postrust v3.5.0`，端口自 `3100` 起），持有独立加密存储的 `JWT_SECRET`。
-- **SupAuth 共享认证模式**：指定单一 owner 项目作为统一认证源（强制 ES256/RS256 非对称签名），依赖项目不启动本地 GoTrue，通过公开 JWKS 验签，本地数据库仍独立掌管业务表、成员关系与 RLS。
+- **Local Mode (default)**: Dedicated `supacloud-gotrue@<ref>.service` (`GoTrue v2.200.0`, ports `>= 4100`) and `supacloud-postrust@<ref>.service` (`Postrust v3.5.0`, ports `>= 3100`) per project, backed by `enc:v2:` encrypted secrets and asymmetric ES256 `JWT_KEYS`.
+- **SupAuth Shared Authority Mode**: Delegates identity issuance to one owner project enforcing asymmetric ES256/RS256 signing; subordinate projects skip local GoTrue, verify tokens via public JWKS, and keep full local ownership of domain tables, memberships, and PostgreSQL RLS.
 
-### 4.2 统一 Release Saga 与逆拓扑自动回滚
+### 4.2 Unified Release Saga & Reverse-Topological Auto-Rollback
 
-`supacloud-opsd` 将数据库迁移、Postrust Schema 同步、Edge Functions、前端 Pages 与定时任务纳入同一条带租约互斥（`project_mutations` fencing lease）的 Release Saga 状态机：
+`supacloud-opsd` coordinates database migrations, Postrust schema reload, Edge Functions, Pages, and Cron schedules inside one `project_mutations` fencing-leased Release Saga:
 
-1. 前置词法扫描 SQL 迁移批次，未显式批准破坏性 DDL 时以 `409 DESTRUCTIVE_MIGRATION_REQUIRES_APPROVAL` 失败关闭；
-2. 应用兼容迁移后执行三级 Postrust Schema 重载门禁（`NOTIFY pgrst` 轮询 OpenAPI 指纹 → 校验 `/proc/<pid>/stat` 进程代数并发送 `SIGUSR1` → 受控重启单元并确认 `/ready`）；
-3. 预热候选函数包后按拓扑序原子推进 CAS 指针（Functions → Frontend → Schedules），执行冒烟探针与 Canary 5xx SLO 观察；
-4. 若激活后探针或 SLO 违约且满足自动回滚条件，按逆拓扑序（Schedules → Frontend → Functions）执行 CAS 回滚；若期间已有新热修推进指针，则以 `STALE_AUTHORITY_SUPERSEDED` 安全停止，绝不覆盖更新状态。
+1. Lexically scans pending SQL batches and fails closed with `409 DESTRUCTIVE_MIGRATION_REQUIRES_APPROVAL` unless destructive DDL is explicitly approved;
+2. Applies migrations and enforces the 3-Tier Postrust Schema Reload Gate (`NOTIFY pgrst` OpenAPI fingerprint poll → `/proc/<pid>/stat` starttime-checked `SIGUSR1` → controlled unit restart + `/ready`);
+3. Preheats candidate function bundles, advances CAS pointers in topological order (`Functions -> Frontend -> Schedules`), and monitors post-activation smoke and Canary 5xx SLO probes;
+4. Automatically rolls CAS pointers back in reverse-topological order (`Schedules -> Frontend -> Functions`) on eligible post-activation breaches, halting safely with `STALE_AUTHORITY_SUPERSEDED` if a newer hotfix has already advanced the pointer.
 
-### 4.3 双层静态 AOT 代码生成与编译期 Fabric 切面
+### 4.3 Three-Tier Progressive AOT Codegen & Compile-Time Fabrics
 
-为适配 Bun Standalone 默认字节码模式（`--compile --bytecode --trim`，保留 JSC FTL JIT）与可选原生 AOT 模式（`--compile --aot --trim`），编译器在 `verifyZeroEval` 门禁下严禁输出 `eval`、`new Function`、`node:vm`、动态 `import()` 或运行期 `Proxy`：
+To power both Bun Standalone bytecode (`--compile --bytecode --trim`) and Native AOT (`--compile --aot --trim`, requiring the verified `bundle/index.aot.ts` sidecar and supporting `--pgo-auto`), `@supacloud/compiler` enforces `verifyZeroEval` across all emitted bundles (`eval`, `new Function`, `node:vm`, dynamic `import()`, and runtime `Proxy` are forbidden):
 
-- 数据热路径（TypeBox 路由校验与参数转换、单遍 JSON 响应序列化、构造器静态 DI 工厂、位置直调器、PII 路径前缀树脱敏、编译期字段契约）全部展开为单态静态 TypeScript；
-- 横切治理采用编译期 7 层级联 Fabric（`defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < inherited < @Controller < operation`），在编译期完成拓扑排序（`SC4034`、`SC4038`）、挂载资格检查（`SC4035`）、目标契约检查（`SC4036`）、ReBAC v1.2 校验（`SC4040`–`SC4043`）及缓存/存储/队列/媒体静态门禁（`SC4044`–`SC4050`），不改写业务方法体 AST，也不破坏 `@Command` 单一事务回执与 `Object.is` 返回值完整性。
+- Data hot paths (TypeBox route decoding/coercion, single-pass JSON response serializers, static constructor DI factories, positional direct invokers, PII trie redactors, compile-time field contracts, and static SQL row mappers) expand into monomorphic static TypeScript;
+- Cross-cutting governance compiles through a 7-tier Fabric cascade (`defaultAspects < project fabric < transitiveModuleFabric < moduleFabric < inherited < @Controller < operation`), enforcing topological aspect ordering (`SC4034`, `SC4038`), attachment eligibility (`SC4035`), target contracts (`SC4036`), ReBAC v1.2 (`SC4040`–`SC4043`), and cache/storage/queue/media rules (`SC4044`–`SC4050`) without rewriting method-body ASTs or breaking `@Command` single-transaction receipts and `Object.is` return identity.
 
-### 4.4 单一 Database Contract 与双命令账本隔离
+### 4.4 Single PostgreSQL Database Contract & Two-Ledger Separation
 
-业务数据访问围绕同一份 PostgreSQL Database Contract 与唯一正向迁移账本展开，按风险划分为四条通道：常规查询与低风险 CRUD 直接走 `@supabase/supabase-js` + Postrust REST + PostgreSQL RLS；编译器车道上的有状态写入、幂等、事务与审计统一进入 `@Command`（使用 `transaction.db`）；复杂 SQL 投影走纳入目录对账的 `governed-sql`；存量函数通过 `legacy-rpc` 渐进收敛。
+Application data access converges on one PostgreSQL Database Contract and one forward-only SQL migration ledger across four lanes: standard queries and simple CRUD via `@supabase/supabase-js` + Postrust REST + PostgreSQL RLS; stateful writes, idempotency, transactions, and audit on the compiler lane via `@Command` (`transaction.db`); catalog-reconciled projections via `governed-sql`; and transitional stored procedures via `legacy-rpc`.
 
-平台控制面的租户引导账本 `supacloud_commands.receipts`（位于 `crates/meta-db`）与应用业务持久化账本 `supacloud_commands.execution_receipts` / `execution_audit`（位于 `packages/db`）严格物理隔离，互不混用。
+Platform provisioning receipts (`supacloud_commands.receipts` in `crates/meta-db`) and application `@Command` durable ledgers (`supacloud_commands.execution_receipts` / `execution_audit` in `packages/db`) remain physically separate databases and schemas.
 
-## 5. 部署形态与选型
+## 5. Deployment Shapes & Selection
 
-| 部署形态 | 适用场景 | 核心组成与边界 |
+| Deployment Shape | Target Scenario | Core Stack & Operational Boundary |
 | --- | --- | --- |
-| **原生 systemd + Pigsty（主生产基线）** | 自有 Linux 服务器长期运营多个隔离项目 | Ubuntu 24.04 LTS `amd64`、Pigsty `v4.7.0` / PostgreSQL 19、Rust 控制与数据面、Pingap、VictoriaLogs；单机基线不承诺跨机 HA |
-| **Podman 单机档次（新装默认）** | 不部署 Pigsty 的中小规模单机自托管 | Quadlet / systemd 托管容器与外部或本机 PostgreSQL，不能替代多项目 Pigsty 验收证据 |
-| **内网完整离线包（Air-Gap）** | 无公网出口的政企与专网 Linux 主机 | Ed25519 签名的 `linux-amd64` / `linux-arm64` `.run` 自解压包与 `.tar.xz` 归档，内置静态 `unxz` 与离线验签 |
-| **Docker Compose（`docker/self-host`）** | 容器化功能体验与单租户开发联调 | 单实例 GoTrue 与 Postrust 组合，不代表多项目进程与 HBA 隔离 |
-| **Standalone 单文件版（`crates/standalone`）** | 本地 Vibecoding、Git Worktree 并发测试、边缘单项目 | 单一可执行文件托管私有 `0700` Unix Socket PostgreSQL、Rust Realtime、`/_studio` 与内嵌 `SCR1` Bun Worker |
+| **Native systemd + Pigsty (Primary Baseline)** | Multi-project production on owned Linux hosts | Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19, pure-Rust planes, Pingap, VictoriaLogs; single-host baseline does not claim multi-host HA |
+| **Podman Single-Node (Fresh-Host Default)** | Single-server self-hosting without Pigsty | Quadlet / systemd container units + local or external PostgreSQL 19; does not substitute for Gate 2 Pigsty isolation evidence |
+| **Signed Air-Gap Offline Bundle** | Disconnected enterprise/government Linux networks | Ed25519-signed `linux-amd64` / `linux-arm64` `.run` and `.tar.xz` bundles with embedded static `unxz` and offline verification |
+| **Docker Compose (`docker/self-host`)** | Containerized evaluation & single-tenant local integration | Single GoTrue and Postrust instance; not multi-project isolation evidence |
+| **Standalone Single-File (`crates/standalone`)** | Local Vibecoding, per-worktree CI, compact single-project edge host | Single executable hosting private `0700` Unix-socket PostgreSQL, Rust Realtime, `/_studio`, and embedded `SCR1` Bun Worker |
 
-## 6. 明确的非目标与工程边界
+## 6. Explicit Non-Goals & Operational Boundaries
 
-- **合码不等于发版或上线**：`main` 分支合入代码不代表 npm 包或 Release 二进制已发布，也不替代真实主机上的第 2–4 道验收门记录。
-- **二进制回滚不回滚数据库**：产物指针回退不会自动撤销已执行的 SQL DDL 或外部第三方副作用；备份清单校验通过也不等于已完成独立环境恢复演练。
-- **单机基线不宣称高可用**：跨节点自动故障转移、多活调度与多地域容灾需独立架构与实机故障演练证据支撑。
-- **协议兼容不等于托管云全量复刻**：兼容范围限定在已测试并写入手册的 Supabase 客户端协议与 CLI 工作流，不包含托管计费、全球多区控制面或 Logflare 分析栈。
+- **Merged code is not a published release or live host**: Merging to `main` does not publish npm/GitHub Release artifacts or substitute for dated Gate 2–4 host verification receipts.
+- **Artifact rollback does not reverse SQL DDL**: Rolling back CAS release pointers never undoes committed database schema mutations or external third-party side effects; backup manifest checks do not replace off-host restore drills.
+- **Single-host baseline does not claim HA**: Automatic cross-node failover and multi-region disaster recovery require dedicated HA topology and dated fault-injection evidence.
+- **Protocol compatibility is not SaaS cloning**: Compatibility covers documented and tested Supabase client protocols and CLI workflows—not hosted billing, multi-region cloud control planes, or Logflare analytics pipelines.
 
-## 7. 核心手册索引
+## 7. Core Manual Navigation
 
-| 方向 | 推荐阅读 |
+| Topic | Recommended Manuals |
 | --- | --- |
-| 稳定基线与产品对比 | [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) · [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.md) |
-| 多租户与 Rust 运维架构 | [多租户控制与数据面架构](./architecture-multi-tenant.md) · [Rust 自治运维与 Release Saga](./rust-ops-cutover.md) |
-| 安装、升级、备份与监控 | [部署档次指南](./deployment-profiles.zh-CN.md) · [内网离线交付](./offline-airgap-delivery.zh-CN.md) · [平台安装与运维](./platform-operations.zh-CN.md) · [PostgreSQL 19 升级](./postgres-major-upgrade.md) · [可观测性](./observability.md) |
-| 应用工程、AOP 与数据库 | [Vibecoding 黄金路径](./vibecoding-golden-paths.zh-CN.md) · [应用开发框架](./application-framework.md) · [静态 AOP 规范](./architecture/static-aop.md) · [Metalama 对齐](./architecture/metalama-alignment.md) · [数据库治理](./database-governance.md) |
-| 运行时、安全、媒体与 SDK | [CLI 与 MCP 指南](./cli-guide.md) · [Edge Runtime 与队列](./edge-runtime-guide.md) · [前端静态托管](./frontend-hosting.md) · [认证与 ReBAC v1.2](./authorization-boundary.md) · [存储与 Candle 媒体](./image-service-imgproxy-compatibility.zh-CN.md) · [@supacloud/js SDK](./supacloud-js.md) |
+| Baseline & Product Comparison | [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) · [SupaCloud vs Supabase](./supacloud-vs-supabase.md) |
+| Multi-Tenant & Rust Ops Architecture | [Multi-Tenant Architecture](./architecture-multi-tenant.md) · [Rust Ops & Release Saga](./rust-ops-cutover.md) |
+| Install, Upgrades, Env & Monitoring | [Deployment Profiles](./deployment-profiles.md) · [Offline Air-Gap Delivery](./offline-airgap-delivery.md) · [Platform Operations](./platform-operations.md) · [Environment Reference](./environment-reference.md) · [PostgreSQL 19 Upgrade](./postgres-major-upgrade.md) · [Observability](./observability.md) |
+| App Engineering, AOP & Database | [Vibecoding Golden Paths](./vibecoding-golden-paths.md) · [Application Framework](./application-framework.md) · [Static AOP Spec](./architecture/static-aop.md) · [Tiered AOT Governance](./architecture/tiered-aot-governance.md) · [Metalama Alignment](./architecture/metalama-alignment.md) · [Database Governance](./database-governance.md) |
+| Runtime, Security, Media & SDKs | [Unified CLI & MCP Guide](./cli-guide.md) · [Edge Runtime & Queues](./edge-runtime-guide.md) · [Frontend Hosting](./frontend-hosting.md) · [Auth & ReBAC v1.2](./authorization-boundary.md) · [Storage & Candle Media](./image-service-imgproxy-compatibility.md) · [@supacloud/js SDK](./supacloud-js.md) |

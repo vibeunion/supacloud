@@ -1,0 +1,62 @@
+# SupaCloud 静态架构下的 Metalama 编译期对齐与架构上限
+
+[English](metalama-alignment.md) | [简体中文](metalama-alignment.zh-CN.md)
+
+状态：**以 Metalama 为主参考的已落地生产级编译期治理层**，构建于 [static-aop.md](static-aop.md) 冻结的静态 AOP 与 Angular 风格构造器 DI 契约之上。
+
+SupaCloud 以 **Metalama** 作为编译期策略织入、架构治理与代码物化（`divorce`）的首要设计参考（Micronaut、NestJS 与 Angular 作为直调代码生成、业务模块组织与构造器 DI 的辅助语义参考），在**编译期**完整对齐 AST 分析、静态织入、通配符选择器、`role:*` / `*` 拓扑排序、目标资格校验、前置/后置契约、AST 代码度量、标签驱动缓存、架构即代码、防回退棘轮、LSP 实时透视、织入 Diff 预览与源码物化，同时严格守护五项运行期冻结不变量：
+
+- 冻结的 `Aspect` 运行期签名 `(context, next) => ...` 与 `invokeAspect` 语义（`@Command` 强制保持 `Object.is` 返回引用恒等、单次 `next()` 调用保护与结构化生命周期排空）。
+- **彻底零**运行期切点扫描、`Proxy`、反射容器、`eval`、`new Function`、动态 `import()` 或任意业务方法体 AST 改写。
+- 同时兼容 Bun Standalone 默认字节码模式（`--compile --bytecode --trim --format=esm`）与原生 AOT 模式（`--compile --aot --trim`）。
+- 单一持久化 `@Command` 数据库事务、幂等回执与审计账本。
+
+## 1. 核心能力映射与诊断门禁矩阵
+
+| Metalama 概念 | SupaCloud 编译期等价物 | 编译器实现与 `SC` 诊断门禁 |
+| --- | --- | --- |
+| 切面声明与静态元数据 | `defineStaticAspect`、`defineBoundaryAdvice`、`defineInjectableAspect`、`defineStaticAspectFactory`、`defineInjectableAspectFactory` | 不可枚举 `STATIC_ASPECT_META` / `INJECTABLE_ASPECT_META`，由 `aspect-metadata-ast.ts` 纯 AST 提取 |
+| `IAspect.AddAspect` 前置依赖 | `requires`（切面、`aspectRules`、`aspectPolicies`、`fabrics`） | 传递织入并携带 `requiredBy` 溯源参与拓扑排序 |
+| 切面确定性排序（`AspectOrderAttribute`） | `order: { before, after }`（支持精确名称、`role:<role>` 与 `*` 轴心） | 确定性 Kahn 拓扑排序；环冲突阻断 **`SC4034`**（`aspect-order-cycle`） |
+| 目标资格门禁（`BuildEligibility`） | `eligibility: { allowedTargets, httpMethods, readOnlyOnly, forbidInsideTransaction, requireIdempotency, requireAuth, forbidStreaming, allowedAuth, requireModuleTags, forbidModuleTags }` | **`SC4035`**（`aspect-ineligible-target`）及 `remove_explicit_aspect` 自动修复；`ifEligible: true` 自动跳过 `@Sse` / `@Ndjson` 流式路由 |
+| 切面互斥（`conflictsWith`） | `conflictsWith?: readonly string[]`（名称或 `"role:<role>"`） | **`SC4053`**（`aspect-mutual-exclusion-violation`，不可豁免阻断错误）及语义化移除 QuickFix |
+| 未织入本地切面卫生检查 | `scanUnusedProjectStaticAspects` 扫描 `src/` 下导出的静态切面 | **`SC4054`**（`unused-static-aspect`，默认 `warn`，`enterprise` 下 `error`） |
+| 目标结构契约（`meta.ReportDiagnostic`） | `requireTargetContract`（错误映射、输入/响应 Schema、审计、幂等、事务、模块标签、缓存标签等） | **`SC4036`**（`aspect-target-contract-violation`） |
+| N 层架构依赖矩阵（`Architecture` DAG） | `ArchitectureRule`（`kind: "layer-architecture"`）与 `implements`/`extendsClasses` 契约 | **`SC4250`**（`arch-layer-violation`）、**`SC4251`**（`cannot-be-used-from`）、**`SC4252`**（`arch-implement-contract`）+ **`SC4230`** 棘轮 |
+| 项目/模块/控制器级 Fabric（8 层特化度级联） | `supacloud.config.ts#fabrics`、`defineTransitiveModuleFabric`、`defineModuleFabric`、`defineControllerFabric`（`optionsStrategy: "replace" \| "merge"`） | 8 层级联（`defaultAspects < project < transitiveModule < module < inherited < controllerFabric < @Controller < operation`）；**`SC4033`**、**`SC4037`**、**`SC4038`** |
+| 无状态切面不可变性（`[ImmutableType]`） | `scanAspectImmutability` + `stateful?: { reason: string }` | **`SC4051`**（`aspect-mutable-closure-state`）阻断调用回调内改写外部闭包或单例集合 |
+| 编译期 AST 代码度量（`Metalama.Extensions.Metrics`） | `computeApplicationCodeMetrics`、`fabric.verify.codeMetrics`（行数、语句数、圈复杂度、参数与构造依赖上限） | **`SC4249`**（`arch-code-metrics-threshold`）+ **`SC4230`** 棘轮 |
+| 需附理由的局部诊断豁免（`SuppressionDefinition`） | `suppressDiagnostics?: readonly [{ code, reason }]` | **`SC4052`**（严格白名单，核心安全与棘轮不可豁免，过期豁免自动提示移除）+ **`SC4233`** |
+| 编译期前置/后置契约（`Metalama.Patterns.Contracts`） | 配置级与就近 `contracts` 自动编译至 `generated/contracts.ts` 并自动织入，同步投射至 OpenAPI 3.1、WebMCP 与 `/.well-known/model-context.json` | **`SC6014`**（`contract-unknown-field`）、**`SC6015`**（`contract-invalid-rule`）+ 逐字段 **`SC4230`** 棘轮 |
+| 跨栈领域治理（ReBAC / 缓存 / 存储 / 队列 / 媒体 / AOT） | ZModel ReBAC v1.2、`pgredis` 租户缓存、`storageBuckets`、`queueGovernance`、`imagePresets`、遗留包与单态对象形状 | **`SC4040`–`SC4050`**、**`SC4244`–`SC4245`**、**`SC4253`**（遗留 AOT 包门禁）、**`SC4254`**（JSC 单态对象形状） |
+| IDE 实时透视与 `metalama divorce` 物化 | `SupaCloudLanguageServer` 悬停溯源、Inlay Hints、`"Diff Woven AOP"` CodeLens、`materializeProjectAspects` + `verifyAspectDivorceEquivalence` | 默认只读预览织入前后 TypeScript Diff；`--materialize --strip-config --write` 无损还原为显式本地 `aspects: [...]` |
+
+## 2. CLI 与 MCP 工作流
+
+```sh
+# 统一研发 CLI / MCP 入口
+supacloud app aspects [--target <module-or-op>] [--format json]
+supacloud app aspects --diff [--target <name>] [--format json]
+supacloud app aspects --metrics [--target <name>] [--format json]
+supacloud app aspects --materialize [--strip-config] [--write] [--format json]
+
+# 底层编译器 CLI
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--materialize] [--strip-config] [--write] [--json]
+
+# 生成零 any、符合 SC4051 无状态约束的静态切面脚手架
+supacloud app generate --kind aspect --module <module> --name <aspect-name>
+```
+
+## 3. 原生宿主协议映射与队列死信分流（`@supacloud/host`）
+
+`@supacloud/host` 统一将切面与编译期契约异常映射为结构化 HTTP / SSE 错误响应（`422 ASPECT_PRECONDITION_FAILED`、`401 ASPECT_CACHE_IDENTITY_REQUIRED`、`403 ROUTE_PERMISSION_DENIED`、`429 ASPECT_RATE_LIMITED`、`503 ASPECT_BULKHEAD_REJECTED` / `ASPECT_CIRCUIT_OPEN`、`504 ASPECT_TIMEOUT` 及脱敏 `500`）；在后台队列 Worker 中，确定性契约/身份/权限拒绝（`isNonRetryableAspectProtocolError`）直接转入死信队列（`queue.deadLetter`）而不空耗重试配额，瞬态限流/熔断/超时则正常退避释放（`queue.release`）。
+
+## 4. 五项硬架构上限（为何有意排除其余动态/侵入式特性）
+
+在冻结的零反射、零动态求值 AOT 执行契约下，SupaCloud 已到达编译期 Metalama 对齐的理论边界，以下五类机制因违反核心不变量被永久排除：
+
+1. **任意业务方法内部或私有辅助函数 AST 改写（`OverrideMethod` 内部拦截、`OverrideFieldOrProperty`）**：破坏仅在模块/路由/Command/Job 显式边界织入的可预测性。
+2. **向现有类动态注入成员或合成接口实现（`[Introduce]`、Mixins）**：破坏标准 `tsc` 与编辑器零插件类型检查；跨切面依赖统一走静态构造器 DI（`defineInjectableAspect`）与 `generated/*.ts`。
+3. **编译期图灵完备命令式模板执行或运行期多次重入 `next()` 循环**：破坏确定性封闭构建、单次 continuation 结构化并发（`EXECUTION_CONTINUATION_REUSED`）与单一 `@Command` 事务账本。
+4. **篡改或短路 `@Command` 返回值**：违反 `Object.is(result, value)` 数据完整性护栏，确保幂等回执与审计日志记录的始终是真实提交的业务对象。
+5. **运行期动态切点、`Proxy`、`reflect-metadata` 或 `eval` / `new Function`**：违反 `verifySelfContainedZeroEvalBundle` 零动态求值门禁与单态直接调用分发（详见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)）。

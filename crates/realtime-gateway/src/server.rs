@@ -31,7 +31,18 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+static REALTIME_WS_UPGRADES_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+pub fn record_realtime_ws_upgrade() {
+    REALTIME_WS_UPGRADES_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn realtime_ws_upgrades_total() -> u64 {
+    REALTIME_WS_UPGRADES_TOTAL.load(Ordering::Relaxed)
+}
 use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -155,6 +166,7 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "engine": "supacloud-realtime-gateway/rust",
         "version": env!("CARGO_PKG_VERSION"),
         "connections": state.hub.connection_count(),
+        "ws_upgrades_total": realtime_ws_upgrades_total(),
         "topics": state.hub.topic_count(),
         "crdt_rooms": state.crdt_hub.room_count(),
         "crdt_snapshot_days": state.crdt_hub.retention_config().crdt_snapshot_days,
@@ -172,6 +184,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         "# HELP supacloud_realtime_connections Current active WebSocket connections\n\
          # TYPE supacloud_realtime_connections gauge\n\
          supacloud_realtime_connections {}\n\
+         # HELP supacloud_realtime_ws_upgrades_total Total accepted WebSocket upgrades served by Rust Realtime (:4000)\n\
+         # TYPE supacloud_realtime_ws_upgrades_total counter\n\
+         supacloud_realtime_ws_upgrades_total {}\n\
          # HELP supacloud_realtime_topics Current active topics\n\
          # TYPE supacloud_realtime_topics gauge\n\
          supacloud_realtime_topics {}\n\
@@ -197,6 +212,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          # TYPE supacloud_realtime_lagging_drops_total counter\n\
          supacloud_realtime_lagging_drops_total {}\n",
         state.hub.connection_count(),
+        realtime_ws_upgrades_total(),
         state.hub.topic_count(),
         state.crdt_hub.room_count(),
         state.crdt_hub.swept_snapshots_total(),
@@ -416,6 +432,7 @@ async fn ws_handler(
     let tenant_id = tenant.id;
     let client_vsn = query.vsn;
 
+    record_realtime_ws_upgrade();
     ws.on_upgrade(move |socket| handle_socket(socket, state, tenant_id, role, claims, client_vsn))
 }
 

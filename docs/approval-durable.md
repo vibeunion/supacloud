@@ -1,5 +1,7 @@
 # Durable Commands, State Machines & Approval Workflows
 
+[English](approval-durable.md) | [简体中文](approval-durable.zh-CN.md)
+
 SupaCloud enforces a **Single Execution Owner** rule: every stateful domain mutation or multi-step workflow has exactly one durable coordinator so HTTP retries, worker restarts, and approval callbacks never double-apply business writes.
 
 ## 1. Choosing the Right Execution Owner

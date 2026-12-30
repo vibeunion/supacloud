@@ -1,5 +1,7 @@
 # Private Cache & Rate-Limit Data Plane (`pgredis`)
 
+[English](pgredis-runtime.md) | [简体中文](pgredis-runtime.zh-CN.md)
+
 `pgredis` is SupaCloud's multi-tenant cache, atomic counter, and rate-limiting data plane consolidated directly inside **`crates/data-gateway` (`supacloud-data-gateway`, `127.0.0.1:9112`)**. It provides sub-millisecond zero-copy L1 reads with transactional PostgreSQL `LISTEN/NOTIFY` coherency without running a separate Redis cluster or exposing database credentials to Edge Function workers.
 
 ## 1. Internal HTTP Surface & Isolation Rules

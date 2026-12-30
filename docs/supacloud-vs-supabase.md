@@ -1,5 +1,7 @@
 # SupaCloud vs Supabase
 
+[English](supacloud-vs-supabase.md) | [简体中文](supacloud-vs-supabase.zh-CN.md)
+
 SupaCloud targets **project-level protocol and developer-workflow compatibility** with `@supabase/supabase-js` while solving a different operational problem: running **many isolated projects on self-hosted infrastructure** with first-class release orchestration, static Pages hosting, background execution, and optional compile-time application governance.
 
 ## 1. Operational Model Comparison

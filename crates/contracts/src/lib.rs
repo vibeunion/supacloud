@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cutover_plan;
 pub mod migration_safety;
 pub mod public_payload;
 pub mod release_v2;
@@ -8,9 +9,22 @@ pub mod saga;
 pub mod snapshot;
 pub mod wire_schema;
 
+pub use cutover_plan::{
+    parse_platform_cutover_plan, record_deprecated_contract_signal,
+    render_compat_telemetry_prometheus, reset_deprecated_signals_for_test,
+    snapshot_all_deprecated_signals, snapshot_project_deprecated_signals,
+    CatalogDeprecatedGucOffender, DeprecatedContractSignal, DeprecatedSignalSummary,
+    PlatformCutoverApplyRequest, PlatformCutoverPlan, PlatformCutoverReceipt,
+    PlatformRetireLegacyKeysProjectOutcome, PlatformRetireLegacyKeysReceipt,
+    PlatformRetireLegacyKeysRequest, TenantCutoverBlocker, TenantCutoverReadiness,
+    MAX_TRACKED_COMPAT_SERIES, PLATFORM_CUTOVER_PLAN_SCHEMA, PLATFORM_CUTOVER_RECEIPT_SCHEMA,
+    PLATFORM_LEGACY_KEY_RETIREMENT_RECEIPT_SCHEMA,
+};
 pub use migration_safety::{
-    classify_migration_rollback_safety, tokenize_top_level_sql_statements, DestructiveDdlFinding,
-    MigrationSafetyClassification,
+    classify_migration_rollback_safety, classify_sql_runtime_compat,
+    tokenize_top_level_sql_statements, DestructiveDdlFinding, MigrationSafetyClassification,
+    SqlRuntimeCompatClassification, SqlRuntimeCompatFinding,
+    RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE,
 };
 pub use public_payload::{
     assert_public_mutation_payload, canonicalize_json, canonicalize_json_value, is_environment_id,

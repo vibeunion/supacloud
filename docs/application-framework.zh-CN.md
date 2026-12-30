@@ -1,0 +1,134 @@
+# 应用开发框架与原生宿主手册
+
+[English](application-framework.md) | [简体中文](application-framework.zh-CN.md)
+
+SupaCloud 可选应用工程栈以 **Metalama 编译期 Fabric 与架构治理**为主参考，结合 NestJS 风格业务模块组织、Angular 风格静态构造器依赖注入与 Micronaut 风格静态直接调用代码生成，为运行在原生 `Bun.serve`（`@supacloud/host`）与 Edge Worker 上的 TypeScript 后端提供零动态求值（zero-eval）AOT 工程闭环。
+
+关于静态 DI 语义、编译期 AOP 五项硬上限与三档渐进式 AOT 派生规范，详见 [architecture/static-aop.md](architecture/static-aop.md)、[architecture/metalama-alignment.zh-CN.md](architecture/metalama-alignment.zh-CN.md) 与 [architecture/tiered-aot-governance.zh-CN.md](architecture/tiered-aot-governance.zh-CN.md)。
+
+## 1. 编译执行管线与核心子包
+
+```text
+TypeScript 业务声明 (@supacloud/app) + ZModel (zenstack/schema.zmodel)
+  -> @supacloud/compiler (DI 图校验、7 层 Fabric 织入、SC1xxx-SC8xxx 诊断、零 eval AOT 代码生成)
+    -> generated/* (单态工厂、TypeBox 解码器、单遍 JSON 序列化器、静态 SQL Row Mapper、强类型客户端)
+      -> @supacloud/host (零 Elysia 原生 Bun.serve 宿主；兼容 Bytecode 与 Native AOT)
+        -> Stage-2 derive-binary / opsd delivery_tier (compatible | aot-compatible | native-aot)
+```
+
+| 子包 | 核心职责 |
+| --- | --- |
+| `@supacloud/app` | 业务装饰器（`@Module`、`@Injectable`、`@Inject`、`@Controller`、`@Get`/`@Post`/...、`@Command`、`@Query`、`@Job`、`@Schedule`、`@InfraResource`、`@RequirePermission`）、静态切面原语（`defineStaticAspect`、`defineInjectableAspect`、`defineModuleFabric`、`defineTransitiveModuleFabric`）、DI 内置切面与平台 Token（`DB_CLIENT`、`REQUEST_CONTEXT`、`JOB_CONTEXT`、`READ_CACHE_STORE`、`RATE_LIMIT_STORE`、`METRICS_COLLECTOR`）。根入口与 `@supacloud/app/core` 完全零 Angular 依赖（`@supacloud/app/runtime` 隔离可选客户端桥接）。 |
+| `@supacloud/compiler` | 静态依赖/作用域/边界校验器、7 层 Metalama Fabric 织入器、单态 TypeBox AOT 校验/解码与规范对象物化器（`typebox-aot.ts`）、静态 SQL Row Mapper 生成器、三档 `publishAot` / `aotProfile`（`compatible` \| `aot-compatible` \| `strict`）与 `bundle/index.aot.ts` 打包器、Stage-2 `derive-binary`（含 `--pgo-auto`）与 `explain-aot` 慢路径分析器、`doctor --production` 生产准入门禁、OpenAPI 3.1 与多语言 `client-sdk` 生成器、`.supacloud/ai-digest.md` 摘要生成器、`migrate` 自动源码迁移与 `SupaCloudLanguageServer` LSP。 |
+| `@supacloud/host` | 直接构建于 `Bun.serve` 与 Web 标准 `Request`/`Response` 之上的零 Elysia HTTP 与 Worker 宿主（`bun-native`），提供 `t.*` 静态 HTTP 参数强转 Schema、`createHttpPolicySuite`、`commandGovernance`、`production: true` 启动就绪校验（`assertProductionApplicationReady`）、零 Fiber Effect 快路径与隔离的请求/任务生命周期。 |
+| `@supacloud/testing` | `createTestModule` Provider 覆写、`testRequest` / `testJson` / `testJsonError` HTTP 断言、`runAspectTestScenario` 切面管线快照测试、PGlite / PostgreSQL 18+ 测试夹具与 RLS 权限矩阵断言辅助工具。 |
+
+## 2. 脚手架模板与渐进治理档位（`supacloud app init`）
+
+```bash
+supacloud app init --root ./orders-api --name orders-api
+```
+
+| 模板（`--template`） | 生成技术栈与适用场景 |
+| --- | --- |
+| `minimal`（默认；别名 `app`） | `@supacloud/app` + `@supacloud/compiler` + `@supacloud/host` + Effect + `@supabase/supabase-js` + `@supacloud/js` + `.mcp.json` |
+| `client` | 纯 `@supabase/supabase-js` 前端/客户端目录，不引入编译器或服务端框架 |
+| `command` | 基于 `@supacloud/commands` 与 PostgreSQL 持久化回执账本的 `@Command` HTTP & Worker 工程模板 |
+| `model-command` | 完整 ZModel + `@supacloud/db-zenstack` + 持久化 `@Command` + `FORCE ROW LEVEL SECURITY` 全栈模板 |
+
+渐进治理档位（`--governance starter | standard | enterprise`）按团队阶段平滑演进：
+
+- **`starter`**：允许 `effect: false` 普通 `Promise` 路由处理器，同时强制校验静态路由 Schema 与模块 DI 边界。
+- **`standard`**（默认）：要求显式声明 Effect 类型化错误契约（`SC3030`–`SC3050`）并通过零逃逸类型安全门（`SC6001`–`SC6013`）。
+- **`enterprise`**：开启离线 `databaseGovernance`（`mode: "check"`、`ownership: "enforce"`）、ReBAC/缓存/队列 Fabric 审计、后端 AOT 遗留包与单态对象形状门禁（`SC4253`、`SC4254`）以及 `SC4230`–`SC4237` 防回退治理棘轮。
+
+## 3. 编写业务垂直切片（Feature Slice）
+
+```ts
+import { Body, Command, Controller, Module, Param, Post } from "@supacloud/app/core";
+import { t, type Static } from "@supacloud/host";
+import { Effect } from "effect";
+
+const ApproveOrderParams = t.Object({ orderId: t.String({ format: "uuid" }) });
+const ApproveOrderBody = t.Object({ note: t.Optional(t.String({ maxLength: 200 })) });
+const ApproveOrderResult = t.Object({ orderId: t.String(), status: t.Literal("approved") });
+
+@Command({
+  name: "orders.approve",
+  permission: "orders:approve",
+  idempotency: "required",
+  transaction: "required",
+  audit: "orders.approved",
+})
+export class ApproveOrderCommand {
+  execute(orderId: string, _input: Static<typeof ApproveOrderBody>) {
+    return Effect.succeed({ orderId, status: "approved" as const });
+  }
+}
+
+@Controller("/orders")
+export class OrdersController {
+  constructor(private readonly approveOrder: ApproveOrderCommand) {}
+
+  @Post("/:orderId/approve", {
+    params: ApproveOrderParams,
+    body: ApproveOrderBody,
+    responses: { 200: ApproveOrderResult },
+    command: ApproveOrderCommand,
+    effect: { required: true, dependencies: [], errors: [] },
+  })
+  approve(@Param("orderId") orderId: string, @Body() body: Static<typeof ApproveOrderBody>) {
+    return this.approveOrder.execute(orderId, body);
+  }
+}
+
+@Module({
+  name: "orders",
+  tags: ["scope:orders", "type:feature"],
+  providers: [ApproveOrderCommand],
+  controllers: [OrdersController],
+})
+export class OrdersModule {}
+```
+
+编译期强制校验的核心契约：
+
+- **按状态码映射的 `responses`（`{ 200: Schema }`）**：统一驱动处理器返回类型检查、单遍 JSON 响应序列化、强类型客户端解码与 OpenAPI 3.1 生成（旧版单一 `response: Schema` 以 `SC3026` 阻断，可通过 `supacloud-compiler migrate --write` 自动迁移）。
+- **冒号权限语法（`orders:approve`）**：全仓统一强制（`SC4032`；历史点号权限通过 `supacloud-compiler migrate --write` 自动迁移）。
+- **严格生命周期隔离**：`application`（单例）仅可依赖 `application`（`SC1002`）；`request` 可依赖 `application | request`；`job` 可依赖 `application | job`。`request` 与 `job` 级 Provider 必须归属本业务模块私有（`SC2015`）。
+- **模块边界预设**：在 `supacloud.config.ts` 配置 `moduleBoundaryPreset: "modular-monolith" | "angular-enterprise" | "clean-architecture"`，阻断跨业务切片直引或分层逆向依赖（`SC1003`）。
+- **单态对象形状与历史遗留包门禁**：在项目或 `@Module` Fabric 中开启 `forbidLegacyAotPackages: true`（`SC4253`，拦截 CommonJS 语法及 `axios`/`uuid`/`lodash`/`moment` 等 22 个遗留后端包并提供纯 AST 自动修复）与 `requireMonomorphicAotShapes: true`（`SC4254`，拦截 `delete obj.prop` 字典退化与同函数内不一致的 `return { ... }` 属性顺序）。
+
+## 4. 挂载 `@supacloud/host`、生产启动门禁与零漂移校验
+
+```ts
+import { createApplication } from "@supacloud/host";
+import { createCompiledModules } from "../generated/application";
+
+export const app = createApplication({
+  name: "orders-api",
+  modules: createCompiledModules(),
+  deps: {},
+  commandGovernance: {
+    authorize: async (_invocation) => { /* 基于调用者身份校验权限 */ },
+    idempotency: async (_invocation, next) => next(),
+    transaction: async (_invocation, next) => next(),
+    audit: {
+      succeeded: async () => {},
+      failed: async () => {},
+    },
+  },
+});
+```
+
+生产上线前须绑定真实 PostgreSQL 持久化适配器（`createDeliveryApplication` / `createPostgresCommandStore`），并在 `createApplication` 开启 `production: true`（或调用 `assertProductionApplicationReady`），使缺失路由授权、缺失静态 `registerRoutes`、缺失后台 `jobExecutor` 或缺失静态校验器的应用在启动阶段立即失败关闭。在 CI 执行 `bunx supacloud-compiler check --strict` 与 `bunx supacloud-compiler doctor --production --json`，拒绝 `generated/**` 与 `.supacloud/ai-digest.md` 漂移、残留警告、`starter` 治理档位、不完整契约及非零 `eval` 产物；使用 `bunx supacloud-compiler release-evidence --delivery-manifest <file> --delivery-target <name> --json` 核验不可变 Stage-1 零 `eval`、AOT 能力与命令治理证据（真实宿主机部署完成前 `deploymentReady` / `deploymentVerified` 始终保持 `false`）。
+
+## 5. 三档渐进式 AOT 治理（`publishAot` / `aotProfile`）、`explain-aot` 与 Stage-2 `delivery_tier`
+
+项目在 `supacloud.config.ts` 中沿单调递增的三档纯 `bun-native` AOT 阶梯演进（历史 `hostTarget` 与 `aotProfile: "balanced"` 已物理退役；由 `SC4230` 与 `SC4235` 棘轮阻止降级回退）：
+
+- **`publishAot: false`（`aotProfile: "compatible"`，默认）**：编译静态 TypeBox 校验器、HTTP 参数解码器、静态 SQL Row Mapper 与单遍 JSON 响应序列化器（`omitRuntimeSchemas: true`），在静态类型构建通过时一并保留 `bundle/index.aot.ts` 类型 sidecar，并对回退到零 `eval` `typebox/value` 的动态路由或慢路径依赖发出 `warn`（`SC4102` / `SC4108`）。
+- **`publishAot: "compatible"`（`aotProfile: "aot-compatible"`，混合 Native AOT）**：保持 `pureAot: false`（保留零 `eval` `Value.Check` 回退），同时产出 Stage-1 `bundle/index.aot.ts`，将 `SC4108` 中的**硬运行时阻断包**（`ajv`、`bcrypt`、`sharp`、`node:vm`、`bun:ffi`、`elysia` 等）升级为 `error`、将**软 JSC 慢路径包**（`reflect-metadata`、`class-validator` 等）保留为 `warn`；可通过 `bunx supacloud-compiler explain-aot ./src/index.ts --app-only --json` 定位慢路径成因。
+- **`publishAot: true`（`aotProfile: "strict"`，纯 Native AOT）**：要求 100% 静态 AOT 覆盖（`requireStaticAot: true`，`SC4101` / `SC4102` / `SC4108` 全部升级为 `error`），在 Stage-1 打包时注入 `--define __SUPACLOUD_PURE_AOT__=true` 裁剪运行时回退分支，并产出已核验的 `bundle/index.aot.ts` 与 `bundle/aot.json`。
+
+构建独立单文件二进制时运行 `supacloud-compiler derive-binary --tier <compatible|aot-compatible|native-aot>`（支持 `--pgo-auto`；`native-aot` 强制要求已核验的 `bundle/index.aot.ts`，缺失或损坏直接失败关闭）。在托管多租户平台上，`opsd` 与 `control-bff` 按 `delivery_tier`（默认 `js-bundle`、`native-aot` 或在 Bun >= `1.5.0` 上针对带 `bundle/index.aot.ts` 的 `pureAotCompatible` 目标自动晋升的 `auto`）在宿主机本地沙箱派生共享运行时 `.aot` 产物（`--compile --aot --no-compile-runtime`，通过 `bun --aot-program-file` 启动）。详见[三档 AOT 治理规范](architecture/tiered-aot-governance.zh-CN.md)与[本地交付构建手册](../packages/compiler/DELIVERY.md)。

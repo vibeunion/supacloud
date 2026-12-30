@@ -508,12 +508,16 @@ async fn metrics_handler(
     }
     let active_functions = state.registry.lock().len();
     let active_workers = state.pool.lock().total_active_workers();
-    let body = format!(
+    let mut body = format!(
         "# TYPE supacloud_edge_registered_functions gauge\nsupacloud_edge_registered_functions {active_functions}\n# TYPE supacloud_edge_active_workers gauge\nsupacloud_edge_active_workers {active_workers}\n# TYPE supacloud_edge_dispatches_total counter\nsupacloud_edge_dispatches_total {}\n# TYPE supacloud_edge_rejected_memory_total counter\nsupacloud_edge_rejected_memory_total {}\n# TYPE supacloud_edge_rejected_auth_total counter\nsupacloud_edge_rejected_auth_total {}\n",
         state.total_dispatches.load(Ordering::Relaxed),
         state.rejected_memory.load(Ordering::Relaxed),
         state.rejected_auth.load(Ordering::Relaxed),
     );
+    let compat_prom = supacloud_contracts::render_compat_telemetry_prometheus();
+    if !compat_prom.is_empty() {
+        body.push_str(&compat_prom);
+    }
     (
         StatusCode::OK,
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
@@ -706,6 +710,12 @@ async fn dispatch_function(
     is_background: bool,
 ) -> Response {
     let (start_ms, start_nano) = now_unix_ms_and_nano();
+    if headers.contains_key("x-project-ref") && !headers.contains_key("x-supacloud-project-ref") {
+        supacloud_contracts::record_deprecated_contract_signal(
+            &project_ref,
+            supacloud_contracts::DeprecatedContractSignal::LoopbackXProjectRefOnly,
+        );
+    }
     if let Err(err) = state.body_budget.check_request_len(body.len()) {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,

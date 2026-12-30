@@ -1236,6 +1236,7 @@ pub async fn crdt_ws_handler(
     };
 
     let since_seq = query.since_seq;
+    crate::server::record_realtime_ws_upgrade();
     ws.on_upgrade(move |socket| {
         handle_crdt_socket(socket, state, tenant.id, room_id, since_seq, can_write)
     })

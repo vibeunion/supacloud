@@ -1,6 +1,6 @@
 # README Diagrams and Maintenance
 
-[English homepage](../README.md) · [中文首页](../README.zh-CN.md) · [Translation policy](translation-policy.md)
+[English](readme-visuals.md) | [简体中文](readme-visuals.zh-CN.md) · [English homepage](../README.md) · [中文首页](../README.zh-CN.md) · [Translation policy](translation-policy.md)
 
 ## Source of truth
 

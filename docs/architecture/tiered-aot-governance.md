@@ -1,5 +1,7 @@
 # Tiered AOT Governance & Stage-2 Binary Derivation
 
+[English](tiered-aot-governance.md) | [简体中文](tiered-aot-governance.zh-CN.md)
+
 SupaCloud aligns AOT governance with a progressive three-step adoption ladder that extends the `.NET` `PublishAot` model to Bun 1.5 JSC's embedded runtime: Stage-1 monomorphic codegen (`route-schema-aot`, `http-decoder-aot`, `response-serializer-aot`, static DI/AOP) runs in every mode; the setting governs fallback strictness, build-time static analysis, Feature Switch trimming, and native AOT compilation while keeping application releases portable, immutable, and free of runtime dynamic code generation (`eval`, `new Function`, `node:vm`, dynamic `import()`, or method proxies).
 
 ## 1. Layered Architecture

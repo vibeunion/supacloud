@@ -1,5 +1,7 @@
 # Client & Frontend SDK Integration (`@supacloud/js`, `@supacloud/query`, `@supacloud/app-svelte`)
 
+[English](supacloud-js.md) | [简体中文](supacloud-js.zh-CN.md)
+
 SupaCloud layers official client libraries cleanly on top of `@supabase/supabase-js` so web, mobile, and Svelte 5 admin consoles share **one authenticated session** across Postrust/Auth/Storage/Realtime, platform async primitives, and compiler-generated business procedure clients—without requiring a frontend DI framework.
 
 ## 1. Subpath Exports & Package Roles

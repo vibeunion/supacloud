@@ -1,5 +1,7 @@
 # Frontend Static & SSR Hosting (SupaCloud Pages)
 
+[English](frontend-hosting.md) | [简体中文](frontend-hosting.zh-CN.md)
+
 SupaCloud Pages builds static site, SPA, and managed Node SSR hosting directly into the multi-project platform so frontend builds, immutable previews, runtime public configuration, custom domains, TLS certificates, Edge Functions, and database migrations ship under one project identity and Release Saga.
 
 ## 1. Immutable Archive, Preview & CAS Activation Flow

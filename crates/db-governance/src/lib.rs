@@ -11,4 +11,7 @@ pub use codegen_reconcile::{
     CatalogTableSpec, RebacCodegenBundle, RebacNamespaceSpec, RebacPermissionRule,
 };
 pub use rls_rebac::{emit_declarative_rls_and_rebac_sql, run_supacloud_db_cli};
-pub use sql_impact::{analyze_sql, plan_sql_impact, run_sql_impact_cli};
+pub use sql_impact::{
+    analyze_sql, inspect_catalog_deprecated_gucs, plan_sql_impact, run_sql_impact_cli,
+    CatalogSqlObjectRow, CATALOG_DEPRECATED_GUCS_SQL,
+};

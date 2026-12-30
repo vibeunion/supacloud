@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeHostedCompatMigrationSql, type HostedCompatMigrationSqlAnalysis } from "@supacloud/db";
+import { classifyMigrationRollbackSafety, classifySqlRuntimeCompat } from "@supacloud/delivery";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
@@ -77,6 +78,8 @@ export interface HostedCompatPreflightReport {
     discovered: {
         migrations: string[];
         migrationReconciliation?: MigrationLedgerReconciliation;
+        autoRollbackEligible?: boolean;
+        destructiveDdlFindings?: Array<{ file: string; ruleCode: string; summary: string }>;
         functions: string[];
         functionEntries: HostedCompatBackendFunction[];
         functionsManaged: boolean;
@@ -1483,6 +1486,17 @@ export async function runHostedCompatPreflight(options: {
     const sqlBucketLimits = new Map<string, { fileSizeLimit: number; file: string }>();
 
     for (const mig of migrations) {
+        const runtimeCompat = classifySqlRuntimeCompat([mig.sql]);
+        for (const finding of runtimeCompat.findings) {
+            findings.push({
+                severity: "blocker",
+                code: "migration_retired_runtime_guc",
+                file: mig.relPath,
+                message: finding.summary,
+                hint: `Replace retired GUC 'request.jwt.claim.${finding.claimField}' with (current_setting('request.jwt.claims', true)::jsonb ->> '${finding.claimField}') or auth.uid() / auth.jwt().`,
+            });
+        }
+
         let sqlAnalysis: HostedCompatMigrationSqlAnalysis;
         try {
             sqlAnalysis = await analyzeHostedCompatMigrationSql(mig.sql, {
@@ -2122,6 +2136,25 @@ export async function runHostedCompatPreflight(options: {
         }
     }
 
+    const pendingFileNames = migrationReconciliation
+        ? new Set(migrationReconciliation.pending.map((entry) => entry.file))
+        : null;
+    const migrationsForRollbackCheck = pendingFileNames
+        ? migrations.filter((m) => pendingFileNames.has(m.name))
+        : migrations;
+    const destructiveDdlFindings: Array<{ file: string; ruleCode: string; summary: string }> = [];
+    for (const mig of migrationsForRollbackCheck) {
+        const safety = classifyMigrationRollbackSafety([mig.sql]);
+        for (const df of safety.destructiveFindings) {
+            destructiveDdlFindings.push({
+                file: mig.relPath,
+                ruleCode: df.ruleCode,
+                summary: df.summary,
+            });
+        }
+    }
+    const autoRollbackEligible = destructiveDdlFindings.length === 0;
+
     const frontendInfo = await detectFrontend(projectDir, backend.environmentFrontendId);
     const blockers = findings.filter((f) => f.severity === "blocker");
     const warnings = findings.filter((f) => f.severity === "warning");
@@ -2134,6 +2167,8 @@ export async function runHostedCompatPreflight(options: {
         discovered: {
             migrations: migrations.map((m) => m.name),
             ...(migrationReconciliation ? { migrationReconciliation } : {}),
+            autoRollbackEligible,
+            destructiveDdlFindings,
             functions: fnList.map((f) => f.slug),
             functionEntries,
             functionsManaged: backend.functionEntries !== null,

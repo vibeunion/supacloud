@@ -665,6 +665,7 @@ test.skipIf(!externalPostgresBin)(
 
             const found = await alice.models.note.findUnique({ where: { id: noteId } });
             expect(found?.value).toBe(60);
+            expect(found?.steps).toEqual(["native", String(prepareMode)]);
           } finally {
             await modelDb.dispose();
             await sqlHost.close();

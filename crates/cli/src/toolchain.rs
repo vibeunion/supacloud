@@ -230,10 +230,16 @@ pub fn run_hosted_compat_preflight(project_root: &Path) -> HostedCompatReport {
         for file in files {
             migrations_checked += 1;
             if let Ok(sql) = fs::read_to_string(&file) {
+                let fname = file.file_name().unwrap_or_default().to_string_lossy();
                 if let Err(err) = supacloud_db_governance::analyze_sql(&sql) {
+                    blockers.push(format!("SQL syntax error in {fname}: {err}"));
+                }
+                let runtime_compat =
+                    supacloud_contracts::classify_sql_runtime_compat(std::slice::from_ref(&sql));
+                for finding in runtime_compat.findings {
                     blockers.push(format!(
-                        "SQL syntax error in {}: {err}",
-                        file.file_name().unwrap_or_default().to_string_lossy()
+                        "Retired runtime GUC in {fname} [{}]: {}",
+                        finding.rule_code, finding.summary
                     ));
                 }
             }

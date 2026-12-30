@@ -627,6 +627,291 @@ export async function migrateElysiaHostTarget(source: string, fileName: string):
   };
 }
 
+
+const GENERATED_OPENAPI_SPECIFIER_RE = /(?:^|\/)generated\/openapi(?:\.[cm]?[jt]s)?$/u;
+
+export async function migrateOpenApiJsonToSerializer(
+  source: string,
+  fileName: string,
+): Promise<SourceMigrationResult> {
+  if (!source.includes("OPENAPI_JSON")) {
+    return { changed: false, content: source, replacements: 0, issues: [] };
+  }
+  const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+  const replacements: TextReplacement[] = [];
+  const localBindings = new Set<string>();
+  const skipIdentifierPositions = new Set<number>();
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (!GENERATED_OPENAPI_SPECIFIER_RE.test(stmt.moduleSpecifier.text)) continue;
+    const namedBindings = stmt.importClause?.namedBindings;
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+
+    const hasSerializerAlready = namedBindings.elements.some(
+      (el) => !el.isTypeOnly && (el.propertyName?.text ?? el.name.text) === "serializeOpenApiDocument",
+    );
+    const existingSerializerLocal = namedBindings.elements.find(
+      (el) => !el.isTypeOnly && (el.propertyName?.text ?? el.name.text) === "serializeOpenApiDocument",
+    )?.name.text;
+
+    for (const el of namedBindings.elements) {
+      const importedName = el.propertyName?.text ?? el.name.text;
+      if (importedName !== "OPENAPI_JSON" || el.isTypeOnly) continue;
+      localBindings.add(el.name.text);
+      skipIdentifierPositions.add(el.name.getStart(sourceFile));
+      if (el.propertyName) skipIdentifierPositions.add(el.propertyName.getStart(sourceFile));
+
+      if (hasSerializerAlready && existingSerializerLocal === "serializeOpenApiDocument" && el.name.text === "OPENAPI_JSON") {
+        // Remove duplicate specifier from `{ OPENAPI_JSON, serializeOpenApiDocument }`
+        const elements = namedBindings.elements;
+        const idx = elements.indexOf(el);
+        let start = el.getStart(sourceFile);
+        let end = el.getEnd();
+        if (idx < elements.length - 1) {
+          end = elements[idx + 1]!.getStart(sourceFile);
+        } else if (idx > 0) {
+          start = elements[idx - 1]!.getEnd();
+        }
+        replacements.push({ start, end, text: "" });
+      } else {
+        replacements.push({
+          start: el.getStart(sourceFile),
+          end: el.getEnd(),
+          text: "serializeOpenApiDocument",
+        });
+      }
+    }
+  }
+
+  if (localBindings.size === 0) {
+    return { changed: false, content: source, replacements: 0, issues: [] };
+  }
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && localBindings.has(node.text)) {
+      const start = node.getStart(sourceFile);
+      if (!skipIdentifierPositions.has(start)) {
+        const parent = node.parent;
+        const isDeclarationName =
+          (ts.isPropertyAssignment(parent) && parent.name === node)
+          || (ts.isPropertyAccessExpression(parent) && parent.name === node)
+          || (ts.isBindingElement(parent) && parent.propertyName === node)
+          || (ts.isExportSpecifier(parent));
+        if (!isDeclarationName) {
+          if (ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
+            replacements.push({
+              start,
+              end: node.getEnd(),
+              text: `${node.text}: serializeOpenApiDocument()`,
+            });
+          } else {
+            replacements.push({
+              start,
+              end: node.getEnd(),
+              text: "serializeOpenApiDocument()",
+            });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  return {
+    changed: replacements.length > 0,
+    content: applyReplacements(source, replacements),
+    replacements: replacements.length,
+    issues: [],
+  };
+}
+
+function rewriteCommaSeparatedHeaderList(value: string): string | undefined {
+  if (!value.includes(",") || !/\bx-project-ref\b/iu.test(value)) return undefined;
+  const parts = value.split(",");
+  if (parts.length < 2) return undefined;
+  const tokens = parts.map((p) => p.trim());
+  // Only rewrite header-like comma lists where every non-empty token is a valid HTTP header token
+  if (!tokens.every((t) => t.length === 0 || /^[A-Za-z0-9-]+$/u.test(t))) return undefined;
+
+  let sawLegacy = false;
+  const hasCanonicalAlready = tokens.some((t) => t.toLowerCase() === "x-supacloud-project-ref");
+  const out: string[] = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.toLowerCase() === "x-project-ref") {
+      sawLegacy = true;
+      if (!hasCanonicalAlready) {
+        const leading = /^\s*/u.exec(part)?.[0] ?? "";
+        out.push(`${leading}x-supacloud-project-ref`);
+      }
+    } else {
+      out.push(part);
+    }
+  }
+  return sawLegacy ? out.join(",") : undefined;
+}
+
+export async function migrateCanonicalProjectRefHeader(
+  source: string,
+  fileName: string,
+): Promise<SourceMigrationResult> {
+  if (!/x-project-ref/iu.test(source)) {
+    return { changed: false, content: source, replacements: 0, issues: [] };
+  }
+  const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+  const replacements: TextReplacement[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const raw = node.getText(sourceFile);
+      const quote = raw[0]!;
+      if (/^x-project-ref$/iu.test(node.text)) {
+        replacements.push({
+          start: node.getStart(sourceFile),
+          end: node.getEnd(),
+          text: `${quote}x-supacloud-project-ref${quote}`,
+        });
+      } else {
+        const listRewritten = rewriteCommaSeparatedHeaderList(node.text);
+        if (listRewritten !== undefined) {
+          replacements.push({
+            start: node.getStart(sourceFile),
+            end: node.getEnd(),
+            text: `${quote}${listRewritten}${quote}`,
+          });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  return {
+    changed: replacements.length > 0,
+    content: applyReplacements(source, replacements),
+    replacements: replacements.length,
+    issues: [],
+  };
+}
+
+function rewriteRetiredProjectRouteSegment(text: string): { rewritten: string; count: number } {
+  let count = 0;
+  let rewritten = text;
+  const rules: ReadonlyArray<readonly [RegExp, string]> = [
+    [/(\/v1\/projects\/[^/?#\s"'`]+)\/config\/auth(?=$|[/?#])/gu, "$1/auth/config"],
+    [/(\/v1\/projects\/[^/?#\s"'`]+)\/config\/storage(?=$|[/?#])/gu, "$1/storage/config"],
+    [/(\/v1\/projects\/[^/?#\s"'`]+)\/egress-policy(?=$|[/?#])/gu, "$1/egress-policies"],
+    [/(\/v1\/projects\/[^/?#\s"'`]+)\/auth\/template(?=$|[/?#])/gu, "$1/auth/templates"],
+    [/(\/v1\/projects\/[^/?#\s"'`]+)\/auth\/generate_link(?=$|[/?#])/gu, "$1/auth/users/generate-link"],
+  ];
+  for (const [pattern, replacement] of rules) {
+    rewritten = rewritten.replace(pattern, (...args) => {
+      count += 1;
+      const prefix = String(args[1]);
+      return replacement.replace("$1", prefix);
+    });
+  }
+  return { rewritten, count };
+}
+
+function rewriteRetiredTemplateTailSegment(tailText: string): { rewritten: string; count: number } {
+  let count = 0;
+  let rewritten = tailText;
+  const tailRules: ReadonlyArray<readonly [RegExp, string]> = [
+    [/^\/config\/auth(?=$|[/?#])/u, "/auth/config"],
+    [/^\/config\/storage(?=$|[/?#])/u, "/storage/config"],
+    [/^\/egress-policy(?=$|[/?#])/u, "/egress-policies"],
+    [/^\/auth\/template(?=$|[/?#])/u, "/auth/templates"],
+    [/^\/auth\/generate_link(?=$|[/?#])/u, "/auth/users/generate-link"],
+  ];
+  for (const [pattern, replacement] of tailRules) {
+    if (pattern.test(rewritten)) {
+      count += 1;
+      rewritten = rewritten.replace(pattern, replacement);
+    }
+  }
+  return { rewritten, count };
+}
+
+export async function migrateRetiredControlPlaneRoutes(
+  source: string,
+  fileName: string,
+): Promise<SourceMigrationResult> {
+  if (!source.includes("/v1/projects/") && !source.includes("/v1/storage/")) {
+    return { changed: false, content: source, replacements: 0, issues: [] };
+  }
+  const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+  const replacements: TextReplacement[] = [];
+  const issues: SourceMigrationIssue[] = [];
+
+  const inspectRouteDiagnostics = (text: string, node: ts.Node): void => {
+    if (/\/v1\/projects\/[^\s"'`]*\/database\/sql(?:$|[/?#])/u.test(text)) {
+      issues.push({
+        code: "retired-database-sql-route",
+        message:
+          "Retired `/v1/projects/{ref}/database/sql` endpoint returns 410 Gone; migrate to `POST /v1/projects/{ref}/database/query` with explicit `mode: 'read' | 'migration' | 'admin'`.",
+        file: fileName,
+        line: lineOf(sourceFile, node),
+      });
+    }
+    if (/\/v1\/storage\//u.test(text) && !/\/v1\/storage\/[^/?#\s"'`]+\/s3(?:$|[/?#])/u.test(text)) {
+      issues.push({
+        code: "retired-legacy-storage-prefix",
+        message:
+          "Retired non-S3 `/v1/storage/*` control-plane prefix returns 410 Gone; migrate to `/v1/projects/{ref}/storage/*`, `/v1/platform/storage/*`, or `/storage/v1/render/*`.",
+        file: fileName,
+        line: lineOf(sourceFile, node),
+      });
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      inspectRouteDiagnostics(node.text, node);
+      const { rewritten, count } = rewriteRetiredProjectRouteSegment(node.text);
+      if (count > 0) {
+        const raw = node.getText(sourceFile);
+        const quote = raw[0]!;
+        replacements.push({
+          start: node.getStart(sourceFile),
+          end: node.getEnd(),
+          text: `${quote}${rewritten}${quote}`,
+        });
+      }
+    } else if (ts.isTemplateExpression(node)) {
+      const fullTemplateText = node.getText(sourceFile);
+      inspectRouteDiagnostics(fullTemplateText.slice(1, -1), node);
+      if (node.head.text.includes("/v1/projects/") || node.templateSpans.some((s) => s.literal.text.includes("/v1/projects/"))) {
+        for (const span of node.templateSpans) {
+          const lit = span.literal;
+          const { rewritten, count } = rewriteRetiredTemplateTailSegment(lit.text);
+          if (count > 0) {
+            const rawLit = lit.getText(sourceFile);
+            const prefixChar = rawLit[0]!; // `}`
+            const suffixChars = ts.isTemplateMiddle(lit) ? "${" : "`";
+            replacements.push({
+              start: lit.getStart(sourceFile),
+              end: lit.getEnd(),
+              text: `${prefixChar}${rewritten}${suffixChars}`,
+            });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  return {
+    changed: replacements.length > 0,
+    content: applyReplacements(source, replacements),
+    replacements: replacements.length,
+    issues,
+  };
+}
+
 export const SUPACLOUD_MIGRATIONS: SupaCloudMigration[] = [
   {
     id: "route-response-to-responses",
@@ -655,6 +940,27 @@ export const SUPACLOUD_MIGRATIONS: SupaCloudMigration[] = [
     to: "0.15.0",
     description: "Remove retired hostTarget option (SC9004) and rewrite legacy Elysia imports to @supacloud/host.",
     apply: migrateElysiaHostTarget,
+  },
+  {
+    id: "openapi-json-to-serializer",
+    from: "0.15.0",
+    to: "0.16.0",
+    description: "Replace eager generated OPENAPI_JSON constant imports with on-demand serializeOpenApiDocument().",
+    apply: migrateOpenApiJsonToSerializer,
+  },
+  {
+    id: "canonical-project-ref-header",
+    from: "0.16.0",
+    to: "0.17.0",
+    description: "Rewrite retired x-project-ref headers and CORS allowlists to canonical x-supacloud-project-ref.",
+    apply: migrateCanonicalProjectRefHeader,
+  },
+  {
+    id: "retired-control-plane-routes",
+    from: "0.17.0",
+    to: "0.18.0",
+    description: "Rewrite 1-to-1 retired project config/auth/egress control-plane routes and flag /database/sql & non-S3 /v1/storage/* callers.",
+    apply: migrateRetiredControlPlaneRoutes,
   },
 ];
 

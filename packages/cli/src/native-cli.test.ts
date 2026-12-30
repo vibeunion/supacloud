@@ -76,16 +76,36 @@ describe("native-cli one-way Rust/TS boundary", () => {
             expect(isTsOwnedLocalProjectCliInvocation(["deploy"], dir)).toBe(true);
             expect(isTsOwnedLocalProjectCliInvocation(["deploy", "--target", "web"], dir)).toBe(false);
 
+            writeFileSync(
+                join(dir, "supacloud.json"),
+                JSON.stringify({
+                    schema: "supacloud.project-config.v1",
+                    frontend: { distDir: "dist" },
+                    backend: { functions: [{ slug: "api", entrypoint: "supabase/functions/api/index.ts" }] },
+                }),
+            );
+            expect(isTsOwnedLocalProjectCliInvocation(["deploy"], dir)).toBe(true);
+            expect(isTsOwnedLocalProjectCliInvocation(["deploy", "--plan-only"], dir)).toBe(true);
+            expect(isTsOwnedLocalProjectCliInvocation(["deploy", "--assets-only"], dir)).toBe(false);
+
             rmSync(join(dir, "supacloud.json"));
             writeFileSync(
                 join(dir, "supacloud.jsonc"),
-                `{\n  // "application": { "id": "ignored-comment" }\n  "frontend": { "distDir": "dist" }\n}\n`,
+                `{
+  // "application": { "id": "ignored-comment" }
+  "frontend": { "distDir": "dist" }
+}
+`,
             );
             expect(isTsOwnedLocalProjectCliInvocation(["deploy"], dir)).toBe(false);
 
             writeFileSync(
                 join(dir, "supacloud.jsonc"),
-                `{\n  /* block comment mentioning "application" */\n  "application": { "id": "orders-api", "target": "api", },\n}\n`,
+                `{
+  /* block comment mentioning "application" */
+  "application": { "id": "orders-api", "target": "api", },
+}
+`,
             );
             expect(isTsOwnedLocalProjectCliInvocation(["deploy"], dir)).toBe(true);
         } finally {

@@ -763,6 +763,41 @@ impl Plugin for SupacloudCompatPlugin {
             return Ok(RequestPluginResult::Skipped);
         }
 
+        // Record retired single-header `x-project-ref` usage (dual-header requests carrying
+        // `x-supacloud-project-ref` are transition-compliant and exempt) and legacy JWT `apikey` usage.
+        {
+            let hdrs = &session.req_header().headers;
+            let canonical_ref = hdrs
+                .get("x-supacloud-project-ref")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let legacy_ref = hdrs
+                .get("x-project-ref")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let (None, Some(lref)) = (canonical_ref, legacy_ref) {
+                supacloud_contracts::record_deprecated_contract_signal(
+                    lref,
+                    supacloud_contracts::DeprecatedContractSignal::LegacyHeaderXProjectRefOnly,
+                );
+            }
+            if let Some(apikey_raw) = hdrs
+                .get("apikey")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                && apikey_raw.starts_with("eyJ")
+                && !is_opaque_api_key(apikey_raw)
+            {
+                let observed_ref = canonical_ref.or(legacy_ref).unwrap_or("_unscoped_");
+                supacloud_contracts::record_deprecated_contract_signal(
+                    observed_ref,
+                    supacloud_contracts::DeprecatedContractSignal::LegacyJwtApiKey,
+                );
+            }
+        }
+
         // Unconditionally strip retired external `x-project-ref` header at ingress.
         let _ = session.req_header_mut().remove_header("x-project-ref");
 

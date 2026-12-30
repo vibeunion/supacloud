@@ -835,6 +835,146 @@ fn build_platform_request(
                 target_id: None,
             })
         }
+        "cutover_plan" | "cutover-plan" => {
+            let mut params = Vec::new();
+            if let Some(ver) = find_flag_value(
+                sub_args,
+                &["--target-version", "--target_version", "--version"],
+            ) {
+                params.push(format!("target_version={}", encode_path_segment(&ver)));
+            }
+            if let Some(win) =
+                find_flag_value(sub_args, &["--window-hours", "--window_hours", "--window"])
+            {
+                params.push(format!("window_hours={}", encode_path_segment(&win)));
+            }
+            if let Some(pref) = flags
+                .project_ref
+                .clone()
+                .or_else(|| find_flag_value(sub_args, &["--ref", "--project-ref"]))
+            {
+                params.push(format!("project_ref={}", encode_path_segment(&pref)));
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            Ok(RequestSpec {
+                method: "GET",
+                path: format!("/v1/platform/cutover-plan{qs}"),
+                body: None,
+                tier: AdminMutationTier::ReadOnly,
+                target_id: None,
+            })
+        }
+        "cutover" | "cutover_apply" | "cutover-apply" => {
+            let mut body = parse_json_payload_arg(sub_args)?;
+            let obj = body
+                .as_object_mut()
+                .ok_or_else(|| (2, "cutover payload must be a JSON object".to_owned()))?;
+            if let Some(ver) = find_flag_value(
+                sub_args,
+                &["--target-version", "--target_version", "--version"],
+            ) {
+                obj.insert("targetVersion".to_owned(), Value::String(ver));
+            }
+            if let Some(sha) = find_flag_value(
+                sub_args,
+                &[
+                    "--expected-plan-sha256",
+                    "--expected_plan_sha256",
+                    "--plan-sha256",
+                ],
+            ) {
+                obj.insert("expectedPlanSha256".to_owned(), Value::String(sha));
+            }
+            if let Some(win) = find_flag_value(sub_args, &["--window-hours", "--window_hours"]) {
+                let parsed = win
+                    .parse::<u32>()
+                    .map_err(|_| (2, format!("invalid --window-hours '{win}'")))?;
+                obj.insert("windowHours".to_owned(), json!(parsed));
+            }
+            if sub_args
+                .iter()
+                .any(|a| a == "--auto-reactivate-compat" || a == "--auto_reactivate_compat")
+            {
+                obj.insert("autoReactivateCompat".to_owned(), Value::Bool(true));
+            }
+            if sub_args
+                .iter()
+                .any(|a| a == "--retire-legacy-keys" || a == "--retire_legacy_keys")
+            {
+                obj.insert("retireLegacyKeys".to_owned(), Value::Bool(true));
+            }
+            if sub_args.iter().any(|a| a == "--force") {
+                obj.insert("force".to_owned(), Value::Bool(true));
+            }
+            if obj
+                .get("expectedPlanSha256")
+                .and_then(Value::as_str)
+                .is_none()
+            {
+                return Err((
+                    2,
+                    "missing --expected-plan-sha256 <64-hex> (run `supacloud-admin platform cutover-plan` first)"
+                        .to_owned(),
+                ));
+            }
+            if obj.get("targetVersion").and_then(Value::as_str).is_none() {
+                return Err((2, "missing --target-version <version>".to_owned()));
+            }
+            Ok(RequestSpec {
+                method: "POST",
+                path: "/v1/platform/cutover".to_owned(),
+                body: Some(body),
+                tier: AdminMutationTier::Destructive,
+                target_id: Some("platform-cutover".to_owned()),
+            })
+        }
+        "retire_legacy_keys" | "retire-legacy-keys" => {
+            let mut body = parse_json_payload_arg(sub_args)?;
+            let obj = body.as_object_mut().ok_or_else(|| {
+                (
+                    2,
+                    "retire-legacy-keys payload must be a JSON object".to_owned(),
+                )
+            })?;
+            let pref = flags
+                .project_ref
+                .clone()
+                .or_else(|| find_flag_value(sub_args, &["--ref", "--project-ref"]));
+            if let Some(ref r) = pref {
+                obj.insert("projectRef".to_owned(), Value::String(r.clone()));
+            }
+            if let Some(win) = find_flag_value(sub_args, &["--window-hours", "--window_hours"]) {
+                let parsed = win
+                    .parse::<u32>()
+                    .map_err(|_| (2, format!("invalid --window-hours '{win}'")))?;
+                obj.insert("windowHours".to_owned(), json!(parsed));
+            }
+            let dry_run = sub_args
+                .iter()
+                .any(|a| a == "--dry-run" || a == "--dry_run");
+            if dry_run {
+                obj.insert("dryRun".to_owned(), Value::Bool(true));
+            }
+            if sub_args.iter().any(|a| a == "--force") {
+                obj.insert("force".to_owned(), Value::Bool(true));
+            }
+            let tier = if dry_run {
+                AdminMutationTier::ReadOnly
+            } else {
+                AdminMutationTier::Destructive
+            };
+            Ok(RequestSpec {
+                method: "POST",
+                path: "/v1/platform/api-keys/retire-legacy".to_owned(),
+                body: Some(body),
+                tier,
+                target_id: pref.or_else(|| Some("platform-legacy-keys".to_owned())),
+            })
+        }
         other => Err((2, format!("unsupported platform action '{other}'"))),
     }
 }

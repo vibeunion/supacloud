@@ -65,8 +65,27 @@ pub fn record_legacy_v1_storage_request(surface: &'static str, outcome: &'static
     .increment(1);
 }
 
+fn extract_legacy_storage_project_ref(legacy_path: &str) -> &str {
+    if let Some(rest) = legacy_path.strip_prefix("/v1/storage/") {
+        if let Some((candidate, _)) = rest.split_once('/') {
+            let trimmed = candidate.trim();
+            if !matches!(
+                trimmed,
+                "" | "status" | "default" | "migrate" | "image-transform"
+            ) {
+                return trimmed;
+            }
+        }
+    }
+    "_unscoped_"
+}
+
 pub fn retired_legacy_v1_storage_response(legacy_path: &str, surface: &'static str) -> Response {
     record_legacy_v1_storage_request(surface, "retired");
+    supacloud_contracts::record_deprecated_contract_signal(
+        extract_legacy_storage_project_ref(legacy_path),
+        supacloud_contracts::DeprecatedContractSignal::LegacyMgmtUnscopedStorage,
+    );
     let successor = canonical_storage_successor_path(legacy_path);
     let warning = format!("Legacy /v1/storage/* endpoint has been retired; migrate to {successor}");
     let mut resp = (
@@ -109,6 +128,10 @@ pub fn retired_legacy_database_sql_response(
     project_ref: &str,
     cancel_query_id: Option<&str>,
 ) -> Response {
+    supacloud_contracts::record_deprecated_contract_signal(
+        project_ref,
+        supacloud_contracts::DeprecatedContractSignal::LegacyMgmtDatabaseSql,
+    );
     record_legacy_database_sql_request(
         if cancel_query_id.is_some() {
             "cancel"

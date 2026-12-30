@@ -1,5 +1,7 @@
 # Postrust v3.5.0 Runtime Pin, Patch Set & Lifecycle
 
+[English](postrust-v3.5.0-adoption.md) | [简体中文](postrust-v3.5.0-adoption.zh-CN.md)
+
 SupaCloud serves per-project PostgREST-compatible REST (`/rest/v1`) and read-only Hasura-dialect GraphQL (`/graphql/v1`) using a source-built, deterministic **Postrust `v3.5.0`** binary (`scripts/lib/postrust_pin.sh` and `scripts/build_supacloud_postrust.sh`). Upstream prebuilt container images are not used as production inputs.
 
 ## 1. Reviewed Patch Set (`docs/patches/`)

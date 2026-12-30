@@ -1,5 +1,7 @@
 # SupaCloud 框架性能对比方案
 
+[English](framework-performance-benchmark.md) | [简体中文](framework-performance-benchmark.zh-CN.md)
+
 ## 目标
 
 每次 SupaCloud 核心版本发布或基准套件变更后，在固定的云端 CI runner（`ubuntu-24.04`）上自动测量 SupaCloud 原生 AOT 宿主与主流框架的同契约 HTTP 开销，用于两件事：

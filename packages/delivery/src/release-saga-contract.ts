@@ -1184,3 +1184,243 @@ export function matchBackgroundRoute(patterns: readonly string[], requestPath: s
     return requestPath === pattern;
   });
 }
+
+export const RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE = "RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD" as const;
+
+export interface SqlRuntimeCompatFinding {
+  batchIndex: number;
+  statementIndex: number;
+  ruleCode: string;
+  claimField: string;
+  summary: string;
+}
+
+export interface SqlRuntimeCompatClassification {
+  compatible: boolean;
+  findings: SqlRuntimeCompatFinding[];
+}
+
+function splitTopLevelRawSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let stmtStart = 0;
+  let hasContent = false;
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < sql.length && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      hasContent = true;
+      i += 1;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") i += 2;
+          else {
+            i += 1;
+            break;
+          }
+        } else {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      hasContent = true;
+      i += 1;
+      while (i < sql.length) {
+        if (sql[i] === "\"") {
+          if (sql[i + 1] === "\"") i += 2;
+          else {
+            i += 1;
+            break;
+          }
+        } else {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (ch === "$") {
+      const tag = parseDollarTag(sql, i);
+      if (tag !== null) {
+        hasContent = true;
+        i += tag.length;
+        const closeIdx = sql.indexOf(tag, i);
+        i = closeIdx === -1 ? sql.length : closeIdx + tag.length;
+        continue;
+      }
+    }
+    if (ch === ";") {
+      if (hasContent) {
+        statements.push(sql.slice(stmtStart, i + 1).trim());
+        hasContent = false;
+      }
+      i += 1;
+      stmtStart = i;
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      hasContent = true;
+    }
+    i += 1;
+  }
+
+  if (hasContent) {
+    statements.push(sql.slice(stmtStart).trim());
+  }
+  return statements;
+}
+
+function stripSqlCommentsPreservingLiteralsAndDollarBodies(sql: string): string {
+  let out = "";
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < sql.length && sql[i] !== "\n") i += 1;
+      out += " ";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += " ";
+      continue;
+    }
+    if (ch === "'") {
+      const start = i;
+      i += 1;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") i += 2;
+          else {
+            i += 1;
+            break;
+          }
+        } else {
+          i += 1;
+        }
+      }
+      out += sql.slice(start, i);
+      continue;
+    }
+    if (ch === "$") {
+      const tag = parseDollarTag(sql, i);
+      if (tag !== null) {
+        out += tag;
+        i += tag.length;
+        const closeIdx = sql.indexOf(tag, i);
+        if (closeIdx !== -1) {
+          out += stripSqlCommentsPreservingLiteralsAndDollarBodies(sql.slice(i, closeIdx));
+          out += tag;
+          i = closeIdx + tag.length;
+        } else {
+          out += stripSqlCommentsPreservingLiteralsAndDollarBodies(sql.slice(i));
+          i = sql.length;
+        }
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function scanRetiredJwtClaimGucs(
+  uncommentedSql: string,
+  batchIndex: number,
+  statementIndex: number,
+  findings: SqlRuntimeCompatFinding[],
+): void {
+  const needle = "request.jwt.claim.";
+  const lower = uncommentedSql.toLowerCase();
+  let searchFrom = 0;
+
+  while (searchFrom < lower.length) {
+    const idx = lower.indexOf(needle, searchFrom);
+    if (idx === -1) break;
+    const fieldStart = idx + needle.length;
+    let fieldEnd = fieldStart;
+    while (fieldEnd < uncommentedSql.length && /[A-Za-z0-9_-]/.test(uncommentedSql[fieldEnd]!)) {
+      fieldEnd += 1;
+    }
+    if (fieldEnd > fieldStart) {
+      const claimField = uncommentedSql.slice(fieldStart, fieldEnd);
+      findings.push({
+        batchIndex,
+        statementIndex,
+        ruleCode: RETIRED_GUC_REQUEST_JWT_CLAIM_FIELD_CODE,
+        claimField,
+        summary: `Retired PostgREST v9 GUC 'request.jwt.claim.${claimField}' detected; replace with (current_setting('request.jwt.claims', true)::jsonb ->> '${claimField}') or auth.uid() / auth.jwt()`,
+      });
+    }
+    searchFrom = Math.max(fieldEnd, fieldStart + 1);
+  }
+}
+
+export function classifySqlRuntimeCompat(
+  sqlBatches: readonly string[],
+): SqlRuntimeCompatClassification {
+  const findings: SqlRuntimeCompatFinding[] = [];
+  let statementIndex = 0;
+
+  for (let batchIndex = 0; batchIndex < sqlBatches.length; batchIndex += 1) {
+    const batch = sqlBatches[batchIndex]!;
+    const rawStatements = splitTopLevelRawSqlStatements(batch);
+    if (rawStatements.length === 0) {
+      const cleaned = stripSqlCommentsPreservingLiteralsAndDollarBodies(batch);
+      scanRetiredJwtClaimGucs(cleaned, batchIndex, statementIndex, findings);
+      continue;
+    }
+    for (const rawStmt of rawStatements) {
+      const cleaned = stripSqlCommentsPreservingLiteralsAndDollarBodies(rawStmt);
+      scanRetiredJwtClaimGucs(cleaned, batchIndex, statementIndex, findings);
+      statementIndex += 1;
+    }
+  }
+
+  return {
+    compatible: findings.length === 0,
+    findings,
+  };
+}
