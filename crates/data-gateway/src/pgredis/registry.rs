@@ -371,6 +371,8 @@ pub struct TenantCacheRegistry {
     evict_lock: Mutex<()>,
     reserved_slots: AtomicUsize,
     custom_factory: Option<CustomBackendFactory>,
+    cluster_mesh:
+        parking_lot::RwLock<Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>>,
 }
 
 impl TenantCacheRegistry {
@@ -393,6 +395,57 @@ impl TenantCacheRegistry {
             evict_lock: Mutex::new(()),
             reserved_slots: AtomicUsize::new(0),
             custom_factory,
+            cluster_mesh: parking_lot::RwLock::new(None),
+        }
+    }
+
+    fn bind_backend_to_mesh(&self, project_ref: &str, backend: &Arc<dyn TenantBackendPort>) {
+        if let Some(mesh) = self.cluster_mesh.read().as_ref().cloned() {
+            let pref = project_ref.to_owned();
+            backend.set_cluster_invalidation_hook(Arc::new(move |payload: &str| {
+                if !mesh.is_single_node() {
+                    mesh.broadcast(
+                        supacloud_runtime_core::cluster_mesh::MeshChannel::PgredisInvalidate,
+                        Some(&pref),
+                        "pgredis",
+                        bytes::Bytes::copy_from_slice(payload.as_bytes()),
+                    );
+                }
+            }));
+        }
+    }
+
+    pub fn apply_cluster_invalidation(&self, project_ref: &str, payload: &str) -> bool {
+        if let Some(entry) = self.entries.get(project_ref) {
+            if !entry.retiring.load(Ordering::Acquire) {
+                return entry.backend.apply_invalidation_payload(payload);
+            }
+        }
+        false
+    }
+
+    pub fn attach_cluster_mesh(
+        self: &Arc<Self>,
+        mesh: Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>,
+    ) {
+        let weak = Arc::downgrade(self);
+        mesh.on_receive(move |env| {
+            if env.channel != supacloud_runtime_core::cluster_mesh::MeshChannel::PgredisInvalidate {
+                return;
+            }
+            let Some(reg) = weak.upgrade() else {
+                return;
+            };
+            let Some(project_ref) = env.tenant_id.as_deref() else {
+                return;
+            };
+            if let Ok(payload_str) = std::str::from_utf8(&env.payload) {
+                reg.apply_cluster_invalidation(project_ref, payload_str);
+            }
+        });
+        *self.cluster_mesh.write() = Some(mesh);
+        for item in self.entries.iter() {
+            self.bind_backend_to_mesh(item.key(), &item.value().backend);
         }
     }
 
@@ -554,6 +607,8 @@ impl TenantCacheRegistry {
                 return Err(err);
             }
         };
+
+        self.bind_backend_to_mesh(project_ref, &backend);
 
         let entry = Arc::new(RegistryEntry {
             project_ref: project_ref.to_owned(),

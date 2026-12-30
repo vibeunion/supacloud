@@ -188,6 +188,8 @@ pub struct ControlBffState {
     pub jit_backend: Arc<dyn crate::project_jit_credentials::JitBindingBackend>,
     pub mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig,
     pub ops: Arc<dyn PlatformOps>,
+    pub cluster_mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
+    pub cluster_cas: Option<Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>>,
     pub mem: Mutex<InMemoryBffStore>,
 }
 
@@ -306,8 +308,80 @@ impl ControlBffState {
             },
             mqtt_config: crate::project_mqtt_auth::MqttBrokerRuntimeConfig::from_env(),
             ops: Arc::new(NoopPlatformOps),
+            cluster_mesh: None,
+            cluster_cas: None,
             mem: Mutex::new(store),
         }
+    }
+
+    pub fn with_cluster_mesh(
+        mut self,
+        mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
+    ) -> Self {
+        self.cluster_mesh = mesh;
+        self
+    }
+
+    pub fn with_cluster_cas(
+        mut self,
+        cas: Option<Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>>,
+    ) -> Self {
+        self.cluster_cas = cas;
+        self
+    }
+
+    /// Publishes a signed `DataPlaneSnapshot` into PostgreSQL CAS (if attached) and
+    /// wakes all remote `data-gateway` peers via [`PeerMeshNode`] in sub-millisecond time.
+    pub async fn publish_snapshot_to_cluster(
+        &self,
+        generation: u64,
+        signed_snapshot_bytes: bytes::Bytes,
+    ) -> Result<usize, String> {
+        if let Some(ref cas) = self.cluster_cas {
+            let (_, notified) = cas
+                .publish_and_broadcast(
+                    supacloud_runtime_core::cluster_cas::CasArtifactKind::DataPlaneSnapshot,
+                    None,
+                    supacloud_runtime_core::cluster_cas::SNAPSHOT_POINTER_KEY,
+                    generation,
+                    signed_snapshot_bytes,
+                    serde_json::json!({ "source": "control-bff" }),
+                    self.cluster_mesh.as_deref(),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(notified);
+        }
+        if let Some(ref mesh) = self.cluster_mesh {
+            mesh.set_local_generation(generation);
+            let wake = serde_json::to_vec(&serde_json::json!({
+                "pointer_key": supacloud_runtime_core::cluster_cas::SNAPSHOT_POINTER_KEY,
+                "generation": generation,
+            }))
+            .unwrap_or_default();
+            return Ok(mesh.broadcast(
+                supacloud_runtime_core::cluster_mesh::MeshChannel::SnapshotGeneration,
+                None,
+                supacloud_runtime_core::cluster_cas::SNAPSHOT_POINTER_KEY,
+                bytes::Bytes::from(wake),
+            ));
+        }
+        Ok(0)
+    }
+
+    /// Broadcasts an administrative gateway config reload signal across attached cluster peers.
+    pub fn broadcast_gateway_reload(&self, reason: &str) -> usize {
+        let Some(ref mesh) = self.cluster_mesh else {
+            return 0;
+        };
+        let payload =
+            serde_json::to_vec(&serde_json::json!({ "reason": reason })).unwrap_or_default();
+        mesh.broadcast(
+            supacloud_runtime_core::cluster_mesh::MeshChannel::GatewayReload,
+            None,
+            "gateway:reload",
+            bytes::Bytes::from(payload),
+        )
     }
 
     pub fn with_mqtt_config(
@@ -795,5 +869,64 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(denied_other_proj.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn control_bff_publishes_snapshot_to_cluster_cas_and_wakes_peer_mesh() {
+        use supacloud_runtime_core::cluster_cas::{
+            InMemoryClusterCasStore, LocalCasMaterializer, SNAPSHOT_POINTER_KEY,
+        };
+        use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode};
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "secret-pw",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-tok".into()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let secret = b"control-bff-mesh-secret-key-32b!";
+        let bff_mesh = PeerMeshNode::new("bff-1", "control-bff", "10.0.0.1:9480", secret);
+        let gw_mesh = PeerMeshNode::new("dg-1", "data-gateway", "10.0.0.2:9480", secret);
+        PeerMeshNode::connect_duplex_pair(&bff_mesh, &gw_mesh);
+        let mut gw_rx = gw_mesh.subscribe();
+
+        let cas_store = Arc::new(InMemoryClusterCasStore::new());
+        let cas = LocalCasMaterializer::new(cas_store.clone());
+
+        let state = ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::default()),
+            "0123456789abcdef0123456789abcdef",
+            "supacloud-edge-supervisor",
+            format!("{}://127.0.0.1:8080", "http"),
+            format!("{}://127.0.0.1:8081", "http"),
+        )
+        .with_cluster_mesh(Some(bff_mesh))
+        .with_cluster_cas(Some(cas.clone()));
+
+        let snap_bytes = bytes::Bytes::from_static(br#"{"generation":9,"tenants":{}}"#);
+        let notified = state
+            .publish_snapshot_to_cluster(9, snap_bytes.clone())
+            .await
+            .unwrap();
+        assert_eq!(notified, 1);
+
+        let env = tokio::time::timeout(Duration::from_secs(1), gw_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(env.channel, MeshChannel::SnapshotGeneration);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out_path = tmp.path().join("data-plane-snapshot.json");
+        cas.materialize_pointer_to_path(SNAPSHOT_POINTER_KEY, &out_path, Some(9))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&out_path).unwrap(), snap_bytes.as_ref());
     }
 }

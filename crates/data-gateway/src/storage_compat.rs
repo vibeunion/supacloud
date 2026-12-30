@@ -97,6 +97,7 @@ pub struct StorageCompatState {
     pub tus_uploads: DashMap<String, TusUpload>,
     pub signed_urls: DashMap<String, SignedTokenRecord>,
     pub signed_uploads: DashMap<String, SignedUploadRecord>,
+    cluster_tus: parking_lot::RwLock<Option<Arc<dyn crate::tus_cluster_store::ClusterTusStore>>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,16 @@ impl StorageCompatState {
             tus_uploads: DashMap::new(),
             signed_urls: DashMap::new(),
             signed_uploads: DashMap::new(),
+            cluster_tus: parking_lot::RwLock::new(None),
         }
+    }
+
+    pub fn set_cluster_tus_store(&self, store: Arc<dyn crate::tus_cluster_store::ClusterTusStore>) {
+        *self.cluster_tus.write() = Some(store);
+    }
+
+    pub fn cluster_tus_store(&self) -> Option<Arc<dyn crate::tus_cluster_store::ClusterTusStore>> {
+        self.cluster_tus.read().clone()
     }
 
     pub fn from_env() -> Self {
@@ -159,6 +169,9 @@ impl StorageCompatState {
     pub async fn cleanup_expired_storage_state(&self, now: u64) -> StorageCleanupReport {
         self.hydrate_persisted_uploads_sync(true, now);
         let ttl = self.tus_upload_ttl_secs;
+        if let Some(store) = self.cluster_tus_store() {
+            let _ = store.cleanup_expired(now.saturating_sub(ttl)).await;
+        }
         let mut report = StorageCleanupReport::default();
         let mut expired_paths = Vec::new();
         self.tus_uploads.retain(|_, upload| {

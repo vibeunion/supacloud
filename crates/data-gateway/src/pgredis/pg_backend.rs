@@ -31,6 +31,7 @@ pub struct TenantPostgresBackend {
     pub(super) bucket_ready: tokio::sync::OnceCell<()>,
     pub(super) locks_ready: tokio::sync::OnceCell<()>,
     pub(super) lifecycle: DaemonLifecycle,
+    pub(super) cluster_hook: parking_lot::RwLock<Option<backend_port::ClusterInvalidationHook>>,
 }
 
 pub(super) fn is_serialization_error(err: &tokio_postgres::Error) -> bool {
@@ -63,6 +64,7 @@ impl TenantPostgresBackend {
             bucket_ready: tokio::sync::OnceCell::new(),
             locks_ready: tokio::sync::OnceCell::new(),
             lifecycle: lifecycle.clone(),
+            cluster_hook: parking_lot::RwLock::new(None),
         });
 
         backend.ensure_kv_schema().await?;
@@ -353,6 +355,14 @@ impl TenantPostgresBackend {
             .map(|_| ())
     }
 
+    pub(super) fn emit_cluster_invalidation(&self, op: &str, key: Option<&str>) {
+        let guard = self.cluster_hook.read();
+        if let Some(ref hook) = *guard {
+            let payload = self.notify_payload(op, key);
+            hook(&payload);
+        }
+    }
+
     pub(super) fn notify_payload(&self, op: &str, key: Option<&str>) -> String {
         match key {
             Some(k) => json!({
@@ -576,6 +586,7 @@ impl TenantBackendPort for TenantPostgresBackend {
                 now_ms,
                 None,
             );
+            self.emit_cluster_invalidation("set", Some(key));
             Ok(true)
         })
     }
@@ -635,6 +646,7 @@ impl TenantBackendPort for TenantPostgresBackend {
             for (k, raw_bytes) in entries {
                 self.l1.put(k, raw_bytes.clone(), exp_ms, now_ms, None);
             }
+            self.emit_cluster_invalidation("clearNamespace", None);
             Ok(entries.len())
         })
     }
@@ -663,6 +675,7 @@ impl TenantBackendPort for TenantPostgresBackend {
                     )
                     .await;
             }
+            self.emit_cluster_invalidation("delete", Some(key));
             Ok(!rows.is_empty())
         })
     }
@@ -752,6 +765,7 @@ impl TenantBackendPort for TenantPostgresBackend {
                 match step_res {
                     Ok(previous) => {
                         self.l1.put(key, raw_json, None, current_epoch_ms(), None);
+                        self.emit_cluster_invalidation("set", Some(key));
                         return Ok(previous);
                     }
                     Err(err) if is_serialization_error(&err) => {
@@ -803,6 +817,7 @@ impl TenantBackendPort for TenantPostgresBackend {
                     )
                     .await;
             }
+            self.emit_cluster_invalidation("delete", Some(key));
             let is_live: bool = row.get(1);
             if is_live {
                 Ok(Some(Bytes::from(row.get::<_, String>(0))))
@@ -833,6 +848,7 @@ impl TenantBackendPort for TenantPostgresBackend {
                     )
                     .await;
             }
+            self.emit_cluster_invalidation("clearNamespace", None);
             Ok(rows.len())
         })
     }
@@ -1005,6 +1021,14 @@ impl TenantBackendPort for TenantPostgresBackend {
     ) -> BoxFuture<'a, Option<Result<IdempotencyFailResult, LockError>>> {
         self.impl_idempotency_fail(project_ref, key)
     }
+    fn apply_invalidation_payload(&self, payload: &str) -> bool {
+        self.l1.handle_notification(payload)
+    }
+
+    fn set_cluster_invalidation_hook(&self, hook: backend_port::ClusterInvalidationHook) {
+        *self.cluster_hook.write() = Some(hook);
+    }
+
     fn shutdown(&self) {
         self.lifecycle.cancel();
     }

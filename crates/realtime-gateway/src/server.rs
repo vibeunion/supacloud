@@ -176,6 +176,7 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "shape_streams_swept_total": state.shape_hub.swept_streams_total(),
         "shape_cdc_events_total": state.shape_hub.cdc_events_total(),
         "shape_snapshots_total": state.shape_hub.snapshots_total(),
+        "cluster_peers": state.hub.cluster_mesh_stats().map(|s| s.active_peers).unwrap_or(0),
     }))
 }
 
@@ -626,8 +627,13 @@ async fn handle_raw_binary_broadcast(
         }
     }
 
-    let outbound = PhoenixV2Message::binary_user_broadcast(&push.topic, &push.event, &push.payload);
-    hub.send_to_topic(tenant_id, &push.topic, Some(conn_id), outbound);
+    hub.broadcast_binary(
+        Some(conn_id),
+        tenant_id,
+        &push.topic,
+        &push.event,
+        &push.payload,
+    );
 
     if hub.broadcast_ack_enabled(conn_id, &push.topic) {
         if let Some(reference) = push.reference {

@@ -3,6 +3,7 @@
 pub mod ai_gateway;
 pub mod auth_admin;
 pub mod capability;
+pub mod cluster_sync;
 pub mod data_kernels;
 pub mod frontend_plane;
 pub mod function_auth;
@@ -18,6 +19,7 @@ pub mod storage_plane;
 pub mod storage_security;
 pub mod storage_security_routes;
 pub mod storage_transform_routes;
+pub mod tus_cluster_store;
 
 fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
     #[cfg(unix)]
@@ -213,6 +215,76 @@ pub async fn run_data_gateway_from_env() {
         http: http_client,
         worker_supervisor_http: build_worker_supervisor_uds_http_client(),
     });
+
+    let distributed_tus_enabled = std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR").is_ok()
+        || std::env::var("CLUSTER_MESH_BIND_ADDR").is_ok()
+        || std::env::var("SUPACLOUD_DISTRIBUTED_TUS")
+            .ok()
+            .is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+    if distributed_tus_enabled {
+        if let Some(ref pool) = shared_state.control_db {
+            shared_state.storage_compat.set_cluster_tus_store(
+                tus_cluster_store::PostgresClusterTusStore::new(pool.clone()),
+            );
+        }
+    }
+
+    if let Some((mesh, mesh_bind_addr)) =
+        supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("data-gateway")
+    {
+        let cluster_write_pool = std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok())
+            .or_else(|| shared_state.control_db.clone());
+        let cluster_read_pool = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok());
+        let cas = cluster_write_pool.clone().map(|wp| {
+            supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(Arc::new(
+                supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
+                    wp,
+                    cluster_read_pool.clone(),
+                ),
+            ))
+        });
+        let _cluster_handle = cluster_sync::DataGatewayClusterHandle::attach(
+            Arc::clone(&shared_state.snapshots),
+            Arc::clone(&shared_state.pgredis),
+            Arc::clone(&mesh),
+            cas,
+        );
+        if let Ok(mesh_listener) = tokio::net::TcpListener::bind(&mesh_bind_addr).await {
+            tracing::info!(
+                node_id = %mesh.node_id(),
+                bind = %mesh_bind_addr,
+                advertise = %mesh.advertise_addr(),
+                "SupaCloud Data-Plane Gateway cluster peer mesh active"
+            );
+            let cancel = lifecycle.child_token();
+            let mesh_srv = Arc::clone(&mesh);
+            lifecycle.spawn(async move {
+                mesh_srv.serve_tcp_listener(mesh_listener, cancel).await;
+            });
+            if let Some(wp) = cluster_write_pool {
+                let discovery = Arc::new(
+                    supacloud_runtime_core::cluster_mesh::PostgresClusterDiscovery::new(
+                        wp,
+                        cluster_read_pool,
+                        15_000,
+                    ),
+                );
+                mesh.spawn_discovery_loop(
+                    discovery,
+                    Duration::from_secs(3),
+                    lifecycle.child_token(),
+                );
+            }
+        }
+    }
 
     {
         let storage_compat = Arc::clone(&shared_state.storage_compat);

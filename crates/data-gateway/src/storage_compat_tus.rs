@@ -299,6 +299,64 @@ impl StorageCompatState {
             false
         }
     }
+
+    /// Synchronizes local TUS upload state with the optional multi-node [`ClusterTusStore`].
+    /// When `hydrate_bytes` is `true`, missing byte ranges committed on peer gateway nodes
+    /// are materialized into local `spool_path` before appending the incoming `PATCH` chunk.
+    pub async fn sync_tus_upload_with_cluster(
+        &self,
+        upload_id: &str,
+        hydrate_bytes: bool,
+    ) -> Result<bool, String> {
+        let local_loaded = self.ensure_tus_upload_loaded(upload_id).await;
+        let Some(store) = self.cluster_tus_store() else {
+            return Ok(local_loaded);
+        };
+        if !is_safe_tus_upload_id(upload_id) {
+            return Ok(false);
+        }
+        let Some(remote) = store.get_session(upload_id).await? else {
+            return Ok(local_loaded);
+        };
+        if remote.state == "complete" {
+            if let Some(mut local) = self.tus_uploads.get_mut(upload_id) {
+                local.state = "complete".to_owned();
+                local.offset = remote.total_size;
+            }
+            return Ok(true);
+        }
+        let spool_path = self.tus_spool_dir.join(format!("{upload_id}.part"));
+        if hydrate_bytes {
+            crate::tus_cluster_store::hydrate_missing_chunks_to_spool(
+                &*store,
+                upload_id,
+                &spool_path,
+                remote.offset,
+            )
+            .await?;
+        }
+        let mut updated_for_meta = None;
+        if let Some(mut existing) = self.tus_uploads.get_mut(upload_id) {
+            if existing.state != "writing" && existing.state != "finalizing" {
+                existing.offset = remote.offset;
+                existing.updated_at = remote.updated_at;
+                existing.state = remote.state;
+                if hydrate_bytes {
+                    updated_for_meta = Some(existing.clone());
+                }
+            }
+        } else {
+            let hydrated = remote.into_tus_upload(&self.tus_spool_dir);
+            if hydrate_bytes {
+                updated_for_meta = Some(hydrated.clone());
+            }
+            self.tus_uploads.insert(upload_id.to_owned(), hydrated);
+        }
+        if let Some(ref snap) = updated_for_meta {
+            let _ = persist_tus_upload_meta(snap).await;
+        }
+        Ok(true)
+    }
 }
 
 pub(super) fn parse_tus_metadata(raw: &str) -> HashMap<String, String> {
@@ -514,6 +572,16 @@ pub async fn tus_create(
             &format!("Failed to persist TUS session metadata: {err}"),
         );
     }
+    if let Some(store) = state.storage_compat.cluster_tus_store() {
+        let cluster_rec = crate::tus_cluster_store::ClusterTusSession::from_upload(&record);
+        if let Err(err) = store.create_session(&cluster_rec).await {
+            let _ = remove_tus_spool_and_meta(&spool_path).await;
+            return storage_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to register distributed TUS session: {err}"),
+            );
+        }
+    }
     state
         .storage_compat
         .tus_uploads
@@ -538,9 +606,9 @@ pub async fn tus_head(
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    state
+    let _ = state
         .storage_compat
-        .ensure_tus_upload_loaded(&upload_id)
+        .sync_tus_upload_with_cluster(&upload_id, false)
         .await;
     let Some(upload) = state.storage_compat.tus_uploads.get(&upload_id) else {
         return storage_error(StatusCode::NOT_FOUND, "Upload not found");
@@ -662,10 +730,16 @@ pub async fn tus_patch(
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    state
+    if let Err(err) = state
         .storage_compat
-        .ensure_tus_upload_loaded(&upload_id)
-        .await;
+        .sync_tus_upload_with_cluster(&upload_id, true)
+        .await
+    {
+        return storage_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Failed to synchronize distributed TUS state: {err}"),
+        );
+    }
 
     let declared_content_len = headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -736,6 +810,64 @@ pub async fn tus_patch(
             }
         };
 
+    if let Some(store) = state.storage_compat.cluster_tus_store() {
+        let delta_len = usize::try_from(new_offset.saturating_sub(current_offset)).unwrap_or(0);
+        let mut chunk_buf = vec![0u8; delta_len];
+        if delta_len > 0 {
+            let read_res = async {
+                use tokio::io::AsyncReadExt;
+                let mut f = tokio::fs::File::open(&spool_path).await?;
+                f.seek(std::io::SeekFrom::Start(current_offset)).await?;
+                f.read_exact(&mut chunk_buf).await?;
+                Ok::<(), std::io::Error>(())
+            }
+            .await;
+            if let Err(err) = read_res {
+                return storage_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to read TUS chunk for cluster replication: {err}"),
+                );
+            }
+        }
+        match store
+            .append_chunk_cas(
+                &upload_id,
+                current_offset,
+                bytes::Bytes::from(chunk_buf),
+                now_epoch_secs(),
+            )
+            .await
+        {
+            Ok(crate::tus_cluster_store::TusAppendOutcome::Advanced { .. }) => {}
+            Ok(
+                crate::tus_cluster_store::TusAppendOutcome::OffsetMismatch { .. }
+                | crate::tus_cluster_store::TusAppendOutcome::Completed,
+            ) => {
+                if let Ok(f) = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&spool_path)
+                    .await
+                {
+                    let _ = f.set_len(current_offset).await;
+                }
+                return storage_error(StatusCode::CONFLICT, "Upload-Offset mismatch");
+            }
+            Ok(crate::tus_cluster_store::TusAppendOutcome::NotFound) => {
+                return storage_error(StatusCode::NOT_FOUND, "Upload not found");
+            }
+            Err(err) => {
+                if let Ok(f) = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&spool_path)
+                    .await
+                {
+                    let _ = f.set_len(current_offset).await;
+                }
+                return storage_error(StatusCode::INTERNAL_SERVER_ERROR, &err);
+            }
+        }
+    }
+
     let is_final = new_offset == total_size;
     let persisted_snapshot =
         if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
@@ -800,11 +932,15 @@ pub async fn tus_patch(
                 {
                     Ok(_) => {
                         lease_guard.defuse();
+                        let done_at = now_epoch_secs();
+                        if let Some(store) = state.storage_compat.cluster_tus_store() {
+                            let _ = store.complete_and_purge_chunks(&upload_id, done_at).await;
+                        }
                         if let Some(mut upload) =
                             state.storage_compat.tus_uploads.get_mut(&upload_id)
                         {
                             upload.state = "complete".to_owned();
-                            upload.updated_at = now_epoch_secs();
+                            upload.updated_at = done_at;
                         }
                         remove_tus_spool_and_meta(&meta.spool_path).await;
                     }
@@ -844,11 +980,15 @@ pub async fn tus_patch(
                 match req.send().await {
                     Ok(resp) if resp.status().is_success() => {
                         lease_guard.defuse();
+                        let done_at = now_epoch_secs();
+                        if let Some(store) = state.storage_compat.cluster_tus_store() {
+                            let _ = store.complete_and_purge_chunks(&upload_id, done_at).await;
+                        }
                         if let Some(mut upload) =
                             state.storage_compat.tus_uploads.get_mut(&upload_id)
                         {
                             upload.state = "complete".to_owned();
-                            upload.updated_at = now_epoch_secs();
+                            upload.updated_at = done_at;
                         }
                         remove_tus_spool_and_meta(&meta.spool_path).await;
                     }
@@ -893,9 +1033,9 @@ pub async fn tus_delete(
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    state
+    let _ = state
         .storage_compat
-        .ensure_tus_upload_loaded(&upload_id)
+        .sync_tus_upload_with_cluster(&upload_id, false)
         .await;
     let spool_path = {
         let Some(upload) = state.storage_compat.tus_uploads.get(&upload_id) else {
@@ -906,6 +1046,9 @@ pub async fn tus_delete(
         }
         upload.spool_path.clone()
     };
+    if let Some(store) = state.storage_compat.cluster_tus_store() {
+        let _ = store.delete_session(&upload_id).await;
+    }
     state.storage_compat.tus_uploads.remove(&upload_id);
     remove_tus_spool_and_meta(&spool_path).await;
     let mut resp = Response::new(Body::empty());
