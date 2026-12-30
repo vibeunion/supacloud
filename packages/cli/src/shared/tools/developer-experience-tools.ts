@@ -4,14 +4,16 @@ import { basename, join, resolve } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ApplicationIdSchema } from "@supacloud/delivery";
-import { saveAuthProfile } from "../auth-store";
+import { resolveAuthConfigDir, saveAuthProfile } from "../auth-store";
 import {
     canonicalApiOrigin,
+    projectProfileSlug,
     resolveSupaCloudContext,
     type ContextCredentialScope,
     type ContextSourceKind,
     type ResolvedContext,
 } from "../context";
+import { isProxyConfigKey } from "../transports/proxy";
 import { normalizeEnvironmentName } from "../global-options";
 import { findProjectConfigFile, parseJsonc, updateTopLevelJsoncStringField, upsertTopLevelJsoncObjectField } from "../jsonc";
 import { parseDotEnv } from "../local-vars";
@@ -308,7 +310,14 @@ function profileNameFromFile(name: string): string | null {
     return match?.[1] ?? null;
 }
 
-async function environmentProfiles(root: string): Promise<EnvironmentProfile[]> {
+function externalProfileNameFromFile(name: string): string | null {
+    const dotMatch = profileNameFromFile(name);
+    if (dotMatch) return dotMatch;
+    const envMatch = name.match(/^([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.env$/);
+    return envMatch?.[1] ?? null;
+}
+
+async function environmentProfiles(root: string, env: NodeJS.ProcessEnv = {}): Promise<EnvironmentProfile[]> {
     const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
         if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
         throw error;
@@ -324,6 +333,26 @@ async function environmentProfiles(root: string): Promise<EnvironmentProfile[]> 
             path: join(root, entry.name),
             source: "named_env_file",
         });
+    }
+
+    const configDir = resolveAuthConfigDir(env);
+    const slug = projectProfileSlug(root);
+    if (configDir && slug) {
+        const externalDir = join(configDir, "profiles", slug);
+        const externalEntries = await readdir(externalDir, { withFileTypes: true }).catch((error: unknown) => {
+            if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+            throw error;
+        });
+        for (const entry of externalEntries) {
+            if (!entry.isFile()) continue;
+            const name = externalProfileNameFromFile(entry.name);
+            if (!name || byName.has(name.toLowerCase())) continue;
+            byName.set(name.toLowerCase(), {
+                name,
+                path: join(externalDir, entry.name),
+                source: "named_env_file",
+            });
+        }
     }
 
     const { path: configPath, config } = await readProjectConfigRecord(root);
@@ -449,8 +478,8 @@ async function inspectProfile(profile: EnvironmentProfile, root: string, env: No
 
 async function inspectEnvironment(request: EnvironmentRequest, options: DeveloperExperienceOptions): Promise<ToolResult> {
     const root = resolve(request.root || options.cwd || process.cwd());
-    const profiles = await environmentProfiles(root);
     const inspectionEnv = options.env ?? {};
+    const profiles = await environmentProfiles(root, inspectionEnv);
 
     if (request.action === "list") {
         const active = options.activeContext?.environment || null;
@@ -760,7 +789,7 @@ async function migrateEnvironments(request: EnvironmentRequest, options: Develop
         const apiOrigin = canonicalApiOrigin(values.SUPACLOUD_API_URL || "") || null;
         const token = values.SUPACLOUD_API_TOKEN?.trim() || "";
         const publicVars = Object.fromEntries(
-            Object.entries(values).filter(([key]) => !SECRET_KEY.test(key) && !PLATFORM_KEY.test(key)),
+            Object.entries(values).filter(([key]) => !SECRET_KEY.test(key) && !PLATFORM_KEY.test(key) && !isProxyConfigKey(key)),
         );
         const secretNames = Object.keys(values).filter((key) => SECRET_KEY.test(key)).sort();
         candidates.push({
@@ -800,7 +829,7 @@ async function migrateEnvironments(request: EnvironmentRequest, options: Develop
                     applicationId: values.SUPACLOUD_APPLICATION_ID?.trim() || null,
                     environmentId: values.SUPACLOUD_APPLICATION_ENVIRONMENT_ID?.trim() || envName,
                     publicVars: Object.fromEntries(
-                        Object.entries(values).filter(([key]) => !SECRET_KEY.test(key) && !PLATFORM_KEY.test(key)),
+                        Object.entries(values).filter(([key]) => !SECRET_KEY.test(key) && !PLATFORM_KEY.test(key) && !isProxyConfigKey(key)),
                     ),
                     secretNames: Object.keys(values).filter((key) => SECRET_KEY.test(key)).sort(),
                     hasApiToken: Boolean(token),

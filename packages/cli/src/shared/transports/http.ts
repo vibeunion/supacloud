@@ -6,8 +6,9 @@
  */
 
 import { FRONTEND_ARCHIVE_CONTENT_TYPE, FRONTEND_BLOB_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
+import { type ProxyTransportConfig, resolveProxyForUrl } from "./proxy";
 
-export interface HttpConfig {
+export interface HttpConfig extends ProxyTransportConfig {
     baseUrl: string;
     token: string;
     apiKey?: string;
@@ -163,13 +164,16 @@ async function fetchWithTimeout(
     options: RequestInit,
     timeoutMs = DEFAULT_TIMEOUT,
     insecureTls = false,
+    proxyConfig?: ProxyTransportConfig,
 ): Promise<Response> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const proxy = resolveProxyForUrl(url, proxyConfig);
     try {
         return await fetch(url, {
             ...options,
             ...(new URL(url).protocol === "https:" ? { tls: { rejectUnauthorized: !insecureTls } } : {}),
+            ...(proxy ? { proxy } : {}),
             signal: controller.signal,
             redirect: "error",
         } as RequestInit);
@@ -183,14 +187,14 @@ async function fetchWithRetry(
     options: RequestInit,
     timeoutMs = DEFAULT_TIMEOUT,
     insecureTls = false,
-    retryOptions: { retryOnRateLimit?: boolean } = {},
+    retryOptions: { retryOnRateLimit?: boolean; proxyConfig?: ProxyTransportConfig } = {},
 ): Promise<Response> {
     const retryOnRateLimit = retryOptions.retryOnRateLimit === true;
     const retryableMethod = isRetryableMethod(options.method);
     const retries = retryableMethod || retryOnRateLimit ? MAX_RETRIES : 0;
     for (let attempt: number = 0; attempt <= retries; attempt++) {
         try {
-            const res = await fetchWithTimeout(url, options, timeoutMs, insecureTls);
+            const res = await fetchWithTimeout(url, options, timeoutMs, insecureTls, retryOptions.proxyConfig);
 
             if (res.status === 429 && retryOnRateLimit && attempt < retries) {
                 const delay = retryAfterDelayMs(res.headers.get("retry-after"));
@@ -373,12 +377,19 @@ export class HttpTransport {
     private token: string;
     private apiKey: string;
     private insecureTls: boolean;
+    private proxyConfig: ProxyTransportConfig;
 
     constructor(config: HttpConfig) {
         this.baseUrl = config.baseUrl.replace(/\/$/, "");
         this.token = config.token;
         this.apiKey = config.apiKey ?? "";
         this.insecureTls = config.insecureTls ?? true;
+        this.proxyConfig = {
+            ...(config.proxyUrl !== undefined ? { proxyUrl: config.proxyUrl } : {}),
+            ...(config.httpsProxyUrl !== undefined ? { httpsProxyUrl: config.httpsProxyUrl } : {}),
+            ...(config.httpProxyUrl !== undefined ? { httpProxyUrl: config.httpProxyUrl } : {}),
+            ...(config.noProxy !== undefined ? { noProxy: config.noProxy } : {}),
+        };
     }
 
     private headers(): Record<string, string> {
@@ -404,7 +415,8 @@ export class HttpTransport {
                 ...(serializedBody === undefined ? {} : { body: serializedBody }),
             };
             const response = await fetchWithRetry(
-                `${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { retryOnRateLimit },
+                `${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls,
+                { retryOnRateLimit, proxyConfig: this.proxyConfig },
             );
             const responseBody = await responseReader(response);
             return responseBody.ok
@@ -429,11 +441,14 @@ export class HttpTransport {
         }
         const deadline = totalTimeoutMs === undefined ? undefined : performance.now() + totalTimeoutMs;
         try {
-            const request = options.retry === false ? fetchWithTimeout : fetchWithRetry;
-            const res = await request(`${this.baseUrl}${path}`, {
+            const boundedTimeout = totalTimeoutMs === undefined ? timeoutMs : Math.min(timeoutMs, totalTimeoutMs);
+            const getInit: RequestInit = {
                 method: "GET",
                 headers: this.headers(),
-            }, totalTimeoutMs === undefined ? timeoutMs : Math.min(timeoutMs, totalTimeoutMs), this.insecureTls);
+            };
+            const res = options.retry === false
+                ? await fetchWithTimeout(`${this.baseUrl}${path}`, getInit, boundedTimeout, this.insecureTls, this.proxyConfig)
+                : await fetchWithRetry(`${this.baseUrl}${path}`, getInit, boundedTimeout, this.insecureTls, { proxyConfig: this.proxyConfig });
             if (maxJsonBytes !== undefined) {
                 const remaining = deadline === undefined ? undefined : Math.floor(deadline - performance.now());
                 if (remaining !== undefined && remaining <= 0) {
@@ -476,7 +491,7 @@ export class HttpTransport {
                 headers: this.headers(),
                 ...(serializedBody === undefined ? {} : { body: serializedBody }),
             };
-            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             const data = await boundedResponseJson(response, maxJsonBytes, responseTimeoutMs);
             return data === null
                 ? responseReadFailure<T>(response.status)
@@ -533,7 +548,7 @@ export class HttpTransport {
                 body: body.stream,
                 duplex: "half",
             } as RequestInit & { duplex: "half" };
-            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             const data = await boundedResponseJson(response, maxJsonBytes, responseTimeoutMs);
             return data === null
                 ? responseReadFailure<T>(response.status)
@@ -574,7 +589,7 @@ export class HttpTransport {
                 },
                 ...(options.contentLength === 0 ? {} : { body: body.stream, duplex: "half" }),
             };
-            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             const data = await boundedResponseJson(response, maxJsonBytes, responseTimeoutMs);
             return data === null
                 ? responseReadFailure<T>(response.status)
@@ -632,7 +647,7 @@ export class HttpTransport {
                 method: "POST",
                 headers,
                 body: formData,
-            }, timeoutMs, this.insecureTls);
+            }, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             if (maxJsonBytes !== undefined) {
                 const data = await boundedResponseJson(res, maxJsonBytes, responseTimeoutMs);
                 return data === null
@@ -654,7 +669,7 @@ export class HttpTransport {
                 headers: this.headers(),
                 ...(serializedBody === undefined ? {} : { body: serializedBody }),
             };
-            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, DEFAULT_TIMEOUT, this.insecureTls);
+            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, DEFAULT_TIMEOUT, this.insecureTls, { proxyConfig: this.proxyConfig });
             const data = (await res.json().catch(() => null)) as T;
             return { ok: res.ok, status: res.status, data };
         } catch (error: unknown) {
@@ -673,7 +688,7 @@ export class HttpTransport {
                 headers: this.headers(),
                 ...(serializedBody === undefined ? {} : { body: serializedBody }),
             };
-            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             if (maxJsonBytes !== undefined) {
                 const data = await boundedResponseJson(res, maxJsonBytes, responseTimeoutMs);
                 return data === null
@@ -698,7 +713,7 @@ export class HttpTransport {
                 headers: this.headers(),
                 ...(serializedBody === undefined ? {} : { body: serializedBody }),
             };
-            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const res = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls, { proxyConfig: this.proxyConfig });
             if (maxJsonBytes !== undefined) {
                 const data = await boundedResponseJson(res, maxJsonBytes, responseTimeoutMs);
                 return data === null

@@ -113,6 +113,37 @@ test("HttpTransport never adds TLS options to HTTP URLs", async () => {
     expect(tlsOptions).toEqual([undefined]);
 });
 
+test("HttpTransport forwards resolved proxy option to fetch and honors noProxy bypass", async () => {
+    const proxyOptions: unknown[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        proxyOptions.push((init as RequestInit & { proxy?: unknown }).proxy);
+        return Response.json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    const proxied = new HttpTransport({
+        baseUrl: "https://studio.internal.example",
+        token: "test-token",
+        httpsProxyUrl: "http://127.0.0.1:18081",
+        noProxy: "127.0.0.1,localhost",
+    });
+    await proxied.get("/v1/projects");
+    await proxied.post("/v1/projects", { name: "demo" });
+
+    const bypassed = new HttpTransport({
+        baseUrl: "https://studio.internal.example",
+        token: "test-token",
+        httpsProxyUrl: "http://127.0.0.1:18081",
+        noProxy: ".internal.example",
+    });
+    await bypassed.get("/v1/projects");
+
+    expect(proxyOptions).toEqual([
+        "http://127.0.0.1:18081",
+        "http://127.0.0.1:18081",
+        undefined,
+    ]);
+});
+
 function retryableNetworkError(kind: "AbortError" | "ECONNREFUSED" | "ECONNRESET"): Error {
     const error = new Error(kind);
     if (kind === "AbortError") error.name = kind;

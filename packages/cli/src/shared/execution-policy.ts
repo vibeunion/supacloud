@@ -90,7 +90,7 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     },
     branch: { read: ["list", "promotion_plan"], write: ["create", "delete", "promote"] },
     preview: { local: ["preflight"], read: ["list"], write: ["up", "down"] },
-    ship: { local: ["preflight"], write: ["deploy"] },
+    ship: { local: ["preflight"], read: ["status"], write: ["deploy"] },
     queue: {
         read: ["list", "stats", "list_messages", "dlq", "get_message", "get_settings"],
         write: ["send", "receive", "ack", "release", "fail", "retry", "delete_message", "update_settings"],
