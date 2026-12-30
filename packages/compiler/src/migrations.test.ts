@@ -227,20 +227,18 @@ test("migration order follows checkpoint edges and writes each file's final resu
       replacements: content.includes(before) ? 1 : 0, issues: [],
     }),
   });
+  const baseIds = SUPACLOUD_MIGRATIONS.map((m) => m.id);
   SUPACLOUD_MIGRATIONS.push(
-    step("third", "0.16.0", "0.17.0", "Intermediate", "Final"),
-    step("second", "0.15.0", "0.16.0", "Result", "Intermediate"),
+    step("third", "0.19.0", "0.20.0", "Intermediate", "Final"),
+    step("second", "0.18.0", "0.19.0", "Result", "Intermediate"),
   );
   try {
     const result = await migrateProject({
-      rootDir: f.root, write: true, fromVersion: "0.11.0", toVersion: "0.17.0",
+      rootDir: f.root, write: true, fromVersion: "0.11.0", toVersion: "0.20.0",
     });
     expect(result.issues).toEqual([]);
     expect(result.migrations.map((migration) => migration.id)).toEqual([
-      "route-response-to-responses",
-      "http-provider-entrypoint",
-      "remove-deprecated-compiler-config",
-      "migrate-elysia-host-target",
+      ...baseIds,
       "second",
       "third",
     ]);
@@ -294,4 +292,61 @@ test("CLI rejects unsupported checkpoints with nonzero status and visible diagno
       expect(await readFile(join(f.root, "items.ts"), "utf8")).toBe(f.source);
     }
   } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+import {
+  migrateCanonicalProjectRefHeader,
+  migrateOpenApiJsonToSerializer,
+  migrateRetiredControlPlaneRoutes,
+} from "./migrations";
+
+test("migrates generated OPENAPI_JSON imports and usages to serializeOpenApiDocument()", async () => {
+  const source = [
+    'import { OPENAPI_JSON } from "./generated/openapi";',
+    "export function serveSpec(): Response {",
+    '  return new Response(OPENAPI_JSON, { headers: { "content-type": "application/json" } });',
+    "}",
+  ].join("\n");
+  const res = await migrateOpenApiJsonToSerializer(source, "src/server/main.ts");
+  expect(res.changed).toBe(true);
+  expect(res.issues).toEqual([]);
+  expect(res.content).toContain('import { serializeOpenApiDocument } from "./generated/openapi";');
+  expect(res.content).toContain("new Response(serializeOpenApiDocument(),");
+});
+
+test("migrates x-project-ref header literals and CORS Access-Control-Allow-Headers lists without duplicates", async () => {
+  const source = [
+    'const cors = { "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, x-project-ref, content-type" };',
+    'const dedupCors = { "Access-Control-Allow-Headers": "apikey, x-project-ref, x-supacloud-project-ref" };',
+    'headers.set("X-Project-Ref", projectRef);',
+  ].join("\n");
+  const res = await migrateCanonicalProjectRefHeader(source, "supabase/functions/api/index.ts");
+  expect(res.changed).toBe(true);
+  expect(res.replacements).toBe(3);
+  expect(res.content).toContain(
+    '"authorization, x-client-info, apikey, x-supacloud-project-ref, content-type"',
+  );
+  expect(res.content).toContain('"apikey, x-supacloud-project-ref"');
+  expect(res.content).toContain('headers.set("x-supacloud-project-ref", projectRef);');
+});
+
+test("migrates 1-to-1 retired control-plane routes and flags /database/sql & non-S3 /v1/storage/* while preserving S3 data-plane", async () => {
+  const source = [
+    "const a = `${base}/v1/projects/${ref}/config/auth`;",
+    'const b = "/v1/projects/demo_ref/config/storage?include=limits";',
+    'const c = "/v1/projects/demo_ref/egress-policy";',
+    'const s3Ok = "/v1/storage/demo_ref/s3/bucket/object.bin";',
+    "const sqlRetired = `${base}/v1/projects/${ref}/database/sql`;",
+    'const legacyStorage = "/v1/storage/buckets";',
+  ].join("\n");
+  const res = await migrateRetiredControlPlaneRoutes(source, "scripts/ops.ts");
+  expect(res.changed).toBe(true);
+  expect(res.content).toContain("`${base}/v1/projects/${ref}/auth/config`");
+  expect(res.content).toContain('"/v1/projects/demo_ref/storage/config?include=limits"');
+  expect(res.content).toContain('"/v1/projects/demo_ref/egress-policies"');
+  expect(res.content).toContain('"/v1/storage/demo_ref/s3/bucket/object.bin"');
+  expect(res.issues.map((i) => i.code)).toEqual([
+    "retired-database-sql-route",
+    "retired-legacy-storage-prefix",
+  ]);
 });

@@ -41,15 +41,40 @@ const moduleLoaderStub: Bun.BunPlugin = {
         }));
         build.onLoad({ filter: SOURCE_FILE }, async (args) => {
             if (args.namespace !== "file") return;
+            const normalizedPath = args.path.replaceAll("\\", "/");
+            if (/\/node_modules\/(?:.*\/)?function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+                return {
+                    contents: "module.exports = Function.prototype.bind;\n",
+                    loader: "js",
+                    resolveDir: dirname(args.path),
+                };
+            }
             const source = await Bun.file(args.path).text();
-            if (!/["'](?:node:)?module["']/u.test(source)) return;
-            const contents = source
-                .replace(/(\bfrom\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)
-                .replace(/(\bimport\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)
-                .replace(/(\brequire\s*\(\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`);
+            let rewritten = source;
+            let changed = false;
+            if (/\/node_modules\/(?:.*\/)?zod\/(?:dist\/(?:esm|cjs)\/|src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)) {
+                const zodProbe = /\b(?:const|let|var)\s+F\s*=\s*(?:globalThis\.)?Function\s*;/gu;
+                if (zodProbe.test(rewritten)) {
+                    zodProbe.lastIndex = 0;
+                    rewritten = rewritten.replace(
+                        zodProbe,
+                        'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
+                    );
+                    changed = true;
+                }
+            }
+            if (/["'](?:node:)?module["']/u.test(rewritten)) {
+                rewritten = rewritten
+                    .replace(/(\bfrom\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)
+                    .replace(/(\bimport\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`)
+                    .replace(/(\brequire\s*\(\s*)(["'])(?:node:)?module\2/gu, `$1$2${MODULE_STUB}$2`);
+                changed = true;
+            }
+            if (!changed) return;
             return {
-                contents,
-                loader: args.path.endsWith("ts") || args.path.endsWith("tsx") ? "ts" : "js",
+                contents: rewritten,
+                loader: normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx") ? "ts" : "js",
+                resolveDir: dirname(args.path),
             };
         });
     },

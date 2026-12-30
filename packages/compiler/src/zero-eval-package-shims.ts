@@ -13,6 +13,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 const ZOD_V4_JIT_PROBE = "const F = Function;";
+const ZOD_V4_JIT_PROBE_PATTERN = /\b(?:const|let|var)\s+F\s*=\s*(?:globalThis\.)?Function\s*;/gu;
 const ZOD_V4_JITLESS_STUB =
   'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };';
 
@@ -35,7 +36,7 @@ export const KNOWN_ZERO_EVAL_PACKAGE_SHIMS: readonly ZeroEvalPackageShimSpec[] =
     ownerDependency: "pg (via hasown)",
     reason:
       "ES3 polyfill constructs Function(\"binder\", ...) even though Function.prototype.bind is built into Bun/JSC.",
-    pathPattern: /\/node_modules\/function-bind\/(?:index|implementation)\.js$/u,
+    pathPattern: /\/node_modules\/(?:.*\/)?function-bind\/(?:index|implementation)\.js$/u,
     applySource: () => textEncoder.encode("module.exports = Function.prototype.bind;\n"),
   }),
   Object.freeze({
@@ -44,17 +45,23 @@ export const KNOWN_ZERO_EVAL_PACKAGE_SHIMS: readonly ZeroEvalPackageShimSpec[] =
     ownerDependency: "@zenstackhq/orm",
     reason:
       "Zod v4 probes `const F = Function; new F(\"\")` and falls back to its built-in jitless zero-eval path on throw.",
-    pathPattern: /\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u,
-    signatureMarker: ZOD_V4_JIT_PROBE,
+    pathPattern: /\/node_modules\/(?:.*\/)?zod\/(?:dist\/(?:esm|cjs)\/|src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u,
+    signatureMarker: "Function",
     applySource: (contents: Uint8Array) => {
       const decoded = textDecoder.decode(contents);
-      if (!decoded.includes(ZOD_V4_JIT_PROBE)) return undefined;
-      return textEncoder.encode(decoded.replaceAll(ZOD_V4_JIT_PROBE, ZOD_V4_JITLESS_STUB));
+      if (!ZOD_V4_JIT_PROBE_PATTERN.test(decoded)) return undefined;
+      ZOD_V4_JIT_PROBE_PATTERN.lastIndex = 0;
+      return textEncoder.encode(decoded.replace(ZOD_V4_JIT_PROBE_PATTERN, ZOD_V4_JITLESS_STUB));
     },
-    applyBundledOutput: (bundledSourceText: string) =>
-      bundledSourceText.includes(ZOD_V4_JIT_PROBE)
-        ? bundledSourceText.replaceAll(ZOD_V4_JIT_PROBE, ZOD_V4_JITLESS_STUB)
-        : bundledSourceText,
+    applyBundledOutput: (bundledSourceText: string) => {
+      if (!ZOD_V4_JIT_PROBE_PATTERN.test(bundledSourceText)) {
+        return bundledSourceText.includes(ZOD_V4_JIT_PROBE)
+          ? bundledSourceText.replaceAll(ZOD_V4_JIT_PROBE, ZOD_V4_JITLESS_STUB)
+          : bundledSourceText;
+      }
+      ZOD_V4_JIT_PROBE_PATTERN.lastIndex = 0;
+      return bundledSourceText.replace(ZOD_V4_JIT_PROBE_PATTERN, ZOD_V4_JITLESS_STUB);
+    },
   }),
 ]);
 
