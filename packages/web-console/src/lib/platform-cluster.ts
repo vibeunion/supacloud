@@ -78,13 +78,41 @@ export interface EdgeMeshTopologySummary {
   edgeRegions: string[];
   dataGatewayRegions: string[];
   uncoveredGatewayRegions: string[];
+  realtimeGatewayRegions: string[];
+  uncoveredRealtimeRegions: string[];
   syncedTlsBundles: number;
   syncedFrontendBundles: number;
+  syncedApplicationBundles: number;
+  edgeSecuritySyncEnabled: boolean;
 }
 
 export interface AiGatewayClusterSummary {
   syncedDataGateways: number;
   gossipChannelEnabled: boolean;
+}
+
+export interface SingletonLeaseEntrySummary {
+  leaseKey: string;
+  holderNodeId: string;
+  holderRole: string;
+  holderRegion: string | null;
+  fencingEpoch: number;
+  expiresAtMs: number;
+  remainingMs: number;
+  expired: boolean;
+}
+
+export interface SingletonLeaseTopologySummary {
+  activeLeases: number;
+  maintenanceLeaderNodeId: string | null;
+  reconcilerLeaderNodeId: string | null;
+  activeAcmeOrderLeases: number;
+  leases: SingletonLeaseEntrySummary[];
+}
+
+export interface JitWakeClusterSummary {
+  activeJitGateways: number;
+  singleflightChannelEnabled: boolean;
 }
 
 export interface PlatformClusterTopology {
@@ -102,6 +130,8 @@ export interface PlatformClusterTopology {
   taskAffinity: TaskQueueAffinitySummary;
   edgeMesh: EdgeMeshTopologySummary;
   aiGatewayCluster: AiGatewayClusterSummary;
+  singletonLeases: SingletonLeaseTopologySummary;
+  jitWakeCluster: JitWakeClusterSummary;
 }
 
 export interface PlatformClusterGcReceipt {
@@ -118,6 +148,7 @@ export interface PlatformClusterDrainReceipt {
   executedAt: string;
   nodeId: string | null;
   releasedTenants: string[];
+  releasedSingletonLeases: string[];
   notifiedPeers: number;
 }
 
@@ -271,6 +302,8 @@ export function parsePlatformClusterTopology(value: unknown): PlatformClusterTop
     taskAffinity: parseTaskQueueAffinitySummary(value.taskAffinity),
     edgeMesh: parseEdgeMeshTopologySummary(value.edgeMesh),
     aiGatewayCluster: parseAiGatewayClusterSummary(value.aiGatewayCluster),
+    singletonLeases: parseSingletonLeaseTopologySummary(value.singletonLeases),
+    jitWakeCluster: parseJitWakeClusterSummary(value.jitWakeCluster),
   };
 }
 
@@ -325,8 +358,12 @@ function parseEdgeMeshTopologySummary(raw: unknown): EdgeMeshTopologySummary {
       edgeRegions: [],
       dataGatewayRegions: [],
       uncoveredGatewayRegions: [],
+      realtimeGatewayRegions: [],
+      uncoveredRealtimeRegions: [],
       syncedTlsBundles: 0,
       syncedFrontendBundles: 0,
+      syncedApplicationBundles: 0,
+      edgeSecuritySyncEnabled: false,
     };
   }
   return {
@@ -342,10 +379,28 @@ function parseEdgeMeshTopologySummary(raw: unknown): EdgeMeshTopologySummary {
           asString(r, `edgeMesh.uncoveredGatewayRegions[${i}]`),
         )
       : [],
+    realtimeGatewayRegions: Array.isArray(raw.realtimeGatewayRegions)
+      ? raw.realtimeGatewayRegions.map((r, i) =>
+          asString(r, `edgeMesh.realtimeGatewayRegions[${i}]`),
+        )
+      : [],
+    uncoveredRealtimeRegions: Array.isArray(raw.uncoveredRealtimeRegions)
+      ? raw.uncoveredRealtimeRegions.map((r, i) =>
+          asString(r, `edgeMesh.uncoveredRealtimeRegions[${i}]`),
+        )
+      : [],
     syncedTlsBundles: asNonNegativeInt(raw.syncedTlsBundles ?? 0, "edgeMesh.syncedTlsBundles"),
     syncedFrontendBundles: asNonNegativeInt(
       raw.syncedFrontendBundles ?? 0,
       "edgeMesh.syncedFrontendBundles",
+    ),
+    syncedApplicationBundles: asNonNegativeInt(
+      raw.syncedApplicationBundles ?? 0,
+      "edgeMesh.syncedApplicationBundles",
+    ),
+    edgeSecuritySyncEnabled: asBoolean(
+      raw.edgeSecuritySyncEnabled ?? false,
+      "edgeMesh.edgeSecuritySyncEnabled",
     ),
   };
 }
@@ -365,6 +420,82 @@ function parseAiGatewayClusterSummary(raw: unknown): AiGatewayClusterSummary {
     gossipChannelEnabled: asBoolean(
       raw.gossipChannelEnabled ?? false,
       "aiGatewayCluster.gossipChannelEnabled",
+    ),
+  };
+}
+
+function parseSingletonLeaseTopologySummary(raw: unknown): SingletonLeaseTopologySummary {
+  if (!isRecord(raw)) {
+    return {
+      activeLeases: 0,
+      maintenanceLeaderNodeId: null,
+      reconcilerLeaderNodeId: null,
+      activeAcmeOrderLeases: 0,
+      leases: [],
+    };
+  }
+  return {
+    activeLeases: asNonNegativeInt(raw.activeLeases ?? 0, "singletonLeases.activeLeases"),
+    maintenanceLeaderNodeId: asNullableString(
+      raw.maintenanceLeaderNodeId,
+      "singletonLeases.maintenanceLeaderNodeId",
+    ),
+    reconcilerLeaderNodeId: asNullableString(
+      raw.reconcilerLeaderNodeId,
+      "singletonLeases.reconcilerLeaderNodeId",
+    ),
+    activeAcmeOrderLeases: asNonNegativeInt(
+      raw.activeAcmeOrderLeases ?? 0,
+      "singletonLeases.activeAcmeOrderLeases",
+    ),
+    leases: Array.isArray(raw.leases)
+      ? raw.leases.map((entry, idx) => {
+          if (!isRecord(entry)) throw new Error(`Invalid singletonLeases.leases[${idx}]`);
+          return {
+            leaseKey: asString(entry.leaseKey, `singletonLeases.leases[${idx}].leaseKey`),
+            holderNodeId: asString(
+              entry.holderNodeId,
+              `singletonLeases.leases[${idx}].holderNodeId`,
+            ),
+            holderRole: asString(entry.holderRole, `singletonLeases.leases[${idx}].holderRole`),
+            holderRegion: asNullableString(
+              entry.holderRegion,
+              `singletonLeases.leases[${idx}].holderRegion`,
+            ),
+            fencingEpoch: asNonNegativeInt(
+              entry.fencingEpoch,
+              `singletonLeases.leases[${idx}].fencingEpoch`,
+            ),
+            expiresAtMs: asNonNegativeInt(
+              entry.expiresAtMs,
+              `singletonLeases.leases[${idx}].expiresAtMs`,
+            ),
+            remainingMs: asNonNegativeInt(
+              entry.remainingMs,
+              `singletonLeases.leases[${idx}].remainingMs`,
+            ),
+            expired: asBoolean(entry.expired, `singletonLeases.leases[${idx}].expired`),
+          };
+        })
+      : [],
+  };
+}
+
+function parseJitWakeClusterSummary(raw: unknown): JitWakeClusterSummary {
+  if (!isRecord(raw)) {
+    return {
+      activeJitGateways: 0,
+      singleflightChannelEnabled: false,
+    };
+  }
+  return {
+    activeJitGateways: asNonNegativeInt(
+      raw.activeJitGateways ?? 0,
+      "jitWakeCluster.activeJitGateways",
+    ),
+    singleflightChannelEnabled: asBoolean(
+      raw.singleflightChannelEnabled ?? false,
+      "jitWakeCluster.singleflightChannelEnabled",
     ),
   };
 }
@@ -395,6 +526,10 @@ export function parsePlatformClusterDrainReceipt(value: unknown): PlatformCluste
     executedAt: asString(value.executedAt, "executedAt"),
     nodeId: asNullableString(value.nodeId, "nodeId"),
     releasedTenants: asStringArray(value.releasedTenants, "releasedTenants"),
+    releasedSingletonLeases:
+      value.releasedSingletonLeases !== undefined
+        ? asStringArray(value.releasedSingletonLeases, "releasedSingletonLeases")
+        : [],
     notifiedPeers: asNonNegativeInt(value.notifiedPeers, "notifiedPeers"),
   };
 }
@@ -458,13 +593,25 @@ export function evaluateEdgeMeshTone(
   if (
     edgeMesh.activeEdgeNodes === 0 &&
     edgeMesh.syncedTlsBundles === 0 &&
-    edgeMesh.syncedFrontendBundles === 0
+    edgeMesh.syncedFrontendBundles === 0 &&
+    edgeMesh.syncedApplicationBundles === 0
   ) {
     return "neutral";
   }
-  if (edgeMesh.uncoveredGatewayRegions.length > 0) {
+  if (
+    edgeMesh.uncoveredGatewayRegions.length > 0 ||
+    edgeMesh.uncoveredRealtimeRegions.length > 0
+  ) {
     return "warning";
   }
+  return "positive";
+}
+
+export function evaluateSingletonLeasesTone(
+  singletonLeases: SingletonLeaseTopologySummary,
+): "positive" | "warning" | "neutral" {
+  if (singletonLeases.leases.length === 0) return "neutral";
+  if (singletonLeases.leases.some((l) => l.expired)) return "warning";
   return "positive";
 }
 
@@ -506,12 +653,13 @@ export async function triggerPlatformClusterGc(
 }
 
 export async function drainPlatformClusterNode(
-  body: { nodeId?: string; tenantId?: string },
+  body: { nodeId?: string; tenantId?: string; leaseKey?: string },
   request: ClusterRequestFn,
 ): Promise<PlatformClusterDrainReceipt> {
   const payloadBody: Record<string, string> = {};
   if (body.nodeId?.trim()) payloadBody.nodeId = body.nodeId.trim();
   if (body.tenantId?.trim()) payloadBody.tenantId = body.tenantId.trim();
+  if (body.leaseKey?.trim()) payloadBody.leaseKey = body.leaseKey.trim();
   return requestValidatedJson(
     "/v1/platform/cluster/drain",
     request,

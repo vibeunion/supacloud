@@ -5,6 +5,7 @@ import {
   evaluateEdgeMeshTone,
   evaluateRegionalReplicaTone,
   evaluateReplicaLagTone,
+  evaluateSingletonLeasesTone,
   evaluateTaskAffinityTone,
   formatClusterBytes,
   loadPlatformClusterTopology,
@@ -55,6 +56,9 @@ describe("platform-cluster contract & helpers", () => {
     expect(topology.edgeMesh.syncedTlsBundles).toBe(0);
     expect(topology.aiGatewayCluster.syncedDataGateways).toBe(0);
     expect(topology.aiGatewayCluster.gossipChannelEnabled).toBe(false);
+    expect(topology.singletonLeases.activeLeases).toBe(0);
+    expect(topology.jitWakeCluster.singleflightChannelEnabled).toBe(false);
+    expect(evaluateSingletonLeasesTone(topology.singletonLeases)).toBe("neutral");
     expect(evaluateEdgeMeshTone(topology.edgeMesh)).toBe("neutral");
     expect(evaluateTaskAffinityTone(topology.taskAffinity)).toBe("positive");
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("positive");
@@ -160,12 +164,38 @@ describe("platform-cluster contract & helpers", () => {
             edgeRegions: ["ap-northeast-1"],
             dataGatewayRegions: ["ap-northeast-1", "ap-southeast-1"],
             uncoveredGatewayRegions: ["ap-southeast-1"],
+            realtimeGatewayRegions: ["ap-northeast-1"],
+            uncoveredRealtimeRegions: [],
             syncedTlsBundles: 4,
             syncedFrontendBundles: 6,
+            syncedApplicationBundles: 2,
+            edgeSecuritySyncEnabled: true,
           },
           aiGatewayCluster: {
             syncedDataGateways: 3,
             gossipChannelEnabled: true,
+          },
+          singletonLeases: {
+            activeLeases: 2,
+            maintenanceLeaderNodeId: "opsd-1",
+            reconcilerLeaderNodeId: "opsd-1",
+            activeAcmeOrderLeases: 0,
+            leases: [
+              {
+                leaseKey: "opsd:platform-maintenance",
+                holderNodeId: "opsd-1",
+                holderRole: "opsd",
+                holderRegion: "ap-northeast-1",
+                fencingEpoch: 3,
+                expiresAtMs: 1_798_754_730_000,
+                remainingMs: 28_800,
+                expired: false,
+              },
+            ],
+          },
+          jitWakeCluster: {
+            activeJitGateways: 2,
+            singleflightChannelEnabled: true,
           },
         });
       }
@@ -187,6 +217,7 @@ describe("platform-cluster contract & helpers", () => {
           executedAt: "2026-12-30T22:05:10Z",
           nodeId: "rt-1",
           releasedTenants: ["proj_alpha"],
+          releasedSingletonLeases: ["opsd:platform-maintenance"],
           notifiedPeers: 2,
         });
       }
@@ -223,8 +254,15 @@ describe("platform-cluster contract & helpers", () => {
         uncoveredGatewayRegions: [],
       }),
     ).toBe("positive");
+    expect(topology.edgeMesh.syncedApplicationBundles).toBe(2);
+    expect(topology.edgeMesh.edgeSecuritySyncEnabled).toBe(true);
     expect(topology.aiGatewayCluster.syncedDataGateways).toBe(3);
     expect(topology.aiGatewayCluster.gossipChannelEnabled).toBe(true);
+    expect(topology.singletonLeases.activeLeases).toBe(2);
+    expect(topology.singletonLeases.maintenanceLeaderNodeId).toBe("opsd-1");
+    expect(evaluateSingletonLeasesTone(topology.singletonLeases)).toBe("positive");
+    expect(topology.jitWakeCluster.activeJitGateways).toBe(2);
+    expect(topology.jitWakeCluster.singleflightChannelEnabled).toBe(true);
     expect(topology.cas.unreferencedArtifacts).toBe(3);
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("warning");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("positive");
@@ -238,6 +276,7 @@ describe("platform-cluster contract & helpers", () => {
       mockRequest,
     );
     expect(drainReceipt.releasedTenants).toEqual(["proj_alpha"]);
+    expect(drainReceipt.releasedSingletonLeases).toEqual(["opsd:platform-maintenance"]);
     expect(drainReceipt.notifiedPeers).toBe(2);
 
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
