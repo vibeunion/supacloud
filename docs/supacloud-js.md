@@ -74,3 +74,25 @@ When backend controllers pair `@Get("/orders", { tags: ["orders:list"] })` with 
 
 - **Deterministic Cache & Realtime Invalidation (`@supacloud/query` + `@supacloud/app-svelte`)**: Executing `approveOrder` automatically invalidates all active `"orders:list"` TanStack Query keys; models annotated with `@@meta("supacloud:realtime", "full")` dispatch topic invalidations over the shared Realtime socket while mounted.
 - **Zero-`any` SVAdmin (`@svadmin/core`) Resource Mounting**: `generated/ui-catalog.ts` projects ZModel `/// @ui.label`, `/// @ui.badge`, `/// @ui.i18n`, PII masking rules (`/// @pii.*`), and valid FSM next-state transitions (`generated/fsm.ts`) directly into typed SVAdmin `DataProvider` and `<AutoTable>` descriptors over Postrust reads and `@Command` writes.
+
+## 5. Built-in `pgvector` Helpers (Postrust REST & GraphQL)
+
+Tenant databases and `supacloud-standalone` enable `pgvector` (`vector`) by default when available in PostgreSQL. Postrust serves vector reads, writes, and similarity search RPCs over standard `supacloud.supabase` calls, while `@supacloud/js` exports zero-dependency codec helpers (`PgVectorInput`, `formatPgVector`, `toPgVectorArray`, `parsePgVector`, `parsePgVectorFloat32`):
+
+```ts
+import { formatPgVector, parsePgVectorFloat32, toPgVectorArray } from "@supacloud/js";
+
+// Insert or query with validated finite vectors (accepts number[], Float32Array, Float64Array, or "[...]")
+await supacloud.supabase.from("documents").insert({
+  title: "Vector search",
+  embedding: toPgVectorArray(new Float32Array([0.1, 0.2, 0.3]), 3),
+});
+
+const { data } = await supacloud.supabase.rpc("search_similar", {
+  query_embedding: formatPgVector([0.1, 0.2, 0.3], 3),
+  match_count: 5,
+});
+
+// Postrust returns pgvector columns as text literals ("[0.1,0.2,0.3]")
+const vector = parsePgVectorFloat32(data[0].embedding, 3);
+```

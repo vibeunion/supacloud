@@ -96,6 +96,16 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgmq_public TO anon, authenticated, ser
 -- supacloud:sql-module:pgmq-public:end
 "#;
 
+pub const VECTOR_EXTENSION_SQL: &str = r#"
+DO $vector_extension$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+    EXECUTE 'CREATE EXTENSION IF NOT EXISTS vector';
+  END IF;
+END
+$vector_extension$;
+"#;
+
 #[derive(Debug, Clone)]
 pub struct PostgresConnectionConfig {
     pub user: String,
@@ -490,7 +500,8 @@ CREATE INDEX IF NOT EXISTS one_time_tokens_token_hash_hash_idx ON auth.one_time_
 CREATE INDEX IF NOT EXISTS one_time_tokens_relates_to_hash_idx ON auth.one_time_tokens USING hash (relates_to);
 CREATE UNIQUE INDEX IF NOT EXISTS one_time_tokens_user_id_token_type_key ON auth.one_time_tokens (user_id, token_type);
 
-{PGMQ_PUBLIC_SQL}"#
+{PGMQ_PUBLIC_SQL}
+{VECTOR_EXTENSION_SQL}"#
     )
 }
 
@@ -770,5 +781,12 @@ mod tests {
         assert!(sql.contains("Dependent legacy user sessions are disabled while SupAuth is active"));
         assert!(sql.contains("third-party JWT claims rejected"));
         assert!(sql.contains("$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;"));
+    }
+
+    #[test]
+    fn one_time_tokens_sql_enables_pgvector_when_available() {
+        let sql = render_one_time_tokens_sql();
+        assert!(sql.contains("pg_available_extensions WHERE name = 'vector'"));
+        assert!(sql.contains("CREATE EXTENSION IF NOT EXISTS vector"));
     }
 }

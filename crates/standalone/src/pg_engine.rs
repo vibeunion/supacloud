@@ -59,6 +59,16 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 CREATE SCHEMA IF NOT EXISTS extensions;
 GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+DO $vector_boot$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+    BEGIN
+      CREATE EXTENSION IF NOT EXISTS vector;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END IF;
+END $vector_boot$;
 
 CREATE SCHEMA IF NOT EXISTS _supacloud;
 CREATE TABLE IF NOT EXISTS _supacloud.schema_migrations (
@@ -1149,7 +1159,7 @@ pub async fn generate_typescript_database_types(
         .await
         .map_err(|e| e.to_string())?;
 
-    type TsColumnSpec = (String, String, bool, bool);
+    type TsColumnSpec = (String, String, String, bool, bool);
     let mut tables_by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> =
         BTreeMap::new();
     let mut views_by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> =
@@ -1166,7 +1176,8 @@ pub async fn generate_typescript_database_types(
         let udt: String = r.get(4);
         let is_nullable: bool = r.get(5);
         let has_default: bool = r.get(6);
-        let ts_ty = pg_udt_to_ts_with_enums(&udt_schema, &udt, &enums_by_schema);
+        let row_ts_ty = pg_udt_to_ts_with_enums(&udt_schema, &udt, &enums_by_schema, false);
+        let write_ts_ty = pg_udt_to_ts_with_enums(&udt_schema, &udt, &enums_by_schema, true);
         let is_view = view_rels.contains_key(&(schema.clone(), rel.clone()));
         let target = if is_view {
             &mut views_by_schema
@@ -1178,7 +1189,7 @@ pub async fn generate_typescript_database_types(
             .or_default()
             .entry(rel)
             .or_default()
-            .push((col, ts_ty, is_nullable, has_default));
+            .push((col, row_ts_ty, write_ts_ty, is_nullable, has_default));
     }
 
     // 4. Introspect user-defined SQL/PLpgSQL RPC functions (excluding extension-owned & trigger funcs)
@@ -1246,7 +1257,7 @@ pub async fn generate_typescript_database_types(
         } else if ret_udt == "record" {
             "Record<string, unknown>".to_owned()
         } else {
-            pg_udt_to_ts_with_enums(&ret_schema, &ret_udt, &enums_by_schema)
+            pg_udt_to_ts_with_enums(&ret_schema, &ret_udt, &enums_by_schema, false)
         };
         if ret_set && ret_udt != "void" {
             ret_ts = format!("({ret_ts})[]");
@@ -1275,23 +1286,25 @@ pub async fn generate_typescript_database_types(
             for (table, cols) in tables {
                 let t_key = ts_prop_key(table);
                 out.push_str(&format!("      {t_key}: {{\n        Row: {{\n"));
-                for (c, ts_ty, nullable, _) in cols {
+                for (c, row_ts_ty, _, nullable, _) in cols {
                     let c_key = ts_prop_key(c);
                     let null_union = if *nullable { " | null" } else { "" };
-                    out.push_str(&format!("          {c_key}: {ts_ty}{null_union};\n"));
+                    out.push_str(&format!("          {c_key}: {row_ts_ty}{null_union};\n"));
                 }
                 out.push_str("        };\n        Insert: {\n");
-                for (c, ts_ty, nullable, has_def) in cols {
+                for (c, _, write_ts_ty, nullable, has_def) in cols {
                     let c_key = ts_prop_key(c);
                     let opt = if *nullable || *has_def { "?" } else { "" };
                     let null_union = if *nullable { " | null" } else { "" };
-                    out.push_str(&format!("          {c_key}{opt}: {ts_ty}{null_union};\n"));
+                    out.push_str(&format!(
+                        "          {c_key}{opt}: {write_ts_ty}{null_union};\n"
+                    ));
                 }
                 out.push_str("        };\n        Update: {\n");
-                for (c, ts_ty, nullable, _) in cols {
+                for (c, _, write_ts_ty, nullable, _) in cols {
                     let c_key = ts_prop_key(c);
                     let null_union = if *nullable { " | null" } else { "" };
-                    out.push_str(&format!("          {c_key}?: {ts_ty}{null_union};\n"));
+                    out.push_str(&format!("          {c_key}?: {write_ts_ty}{null_union};\n"));
                 }
                 out.push_str("        };\n      };\n");
             }
@@ -1308,10 +1321,10 @@ pub async fn generate_typescript_database_types(
             for (view, cols) in views {
                 let v_key = ts_prop_key(view);
                 out.push_str(&format!("      {v_key}: {{\n        Row: {{\n"));
-                for (c, ts_ty, nullable, _) in cols {
+                for (c, row_ts_ty, _, nullable, _) in cols {
                     let c_key = ts_prop_key(c);
                     let null_union = if *nullable { " | null" } else { "" };
-                    out.push_str(&format!("          {c_key}: {ts_ty}{null_union};\n"));
+                    out.push_str(&format!("          {c_key}: {row_ts_ty}{null_union};\n"));
                 }
                 out.push_str("        };\n      };\n");
             }
@@ -1393,11 +1406,12 @@ fn pg_udt_to_ts_with_enums(
     udt_schema: &str,
     udt: &str,
     enums_by_schema: &BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    allow_vector_array_input: bool,
 ) -> String {
     if let Some(elem) = udt.strip_prefix('_') {
         return format!(
             "({})[]",
-            pg_udt_to_ts_with_enums(udt_schema, elem, enums_by_schema)
+            pg_udt_to_ts_with_enums(udt_schema, elem, enums_by_schema, allow_vector_array_input)
         );
     }
     if enums_by_schema
@@ -1409,7 +1423,7 @@ fn pg_udt_to_ts_with_enums(
         let e_lit = serde_json::to_string(udt).unwrap_or_else(|_| format!("\"{udt}\""));
         return format!("Database[{s_lit}][\"Enums\"][{e_lit}]");
     }
-    pg_udt_to_ts(udt)
+    pg_udt_to_ts_for_mode(udt, allow_vector_array_input)
 }
 
 fn pg_formatted_type_to_ts(
@@ -1447,16 +1461,30 @@ fn pg_formatted_type_to_ts(
             }
         }
         _ => {
-            let (sch, typ) = match trimmed.split_once('.') {
+            let (sch, typ_raw) = match trimmed.rsplit_once('.') {
                 Some((s, t)) => (s.trim_matches('"'), t.trim_matches('"')),
                 None => (default_schema, trimmed.trim_matches('"')),
             };
+            let typ_base = typ_raw
+                .split('(')
+                .next()
+                .unwrap_or(typ_raw)
+                .trim()
+                .trim_matches('"');
+            let typ_lower = typ_base.to_ascii_lowercase();
+            if matches!(typ_lower.as_str(), "vector" | "halfvec") {
+                return "number[] | string".to_owned();
+            }
+            if typ_lower == "sparsevec" {
+                return "string".to_owned();
+            }
             if enums_by_schema
                 .get(sch)
-                .is_some_and(|m| m.contains_key(typ))
+                .is_some_and(|m| m.contains_key(typ_base))
             {
                 let s_lit = serde_json::to_string(sch).unwrap_or_else(|_| format!("\"{sch}\""));
-                let e_lit = serde_json::to_string(typ).unwrap_or_else(|_| format!("\"{typ}\""));
+                let e_lit =
+                    serde_json::to_string(typ_base).unwrap_or_else(|_| format!("\"{typ_base}\""));
                 format!("Database[{s_lit}][\"Enums\"][{e_lit}]")
             } else {
                 "string".to_owned()
@@ -1465,16 +1493,26 @@ fn pg_formatted_type_to_ts(
     }
 }
 
-fn pg_udt_to_ts(udt: &str) -> String {
+fn pg_udt_to_ts_for_mode(udt: &str, allow_vector_array_input: bool) -> String {
     if let Some(elem) = udt.strip_prefix('_') {
-        return format!("({})[]", pg_udt_to_ts(elem));
+        return format!(
+            "({})[]",
+            pg_udt_to_ts_for_mode(elem, allow_vector_array_input)
+        );
     }
     match udt {
         "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => "number".to_owned(),
         "bool" => "boolean".to_owned(),
         "json" | "jsonb" => "Json".to_owned(),
+        "vector" | "halfvec" if allow_vector_array_input => "number[] | string".to_owned(),
+        "vector" | "halfvec" | "sparsevec" => "string".to_owned(),
         _ => "string".to_owned(),
     }
+}
+
+#[cfg(test)]
+fn pg_udt_to_ts(udt: &str) -> String {
+    pg_udt_to_ts_for_mode(udt, false)
 }
 
 #[cfg(test)]
@@ -1492,5 +1530,47 @@ mod tests {
         assert_eq!(ep.host, "/tmp/sc-pg-abc123");
         assert_eq!(ep.user, "postgres");
         assert_eq!(ep.dbname, "postgres");
+    }
+
+    #[test]
+    fn maps_pgvector_types_separately_for_row_outputs_and_write_or_rpc_inputs() {
+        let enums = BTreeMap::new();
+        assert_eq!(pg_udt_to_ts("vector"), "string");
+        assert_eq!(pg_udt_to_ts_for_mode("vector", false), "string");
+        assert_eq!(pg_udt_to_ts_for_mode("vector", true), "number[] | string");
+        assert_eq!(pg_udt_to_ts_for_mode("halfvec", false), "string");
+        assert_eq!(pg_udt_to_ts_for_mode("halfvec", true), "number[] | string");
+        assert_eq!(pg_udt_to_ts_for_mode("sparsevec", true), "string");
+        assert_eq!(pg_udt_to_ts_for_mode("_vector", false), "(string)[]");
+        assert_eq!(
+            pg_udt_to_ts_for_mode("_vector", true),
+            "(number[] | string)[]"
+        );
+        assert_eq!(
+            pg_formatted_type_to_ts("vector(1536)", "public", &enums),
+            "number[] | string"
+        );
+        assert_eq!(
+            pg_formatted_type_to_ts("extensions.vector(384)", "public", &enums),
+            "number[] | string"
+        );
+        assert_eq!(
+            pg_formatted_type_to_ts("\"extensions\".\"halfvec(768)\"", "public", &enums),
+            "number[] | string"
+        );
+        assert_eq!(
+            pg_formatted_type_to_ts("sparsevec(1024)", "public", &enums),
+            "string"
+        );
+        assert_eq!(
+            pg_formatted_type_to_ts("vector[]", "public", &enums),
+            "(number[] | string)[]"
+        );
+    }
+
+    #[test]
+    fn bootstrap_sql_enables_pgvector_when_available() {
+        assert!(CORE_BOOTSTRAP_SQL.contains("pg_available_extensions WHERE name = 'vector'"));
+        assert!(CORE_BOOTSTRAP_SQL.contains("CREATE EXTENSION IF NOT EXISTS vector;"));
     }
 }
