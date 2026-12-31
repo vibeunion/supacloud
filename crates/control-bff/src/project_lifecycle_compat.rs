@@ -13,8 +13,36 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+use supacloud_contracts::normalize_custom_hostname;
 use uuid::Uuid;
+
+static CUSTOM_HOSTNAME_LOCKS: LazyLock<
+    std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+const LIFECYCLE_ONLY_CONFIG_KEYS: &[&str] = &[
+    "custom_hostname",
+    "custom_hostname_verified",
+    "custom_hostname_verified_for",
+];
+
+async fn custom_hostname_project_guard(project_ref: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut locks = CUSTOM_HOSTNAME_LOCKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            locks
+                .entry(project_ref.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    };
+    lock.lock_owned().await
+}
 
 fn project_base_domain() -> String {
     std::env::var("SUPACLOUD_BASE_DOMAIN")
@@ -222,7 +250,9 @@ pub(crate) async fn save_project_config_patch(
     let mut current = load_project_config_json(state, project_ref).await;
     if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
         for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
+            if !LIFECYCLE_ONLY_CONFIG_KEYS.contains(&k.as_str()) {
+                dst.insert(k.clone(), v.clone());
+            }
         }
     }
     if let Some(pool) = state.meta_pool.as_ref() {
@@ -621,6 +651,246 @@ pub async fn put_project_pooling_state(
     get_project_pooling_state(State(state), Path(project_ref), Method::GET, uri, headers).await
 }
 
+async fn load_project_config_for_mutation(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<Value, String> {
+    if let Some(pool) = state.meta_pool.as_ref() {
+        let client = pool
+            .inner()
+            .get()
+            .await
+            .map_err(|err| format!("meta database unavailable: {err}"))?;
+        let row = client
+            .query_opt(
+                "SELECT COALESCE(config, '{}'::jsonb) FROM public.projects WHERE ref = $1 AND deleted_at IS NULL LIMIT 1",
+                &[&project_ref],
+            )
+            .await
+            .map_err(|err| format!("project config read failed: {err}"))?
+            .ok_or_else(|| format!("project {project_ref} not found"))?;
+        return Ok(row.get::<_, Value>(0));
+    }
+    Ok(state
+        .mem
+        .lock()
+        .project_runtime_materials
+        .get(project_ref)
+        .map(|material| material.config.clone())
+        .unwrap_or_else(|| json!({})))
+}
+
+/// Persist a project config patch and only then update the in-memory mirror.
+///
+/// When `expected_custom_hostname` is provided the write is a compare-and-set:
+/// the row is only updated if the currently stored `custom_hostname` still
+/// equals the expected value. This prevents a failed request's compensation
+/// from overwriting a newer concurrent hostname change.
+async fn persist_project_config_patch(
+    state: &ControlBffState,
+    project_ref: &str,
+    patch: &Value,
+    expected_custom_hostname: Option<&Value>,
+) -> Result<Value, String> {
+    if !patch.is_object() {
+        return Err("project config patch must be a JSON object".to_owned());
+    }
+    if let Some(pool) = state.meta_pool.as_ref() {
+        let client = pool
+            .inner()
+            .get()
+            .await
+            .map_err(|err| format!("meta database unavailable: {err}"))?;
+        let row = match expected_custom_hostname {
+            Some(expected) => client
+                .query_opt(
+                    "UPDATE public.projects
+                     SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb,
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL
+                       AND COALESCE(config->'custom_hostname', 'null'::jsonb) = $3
+                     RETURNING config",
+                    &[&project_ref, &patch, expected],
+                )
+                .await
+                .map_err(|err| format!("project config update failed: {err}"))?,
+            None => client
+                .query_opt(
+                    "UPDATE public.projects
+                     SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb,
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL
+                     RETURNING config",
+                    &[&project_ref, &patch],
+                )
+                .await
+                .map_err(|err| format!("project config update failed: {err}"))?,
+        };
+        let Some(row) = row else {
+            return Err(format!(
+                "project {project_ref} was not updated: missing, deleted, or changed concurrently"
+            ));
+        };
+        let current: Value = row.get(0);
+        let mut mem = state.mem.lock();
+        let rec = mem
+            .project_runtime_materials
+            .entry(project_ref.to_owned())
+            .or_default();
+        rec.config = current.clone();
+        drop(mem);
+        return Ok(current);
+    }
+
+    let mut current = load_project_config_for_mutation(state, project_ref).await?;
+    if let Some(expected) = expected_custom_hostname {
+        let current_custom = current
+            .get("custom_hostname")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if &current_custom != expected {
+            return Err(format!(
+                "custom hostname for project {project_ref} changed concurrently"
+            ));
+        }
+    }
+    if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let mut mem = state.mem.lock();
+    let rec = mem
+        .project_runtime_materials
+        .entry(project_ref.to_owned())
+        .or_default();
+    rec.config = current.clone();
+    drop(mem);
+    Ok(current)
+}
+
+fn dns_ips_supported_by_platform(target: &BTreeSet<IpAddr>, platform: &BTreeSet<IpAddr>) -> bool {
+    !target.is_empty() && !platform.is_empty() && target.is_subset(platform)
+}
+
+async fn resolve_host_ips(hostname: &str) -> BTreeSet<IpAddr> {
+    let lookup = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((hostname, 443)),
+    )
+    .await;
+    let Ok(Ok(addrs)) = lookup else {
+        return BTreeSet::new();
+    };
+    addrs.map(|addr| addr.ip()).collect()
+}
+
+async fn custom_hostname_resolves_to_platform(hostname: &str) -> bool {
+    let target_ips = resolve_host_ips(hostname).await;
+    if target_ips.is_empty() {
+        return false;
+    }
+    let base = project_base_domain();
+    if base == "localhost" || base.ends_with(".localhost") {
+        return false;
+    }
+    let mut platform_ips = BTreeSet::new();
+    for candidate in [base.clone(), format!("api.{base}")] {
+        platform_ips.extend(resolve_host_ips(&candidate).await);
+    }
+    dns_ips_supported_by_platform(&target_ips, &platform_ips)
+}
+
+async fn commit_custom_hostname_change(
+    state: &ControlBffState,
+    project_ref: &str,
+    next_hostname: Option<&str>,
+) -> Result<Value, Response> {
+    let _guard = custom_hostname_project_guard(project_ref).await;
+    let config = load_project_config_for_mutation(state, project_ref)
+        .await
+        .map_err(|message| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CUSTOM_HOSTNAME_PERSIST_FAILED",
+                message,
+            )
+        })?;
+    let previous = config
+        .get("custom_hostname")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let previous_verified_for = config
+        .get("custom_hostname_verified_for")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let next = next_hostname
+        .map(|hostname| Value::String(hostname.to_owned()))
+        .unwrap_or(Value::Null);
+    persist_project_config_patch(
+        state,
+        project_ref,
+        &json!({
+            "custom_hostname": next,
+            "custom_hostname_verified": Value::Null,
+            "custom_hostname_verified_for": Value::Null,
+        }),
+        None,
+    )
+    .await
+    .map_err(|message| {
+        json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CUSTOM_HOSTNAME_PERSIST_FAILED",
+            message,
+        )
+    })?;
+    match crate::project_gateway::gateway_reconcile(state, project_ref).await {
+        Ok(receipt) => Ok(receipt),
+        Err((status, message)) => {
+            let restore_patch = json!({
+                "custom_hostname": previous,
+                "custom_hostname_verified": Value::Null,
+                "custom_hostname_verified_for": previous_verified_for,
+            });
+            let (rollback_failed, rollback_detail) =
+                match persist_project_config_patch(state, project_ref, &restore_patch, Some(&next))
+                    .await
+                {
+                    Ok(_) => {
+                        match crate::project_gateway::gateway_reconcile(state, project_ref).await {
+                            Ok(_) => (false, None),
+                            Err((_, rollback_err)) => (
+                                true,
+                                Some(format!("rollback reconcile failed: {rollback_err}")),
+                            ),
+                        }
+                    }
+                    Err(rollback_err) => (
+                        true,
+                        Some(format!("rollback persistence failed: {rollback_err}")),
+                    ),
+                };
+            let mut message = message;
+            if let Some(detail) = rollback_detail {
+                message = format!("{message}; {detail}");
+            }
+            let final_status = if rollback_failed {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else if status.is_client_error() || status.is_server_error() {
+                status
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Err(json_error(
+                final_status,
+                "CUSTOM_HOSTNAME_GATEWAY_RECONCILE_FAILED",
+                message,
+            ))
+        }
+    }
+}
+
 pub async fn get_custom_hostname(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -634,10 +904,25 @@ pub async fn get_custom_hostname(
     }
     let cfg = load_project_config_json(&state, &project_ref).await;
     let hostname = cfg.get("custom_hostname").and_then(Value::as_str);
+    let verified = hostname
+        .and_then(normalize_custom_hostname)
+        .zip(
+            cfg.get("custom_hostname_verified_for")
+                .and_then(Value::as_str)
+                .and_then(normalize_custom_hostname),
+        )
+        .is_some_and(|(current, verified_for)| current == verified_for);
     Json(json!({
         "project_ref": project_ref,
         "custom_hostname": hostname,
-        "status": if hostname.is_some() { "pending_verification" } else { "unconfigured" },
+        "verified": verified,
+        "status": if hostname.is_none() {
+            "unconfigured"
+        } else if verified {
+            "verified"
+        } else {
+            "pending_verification"
+        },
     }))
     .into_response()
 }
@@ -660,24 +945,25 @@ pub async fn post_custom_hostname(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if hostname.is_empty() {
+    let Some(hostname) = normalize_custom_hostname(hostname) else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",
-            "custom_hostname is required",
+            "custom_hostname must be a valid hostname",
         );
-    }
-    let _ = save_project_config_patch(
-        &state,
-        &project_ref,
-        &json!({ "custom_hostname": hostname }),
-    )
-    .await;
+    };
+    let gateway = match commit_custom_hostname_change(&state, &project_ref, Some(&hostname)).await {
+        Ok(gateway) => gateway,
+        Err(resp) => return resp,
+    };
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
         "custom_hostname": hostname,
+        "verified": false,
         "status": "pending_verification",
+        "pingap_reconciled": true,
+        "gateway": gateway,
     }))
     .into_response()
 }
@@ -693,14 +979,18 @@ pub async fn delete_custom_hostname(
     {
         return resp;
     }
-    let _ = save_project_config_patch(
-        &state,
-        &project_ref,
-        &json!({ "custom_hostname": Value::Null }),
-    )
-    .await;
-    Json(json!({ "ok": true, "project_ref": project_ref, "custom_hostname": Value::Null }))
-        .into_response()
+    let gateway = match commit_custom_hostname_change(&state, &project_ref, None).await {
+        Ok(gateway) => gateway,
+        Err(resp) => return resp,
+    };
+    Json(json!({
+        "ok": true,
+        "project_ref": project_ref,
+        "custom_hostname": Value::Null,
+        "pingap_reconciled": true,
+        "gateway": gateway,
+    }))
+    .into_response()
 }
 
 pub async fn post_custom_hostname_verify(
@@ -714,14 +1004,91 @@ pub async fn post_custom_hostname_verify(
     {
         return resp;
     }
-    let cfg = load_project_config_json(&state, &project_ref).await;
-    let hostname = cfg.get("custom_hostname").and_then(Value::as_str);
+    let cfg = match load_project_config_for_mutation(&state, &project_ref).await {
+        Ok(cfg) => cfg,
+        Err(message) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CUSTOM_HOSTNAME_PERSIST_FAILED",
+                message,
+            );
+        }
+    };
+    let stored_hostname = cfg.get("custom_hostname").cloned().unwrap_or(Value::Null);
+    let Some(stored_raw) = stored_hostname.as_str() else {
+        return Json(json!({
+            "ok": false,
+            "project_ref": project_ref,
+            "custom_hostname": Value::Null,
+            "verified": false,
+            "status": "unconfigured",
+        }))
+        .into_response();
+    };
+    let Some(normalized) = normalize_custom_hostname(stored_raw) else {
+        return Json(json!({
+            "ok": false,
+            "project_ref": project_ref,
+            "custom_hostname": stored_hostname,
+            "verified": false,
+            "status": "unconfigured",
+        }))
+        .into_response();
+    };
+    let resolved = custom_hostname_resolves_to_platform(&normalized).await;
+    let _guard = custom_hostname_project_guard(&project_ref).await;
+    let expected = Value::String(stored_raw.to_owned());
+    if !resolved {
+        if let Err(message) = persist_project_config_patch(
+            &state,
+            &project_ref,
+            &json!({
+                "custom_hostname_verified": Value::Null,
+                "custom_hostname_verified_for": Value::Null,
+            }),
+            Some(&expected),
+        )
+        .await
+        {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CUSTOM_HOSTNAME_PERSIST_FAILED",
+                message,
+            );
+        }
+        return Json(json!({
+            "ok": true,
+            "project_ref": project_ref,
+            "custom_hostname": normalized,
+            "verified": false,
+            "status": "pending_dns",
+        }))
+        .into_response();
+    }
+    if let Err(message) = persist_project_config_patch(
+        &state,
+        &project_ref,
+        &json!({
+            "custom_hostname": normalized,
+            "custom_hostname_verified": Value::Null,
+            "custom_hostname_verified_for": normalized,
+        }),
+        Some(&expected),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CUSTOM_HOSTNAME_PERSIST_FAILED",
+            message,
+        );
+    }
     Json(json!({
-        "ok": hostname.is_some(),
+        "ok": true,
         "project_ref": project_ref,
-        "custom_hostname": hostname,
-        "verified": false,
-        "status": if hostname.is_some() { "pending_dns" } else { "unconfigured" },
+        "custom_hostname": normalized,
+        "verified": true,
+        "status": "verified",
     }))
     .into_response()
 }
@@ -1003,4 +1370,248 @@ pub async fn get_workspace_approval(
         "APPROVAL_NOT_FOUND",
         format!("Workspace approval '{approval_id}' not found"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::State as AxumState;
+    use axum::routing::post;
+    use parking_lot::Mutex;
+    use supacloud_meta_db::{
+        ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+
+    type Captured = Arc<Mutex<Vec<Value>>>;
+
+    async fn mock_reconcile(
+        AxumState((captured, fail)): AxumState<(Captured, bool)>,
+        Json(body): Json<Value>,
+    ) -> Response {
+        captured.lock().push(body);
+        if fail {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "ok": false, "error": "pingap unavailable" })),
+            )
+                .into_response();
+        }
+        Json(json!({ "ok": true, "config_hash": "reconcile-hash" })).into_response()
+    }
+
+    async fn gateway_admin(fail: bool) -> (String, Captured, tokio::task::JoinHandle<()>) {
+        let captured: Captured = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route("/api/v1/reconcile", post(mock_reconcile))
+            .with_state((Arc::clone(&captured), fail));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock pingap admin");
+        let addr = listener.local_addr().expect("mock pingap addr");
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured, handle)
+    }
+
+    fn control_bff_state(gateway_admin_url: &str) -> Arc<ControlBffState> {
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::new()),
+                "0123456789abcdef0123456789abcdef",
+                "edge-runtime",
+                "http://127.0.0.1:9091",
+                "http://127.0.0.1:9092",
+            )
+            .with_gateway_admin_url(gateway_admin_url),
+        );
+        state
+            .mem
+            .lock()
+            .project_runtime_materials
+            .entry("demo".to_owned())
+            .or_default()
+            .config = json!({});
+        state
+    }
+
+    fn admin_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer master-token"),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn custom_hostname_reconciles_pingap_and_rolls_back_on_failure() {
+        let (gateway_url, captured, handle) = gateway_admin(false).await;
+        let state = control_bff_state(&gateway_url);
+        let method = Method::POST;
+        let uri: Uri = "/v1/projects/demo/custom-hostname"
+            .parse()
+            .expect("custom-hostname uri");
+        let resp = post_custom_hostname(
+            State(Arc::clone(&state)),
+            Path("demo".to_owned()),
+            method.clone(),
+            uri.clone(),
+            admin_headers(),
+            Json(json!({ "custom_hostname": "SAPI.Seagoo.Top." })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["custom_hostname"], "sapi.seagoo.top");
+        assert_eq!(body["pingap_reconciled"], true);
+        assert_eq!(body["gateway"]["config_hash"], "reconcile-hash");
+        assert_eq!(
+            load_project_config_json(&state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&json!("sapi.seagoo.top"))
+        );
+        assert_eq!(captured.lock().len(), 1);
+        assert_eq!(captured.lock()[0]["project_ref"], "demo");
+        handle.abort();
+
+        let (fail_url, fail_captured, fail_handle) = gateway_admin(true).await;
+        let fail_state = control_bff_state(&fail_url);
+        let resp = post_custom_hostname(
+            State(Arc::clone(&fail_state)),
+            Path("demo".to_owned()),
+            method,
+            uri,
+            admin_headers(),
+            Json(json!({ "custom_hostname": "new.example.test" })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            load_project_config_json(&fail_state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&Value::Null)
+        );
+        assert_eq!(fail_captured.lock().len(), 2);
+        fail_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn generic_config_patch_cannot_set_custom_hostname_or_verification() {
+        let state = control_bff_state("http://127.0.0.1:1");
+        state
+            .mem
+            .lock()
+            .project_runtime_materials
+            .get_mut("demo")
+            .expect("demo material")
+            .config = json!({
+            "custom_hostname": "sapi.seagoo.top",
+            "custom_hostname_verified_for": "sapi.seagoo.top",
+        });
+
+        let updated = save_project_config_patch(
+            &state,
+            "demo",
+            &json!({
+                "legacy_api_keys_enabled": false,
+                "custom_hostname": "forged.example.test",
+                "custom_hostname_verified": true,
+                "custom_hostname_verified_for": "forged.example.test",
+            }),
+        )
+        .await;
+        assert_eq!(updated["legacy_api_keys_enabled"], false);
+        assert_eq!(updated["custom_hostname"], "sapi.seagoo.top");
+        assert_eq!(updated["custom_hostname_verified_for"], "sapi.seagoo.top");
+        assert_eq!(
+            load_project_config_json(&state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&json!("sapi.seagoo.top"))
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_custom_hostname_rollback_does_not_overwrite_newer_value() {
+        let state = control_bff_state("http://127.0.0.1:1");
+        state
+            .mem
+            .lock()
+            .project_runtime_materials
+            .get_mut("demo")
+            .expect("demo material")
+            .config = json!({
+            "custom_hostname": "new.example.test",
+            "custom_hostname_verified_for": "new.example.test",
+        });
+
+        let err = persist_project_config_patch(
+            &state,
+            "demo",
+            &json!({
+                "custom_hostname": "old.example.test",
+                "custom_hostname_verified_for": "old.example.test",
+            }),
+            Some(&json!("failed.example.test")),
+        )
+        .await
+        .expect_err("a stale rollback must not overwrite a newer hostname");
+        assert!(err.contains("concurrently"), "{err}");
+        assert_eq!(
+            load_project_config_json(&state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&json!("new.example.test"))
+        );
+    }
+
+    #[test]
+    fn dns_ips_supported_by_platform_rejects_partial_matches() {
+        use std::net::IpAddr;
+        let one: std::collections::BTreeSet<IpAddr> =
+            ["203.0.113.10".parse().unwrap()].into_iter().collect();
+        let two: std::collections::BTreeSet<IpAddr> =
+            ["203.0.113.11".parse().unwrap()].into_iter().collect();
+        let both: std::collections::BTreeSet<IpAddr> = ["203.0.113.10", "203.0.113.11"]
+            .into_iter()
+            .map(|ip| ip.parse().unwrap())
+            .collect();
+        let empty = std::collections::BTreeSet::new();
+        assert!(dns_ips_supported_by_platform(&one, &one));
+        assert!(!dns_ips_supported_by_platform(&one, &two));
+        assert!(!dns_ips_supported_by_platform(&both, &one));
+        assert!(!dns_ips_supported_by_platform(&one, &empty));
+    }
+
+    #[test]
+    fn custom_hostname_rejects_non_hostnames() {
+        assert_eq!(
+            normalize_custom_hostname("SAPI.Seagoo.Top."),
+            Some("sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(normalize_custom_hostname("sapi"), None);
+        assert_eq!(normalize_custom_hostname("https://sapi.seagoo.top"), None);
+        assert_eq!(normalize_custom_hostname("127.0.0.1"), None);
+    }
 }

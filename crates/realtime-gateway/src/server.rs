@@ -382,34 +382,50 @@ fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.starts_with('_'))
 }
 
+fn resolve_ws_tenant(
+    registry: &TenantRegistry,
+    query_ref: Option<&str>,
+    header_ref: Option<&str>,
+    host: Option<&str>,
+    apikey: &str,
+) -> Option<TenantConfig> {
+    let explicit_query = query_ref.map(str::trim).filter(|value| !value.is_empty());
+    let explicit_header = header_ref.map(str::trim).filter(|value| !value.is_empty());
+    match (explicit_query, explicit_header) {
+        (Some(query), Some(header)) if !query.eq_ignore_ascii_case(header) => return None,
+        (Some(query), _) => return registry.resolve_tenant(query),
+        (None, Some(header)) => return registry.resolve_tenant(header),
+        (None, None) => {}
+    }
+    if let Some(host_ref) = host.and_then(supacloud_contracts::project_ref_from_api_host) {
+        return registry.resolve_tenant(&host_ref);
+    }
+    if apikey.is_empty() {
+        None
+    } else {
+        registry.resolve_tenant(apikey)
+    }
+}
+
 async fn ws_handler(
     State(state): State<AppState>,
     Query(query): Query<WsQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Resolve project/tenant reference
+    // Resolve project/tenant reference, falling back from a platform Host or
+    // explicit ref to the API key/JWT tenant when no earlier candidate exists.
     let apikey = query.apikey.clone().unwrap_or_default();
     let header_ref = extract_ws_header_project_ref(&headers);
+    let host = headers.get("host").and_then(|v| v.to_str().ok());
 
-    let host_ref = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split('.').next());
-
-    let candidate_ref = query
-        .ref_
-        .as_deref()
-        .or(header_ref)
-        .or(host_ref)
-        .or(if !apikey.is_empty() {
-            Some(&apikey)
-        } else {
-            None
-        })
-        .unwrap_or("default");
-
-    let Some(tenant) = state.registry.resolve_tenant(candidate_ref) else {
+    let Some(tenant) = resolve_ws_tenant(
+        &state.registry,
+        query.ref_.as_deref(),
+        header_ref,
+        host,
+        &apikey,
+    ) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if apikey.is_empty() {
@@ -1401,6 +1417,103 @@ mod tests {
             }
         }
         assert!(saw_revocation_err);
+    }
+
+    #[test]
+    fn ws_tenant_resolution_falls_back_from_custom_host_to_api_key() {
+        let secret = "ws-custom-host-fallback-secret-32bytes";
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "sapi",
+                "jwt_secret": secret,
+            }))
+            .unwrap(),
+        );
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "demo",
+                "jwt_secret": secret,
+                "publishable_key": "sb_publishable_demo",
+            }))
+            .unwrap(),
+        );
+
+        let tenant = resolve_ws_tenant(
+            &registry,
+            None,
+            None,
+            Some("sapi.seagoo.top"),
+            "sb_publishable_demo",
+        )
+        .expect("custom host must fall back to the API key tenant");
+        assert_eq!(tenant.id, "demo");
+
+        let tenant = resolve_ws_tenant(
+            &registry,
+            None,
+            None,
+            Some("demo.api.seagoo.top"),
+            "sb_publishable_demo",
+        )
+        .expect("platform api host still resolves");
+        assert_eq!(tenant.id, "demo");
+
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                Some("unknown-tenant"),
+                None,
+                Some("sapi.seagoo.top"),
+                "sb_publishable_demo",
+            )
+            .is_none(),
+            "an unresolved explicit query ref must not fall back to a valid API key"
+        );
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                None,
+                Some("unknown-tenant"),
+                Some("demo.api.seagoo.top"),
+                "sb_publishable_demo",
+            )
+            .is_none(),
+            "an unresolved explicit project header must not fall back to a valid API key"
+        );
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                Some("unknown-tenant"),
+                Some("demo"),
+                Some("demo.api.seagoo.top"),
+                "sb_publishable_demo",
+            )
+            .is_none(),
+            "an unresolved query ref must not fall through to a valid project header"
+        );
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                Some("demo"),
+                Some("sapi"),
+                Some("demo.api.seagoo.top"),
+                "sb_publishable_demo",
+            )
+            .is_none(),
+            "contradictory explicit refs must be rejected"
+        );
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                None,
+                None,
+                Some("ghost.api.seagoo.top"),
+                "sb_publishable_demo",
+            )
+            .is_none(),
+            "an unknown platform project host must not fall back to a valid API key"
+        );
     }
 
     #[test]
