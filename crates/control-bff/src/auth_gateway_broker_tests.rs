@@ -295,7 +295,7 @@ async fn spawn_mock_gotrue(expected_admin_token: String) -> MockGotrueServer {
                             StatusCode::NOT_FOUND,
                             Json(json!({ "message": "User not found" })),
                         )
-                            .into_response(),
+                            .into_response();
                     };
                     if let (Some(u_obj), Some(p_obj)) = (user.as_object_mut(), parsed.as_object()) {
                         for (k, v) in p_obj {
