@@ -1,5 +1,6 @@
 import * as ts from "@supacloud/db/typescript";
 import type { SourceTextFile } from "./architecture-governance";
+import { getCachedRustClassMetrics, primeRustAstBatchAsync } from "./rust-ast-engine";
 import type {
   ApplicationGraph,
   CodeMetricsThresholdsConfig,
@@ -162,8 +163,8 @@ function computeCyclomaticComplexity(body: ts.Block | ts.ConciseBody | undefined
 
 interface ParsedClassEntry {
   readonly file: string;
-  readonly sf: ts.SourceFile;
-  readonly decl: ts.ClassDeclaration;
+  readonly sf?: ts.SourceFile;
+  readonly decl?: ts.ClassDeclaration;
   readonly line: number;
   readonly linesOfCode: number;
   readonly constructorParamCount: number;
@@ -188,6 +189,7 @@ export async function computeApplicationCodeMetrics(input: {
   readonly graph: ApplicationGraph;
   readonly sourceFiles?: readonly SourceTextFile[];
 }): Promise<ApplicationCodeMetricsReport> {
+  await primeRustAstBatchAsync(input.sourceFiles ?? [], { classMetrics: true });
   const sourceMap = new Map<string, SourceTextFile>();
   for (const sf of input.sourceFiles ?? []) {
     sourceMap.set(sf.file.replaceAll("\\", "/"), sf);
@@ -208,7 +210,7 @@ export async function computeApplicationCodeMetrics(input: {
     return undefined;
   };
 
-  const astCache = new Map<string, { readonly sf: ts.SourceFile; readonly content: string; readonly classes: Map<string, ParsedClassEntry> }>();
+  const astCache = new Map<string, { readonly sf?: ts.SourceFile; readonly content: string; readonly classes: Map<string, ParsedClassEntry> }>();
 
   const getParsedFile = async (rawPath: string | undefined) => {
     const src = resolveSource(rawPath);
@@ -216,6 +218,24 @@ export async function computeApplicationCodeMetrics(input: {
     const cacheKey = src.file.replaceAll("\\", "/");
     const hit = astCache.get(cacheKey);
     if (hit) return hit;
+
+    const rustMetrics = getCachedRustClassMetrics(src.file, src.content);
+    if (rustMetrics !== null) {
+      const classes = new Map<string, ParsedClassEntry>();
+      for (const cls of rustMetrics.classes) {
+        const methods = new Map(Object.entries(cls.methods));
+        classes.set(cls.className, {
+          file: src.file,
+          line: cls.line,
+          linesOfCode: cls.linesOfCode,
+          constructorParamCount: cls.constructorParamCount,
+          methods,
+        });
+      }
+      const entry = { content: src.content, classes };
+      astCache.set(cacheKey, entry);
+      return entry;
+    }
 
     const sf = await ts.createSourceFile(src.file, src.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const classes = new Map<string, ParsedClassEntry>();
@@ -311,7 +331,7 @@ export async function computeApplicationCodeMetrics(input: {
     let modLoc = 0;
     for (const normFile of ownedNormalizedFiles) {
       const src = sourceMap.get(normFile);
-      if (src) modLoc += countEffectiveLinesOfCode(src.content);
+      if (src) modLoc += getCachedRustClassMetrics(src.file, src.content)?.effectiveLinesOfCode ?? countEffectiveLinesOfCode(src.content);
     }
 
     let modMaxComplexity = 1;

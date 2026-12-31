@@ -4,7 +4,7 @@ This workspace implements SupaCloud's pure-Rust control plane, autonomous Releas
 
 All production crates enforce `#![forbid(unsafe_code)]` (except isolated optional dynamic FFI adapters such as `pdfium`), compile on Linux release targets as **static musl executables** using `mimalloc` and a 2 MiB default thread stack, and require zero `rustc` or `cargo` toolchain on production servers.
 
-## 1. Crate Inventory (29 Crates)
+## 1. Crate Inventory (30 Crates)
 
 ### Control Plane, Multicall Host & Autonomous Operations
 | Crate | Binary / Library | Role |
@@ -39,6 +39,7 @@ All production crates enforce `#![forbid(unsafe_code)]` (except isolated optiona
 | `crates/office-converter` | `supacloud-office-converter` | Sandboxed Office / OpenXML document preview and conversion service |
 | `crates/standalone` | `supacloud-standalone` | Self-contained single-file single-project runtime (private `0700` Unix-socket PostgreSQL + loopback OAuth 2.1 / OIDC PKCE S256 & ES256 `id_token` `dev_auth` + Rust Realtime + `/_studio` + embedded `SCR1` Bun worker) |
 | `crates/cli`, `admin-cli`, `db-governance` | Native CLI engines | Rust CLI implementations for project operations, operator administration, SQL impact analysis, and database governance |
+| `crates/app-compiler` | `supacloud-app-compiler` | Multi-threaded Oxc AST data-plane engine for `@supacloud/compiler` batch governance, AOT monomorphic shape & legacy package scanners, cyclomatic metrics, config ratchets, syntax-pattern search, and unified zero-eval/zero-Elysia verifiers |
 | `crates/contracts`, `fs-authority`, `runtime-core` | Foundation libraries | Canonical wire schemas (`wire.schema.json`), `cap-std` / `rustix` `O_NOFOLLOW` atomic CAS filesystem stores, and structured tracing/runtime setup |
 
 ## 2. Verification & Build Commands

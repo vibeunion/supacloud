@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
+import { primeRustAstBatchAsync } from "./rust-ast-engine";
 import { scanAspectImmutability, scanUnusedProjectStaticAspects } from "./aspect-immutability";
 import { lintClientDataQueries } from "./client-query-lint";
 import { lintClientCjsInterop } from "./client-web-governance";
@@ -13,8 +14,9 @@ import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog }
 import { canonical } from "./delivery-files";
 import { validateInfraDeepGovernance } from "./infra-governance";
 import { validateRebacZModelCatalog } from "./rebac-governance";
-import { lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
+import { lintLinqQueryIndexes, lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
+import { extractStaticSqlQueriesFromSource } from "./sql-prepare-verify";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
 
 function sha256Hex(text: string): string {
@@ -78,11 +80,24 @@ export async function runDeepGovernanceChecks(input: {
     serverSkipDirs,
     /\.(?:ts|mts|cts|tsx|svelte|vue)$/,
   );
+  const serverLinqFiles = await collectDirectoryFiles(options.rootDir, "", serverSkipDirs, /\.linq$/i);
+  const serverReadSqlFiles = await collectDirectoryFiles(options.rootDir, "", serverSkipDirs, /\.read\.sql$/i);
   const webSrcDir = join(projectRoot, "web", "src");
   const webFiles = webSrcDir === options.rootDir
     ? []
     : await collectDirectoryFiles(webSrcDir, "web/src", clientSkipDirs, /\.(?:ts|mts|tsx|js|jsx|svelte|vue)$/);
+  const webLinqFiles = webSrcDir === options.rootDir
+    ? []
+    : await collectDirectoryFiles(webSrcDir, "web/src", clientSkipDirs, /\.linq$/i);
+  const webReadSqlFiles = webSrcDir === options.rootDir
+    ? []
+    : await collectDirectoryFiles(webSrcDir, "web/src", clientSkipDirs, /\.read\.sql$/i);
+  const linqFiles = [...serverLinqFiles, ...webLinqFiles];
+  const readSqlFiles = [...serverReadSqlFiles, ...webReadSqlFiles];
+  const inlineSelectSqlQueries = extractStaticSqlQueriesFromSource(serverFiles).filter((q) => /^\s*(?:SELECT|WITH)\b/i.test(q.sql));
+  const hasTrackedReadQueries = linqFiles.length > 0 || readSqlFiles.length > 0 || inlineSelectSqlQueries.length > 0;
   const sourceFiles = [...serverFiles, ...webFiles];
+  await primeRustAstBatchAsync(sourceFiles, { archSummary: true, classMetrics: true });
 
   const catalog = input.catalog ?? await loadCatalogIfPresent(options.outDir, projectRoot);
 
@@ -188,19 +203,22 @@ export async function runDeepGovernanceChecks(input: {
 
   let zmodelText: string | undefined;
   let relZmodel: string | undefined;
+  let combinedMigrationSql = "";
+  const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
   const zmodelPath = resolveZModelPath(options.zmodel, projectRoot);
+  if (zmodelPath || (hasTrackedReadQueries && catalog !== undefined)) {
+    const migrationChunks: string[] = [];
+    for (const relDir of sqlDirs) {
+      const sqlFiles = await collectDirectoryFiles(join(projectRoot, relDir), relDir, serverSkipDirs, /\.sql$/i);
+      for (const f of sqlFiles) migrationChunks.push(f.content);
+    }
+    combinedMigrationSql = migrationChunks.join("\n");
+  }
   if (zmodelPath) {
     try {
       zmodelText = await readFile(zmodelPath, "utf8");
       relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
-      const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
       const hasSqlDir = sqlDirs.some((relDir) => existsSync(join(projectRoot, relDir)));
-      const migrationChunks: string[] = [];
-      for (const relDir of sqlDirs) {
-        const sqlFiles = await collectDirectoryFiles(join(projectRoot, relDir), relDir, serverSkipDirs, /\.sql$/i);
-        for (const f of sqlFiles) migrationChunks.push(f.content);
-      }
-      const combinedMigrationSql = migrationChunks.join("\n");
       let policyRlsDeferred = false;
       const databaseSourcesPath = join(projectRoot, "database.sources.json");
       if (existsSync(databaseSourcesPath)) {
@@ -259,6 +277,19 @@ export async function runDeepGovernanceChecks(input: {
     } catch {
       // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.
     }
+  }
+
+  if (hasTrackedReadQueries && (zmodelText !== undefined || catalog !== undefined)) {
+    diagnostics.push(...(await lintLinqQueryIndexes({
+      ...(linqFiles.length > 0 ? { linqFiles } : {}),
+      ...(readSqlFiles.length > 0 ? { readSqlFiles } : {}),
+      ...(inlineSelectSqlQueries.length > 0 ? { sqlQueries: inlineSelectSqlQueries } : {}),
+      ...(zmodelText !== undefined ? { zmodelText } : {}),
+      ...(relZmodel !== undefined ? { zmodelFile: relZmodel } : {}),
+      ...(combinedMigrationSql ? { indexSql: combinedMigrationSql } : {}),
+      ...(catalog ? { catalog, models: catalog.models } : {}),
+      ...(options.strict !== undefined ? { strict: options.strict } : {}),
+    })));
   }
 
   const clientFiles = [

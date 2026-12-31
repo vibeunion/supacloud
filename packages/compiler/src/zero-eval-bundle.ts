@@ -11,6 +11,7 @@
  */
 import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
+import { checkPortabilityWithRustSync, verifyZeroEvalWithRustSync } from "./rust-ast-engine";
 
 export type ZeroEvalBundleViolationCode =
   | "DYNAMIC_FUNCTION_CONSTRUCTOR"
@@ -414,6 +415,25 @@ function hasComputedGlobalCodegen(commentFreeCode: string, keyName: "eval" | "Fu
  * dynamic code evaluation (`eval` / `new Function` / `node:vm`), free of dynamic
  * `import(...)`, and free of native `.node` / `dlopen` / `bun:ffi` addons.
  */
+function formatZeroEvalViolationMessage(code: ZeroEvalBundleViolationCode, label: string): string {
+  switch (code) {
+    case "DYNAMIC_FUNCTION_CONSTRUCTOR":
+      return `Bundle '${label}' retains dynamic 'new Function(...)' code generation forbidden under verifyZeroEval`;
+    case "DIRECT_EVAL_CALL":
+      return `Bundle '${label}' retains direct 'eval(...)' execution forbidden under verifyZeroEval`;
+    case "VM_CODEGEN_IMPORT":
+      return `Bundle '${label}' imports 'node:vm', which permits dynamic code evaluation forbidden under verifyZeroEval`;
+    case "DYNAMIC_IMPORT":
+      return `Bundle '${label}' contains a dynamic 'import(...)' expression forbidden in verified self-contained bundles`;
+    case "NATIVE_ADDON_LOAD":
+      return `Bundle '${label}' references native addon or FFI module ('dlopen(...)' / 'bun:ffi' / '.node') forbidden in verified bundles`;
+    case "EXTERNAL_PACKAGE_IMPORT":
+      return `Independent bundles ('${label}') cannot retain external package imports or non-static require(...) expressions.`;
+    case "ELYSIA_RUNTIME_ADAPTER":
+      return `Bundle '${label}' bundles runtime ElysiaAdapter code forbidden under verifyZeroEval; use @supacloud/host`;
+  }
+}
+
 export function verifySelfContainedZeroEvalBundle(
   code: string,
   options: VerifySelfContainedZeroEvalOptions,
@@ -426,6 +446,26 @@ export function verifySelfContainedZeroEvalBundle(
     requireSelfContained = true,
     disallowElysiaAdapter = true,
   } = options;
+
+  const rustOutcome = verifyZeroEvalWithRustSync(code, {
+    label,
+    disallowEval,
+    disallowDynamicImport,
+    disallowNativeAddons,
+    requireSelfContained,
+    disallowElysiaAdapter,
+  });
+  if (rustOutcome !== null) {
+    if (rustOutcome.ok) {
+      return { runtimeImports: [...rustOutcome.runtimeImports].sort() };
+    }
+    const violation = rustOutcome.violation ?? "DIRECT_EVAL_CALL";
+    throw new ZeroEvalBundleVerificationError(
+      violation,
+      label,
+      formatZeroEvalViolationMessage(violation, label),
+    );
+  }
 
   const executableCode = stripJsCommentsAndStringPayloads(code);
 
@@ -596,6 +636,14 @@ function collectHostNodeModulesPrefixes(inputPaths: Iterable<string>): string[] 
  * references or hardcoded build-host absolute `node_modules` / CI workspace paths.
  */
 export function assertPortableBundle(code: string, options: AssertPortableBundleOptions): void {
+  const hostPrefixes = options.inputPaths ? collectHostNodeModulesPrefixes(options.inputPaths) : [];
+  const rustPortability = checkPortabilityWithRustSync(code, options.label, hostPrefixes);
+  if (rustPortability !== null) {
+    if (!rustPortability.ok) {
+      throw new Error(rustPortability.error ?? `Bundle '${options.label}' embeds non-portable build-host path.`);
+    }
+    return;
+  }
   const withoutComments = stripJsComments(code);
   const parserMatch = NON_PORTABLE_PARSER_PATTERN.exec(withoutComments);
   if (parserMatch) {

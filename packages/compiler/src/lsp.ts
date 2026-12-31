@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,6 +12,7 @@ import { lintArchitectureRules, type SourceTextFile } from "./architecture-gover
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
 import { computeApplicationCodeMetrics } from "./code-metrics";
 import { compileOptionsFromConfig, loadSupacloudConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
+import { compileSupaCloudMappedArtifact } from "./content-mapper";
 import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
@@ -25,7 +26,8 @@ import { createExecutionPlans, explainGraph } from "./inspect";
 import { validateInfraDeepGovernance } from "./infra-governance";
 import { runLspAspectDivorcePreview, runLspFalsificationInspection } from "./lsp-migration-actions";
 import { resolveOperationRebacInspection, validateRebacZModelCatalog } from "./rebac-governance";
-import { lintRlsIndexes } from "./rls-index-lint";
+import { evaluateLinqAccessPlanIndexes, lintRlsIndexes } from "./rls-index-lint";
+import type { RustLinqTableAccessPathDto } from "./rust-ast-engine";
 import type { ApplicationGraph, CompileOptions, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
 import { joinRoutePaths } from "./util";
 import { validateGraph } from "./validate";
@@ -870,6 +872,27 @@ export class SupaCloudLanguageServer {
         uri,
         diagnostics: toEditorDiagnostics(zDiags),
       });
+      for (const openUri of this.openDocuments.keys()) {
+        if (openUri.endsWith(".linq") || openUri.endsWith(".read.sql")) await this.publishDiagnosticsForUri(openUri);
+      }
+      return;
+    }
+    if (filePath.endsWith(".linq") || filePath.endsWith(".logdef") || filePath.endsWith(".read.sql")) {
+      const rawText = await this.getDocumentText(uri);
+      const projectRoot = findExplicitConfigDir(inferProjectRoot(filePath, this.rootDir)) ?? this.rootDir;
+      const mapped = await compileSupaCloudMappedArtifact({ fileName: filePath, content: rawText, projectRoot });
+      const mappedDiags: Diagnostic[] = mapped.diagnostics.map((d) => ({
+        severity: "error",
+        code: `content-mapper-${String(d.code)}`,
+        errorCode: `SC${String(d.code)}`,
+        message: d.messageText,
+        file: filePath,
+        line: rawText.slice(0, d.start).split(/\r?\n/).length,
+      }));
+      if ((filePath.endsWith(".linq") || filePath.endsWith(".read.sql")) && mappedDiags.length === 0) {
+        mappedDiags.push(...(await this.evaluateLinqIndexDiagnostics(filePath, projectRoot, mapped.queryAccessPlan)));
+      }
+      this.emit("textDocument/publishDiagnostics", { uri, diagnostics: toEditorDiagnostics(mappedDiags) });
       return;
     }
     const analysis = await this.runAnalysis(filePath);
@@ -880,6 +903,55 @@ export class SupaCloudLanguageServer {
     this.emit("textDocument/publishDiagnostics", {
       uri,
       diagnostics: toEditorDiagnostics(matching),
+    });
+  }
+
+  private async evaluateLinqIndexDiagnostics(
+    filePath: string,
+    projectRoot: string,
+    queryAccessPlan: readonly RustLinqTableAccessPathDto[] | undefined,
+  ): Promise<Diagnostic[]> {
+    if (!queryAccessPlan || queryAccessPlan.length === 0) return [];
+    let zmodelText: string | undefined;
+    let zmodelFile: string | undefined;
+    for (const [docUri, docText] of this.openDocuments.entries()) {
+      if (docUri.endsWith(".zmodel")) {
+        zmodelText = docText;
+        const rel = relative(projectRoot, uriToPath(docUri)).replaceAll("\\", "/");
+        zmodelFile = rel && !rel.startsWith("..") ? rel : "schema.zmodel";
+        break;
+      }
+    }
+    if (!zmodelText) {
+      for (const cand of ["schema.zmodel", "zenstack/schema.zmodel", "prisma/schema.zmodel", "../schema.zmodel"]) {
+        const abs = resolve(projectRoot, cand);
+        if (existsSync(abs)) {
+          zmodelText = await readFile(abs, "utf8").catch(() => undefined);
+          if (zmodelText) { zmodelFile = cand.startsWith("../") ? cand.slice(3) : cand; break; }
+        }
+      }
+    }
+    const sqlChunks: string[] = [];
+    for (const relDir of ["migrations", "supabase/migrations", "db/migrations", "../migrations"]) {
+      const absDir = resolve(projectRoot, relDir);
+      if (!existsSync(absDir)) continue;
+      const names = (await readdir(absDir).catch(() => [] as string[])).filter((n) => n.endsWith(".sql")).sort();
+      for (const name of names) {
+        const sqlPath = resolve(absDir, name);
+        const buf = this.openDocuments.get(pathToUri(sqlPath));
+        sqlChunks.push(buf ?? (await readFile(sqlPath, "utf8").catch(() => "")));
+      }
+    }
+    const catalog = await this.loadOptionalCatalog(projectRoot);
+    if (!zmodelText && !catalog) return [];
+    const indexSql = sqlChunks.join("\n");
+    const sourceKind = filePath.toLowerCase().endsWith(".sql") ? "sql" as const : "linq" as const;
+    return evaluateLinqAccessPlanIndexes({
+      queries: [{ file: filePath, queryAccessPlan, sourceKind }],
+      ...(zmodelText ? { zmodelText } : {}),
+      ...(zmodelFile ? { zmodelFile } : {}),
+      ...(indexSql ? { indexSql } : {}),
+      ...(catalog ? { models: catalog.models } : {}),
     });
   }
 
@@ -1391,6 +1463,37 @@ export class SupaCloudLanguageServer {
         if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return null;
         const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
+        if (filePath.endsWith(".linq") || filePath.endsWith(".logdef") || filePath.endsWith(".read.sql")) {
+          const projectRoot = findExplicitConfigDir(inferProjectRoot(filePath, this.rootDir)) ?? this.rootDir;
+          const mapped = await compileSupaCloudMappedArtifact({ fileName: filePath, content: text, projectRoot });
+          const isReadQuery = filePath.endsWith(".linq") || filePath.endsWith(".read.sql");
+          const indexDiags = isReadQuery
+            ? await this.evaluateLinqIndexDiagnostics(filePath, projectRoot, mapped.queryAccessPlan)
+            : [];
+          const indexMd = isReadQuery && (mapped.queryAccessPlan?.length ?? 0) > 0
+            ? indexDiags.length === 0
+              ? ["- **Composite Index Check**: All queried B-tree E-S-R access paths covered"]
+              : indexDiags.map((w) => `- **Warning (\`${w.errorCode ?? "SC4255"}\`)**: ${w.message}\n- **Recommended Fix**: ${w.suggestion ?? ""}`)
+            : [];
+          const mdParts = isReadQuery
+            ? [
+                filePath.endsWith(".linq")
+                  ? "### EF Core LINQ → PostgreSQL Prepared Query (Rust Oxc)"
+                  : "### Governed `.read.sql` → Typed PostgreSQL Query",
+                ...indexMd,
+                ...(mapped.compiledSql ? ["```sql", mapped.compiledSql, "```"] : []),
+                "```ts",
+                mapped.virtualTypeScript.trim(),
+                "```",
+              ]
+            : [
+                "### `.NET [LoggerMessage]` + `Disposable` AOT Projection",
+                "```ts",
+                mapped.virtualTypeScript.trim(),
+                "```",
+              ];
+          return { contents: { kind: "markdown", value: mdParts.join("\n\n") } };
+        }
         if (filePath.endsWith(".zmodel")) {
           const targetModel = findEnclosingZModelName(text, pos.line) ?? extractWordAt(text, pos.line, pos.character);
           if (!targetModel) return null;
@@ -1605,6 +1708,15 @@ export class SupaCloudLanguageServer {
         const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (!td.uri) return [];
         const filePath = uriToPath(td.uri);
+        if (filePath.endsWith(".linq") || filePath.endsWith(".read.sql")) {
+          const rawText = await this.getDocumentText(td.uri);
+          const projectRoot = findExplicitConfigDir(inferProjectRoot(filePath, this.rootDir)) ?? this.rootDir;
+          const mapped = await compileSupaCloudMappedArtifact({ fileName: filePath, content: rawText, projectRoot });
+          const indexDiags = mapped.diagnostics.length === 0
+            ? await this.evaluateLinqIndexDiagnostics(filePath, projectRoot, mapped.queryAccessPlan)
+            : [];
+          return await createEditorCodeActions(indexDiags, { rootDir: projectRoot });
+        }
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
         const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
         const matching = analysis.diagnostics.filter(
@@ -1624,8 +1736,17 @@ export class SupaCloudLanguageServer {
             dryRun: false,
             ...(arg.expectedSourceHash !== undefined ? { expectedSourceHash: arg.expectedSourceHash } : {}),
           });
+          const fixedUri = pathToUri(applied.file);
+          if (applied.changed && this.openDocuments.has(fixedUri)) {
+            this.openDocuments.set(fixedUri, applied.content);
+          }
+          if (applied.changed && applied.file.endsWith(".zmodel")) {
+            for (const openUri of this.openDocuments.keys()) {
+              if (openUri.endsWith(".linq") || openUri.endsWith(".read.sql")) await this.publishDiagnosticsForUri(openUri);
+            }
+          }
           this.emit("supacloud/fixApplied", {
-            uri: pathToUri(applied.file),
+            uri: fixedUri,
             changed: applied.changed,
           });
           return applied;

@@ -198,6 +198,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4252](SC4252.md) | `arch-implement-contract` | compiler |
 | [SC4253](SC4253.md) | `arch-forbid-legacy-aot-package` | compiler |
 | [SC4254](SC4254.md) | `aot-polymorphic-object-shape` | compiler |
+| [SC4255](SC4255.md) | `linq-missing-composite-index` | compiler |
 | [SC5001](SC5001.md) | `unused-root-provider` | compiler |
 | [SC6001](SC6001.md) | `generated-any` | type-safety |
 | [SC6002](SC6002.md) | `source-any` | type-safety |

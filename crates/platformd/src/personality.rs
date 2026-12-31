@@ -16,6 +16,7 @@ pub enum DaemonPersonality {
     PostrustWatchdog,
     PgMajorUpgrade,
     AdminCli,
+    AppCompiler,
     SqlImpact,
     DbGovernance,
     ProjectCli,
@@ -63,6 +64,7 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         }
         "pg-major-upgrade" => Some(DaemonPersonality::PgMajorUpgrade),
         "admin-cli" | "supacloud-admin" => Some(DaemonPersonality::AdminCli),
+        "app-compiler" | "supacloud-app-compiler" => Some(DaemonPersonality::AppCompiler),
         "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
         "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
         "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
@@ -125,6 +127,7 @@ pub fn detect_personality(
             return Ok((DaemonPersonality::PostrustWatchdog, false))
         }
         "supacloud-admin" => return Ok((DaemonPersonality::AdminCli, false)),
+        "supacloud-app-compiler" => return Ok((DaemonPersonality::AppCompiler, false)),
         "supacloud-edge-supervisor" => return Ok((DaemonPersonality::EdgeSupervisor, false)),
         "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
         "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),

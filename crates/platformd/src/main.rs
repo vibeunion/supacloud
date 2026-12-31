@@ -48,6 +48,7 @@ fn role_for(personality: DaemonPersonality) -> &'static str {
         DaemonPersonality::EdgeGateway => "role-edge",
         DaemonPersonality::Standalone => "role-standalone",
         DaemonPersonality::AdminCli
+        | DaemonPersonality::AppCompiler
         | DaemonPersonality::SqlImpact
         | DaemonPersonality::DbGovernance
         | DaemonPersonality::ProjectCli
@@ -162,6 +163,11 @@ fn main() {
         DaemonPersonality::PgMajorUpgrade => {
             exit_on_coded_err(pg_major_upgrade::run_pg_major_upgrade_cli(&forwarded_args));
             return;
+        }
+        #[cfg(feature = "role-clis")]
+        DaemonPersonality::AppCompiler => {
+            let code = supacloud_app_compiler::run_app_compiler_cli(&forwarded_args);
+            std::process::exit(code);
         }
         #[cfg(feature = "role-clis")]
         DaemonPersonality::SqlImpact => {

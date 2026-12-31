@@ -1,11 +1,25 @@
 import {
   classifyTrivialRlsPredicateAst,
   extractRlsPredicateColumnsAst,
+  extractSqlSelectAccessPathsAst,
   findUnwrappedRlsAuthCallsAst,
   parseSqlDdlForRlsLint,
   parseZModelIr,
+  type SqlAccessPlanModelMeta,
 } from "@supacloud/db";
+import {
+  isRustAstEngineAvailable,
+  runRustAstBatchAsync,
+  type RustLinqTableAccessPathDto,
+} from "./rust-ast-engine";
+import type { SqlPrepareQuerySpec } from "./sql-prepare-verify";
+import {
+  buildLinqCatalogRequest,
+  compileLinqMappedModule,
+  type LinqCatalogLike,
+} from "./structured-telemetry-aot";
 import type { Diagnostic } from "./types";
+import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 
 export type RlsPolicySqlCommand =
   | "select" | "insert" | "update" | "delete" | "all"
@@ -31,6 +45,7 @@ export interface RlsIndexLintIndexInput {
   readonly columns: readonly string[];
   readonly method?: string;
   readonly name?: string;
+  readonly unique?: boolean;
 }
 
 export interface RlsIndexLintForeignKeyInput {
@@ -120,6 +135,7 @@ function parseZModelTablesAndIndexes(zmodelText: string): {
         table: idx.table,
         columns: [...idx.columns],
         method: idx.method,
+        unique: idx.unique,
       });
     }
     for (const fk of model.foreignKeys) {
@@ -585,4 +601,463 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
   }
 
   return diagnostics;
+}
+
+export interface LinqSourceFileInput {
+  readonly file: string;
+  readonly content: string;
+}
+
+export interface PrecompiledLinqAccessPlanInput {
+  readonly file: string;
+  readonly queryAccessPlan: readonly RustLinqTableAccessPathDto[];
+  readonly sourceKind?: "linq" | "sql";
+}
+
+export interface EvaluateLinqAccessPlanIndexesInput {
+  readonly queries: readonly PrecompiledLinqAccessPlanInput[];
+  readonly zmodelText?: string;
+  readonly zmodelFile?: string;
+  readonly indexSql?: string;
+  readonly indexes?: readonly RlsIndexLintIndexInput[];
+  readonly models?: readonly RlsIndexLintCatalogModelLike[];
+  readonly strict?: boolean;
+}
+
+export interface LintLinqQueryIndexesInput {
+  readonly linqFiles?: readonly LinqSourceFileInput[];
+  readonly readSqlFiles?: readonly LinqSourceFileInput[];
+  readonly sqlQueries?: readonly SqlPrepareQuerySpec[];
+  readonly precompiledQueries?: readonly PrecompiledLinqAccessPlanInput[];
+  readonly zmodelText?: string;
+  readonly zmodelFile?: string;
+  readonly indexSql?: string;
+  readonly indexes?: readonly RlsIndexLintIndexInput[];
+  readonly catalog?: LinqCatalogLike;
+  readonly models?: readonly RlsIndexLintCatalogModelLike[];
+  readonly strict?: boolean;
+}
+
+interface NormalizedTableIndex {
+  readonly columns: readonly string[];
+  readonly method: string;
+  readonly unique: boolean;
+}
+
+function extractUniqueIndexNamesFromSql(sql: string): Set<string> {
+  const names = new Set<string>();
+  const re = /\bCREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(sql)) !== null) {
+    const raw = match[1] ?? match[2];
+    if (raw) names.add(normalizeIdent(raw));
+  }
+  return names;
+}
+
+function collectIndexesAndColumnFieldMaps(input: {
+  readonly zmodelText?: string;
+  readonly indexSql?: string;
+  readonly indexes?: readonly RlsIndexLintIndexInput[];
+  readonly models?: readonly RlsIndexLintCatalogModelLike[];
+}): {
+  readonly indexesByTable: Map<string, NormalizedTableIndex[]>;
+  readonly columnToFieldByTable: Map<string, Map<string, string>>;
+} {
+  const indexesByTable = new Map<string, NormalizedTableIndex[]>();
+  const columnToFieldByTable = new Map<string, Map<string, string>>();
+
+  const pushIdx = (schema: string | undefined, table: string, columns: readonly string[], method?: string, unique = false): void => {
+    const cols = columns.map(normalizeIdent).filter(Boolean);
+    if (cols.length === 0) return;
+    const key = tableKey(schema, table);
+    const list = indexesByTable.get(key) ?? [];
+    list.push({
+      columns: cols,
+      method: (method ?? "btree").trim().toLowerCase() || "btree",
+      unique,
+    });
+    indexesByTable.set(key, list);
+  };
+
+  const recordFieldMap = (schema: string | undefined, table: string, fieldName: string, columnName: string): void => {
+    const key = tableKey(schema, table);
+    const map = columnToFieldByTable.get(key) ?? new Map<string, string>();
+    map.set(normalizeIdent(columnName), fieldName);
+    columnToFieldByTable.set(key, map);
+  };
+
+  for (const idx of input.indexes ?? []) {
+    pushIdx(idx.schema, idx.table, idx.columns, idx.method, Boolean(idx.unique));
+  }
+
+  if (input.models) {
+    for (const model of input.models) {
+      if (model.ignored) continue;
+      for (const field of model.fields) {
+        if (field.kind === "relation") continue;
+        recordFieldMap(model.schema, model.table, field.name, field.column);
+        if (field.id || field.unique) {
+          pushIdx(model.schema, model.table, [field.column], "btree", true);
+        }
+      }
+      if (model.primaryKey && model.primaryKey.length > 0) {
+        pushIdx(model.schema, model.table, model.primaryKey, "btree", true);
+      }
+    }
+  }
+
+  if (input.zmodelText) {
+    const ir = parseZModelIr(input.zmodelText);
+    for (const model of ir.models) {
+      if (model.ignored) continue;
+      for (const [fieldName, colName] of model.fieldToColumn.entries()) {
+        recordFieldMap(model.schema, model.table, fieldName, colName);
+      }
+      for (const idx of model.indexes) {
+        pushIdx(idx.schema, idx.table, idx.columns, idx.method, idx.unique);
+      }
+    }
+  }
+
+  if (input.indexSql) {
+    const uniqueIndexNames = extractUniqueIndexNamesFromSql(input.indexSql);
+    const parsed = parseSqlDdlForRlsLint(input.indexSql);
+    for (const idx of parsed.indexes) {
+      const isNamedUnique = Boolean(idx.name && uniqueIndexNames.has(normalizeIdent(idx.name)));
+      pushIdx(idx.schema, idx.table, idx.columns, idx.method, isNamedUnique);
+    }
+  }
+
+  return { indexesByTable, columnToFieldByTable };
+}
+
+function dedupeNormalized(cols: readonly string[], exclude?: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of cols) {
+    const c = normalizeIdent(raw);
+    if (!c || seen.has(c) || exclude?.has(c)) continue;
+    seen.add(c);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * Checks whether an existing PostgreSQL index satisfies a `.linq` table's `(Equality, Range, OrderBy)`
+ * access path using B-tree E-S-R (Equality -> Sort -> Range) leftmost-prefix and Unique-Key short-circuit rules.
+ */
+function indexCoversLinqAccessPath(
+  idx: NormalizedTableIndex,
+  eqCols: readonly string[],
+  eqSet: ReadonlySet<string>,
+  rangeCols: readonly string[],
+  sortCols: ReadonlyArray<{ readonly column: string; readonly direction: string }>,
+): boolean {
+  const cols = idx.columns;
+  if (cols.length === 0) return false;
+
+  // Unique-Key / Primary-Key Equality Short-Circuit: pinpoints at most 1 tuple (`rows=1`).
+  if (idx.unique && (idx.method === "btree" || idx.method === "hash") && cols.every((c) => eqSet.has(c))) {
+    return true;
+  }
+  if (idx.method === "hash") {
+    return eqCols.length === 1 && rangeCols.length === 0 && sortCols.length === 0 && cols[0] === eqCols[0];
+  }
+  if (idx.method !== "btree") {
+    return false;
+  }
+  if (cols.length < eqCols.length) return false;
+
+  const eqPrefix = cols.slice(0, eqCols.length);
+  if (new Set(eqPrefix).size !== eqCols.length || !eqPrefix.every((c) => eqSet.has(c))) {
+    return false;
+  }
+
+  if (rangeCols.length === 0 && sortCols.length === 0) {
+    return true;
+  }
+  if (rangeCols.length > 0 && sortCols.length === 0) {
+    return cols.length > eqCols.length && rangeCols.includes(cols[eqCols.length]!);
+  }
+  const sCols = sortCols.map((s) => s.column);
+  if (rangeCols.length === 0) {
+    return cols.length >= eqCols.length + sCols.length
+      && sCols.every((sc, k) => cols[eqCols.length + k] === sc);
+  }
+
+  // Both Range and Sort present: accept canonical E-S-R `[...E, ...S, ...R_rem]` OR range-selective E-R-S `[...E, r, ...S_rem]`.
+  const rRemaining = rangeCols.filter((r) => !sCols.includes(r));
+  const matchesEsr =
+    cols.length >= eqCols.length + sCols.length + (rRemaining.length > 0 ? 1 : 0)
+    && sCols.every((sc, k) => cols[eqCols.length + k] === sc)
+    && (rRemaining.length === 0 || rRemaining.includes(cols[eqCols.length + sCols.length]!));
+  if (matchesEsr) return true;
+
+  const nextCol = cols[eqCols.length];
+  if (!nextCol || !rangeCols.includes(nextCol)) return false;
+  const sAfterRange = sCols.filter((sc) => sc !== nextCol);
+  return cols.length >= eqCols.length + 1 + sAfterRange.length
+    && sAfterRange.every((sc, k) => cols[eqCols.length + 1 + k] === sc);
+}
+
+/**
+ * Synchronously evaluates pre-extracted `.linq` table access plans against ZModel + SQL migration
+ * B-tree composite indexes and emits compile-time `SC4255` (`linq-missing-composite-index`) diagnostics.
+ */
+export function evaluateLinqAccessPlanIndexes(
+  input: EvaluateLinqAccessPlanIndexesInput,
+): Diagnostic[] {
+  if (input.queries.length === 0) return [];
+  const { indexesByTable, columnToFieldByTable } = collectIndexesAndColumnFieldMaps(input);
+  const effectiveZmodelFile = input.zmodelFile ?? (input.zmodelText !== undefined ? "schema.zmodel" : undefined);
+  const meta = COMPILER_DIAGNOSTIC_CODES["linq-missing-composite-index"];
+  const diagnostics: Diagnostic[] = [];
+  const seenPerQuery = new Set<string>();
+
+  for (const query of input.queries) {
+    const isSqlQuery = query.sourceKind === "sql" || query.file.toLowerCase().endsWith(".sql");
+    for (const path of query.queryAccessPlan) {
+      const schema = normalizeIdent(path.schema || "public") || "public";
+      const table = normalizeIdent(path.table);
+      const key = tableKey(schema, table);
+
+      const eqCols = dedupeNormalized([...path.joinEqColumns, ...path.whereEqColumns]);
+      const eqSet = new Set(eqCols);
+      const rangeCols = dedupeNormalized(path.whereRangeColumns, eqSet);
+      const sortCols: Array<{ readonly column: string; readonly direction: "ASC" | "DESC" }> = [];
+      const seenSort = new Set<string>();
+      for (const ob of path.orderByColumns) {
+        const col = normalizeIdent(ob.column);
+        if (!col || eqSet.has(col) || seenSort.has(col)) continue;
+        seenSort.add(col);
+        sortCols.push({
+          column: col,
+          direction: ob.direction.toUpperCase() === "DESC" ? "DESC" : "ASC",
+        });
+      }
+
+      if (eqCols.length === 0 && rangeCols.length === 0 && sortCols.length === 0) {
+        continue;
+      }
+
+      const tableIndexes = indexesByTable.get(key) ?? [];
+      if (tableIndexes.some((idx) => indexCoversLinqAccessPath(idx, eqCols, eqSet, rangeCols, sortCols))) {
+        continue;
+      }
+
+      const sCols = sortCols.map((s) => s.column);
+      const rRemaining = rangeCols.filter((r) => !sCols.includes(r));
+      const plainCols = [...eqCols, ...sCols, ...rRemaining];
+      const dedupeSig = `${query.file}:${String(path.line)}:${key}:(${plainCols.join(",")})`;
+      if (seenPerQuery.has(dedupeSig)) continue;
+      seenPerQuery.add(dedupeSig);
+
+      const sqlColSpecs = [
+        ...eqCols.map((c) => `"${c}"`),
+        ...sortCols.map((s) => (s.direction === "DESC" ? `"${s.column}" DESC` : `"${s.column}"`)),
+        ...rRemaining.map((r) => `"${r}"`),
+      ];
+      const colToField = columnToFieldByTable.get(key);
+      const canAutoFixZmodel = Boolean(effectiveZmodelFile && colToField && plainCols.every((c) => colToField.has(c)));
+      const zmodelFields = plainCols.map((c) => colToField?.get(c) ?? c);
+      const idxSuffix = isSqlQuery ? "sql" : "linq";
+      const idxName = `idx_${table}_${plainCols.join("_")}_${idxSuffix}`.slice(0, 63);
+      const fixSql = `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${idxName}" ON "${schema}"."${table}" (${sqlColSpecs.join(", ")});`;
+      const zmodelAttr = `@@index([${zmodelFields.join(", ")}])`;
+
+      const clauseParts: string[] = [];
+      const normJoinEq = dedupeNormalized(path.joinEqColumns);
+      const normWhereEq = dedupeNormalized(path.whereEqColumns);
+      if (normJoinEq.length > 0) clauseParts.push(`JOIN ON (${normJoinEq.join(", ")})`);
+      if (normWhereEq.length > 0) clauseParts.push(`WHERE = (${normWhereEq.join(", ")})`);
+      if (rangeCols.length > 0) clauseParts.push(`WHERE range (${rangeCols.join(", ")})`);
+      if (sortCols.length > 0) {
+        clauseParts.push(`ORDER BY (${sortCols.map((s) => `${s.column} ${s.direction}`).join(", ")})`);
+      }
+      const indexLabel = plainCols.length >= 2 ? "covering B-tree composite index" : "leading B-tree index";
+      const queryOriginLabel = isSqlQuery ? "Read SQL query" : "LINQ query";
+      const targetZmodelLabel = effectiveZmodelFile ?? "schema.zmodel";
+
+      diagnostics.push({
+        severity: input.strict ? "error" : "warn",
+        code: "linq-missing-composite-index",
+        errorCode: meta?.code ?? "SC4255",
+        ...(meta ? { docsUrl: meta.docsUrl } : {}),
+        file: query.file,
+        line: path.line,
+        message: `${queryOriginLabel} on ${schema}.${table} (${path.modelName}) executes ${clauseParts.join(" + ")} without a ${indexLabel} on (${plainCols.join(", ")}).`,
+        suggestion: `Add ${zmodelAttr} to model ${path.modelName} in ${targetZmodelLabel}, or create a PostgreSQL B-tree index: ${fixSql}`,
+        ...(canAutoFixZmodel && effectiveZmodelFile
+          ? {
+              fix: {
+                type: "add_zmodel_composite_index",
+                targetFile: effectiveZmodelFile,
+                modelName: path.modelName,
+                fields: zmodelFields,
+              },
+            }
+          : {}),
+        evidence: [
+          {
+            kind: "declaration",
+            source: `${schema}.${table}(${plainCols.join(", ")})`,
+            detail: `Uncovered ${isSqlQuery ? "SQL" : ".linq"} E-S-R access path: ${clauseParts.join(" -> ")}.`,
+          },
+          {
+            kind: "suggestion",
+            detail: fixSql,
+          },
+        ],
+      });
+    }
+  }
+
+  return diagnostics;
+}
+
+function synthesizeLinqCatalogFromInputs(
+  zmodelText: string | undefined,
+  models: readonly RlsIndexLintCatalogModelLike[] | undefined,
+): LinqCatalogLike | undefined {
+  if (zmodelText) {
+    const ir = parseZModelIr(zmodelText);
+    return {
+      enums: [...ir.enums].map((name) => ({ name, values: [{ name: "_", value: "_" }] })),
+      models: ir.models
+        .filter((m) => !m.ignored)
+        .map((m) => ({
+          name: m.modelName,
+          schema: m.schema,
+          table: m.table,
+          ignored: m.ignored,
+          identity: m.pkColumns.length > 1 ? "compound" as const : m.pkColumns.length === 1 ? "field" as const : "none" as const,
+          fields: m.fields.map((f) => ({
+            name: f.name,
+            column: f.column,
+            typeName: f.typeName,
+            kind: f.isRelation ? "relation" as const : ir.enums.has(f.typeName) ? "enum" as const : "scalar" as const,
+            optional: f.isOptional,
+            array: f.isArray,
+            id: f.isId,
+            unique: f.isUnique,
+            ignored: f.isIgnored,
+          })),
+        })),
+    };
+  }
+  if (models && models.length > 0) {
+    return {
+      enums: [],
+      models: models
+        .filter((m) => !m.ignored)
+        .map((m) => ({
+          name: m.name,
+          schema: m.schema,
+          table: m.table,
+          ignored: Boolean(m.ignored),
+          identity: "field" as const,
+          fields: m.fields.map((f) => ({
+            name: f.name,
+            column: f.column,
+            typeName: "String",
+            kind: f.kind === "relation" ? "relation" as const : f.kind === "enum" ? "enum" as const : "scalar" as const,
+            optional: false,
+            array: false,
+            id: Boolean(f.id),
+            unique: Boolean(f.unique),
+            ignored: false,
+          })),
+        })),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Bridges Rust Oxc (`crates/app-compiler` `linq_sql`) `.linq` `JOIN` / `WHERE` / `ORDER BY` column
+ * extraction with `rls-index-lint` B-tree composite index verification (`SC4255`).
+ *
+ * Submits all `.linq` files in ONE coarse-grained batch to the persistent Rust Oxc NDJSON worker
+ * on the hot path, and falls back deterministically to `compileLinqMappedModule` when `SUPACLOUD_DISABLE_RUST_AST=1`.
+ */
+function toSqlAccessPlanModels(catalog: LinqCatalogLike | undefined): SqlAccessPlanModelMeta[] {
+  if (!catalog) return [];
+  return catalog.models
+    .filter((m) => !m.ignored)
+    .map((m) => ({
+      modelName: m.name,
+      schema: m.schema,
+      table: m.table,
+      columns: m.fields.filter((f) => !f.ignored && f.kind !== "relation").map((f) => f.column),
+      arrayColumns: m.fields.filter((f) => !f.ignored && f.kind !== "relation" && Boolean(f.array)).map((f) => f.column),
+    }));
+}
+
+export async function lintLinqQueryIndexes(
+  input: LintLinqQueryIndexesInput,
+): Promise<Diagnostic[]> {
+  const queries: PrecompiledLinqAccessPlanInput[] = [...(input.precompiledQueries ?? [])];
+  const linqFiles = input.linqFiles ?? [];
+  const readSqlFiles = input.readSqlFiles ?? [];
+  const sqlQueries = input.sqlQueries ?? [];
+
+  if (linqFiles.length > 0 || readSqlFiles.length > 0 || sqlQueries.length > 0) {
+    const effectiveCatalog = input.catalog ?? synthesizeLinqCatalogFromInputs(input.zmodelText, input.models);
+    if (effectiveCatalog && linqFiles.length > 0) {
+      let extractedViaBatch = false;
+      if (isRustAstEngineAvailable()) {
+        const req = buildLinqCatalogRequest(effectiveCatalog, undefined, "utf-16");
+        const batchOut = await runRustAstBatchAsync(linqFiles, { linqCompile: req });
+        if (batchOut) {
+          extractedViaBatch = true;
+          for (const item of batchOut) {
+            const cm = item.contentMap;
+            if (cm && cm.diagnostics.length === 0 && cm.queryAccessPlan && cm.queryAccessPlan.length > 0) {
+              queries.push({ file: item.file, queryAccessPlan: cm.queryAccessPlan, sourceKind: "linq" });
+            }
+          }
+        }
+      }
+      if (!extractedViaBatch) {
+        for (const lf of linqFiles) {
+          const out = await compileLinqMappedModule({
+            fileName: lf.file,
+            content: lf.content,
+            catalog: effectiveCatalog,
+            positionEncoding: "utf-16",
+          });
+          if (out.diagnostics.length === 0 && out.queryAccessPlan && out.queryAccessPlan.length > 0) {
+            queries.push({ file: lf.file, queryAccessPlan: out.queryAccessPlan, sourceKind: "linq" });
+          }
+        }
+      }
+    }
+    const sqlModels = toSqlAccessPlanModels(effectiveCatalog);
+    if (sqlModels.length > 0) {
+      for (const rf of readSqlFiles) {
+        const plan = extractSqlSelectAccessPathsAst({ sql: rf.content, models: sqlModels, baseLine: 1 });
+        if (plan.length > 0) {
+          queries.push({ file: rf.file, queryAccessPlan: plan, sourceKind: "sql" });
+        }
+      }
+      for (const sq of sqlQueries) {
+        const plan = extractSqlSelectAccessPathsAst({ sql: sq.sql, models: sqlModels, baseLine: sq.line });
+        if (plan.length > 0) {
+          queries.push({ file: sq.file, queryAccessPlan: plan, sourceKind: "sql" });
+        }
+      }
+    }
+  }
+
+  return evaluateLinqAccessPlanIndexes({
+    queries,
+    ...(input.zmodelText !== undefined ? { zmodelText: input.zmodelText } : {}),
+    ...(input.zmodelFile !== undefined ? { zmodelFile: input.zmodelFile } : {}),
+    ...(input.indexSql !== undefined ? { indexSql: input.indexSql } : {}),
+    ...(input.indexes !== undefined ? { indexes: input.indexes } : {}),
+    ...(input.models !== undefined ? { models: input.models } : {}),
+    ...(input.strict !== undefined ? { strict: input.strict } : {}),
+  });
 }

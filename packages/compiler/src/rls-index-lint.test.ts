@@ -1,9 +1,13 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { runDeepGovernanceChecks } from "./deep-governance";
-import { extractPredicateColumnsFromRlsExpr, lintRlsIndexes, lintSplinterRules } from "./rls-index-lint";
+import { applyDiagnosticFix } from "./fixes";
+import { createDiagnosticRepairPlan } from "./repair-plan";
+import { extractPredicateColumnsFromRlsExpr, lintLinqQueryIndexes, lintRlsIndexes, lintSplinterRules } from "./rls-index-lint";
+import { clearRustAstEngineCache, disposeRustAstWorker } from "./rust-ast-engine";
+import { extractStaticSqlQueriesFromSource } from "./sql-prepare-verify";
 import type { ApplicationGraph } from "./types";
 
 test("lintRlsIndexes flags unindexed RLS predicate columns and spares PK/unique/leading indexed columns", () => {
@@ -296,4 +300,292 @@ test("SQL AST parsing handles -- inside string literals, $$ dollar-quoted bodies
     policySql: dollarQuotedMigration,
   });
   expect(dollarSplinterDiags.filter((d) => d.errorCode === "SC4237")).toEqual([]);
+});
+
+test("lintLinqQueryIndexes bridges Rust Oxc .linq WHERE/ORDER BY/JOIN extraction with B-tree E-S-R composite index checks (SC4255)", async () => {
+  const zmodel = `
+datasource db {
+  provider = "postgresql"
+}
+enum OrderStatus {
+  draft
+  paid
+}
+model Customer {
+  id   String @id
+  name String @map("display_name")
+  @@map("customers")
+}
+model Order {
+  id         String      @id
+  tenantId   String      @map("tenant_id")
+  customerId String      @map("customer_id")
+  status     OrderStatus
+  totalCents Int         @map("total_cents")
+  createdAt  DateTime    @map("created_at")
+  note       String?
+
+  @@index([tenantId])
+  @@map("orders")
+}
+model OrderItem {
+  id      String @id
+  orderId String @map("order_id")
+  sku     String
+  @@map("order_items")
+}
+`;
+
+  const highValueOrdersLinq = [
+    'from("Order")',
+    '  .leftJoin("Customer", (o, c) => o.customerId === c.id)',
+    '  .where((o, c, p) => o.tenantId === p.tenantId && o.totalCents >= p.minTotal && o.note !== null && c.name.startsWith(p.prefix))',
+    '  .orderByDesc((o) => o.totalCents)',
+    '  .limit(25)',
+    '  .select((o, c) => ({ id: o.id, customerName: c.name }))',
+    '',
+  ].join("\n");
+
+  const orderItemsJoinLinq = [
+    'from("Order")',
+    '  .innerJoin("OrderItem", (o, item) => o.id === item.orderId)',
+    '  .where((o, _item, p) => o.id === p.orderId)',
+    '  .select((o, item) => ({ id: o.id, sku: item.sku }))',
+    '',
+  ].join("\n");
+
+  try {
+    const rustDiags = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/queries/high-value-orders.linq", content: highValueOrdersLinq },
+        { file: "src/queries/order-items.linq", content: orderItemsJoinLinq },
+      ],
+      zmodelText: zmodel,
+    });
+
+    // 1. Customer is probed by @id unique PK (rows=1 short-circuit) so c.name.startsWith does NOT demand (id, display_name);
+    //    Order demands composite (tenant_id, total_cents) [line 3], and OrderItem demands (order_id) on JOIN [line 2].
+    expect(rustDiags).toHaveLength(2);
+    expect(rustDiags[0]).toMatchObject({
+      severity: "warn",
+      code: "linq-missing-composite-index",
+      errorCode: "SC4255",
+      file: "src/queries/high-value-orders.linq",
+      line: 3,
+    });
+    expect(rustDiags[0]?.suggestion).toContain("@@index([tenantId, totalCents])");
+    expect(rustDiags[0]?.suggestion).toContain(
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_orders_tenant_id_total_cents_linq" ON "public"."orders" ("tenant_id", "total_cents" DESC);',
+    );
+    expect(rustDiags[1]).toMatchObject({
+      severity: "warn",
+      code: "linq-missing-composite-index",
+      errorCode: "SC4255",
+      file: "src/queries/order-items.linq",
+      line: 2,
+    });
+    expect(rustDiags[1]?.suggestion).toContain("@@index([orderId])");
+
+    // 2. strict=true promotes SC4255 to error
+    const strictDiags = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/queries/high-value-orders.linq", content: highValueOrdersLinq }],
+      zmodelText: zmodel,
+      strict: true,
+    });
+    expect(strictDiags[0]?.severity).toBe("error");
+
+    // 3. Pure-JS fallback parity when SUPACLOUD_DISABLE_RUST_AST=1
+    process.env["SUPACLOUD_DISABLE_RUST_AST"] = "1";
+    clearRustAstEngineCache();
+    const jsFallbackDiags = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/queries/high-value-orders.linq", content: highValueOrdersLinq },
+        { file: "src/queries/order-items.linq", content: orderItemsJoinLinq },
+      ],
+      zmodelText: zmodel,
+    });
+    expect(jsFallbackDiags).toEqual(rustDiags);
+    delete process.env["SUPACLOUD_DISABLE_RUST_AST"];
+    clearRustAstEngineCache();
+
+    // 4. Covered via SQL migration DDL (CREATE INDEX CONCURRENTLY)
+    const coveredBySql = await lintLinqQueryIndexes({
+      linqFiles: [
+        { file: "src/queries/high-value-orders.linq", content: highValueOrdersLinq },
+        { file: "src/queries/order-items.linq", content: orderItemsJoinLinq },
+      ],
+      zmodelText: zmodel,
+      indexSql: `
+        CREATE INDEX CONCURRENTLY idx_orders_tenant_total ON public.orders (tenant_id, total_cents DESC);
+        CREATE INDEX CONCURRENTLY idx_order_items_order_id ON public.order_items (order_id);
+      `,
+    });
+    expect(coveredBySql).toEqual([]);
+
+    // 5. Permuted Equality prefix + E-S-R vs E-R-S composite coverage
+    const multiEqSortRangeLinq = [
+      'from("Order")',
+      '  .where((o, p) => o.tenantId === p.tenantId && o.status === "paid" && o.totalCents >= p.minTotal)',
+      '  .orderByDesc((o) => o.createdAt)',
+      '  .select((o) => ({ id: o.id }))',
+      '',
+    ].join("\n");
+
+    // Missing `status` in equality prefix -> emits SC4255
+    const partialMiss = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/q.linq", content: multiEqSortRangeLinq }],
+      zmodelText: zmodel,
+      indexSql: `CREATE INDEX idx_partial ON public.orders (tenant_id, created_at DESC);`,
+    });
+    expect(partialMiss).toHaveLength(1);
+    expect(partialMiss[0]?.suggestion).toContain("@@index([tenantId, status, createdAt, totalCents])");
+
+    // Permuted E-S-R `(status, tenant_id, created_at DESC, total_cents)` -> covered
+    const coveredPermutedEsr = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/q.linq", content: multiEqSortRangeLinq }],
+      zmodelText: zmodel,
+      indexSql: `CREATE INDEX idx_esr ON public.orders (status, tenant_id, created_at DESC, total_cents);`,
+    });
+    expect(coveredPermutedEsr).toEqual([]);
+
+    // Range-selective E-R-S `(tenant_id, status, total_cents, created_at DESC)` -> covered
+    const coveredErs = await lintLinqQueryIndexes({
+      linqFiles: [{ file: "src/q.linq", content: multiEqSortRangeLinq }],
+      zmodelText: zmodel,
+      indexSql: `CREATE INDEX idx_ers ON public.orders (tenant_id, status, total_cents, created_at DESC);`,
+    });
+    expect(coveredErs).toEqual([]);
+  } finally {
+    delete process.env["SUPACLOUD_DISABLE_RUST_AST"];
+    clearRustAstEngineCache();
+    disposeRustAstWorker();
+  }
+});
+
+test("SC4255 unifies .read.sql (:namedParam) & inline SELECT SQL access plans and repairs schema.zmodel via add_zmodel_composite_index QuickFix", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sc4255-sql-quickfix-"));
+  try {
+    await mkdir(join(root, "src", "queries"), { recursive: true });
+    const zmodel = [
+      "datasource db {",
+      '  provider = "postgresql"',
+      "}",
+      "model Customer {",
+      "  id   String @id",
+      '  name String @map("display_name")',
+      '  @@map("customers")',
+      "}",
+      "model Order {",
+      "  id         String   @id",
+      '  tenantId   String   @map("tenant_id")',
+      '  customerId String   @map("customer_id")',
+      "  status     String",
+      '  totalCents Int      @map("total_cents")',
+      '  createdAt  DateTime @map("created_at")',
+      "  @@index([tenantId])",
+      '  @@map("orders")',
+      "}",
+      "",
+    ].join("\n");
+    await writeFile(join(root, "schema.zmodel"), zmodel, "utf8");
+
+    const readSql = [
+      "WITH active_statuses AS (",
+      "  SELECT 'paid'::text AS status_code",
+      ")",
+      "SELECT o.id, o.total_cents, c.display_name, $$colon :notAParam inside dollar quote$$ AS note",
+      "FROM public.orders o",
+      "LEFT JOIN public.customers c ON o.customer_id = c.id",
+      "WHERE o.tenant_id = :tenantId::uuid",
+      "  AND o.status IN ('paid', 'settled')",
+      "  AND o.total_cents >= :minTotal::int",
+      "ORDER BY o.created_at DESC",
+      "LIMIT 20;",
+      "",
+    ].join("\n");
+
+    const inlineTsSource = [
+      'export async function fetchRecentOrders(db: { query: (sql: string, params: unknown[]) => Promise<unknown> }, tenantId: string) {',
+      '  return db.query("SELECT id, total_cents FROM public.orders WHERE tenant_id = $1 AND total_cents >= $2 ORDER BY total_cents DESC LIMIT 10", [tenantId, 5000]);',
+      "}",
+      "",
+    ].join("\n");
+    const inlineSqlQueries = extractStaticSqlQueriesFromSource([
+      { file: "src/orders.repo.ts", content: inlineTsSource },
+    ]);
+    expect(inlineSqlQueries).toHaveLength(1);
+
+    const diags = await lintLinqQueryIndexes({
+      readSqlFiles: [{ file: "src/queries/recent-orders.read.sql", content: readSql }],
+      sqlQueries: inlineSqlQueries,
+      zmodelText: zmodel,
+      zmodelFile: "schema.zmodel",
+    });
+
+    expect(diags).toHaveLength(2);
+    expect(diags[0]).toMatchObject({
+      errorCode: "SC4255",
+      file: "src/queries/recent-orders.read.sql",
+      fix: {
+        type: "add_zmodel_composite_index",
+        targetFile: "schema.zmodel",
+        modelName: "Order",
+        fields: ["tenantId", "status", "createdAt", "totalCents"],
+      },
+    });
+    expect(diags[1]).toMatchObject({
+      errorCode: "SC4255",
+      file: "src/orders.repo.ts",
+      line: 2,
+      fix: {
+        type: "add_zmodel_composite_index",
+        targetFile: "schema.zmodel",
+        modelName: "Order",
+        fields: ["tenantId", "totalCents"],
+      },
+    });
+
+    const repairPlan = createDiagnosticRepairPlan(diags);
+    expect(repairPlan.every((a) => a.readiness === "preview")).toBe(true);
+
+    const preview = await applyDiagnosticFix(diags[0]!.fix!, {
+      rootDir: join(root, "src"),
+      dryRun: true,
+    });
+    expect(preview.changed).toBe(true);
+    expect(preview.content).toContain("@@index([tenantId, status, createdAt, totalCents])");
+    expect(await readFile(join(root, "schema.zmodel"), "utf8")).toBe(zmodel);
+
+    const appliedFirst = await applyDiagnosticFix(diags[0]!.fix!, {
+      rootDir: join(root, "src"),
+      dryRun: false,
+    });
+    expect(appliedFirst.changed).toBe(true);
+
+    const idempotentRepeat = await applyDiagnosticFix(diags[0]!.fix!, {
+      rootDir: join(root, "src"),
+      dryRun: false,
+    });
+    expect(idempotentRepeat.changed).toBe(false);
+
+    const appliedSecond = await applyDiagnosticFix(diags[1]!.fix!, {
+      rootDir: join(root, "src"),
+      dryRun: false,
+    });
+    expect(appliedSecond.changed).toBe(true);
+
+    const updatedZmodel = await readFile(join(root, "schema.zmodel"), "utf8");
+    expect(updatedZmodel).toContain("@@index([tenantId, status, createdAt, totalCents])");
+    expect(updatedZmodel).toContain("@@index([tenantId, totalCents])");
+
+    const afterDiags = await lintLinqQueryIndexes({
+      readSqlFiles: [{ file: "src/queries/recent-orders.read.sql", content: readSql }],
+      sqlQueries: inlineSqlQueries,
+      zmodelText: updatedZmodel,
+      zmodelFile: "schema.zmodel",
+    });
+    expect(afterDiags).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

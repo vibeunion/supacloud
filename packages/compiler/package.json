@@ -42,7 +42,9 @@
         ".zmodel",
         ".graphql",
         ".gql",
-        ".read.sql"
+        ".read.sql",
+        ".linq",
+        ".logdef"
       ],
       "dynamicConfig": true
     }
