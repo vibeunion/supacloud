@@ -51,6 +51,7 @@ pub struct RestCatalogCache {
     pub tables: BTreeMap<(String, String), BTreeSet<String>>,
     pub column_types: BTreeMap<(String, String, String), String>,
     pub relations: BTreeMap<(String, String), Vec<ForeignKeyRelation>>,
+    pub fn_arg_types: BTreeMap<(String, String, String), (String, String)>,
     pub generation: u64,
 }
 
@@ -205,6 +206,32 @@ pub async fn reload_rest_catalog(
             });
     }
 
+    let fn_arg_rows = client
+        .query(
+            "SELECT n.nspname, p.proname, arg.arg_name, tn.nspname AS type_schema, t.typname
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             CROSS JOIN LATERAL unnest(p.proargnames, p.proargtypes::oid[]) AS arg(arg_name, arg_oid)
+             JOIN pg_type t ON t.oid = arg.arg_oid
+             JOIN pg_namespace tn ON tn.oid = t.typnamespace
+             WHERE n.nspname = ANY($1)
+               AND p.prokind = 'f'
+               AND arg.arg_name IS NOT NULL
+               AND arg.arg_name <> ''",
+            &[&schemas],
+        )
+        .await
+        .unwrap_or_default();
+    let mut fn_arg_types: BTreeMap<(String, String, String), (String, String)> = BTreeMap::new();
+    for r in fn_arg_rows {
+        let schema: String = r.get(0);
+        let proname: String = r.get(1);
+        let arg_name: String = r.get(2);
+        let type_schema: String = r.get(3);
+        let typname: String = r.get(4);
+        fn_arg_types.insert((schema, proname, arg_name), (type_schema, typname));
+    }
+
     let _ = client.batch_execute("NOTIFY pgrst, 'reload schema'").await;
 
     let count = tables.len();
@@ -212,6 +239,7 @@ pub async fn reload_rest_catalog(
     guard.tables = tables;
     guard.column_types = column_types;
     guard.relations = relations;
+    guard.fn_arg_types = fn_arg_types;
     guard.generation += 1;
     Ok(count)
 }
@@ -1006,6 +1034,118 @@ async fn apply_rest_tx_context(
     Ok(())
 }
 
+fn build_rpc_named_args(
+    obj: &serde_json::Map<String, Value>,
+    fn_arg_udts: &BTreeMap<String, (String, String)>,
+) -> Result<(Vec<String>, Vec<String>), ()> {
+    let mut named_args = Vec::new();
+    let mut bind_strings = Vec::new();
+    for (k, v) in obj {
+        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(());
+        }
+        match v {
+            Value::Null => named_args.push(format!("{} => NULL", quote_ident(k))),
+            Value::String(s) => {
+                bind_strings.push(s.clone());
+                named_args.push(format!("{} => ${}", quote_ident(k), bind_strings.len()));
+            }
+            Value::Bool(b) => {
+                named_args.push(format!(
+                    "{} => {}",
+                    quote_ident(k),
+                    if *b { "TRUE" } else { "FALSE" }
+                ));
+            }
+            Value::Number(n) => {
+                bind_strings.push(n.to_string());
+                named_args.push(format!(
+                    "{} => (${}::text)::numeric",
+                    quote_ident(k),
+                    bind_strings.len()
+                ));
+            }
+            Value::Array(_) => {
+                bind_strings.push(v.to_string());
+                if let Some((type_schema, udt)) = fn_arg_udts.get(k) {
+                    if matches!(udt.as_str(), "vector" | "halfvec") {
+                        named_args.push(format!(
+                            "{} => (${}::text)::{}.{}",
+                            quote_ident(k),
+                            bind_strings.len(),
+                            quote_ident(type_schema),
+                            quote_ident(udt)
+                        ));
+                        continue;
+                    }
+                }
+                named_args.push(format!(
+                    "{} => (${}::text)::jsonb",
+                    quote_ident(k),
+                    bind_strings.len()
+                ));
+            }
+            other => {
+                bind_strings.push(other.to_string());
+                named_args.push(format!(
+                    "{} => (${}::text)::jsonb",
+                    quote_ident(k),
+                    bind_strings.len()
+                ));
+            }
+        }
+    }
+    Ok((named_args, bind_strings))
+}
+
+async fn handle_rpc_args_sql(
+    state: &RestPlaneState,
+    tx: &deadpool_postgres::Transaction<'_>,
+    schema: &str,
+    fn_name: &str,
+    args_val: &Value,
+) -> Result<(Vec<String>, Vec<String>), ()> {
+    let Some(obj) = args_val.as_object() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mut fn_arg_udts: BTreeMap<String, (String, String)> = {
+        let guard = state.catalog.read();
+        guard
+            .fn_arg_types
+            .iter()
+            .filter(|((s, f, _), _)| s == schema && f == fn_name)
+            .map(|((_, _, a), ty)| (a.clone(), ty.clone()))
+            .collect()
+    };
+    if fn_arg_udts.is_empty() && obj.values().any(Value::is_array) {
+        if let Ok(rows) = tx
+            .query(
+                "SELECT arg.arg_name, tn.nspname AS type_schema, t.typname
+                 FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace
+                 CROSS JOIN LATERAL unnest(p.proargnames, p.proargtypes::oid[]) AS arg(arg_name, arg_oid)
+                 JOIN pg_type t ON t.oid = arg.arg_oid
+                 JOIN pg_namespace tn ON tn.oid = t.typnamespace
+                 WHERE n.nspname = $1
+                   AND p.proname = $2
+                   AND p.prokind = 'f'
+                   AND arg.arg_name IS NOT NULL
+                   AND arg.arg_name <> ''",
+                &[&schema, &fn_name],
+            )
+            .await
+        {
+            for r in rows {
+                let arg_name: String = r.get(0);
+                let type_schema: String = r.get(1);
+                let typname: String = r.get(2);
+                fn_arg_udts.insert(arg_name, (type_schema, typname));
+            }
+        }
+    }
+    build_rpc_named_args(obj, &fn_arg_udts)
+}
+
 async fn handle_rpc(
     State(state): State<Arc<RestPlaneState>>,
     Path(fn_name): Path<String>,
@@ -1096,45 +1236,11 @@ async fn handle_rpc(
     }
 
     let fq_fn = format!("{}.{}", quote_ident(&schema), quote_ident(&fn_name));
-    let mut named_args = Vec::new();
-    let mut bind_strings = Vec::new();
-    if let Some(obj) = args_val.as_object() {
-        for (k, v) in obj {
-            if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return with_cors(StatusCode::BAD_REQUEST.into_response());
-            }
-            match v {
-                Value::Null => named_args.push(format!("{} => NULL", quote_ident(k))),
-                Value::String(s) => {
-                    bind_strings.push(s.clone());
-                    named_args.push(format!("{} => ${}", quote_ident(k), bind_strings.len()));
-                }
-                Value::Bool(b) => {
-                    named_args.push(format!(
-                        "{} => {}",
-                        quote_ident(k),
-                        if *b { "TRUE" } else { "FALSE" }
-                    ));
-                }
-                Value::Number(n) => {
-                    bind_strings.push(n.to_string());
-                    named_args.push(format!(
-                        "{} => (${}::text)::numeric",
-                        quote_ident(k),
-                        bind_strings.len()
-                    ));
-                }
-                other => {
-                    bind_strings.push(other.to_string());
-                    named_args.push(format!(
-                        "{} => (${}::text)::jsonb",
-                        quote_ident(k),
-                        bind_strings.len()
-                    ));
-                }
-            }
-        }
-    }
+    let Ok((named_args, bind_strings)) =
+        handle_rpc_args_sql(&state, &tx, &schema, &fn_name, &args_val).await
+    else {
+        return with_cors(StatusCode::BAD_REQUEST.into_response());
+    };
 
     let sql = format!(
         "SELECT to_json(res)::text FROM {fq_fn}({}) AS res",
@@ -1804,5 +1910,51 @@ mod tests {
         assert!(get_args.get("id").is_none());
 
         assert!(extract_rpc_args(&Method::POST, None, b"{bad json").is_err());
+    }
+
+    #[test]
+    fn build_rpc_named_args_casts_pgvector_arrays_and_keeps_jsonb_arrays() {
+        let mut obj = serde_json::Map::new();
+        obj.insert("query_embedding".to_owned(), json!([0.1, -0.2, 0.3]));
+        obj.insert("half_embedding".to_owned(), json!([1.0, 2.0]));
+        obj.insert("tags".to_owned(), json!(["a", "b"]));
+        obj.insert("match_count".to_owned(), json!(5));
+
+        let mut fn_arg_udts = BTreeMap::new();
+        fn_arg_udts.insert(
+            "query_embedding".to_owned(),
+            ("public".to_owned(), "vector".to_owned()),
+        );
+        fn_arg_udts.insert(
+            "half_embedding".to_owned(),
+            ("extensions".to_owned(), "halfvec".to_owned()),
+        );
+        fn_arg_udts.insert(
+            "tags".to_owned(),
+            ("pg_catalog".to_owned(), "jsonb".to_owned()),
+        );
+
+        let (named_args, binds) =
+            build_rpc_named_args(&obj, &fn_arg_udts).expect("valid rpc arguments");
+        assert!(
+            named_args
+                .contains(&"\"query_embedding\" => ($3::text)::\"public\".\"vector\"".to_owned())
+                || named_args
+                    .iter()
+                    .any(|s| s.starts_with("\"query_embedding\" => ($")
+                        && s.ends_with("::text)::\"public\".\"vector\""))
+        );
+        assert!(named_args
+            .iter()
+            .any(|s| s.starts_with("\"half_embedding\" => ($")
+                && s.ends_with("::text)::\"extensions\".\"halfvec\"")));
+        assert!(named_args
+            .iter()
+            .any(|s| s.starts_with("\"tags\" => ($") && s.ends_with("::text)::jsonb")));
+        assert!(named_args
+            .iter()
+            .any(|s| s.starts_with("\"match_count\" => ($") && s.ends_with("::text)::numeric")));
+        assert!(binds.contains(&"[0.1,-0.2,0.3]".to_owned()));
+        assert!(binds.contains(&"[1.0,2.0]".to_owned()));
     }
 }

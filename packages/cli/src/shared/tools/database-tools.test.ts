@@ -2398,6 +2398,34 @@ describe("database migration helpers", () => {
     expect(output).toContain("payload: unknown | null;");
   });
 
+  test("generate_types selects udt_name and maps pgvector columns to typed arrays or literals", async () => {
+    const callback = captureDatabaseTool({
+      post: async (_path: string, body: { sql: string }) => {
+        expect(body.sql).toContain("c.udt_name");
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            rows: [
+              { table_schema: "public", table_name: "documents", column_name: "id", data_type: "uuid", udt_name: "uuid", is_nullable: "NO", column_default: null },
+              { table_schema: "public", table_name: "documents", column_name: "embedding", data_type: "USER-DEFINED", udt_name: "vector", is_nullable: "YES", column_default: null },
+              { table_schema: "public", table_name: "documents", column_name: "embedding_half", data_type: "USER-DEFINED", udt_name: "halfvec", is_nullable: "NO", column_default: null },
+              { table_schema: "public", table_name: "documents", column_name: "embedding_sparse", data_type: "USER-DEFINED", udt_name: "sparsevec", is_nullable: "YES", column_default: null },
+              { table_schema: "public", table_name: "documents", column_name: "embeddings", data_type: "ARRAY", udt_name: "_vector", is_nullable: "YES", column_default: null },
+            ],
+          },
+        };
+      },
+    });
+
+    const result = await callback({ action: "generate_types", ref: "proj", schemas: ["public"] });
+    const output = result.content[0]!.text;
+    expect(output).toContain("embedding: number[] | string | null;");
+    expect(output).toContain("embedding_half: number[] | string;");
+    expect(output).toContain("embedding_sparse: string | null;");
+    expect(output).toContain("embeddings: (number[] | string)[] | null;");
+  });
+
   test("export_svadmin_schema fails when constraint metadata cannot be read", async () => {
     const callback = captureDatabaseTool({
       post: async (_path: string, body: { sql: string }) => {

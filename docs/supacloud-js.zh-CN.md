@@ -74,3 +74,25 @@ const pageWebpUrl = supacloud.storage.pdf.buildSignedPageUrl({
 
 - **确定性缓存与 Realtime 失效（`@supacloud/query` + `@supacloud/app-svelte`）**：调用 `approveOrder` 成功后自动使所有活跃的 `"orders:list"` TanStack Query 缓存键失效；标注了 `@@meta("supacloud:realtime", "full")` 的模型在组件挂载期间自动通过共享 Realtime 连接接收变更推送。
 - **零 `any` SVAdmin（`@svadmin/core`）资源挂载**：`generated/ui-catalog.ts` 将 ZModel 中的 `/// @ui.label`、`/// @ui.badge`、`/// @ui.i18n`、PII 脱敏规则（`/// @pii.*`）与合法 FSM 下一状态迁移（`generated/fsm.ts`）直接投射为强类型 SVAdmin `DataProvider` 与 `<AutoTable>` 描述符，实现 Postrust 读取与 `@Command` 写入无缝衔接。
+
+## 5. 内置 `pgvector` 向量编解码辅助（Postrust REST & GraphQL）
+
+当 PostgreSQL 环境包含 `vector` 扩展时，租户库初始化与 `supacloud-standalone` 会默认启用 `pgvector`。向量列读写与相似度检索 RPC 直接复用 `supacloud.supabase`，`@supacloud/js` 额外导出零依赖编解码工具（`PgVectorInput`、`formatPgVector`、`toPgVectorArray`、`parsePgVector`、`parsePgVectorFloat32`）：
+
+```ts
+import { formatPgVector, parsePgVectorFloat32, toPgVectorArray } from "@supacloud/js";
+
+// 写入或调用 RPC 前校验有限浮点数与维度（支持 number[]、Float32Array、Float64Array 或 "[...]"）
+await supacloud.supabase.from("documents").insert({
+  title: "Vector search",
+  embedding: toPgVectorArray(new Float32Array([0.1, 0.2, 0.3]), 3),
+});
+
+const { data } = await supacloud.supabase.rpc("search_similar", {
+  query_embedding: formatPgVector([0.1, 0.2, 0.3], 3),
+  match_count: 5,
+});
+
+// Postrust 读取向量列返回文本字面量（"[0.1,0.2,0.3]"）
+const vector = parsePgVectorFloat32(data[0].embedding, 3);
+```

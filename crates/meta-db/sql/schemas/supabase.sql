@@ -626,6 +626,15 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 GRANT EXECUTE ON FUNCTION public.set_request_context() TO anon, authenticated, service_role;
 -- supacloud:sql-module:postrust-request-context:end
 
+-- 6b. Default pgvector extension for Postrust REST & GraphQL vector similarity search.
+DO $vector_extension$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+    EXECUTE 'CREATE EXTENSION IF NOT EXISTS vector';
+  END IF;
+END
+$vector_extension$;
+
 -- 7. Supabase Queues compatibility via the official PGMQ extension.
 -- supacloud:sql-module:pgmq-public:start
 DO $pgmq_extension$

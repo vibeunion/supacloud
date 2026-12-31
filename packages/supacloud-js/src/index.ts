@@ -149,7 +149,7 @@ export * from "./mcp.js";
 export * from "./sync.js";
 export * from "./rtc.js";
 export * from "./inbound-email.js";
-export * from "./moderation.js";
+export * from "./moderation.js"; export * from "./vector.js";
 
 export type SupaCloudTaskStatus =
   | "pending"

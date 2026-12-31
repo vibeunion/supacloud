@@ -414,9 +414,10 @@ export function generateTypeScriptTypes(data: unknown, schemas: string[]): strin
             || typeof column["table_name"] !== "string"
             || typeof column["column_name"] !== "string"
             || typeof column["data_type"] !== "string") continue;
+        const udtName = typeof column["udt_name"] === "string" ? column["udt_name"] : undefined;
         const key = `${column["table_schema"]}.${column["table_name"]}`;
         (tables[key] ??= {})[column["column_name"]] = {
-            type: pgToTs(column["data_type"]),
+            type: pgToTs(column["data_type"], udtName),
             nullable: column["is_nullable"] === "YES",
         };
     }
@@ -437,7 +438,18 @@ export function generateTypeScriptTypes(data: unknown, schemas: string[]): strin
     return out;
 }
 
-function pgToTs(t: string): string {
+function pgToTs(t: string, udtName?: string): string {
+    const lower = t.toLowerCase();
+    const udt = udtName?.toLowerCase();
+    if (/^(?:vector|halfvec)\s*(?:\(\s*\d+\s*\))?$/.test(lower) || udt === "vector" || udt === "halfvec") {
+        return "number[] | string";
+    }
+    if (/^sparsevec\s*(?:\(\s*\d+\s*\))?$/.test(lower) || udt === "sparsevec") {
+        return "string";
+    }
+    if (lower === "array" && (udt === "_vector" || udt === "_halfvec")) {
+        return "(number[] | string)[]";
+    }
     const m: Record<string, string> = {
         smallint: "number", integer: "number", real: "number", "double precision": "number",
         bigint: "bigint | string",
@@ -450,5 +462,5 @@ function pgToTs(t: string): string {
         bytea: "Uint8Array",
         json: "unknown", jsonb: "unknown",
     };
-    return m[t.toLowerCase()] || "unknown";
+    return m[lower] || "unknown";
 }

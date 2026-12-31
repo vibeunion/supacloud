@@ -313,3 +313,49 @@ test("validator generation reports missing or invalid operation types", async ()
     "export type GraphqlQueryResults = string; export type ValidQuery = string;", ["Valid"],
   ).catch((error: unknown) => error)).toMatchObject({ message: expect.stringContaining("conflicts with the generated result registry") });
 });
+
+test("built-in pgvector scalars compile without custom mapping and accept strings or numeric arrays", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "graphql-vector-"));
+  temporary.push(directory);
+  await writeFixtureProject(directory, {
+    "src/main.ts": "export const application = true;",
+    "schema.graphql": `
+scalar vector
+scalar halfvec
+scalar sparsevec
+type Document { id: ID!, embedding: vector, embedding_half: halfvec, embedding_sparse: sparsevec }
+type Query { nearest(embedding: vector!, limit: Int): [Document!]! }
+`,
+    "src/nearest.graphql": `
+query Nearest($embedding: vector!, $limit: Int) {
+  nearest(embedding: $embedding, limit: $limit) { id embedding embedding_half embedding_sparse }
+}
+`,
+  });
+  const options = compileOptionsFromConfig({
+    strict: false,
+    graphql: { schema: "schema.graphql" },
+  }, directory);
+  const { files, diagnostics } = await renderGraphql(options);
+  expect(diagnostics).toEqual([]);
+  const source = files["graphql.ts"];
+  if (source === undefined) throw new Error("Missing generated GraphQL client");
+  expect(source).toContain("embedding: readonly number[] | string;");
+  expect(source).toContain("embedding: number[] | string | null");
+  expect(source).toContain("embedding_half: number[] | string | null");
+  expect(source).toContain("embedding_sparse: string | null");
+  const path = join(options.outDir, "graphql.ts");
+  await writeFixtureProject(options.outDir, { "graphql.ts": source });
+  const module: unknown = await import(pathToFileURL(path).href);
+  if (!module || typeof module !== "object" || !("isNearestQuery" in module)
+    || typeof module.isNearestQuery !== "function") throw new Error("Missing validator");
+  expect(module.isNearestQuery({
+    nearest: [{ id: "1", embedding: "[0.1,0.2]", embedding_half: [0.3, 0.4], embedding_sparse: "{1:0.5}/4" }],
+  })).toBe(true);
+  expect(module.isNearestQuery({
+    nearest: [{ id: "1", embedding: [0.1, 0.2], embedding_half: "[0.3,0.4]", embedding_sparse: null }],
+  })).toBe(true);
+  expect(module.isNearestQuery({
+    nearest: [{ id: "1", embedding: ["bad"], embedding_half: null, embedding_sparse: null }],
+  })).toBe(false);
+});
