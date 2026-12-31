@@ -295,6 +295,9 @@ pub async fn patch_project(
     }
     if let Some(cfg) = body.config.as_ref() {
         let _ = save_project_config_patch(&state, &project_ref, cfg).await;
+        if config_patch_affects_gateway(cfg) {
+            let _ = crate::project_gateway::gateway_reconcile(&state, &project_ref).await;
+        }
     }
     let mut mem = state.mem.lock();
     if let Some(entry) = mem.projects.get_mut(&project_ref) {
@@ -412,6 +415,9 @@ pub async fn put_project_settings(
         .or_else(|| body.get("config"))
         .unwrap_or(&body);
     let updated = save_project_config_patch(&state, &project_ref, patch).await;
+    if config_patch_affects_gateway(patch) {
+        let _ = crate::project_gateway::gateway_reconcile(&state, &project_ref).await;
+    }
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
@@ -558,7 +564,11 @@ pub async fn get_project_endpoint_projection(
         return resp;
     }
     let cfg = load_project_config_json(&state, &project_ref).await;
-    let custom_domain = cfg.get("custom_hostname").and_then(Value::as_str);
+    let custom_domain = cfg
+        .get("custom_hostname")
+        .or_else(|| cfg.get("api_domain"))
+        .or_else(|| cfg.get("custom_domain"))
+        .and_then(Value::as_str);
     Json(build_endpoint_projection_value(&project_ref, custom_domain)).into_response()
 }
 
@@ -707,6 +717,26 @@ pub async fn get_custom_hostname(
     .into_response()
 }
 
+fn config_patch_affects_gateway(patch: &Value) -> bool {
+    let Some(obj) = patch.as_object() else {
+        return false;
+    };
+    [
+        "custom_hostname",
+        "custom_domain",
+        "api_domain",
+        "api_domains",
+        "additional_api_domains",
+        "auth_domain",
+        "studio_domain",
+        "cors_origins",
+        "rate_limits",
+        "gateway_routes",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k))
+}
+
 pub async fn post_custom_hostname(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -719,13 +749,13 @@ pub async fn post_custom_hostname(
     {
         return resp;
     }
-    let hostname = body
+    let raw_hostname = body
         .get("custom_hostname")
         .or_else(|| body.get("hostname"))
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let Some(hostname) = normalize_custom_hostname(hostname) else {
+    let Some(hostname) = normalize_custom_hostname(raw_hostname) else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",

@@ -24,12 +24,18 @@ pub async fn proxy_auth_v1(
         Err(resp) => return resp,
     };
 
-    let explicit_ref = first_header_token(&headers, "x-supacloud-project-ref")
+    let explicit_ref = match first_header_token(&headers, "x-supacloud-project-ref")
         .filter(|s| !s.starts_with('_'))
         .or_else(|| {
             first_header_token(&headers, "x-supabase-project").filter(|s| !s.starts_with('_'))
         })
-        .or_else(|| extract_host_project_ref(&headers, &uri));
+        .or_else(|| extract_host_project_ref(&headers, &uri))
+    {
+        Some(found) => Some(found),
+        None => {
+            crate::runtime_material::resolve_project_ref_by_host(&state, &headers, Some(&uri)).await
+        }
+    };
 
     let raw_apikey = first_header_token(&headers, "apikey");
     let raw_bearer = extract_bearer_token(&headers);
