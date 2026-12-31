@@ -295,7 +295,7 @@ async fn spawn_mock_gotrue(expected_admin_token: String) -> MockGotrueServer {
                             StatusCode::NOT_FOUND,
                             Json(json!({ "message": "User not found" })),
                         )
-                            .into_response();
+                            .into_response(),
                     };
                     if let (Some(u_obj), Some(p_obj)) = (user.as_object_mut(), parsed.as_object()) {
                         for (k, v) in p_obj {
@@ -1743,6 +1743,51 @@ async fn proxy_auth_v1_accepts_grace_window_publishable_key_and_resolves_per_ten
         .unwrap();
     let expired_resp = proxy_auth_v1(State(Arc::clone(&state)), expired_req).await;
     assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+
+    mock_handle.abort();
+}
+
+#[tokio::test]
+async fn auth_v1_resolves_project_from_configured_custom_hostname_without_project_ref_header() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gotrue_port = listener.local_addr().unwrap().port();
+    let mock_gotrue = Router::new().route(
+        "/settings",
+        get(|| async { Json(json!({ "external": { "email": true } })) }),
+    );
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let state = build_test_bff_state(None);
+    let project_ref = "dglewlzugrtygzysqrce";
+    let keys = seed_project_in_state(
+        &state,
+        project_ref,
+        "custom-domain-jwt-secret-0123456789abcdef",
+        None,
+        Some(loopback_url(gotrue_port, "")),
+        None,
+        None,
+        8105,
+        json!({
+            "custom_hostname": "sapi.seagoo.top"
+        }),
+    );
+
+    let req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("host", "sapi.seagoo.top")
+        .header("apikey", &keys.anon_key)
+        .body(Body::empty())
+        .unwrap();
+    let resp = proxy_auth_v1(State(Arc::clone(&state)), req).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "custom_hostname Host header must resolve /auth/v1 tenant without x-supacloud-project-ref"
+    );
 
     mock_handle.abort();
 }

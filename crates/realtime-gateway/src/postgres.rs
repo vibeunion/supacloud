@@ -392,7 +392,7 @@ impl PostgresListenerManager {
         let (stop_tx, stop_rx) = oneshot::channel();
         let sync = ListenerSyncState {
             wake_notify: Arc::new(Notify::new()),
-            poll_done_notify: Arc<Notify>::default(),
+            poll_done_notify: Arc::new(Notify::new()),
             poll_active: Arc::new(AtomicBool::new(false)),
             poll_epoch: Arc::new(AtomicU64::new(0)),
             slot_ready: Arc::new(AtomicBool::new(false)),
