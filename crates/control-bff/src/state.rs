@@ -179,6 +179,8 @@ pub struct ControlBffState {
     pub gateway_admin_url: String,
     pub gateway_admin_token: Option<String>,
     pub tencent_sms_endpoint: String,
+    pub wechat_api_base: String,
+    pub wechat_open_base: String,
     pub auth_runtime_owner_ref: Option<String>,
     pub master_token: Option<String>,
     pub tenants_dir: PathBuf,
@@ -259,6 +261,20 @@ impl ControlBffState {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
+            wechat_api_base: std::env::var(supacloud_auth_broker::wechat::WECHAT_API_BASE_ENV)
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    supacloud_auth_broker::wechat::DEFAULT_WECHAT_API_BASE.to_owned()
+                }),
+            wechat_open_base: std::env::var(supacloud_auth_broker::wechat::WECHAT_OPEN_BASE_ENV)
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    supacloud_auth_broker::wechat::DEFAULT_WECHAT_OPEN_BASE.to_owned()
+                }),
             auth_runtime_owner_ref,
             master_token: inherited_master,
             tenants_dir,
@@ -486,6 +502,16 @@ impl ControlBffState {
 
     pub fn with_tencent_sms_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.tencent_sms_endpoint = endpoint.into();
+        self
+    }
+
+    pub fn with_wechat_api_base(mut self, base: impl Into<String>) -> Self {
+        self.wechat_api_base = base.into();
+        self
+    }
+
+    pub fn with_wechat_open_base(mut self, base: impl Into<String>) -> Self {
+        self.wechat_open_base = base.into();
         self
     }
 
@@ -830,6 +856,107 @@ impl supacloud_auth_broker::tencent_sms::AuthBrokerState for ControlBffState {
     ) -> R {
         let mut mem = self.mem.lock();
         f(&mut mem.sms_hook_replays)
+    }
+}
+
+impl supacloud_auth_broker::wechat::WechatAuthBrokerState for ControlBffState {
+    async fn authorize_project_route(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        project_ref: &str,
+    ) -> Result<(), Response> {
+        match authorize_project_route(self, method, uri, headers, project_ref).await {
+            Ok(_) => Ok(()),
+            Err(resp) => Err(resp),
+        }
+    }
+
+    fn meta_pool(&self) -> Option<&MetaDbPool> {
+        self.meta_pool.as_ref()
+    }
+
+    fn secrets_encryption_key(&self) -> &str {
+        self.secrets_encryption_key.as_str()
+    }
+
+    fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    fn wechat_api_base(&self) -> &str {
+        self.wechat_api_base.as_str()
+    }
+
+    fn wechat_open_base(&self) -> &str {
+        self.wechat_open_base.as_str()
+    }
+
+    fn load_auth_wechat_memory(&self, project_ref: &str) -> Option<serde_json::Value> {
+        self.mem.lock().auth_wechat_configs.get(project_ref).cloned()
+    }
+
+    fn persist_auth_wechat_memory(&self, project_ref: &str, wechat: &serde_json::Value) {
+        self.mem
+            .lock()
+            .auth_wechat_configs
+            .insert(project_ref.to_owned(), wechat.clone());
+    }
+
+    fn read_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+    ) -> Option<String> {
+        self.mem
+            .lock()
+            .control_secrets
+            .get(project_ref)
+            .and_then(|secrets| secrets.get(&(scope.to_owned(), name.to_owned())))
+            .cloned()
+    }
+
+    fn write_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+        value_encrypted: String,
+    ) {
+        self.mem
+            .lock()
+            .control_secrets
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert((scope.to_owned(), name.to_owned()), value_encrypted);
+    }
+
+    fn delete_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+    ) {
+        if let Some(map) = self.mem.lock().control_secrets.get_mut(project_ref) {
+            map.remove(&(scope.to_owned(), name.to_owned()));
+        }
+    }
+
+    fn upsert_project_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        name: &str,
+        value_encrypted: String,
+    ) {
+        let now = now_utc_iso();
+        self.mem
+            .lock()
+            .project_secrets
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert(name.to_owned(), (value_encrypted, now));
     }
 }
 

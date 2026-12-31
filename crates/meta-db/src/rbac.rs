@@ -138,6 +138,7 @@ const FAMILY_RULES: &[FamilyRule] = &[
         prefixes: &[
             "/settings",
             "/api-keys",
+            "/auth/import-supabase",
             "/config",
             "/gateway",
             "/secrets",
@@ -346,6 +347,15 @@ mod tests {
             resolve_project_route_capability(
                 &Method::PUT,
                 "/v1/projects/proj1/auth/templates",
+                None,
+                "proj1"
+            ),
+            Some("tenant.config.manage")
+        );
+        assert_eq!(
+            resolve_project_route_capability(
+                &Method::POST,
+                "/v1/projects/proj1/auth/import-supabase",
                 None,
                 "proj1"
             ),

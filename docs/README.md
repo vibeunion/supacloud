@@ -9,6 +9,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [Project Introduction](./project-introduction.md) — End-to-end architecture overview across all 29 pure-Rust crates and 22 TypeScript packages, core workflows, deployment shapes, and explicit non-goals ([简体中文](./project-introduction.zh-CN.md))
 - [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) — Primary supported profile (Ubuntu 24.04 LTS `amd64`, Pigsty `v4.7.0` / PostgreSQL 19), four acceptance gates, evidence states, and security isolation checklist ([简体中文](./self-hosted-stable-baseline.zh-CN.md))
 - [SupaCloud vs Supabase](./supacloud-vs-supabase.md) — Capability and operational boundary comparison across SupaCloud Full Platform, SupaCloud Standalone, Supabase Cloud, and official self-hosted Supabase ([简体中文](./supacloud-vs-supabase.zh-CN.md))
+- [Supabase Zero-Downtime Migration & Native WeChat Upgrade Guide](./supabase-migration.md) — Two-phase migration runbook preserving `JWT_SECRET`, cross-`ref` legacy keys (`legacy_jwt_ref`), `auth.users` UUIDs, `/rest/v1/rpc/*`, and `1883` MQTT hardware in Phase 1, followed by dual-track cutover to pure-Rust `/auth/v1/wechat/*` and `sb_publishable_*` keys in Phase 2 ([简体中文](./supabase-migration.zh-CN.md))
 
 ## 2. Platform Architecture & Compile-Time Specifications
 

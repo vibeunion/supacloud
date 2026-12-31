@@ -70,6 +70,7 @@ pub(crate) struct LoadedProjectMaterial {
     pub(crate) config: Value,
     pub(crate) from_meta_db: bool,
     pub(crate) legacy_api_keys_enabled: bool,
+    pub(crate) legacy_jwt_ref: Option<String>,
     pub(crate) tenant_env: BTreeMap<String, String>,
 }
 
@@ -239,9 +240,10 @@ pub fn verify_hs256_project_jwt(token: &str, jwt_secret: &str) -> Option<Value> 
     Some(decoded.claims)
 }
 
-pub(crate) fn is_aligned_role_jwt(
+pub(crate) fn is_aligned_role_jwt_with_alias(
     candidate: &str,
     project_ref: &str,
+    legacy_jwt_ref_alias: Option<&str>,
     expected_role: &str,
     jwt_secret: &str,
 ) -> bool {
@@ -251,16 +253,34 @@ pub(crate) fn is_aligned_role_jwt(
     if payload.get("role").and_then(Value::as_str) != Some(expected_role) {
         return false;
     }
+    if payload.get("sub").is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    let alias = legacy_jwt_ref_alias
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(claim_ref) = payload
         .get("ref")
+        .or_else(|| payload.get("project_ref"))
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if claim_ref != project_ref {
+        if claim_ref != project_ref && alias != Some(claim_ref) {
             return false;
         }
     }
     true
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_aligned_role_jwt(
+    candidate: &str,
+    project_ref: &str,
+    expected_role: &str,
+    jwt_secret: &str,
+) -> bool {
+    is_aligned_role_jwt_with_alias(candidate, project_ref, None, expected_role, jwt_secret)
 }
 
 fn parse_jwt_keys_array(value: &Value) -> Option<Vec<Value>> {
@@ -597,6 +617,20 @@ fn resolve_effective_legacy_api_keys_enabled(
         .unwrap_or(true)
 }
 
+fn resolve_effective_legacy_jwt_ref(
+    tenant_env: &BTreeMap<String, String>,
+    config: &Value,
+) -> Option<String> {
+    if let Some(val) = tenant_env
+        .get("SUPACLOUD_IMPORTED_LEGACY_JWT_REF")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(val.to_owned());
+    }
+    read_nonempty_str(config.get("legacy_jwt_ref"))
+}
+
 pub(crate) async fn load_project_material(
     state: &ControlBffState,
     project_ref: &str,
@@ -714,6 +748,7 @@ pub(crate) async fn load_project_material(
                         &tenant_env,
                         &config,
                     ),
+                    legacy_jwt_ref: resolve_effective_legacy_jwt_ref(&tenant_env, &config),
                     config,
                     from_meta_db: true,
                     tenant_env: tenant_env.clone(),
@@ -787,6 +822,7 @@ pub(crate) async fn load_project_material(
         uri_allow_list,
         api_url: mat.api_url,
         legacy_api_keys_enabled: resolve_effective_legacy_api_keys_enabled(&tenant_env, &config),
+        legacy_jwt_ref: resolve_effective_legacy_jwt_ref(&tenant_env, &config),
         config,
         from_meta_db: false,
         tenant_env,
@@ -808,19 +844,28 @@ pub(crate) async fn ensure_aligned_project_keys(
     }
 
     let mut changed = false;
-    if !is_aligned_role_jwt(&mat.anon_key, &mat.project_ref, "anon", &mat.jwt_secret) {
-        mat.anon_key = mint_hs256_project_role_jwt(&mat.project_ref, "anon", &mat.jwt_secret);
+    if !is_aligned_role_jwt_with_alias(
+        &mat.anon_key,
+        &mat.project_ref,
+        mat.legacy_jwt_ref.as_deref(),
+        "anon",
+        &mat.jwt_secret,
+    ) {
+        let mint_ref = mat.legacy_jwt_ref.as_deref().unwrap_or(&mat.project_ref);
+        mat.anon_key = mint_hs256_project_role_jwt(mint_ref, "anon", &mat.jwt_secret);
         mat.anon_key_hash = Some(sha256_hex(&mat.anon_key));
         changed = true;
     }
-    if !is_aligned_role_jwt(
+    if !is_aligned_role_jwt_with_alias(
         &mat.service_role_key,
         &mat.project_ref,
+        mat.legacy_jwt_ref.as_deref(),
         "service_role",
         &mat.jwt_secret,
     ) {
+        let mint_ref = mat.legacy_jwt_ref.as_deref().unwrap_or(&mat.project_ref);
         mat.service_role_key =
-            mint_hs256_project_role_jwt(&mat.project_ref, "service_role", &mat.jwt_secret);
+            mint_hs256_project_role_jwt(mint_ref, "service_role", &mat.jwt_secret);
         mat.service_role_key_hash = Some(sha256_hex(&mat.service_role_key));
         changed = true;
     }
@@ -979,6 +1024,7 @@ pub(crate) async fn build_project_runtime_env_map(
         "SUPACLOUD_AUTH_AUTHORITY_REF",
         "SUPACLOUD_AUTH_ISSUER",
         "SUPACLOUD_LEGACY_API_KEYS_ENABLED",
+        "SUPACLOUD_IMPORTED_LEGACY_JWT_REF",
     ] {
         env.remove(reserved);
     }
@@ -1048,6 +1094,12 @@ pub(crate) async fn build_project_runtime_env_map(
         }
         .to_owned(),
     );
+    if let Some(ref legacy_ref) = project.legacy_jwt_ref {
+        env.insert(
+            "SUPACLOUD_IMPORTED_LEGACY_JWT_REF".to_owned(),
+            legacy_ref.clone(),
+        );
+    }
 
     match auth_mode {
         AuthRuntimeMode::Shared => {

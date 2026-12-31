@@ -34,10 +34,12 @@ pub mod project_tasks_queues;
 pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
+pub mod supabase_auth_migration;
 pub mod system_and_platform;
 pub mod system_upgrade;
-pub use supacloud_auth_broker::tencent_sms;
+pub use supacloud_auth_broker::{tencent_sms, wechat};
 pub mod vertical_domains;
+pub mod wechat_auth;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, delete, get, patch, post, put};
@@ -166,6 +168,18 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/api-keys/legacy-policy",
         tag: "security",
         summary: "Enable or retire project legacy HS256 API keys behind preflight gates",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/import-supabase",
+        tag: "security",
+        summary: "Import external Supabase JWT_SECRET, anon_key, and service_role_key seamlessly",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/import-supabase",
+        tag: "auth",
+        summary: "Import external Supabase Auth JWT material and cross-ref legacy key alias",
     },
     DocumentedBffRoute {
         method: "get",
@@ -554,6 +568,14 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/projects/{project_ref}/api-keys/legacy-policy",
             get(api_key_legacy_policy::get_project_legacy_api_key_policy)
                 .patch(api_key_legacy_policy::patch_project_legacy_api_key_policy),
+        )
+        .route(
+            "/v1/projects/{project_ref}/api-keys/import-supabase",
+            post(supabase_auth_migration::import_supabase_auth_material),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/import-supabase",
+            post(supabase_auth_migration::import_supabase_auth_material),
         )
         .route(
             "/v1/projects/{project_ref}/internal/runtime-env",

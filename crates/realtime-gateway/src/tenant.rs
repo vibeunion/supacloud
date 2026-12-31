@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use supacloud_runtime_core::jwt::{
-    claims_match_project_ref, UnifiedJwtVerifier, VerifiedJwtClaims,
+    claims_match_project_ref_or_alias, UnifiedJwtVerifier, VerifiedJwtClaims,
 };
 use supacloud_runtime_core::security::constant_time_str_eq;
 
@@ -384,6 +384,17 @@ impl TenantRegistry {
                 if let Some(tenant) = self.tenants.get(ref_val) {
                     return Some(tenant.value().clone());
                 }
+                let mut seen = HashSet::new();
+                for entry in self.tenants.iter() {
+                    let cfg = entry.value();
+                    if !seen.insert(cfg.id.clone()) {
+                        continue;
+                    }
+                    let live = read_live_tenant_env_material(canonical_tenant_ref(cfg));
+                    if live.legacy_jwt_ref.as_deref() == Some(ref_val) {
+                        return Some(cfg.clone());
+                    }
+                }
             }
         }
         None
@@ -416,11 +427,16 @@ impl TenantRegistry {
             .verify_hs256(trimmed, Some(&tenant.jwt_secret))
         {
             let tenant_ref = canonical_tenant_ref(tenant);
-            if !claims_match_project_ref(&claims, tenant_ref, false) {
+            let live = read_live_tenant_env_material(tenant_ref);
+            if !claims_match_project_ref_or_alias(
+                &claims,
+                tenant_ref,
+                live.legacy_jwt_ref.as_deref(),
+                false,
+            ) {
                 return None;
             }
             if let Some(role) = classify_legacy_static_project_role(&claims) {
-                let live = read_live_tenant_env_material(tenant_ref);
                 let effective_legacy_enabled = live
                     .legacy_api_keys_enabled
                     .unwrap_or(tenant.legacy_api_keys_enabled);
@@ -474,6 +490,7 @@ struct LiveTenantEnvMaterial {
     anon_key: Option<String>,
     service_role_key: Option<String>,
     legacy_api_keys_enabled: Option<bool>,
+    legacy_jwt_ref: Option<String>,
 }
 
 fn sha256_hex_lower(value: &str) -> String {
@@ -557,6 +574,7 @@ fn read_live_tenant_env_material(project_ref: &str) -> LiveTenantEnvMaterial {
         legacy_api_keys_enabled: parsed
             .get("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
             .map(|v| matches!(v.trim(), "1" | "true")),
+        legacy_jwt_ref: non_empty_key("SUPACLOUD_IMPORTED_LEGACY_JWT_REF"),
     };
     cache.insert(env_path, (Some(fp), out.clone()));
     out

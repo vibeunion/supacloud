@@ -127,45 +127,14 @@ pub async fn get_auth_studio_providers(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let saved = state
-        .mem
-        .lock()
-        .auth_providers
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_default();
-    let mut providers = serde_json::Map::new();
-    for key in [
-        "github", "google", "gitlab", "apple", "azure", "discord", "wechat",
-    ] {
-        let entry = saved.get(key);
-        let enabled = entry
-            .and_then(|v| v.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let client_id = entry
-            .and_then(|v| v.get("client_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let redirect_uri = entry
-            .and_then(|v| v.get("redirect_uri"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        providers.insert(
-            key.to_owned(),
-            json!({
-                "enabled": enabled,
-                "client_id": client_id,
-                "redirect_uri": redirect_uri,
-                "auth_scheme": "oauth2",
-            }),
-        );
-    }
-    Json(json!({ "providers": providers })).into_response()
+    crate::wechat_auth::build_studio_providers_response(
+        State(state),
+        Path(project_ref),
+        method,
+        uri,
+        headers,
+    )
+    .await
 }
 
 pub async fn get_supported_auth_providers(
@@ -181,7 +150,7 @@ pub async fn get_supported_auth_providers(
         "providers": [
             "email", "phone", "github", "google", "gitlab", "apple", "azure",
             "discord", "bitbucket", "facebook", "keycloak", "slack", "twitter",
-            "wechat_miniprogram", "wechat_open"
+            "wechat", "wechat_miniprogram", "wechat_mp", "wechat_open"
         ]
     }))
     .into_response()
@@ -198,15 +167,23 @@ pub async fn get_auth_provider_item(
     {
         return resp;
     }
-    let entry = state
-        .mem
-        .lock()
-        .auth_providers
-        .get(&project_ref)
-        .and_then(|m| m.get(&provider))
-        .cloned()
-        .unwrap_or_else(|| json!({ "provider": provider, "id": provider, "enabled": false }));
-    Json(entry).into_response()
+    let key = provider.trim().to_ascii_lowercase();
+    let map = crate::wechat_auth::load_external_providers_map(&state, &project_ref).await;
+    let lookup_key = if key == "wechat_open" {
+        "wechat"
+    } else if key == "wechat_mini" {
+        "wechat_miniprogram"
+    } else {
+        key.as_str()
+    };
+    if let Some(mut entry) = map.get(lookup_key).cloned() {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("provider".to_owned(), Value::String(provider.clone()));
+            obj.insert("id".to_owned(), Value::String(provider));
+        }
+        return Json(entry).into_response();
+    }
+    Json(json!({ "provider": provider, "id": provider, "enabled": false })).into_response()
 }
 
 pub async fn delete_auth_provider_item(
@@ -220,13 +197,63 @@ pub async fn delete_auth_provider_item(
     {
         return resp;
     }
+    if supacloud_auth_broker::wechat::is_wechat_provider_key(&provider) {
+        return match supacloud_auth_broker::wechat::disable_wechat_studio_provider(
+            &*state,
+            &project_ref,
+            &provider,
+        )
+        .await
+        {
+            Ok(receipt) => Json(receipt).into_response(),
+            Err(resp) => resp,
+        };
+    }
+    let key = provider.trim().to_ascii_lowercase();
     state
         .mem
         .lock()
         .auth_providers
         .entry(project_ref.clone())
         .or_default()
-        .remove(&provider);
+        .remove(&key);
+    if let Some(map) = state.mem.lock().control_secrets.get_mut(&project_ref) {
+        map.remove(&(
+            crate::wechat_auth::OAUTH_PROVIDER_SECRET_SCOPE.to_owned(),
+            format!("{key}_client_secret"),
+        ));
+    }
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            let secret_name = format!("{key}_client_secret");
+            let _ = client
+                .execute(
+                    "DELETE FROM public.project_control_secrets
+                     WHERE project_ref = $1 AND scope = $2 AND name = $3",
+                    &[
+                        &project_ref,
+                        &crate::wechat_auth::OAUTH_PROVIDER_SECRET_SCOPE,
+                        &secret_name,
+                    ],
+                )
+                .await;
+            let patch = json!({ key: { "enabled": false, "client_id": "", "redirect_uri": "" } });
+            let _ = client
+                .execute(
+                    "UPDATE public.projects
+                     SET config = jsonb_set(
+                         COALESCE(config, '{}'::jsonb),
+                         '{auth,external}',
+                         COALESCE(config->'auth'->'external', '{}'::jsonb) || $2::jsonb,
+                         true
+                     ),
+                     updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref, &patch],
+                )
+                .await;
+        }
+    }
     Json(json!({ "ok": true, "provider": provider, "id": provider, "enabled": false }))
         .into_response()
 }
@@ -344,23 +371,45 @@ pub async fn post_auth_oauth_migrate(
 }
 
 pub async fn post_auth_wechat_variant(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
+    state: State<Arc<ControlBffState>>,
+    project_ref: Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Json<Value>,
 ) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
+    let path = uri.path();
+    if path.ends_with("/miniprogram") {
+        crate::wechat_auth::post_auth_wechat_miniprogram_handler(
+            state,
+            project_ref,
+            method,
+            uri,
+            headers,
+            body,
+        )
+        .await
+    } else if path.ends_with("/mp") {
+        crate::wechat_auth::post_auth_wechat_mp_handler(
+            state,
+            project_ref,
+            method,
+            uri,
+            headers,
+            body,
+        )
+        .await
+    } else {
+        crate::wechat_auth::post_auth_wechat_open_handler(
+            state,
+            project_ref,
+            method,
+            uri,
+            headers,
+            body,
+        )
+        .await
     }
-    state
-        .mem
-        .lock()
-        .auth_wechat_configs
-        .insert(project_ref.clone(), body.clone());
-    Json(json!({ "ok": true, "project_ref": project_ref, "config": body })).into_response()
 }
 
 pub async fn post_internal_captcha_verify(

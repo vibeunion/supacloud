@@ -474,6 +474,19 @@ pub fn is_auth_admin_path(path: &str) -> bool {
         .is_some_and(|seg| seg.eq_ignore_ascii_case("admin"))
 }
 
+pub fn is_auth_wechat_broker_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/auth/v1") else {
+        return false;
+    };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return false;
+    }
+    rest.trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.eq_ignore_ascii_case("wechat"))
+}
+
 pub fn jwt_claims_project_api_role(token: &str) -> bool {
     supacloud_dataplane_core::auth_kernel::jwt_claims_project_api_role(token)
 }
@@ -573,7 +586,7 @@ pub fn evaluate_edge_auth_v1_request_at(
         return EdgeAuthFastPathOutcome::RejectUnauthorized;
     }
 
-    if is_auth_admin_path(path) {
+    if is_auth_admin_path(path) || is_auth_wechat_broker_path(path) {
         return EdgeAuthFastPathOutcome::NotApplicable;
     }
 
@@ -1015,8 +1028,14 @@ impl Plugin for SupacloudCompatPlugin {
             let is_auth_admin_user_delete = self.route_auth_admin_user_delete_to_management
                 && method == Method::DELETE
                 && GOTRUE_ADMIN_USER_DELETE_RE.is_match(&path);
-            if is_auth_admin_user_delete && let Some(ref mgmt_up) = self.management_upstream {
-                ctx.upstream.name = mgmt_up.clone();
+            let is_wechat_broker = is_auth_wechat_broker_path(&path);
+            if (is_auth_admin_user_delete || is_wechat_broker)
+                && let Some(target_mgmt) = self
+                    .management_upstream
+                    .as_ref()
+                    .or(self.opaque_upstream.as_ref())
+            {
+                ctx.upstream.name = target_mgmt.clone();
                 return Ok(RequestPluginResult::Continue);
             }
 
@@ -1357,5 +1376,31 @@ mod tests {
         assert!(plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
         assert!(plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
         assert!(!plugin.check_rate_bucket("ip:1".to_owned(), Duration::from_secs(60), 2));
+    }
+
+    #[test]
+    fn wechat_broker_paths_bypass_gotrue_fast_path_and_preserve_guards() {
+        assert!(is_auth_wechat_broker_path("/auth/v1/wechat"));
+        assert!(is_auth_wechat_broker_path("/auth/v1/wechat/miniprogram"));
+        assert!(is_auth_wechat_broker_path("/auth/v1/wechat/mp"));
+        assert!(is_auth_wechat_broker_path("/auth/v1/wechat/open"));
+        assert!(!is_auth_wechat_broker_path("/auth/v1/token"));
+
+        let pub_key = "sb_publishable_wechat_demo_key_123456";
+        let expected_sha = hex::encode(Sha256::digest(pub_key.as_bytes()));
+        assert_eq!(
+            evaluate_edge_auth_v1_request_at(
+                &Method::POST,
+                "/auth/v1/wechat/miniprogram",
+                &[pub_key],
+                &[],
+                true,
+                false,
+                Some(&expected_sha),
+                None,
+                1_000,
+            ),
+            EdgeAuthFastPathOutcome::NotApplicable
+        );
     }
 }

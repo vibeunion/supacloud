@@ -433,51 +433,25 @@ pub async fn post_auth_sms_tencent_hook(
 }
 
 pub async fn get_auth_wechat(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
+    state: State<Arc<ControlBffState>>,
+    project_ref: Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_wechat_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| json!({ "enabled": false, "miniapp_enabled": false }));
-    Json(cfg).into_response()
+    crate::wechat_auth::get_auth_wechat_handler(state, project_ref, method, uri, headers).await
 }
 
 pub async fn post_auth_wechat(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
+    state: State<Arc<ControlBffState>>,
+    project_ref: Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(payload): Json<Value>,
+    payload: Json<Value>,
 ) -> Response {
-    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
-    {
-        return resp;
-    }
-    if !payload.is_object() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "400",
-            "WeChat config must be a JSON object",
-        );
-    }
-    state
-        .mem
-        .lock()
-        .auth_wechat_configs
-        .insert(project_ref, payload.clone());
-    Json(payload).into_response()
+    crate::wechat_auth::post_auth_wechat_handler(state, project_ref, method, uri, headers, payload)
+        .await
 }
 
 pub async fn get_auth_china(

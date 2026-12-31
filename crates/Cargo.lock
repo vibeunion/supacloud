@@ -8669,9 +8669,11 @@ dependencies = [
 name = "supacloud-auth-broker"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "axum",
  "base64 0.23.1",
  "bytes",
+ "cbc 0.1.2",
  "hex",
  "hmac 0.12.1",
  "http",

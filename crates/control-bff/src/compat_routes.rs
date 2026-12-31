@@ -234,6 +234,10 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             post(adp::post_auth_wechat_variant),
         )
         .route(
+            "/v1/projects/{project_ref}/auth/wechat/mp",
+            post(adp::post_auth_wechat_variant),
+        )
+        .route(
             "/v1/projects/{project_ref}/internal/captcha/verify",
             post(adp::post_internal_captcha_verify),
         )
