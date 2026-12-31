@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cluster_wake;
 #[cfg(test)]
 mod contract;
 pub mod entry;
