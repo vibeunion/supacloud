@@ -2637,7 +2637,16 @@
     "cluster_edge_nodes_regions": "Edge Nodes: {nodes} (Regions: {regions})",
     "cluster_edge_uncovered_regions": "Uncovered Gateway Regions: {regions}",
     "cluster_ai_gossip_active": "AI CRDT Gossip Active · {count} Gateways",
-    "cluster_ai_gossip_idle": "AI Gossip Standby · {count} Gateways"
+    "cluster_ai_gossip_idle": "AI Gossip Standby · {count} Gateways",
+    "cluster_edge_ssr_bundles": "SSR Apps {ssr}",
+    "cluster_edge_security_sync_active": "Anti-Brute-Force Sync Active",
+    "cluster_edge_uncovered_realtime_regions": "Uncovered Realtime Regions: {regions}",
+    "cluster_singleton_jit_heading": "PG19 Fenced Singleton Leases (Maintenance / Reconcilers / ACME) & JIT Wake Singleflight",
+    "cluster_singleton_summary": "Singleton Leases: {count} · ACME Orders: {acme}",
+    "cluster_singleton_leaders": "Maintenance: {maint} · Reconcilers: {reconcile}",
+    "cluster_jit_singleflight_active": "JIT Wake Singleflight Active · {count} Gateways",
+    "cluster_jit_singleflight_idle": "JIT Singleflight Standby · {count} Gateways",
+    "cluster_singleton_drain_succeeded": "Released {count} singleton lease(s) and notified {peers} peer(s)"
   },
   "PlatformOperations": {
     "reload_configuration": "Reload configuration",
