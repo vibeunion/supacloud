@@ -3,7 +3,7 @@
 use super::*;
 use crate::world::{
     ApplicationActivationSpec, ApplicationTargetRouteSpec, CustomGatewayRouteSpec,
-    GatewayEnvironmentSpec, StreamingRouteSpec, TenantProjectSpec,
+    FrontendSiteSpec, GatewayEnvironmentSpec, StreamingRouteSpec, TenantProjectSpec,
 };
 
 fn minimal_world_with_custom_route(route: CustomGatewayRouteSpec) -> GatewayWorldState {
@@ -121,6 +121,73 @@ fn functions_and_storage_preserve_client_host_in_forwarded_host() {
             "{location} keeps canonical upstream Host: {headers:?}"
         );
     }
+}
+
+#[test]
+fn cross_tenant_host_claims_are_rejected_before_compilation() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    let mut other = world.projects[0].clone();
+    other.project_ref = "other".to_owned();
+    other.api_hosts = vec![
+        "other.api.supacloud.internal".to_owned(),
+        "demo.api.supacloud.internal".to_owned(),
+    ];
+    other.auth_hosts = vec!["auth.other.supacloud.internal".to_owned()];
+    world.projects.push(other);
+
+    let err = compile_world_to_pingap(&world)
+        .expect_err("a project must not claim another tenant's API hostname");
+    assert!(
+        err.contains("GATEWAY_HOST_CONFLICT") && err.contains("demo.api.supacloud.internal"),
+        "{err}"
+    );
+}
+
+#[test]
+fn wildcard_route_conflicts_with_another_tenant_literal_api_host() {
+    let route = CustomGatewayRouteSpec {
+        id: "wildcard".to_owned(),
+        hosts: vec!["*.example.org".to_owned()],
+        paths: vec!["/*".to_owned()],
+        upstream_dial: Some("127.0.0.1:4000".to_owned()),
+        enabled: true,
+        ..Default::default()
+    };
+    let mut world = minimal_world_with_custom_route(route);
+    let mut other = world.projects[0].clone();
+    other.project_ref = "other".to_owned();
+    other.api_hosts = vec!["api.example.org".to_owned()];
+    other.auth_hosts = vec!["auth.other.supacloud.internal".to_owned()];
+    other.custom_gateway_routes = Vec::new();
+    world.projects.push(other);
+
+    let err = compile_world_to_pingap(&world)
+        .expect_err("a wildcard route must not overlap another tenant's API host");
+    assert!(
+        err.contains("GATEWAY_HOST_CONFLICT") && err.contains("api.example.org"),
+        "{err}"
+    );
+}
+
+#[test]
+fn same_project_frontend_may_share_api_host() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    world.frontends.push(FrontendSiteSpec {
+        project_ref: "demo".to_owned(),
+        deployment_id: "web".to_owned(),
+        hosts: vec!["demo.api.supacloud.internal".to_owned()],
+        mode: "static".to_owned(),
+        static_root: None,
+        proxy_port: None,
+        release_id: None,
+        https_redirect: false,
+        response_headers: BTreeMap::new(),
+        cache_rules: Vec::new(),
+        cache_mode: "public_versioned".to_owned(),
+        cache_ttl_seconds: 0,
+        cache_static_assets: false,
+    });
+    compile_world_to_pingap(&world).expect("same-project frontend and API host may coexist");
 }
 
 #[test]
@@ -439,53 +506,4 @@ fn local_auth_and_rest_opaque_keys_route_to_data_gateway_while_user_delete_and_s
         shared_compiled.upstreams.get(shared_loc_up).unwrap().addrs,
         vec!["127.0.0.1:9090".to_owned()]
     );
-}
-
-#[test]
-fn custom_hostname_binds_api_hosts_and_preserves_client_forwarded_host_on_functions_and_storage() {
-    let spec = crate::truth_source::parse_project_row_with_keys(
-        "dglewlzugrtygzysqrce",
-        Some(3105),
-        None,
-        None,
-        &serde_json::json!({
-            "gotrue_port": 9995,
-            "custom_hostname": "https://SAPI.Seagoo.Top/"
-        }),
-        "supacloud.internal",
-    )
-    .expect("project row with custom_hostname parses");
-    assert!(
-        spec.api_hosts.contains(&"sapi.seagoo.top".to_owned()),
-        "custom_hostname must register in api_hosts: {:?}",
-        spec.api_hosts
-    );
-
-    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
-    world.projects = vec![spec];
-    let compiled = compile_world_to_pingap(&world).expect("compile custom_hostname world");
-
-    for loc_key in [
-        "loc_route_project_dglewlzugrtygzysqrce_rest",
-        "loc_route_project_dglewlzugrtygzysqrce_auth",
-        "loc_route_project_dglewlzugrtygzysqrce_functions",
-        "loc_route_project_dglewlzugrtygzysqrce_storage",
-        "loc_route_project_dglewlzugrtygzysqrce_realtime",
-    ] {
-        let loc = compiled.locations.get(loc_key).expect(loc_key);
-        let host = loc.host.as_deref().unwrap_or_default();
-        assert!(
-            host.split(',').any(|h| h == "sapi.seagoo.top"),
-            "{loc_key} must serve custom_hostname without extra client headers: {host}"
-        );
-        let hdrs = loc.proxy_set_headers.as_ref().expect("proxy_set_headers");
-        assert!(
-            hdrs.contains(&"x-supacloud-project-ref: dglewlzugrtygzysqrce".to_owned()),
-            "{loc_key} must stamp x-supacloud-project-ref at ingress"
-        );
-        assert!(
-            hdrs.contains(&"X-Forwarded-Host: $host".to_owned()),
-            "{loc_key} must preserve incoming client $host in X-Forwarded-Host: {hdrs:?}"
-        );
-    }
 }

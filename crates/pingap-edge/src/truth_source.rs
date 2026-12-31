@@ -40,6 +40,8 @@ pub struct ApplicationRemoveSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ReconcileRequest {
     pub project_ref: Option<String>,
+    #[serde(default)]
+    pub require_project: bool,
     pub studio_domain: Option<String>,
     pub studio_port: Option<u16>,
     pub clean: Option<bool>,
@@ -255,10 +257,27 @@ impl EdgeReconcileCoordinator {
             })?;
         }
 
+        let requested_project_ref = req.project_ref.clone();
         let world = match req.world_override {
             Some(w) => w,
             None => self.collect_world().await?,
         };
+
+        if req.require_project
+            && let Some(project_ref) = requested_project_ref.as_deref()
+            && !world
+                .projects
+                .iter()
+                .any(|project| project.project_ref == project_ref)
+        {
+            return Err(ReconcileError {
+                status: 404,
+                code: "GATEWAY_PROJECT_NOT_ROUTABLE",
+                message: format!(
+                    "project {project_ref} is not present in the compiled gateway configuration"
+                ),
+            });
+        }
 
         let tenants = world.projects.len();
         let frontends = world.frontends.len();
@@ -742,11 +761,6 @@ pub fn parse_project_row_with_keys(
         .and_then(Value::as_str)
         .map(normalize_host)
         .filter(|s| !s.is_empty());
-    let custom_hostname = obj
-        .get("custom_hostname")
-        .and_then(Value::as_str)
-        .map(normalize_host)
-        .filter(|s| !s.is_empty());
     let explicit_api = obj
         .get("api_domain")
         .and_then(Value::as_str)
@@ -762,28 +776,30 @@ pub fn parse_project_row_with_keys(
         .and_then(Value::as_str)
         .map(normalize_host)
         .filter(|s| !s.is_empty());
+    let custom_hostname = obj
+        .get("custom_hostname")
+        .and_then(Value::as_str)
+        .and_then(supacloud_contracts::normalize_custom_hostname);
 
     let mut api_hosts = vec![
         format!("{project_ref}.api.{base_domain}"),
         format!("{project_ref}.{base_domain}"),
     ];
-    let mut push_api_host = |candidate: String| {
-        if !candidate.is_empty() && !api_hosts.contains(&candidate) {
-            api_hosts.push(candidate);
-        }
-    };
     if let Some(ref d) = explicit_api {
-        push_api_host(d.clone());
+        api_hosts.push(d.clone());
     } else if let Some(ref base) = custom_base {
-        push_api_host(format!("api.{base}"));
+        api_hosts.push(format!("api.{base}"));
     }
-    if let Some(ref ch) = custom_hostname {
-        push_api_host(ch.clone());
+    if let Some(hostname) = &custom_hostname {
+        api_hosts.push(hostname.clone());
     }
     for key in ["additional_api_domains", "api_domains"] {
         if let Some(arr) = obj.get(key).and_then(Value::as_array) {
             for item in arr.iter().filter_map(Value::as_str) {
-                push_api_host(normalize_host(item));
+                let nh = normalize_host(item);
+                if !nh.is_empty() {
+                    api_hosts.push(nh);
+                }
             }
         }
     }
@@ -1338,6 +1354,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn reconcile_rejects_requested_project_missing_from_compiled_world() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conf_path = dir.path().join("pingap.toml");
+        let config_manager = Arc::new(
+            crate::new_config_manager(conf_path.to_str().expect("conf path")).expect("config"),
+        );
+        let coordinator = EdgeReconcileCoordinator {
+            lock: tokio::sync::Mutex::new(()),
+            config_manager,
+            conf_path,
+            state_dir: dir.path().join("state"),
+            frontends_dir: dir.path().join("frontends"),
+            applications_dir: dir.path().join("applications"),
+            tenants_dir: dir.path().join("tenants"),
+            database_url: None,
+        };
+        let world = crate::world::GatewayWorldState {
+            env: crate::world::GatewayEnvironmentSpec::default(),
+            projects: Vec::new(),
+            frontends: Vec::new(),
+            applications: Vec::new(),
+            certificates: Vec::new(),
+            global_custom_routes: Vec::new(),
+        };
+        let err = coordinator
+            .reconcile(ReconcileRequest {
+                project_ref: Some("demo".to_owned()),
+                require_project: true,
+                world_override: Some(world),
+                ..Default::default()
+            })
+            .await
+            .expect_err("reconcile must fail when the requested project has no route");
+        assert_eq!(err.code, "GATEWAY_PROJECT_NOT_ROUTABLE");
+    }
+
     #[test]
     fn custom_hostname_is_included_in_compiled_api_hosts() {
         let spec = parse_project_row_with_keys(
@@ -1348,7 +1401,7 @@ mod tests {
             &json!({
                 "postrust_port": 3000,
                 "gotrue_port": 3001,
-                "custom_hostname": "sapi.seagoo.top",
+                "custom_hostname": "SAPI.Seagoo.Top.",
             }),
             "seagoo.top",
         )
@@ -1358,5 +1411,34 @@ mod tests {
             "custom_hostname must become a routed API host: {:?}",
             spec.api_hosts
         );
+
+        for invalid in [
+            "*.seagoo.top",
+            "a.seagoo.top,b.seagoo.top",
+            "https://seagoo.top",
+        ] {
+            let spec = parse_project_row_with_keys(
+                "demo",
+                None,
+                None,
+                None,
+                &json!({
+                    "postrust_port": 3000,
+                    "gotrue_port": 3001,
+                    "custom_hostname": invalid,
+                }),
+                "seagoo.top",
+            )
+            .expect("project spec");
+            assert!(
+                !spec
+                    .api_hosts
+                    .iter()
+                    .any(|host| host.contains('*') || host.contains(',') || host.contains("://")),
+                "invalid persisted custom_hostname {invalid} must not become a route: {:?}",
+                spec.api_hosts
+            );
+            assert!(!spec.api_hosts.contains(&invalid.to_owned()));
+        }
     }
 }

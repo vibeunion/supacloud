@@ -417,6 +417,12 @@ fn resolve_sdk_tenant(
                 let role = verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
                 return Ok(Some((tenant, role)));
             }
+            if let Some(sub) = supacloud_contracts::project_ref_from_api_host(raw_host) {
+                if let Ok(tenant) = state.snapshots.resolve_active_tenant(&sub) {
+                    let role = verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
+                    return Ok(Some((tenant, role)));
+                }
+            }
         }
     }
 

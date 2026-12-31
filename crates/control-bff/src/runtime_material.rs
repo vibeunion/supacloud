@@ -707,7 +707,23 @@ fn configured_project_api_url(explicit_api_url: Option<&str>, config: &Value) ->
     if let Some(explicit) = explicit_api_url {
         return Some(normalize_origin_or_domain(explicit));
     }
-    for key in ["api_url", "custom_hostname", "custom_domain", "api_domain"] {
+    if let Some(val) = read_nonempty_str(config.get("api_url")) {
+        return Some(normalize_origin_or_domain(&val));
+    }
+    if let Some(hostname) = config
+        .get("custom_hostname")
+        .and_then(Value::as_str)
+        .and_then(supacloud_contracts::normalize_custom_hostname)
+    {
+        let verified_for = config
+            .get("custom_hostname_verified_for")
+            .and_then(Value::as_str)
+            .and_then(supacloud_contracts::normalize_custom_hostname);
+        if verified_for.as_deref() == Some(hostname.as_str()) {
+            return Some(format!("https://{hostname}"));
+        }
+    }
+    for key in ["custom_domain", "api_domain"] {
         if let Some(val) = read_nonempty_str(config.get(key)) {
             return Some(normalize_origin_or_domain(&val));
         }
@@ -1394,26 +1410,62 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn custom_hostname_is_used_for_project_api_url() {
+    fn custom_hostname_is_used_for_project_api_url_only_after_verification() {
         assert_eq!(
             configured_project_api_url(None, &json!({ "custom_hostname": "sapi.seagoo.top" })),
-            Some("https://sapi.seagoo.top".to_owned())
+            None,
+            "an unverified custom hostname must not become a trusted runtime origin"
         );
         assert_eq!(
             configured_project_api_url(
                 None,
                 &json!({
-                    "custom_domain": "app.example.top",
                     "custom_hostname": "sapi.seagoo.top",
-                    "api_domain": "api.example.top"
+                    "custom_hostname_verified": true,
+                })
+            ),
+            None,
+            "an unbound legacy boolean must not become a trusted runtime origin"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
                 })
             ),
             Some("https://sapi.seagoo.top".to_owned())
         );
         assert_eq!(
             configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "new.example.test",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            None,
+            "verification must be bound to the exact hostname"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "*.seagoo.top",
+                    "custom_hostname_verified_for": "*.seagoo.top",
+                })
+            ),
+            None,
+            "invalid persisted hostnames must not become runtime origins"
+        );
+        assert_eq!(
+            configured_project_api_url(
                 Some("https://api.example.test"),
-                &json!({ "custom_hostname": "sapi.seagoo.top" })
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
             ),
             Some("https://api.example.test".to_owned())
         );
