@@ -120,7 +120,9 @@ fn verify_imported_role_jwt(
         return Err((
             StatusCode::BAD_REQUEST,
             err_code,
-            format!("Provided {expected_role} key has role '{actual_role}', expected '{expected_role}'"),
+            format!(
+                "Provided {expected_role} key has role '{actual_role}', expected '{expected_role}'"
+            ),
         ));
     }
     if claims.get("sub").is_some_and(|v| !v.is_null()) {
@@ -205,12 +207,9 @@ pub(crate) fn resolve_imported_supabase_material(
         .filter(|s| !s.is_empty());
 
     let anon_claim_ref = match anon_opt {
-        Some(tok) => verify_imported_role_jwt(
-            tok,
-            "anon",
-            &raw_secret,
-            "INVALID_SUPABASE_ANON_KEY",
-        )?,
+        Some(tok) => {
+            verify_imported_role_jwt(tok, "anon", &raw_secret, "INVALID_SUPABASE_ANON_KEY")?
+        }
         None => None,
     };
     let sr_claim_ref = match sr_opt {
@@ -311,10 +310,7 @@ fn quote_toml_str(value: &str) -> String {
     out
 }
 
-fn upsert_env_content(
-    existing: &str,
-    updates: &[(&str, Option<&str>)],
-) -> String {
+fn upsert_env_content(existing: &str, updates: &[(&str, Option<&str>)]) -> String {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for line in existing.lines() {
@@ -402,8 +398,12 @@ pub(crate) fn sync_imported_supabase_material_to_disk(
     let conf_filename = format!("{project_ref}.conf");
     let conf_path = tenants_dir.join(&conf_filename);
     if conf_path.is_file() {
-        let existing = std::fs::read_to_string(&conf_path)
-            .map_err(|e| format!("failed to read postrust conf '{}': {e}", conf_path.display()))?;
+        let existing = std::fs::read_to_string(&conf_path).map_err(|e| {
+            format!(
+                "failed to read postrust conf '{}': {e}",
+                conf_path.display()
+            )
+        })?;
         let mut replaced = false;
         let mut lines = Vec::new();
         for line in existing.lines() {
@@ -411,7 +411,10 @@ pub(crate) fn sync_imported_supabase_material_to_disk(
             if !trimmed.starts_with('#') && trimmed.starts_with("jwt-secret") {
                 if let Some((lhs, _)) = trimmed.split_once('=') {
                     if lhs.trim() == "jwt-secret" {
-                        lines.push(format!("jwt-secret = {}", quote_toml_str(&resolved.jwt_secret)));
+                        lines.push(format!(
+                            "jwt-secret = {}",
+                            quote_toml_str(&resolved.jwt_secret)
+                        ));
                         replaced = true;
                         continue;
                     }
@@ -420,7 +423,10 @@ pub(crate) fn sync_imported_supabase_material_to_disk(
             lines.push(line.to_owned());
         }
         if !replaced {
-            lines.push(format!("jwt-secret = {}", quote_toml_str(&resolved.jwt_secret)));
+            lines.push(format!(
+                "jwt-secret = {}",
+                quote_toml_str(&resolved.jwt_secret)
+            ));
         }
         let mut next = lines.join("\n");
         next.push('\n');
@@ -452,8 +458,12 @@ pub(crate) fn sync_imported_supabase_material_to_disk(
     let gotrue_flat = format!("{project_ref}_gotrue.env");
     let gotrue_flat_path = tenants_dir.join(&gotrue_flat);
     if gotrue_flat_path.is_file() {
-        let existing = std::fs::read_to_string(&gotrue_flat_path)
-            .map_err(|e| format!("failed to read gotrue env '{}': {e}", gotrue_flat_path.display()))?;
+        let existing = std::fs::read_to_string(&gotrue_flat_path).map_err(|e| {
+            format!(
+                "failed to read gotrue env '{}': {e}",
+                gotrue_flat_path.display()
+            )
+        })?;
         let next = upsert_env_content(&existing, &gotrue_updates);
         supacloud_fs_authority::atomic_write_durable(
             tenants_dir,
@@ -475,8 +485,13 @@ pub(crate) fn sync_imported_supabase_material_to_disk(
             )
         })?;
         let next = upsert_env_content(&existing, &gotrue_updates);
-        supacloud_fs_authority::atomic_write_durable(&gotrue_dir, "runtime.env", next.as_bytes(), 0o600)
-            .map_err(|e| format!("failed to write gotrue runtime.env: {e}"))?;
+        supacloud_fs_authority::atomic_write_durable(
+            &gotrue_dir,
+            "runtime.env",
+            next.as_bytes(),
+            0o600,
+        )
+        .map_err(|e| format!("failed to write gotrue runtime.env: {e}"))?;
         gotrue_env_synced = true;
     }
 
@@ -559,25 +574,25 @@ pub async fn import_supabase_auth_material(
             Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
         }
     };
-    let (secret_key, secret_key_hash, rotated_secret_key) =
-        if existing.secret_key.starts_with("sb_secret_") {
-            let hash = existing
-                .secret_key_hash
-                .clone()
-                .unwrap_or_else(|| hash_secret_api_key(&existing.secret_key));
-            (existing.secret_key.clone(), hash, false)
-        } else if let Some(ref existing_hash) = existing.secret_key_hash {
-            (String::new(), existing_hash.clone(), false)
-        } else {
-            let k = match generate_secret_api_key() {
-                Ok(k) => k,
-                Err(e) => {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string())
-                }
-            };
-            let h = hash_secret_api_key(&k);
-            (k, h, true)
+    let (secret_key, secret_key_hash, rotated_secret_key) = if existing
+        .secret_key
+        .starts_with("sb_secret_")
+    {
+        let hash = existing
+            .secret_key_hash
+            .clone()
+            .unwrap_or_else(|| hash_secret_api_key(&existing.secret_key));
+        (existing.secret_key.clone(), hash, false)
+    } else if let Some(ref existing_hash) = existing.secret_key_hash {
+        (String::new(), existing_hash.clone(), false)
+    } else {
+        let k = match generate_secret_api_key() {
+            Ok(k) => k,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
         };
+        let h = hash_secret_api_key(&k);
+        (k, h, true)
+    };
 
     let imported_at = now_utc_iso();
 

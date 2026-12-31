@@ -98,12 +98,7 @@ pub trait WechatAuthBrokerState: Send + Sync + 'static {
         name: &str,
         value_encrypted: String,
     );
-    fn delete_control_secret_ciphertext_memory(
-        &self,
-        project_ref: &str,
-        scope: &str,
-        name: &str,
-    );
+    fn delete_control_secret_ciphertext_memory(&self, project_ref: &str, scope: &str, name: &str);
     fn upsert_project_secret_ciphertext_memory(
         &self,
         project_ref: &str,
@@ -170,12 +165,7 @@ impl<T: WechatAuthBrokerState + ?Sized> WechatAuthBrokerState for Arc<T> {
         (**self).write_control_secret_ciphertext_memory(project_ref, scope, name, value_encrypted);
     }
 
-    fn delete_control_secret_ciphertext_memory(
-        &self,
-        project_ref: &str,
-        scope: &str,
-        name: &str,
-    ) {
+    fn delete_control_secret_ciphertext_memory(&self, project_ref: &str, scope: &str, name: &str) {
         (**self).delete_control_secret_ciphertext_memory(project_ref, scope, name);
     }
 
@@ -258,9 +248,8 @@ pub use provider::{
 };
 pub use state::{
     disable_wechat_studio_provider, get_auth_wechat, is_wechat_provider_key,
-    load_wechat_config_status, post_auth_wechat, post_auth_wechat_miniprogram,
-    post_auth_wechat_mp, post_auth_wechat_open, read_wechat_studio_provider_entries,
-    upsert_wechat_studio_provider,
+    load_wechat_config_status, post_auth_wechat, post_auth_wechat_miniprogram, post_auth_wechat_mp,
+    post_auth_wechat_open, read_wechat_studio_provider_entries, upsert_wechat_studio_provider,
 };
 
 #[cfg(test)]

@@ -1220,9 +1220,9 @@ impl TenantRuntimeHostEngine {
         // undo a project's explicit retirement of legacy API keys.
         let existing_env = supacloud_fs_authority::tenant_env::read_tenant_env(&dir, project_ref)
             .map_err(|e| e.to_string())?;
-        let legacy_keys = mat
-            .legacy_api_keys_enabled
-            .unwrap_or_else(|| supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&existing_env));
+        let legacy_keys = mat.legacy_api_keys_enabled.unwrap_or_else(|| {
+            supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&existing_env)
+        });
         let effective_legacy_jwt_ref = mat
             .legacy_jwt_ref
             .as_deref()

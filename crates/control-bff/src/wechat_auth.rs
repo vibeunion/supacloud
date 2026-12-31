@@ -95,12 +95,7 @@ pub(crate) async fn oauth_provider_secret_configured(
         .lock()
         .control_secrets
         .get(project_ref)
-        .and_then(|m| {
-            m.get(&(
-                OAUTH_PROVIDER_SECRET_SCOPE.to_owned(),
-                secret_name.clone(),
-            ))
-        })
+        .and_then(|m| m.get(&(OAUTH_PROVIDER_SECRET_SCOPE.to_owned(), secret_name.clone())))
         .and_then(|enc| {
             decrypt_secret_with_context_if_needed(enc, &key, legacy.as_deref(), Some(&ctx)).ok()
         })
@@ -526,10 +521,11 @@ mod tests {
 
         // Step A: Import legacy Supabase Cloud JWT_SECRET & foreign-ref ANON_KEY into `seagoo`
         let cloud_secret = "migrated-supabase-cloud-jwt-secret-value-2026";
-        let cloud_anon =
-            mint_hs256_project_role_jwt("dglewlzugrtygzysqrce", "anon", cloud_secret);
+        let cloud_anon = mint_hs256_project_role_jwt("dglewlzugrtygzysqrce", "anon", cloud_secret);
         let import_resp = client
-            .post(format!("{bff_base}/v1/projects/seagoo/auth/import-supabase"))
+            .post(format!(
+                "{bff_base}/v1/projects/seagoo/auth/import-supabase"
+            ))
             .bearer_auth("master-tok")
             .json(&json!({
                 "jwt_secret": cloud_secret,
@@ -561,14 +557,19 @@ mod tests {
 
         // Step B2: Verify `/auth/studio/providers` reflects the saved `wechat_miniprogram` state
         let studio_resp = client
-            .get(format!("{bff_base}/v1/projects/seagoo/auth/studio/providers"))
+            .get(format!(
+                "{bff_base}/v1/projects/seagoo/auth/studio/providers"
+            ))
             .bearer_auth("master-tok")
             .send()
             .await
             .unwrap();
         assert_eq!(studio_resp.status().as_u16(), 200);
         let studio_json: Value = studio_resp.json().await.unwrap();
-        assert_eq!(studio_json["providers"]["wechat_miniprogram"]["enabled"], true);
+        assert_eq!(
+            studio_json["providers"]["wechat_miniprogram"]["enabled"],
+            true
+        );
         assert_eq!(
             studio_json["providers"]["wechat_miniprogram"]["client_id"],
             "wx_seagoo_live"

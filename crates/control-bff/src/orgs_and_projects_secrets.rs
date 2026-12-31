@@ -786,7 +786,8 @@ mod tests {
                 name: "Rotate Demo".to_owned(),
                 project_ref: Some(project_ref.to_owned()),
                 region: Some("local".to_owned()),
-            ..Default::default()}),
+                ..Default::default()
+            }),
         )
         .await;
         assert_eq!(create_resp.status(), StatusCode::CREATED);

@@ -213,14 +213,13 @@ pub async fn exchange_miniprogram_code(
         });
     }
     let base = api_base.trim_end_matches('/');
-    let mut url = Url::parse(&format!("{base}/sns/jscode2session")).map_err(|e| {
-        WechatProviderError {
+    let mut url =
+        Url::parse(&format!("{base}/sns/jscode2session")).map_err(|e| WechatProviderError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "INVALID_WECHAT_API_BASE",
             message: format!("Invalid WeChat API base URL: {e}"),
             wechat_errcode: None,
-        }
-    })?;
+        })?;
     url.query_pairs_mut()
         .append_pair("appid", app_id)
         .append_pair("secret", app_secret)
@@ -374,22 +373,17 @@ pub async fn exchange_miniprogram_phone_code(
     }
     let base = api_base.trim_end_matches('/');
     for attempt in 0..2 {
-        let access_token = fetch_miniprogram_access_token(
-            http,
-            api_base,
-            app_id,
-            app_secret,
-            attempt > 0,
-        )
-        .await?;
-        let mut url = Url::parse(&format!("{base}/wxa/business/getuserphonenumber")).map_err(
-            |e| WechatProviderError {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "INVALID_WECHAT_API_BASE",
-                message: format!("Invalid WeChat phone endpoint URL: {e}"),
-                wechat_errcode: None,
-            },
-        )?;
+        let access_token =
+            fetch_miniprogram_access_token(http, api_base, app_id, app_secret, attempt > 0).await?;
+        let mut url =
+            Url::parse(&format!("{base}/wxa/business/getuserphonenumber")).map_err(|e| {
+                WechatProviderError {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    code: "INVALID_WECHAT_API_BASE",
+                    message: format!("Invalid WeChat phone endpoint URL: {e}"),
+                    wechat_errcode: None,
+                }
+            })?;
         url.query_pairs_mut()
             .append_pair("access_token", &access_token);
 
@@ -666,7 +660,9 @@ pub async fn exchange_oauth2_code(
     let mut avatar_url = None;
 
     let should_pull_profile = fetch_userinfo
-        && (scope.contains("snsapi_userinfo") || scope.contains("snsapi_login") || scope.is_empty());
+        && (scope.contains("snsapi_userinfo")
+            || scope.contains("snsapi_login")
+            || scope.is_empty());
     if should_pull_profile {
         if let Some(access_tok) = parsed.access_token.filter(|s| !s.trim().is_empty()) {
             if let Ok(mut info_url) = Url::parse(&format!("{base}/sns/userinfo")) {

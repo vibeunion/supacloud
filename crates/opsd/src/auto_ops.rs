@@ -189,9 +189,12 @@ fn project_keys(
                     .get("SUPACLOUD_IMPORTED_LEGACY_JWT_REF")
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty());
-                let Some(exp) =
-                    legacy_project_key_expiry_ms_with_alias(value, project_ref, legacy_ref_alias, id)
-                else {
+                let Some(exp) = legacy_project_key_expiry_ms_with_alias(
+                    value,
+                    project_ref,
+                    legacy_ref_alias,
+                    id,
+                ) else {
                     continue;
                 };
                 Some(exp)

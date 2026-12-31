@@ -485,16 +485,14 @@ async fn handle_project(
                 if let Some(anon) = find_flag_value(sub_args, &["--anon_key", "--anon-key"]) {
                     m.insert("anon_key".to_owned(), Value::String(anon));
                 }
-                if let Some(sr) = find_flag_value(
-                    sub_args,
-                    &["--service_role_key", "--service-role-key"],
-                ) {
+                if let Some(sr) =
+                    find_flag_value(sub_args, &["--service_role_key", "--service-role-key"])
+                {
                     m.insert("service_role_key".to_owned(), Value::String(sr));
                 }
-                if let Some(legacy_ref) = find_flag_value(
-                    sub_args,
-                    &["--legacy_jwt_ref", "--legacy-jwt-ref"],
-                ) {
+                if let Some(legacy_ref) =
+                    find_flag_value(sub_args, &["--legacy_jwt_ref", "--legacy-jwt-ref"])
+                {
                     m.insert("legacy_jwt_ref".to_owned(), Value::String(legacy_ref));
                 }
                 Value::Object(m)
@@ -1330,16 +1328,14 @@ async fn handle_auth(
                 if let Some(anon) = find_flag_value(sub_args, &["--anon_key", "--anon-key"]) {
                     m.insert("anon_key".to_owned(), Value::String(anon));
                 }
-                if let Some(sr) = find_flag_value(
-                    sub_args,
-                    &["--service_role_key", "--service-role-key"],
-                ) {
+                if let Some(sr) =
+                    find_flag_value(sub_args, &["--service_role_key", "--service-role-key"])
+                {
                     m.insert("service_role_key".to_owned(), Value::String(sr));
                 }
-                if let Some(legacy_ref) = find_flag_value(
-                    sub_args,
-                    &["--legacy_jwt_ref", "--legacy-jwt-ref"],
-                ) {
+                if let Some(legacy_ref) =
+                    find_flag_value(sub_args, &["--legacy_jwt_ref", "--legacy-jwt-ref"])
+                {
                     m.insert("legacy_jwt_ref".to_owned(), Value::String(legacy_ref));
                 }
                 Value::Object(m)

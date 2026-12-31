@@ -894,7 +894,11 @@ impl supacloud_auth_broker::wechat::WechatAuthBrokerState for ControlBffState {
     }
 
     fn load_auth_wechat_memory(&self, project_ref: &str) -> Option<serde_json::Value> {
-        self.mem.lock().auth_wechat_configs.get(project_ref).cloned()
+        self.mem
+            .lock()
+            .auth_wechat_configs
+            .get(project_ref)
+            .cloned()
     }
 
     fn persist_auth_wechat_memory(&self, project_ref: &str, wechat: &serde_json::Value) {
@@ -933,12 +937,7 @@ impl supacloud_auth_broker::wechat::WechatAuthBrokerState for ControlBffState {
             .insert((scope.to_owned(), name.to_owned()), value_encrypted);
     }
 
-    fn delete_control_secret_ciphertext_memory(
-        &self,
-        project_ref: &str,
-        scope: &str,
-        name: &str,
-    ) {
+    fn delete_control_secret_ciphertext_memory(&self, project_ref: &str, scope: &str, name: &str) {
         if let Some(map) = self.mem.lock().control_secrets.get_mut(project_ref) {
             map.remove(&(scope.to_owned(), name.to_owned()));
         }

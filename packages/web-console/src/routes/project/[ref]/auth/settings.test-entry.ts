@@ -69,7 +69,7 @@ async function providers(): Promise<void> {
   try {
     await openGithub();
     assert.equal(field("填写 Client ID / App ID").value, "client-a");
-    edit(field("填写 Client Secret / App Secret"), "secret-a");
+    edit(field("已加密保存（留空则保持原密钥不变）"), "secret-a");
     button("保存并启用").click();
     await eventually(() => assert.equal(requests.length, 1));
     edit(field("填写 Client ID / App ID"), "edited-after-send");
@@ -81,16 +81,16 @@ async function providers(): Promise<void> {
     await eventually(() => assert.equal(document.querySelector('input[placeholder="填写 Client ID / App ID"]'), null));
     element('[role="button"]', HTMLElement).click();
     await eventually(() => assert.equal(field("填写 Client ID / App ID").value, "client-b"));
-    assert.equal(field("填写 Client Secret / App Secret").value, "");
+    assert.equal(field("已加密保存（留空则保持原密钥不变）").value, "");
     pending.resolve(Response.json({ id: "github", enabled: true }));
     await eventually(() => assert.equal(button("保存并启用").disabled, false));
     assert.equal(document.body.textContent?.includes("配置已保存"), false);
-    assert.equal(field("填写 Client Secret / App Secret").value, "");
+    assert.equal(field("已加密保存（留空则保持原密钥不变）").value, "");
     warning = true;
-    edit(field("填写 Client Secret / App Secret"), "secret-b");
+    edit(field("已加密保存（留空则保持原密钥不变）"), "secret-b");
     button("保存并启用").click();
     await eventually(() => assert.ok(document.body.textContent?.includes("fixture-runtime-offline")));
-    await eventually(() => assert.equal(field("填写 Client Secret / App Secret").value, ""));
+    await eventually(() => assert.equal(field("已加密保存（留空则保持原密钥不变）").value, ""));
     assert.equal(requests.length, 2);
     malformed = true;
     page.params.ref = "invalid";

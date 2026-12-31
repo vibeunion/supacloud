@@ -108,12 +108,7 @@ impl WechatAuthBrokerState for TestWechatBrokerState {
         );
     }
 
-    fn delete_control_secret_ciphertext_memory(
-        &self,
-        project_ref: &str,
-        scope: &str,
-        name: &str,
-    ) {
+    fn delete_control_secret_ciphertext_memory(&self, project_ref: &str, scope: &str, name: &str) {
         self.mem.lock().control_secrets.remove(&(
             project_ref.to_owned(),
             scope.to_owned(),
@@ -160,13 +155,9 @@ fn decrypts_aes_128_cbc_wechat_phone_and_enforces_appid_watermark() {
     });
     let encrypted_b64 = encrypt_wechat_phone_payload(&key, &iv, &payload);
 
-    let phone = decrypt_miniprogram_encrypted_phone(
-        &key_b64,
-        &encrypted_b64,
-        &iv_b64,
-        "wx_seagoo_mini_01",
-    )
-    .expect("valid decryption");
+    let phone =
+        decrypt_miniprogram_encrypted_phone(&key_b64, &encrypted_b64, &iv_b64, "wx_seagoo_mini_01")
+            .expect("valid decryption");
     assert_eq!(phone, "+8613800138000");
 
     let mismatch = decrypt_miniprogram_encrypted_phone(
@@ -219,7 +210,10 @@ async fn persists_wechat_secrets_as_enc_v2_and_never_exposes_plaintext() {
         .mem
         .lock()
         .project_secrets
-        .get(&("seagoo".to_owned(), "WECHAT_MINIPROGRAM_APP_SECRET".to_owned()))
+        .get(&(
+            "seagoo".to_owned(),
+            "WECHAT_MINIPROGRAM_APP_SECRET".to_owned(),
+        ))
         .cloned()
         .expect("synced project secret");
     assert!(edge_compat_secret.starts_with("enc:v2:"));

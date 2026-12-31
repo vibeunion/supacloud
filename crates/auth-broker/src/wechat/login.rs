@@ -76,9 +76,7 @@ fn query_param(query: Option<&str>, key: &str) -> Option<String> {
 }
 
 fn wants_json_response(headers: &HeaderMap, query: Option<&str>) -> bool {
-    if query_param(query, "format")
-        .is_some_and(|f| f.trim().eq_ignore_ascii_case("json"))
-    {
+    if query_param(query, "format").is_some_and(|f| f.trim().eq_ignore_ascii_case("json")) {
         return true;
     }
     headers
@@ -302,7 +300,10 @@ async fn query_gotrue_users_filtered(
     let resp = http
         .get(url)
         .timeout(GOTRUE_TIMEOUT)
-        .header("authorization", format!("Bearer {}", ctx.gotrue_admin_token))
+        .header(
+            "authorization",
+            format!("Bearer {}", ctx.gotrue_admin_token),
+        )
         .header("apikey", &ctx.gotrue_admin_token)
         .header("x-supacloud-project-ref", &ctx.authority_project_ref)
         .send()
@@ -555,7 +556,9 @@ async fn resolve_or_create_user_and_mint_session(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let target_email = existing_email.clone().unwrap_or_else(|| candidates[0].clone());
+                let target_email = existing_email
+                    .clone()
+                    .unwrap_or_else(|| candidates[0].clone());
 
                 let mut update_body = Map::new();
                 if existing_email.is_none() {
@@ -584,7 +587,10 @@ async fn resolve_or_create_user_and_mint_session(
                 let _ = http
                     .put(format!("{base}/admin/users/{uid}"))
                     .timeout(GOTRUE_TIMEOUT)
-                    .header("authorization", format!("Bearer {}", ctx.gotrue_admin_token))
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", ctx.gotrue_admin_token),
+                    )
                     .header("apikey", &ctx.gotrue_admin_token)
                     .header("x-supacloud-project-ref", &ctx.authority_project_ref)
                     .json(&Value::Object(update_body))
@@ -610,7 +616,10 @@ async fn resolve_or_create_user_and_mint_session(
     let link_resp = http
         .post(format!("{base}/admin/generate_link"))
         .timeout(GOTRUE_TIMEOUT)
-        .header("authorization", format!("Bearer {}", ctx.gotrue_admin_token))
+        .header(
+            "authorization",
+            format!("Bearer {}", ctx.gotrue_admin_token),
+        )
         .header("apikey", &ctx.gotrue_admin_token)
         .header("x-supacloud-project-ref", &ctx.authority_project_ref)
         .header("x-forwarded-for", &ctx.client_ip)
@@ -736,7 +745,10 @@ async fn create_new_gotrue_wechat_user(
     let resp = http
         .post(format!("{base}/admin/users"))
         .timeout(GOTRUE_TIMEOUT)
-        .header("authorization", format!("Bearer {}", ctx.gotrue_admin_token))
+        .header(
+            "authorization",
+            format!("Bearer {}", ctx.gotrue_admin_token),
+        )
         .header("apikey", &ctx.gotrue_admin_token)
         .header("x-supacloud-project-ref", &ctx.authority_project_ref)
         .json(&Value::Object(create_body))
@@ -1054,11 +1066,11 @@ pub async fn handle_data_plane_wechat_request<S: WechatAuthBrokerState>(
 
         if method == Method::GET {
             let requested_redirect = query_param(query, "redirect_to");
-            let validated_redirect =
-                match validate_redirect_to(ctx, requested_redirect.as_deref()) {
-                    Ok(r) => r,
-                    Err(resp) => return resp,
-                };
+            let validated_redirect = match validate_redirect_to(ctx, requested_redirect.as_deref())
+            {
+                Ok(r) => r,
+                Err(resp) => return resp,
+            };
 
             if let Some(code) = query_param(query, "code") {
                 let exchanged = match exchange_oauth2_code(

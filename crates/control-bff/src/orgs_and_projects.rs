@@ -696,8 +696,7 @@ pub async fn create_project(
         created_payload["legacy_jwt_ref"] = serde_json::Value::String(alias);
     }
 
-    (StatusCode::CREATED, Json(created_payload))
-        .into_response()
+    (StatusCode::CREATED, Json(created_payload)).into_response()
 }
 
 pub async fn get_project(

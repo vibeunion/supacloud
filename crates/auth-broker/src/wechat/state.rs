@@ -472,7 +472,10 @@ async fn apply_miniprogram_patch<S: WechatAuthBrokerState>(
     cfg: &mut WechatProjectConfig,
     patch: &Map<String, Value>,
 ) -> Result<(), Response> {
-    let enabled = patch.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = patch
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     if !enabled {
         cfg.miniprogram.enabled = false;
         if patch.get("clear_secret").and_then(Value::as_bool) == Some(true) {
@@ -524,13 +527,9 @@ async fn apply_miniprogram_patch<S: WechatAuthBrokerState>(
         ));
     }
 
-    let _ = sync_compat_edge_project_secret(
-        state,
-        project_ref,
-        "WECHAT_MINIPROGRAM_APP_ID",
-        &app_id,
-    )
-    .await;
+    let _ =
+        sync_compat_edge_project_secret(state, project_ref, "WECHAT_MINIPROGRAM_APP_ID", &app_id)
+            .await;
 
     if let Some(raw_dom) = extract_str(patch, &["pseudo_email_domain"]) {
         let Some(clean_dom) = sanitize_domain(raw_dom) else {
@@ -560,7 +559,10 @@ async fn apply_open_patch<S: WechatAuthBrokerState>(
     cfg: &mut WechatProjectConfig,
     patch: &Map<String, Value>,
 ) -> Result<(), Response> {
-    let enabled = patch.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = patch
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     if !enabled {
         cfg.open.enabled = false;
         if patch.get("clear_secret").and_then(Value::as_bool) == Some(true) {
@@ -607,7 +609,8 @@ async fn apply_open_patch<S: WechatAuthBrokerState>(
         ));
     }
 
-    let _ = sync_compat_edge_project_secret(state, project_ref, "WECHAT_OPEN_APP_ID", &app_id).await;
+    let _ =
+        sync_compat_edge_project_secret(state, project_ref, "WECHAT_OPEN_APP_ID", &app_id).await;
     if let Some(redir) = patch.get("redirect_uri").and_then(Value::as_str) {
         cfg.open.redirect_uri = redir.trim().to_owned();
     }
@@ -622,7 +625,10 @@ async fn apply_mp_patch<S: WechatAuthBrokerState>(
     cfg: &mut WechatProjectConfig,
     patch: &Map<String, Value>,
 ) -> Result<(), Response> {
-    let enabled = patch.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = patch
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     if !enabled {
         cfg.mp.enabled = false;
         if patch.get("clear_secret").and_then(Value::as_bool) == Some(true) {
