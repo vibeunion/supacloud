@@ -300,6 +300,26 @@ pub struct PatchProjectBody {
     pub config: Option<Value>,
 }
 
+fn config_patch_affects_gateway(patch: &Value) -> bool {
+    let Some(obj) = patch.as_object() else {
+        return false;
+    };
+    [
+        "custom_hostname",
+        "custom_domain",
+        "api_domain",
+        "api_domains",
+        "additional_api_domains",
+        "auth_domain",
+        "studio_domain",
+        "cors_origins",
+        "rate_limits",
+        "gateway_routes",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k))
+}
+
 pub async fn patch_project(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -343,7 +363,16 @@ pub async fn patch_project(
         }
     }
     if let Some(cfg) = body.config.as_ref() {
-        let _ = save_project_config_patch(&state, &project_ref, cfg).await;
+        let updated = save_project_config_patch(&state, &project_ref, cfg).await;
+        if config_patch_affects_gateway(cfg) {
+            let _ = crate::project_gateway::gateway_reconcile(&state, &project_ref).await;
+            crate::runtime_material::sync_project_domains_to_dataplane(
+                &state,
+                &project_ref,
+                &updated,
+            )
+            .await;
+        }
     }
     let mut mem = state.mem.lock();
     if let Some(entry) = mem.projects.get_mut(&project_ref) {
@@ -461,6 +490,11 @@ pub async fn put_project_settings(
         .or_else(|| body.get("config"))
         .unwrap_or(&body);
     let updated = save_project_config_patch(&state, &project_ref, patch).await;
+    if config_patch_affects_gateway(patch) {
+        let _ = crate::project_gateway::gateway_reconcile(&state, &project_ref).await;
+        crate::runtime_material::sync_project_domains_to_dataplane(&state, &project_ref, &updated)
+            .await;
+    }
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
@@ -850,7 +884,7 @@ async fn commit_custom_hostname_change(
     let next = next_hostname
         .map(|hostname| Value::String(hostname.to_owned()))
         .unwrap_or(Value::Null);
-    persist_project_config_patch(
+    let updated = persist_project_config_patch(
         state,
         project_ref,
         &json!({
@@ -874,7 +908,15 @@ async fn commit_custom_hostname_change(
         crate::project_gateway::gateway_reconcile(state, project_ref).await
     };
     match reconcile {
-        Ok(receipt) => Ok(receipt),
+        Ok(receipt) => {
+            crate::runtime_material::sync_project_domains_to_dataplane(
+                state,
+                project_ref,
+                &updated,
+            )
+            .await;
+            Ok(receipt)
+        }
         Err((status, message)) => {
             let restore_patch = json!({
                 "custom_hostname": previous,
@@ -885,8 +927,16 @@ async fn commit_custom_hostname_change(
                 match persist_project_config_patch(state, project_ref, &restore_patch, Some(&next))
                     .await
                 {
-                    Ok(_) => {
-                        match crate::project_gateway::gateway_reconcile(state, project_ref).await {
+                    Ok(reverted) => {
+                        let rollback_reconcile =
+                            crate::project_gateway::gateway_reconcile(state, project_ref).await;
+                        crate::runtime_material::sync_project_domains_to_dataplane(
+                            state,
+                            project_ref,
+                            &reverted,
+                        )
+                        .await;
+                        match rollback_reconcile {
                             Ok(_) => (false, None),
                             Err((_, rollback_err)) => (
                                 true,
@@ -1489,7 +1539,42 @@ mod tests {
     #[tokio::test]
     async fn custom_hostname_reconciles_pingap_and_rolls_back_on_failure() {
         let (gateway_url, captured, handle) = gateway_admin(false).await;
-        let state = control_bff_state(&gateway_url);
+        let reload_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reload_hits_c = Arc::clone(&reload_hits);
+        let dgw_app = axum::Router::new().route(
+            "/internal/snapshot/reload",
+            post(move |headers: HeaderMap| {
+                let hits = Arc::clone(&reload_hits_c);
+                async move {
+                    if headers
+                        .get("x-supacloud-internal-auth")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("Bearer master-token")
+                    {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    StatusCode::OK
+                }
+            }),
+        );
+        let dgw_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock data-gateway");
+        let dgw_url = format!("http://{}", dgw_listener.local_addr().unwrap());
+        let dgw_handle = tokio::spawn(async move {
+            let _ = axum::serve(dgw_listener, dgw_app).await;
+        });
+
+        let tenants_tmp = tempfile::tempdir().unwrap();
+        let env_path = tenants_tmp.path().join("demo.env");
+        std::fs::write(&env_path, "SUPABASE_URL=https://old.example.test\n").unwrap();
+
+        let base_state = control_bff_state(&gateway_url);
+        let mut inner = Arc::try_unwrap(base_state).unwrap_or_else(|_| unreachable!());
+        inner.tenants_dir = tenants_tmp.path().to_path_buf();
+        inner.data_gateway_url = dgw_url;
+        let state = Arc::new(inner);
+
         let method = Method::POST;
         let uri: Uri = "/v1/projects/demo/custom-hostname"
             .parse()
@@ -1521,7 +1606,14 @@ mod tests {
         );
         assert_eq!(captured.lock().len(), 1);
         assert_eq!(captured.lock()[0]["project_ref"], "demo");
+        let env_after = std::fs::read_to_string(&env_path).unwrap();
+        assert!(
+            env_after.contains("SUPACLOUD_API_DOMAINS=sapi.seagoo.top"),
+            "tenant env must sync SUPACLOUD_API_DOMAINS: {env_after}"
+        );
+        assert_eq!(reload_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         handle.abort();
+        dgw_handle.abort();
 
         let (fail_url, fail_captured, fail_handle) = gateway_admin(true).await;
         let fail_state = control_bff_state(&fail_url);

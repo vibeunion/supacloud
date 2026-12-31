@@ -5,28 +5,58 @@ pub(super) async fn dispatch_function_root(
     State(state): State<Arc<DataGatewayState>>,
     method: Method,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     Path(slug): Path<String>,
     uri: axum::http::Uri,
     body: Body,
 ) -> Response {
-    handle_function_dispatch(state, method, headers, slug, "/".to_owned(), uri, body).await
+    let peer_addr = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    handle_function_dispatch(
+        state,
+        method,
+        headers,
+        peer_addr,
+        slug,
+        "/".to_owned(),
+        uri,
+        body,
+    )
+    .await
 }
 
 pub(super) async fn dispatch_function_subpath(
     State(state): State<Arc<DataGatewayState>>,
     method: Method,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     Path((slug, rest)): Path<(String, String)>,
     uri: axum::http::Uri,
     body: Body,
 ) -> Response {
-    handle_function_dispatch(state, method, headers, slug, format!("/{rest}"), uri, body).await
+    let peer_addr = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    handle_function_dispatch(
+        state,
+        method,
+        headers,
+        peer_addr,
+        slug,
+        format!("/{rest}"),
+        uri,
+        body,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_function_dispatch(
     state: Arc<DataGatewayState>,
     method: Method,
     headers: HeaderMap,
+    peer_addr: Option<std::net::SocketAddr>,
     slug: String,
     subpath: String,
     uri: axum::http::Uri,
@@ -39,10 +69,11 @@ pub(super) async fn handle_function_dispatch(
     let now = current_epoch_ms();
     let request_id = Uuid::new_v4().to_string();
 
-    let project_ref = match resolve_project_ref_header(&headers) {
-        Ok(r) => r,
-        Err(err) => return map_gateway_err(err),
-    };
+    let project_ref =
+        match resolve_project_ref_with_snapshots_for_peer(&state.snapshots, &headers, peer_addr) {
+            Ok(r) => r,
+            Err(err) => return map_gateway_err(err),
+        };
     let tenant = match state.snapshots.resolve_active_tenant(&project_ref) {
         Ok(t) => t,
         Err(err) => return map_gateway_err(err),
@@ -239,11 +270,31 @@ pub(super) async fn handle_function_dispatch(
         sanitize_proxy_request_headers(&headers, &mut sanitized);
         for (name, value) in &sanitized {
             let lower = name.as_str().to_ascii_lowercase();
-            if matches!(lower.as_str(), "authorization" | "apikey" | "cookie") {
+            if matches!(
+                lower.as_str(),
+                "authorization" | "apikey" | "cookie" | "x-supabase-project" | "x-project-ref"
+            ) {
                 continue;
             }
             if let Ok(val_str) = value.to_str() {
                 fwd_headers.insert(lower, Value::String(val_str.to_owned()));
+            }
+        }
+        if !fwd_headers
+            .get("x-forwarded-host")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            if let Some(raw_host) = headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|raw| crate::gateway::normalize_lookup_hostname(raw).is_some())
+            {
+                fwd_headers.insert(
+                    "x-forwarded-host".to_owned(),
+                    Value::String(raw_host.to_owned()),
+                );
             }
         }
         let auth_header = headers

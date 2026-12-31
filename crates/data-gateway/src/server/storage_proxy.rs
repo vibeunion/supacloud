@@ -159,11 +159,16 @@ pub async fn handle_storage_proxy_streaming(
     let (parts, req_body) = req.into_parts();
     let method = parts.method;
     let headers = parts.headers;
+    let peer_addr = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
 
-    let project_ref = match resolve_project_ref_header(&headers) {
-        Ok(r) => r,
-        Err(err) => return map_gateway_err(err),
-    };
+    let project_ref =
+        match resolve_project_ref_with_snapshots_for_peer(&state.snapshots, &headers, peer_addr) {
+            Ok(r) => r,
+            Err(err) => return map_gateway_err(err),
+        };
     let tenant = match state.snapshots.resolve_active_tenant(&project_ref) {
         Ok(t) => t,
         Err(err) => return map_gateway_err(err),

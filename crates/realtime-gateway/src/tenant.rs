@@ -125,6 +125,8 @@ pub struct TenantConfig {
     pub poll_max_changes: i32,
     #[serde(default = "default_poll_max_record_bytes")]
     pub poll_max_record_bytes: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
 }
 
 const fn default_legacy_api_keys_enabled() -> bool {
@@ -186,6 +188,8 @@ struct WrappedTenant {
     #[serde(default = "default_legacy_api_keys_enabled")]
     legacy_api_keys_enabled: bool,
     #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
     extensions: Vec<WrappedTenantExtension>,
 }
 
@@ -199,8 +203,17 @@ struct WrappedTenantExtension {
 
 impl TenantConfig {
     pub fn from_registration(value: Value) -> Result<Self, String> {
-        if let Ok(tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
+        if let Ok(mut tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
             if !tenant.id.trim().is_empty() && !tenant.jwt_secret.is_empty() {
+                let mut domains = Vec::new();
+                for domain in tenant.domains.drain(..) {
+                    if let Some(normalized) = normalize_tenant_domain(&domain) {
+                        if !domains.contains(&normalized) {
+                            domains.push(normalized);
+                        }
+                    }
+                }
+                tenant.domains = domains;
                 return Ok(tenant);
             }
         }
@@ -283,6 +296,17 @@ impl TenantConfig {
                 .and_then(|value| i32::try_from(value).ok())
                 .filter(|value| *value > 0)
                 .unwrap_or_else(default_poll_max_record_bytes),
+            domains: {
+                let mut domains = Vec::new();
+                for domain in wrapped.domains {
+                    if let Some(normalized) = normalize_tenant_domain(&domain) {
+                        if !domains.contains(&normalized) {
+                            domains.push(normalized);
+                        }
+                    }
+                }
+                domains
+            },
         })
     }
 
@@ -354,32 +378,100 @@ impl TenantRegistry {
         out
     }
 
+    pub fn update_domains(&self, id: &str, raw_domains: Vec<String>) -> Option<TenantConfig> {
+        let mut updated = self.get(id)?;
+        let mut domains = Vec::new();
+        for domain in raw_domains {
+            if let Some(normalized) = normalize_tenant_domain(&domain) {
+                if !domains.contains(&normalized) {
+                    domains.push(normalized);
+                }
+            }
+        }
+        updated.domains = domains;
+        let primary_key = updated.id.clone();
+        if let Some(ext) = &updated.external_id {
+            self.tenants.insert(ext.clone(), updated.clone());
+        }
+        self.tenants.insert(primary_key, updated.clone());
+        Some(updated)
+    }
+
+    pub fn resolve_tenant_by_host(
+        &self,
+        raw_host: &str,
+    ) -> Result<Option<TenantConfig>, &'static str> {
+        let Some(host) = normalize_tenant_domain(raw_host) else {
+            return Ok(None);
+        };
+        let mut seen = HashSet::new();
+        let mut matched: Option<TenantConfig> = None;
+        for entry in self.tenants.iter() {
+            let cfg = entry.value();
+            if !seen.insert(cfg.id.clone()) {
+                continue;
+            }
+            if cfg
+                .domains
+                .iter()
+                .any(|d| normalize_tenant_domain(d).as_deref() == Some(host.as_str()))
+            {
+                if matched.is_some() {
+                    return Err("ambiguous tenant domain");
+                }
+                matched = Some(cfg.clone());
+            }
+        }
+        if matched.is_some() {
+            return Ok(matched);
+        }
+        if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&host) {
+            if let Some(tenant) = self.tenants.get(&subdomain) {
+                return Ok(Some(tenant.value().clone()));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn resolve_tenant(&self, candidate: &str) -> Option<TenantConfig> {
-        if candidate.is_empty() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
             return None;
         }
-        if let Some(tenant) = self.tenants.get(candidate) {
+        if let Some(tenant) = self.tenants.get(trimmed) {
             return Some(tenant.value().clone());
         }
-        if candidate.starts_with("sb_publishable_") || candidate.starts_with("sb_secret_") {
+        if trimmed.starts_with("sb_publishable_") || trimmed.starts_with("sb_secret_") {
             let mut seen = HashSet::new();
             for entry in self.tenants.iter() {
                 let cfg = entry.value();
                 if !seen.insert(cfg.id.clone()) {
                     continue;
                 }
-                if verify_opaque_key_role(candidate, cfg).is_some() {
+                if verify_opaque_key_role(trimmed, cfg).is_some() {
                     return Some(cfg.clone());
                 }
             }
             return None;
         }
-        if let Some(subdomain) = candidate.split('.').next() {
-            if let Some(tenant) = self.tenants.get(subdomain) {
-                return Some(tenant.value().clone());
+        if trimmed.starts_with("eyJ") && trimmed.split('.').count() == 3 {
+            if let Some(claims) = self.decode_jwt_unverified(trimmed) {
+                if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
+                    if let Some(tenant) = self.tenants.get(ref_val) {
+                        return Some(tenant.value().clone());
+                    }
+                }
             }
+            return None;
         }
-        if let Some(claims) = self.decode_jwt_unverified(candidate) {
+        if let Ok(found) = self.resolve_tenant_by_host(trimmed) {
+            if found.is_some() {
+                return found;
+            }
+        } else {
+            return None;
+        }
+        if let Some(claims) = self.decode_jwt_unverified(trimmed) {
             if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
                 if let Some(tenant) = self.tenants.get(ref_val) {
                     return Some(tenant.value().clone());
@@ -484,6 +576,33 @@ fn sha256_hex_lower(value: &str) -> String {
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+
+pub(crate) fn normalize_tenant_domain(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host)
 }
 
 fn canonical_tenant_ref(tenant: &TenantConfig) -> &str {
@@ -791,6 +910,7 @@ mod tests {
             poll_interval_ms: default_poll_interval_ms(),
             poll_max_changes: default_poll_max_changes(),
             poll_max_record_bytes: default_poll_max_record_bytes(),
+            domains: Vec::new(),
         };
         let registry = TenantRegistry::new(None);
         registry.register(tenant.clone());
@@ -832,6 +952,7 @@ mod tests {
             poll_interval_ms: default_poll_interval_ms(),
             poll_max_changes: default_poll_max_changes(),
             poll_max_record_bytes: default_poll_max_record_bytes(),
+            domains: Vec::new(),
         });
 
         assert!(registry.get("proj_123").is_some());
@@ -901,6 +1022,7 @@ mod tests {
             poll_interval_ms: default_poll_interval_ms(),
             poll_max_changes: default_poll_max_changes(),
             poll_max_record_bytes: default_poll_max_record_bytes(),
+            domains: Vec::new(),
         };
 
         let registry = TenantRegistry::new(None);

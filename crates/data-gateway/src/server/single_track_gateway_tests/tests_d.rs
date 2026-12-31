@@ -323,6 +323,246 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
     );
 }
 
+#[test]
+fn resolve_project_ref_with_snapshots_resolves_custom_domain_without_extra_headers() {
+    use crate::server::resolve_project_ref_with_snapshots;
+    use supacloud_contracts::{DataPlaneSnapshot, TenantDataPlaneProjection, TenantServingStatus};
+    use supacloud_fs_authority::SnapshotFileStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let key = b"0123456789abcdef0123456789abcdef".to_vec();
+    let mut tenants = std::collections::BTreeMap::new();
+    tenants.insert(
+        "dglewlzugrtygzysqrce".to_owned(),
+        TenantDataPlaneProjection {
+            project_ref: "dglewlzugrtygzysqrce".to_owned(),
+            status: TenantServingStatus::Active,
+            postrust_port: 3101,
+            rate_limit_rps: 200,
+            storage_max_object_bytes: 1024 * 1024,
+            opaque_keys: Vec::new(),
+            jwks_public_keys: Vec::new(),
+            background_routes: std::collections::BTreeMap::new(),
+            active_function_release_id: None,
+            active_frontend_release_id: None,
+            ai_gateway_config: None,
+            api_hosts: vec!["sapi.seagoo.top".to_owned()],
+        },
+    );
+    let snap = DataPlaneSnapshot::unsigned(1, "2026-12-30T00:00:00Z", false, tenants);
+    let registry = SnapshotRegistry::new(SnapshotFileStore::new(tmp.path()), key, snap);
+
+    let mut custom_host = HeaderMap::new();
+    custom_host.insert("host", HeaderValue::from_static("sapi.seagoo.top:443"));
+    assert_eq!(
+        resolve_project_ref_with_snapshots(&registry, &custom_host)
+            .expect("configured custom domain must resolve without x-supacloud-project-ref"),
+        "dglewlzugrtygzysqrce"
+    );
+
+    let mut forwarded = HeaderMap::new();
+    forwarded.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    forwarded.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("SAPI.Seagoo.Top"),
+    );
+    assert_eq!(
+        resolve_project_ref_with_snapshots(&registry, &forwarded)
+            .expect("x-forwarded-host custom domain fallback must resolve"),
+        "dglewlzugrtygzysqrce"
+    );
+
+    // Untrusted direct socket peer cannot spoof x-supacloud-project-ref, x-forwarded-host, or retired x-supabase-project
+    let untrusted = Some("198.51.100.44:53000".parse().unwrap());
+    let mut spoofed = HeaderMap::new();
+    spoofed.insert("host", HeaderValue::from_static("sapi.seagoo.top"));
+    spoofed.insert(
+        "x-supacloud-project-ref",
+        HeaderValue::from_static("otherprojectref12345"),
+    );
+    spoofed.insert(
+        "x-supabase-project",
+        HeaderValue::from_static("otherprojectref12345"),
+    );
+    spoofed.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaa.evil.test"),
+    );
+    assert_eq!(
+        crate::server::resolve_project_ref_with_snapshots_for_peer(&registry, &spoofed, untrusted)
+            .expect("untrusted peer must resolve from Host instead of spoofed internal headers"),
+        "dglewlzugrtygzysqrce"
+    );
+
+    let mut spoofed_ip_host = HeaderMap::new();
+    spoofed_ip_host.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    spoofed_ip_host.insert(
+        "x-supacloud-project-ref",
+        HeaderValue::from_static("dglewlzugrtygzysqrce"),
+    );
+    spoofed_ip_host.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("sapi.seagoo.top"),
+    );
+    assert!(
+        crate::server::resolve_project_ref_with_snapshots_for_peer(
+            &registry,
+            &spoofed_ip_host,
+            untrusted
+        )
+        .is_err(),
+        "untrusted peer must not inject x-supacloud-project-ref or x-forwarded-host"
+    );
+}
+
+#[test]
+fn apply_forward_request_headers_preserves_valid_host_and_skips_loopback_ip() {
+    let client = reqwest::Client::new();
+    let mut custom_headers = HeaderMap::new();
+    custom_headers.insert("host", HeaderValue::from_static("sapi.seagoo.top:443"));
+    custom_headers.insert("x-supabase-project", HeaderValue::from_static("legacy-ref"));
+    let req = crate::server::apply_forward_request_headers(
+        client.get("http://127.0.0.1:9999/dispatch/demo/fn"),
+        &custom_headers,
+        "dglewlzugrtygzysqrce",
+        "anon",
+        "req-1",
+    )
+    .build()
+    .expect("build outbound request");
+    assert_eq!(
+        req.headers()
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok()),
+        Some("sapi.seagoo.top:443")
+    );
+    assert!(req.headers().get("x-supabase-project").is_none());
+
+    let mut loopback_headers = HeaderMap::new();
+    loopback_headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    let req_ip = crate::server::apply_forward_request_headers(
+        client.get("http://127.0.0.1:9999/dispatch/demo/fn"),
+        &loopback_headers,
+        "dglewlzugrtygzysqrce",
+        "anon",
+        "req-2",
+    )
+    .build()
+    .expect("build loopback request");
+    assert!(
+        req_ip.headers().get("x-forwarded-host").is_none(),
+        "loopback Host must not be copied to x-forwarded-host"
+    );
+}
+
+#[tokio::test]
+async fn signed_download_rejects_cross_tenant_custom_domain_access() {
+    use crate::storage_compat::{
+        mint_relative_signed_download_url, now_epoch_secs, verify_signed_download_with_snapshots,
+        SignedUrlQuery, StorageCompatState,
+    };
+    use supacloud_contracts::{DataPlaneSnapshot, TenantDataPlaneProjection, TenantServingStatus};
+    use supacloud_fs_authority::SnapshotFileStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut tenants = std::collections::BTreeMap::new();
+    tenants.insert(
+        "tenantaaaaaaaaaaaaaaaa".to_owned(),
+        TenantDataPlaneProjection {
+            project_ref: "tenantaaaaaaaaaaaaaaaa".to_owned(),
+            status: TenantServingStatus::Active,
+            postrust_port: 3101,
+            rate_limit_rps: 200,
+            storage_max_object_bytes: 1024 * 1024,
+            opaque_keys: Vec::new(),
+            jwks_public_keys: Vec::new(),
+            background_routes: std::collections::BTreeMap::new(),
+            active_function_release_id: None,
+            active_frontend_release_id: None,
+            ai_gateway_config: None,
+            api_hosts: vec!["sapi.seagoo.top".to_owned()],
+        },
+    );
+    tenants.insert(
+        "tenantbbbbbbbbbbbbbbbb".to_owned(),
+        TenantDataPlaneProjection {
+            project_ref: "tenantbbbbbbbbbbbbbbbb".to_owned(),
+            status: TenantServingStatus::Active,
+            postrust_port: 3102,
+            rate_limit_rps: 200,
+            storage_max_object_bytes: 1024 * 1024,
+            opaque_keys: Vec::new(),
+            jwks_public_keys: Vec::new(),
+            background_routes: std::collections::BTreeMap::new(),
+            active_function_release_id: None,
+            active_frontend_release_id: None,
+            ai_gateway_config: None,
+            api_hosts: vec!["bapi.seagoo.top".to_owned()],
+        },
+    );
+    let snap = DataPlaneSnapshot::unsigned(1, "2026-12-30T00:00:00Z", false, tenants);
+    let registry = SnapshotRegistry::new(
+        SnapshotFileStore::new(tmp.path()),
+        b"0123456789abcdef0123456789abcdef".to_vec(),
+        snap,
+    );
+    let compat = StorageCompatState::new(b"signed-url-test-secret".to_vec(), 1024);
+    let url = mint_relative_signed_download_url(
+        &compat,
+        "tenantbbbbbbbbbbbbbbbb",
+        "avatars",
+        "secret.png",
+        now_epoch_secs() + 300,
+        "object",
+        None,
+    );
+    let qs = url.split_once('?').unwrap().1;
+    let mut token = None;
+    let mut expires_at = None;
+    for (k, v) in url::form_urlencoded::parse(qs.as_bytes()) {
+        if k == "token" {
+            token = Some(v.into_owned());
+        } else if k == "expiresAt" || k == "expires_at" {
+            expires_at = v.parse::<u64>().ok();
+        }
+    }
+    let query = SignedUrlQuery {
+        token,
+        expires_at,
+        expires_at_camel: None,
+    };
+
+    let mut wrong_host = HeaderMap::new();
+    wrong_host.insert("host", HeaderValue::from_static("sapi.seagoo.top"));
+    let err = verify_signed_download_with_snapshots(
+        &compat,
+        Some(&registry),
+        &wrong_host,
+        "avatars",
+        "secret.png",
+        &query,
+    )
+    .await
+    .expect_err("Tenant B signed URL must be rejected on Tenant A custom domain");
+    assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+    let mut right_host = HeaderMap::new();
+    right_host.insert("host", HeaderValue::from_static("bapi.seagoo.top"));
+    assert_eq!(
+        verify_signed_download_with_snapshots(
+            &compat,
+            Some(&registry),
+            &right_host,
+            "avatars",
+            "secret.png",
+            &query,
+        )
+        .await
+        .expect("Tenant B signed URL must succeed on Tenant B custom domain"),
+        "tenantbbbbbbbbbbbbbbbb"
+    );
+}
+
 #[tokio::test]
 async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_work() {
     use crate::ai_gateway::{

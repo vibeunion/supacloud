@@ -16,7 +16,9 @@ use crate::state::{
 };
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+#[cfg(test)]
+use axum::http::Uri;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Map, Value};
@@ -78,33 +80,6 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
         let tok = raw[7..].trim();
         if !tok.is_empty() {
             return Some(tok.to_owned());
-        }
-    }
-    None
-}
-
-fn extract_host_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
-    for candidate in [
-        first_header_token(headers, "x-forwarded-host"),
-        first_header_token(headers, "host"),
-        uri.authority().map(|a| a.as_str().to_owned()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let host_only = candidate
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or(&candidate)
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let first_label = host_only.split('.').next().unwrap_or("");
-        if first_label.len() == 20 && is_valid_project_ref(first_label) {
-            return Some(first_label.to_owned());
         }
     }
     None
@@ -789,6 +764,7 @@ async fn forward_raw_gotrue_http(
                     | "x-forwarded-for"
                     | "x-real-ip"
                     | "x-project-ref"
+                    | "x-supabase-project"
                     | "x-supacloud-project-ref"
             )
         {

@@ -299,25 +299,33 @@ pub fn rewrite_postrust_link_header(raw_link: &str, link_origin: &str) -> String
     supacloud_dataplane_core::postrust_guard::rewrite_postrust_link_header(raw_link, link_origin)
 }
 
-fn derive_rest_link_origin(headers: &HeaderMap) -> Option<String> {
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(axum::http::header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("").trim())
-        .filter(|s| !s.is_empty())?;
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("").trim())
-        .filter(|s| matches!(*s, "http" | "https"))
-        .unwrap_or_else(|| {
-            if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
-                "http"
-            } else {
-                "https"
-            }
-        });
+fn derive_rest_link_origin(headers: &HeaderMap, trust_forwarded: bool) -> Option<String> {
+    let host = if trust_forwarded {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(axum::http::header::HOST))
+    } else {
+        headers.get(axum::http::header::HOST)
+    }
+    .and_then(|v| v.to_str().ok())
+    .map(|s| s.split(',').next().unwrap_or("").trim())
+    .filter(|s| !s.is_empty())?;
+    let proto = if trust_forwarded {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or("").trim())
+            .filter(|s| matches!(*s, "http" | "https"))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
+            "http"
+        } else {
+            "https"
+        }
+    });
     Some(format!("{proto}://{host}/rest/v1"))
 }
 
@@ -421,14 +429,17 @@ type SdkTenantResolution = Result<Option<ResolvedSdkTenant>, DataGatewayError>;
 fn resolve_sdk_tenant(
     state: &DataGatewayState,
     headers: &HeaderMap,
+    peer_addr: Option<std::net::SocketAddr>,
     now_ms: u64,
 ) -> SdkTenantResolution {
     let raw_key = extract_header_api_key(headers);
+    let trust_forwarded =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
 
-    // 1. Explicit project ref header or Host subdomain
-    for name in ["x-supacloud-project-ref", "x-supabase-project"] {
+    // 1. Canonical internal project-ref header (trusted proxy hops only)
+    if trust_forwarded {
         if let Some(pref) = headers
-            .get(name)
+            .get("x-supacloud-project-ref")
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('_'))
@@ -438,14 +449,22 @@ fn resolve_sdk_tenant(
             return Ok(Some((tenant, role)));
         }
     }
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(sub) = supacloud_contracts::project_ref_from_api_host(host) {
-            if let Ok(tenant) = state.snapshots.resolve_active_tenant(&sub) {
+    let host_headers: &[&str] = if trust_forwarded {
+        &["host", "x-forwarded-host"]
+    } else {
+        &["host"]
+    };
+    for header_name in host_headers {
+        if let Some(raw_host) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(tenant) = state.snapshots.resolve_active_tenant_by_host(raw_host)? {
                 let role = verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
                 return Ok(Some((tenant, role)));
+            }
+            if let Some(sub) = supacloud_contracts::project_ref_from_api_host(raw_host) {
+                if let Ok(tenant) = state.snapshots.resolve_active_tenant(&sub) {
+                    let role = verify_opaque_key_for_tenant(&tenant, raw_key.as_deref(), now_ms)?;
+                    return Ok(Some((tenant, role)));
+                }
             }
         }
     }
@@ -740,10 +759,12 @@ async fn forward_upstream(
         return build_cors_preflight_response(&headers);
     }
 
+    let trust_forwarded =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
     let now_ms = current_epoch_ms();
     let mut effective_query = query.map(ToOwned::to_owned);
     let link_origin = if kind == "rest" {
-        derive_rest_link_origin(&headers)
+        derive_rest_link_origin(&headers, trust_forwarded)
     } else {
         None
     };
@@ -760,7 +781,7 @@ async fn forward_upstream(
     let (client, target_path) = if admin {
         let port = match state
             .auth_admin
-            .prepare(&state.snapshots, &mut headers)
+            .prepare(&state.snapshots, &mut headers, peer_addr)
             .await
         {
             Ok(port) => port,
@@ -823,7 +844,7 @@ async fn forward_upstream(
         );
         (&state.auth_admin.http, path)
     } else if matches!(kind, "rest" | "graphql") {
-        let resolved = match resolve_sdk_tenant(state, &headers, now_ms) {
+        let resolved = match resolve_sdk_tenant(state, &headers, peer_addr, now_ms) {
             Ok(r) => r,
             Err(err) => return map_gateway_err(err),
         };
@@ -927,6 +948,7 @@ async fn forward_upstream(
                 false,
             );
             headers.remove("x-project-ref");
+            headers.remove("x-supabase-project");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
@@ -1035,7 +1057,7 @@ async fn forward_upstream(
             )
         }
     } else if kind == "auth" {
-        let resolved = match resolve_sdk_tenant(state, &headers, now_ms) {
+        let resolved = match resolve_sdk_tenant(state, &headers, peer_addr, now_ms) {
             Ok(r) => r,
             Err(err) => return map_gateway_err(err),
         };
@@ -1064,6 +1086,7 @@ async fn forward_upstream(
                 true,
             );
             headers.remove("x-project-ref");
+            headers.remove("x-supabase-project");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
