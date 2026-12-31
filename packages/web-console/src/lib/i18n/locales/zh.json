@@ -2622,7 +2622,11 @@
     "cluster_drain_button": "优雅让渡槽位",
     "cluster_draining": "让渡中...",
     "cluster_drain_succeeded": "已释放 {count} 个租户槽位并唤醒 {peers} 个对等节点接管",
-    "cluster_drain_failed": "触发 WAL 槽位优雅让渡失败"
+    "cluster_drain_failed": "触发 WAL 槽位优雅让渡失败",
+    "cluster_col_region": "地域",
+    "cluster_region_unlabelled": "默认未标记",
+    "cluster_same_region_peers": "{region} · 同域 {count} 节点",
+    "cluster_regional_replicas_heading": "跨地域只读副本因果 LSN 水位"
   },
   "PlatformOperations": {
     "reload_configuration": "重载配置",

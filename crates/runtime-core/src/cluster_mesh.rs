@@ -1,14 +1,14 @@
-//! Embedded Safe-Rust Peer Mesh & PostgreSQL 19 Node Discovery.
+//! Embedded Safe-Rust Peer Mesh & PostgreSQL 19 Region-Aware Node Discovery.
 //!
 //! Enables zero-middleware dual-mode operation across SupaCloud Rust daemons
-//! (`data-gateway`, `realtime-gateway`, `control-bff`):
+//! (`data-gateway`, `realtime-gateway`, `control-bff`, `worker-supervisor`, `opsd`):
 //! - **Single-Node Mode (`peer_count == 0`)**: `PeerMeshNode::broadcast` short-circuits
 //!   in `O(1)` via a single atomic load with zero serialization, zero HMAC hashing,
 //!   and zero heap allocations.
 //! - **Distributed Cluster Mode (`peer_count >= 1`)**: Nodes discover each other via
-//!   PostgreSQL (`public.supacloud_cluster_nodes`, supporting primary writes + read-replica
-//!   reads) and maintain direct 1-hop Tokio TCP streams authenticated per-frame with
-//!   `ring::hmac` (`HMAC-SHA256`) and bounded clock-skew replay protection.
+//!   PostgreSQL (`public.supacloud_cluster_nodes`, including optional normalized `region`
+//!   topology tags) and maintain direct 1-hop Tokio TCP streams authenticated per-frame
+//!   with `ring::hmac` (`HMAC-SHA256`) and bounded clock-skew replay protection.
 
 use bytes::{BufMut, Bytes, BytesMut};
 use dashmap::DashMap;
@@ -16,7 +16,7 @@ use deadpool_postgres::Pool;
 use parking_lot::RwLock;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -43,14 +43,50 @@ CREATE TABLE IF NOT EXISTS public.supacloud_cluster_nodes (
     node_id TEXT PRIMARY KEY,
     role TEXT NOT NULL,
     mesh_addr TEXT NOT NULL,
+    region TEXT,
     generation BIGINT NOT NULL DEFAULT 0,
     updated_at_ms BIGINT NOT NULL
 );
+ALTER TABLE public.supacloud_cluster_nodes
+    ADD COLUMN IF NOT EXISTS region TEXT;
 CREATE INDEX IF NOT EXISTS idx_supacloud_cluster_nodes_role_updated
     ON public.supacloud_cluster_nodes (role, updated_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_supacloud_cluster_nodes_region_updated
+    ON public.supacloud_cluster_nodes (region, updated_at_ms DESC);
 ";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Normalizes a region identifier (e.g. `"AP-Northeast-1 "` -> `Some("ap-northeast-1")`).
+/// Rejects empty strings, strings longer than 64 chars, or strings containing characters
+/// outside `[a-z0-9._-]`.
+pub fn normalize_region_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(lower)
+}
+
+/// Resolves the local daemon's region label from `SUPACLOUD_CLUSTER_REGION`,
+/// `SUPACLOUD_REGION`, or `FLY_REGION` when set.
+pub fn resolve_local_region_from_env() -> Option<String> {
+    for key in ["SUPACLOUD_CLUSTER_REGION", "SUPACLOUD_REGION", "FLY_REGION"] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(norm) = normalize_region_tag(&val) {
+                return Some(norm);
+            }
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -227,6 +263,8 @@ pub struct ClusterNodeRecord {
     pub node_id: String,
     pub role: String,
     pub mesh_addr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     pub generation: u64,
     pub updated_at_ms: u64,
 }
@@ -284,6 +322,7 @@ impl ClusterDiscoveryStore for PostgresClusterDiscovery {
             let cutoff_ms = now_ms.saturating_sub(self.lease_ttl_ms) as i64;
             let gen_i64 = i64::try_from(self_record.generation).unwrap_or(i64::MAX);
             let now_i64 = i64::try_from(now_ms).unwrap_or(i64::MAX);
+            let normalized_region = self_record.region.as_deref().and_then(normalize_region_tag);
 
             {
                 let writer =
@@ -293,17 +332,19 @@ impl ClusterDiscoveryStore for PostgresClusterDiscovery {
                 writer
                     .execute(
                         "INSERT INTO public.supacloud_cluster_nodes
-                            (node_id, role, mesh_addr, generation, updated_at_ms)
-                         VALUES ($1, $2, $3, $4, $5)
+                            (node_id, role, mesh_addr, region, generation, updated_at_ms)
+                         VALUES ($1, $2, $3, $4, $5, $6)
                          ON CONFLICT (node_id) DO UPDATE SET
                             role = EXCLUDED.role,
                             mesh_addr = EXCLUDED.mesh_addr,
+                            region = EXCLUDED.region,
                             generation = EXCLUDED.generation,
                             updated_at_ms = EXCLUDED.updated_at_ms",
                         &[
                             &self_record.node_id,
                             &self_record.role,
                             &self_record.mesh_addr,
+                            &normalized_region,
                             &gen_i64,
                             &now_i64,
                         ],
@@ -325,7 +366,7 @@ impl ClusterDiscoveryStore for PostgresClusterDiscovery {
                 .map_err(|e| MeshError::Discovery(format!("PG read checkout failed: {e}")))?;
             let rows = reader
                 .query(
-                    "SELECT node_id, role, mesh_addr, generation, updated_at_ms
+                    "SELECT node_id, role, mesh_addr, region, generation, updated_at_ms
                      FROM public.supacloud_cluster_nodes
                      WHERE updated_at_ms >= $1 AND node_id <> $2
                      ORDER BY node_id ASC",
@@ -336,12 +377,14 @@ impl ClusterDiscoveryStore for PostgresClusterDiscovery {
 
             let mut peers = Vec::with_capacity(rows.len());
             for row in rows {
-                let gen_raw: i64 = row.get(3);
-                let upd_raw: i64 = row.get(4);
+                let raw_region: Option<String> = row.get(3);
+                let gen_raw: i64 = row.get(4);
+                let upd_raw: i64 = row.get(5);
                 peers.push(ClusterNodeRecord {
                     node_id: row.get(0),
                     role: row.get(1),
                     mesh_addr: row.get(2),
+                    region: raw_region.as_deref().and_then(normalize_region_tag),
                     generation: u64::try_from(gen_raw.max(0)).unwrap_or(0),
                     updated_at_ms: u64::try_from(upd_raw.max(0)).unwrap_or(0),
                 });
@@ -380,6 +423,7 @@ impl ClusterDiscoveryStore for InMemoryClusterDiscovery {
         Box::pin(async move {
             let cutoff = now_ms.saturating_sub(self.lease_ttl_ms);
             let mut updated = self_record.clone();
+            updated.region = updated.region.as_deref().and_then(normalize_region_tag);
             updated.updated_at_ms = now_ms;
             self.nodes.insert(self_record.node_id.clone(), updated);
             self.nodes.retain(|_, v| v.updated_at_ms >= cutoff);
@@ -402,6 +446,7 @@ type PeerDisconnectListener = Arc<dyn Fn(&str) + Send + Sync>;
 #[derive(Clone)]
 struct PeerWriterHandle {
     mesh_addr: String,
+    region: Option<String>,
     tx: mpsc::Sender<Bytes>,
     generation: u64,
 }
@@ -410,6 +455,7 @@ pub struct PeerMeshNode {
     node_id: String,
     role: String,
     advertise_addr: String,
+    region: Option<String>,
     hmac_key: hmac::Key,
     max_clock_skew_ms: u64,
     outbox_capacity: usize,
@@ -429,6 +475,7 @@ pub struct PeerMeshNode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PeerMeshStats {
     pub active_peers: usize,
+    pub same_region_peers: usize,
     pub single_node_short_circuit: bool,
     pub frames_sent: u64,
     pub frames_received: u64,
@@ -443,11 +490,22 @@ impl PeerMeshNode {
         advertise_addr: impl Into<String>,
         shared_secret: &[u8],
     ) -> Arc<Self> {
+        Self::new_with_region(node_id, role, advertise_addr, None, shared_secret)
+    }
+
+    pub fn new_with_region(
+        node_id: impl Into<String>,
+        role: impl Into<String>,
+        advertise_addr: impl Into<String>,
+        region: Option<&str>,
+        shared_secret: &[u8],
+    ) -> Arc<Self> {
         let (inbound_tx, _) = broadcast::channel(4_096);
         Arc::new(Self {
             node_id: node_id.into(),
             role: role.into(),
             advertise_addr: advertise_addr.into(),
+            region: region.and_then(normalize_region_tag),
             hmac_key: hmac::Key::new(hmac::HMAC_SHA256, shared_secret),
             max_clock_skew_ms: DEFAULT_MESH_CLOCK_SKEW_MS,
             outbox_capacity: DEFAULT_PEER_OUTBOX_CAPACITY,
@@ -484,12 +542,19 @@ impl PeerMeshNode {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("{default_role}-{advertise_addr}"));
+        let region = resolve_local_region_from_env();
         let secret = crate::security::resolve_required_or_ephemeral_secret(
             "SUPACLOUD_CLUSTER_MESH_SECRET",
             &["SUPACLOUD_INTERNAL_TOKEN", "MASTER_TOKEN"],
         );
         Some((
-            Self::new(node_id, default_role, advertise_addr, &secret),
+            Self::new_with_region(
+                node_id,
+                default_role,
+                advertise_addr,
+                region.as_deref(),
+                &secret,
+            ),
             bind_addr,
         ))
     }
@@ -506,8 +571,45 @@ impl PeerMeshNode {
         &self.advertise_addr
     }
 
+    pub fn region(&self) -> Option<&str> {
+        self.region.as_deref()
+    }
+
     pub fn peer_count(&self) -> usize {
         self.active_peer_count.load(Ordering::Acquire)
+    }
+
+    /// Counts connected peers sharing this node's normalized `region` tag.
+    pub fn same_region_peer_count(&self) -> usize {
+        let Some(local_reg) = self.region.as_deref() else {
+            return 0;
+        };
+        if self.peer_count() == 0 {
+            return 0;
+        }
+        self.peers
+            .iter()
+            .filter(|entry| {
+                !entry.value().tx.is_closed() && entry.value().region.as_deref() == Some(local_reg)
+            })
+            .count()
+    }
+
+    /// Summarizes active connected peers grouped by region label (`None` -> `"unlabelled"`).
+    pub fn peer_regions(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for entry in self.peers.iter() {
+            if entry.value().tx.is_closed() {
+                continue;
+            }
+            let key = entry
+                .value()
+                .region
+                .clone()
+                .unwrap_or_else(|| "unlabelled".to_owned());
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        counts
     }
 
     /// Returns `true` when zero remote peers are attached, allowing callers to
@@ -524,6 +626,7 @@ impl PeerMeshNode {
         let active_peers = self.peer_count();
         PeerMeshStats {
             active_peers,
+            same_region_peers: self.same_region_peer_count(),
             single_node_short_circuit: active_peers == 0,
             frames_sent: self.frames_sent.load(Ordering::Relaxed),
             frames_received: self.frames_received.load(Ordering::Relaxed),
@@ -550,35 +653,40 @@ impl PeerMeshNode {
         self.disconnect_listeners.write().push(Arc::new(callback));
     }
 
-    /// Zero-overhead single-node fast-path: returns `0` immediately via one atomic
-    /// load when `peer_count == 0`. When peers exist, signs the frame once and
-    /// enqueues it non-blockingly to every active peer outbox.
-    pub fn broadcast(
+    fn encode_outbound_frame(
         &self,
         channel: MeshChannel,
         tenant_id: Option<&str>,
         topic: &str,
-        payload: impl Into<Bytes>,
-    ) -> usize {
-        if self.active_peer_count.load(Ordering::Acquire) == 0 {
-            return 0;
-        }
+        payload: Bytes,
+    ) -> Option<Bytes> {
         let envelope = MeshEnvelope {
             origin_node_id: self.node_id.clone(),
             timestamp_ms: system_time_to_ms(std::time::SystemTime::now()),
             channel,
             tenant_id: tenant_id.map(ToOwned::to_owned),
             topic: topic.to_owned(),
-            payload: payload.into(),
+            payload,
         };
-        let Ok(frame) = encode_signed_mesh_frame(&self.hmac_key, &envelope) else {
-            self.frames_dropped.fetch_add(1, Ordering::Relaxed);
-            return 0;
-        };
+        match encode_signed_mesh_frame(&self.hmac_key, &envelope) {
+            Ok(frame) => Some(frame),
+            Err(_) => {
+                self.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+    }
 
+    fn deliver_frame_filtered<F>(&self, frame: &Bytes, mut predicate: F) -> usize
+    where
+        F: FnMut(&str, &PeerWriterHandle) -> bool,
+    {
         let mut delivered = 0usize;
         let mut closed_peers = Vec::new();
         for entry in self.peers.iter() {
+            if !predicate(entry.key().as_str(), entry.value()) {
+                continue;
+            }
             match entry.value().tx.try_send(frame.clone()) {
                 Ok(()) => {
                     delivered += 1;
@@ -596,6 +704,92 @@ impl PeerMeshNode {
             self.remove_peer_if_generation(&peer_id, gen);
         }
         delivered
+    }
+
+    /// Zero-overhead single-node fast-path: returns `0` immediately via one atomic
+    /// load when `peer_count == 0`. When peers exist, signs the frame once and
+    /// enqueues it non-blockingly to every active peer outbox.
+    pub fn broadcast(
+        &self,
+        channel: MeshChannel,
+        tenant_id: Option<&str>,
+        topic: &str,
+        payload: impl Into<Bytes>,
+    ) -> usize {
+        if self.active_peer_count.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let Some(frame) = self.encode_outbound_frame(channel, tenant_id, topic, payload.into())
+        else {
+            return 0;
+        };
+        self.deliver_frame_filtered(&frame, |_, _| true)
+    }
+
+    /// Delivers an authenticated mesh frame strictly to active peers tagged with `target_region`.
+    pub fn broadcast_in_region(
+        &self,
+        target_region: &str,
+        channel: MeshChannel,
+        tenant_id: Option<&str>,
+        topic: &str,
+        payload: impl Into<Bytes>,
+    ) -> usize {
+        if self.active_peer_count.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let Some(norm_target) = normalize_region_tag(target_region) else {
+            return 0;
+        };
+        let has_matching = self.peers.iter().any(|e| {
+            !e.value().tx.is_closed() && e.value().region.as_deref() == Some(&norm_target)
+        });
+        if !has_matching {
+            return 0;
+        }
+        let Some(frame) = self.encode_outbound_frame(channel, tenant_id, topic, payload.into())
+        else {
+            return 0;
+        };
+        self.deliver_frame_filtered(&frame, |_, handle| {
+            handle.region.as_deref() == Some(norm_target.as_str())
+        })
+    }
+
+    /// Topology-affinity broadcast: delivers to peers in `preferred_region` (or this node's
+    /// own `region` when `preferred_region` is `None`) first; if zero peers in that region
+    /// accept the frame, seamlessly falls back to all remaining peers in the same call.
+    pub fn broadcast_prefer_region(
+        &self,
+        preferred_region: Option<&str>,
+        channel: MeshChannel,
+        tenant_id: Option<&str>,
+        topic: &str,
+        payload: impl Into<Bytes>,
+    ) -> usize {
+        if self.active_peer_count.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let target_reg = preferred_region
+            .and_then(normalize_region_tag)
+            .or_else(|| self.region.clone());
+        let Some(frame) = self.encode_outbound_frame(channel, tenant_id, topic, payload.into())
+        else {
+            return 0;
+        };
+
+        if let Some(ref reg) = target_reg {
+            let local_delivered = self.deliver_frame_filtered(&frame, |_, handle| {
+                handle.region.as_deref() == Some(reg.as_str())
+            });
+            if local_delivered > 0 {
+                return local_delivered;
+            }
+            return self.deliver_frame_filtered(&frame, |_, handle| {
+                handle.region.as_deref() != Some(reg.as_str())
+            });
+        }
+        self.deliver_frame_filtered(&frame, |_, _| true)
     }
 
     fn remove_peer_if_generation(&self, peer_id: &str, expected_gen: u64) {
@@ -627,11 +821,24 @@ impl PeerMeshNode {
         }
     }
 
-    /// Attaches an outbound `AsyncWrite` stream to `peer_id` (`mesh_addr`).
+    /// Attaches an outbound `AsyncWrite` stream to `peer_id` (`mesh_addr`) without region metadata.
     pub fn attach_outbound_writer<W>(
         self: &Arc<Self>,
         peer_id: impl Into<String>,
         mesh_addr: impl Into<String>,
+        writer: W,
+    ) where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        self.attach_outbound_writer_with_region(peer_id, mesh_addr, None, writer);
+    }
+
+    /// Attaches an outbound `AsyncWrite` stream to `peer_id` (`mesh_addr`) with optional `region`.
+    pub fn attach_outbound_writer_with_region<W>(
+        self: &Arc<Self>,
+        peer_id: impl Into<String>,
+        mesh_addr: impl Into<String>,
+        region: Option<&str>,
         mut writer: W,
     ) where
         W: AsyncWrite + Unpin + Send + 'static,
@@ -641,12 +848,14 @@ impl PeerMeshNode {
             return;
         }
         let mesh_addr = mesh_addr.into();
+        let norm_region = region.and_then(normalize_region_tag);
         let (tx, mut rx) = mpsc::channel::<Bytes>(self.outbox_capacity);
         let gen = self.next_conn_gen.fetch_add(1, Ordering::Relaxed);
         self.peers.insert(
             peer_id.clone(),
             PeerWriterHandle {
                 mesh_addr,
+                region: norm_region,
                 tx,
                 generation: gen,
             },
@@ -704,20 +913,22 @@ impl PeerMeshNode {
     }
 
     /// Connects two [`PeerMeshNode`]s in-process using `tokio::io::duplex` streams,
-    /// exercising the exact production binary framing & HMAC-SHA256 wire protocol
-    /// without opening OS TCP ports.
+    /// propagating each peer's `region` label and exercising the exact production
+    /// binary framing & HMAC-SHA256 wire protocol without opening OS TCP ports.
     pub fn connect_duplex_pair(node_a: &Arc<Self>, node_b: &Arc<Self>) {
         let (ab_write, ab_read) = tokio::io::duplex(256 * 1024);
         let (ba_write, ba_read) = tokio::io::duplex(256 * 1024);
-        node_a.attach_outbound_writer(
+        node_a.attach_outbound_writer_with_region(
             node_b.node_id().to_owned(),
             node_b.advertise_addr().to_owned(),
+            node_b.region(),
             ab_write,
         );
         node_b.spawn_inbound_reader(ab_read);
-        node_b.attach_outbound_writer(
+        node_b.attach_outbound_writer_with_region(
             node_a.node_id().to_owned(),
             node_a.advertise_addr().to_owned(),
+            node_a.region(),
             ba_write,
         );
         node_a.spawn_inbound_reader(ba_read);
@@ -743,7 +954,8 @@ impl PeerMeshNode {
     }
 
     /// Reconciles active outbound TCP streams with the latest PG-discovered peers:
-    /// evicts peers absent from discovery and dials newly discovered or changed endpoints.
+    /// evicts peers absent from discovery, refreshes changed `region` tags in-place,
+    /// and dials newly discovered or changed endpoints.
     pub async fn reconcile_discovered_peers(self: &Arc<Self>, discovered: &[ClusterNodeRecord]) {
         let live_ids: HashSet<&str> = discovered.iter().map(|r| r.node_id.as_str()).collect();
         let stale: Vec<String> = self
@@ -761,19 +973,26 @@ impl PeerMeshNode {
             if peer.node_id == self.node_id || peer.mesh_addr.is_empty() {
                 continue;
             }
-            let already_current = self
-                .peers
-                .get(&peer.node_id)
-                .is_some_and(|h| h.mesh_addr == peer.mesh_addr && !h.tx.is_closed());
-            if already_current {
-                continue;
+            let norm_region = peer.region.as_deref().and_then(normalize_region_tag);
+            if let Some(mut existing) = self.peers.get_mut(&peer.node_id) {
+                if existing.mesh_addr == peer.mesh_addr && !existing.tx.is_closed() {
+                    if existing.region != norm_region {
+                        existing.region = norm_region;
+                    }
+                    continue;
+                }
             }
             if let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&peer.mesh_addr))
                     .await
             {
                 let _ = stream.set_nodelay(true);
-                self.attach_outbound_writer(peer.node_id.clone(), peer.mesh_addr.clone(), stream);
+                self.attach_outbound_writer_with_region(
+                    peer.node_id.clone(),
+                    peer.mesh_addr.clone(),
+                    norm_region.as_deref(),
+                    stream,
+                );
             }
         }
     }
@@ -801,6 +1020,7 @@ impl PeerMeshNode {
                             node_id: node.node_id.clone(),
                             role: node.role.clone(),
                             mesh_addr: node.advertise_addr.clone(),
+                            region: node.region.clone(),
                             generation: node.local_generation.load(Ordering::Acquire),
                             updated_at_ms: now_ms,
                         };
@@ -903,6 +1123,7 @@ mod tests {
                     node_id: "node-2".into(),
                     role: "realtime".into(),
                     mesh_addr: "10.0.0.2:9440".into(),
+                    region: None,
                     generation: 1,
                     updated_at_ms: 1_000,
                 },
@@ -919,6 +1140,7 @@ mod tests {
                     node_id: "node-1".into(),
                     role: "realtime".into(),
                     mesh_addr: "10.0.0.1:9440".into(),
+                    region: None,
                     generation: 2,
                     updated_at_ms: 10_000,
                 },
@@ -930,5 +1152,90 @@ mod tests {
         node1.reconcile_discovered_peers(&peers_t10).await;
         assert!(node1.is_single_node());
         assert_eq!(disconnected.lock().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn region_tagged_mesh_prefers_same_region_peers_and_falls_back_cross_region() {
+        assert_eq!(
+            normalize_region_tag(" AP-Northeast-1 "),
+            Some("ap-northeast-1".to_owned())
+        );
+        assert_eq!(normalize_region_tag(""), None);
+        assert_eq!(normalize_region_tag("bad/region"), None);
+
+        let secret = b"region-aware-mesh-hmac-key-32b!!";
+        let tokyo_a = PeerMeshNode::new_with_region(
+            "rt-tokyo-a",
+            "realtime-gateway",
+            "10.1.0.1:9442",
+            Some("AP-Northeast-1"),
+            secret,
+        );
+        let tokyo_b = PeerMeshNode::new_with_region(
+            "rt-tokyo-b",
+            "realtime-gateway",
+            "10.1.0.2:9442",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let frankfurt = PeerMeshNode::new_with_region(
+            "rt-fra-a",
+            "realtime-gateway",
+            "10.2.0.1:9442",
+            Some("eu-central-1"),
+            secret,
+        );
+
+        PeerMeshNode::connect_duplex_pair(&tokyo_a, &tokyo_b);
+        PeerMeshNode::connect_duplex_pair(&tokyo_a, &frankfurt);
+        PeerMeshNode::connect_duplex_pair(&tokyo_b, &frankfurt);
+
+        assert_eq!(tokyo_a.region(), Some("ap-northeast-1"));
+        assert_eq!(tokyo_a.same_region_peer_count(), 1);
+        let regions = tokyo_a.peer_regions();
+        assert_eq!(regions.get("ap-northeast-1"), Some(&1));
+        assert_eq!(regions.get("eu-central-1"), Some(&1));
+
+        let mut rx_tokyo_b = tokyo_b.subscribe();
+        let mut rx_fra = frankfurt.subscribe();
+
+        // 1. Same-region-first slot handoff from tokyo_a wakes ONLY tokyo_b (zero cross-continent wake storm)
+        let delivered_local = tokyo_a.broadcast_prefer_region(
+            None,
+            MeshChannel::RealtimeSlotHandoff,
+            Some("proj_geo"),
+            "slot:handoff",
+            Bytes::from_static(b"drain-local"),
+        );
+        assert_eq!(delivered_local, 1);
+
+        let local_msg = tokio::time::timeout(Duration::from_secs(1), rx_tokyo_b.recv())
+            .await
+            .expect("tokyo_b timeout")
+            .expect("tokyo_b msg");
+        assert_eq!(local_msg.payload, Bytes::from_static(b"drain-local"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), rx_fra.recv())
+                .await
+                .is_err(),
+            "cross-region peer must not receive regional handoff while a same-region peer is healthy"
+        );
+
+        // 2. Evict tokyo_b -> tokyo_a automatically falls back to eu-central-1!
+        assert!(tokyo_a.evict_peer("rt-tokyo-b"));
+        assert_eq!(tokyo_a.same_region_peer_count(), 0);
+        let delivered_fallback = tokyo_a.broadcast_prefer_region(
+            None,
+            MeshChannel::RealtimeSlotHandoff,
+            Some("proj_geo"),
+            "slot:handoff",
+            Bytes::from_static(b"drain-fallback"),
+        );
+        assert_eq!(delivered_fallback, 1);
+        let fra_msg = tokio::time::timeout(Duration::from_secs(1), rx_fra.recv())
+            .await
+            .expect("frankfurt timeout")
+            .expect("frankfurt msg");
+        assert_eq!(fra_msg.payload, Bytes::from_static(b"drain-fallback"));
     }
 }

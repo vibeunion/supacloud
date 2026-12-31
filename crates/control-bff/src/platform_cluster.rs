@@ -31,7 +31,9 @@ pub struct LocalMeshNodeSummary {
     pub node_id: String,
     pub role: String,
     pub advertise_addr: String,
+    pub region: Option<String>,
     pub active_peers: usize,
+    pub same_region_peers: usize,
     pub single_node_short_circuit: bool,
     pub frames_sent: u64,
     pub frames_received: u64,
@@ -45,10 +47,21 @@ pub struct ClusterNodeSummary {
     pub node_id: String,
     pub role: String,
     pub mesh_addr: String,
+    pub region: Option<String>,
     pub generation: u64,
     pub updated_at_ms: u64,
     pub age_ms: u64,
     pub healthy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionalReadReplicaSummary {
+    pub region: String,
+    pub reachable: bool,
+    pub primary_lsn: Option<String>,
+    pub replay_lsn: Option<String>,
+    pub lag_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +106,7 @@ pub struct PlatformClusterTopologyResponse {
     pub clock_skew_ms: Option<i64>,
     pub local_node: Option<LocalMeshNodeSummary>,
     pub read_replica: ReadReplicaSummary,
+    pub regional_replicas: Vec<RegionalReadReplicaSummary>,
     pub nodes: Vec<ClusterNodeSummary>,
     pub slot_leases: Vec<RealtimeSlotLeaseSummary>,
     pub cas: ClusterCasSummary,
@@ -153,7 +167,9 @@ pub async fn get_platform_cluster_topology(
             node_id: mesh.node_id().to_owned(),
             role: mesh.role().to_owned(),
             advertise_addr: mesh.advertise_addr().to_owned(),
+            region: mesh.region().map(ToOwned::to_owned),
             active_peers: stats.active_peers,
+            same_region_peers: stats.same_region_peers,
             single_node_short_circuit: stats.single_node_short_circuit,
             frames_sent: stats.frames_sent,
             frames_received: stats.frames_received,
@@ -203,25 +219,44 @@ pub async fn get_platform_cluster_topology(
                 .map(|r| r.get::<_, bool>(0))
                 .unwrap_or(false)
             {
-                if let Ok(rows) = client
-                    .query(
-                        "SELECT node_id, role, mesh_addr, generation, updated_at_ms
-                         FROM public.supacloud_cluster_nodes
-                         ORDER BY role ASC, node_id ASC
-                         LIMIT 200",
+                let has_region_col = client
+                    .query_one(
+                        "SELECT EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'supacloud_cluster_nodes'
+                              AND column_name = 'region'
+                        )",
                         &[],
                     )
                     .await
-                {
+                    .map(|r| r.get::<_, bool>(0))
+                    .unwrap_or(false);
+                let node_sql = if has_region_col {
+                    "SELECT node_id, role, mesh_addr, region, generation, updated_at_ms
+                     FROM public.supacloud_cluster_nodes
+                     ORDER BY role ASC, node_id ASC
+                     LIMIT 200"
+                } else {
+                    "SELECT node_id, role, mesh_addr, NULL::text AS region, generation, updated_at_ms
+                     FROM public.supacloud_cluster_nodes
+                     ORDER BY role ASC, node_id ASC
+                     LIMIT 200"
+                };
+                if let Ok(rows) = client.query(node_sql, &[]).await {
                     for row in rows {
-                        let gen_i64: i64 = row.get(3);
-                        let upd_i64: i64 = row.get(4);
+                        let raw_reg: Option<String> = row.get(3);
+                        let gen_i64: i64 = row.get(4);
+                        let upd_i64: i64 = row.get(5);
                         let upd_ms = u64::try_from(upd_i64.max(0)).unwrap_or(0);
                         let age_ms = now_ms.saturating_sub(upd_ms);
                         nodes.push(ClusterNodeSummary {
                             node_id: row.get(0),
                             role: row.get(1),
                             mesh_addr: row.get(2),
+                            region: raw_reg.as_deref().and_then(
+                                supacloud_runtime_core::cluster_mesh::normalize_region_tag,
+                            ),
                             generation: u64::try_from(gen_i64.max(0)).unwrap_or(0),
                             updated_at_ms: upd_ms,
                             age_ms,
@@ -357,10 +392,68 @@ pub async fn get_platform_cluster_topology(
         }
     }
 
+    let mut regional_replicas: Vec<RegionalReadReplicaSummary> = Vec::new();
+    if let Some(raw_reg_urls) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URLS")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        for (idx, entry) in
+            supacloud_runtime_core::cluster_lsn::parse_regional_endpoints(&raw_reg_urls)
+                .into_iter()
+                .enumerate()
+        {
+            let reg_name = entry
+                .region
+                .unwrap_or_else(|| format!("replica-{}", idx + 1));
+            let mut item = RegionalReadReplicaSummary {
+                region: reg_name,
+                reachable: false,
+                primary_lsn: primary_lsn.clone(),
+                replay_lsn: None,
+                lag_bytes: None,
+            };
+            if let Ok(rep_pool) = supacloud_runtime_core::pg_pool::build_pg_pool(&entry.endpoint, 1)
+            {
+                if let Ok(Ok(rep_client)) =
+                    tokio::time::timeout(Duration::from_secs(2), rep_pool.get()).await
+                {
+                    if let Ok(row) = rep_client
+                        .query_one(
+                            "SELECT CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()::text
+                                         ELSE pg_current_wal_lsn()::text END",
+                            &[],
+                        )
+                        .await
+                    {
+                        item.reachable = true;
+                        let rep_lsn: Option<String> = row.get(0);
+                        if let (Some(ref p), Some(ref r)) = (&primary_lsn, &rep_lsn) {
+                            item.lag_bytes = lsn_lag_bytes(p, r);
+                        }
+                        item.replay_lsn = rep_lsn;
+                    }
+                }
+            }
+            regional_replicas.push(item);
+        }
+        if !read_replica.configured && !regional_replicas.is_empty() {
+            let local_reg = local_node.as_ref().and_then(|n| n.region.as_deref());
+            let chosen = local_reg
+                .and_then(|lr| regional_replicas.iter().find(|r| r.region == lr))
+                .unwrap_or(&regional_replicas[0]);
+            read_replica.configured = true;
+            read_replica.reachable = chosen.reachable;
+            read_replica.replay_lsn = chosen.replay_lsn.clone();
+            read_replica.lag_bytes = chosen.lag_bytes;
+        }
+    }
+
     let is_distributed = local_node.is_some()
         || state.cluster_cas.is_some()
         || !nodes.is_empty()
-        || read_replica.configured;
+        || read_replica.configured
+        || !regional_replicas.is_empty();
     let resp = PlatformClusterTopologyResponse {
         schema: "supacloud.platform-cluster-topology.v1",
         generated_at: now_utc_iso(),
@@ -373,6 +466,7 @@ pub async fn get_platform_cluster_topology(
         clock_skew_ms,
         local_node,
         read_replica,
+        regional_replicas,
         nodes,
         slot_leases,
         cas,
@@ -621,8 +715,20 @@ mod tests {
         assert_eq!(body["mode"], "standalone");
 
         let secret = b"bff-cluster-topology-secret-32b!";
-        let bff_mesh = PeerMeshNode::new("ctrl-1", "control-bff", "10.0.0.1:9440", secret);
-        let rt_mesh = PeerMeshNode::new("rt-2", "realtime-gateway", "10.0.0.2:9442", secret);
+        let bff_mesh = PeerMeshNode::new_with_region(
+            "ctrl-1",
+            "control-bff",
+            "10.0.0.1:9440",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let rt_mesh = PeerMeshNode::new_with_region(
+            "rt-2",
+            "realtime-gateway",
+            "10.0.0.2:9442",
+            Some("ap-northeast-1"),
+            secret,
+        );
         PeerMeshNode::connect_duplex_pair(&bff_mesh, &rt_mesh);
         let mut rt_rx = rt_mesh.subscribe();
 
@@ -661,6 +767,9 @@ mod tests {
         .unwrap();
         assert_eq!(topo_json["mode"], "distributed");
         assert_eq!(topo_json["localNode"]["activePeers"], 1);
+        assert_eq!(topo_json["localNode"]["sameRegionPeers"], 1);
+        assert_eq!(topo_json["localNode"]["region"], "ap-northeast-1");
+        assert!(topo_json["regionalReplicas"].is_array());
 
         let gc_resp = post_platform_cluster_gc(
             State(Arc::clone(&dist_state)),

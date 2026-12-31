@@ -143,6 +143,7 @@ pub struct SnapshotRegistry {
     ai_gateway_registry: Option<Arc<AiGatewayRegistry>>,
     tenants_dir: Option<std::path::PathBuf>,
     causal_lsn: Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker>,
+    local_region: RwLock<Option<String>>,
 }
 
 impl SnapshotRegistry {
@@ -154,6 +155,7 @@ impl SnapshotRegistry {
             initial,
             default_tenants_dir.as_deref(),
         ));
+        let initial_region = supacloud_runtime_core::cluster_mesh::resolve_local_region_from_env();
         Self {
             store,
             signing_key,
@@ -161,11 +163,21 @@ impl SnapshotRegistry {
             ai_gateway_registry: None,
             tenants_dir: default_tenants_dir,
             causal_lsn: supacloud_runtime_core::cluster_lsn::CausalLsnTracker::new(),
+            local_region: RwLock::new(initial_region),
         }
     }
 
     pub fn causal_lsn(&self) -> &Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker> {
         &self.causal_lsn
+    }
+
+    pub fn set_local_region(&self, region: Option<&str>) {
+        *self.local_region.write() =
+            region.and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag);
+    }
+
+    pub fn local_region(&self) -> Option<String> {
+        self.local_region.read().clone()
     }
 
     /// Configures the tenant `.env` authority directory so `/internal/snapshot/reload`
