@@ -95,6 +95,35 @@ fn custom_route_headers_normalize_legacy_caddy_placeholders() {
 }
 
 #[test]
+fn functions_and_storage_preserve_client_host_in_forwarded_host() {
+    let world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    let compiled = compile_world_to_pingap(&world).expect("compile world");
+    for location in [
+        "loc_route_project_demo_functions",
+        "loc_route_project_demo_storage",
+        "loc_route_project_demo_storage_resumable",
+    ] {
+        let loc = compiled
+            .locations
+            .get(location)
+            .unwrap_or_else(|| panic!("missing {location}"));
+        let headers = loc.proxy_set_headers.as_ref().expect("proxy_set_headers");
+        assert!(
+            headers
+                .iter()
+                .any(|header| header == "X-Forwarded-Host: $host"),
+            "{location} must preserve client host in X-Forwarded-Host: {headers:?}"
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|header| header == "Host: demo.api.supacloud.internal"),
+            "{location} keeps canonical upstream Host: {headers:?}"
+        );
+    }
+}
+
+#[test]
 fn streaming_sse_routes_compile_with_600s_timeout_and_no_compression() {
     let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
     world.projects[0].streaming_routes = vec![

@@ -429,8 +429,8 @@ impl TenantRegistry {
             if matched.is_some() {
                 return matched;
             }
-            if let Some(subdomain) = host.split('.').next() {
-                if let Some(tenant) = self.tenants.get(subdomain) {
+            if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&host) {
+                if let Some(tenant) = self.tenants.get(&subdomain) {
                     return Some(tenant.value().clone());
                 }
             }

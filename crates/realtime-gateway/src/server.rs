@@ -379,30 +379,21 @@ fn resolve_ws_tenant(
     headers: &HeaderMap,
     apikey: &str,
 ) -> Option<TenantConfig> {
-    if let Some(explicit_query) = query
+    query
         .ref_
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        return registry.resolve_tenant(explicit_query);
-    }
-    if let Some(header_ref) = extract_ws_header_project_ref(headers) {
-        return registry.resolve_tenant(header_ref);
-    }
-    for header_name in ["host", "x-forwarded-host"] {
-        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
-            if let Some(matched) = registry.resolve_tenant(raw_host) {
-                return Some(matched);
-            }
-        }
-    }
-    if !apikey.is_empty() {
-        if let Some(matched) = registry.resolve_tenant(apikey) {
-            return Some(matched);
-        }
-    }
-    registry.resolve_tenant("default")
+        .into_iter()
+        .chain(extract_ws_header_project_ref(headers))
+        .chain(
+            ["host", "x-forwarded-host"]
+                .into_iter()
+                .filter_map(|name| headers.get(name).and_then(|v| v.to_str().ok())),
+        )
+        .chain((!apikey.is_empty()).then_some(apikey))
+        .find_map(|candidate| registry.resolve_tenant(candidate))
+        .or_else(|| registry.resolve_tenant("default"))
 }
 
 fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
@@ -1415,6 +1406,43 @@ mod tests {
             }
         }
         assert!(saw_revocation_err);
+    }
+
+    #[test]
+    fn ws_tenant_resolution_falls_back_from_custom_host_to_api_key() {
+        let secret = "ws-custom-host-fallback-secret-32bytes";
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "sapi",
+                "jwt_secret": secret,
+            }))
+            .unwrap(),
+        );
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "demo",
+                "jwt_secret": secret,
+                "publishable_key": "sb_publishable_demo",
+            }))
+            .unwrap(),
+        );
+
+        let query = WsQuery {
+            apikey: None,
+            vsn: "2.0.0".to_owned(),
+            ref_: None,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "sapi.seagoo.top".parse().unwrap());
+        let tenant = resolve_ws_tenant(&registry, &query, &headers, "sb_publishable_demo")
+            .expect("custom host must fall back to the API key tenant");
+        assert_eq!(tenant.id, "demo");
+
+        headers.insert("host", "demo.api.seagoo.top".parse().unwrap());
+        let tenant = resolve_ws_tenant(&registry, &query, &headers, "sb_publishable_demo")
+            .expect("platform api host still resolves");
+        assert_eq!(tenant.id, "demo");
     }
 
     #[test]

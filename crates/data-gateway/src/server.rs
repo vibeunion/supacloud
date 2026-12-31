@@ -567,12 +567,8 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
     }
     for header_name in ["host", "x-forwarded-host"] {
         if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
-            if let Some(hostname) = crate::gateway::normalize_lookup_hostname(raw_host) {
-                if let Some((subdomain, _)) = hostname.split_once('.') {
-                    if supacloud_contracts::is_operational_project_ref(subdomain) {
-                        return Ok(subdomain.to_owned());
-                    }
-                }
+            if let Some(project_ref) = supacloud_contracts::project_ref_from_api_host(raw_host) {
+                return Ok(project_ref);
             }
         }
     }
@@ -602,12 +598,8 @@ pub(crate) fn resolve_project_ref_with_snapshots(
     }
     for header_name in ["host", "x-forwarded-host"] {
         if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
-            if let Some(hostname) = crate::gateway::normalize_lookup_hostname(raw_host) {
-                if let Some((subdomain, _)) = hostname.split_once('.') {
-                    if supacloud_contracts::is_operational_project_ref(subdomain) {
-                        return Ok(subdomain.to_owned());
-                    }
-                }
+            if let Some(project_ref) = supacloud_contracts::project_ref_from_api_host(raw_host) {
+                return Ok(project_ref);
             }
         }
     }

@@ -304,19 +304,17 @@ impl SnapshotRegistry {
                 )),
             };
         }
-        if let Some((subdomain, _)) = hostname.split_once('.') {
-            if is_operational_project_ref(subdomain) {
-                if let Some(tenant) = guard.tenants.get(subdomain) {
-                    return match tenant.status {
-                        TenantServingStatus::Active => Ok(Some(Arc::clone(tenant))),
-                        TenantServingStatus::MaintenanceQuiesced => {
-                            Err(DataGatewayError::MaintenanceQuiesced)
-                        }
-                        TenantServingStatus::Paused => Err(DataGatewayError::TenantUnavailable(
-                            tenant.project_ref.clone(),
-                        )),
-                    };
-                }
+        if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&hostname) {
+            if let Some(tenant) = guard.tenants.get(&subdomain) {
+                return match tenant.status {
+                    TenantServingStatus::Active => Ok(Some(Arc::clone(tenant))),
+                    TenantServingStatus::MaintenanceQuiesced => {
+                        Err(DataGatewayError::MaintenanceQuiesced)
+                    }
+                    TenantServingStatus::Paused => Err(DataGatewayError::TenantUnavailable(
+                        tenant.project_ref.clone(),
+                    )),
+                };
             }
         }
         Ok(None)
