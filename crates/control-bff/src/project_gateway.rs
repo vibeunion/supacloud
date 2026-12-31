@@ -137,13 +137,28 @@ pub(crate) async fn gateway_reconcile(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Result<Value, (StatusCode, String)> {
+    gateway_reconcile_with_project_check(state, project_ref, false).await
+}
+
+pub(crate) async fn gateway_reconcile_requiring_project(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<Value, (StatusCode, String)> {
+    gateway_reconcile_with_project_check(state, project_ref, true).await
+}
+
+async fn gateway_reconcile_with_project_check(
+    state: &ControlBffState,
+    project_ref: &str,
+    require_project: bool,
+) -> Result<Value, (StatusCode, String)> {
     let base = state.gateway_admin_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/reconcile");
     let req = attach_admin_auth(
         state,
         state.http.post(&url).json(&json!({
             "project_ref": project_ref,
-            "require_project": true,
+            "require_project": require_project,
         })),
     );
     let resp = req.send().await.map_err(|err| {

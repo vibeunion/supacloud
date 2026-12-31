@@ -247,22 +247,40 @@ pub(crate) async fn save_project_config_patch(
     project_ref: &str,
     patch: &Value,
 ) -> Value {
-    let mut current = load_project_config_json(state, project_ref).await;
-    if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
+    let mut filtered = serde_json::Map::new();
+    if let Some(src) = patch.as_object() {
         for (k, v) in src {
             if !LIFECYCLE_ONLY_CONFIG_KEYS.contains(&k.as_str()) {
-                dst.insert(k.clone(), v.clone());
+                filtered.insert(k.clone(), v.clone());
             }
         }
     }
+    let filtered = Value::Object(filtered);
+    let mut current = load_project_config_json(state, project_ref).await;
     if let Some(pool) = state.meta_pool.as_ref() {
         if let Ok(client) = pool.inner().get().await {
-            let _ = client
-                .execute(
-                    "UPDATE public.projects SET config = $2, updated_at = NOW() WHERE ref = $1 AND deleted_at IS NULL",
-                    &[&project_ref, &current],
+            if let Ok(Some(row)) = client
+                .query_opt(
+                    "UPDATE public.projects
+                     SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb,
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL
+                     RETURNING config",
+                    &[&project_ref, &filtered],
                 )
-                .await;
+                .await
+            {
+                current = row.get(0);
+            }
+        }
+    } else {
+        if !current.is_object() {
+            current = json!({});
+        }
+        if let (Some(dst), Some(src)) = (current.as_object_mut(), filtered.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
         }
     }
     let mut mem = state.mem.lock();
@@ -271,6 +289,7 @@ pub(crate) async fn save_project_config_patch(
         .entry(project_ref.to_owned())
         .or_default();
     rec.config = current.clone();
+    drop(mem);
     current
 }
 
@@ -743,6 +762,9 @@ async fn persist_project_config_patch(
     }
 
     let mut current = load_project_config_for_mutation(state, project_ref).await?;
+    if !current.is_object() {
+        current = json!({});
+    }
     if let Some(expected) = expected_custom_hostname {
         let current_custom = current
             .get("custom_hostname")
@@ -805,6 +827,7 @@ async fn commit_custom_hostname_change(
     state: &ControlBffState,
     project_ref: &str,
     next_hostname: Option<&str>,
+    require_project: bool,
 ) -> Result<Value, Response> {
     let _guard = custom_hostname_project_guard(project_ref).await;
     let config = load_project_config_for_mutation(state, project_ref)
@@ -835,7 +858,7 @@ async fn commit_custom_hostname_change(
             "custom_hostname_verified": Value::Null,
             "custom_hostname_verified_for": Value::Null,
         }),
-        None,
+        Some(&previous),
     )
     .await
     .map_err(|message| {
@@ -845,7 +868,12 @@ async fn commit_custom_hostname_change(
             message,
         )
     })?;
-    match crate::project_gateway::gateway_reconcile(state, project_ref).await {
+    let reconcile = if require_project {
+        crate::project_gateway::gateway_reconcile_requiring_project(state, project_ref).await
+    } else {
+        crate::project_gateway::gateway_reconcile(state, project_ref).await
+    };
+    match reconcile {
         Ok(receipt) => Ok(receipt),
         Err((status, message)) => {
             let restore_patch = json!({
@@ -952,10 +980,11 @@ pub async fn post_custom_hostname(
             "custom_hostname must be a valid hostname",
         );
     };
-    let gateway = match commit_custom_hostname_change(&state, &project_ref, Some(&hostname)).await {
-        Ok(gateway) => gateway,
-        Err(resp) => return resp,
-    };
+    let gateway =
+        match commit_custom_hostname_change(&state, &project_ref, Some(&hostname), true).await {
+            Ok(gateway) => gateway,
+            Err(resp) => return resp,
+        };
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
@@ -979,7 +1008,7 @@ pub async fn delete_custom_hostname(
     {
         return resp;
     }
-    let gateway = match commit_custom_hostname_change(&state, &project_ref, None).await {
+    let gateway = match commit_custom_hostname_change(&state, &project_ref, None, false).await {
         Ok(gateway) => gateway,
         Err(resp) => return resp,
     };

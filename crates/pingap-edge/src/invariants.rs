@@ -6,8 +6,14 @@ use crate::world::{
     sanitize_pingap_key,
 };
 use pingap_config::PingapConfig;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use toml::Value as TomlValue;
+
+#[derive(Default)]
+struct HostClaims {
+    literals: BTreeMap<String, String>,
+    patterns: Vec<(String, String)>,
+}
 
 fn host_selector_terms(raw: &str) -> Vec<String> {
     raw.split(',')
@@ -28,9 +34,19 @@ fn wildcard_term_matches(pattern: &str, host: &str) -> bool {
         && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
 }
 
+fn regex_matches_term(pattern: &str, term: &str) -> bool {
+    regex::Regex::new(pattern).is_ok_and(|re| re.is_match(term))
+}
+
 fn selector_terms_overlap(a: &str, b: &str) -> bool {
-    if a == b || a.starts_with('~') || b.starts_with('~') {
+    if a == b {
         return true;
+    }
+    if let Some(pattern) = a.strip_prefix('~') {
+        return !b.starts_with('~') && regex_matches_term(pattern, b);
+    }
+    if let Some(pattern) = b.strip_prefix('~') {
+        return !a.starts_with('~') && regex_matches_term(pattern, a);
     }
     if let (Some(a_suffix), Some(b_suffix)) = (a.strip_prefix("*."), b.strip_prefix("*.")) {
         return a_suffix == b_suffix
@@ -40,33 +56,51 @@ fn selector_terms_overlap(a: &str, b: &str) -> bool {
     wildcard_term_matches(a, b) || wildcard_term_matches(b, a)
 }
 
-fn host_selectors_overlap(a: &str, b: &str) -> bool {
-    let a_terms = host_selector_terms(a);
-    let b_terms = host_selector_terms(b);
-    a_terms.iter().any(|a_term| {
-        b_terms
-            .iter()
-            .any(|b_term| selector_terms_overlap(a_term, b_term))
-    })
+fn is_pattern_term(term: &str) -> bool {
+    term.starts_with('~') || term.contains('*')
 }
 
-fn claim_host(claims: &mut Vec<(String, String)>, raw: &str, owner: &str) -> Result<(), String> {
-    let selector = normalize_host(raw);
-    if selector.is_empty() {
-        return Ok(());
-    }
-    for (existing, previous) in claims.iter() {
-        if previous != owner && host_selectors_overlap(&selector, existing) {
-            return Err(format!(
-                "GATEWAY_HOST_CONFLICT: {selector} conflicts with {existing} claimed by {previous} and {owner}"
-            ));
+fn claim_host(claims: &mut HostClaims, raw: &str, owner: &str) -> Result<(), String> {
+    for term in host_selector_terms(raw) {
+        if is_pattern_term(&term) {
+            for (existing, previous) in claims.literals.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            for (existing, previous) in claims.patterns.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            if !claims
+                .patterns
+                .iter()
+                .any(|(existing, existing_owner)| existing == &term && existing_owner == owner)
+            {
+                claims.patterns.push((term, owner.to_owned()));
+            }
+        } else {
+            if let Some(previous) = claims.literals.get(&term)
+                && previous != owner
+            {
+                return Err(format!(
+                    "GATEWAY_HOST_CONFLICT: {term} claimed by {previous} and {owner}"
+                ));
+            }
+            for (existing, previous) in claims.patterns.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            claims.literals.insert(term, owner.to_owned());
         }
-    }
-    if !claims
-        .iter()
-        .any(|(existing, existing_owner)| existing == &selector && existing_owner == owner)
-    {
-        claims.push((selector, owner.to_owned()));
     }
     Ok(())
 }
@@ -80,11 +114,10 @@ pub fn application_target_id(app: &ApplicationActivationSpec, target_name: &str)
 
 pub fn validate_application_invariants(world: &GatewayWorldState) -> Result<(), String> {
     let mut claimed_non_app_hosts = BTreeSet::new();
-    let mut host_claims: Vec<(String, String)> = Vec::new();
+    let mut host_claims = HostClaims::default();
     let mut claim_non_app = |raw: &str, owner: &str| -> Result<(), String> {
         claim_host(&mut host_claims, raw, owner)?;
-        let nh = normalize_host(raw);
-        if !nh.is_empty() {
+        for nh in host_selector_terms(raw) {
             claimed_non_app_hosts.insert(nh);
         }
         Ok(())
