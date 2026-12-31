@@ -9289,6 +9289,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
+ "supacloud-contracts",
  "supacloud-fs-authority",
  "supacloud-realtime-core",
  "supacloud-runtime-core",

@@ -29,8 +29,9 @@ pub use migration_safety::{
 pub use public_payload::{
     assert_public_mutation_payload, canonicalize_json, canonicalize_json_value, is_environment_id,
     is_function_slug, is_lower_hex_len, is_migration_name, is_operational_project_ref,
-    is_sensitive_projection_key, is_strict_project_ref, is_uuid_v4, stable_sha256, ContractError,
-    MAX_JSON_DEPTH, MAX_PUBLIC_PAYLOAD_BYTES,
+    is_sensitive_projection_key, is_strict_project_ref, is_uuid_v4, normalize_custom_hostname,
+    project_ref_from_api_host, stable_sha256, ContractError, MAX_JSON_DEPTH,
+    MAX_PUBLIC_PAYLOAD_BYTES,
 };
 pub use release_v2::{
     parse_release_receipt, parse_release_scope, ReleaseComponentV2, ReleaseReceiptPhase,

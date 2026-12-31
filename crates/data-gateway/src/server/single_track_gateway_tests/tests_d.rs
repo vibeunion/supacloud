@@ -314,6 +314,13 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
         resolve_project_ref_header(&host_only).expect("host subdomain should still resolve"),
         "vxmnblbzsxzutzrjntyu"
     );
+
+    let mut custom_host = HeaderMap::new();
+    custom_host.insert("host", HeaderValue::from_static("sapi.seagoo.top"));
+    assert!(
+        resolve_project_ref_header(&custom_host).is_err(),
+        "custom hostname first label must not be treated as a project ref"
+    );
 }
 
 #[tokio::test]

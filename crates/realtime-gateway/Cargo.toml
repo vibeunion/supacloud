@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 supacloud-runtime-core.workspace = true
 supacloud-realtime-core.workspace = true
+supacloud-contracts.workspace = true
 supacloud-fs-authority.workspace = true
 axum = { workspace = true, features = ["ws"] }
 bytes.workspace = true

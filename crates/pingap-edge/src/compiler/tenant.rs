@@ -423,8 +423,7 @@ pub(super) fn compile_tenant_project(
 
     // Edge Functions (/functions/v1)
     let canonical_api_host = format!("{ref_id}.api.{}", world.env.base_domain);
-    let fn_headers =
-        super::standard_proxy_headers(&canonical_api_host, ref_id, &canonical_api_host);
+    let fn_headers = super::standard_proxy_headers(&canonical_api_host, ref_id, "$host");
     let fn_primary = if use_rust_dg {
         b.register_upstream(
             &world.env.rust_data_gateway_internal,
@@ -561,8 +560,7 @@ pub(super) fn compile_tenant_project(
     }
 
     // Storage (/storage/v1/upload/resumable & /storage/v1)
-    let storage_headers =
-        super::standard_proxy_headers(&canonical_api_host, ref_id, &canonical_api_host);
+    let storage_headers = super::standard_proxy_headers(&canonical_api_host, ref_id, "$host");
     let storage_resumable_up = if use_rust_dg {
         b.register_upstream(
             &world.env.rust_data_gateway_internal,

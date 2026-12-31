@@ -137,14 +137,29 @@ pub(crate) async fn gateway_reconcile(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Result<Value, (StatusCode, String)> {
+    gateway_reconcile_with_project_check(state, project_ref, false).await
+}
+
+pub(crate) async fn gateway_reconcile_requiring_project(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<Value, (StatusCode, String)> {
+    gateway_reconcile_with_project_check(state, project_ref, true).await
+}
+
+async fn gateway_reconcile_with_project_check(
+    state: &ControlBffState,
+    project_ref: &str,
+    require_project: bool,
+) -> Result<Value, (StatusCode, String)> {
     let base = state.gateway_admin_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/reconcile");
     let req = attach_admin_auth(
         state,
-        state
-            .http
-            .post(&url)
-            .json(&json!({ "project_ref": project_ref })),
+        state.http.post(&url).json(&json!({
+            "project_ref": project_ref,
+            "require_project": require_project,
+        })),
     );
     let resp = req.send().await.map_err(|err| {
         (
@@ -155,14 +170,24 @@ pub(crate) async fn gateway_reconcile(
     let status =
         StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-    if !status.is_success() || body.get("ok").and_then(Value::as_bool) == Some(false) {
+    let receipt_ok = body.get("ok").and_then(Value::as_bool) == Some(true);
+    let receipt_hash_ok = body
+        .get("config_hash")
+        .and_then(Value::as_str)
+        .is_some_and(|hash| !hash.trim().is_empty());
+    if !status.is_success() || !receipt_ok || !receipt_hash_ok {
         let msg = body
             .get("error")
             .or_else(|| body.get("message"))
             .and_then(Value::as_str)
-            .unwrap_or("Gateway reconcile failed")
+            .unwrap_or("Gateway reconcile receipt invalid")
             .to_owned();
-        return Err((status, msg));
+        let effective = if status.is_success() {
+            StatusCode::BAD_GATEWAY
+        } else {
+            status
+        };
+        return Err((effective, msg));
     }
     Ok(body)
 }
