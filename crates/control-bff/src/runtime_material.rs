@@ -529,11 +529,185 @@ fn normalize_origin_or_domain(raw: &str) -> String {
     }
 }
 
+pub(crate) fn normalize_lookup_host(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host)
+}
+
+pub(crate) fn extract_configured_project_hosts(
+    config: &Value,
+    api_url: Option<&str>,
+) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut push_host = |raw: &str| {
+        if let Some(h) = normalize_lookup_host(raw) {
+            if !hosts.contains(&h) {
+                hosts.push(h);
+            }
+        }
+    };
+    if let Some(u) = api_url {
+        push_host(u);
+    }
+    for key in [
+        "api_url",
+        "api_domain",
+        "custom_hostname",
+        "custom_domain",
+        "auth_domain",
+    ] {
+        if let Some(val) = read_nonempty_str(config.get(key)) {
+            if key == "custom_domain" {
+                if let Some(base) = normalize_lookup_host(&val) {
+                    push_host(&format!("api.{base}"));
+                    push_host(&format!("auth.{base}"));
+                    push_host(&base);
+                }
+            } else {
+                push_host(&val);
+            }
+        }
+    }
+    for key in ["api_domains", "additional_api_domains"] {
+        if let Some(arr) = config.get(key).and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push_host(item);
+            }
+        }
+    }
+    hosts
+}
+
+pub(crate) async fn resolve_project_ref_by_host(
+    state: &ControlBffState,
+    headers: &HeaderMap,
+    uri: Option<&Uri>,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    for raw in [
+        headers.get("host").and_then(|v| v.to_str().ok()),
+        uri.and_then(|u| u.authority().map(|a| a.as_str())),
+        headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(h) = normalize_lookup_host(raw) {
+            if !candidates.contains(&h) {
+                candidates.push(h);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+
+    for host in &candidates {
+        let mem_match = {
+            let mem = state.mem.lock();
+            let mut matched: Option<String> = None;
+            let mut ambiguous = false;
+            for (pref, rec) in &mem.project_runtime_materials {
+                let configured =
+                    extract_configured_project_hosts(&rec.config, rec.api_url.as_deref());
+                if configured.iter().any(|c| c == host) {
+                    if matched.as_deref().is_some_and(|m| m != pref) {
+                        ambiguous = true;
+                        break;
+                    }
+                    matched = Some(pref.clone());
+                }
+            }
+            if ambiguous {
+                return None;
+            }
+            matched
+        };
+        if mem_match.is_some() {
+            return mem_match;
+        }
+
+        if let Some(ref pool) = state.meta_pool {
+            if let Ok(client) = pool.inner().get().await {
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT ref, COALESCE(config, '{}'::jsonb) AS config
+                         FROM public.projects
+                         WHERE deleted_at IS NULL AND config IS NOT NULL",
+                        &[],
+                    )
+                    .await
+                {
+                    let mut matched: Option<String> = None;
+                    let mut ambiguous = false;
+                    for row in rows {
+                        let pref: String = row.get("ref");
+                        let cfg: Value = row.get("config");
+                        let configured = extract_configured_project_hosts(&cfg, None);
+                        if configured.iter().any(|c| c == host) {
+                            if matched.as_deref().is_some_and(|m| m != pref) {
+                                ambiguous = true;
+                                break;
+                            }
+                            matched = Some(pref);
+                        }
+                    }
+                    if ambiguous {
+                        return None;
+                    }
+                    if matched.is_some() {
+                        return matched;
+                    }
+                }
+            }
+        }
+
+        if let Some((first_label, _)) = host.split_once('.') {
+            if supacloud_contracts::is_strict_project_ref(first_label) {
+                return Some(first_label.to_owned());
+            }
+            let exists_in_mem = {
+                let mem = state.mem.lock();
+                mem.projects.contains_key(first_label)
+                    || mem.project_runtime_materials.contains_key(first_label)
+            };
+            if exists_in_mem {
+                return Some(first_label.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
     if let Some(ref explicit) = mat.api_url {
         return normalize_origin_or_domain(explicit);
     }
-    for key in ["api_url", "custom_domain", "api_domain"] {
+    for key in ["api_url", "api_domain", "custom_hostname", "custom_domain"] {
         if let Some(val) = read_nonempty_str(mat.config.get(key)) {
             return normalize_origin_or_domain(&val);
         }
