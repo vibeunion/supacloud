@@ -28,6 +28,7 @@ impl DataGatewayClusterHandle {
         cas: Option<Arc<LocalCasMaterializer>>,
     ) -> Arc<Self> {
         pgredis.attach_cluster_mesh(Arc::clone(&mesh));
+        snapshots.causal_lsn().attach_cluster_mesh(&mesh);
 
         let cas_for_rx = cas.clone();
         let snaps_for_rx = Arc::clone(&snapshots);
@@ -568,5 +569,223 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(final_bytes.as_ref(), b"hello world");
+    }
+
+    #[tokio::test]
+    async fn multi_node_causal_lsn_fence_routes_reads_to_primary_on_replica_lag_and_offloads_on_catchup(
+    ) {
+        use axum::{routing::any, Json, Router};
+        use supacloud_runtime_core::cluster_lsn::parse_pg_lsn;
+
+        // Mock Primary Postrust server returning commit LSN 0/16B4000 on POST and `source=primary` on GET
+        let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary_listener.local_addr().unwrap().port();
+        let primary_app = Router::new().fallback(any(|method: axum::http::Method| async move {
+            if method == axum::http::Method::POST {
+                let mut h = HeaderMap::new();
+                h.insert(
+                    "x-supacloud-commit-lsn",
+                    HeaderValue::from_static("0/16B4000"),
+                );
+                (StatusCode::CREATED, h, Json(json!({"written": true})))
+            } else {
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    Json(json!({"source": "primary"})),
+                )
+            }
+        }));
+        let primary_srv = tokio::spawn(async move {
+            let _ = axum::serve(primary_listener, primary_app).await;
+        });
+
+        // Mock Read-Replica Postrust server returning `source=replica`
+        let replica_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let replica_port = replica_listener.local_addr().unwrap().port();
+        let replica_app = Router::new().fallback(any(|| async {
+            (StatusCode::OK, Json(json!({"source": "replica"})))
+        }));
+        let replica_srv = tokio::spawn(async move {
+            let _ = axum::serve(replica_listener, replica_app).await;
+        });
+
+        let storage_root = TempDir::new().unwrap();
+        let node_a_dir = TempDir::new().unwrap();
+        let node_b_dir = TempDir::new().unwrap();
+        let cluster_tus = InMemoryClusterTusStore::new();
+
+        for dir in [&node_a_dir, &node_b_dir] {
+            std::fs::write(
+                dir.path().join("vxmnblbzsxzutzrjntyu.env"),
+                format!(
+                    "SUPACLOUD_READ_REPLICAS=http://127.0.0.1:{replica_port}
+"
+                ),
+            )
+            .unwrap();
+        }
+
+        let state_a = build_stateless_gateway_node(
+            &node_a_dir,
+            storage_root.path().to_path_buf(),
+            cluster_tus.clone(),
+        );
+        let state_b = build_stateless_gateway_node(
+            &node_b_dir,
+            storage_root.path().to_path_buf(),
+            cluster_tus,
+        );
+
+        // Update both nodes' snapshots to point `postrust_port` at our live mock primary_port
+        let snap_key = b"tus-cluster-snapshot-key-32bytes".to_vec();
+        for (dir, st) in [(&node_a_dir, &state_a), (&node_b_dir, &state_b)] {
+            let mut snap = (*st.snapshots.current()).clone();
+            snap.generation = 2;
+            snap.tenants
+                .get_mut("vxmnblbzsxzutzrjntyu")
+                .unwrap()
+                .postrust_port = primary_port;
+            SnapshotFileStore::new(dir.path())
+                .publish_signed(&mut snap, &snap_key)
+                .unwrap();
+            st.snapshots.reload_from_disk().unwrap();
+        }
+
+        let mesh_secret = b"dg-causal-lsn-mesh-secret-32b!!!";
+        let mesh_a = PeerMeshNode::new("dg-lsn-1", "data-gateway", "10.0.0.1:9441", mesh_secret);
+        let mesh_b = PeerMeshNode::new("dg-lsn-2", "data-gateway", "10.0.0.2:9441", mesh_secret);
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_b);
+        let _ha = DataGatewayClusterHandle::attach(
+            Arc::clone(&state_a.snapshots),
+            Arc::clone(&state_a.pgredis),
+            mesh_a,
+            None,
+        );
+        let _hb = DataGatewayClusterHandle::attach(
+            Arc::clone(&state_b.snapshots),
+            Arc::clone(&state_b.pgredis),
+            mesh_b,
+            None,
+        );
+
+        let now_ms = crate::gateway::current_epoch_ms();
+        let lag_lsn = parse_pg_lsn("0/16B3000").unwrap();
+        state_a
+            .snapshots
+            .causal_lsn()
+            .set_replica_replay_lsn(lag_lsn, now_ms);
+        state_b
+            .snapshots
+            .causal_lsn()
+            .set_replica_replay_lsn(lag_lsn, now_ms);
+
+        // 1. Write lands on Gateway A -> returns `x-supacloud-commit-lsn: 0/16B4000` and broadcasts fence to Gateway B
+        let write_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/rest/v1/orders")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::from(r#"{"total":100}"#))
+            .unwrap();
+        let write_resp = crate::sdk_proxy::proxy_rest_root(State(state_a.clone()), write_req).await;
+        assert_eq!(write_resp.status(), StatusCode::CREATED);
+        assert_eq!(
+            write_resp
+                .headers()
+                .get("x-supacloud-commit-lsn")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "0/16B4000"
+        );
+
+        let target_lsn = parse_pg_lsn("0/16B4000").unwrap();
+        for _ in 0..40 {
+            if state_b
+                .snapshots
+                .causal_lsn()
+                .tenant_write_lsn("vxmnblbzsxzutzrjntyu")
+                .map(|(l, _)| l)
+                == Some(target_lsn)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // 2. Read immediately hits Gateway B while replica lags at 0/16B3000 -> fenced to Primary!
+        let read_lag_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::empty())
+            .unwrap();
+        let read_lag_resp =
+            crate::sdk_proxy::proxy_rest_root(State(state_b.clone()), read_lag_req).await;
+        assert_eq!(read_lag_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_lag_resp
+                .headers()
+                .get("x-supacloud-db-route")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "primary"
+        );
+        assert_eq!(
+            read_lag_resp
+                .headers()
+                .get("x-supacloud-lsn-fence")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "fenced"
+        );
+
+        // 3. Replica replays 0/16B4000 (within milliseconds, NOT waiting 5s!) -> Gateway B offloads to Replica!
+        state_b
+            .snapshots
+            .causal_lsn()
+            .set_replica_replay_lsn(target_lsn, crate::gateway::current_epoch_ms());
+        let read_ok_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::empty())
+            .unwrap();
+        let read_ok_resp =
+            crate::sdk_proxy::proxy_rest_root(State(state_b.clone()), read_ok_req).await;
+        assert_eq!(read_ok_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_ok_resp
+                .headers()
+                .get("x-supacloud-db-route")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "replica"
+        );
+        assert_eq!(
+            read_ok_resp
+                .headers()
+                .get("x-supacloud-lsn-fence")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "verified"
+        );
+        let body_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(read_ok_resp.into_body(), 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_json["source"], "replica");
+
+        primary_srv.abort();
+        replica_srv.abort();
     }
 }

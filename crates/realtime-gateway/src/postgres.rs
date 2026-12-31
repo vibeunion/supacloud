@@ -424,6 +424,26 @@ impl PostgresListenerManager {
         }
     }
 
+    /// Gracefully stops all active Postgres `wal2json` pollers, releases owned
+    /// `supacloud_realtime_slot_leases` rows, and broadcasts 1-hop `RealtimeSlotHandoff`
+    /// so surviving replicas take over active WAL slots in `< 100ms` during rolling upgrades.
+    pub async fn shutdown_and_drain(&self) -> Vec<String> {
+        let tenant_ids: Vec<String> = self
+            .active_listeners
+            .iter()
+            .map(|e| e.key().clone())
+            .collect();
+        for tid in tenant_ids {
+            self.stop_listener(&tid);
+        }
+        let cluster = self.cluster.read().clone();
+        if let Some(coord) = cluster {
+            coord.drain_and_handoff_all().await
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Wakes the tenant's CDC listener (if its `wal2json` slot is ready/standby)
     /// and awaits one poll drain cycle so HTTP `/pull` and Shape WebSocket
     /// handshakes observe any WAL mutations committed while idle.

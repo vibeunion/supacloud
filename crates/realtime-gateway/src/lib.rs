@@ -14,6 +14,7 @@ pub mod presence;
 pub mod protocol;
 pub mod server;
 pub mod shape_cdc;
+pub mod shape_replica_snapshot;
 pub mod shape_retention;
 pub mod shape_snapshot;
 pub mod shape_snapshot_handlers;
@@ -61,3 +62,7 @@ pub use shape_stream::{
     ShapeStreamHub, ShapeSubscriberLease,
 };
 pub use tenant::{TenantConfig, TenantRegistry};
+
+pub use shape_replica_snapshot::{
+    resolve_shape_read_replica_endpoint_from_env, CausalReplicaShapeSnapshotProvider,
+};

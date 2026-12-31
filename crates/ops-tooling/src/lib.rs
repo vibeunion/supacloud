@@ -7,6 +7,8 @@
 
 pub mod backup_acceptance;
 pub mod branch_clone;
+pub mod cluster_doctor;
+pub mod cluster_fault_drill;
 pub mod control_plane_safety;
 pub mod doctor_health;
 pub mod fault_drill;

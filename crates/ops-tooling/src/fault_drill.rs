@@ -835,6 +835,9 @@ pub async fn execute_rust_ops_fault_drill() -> Result<Value, String> {
         ),
     )?;
 
+    // 8. Multi-node zero-middleware cluster CAS GC & sub-100ms WAL slot handoff
+    crate::cluster_fault_drill::execute_cluster_resilience_stage().await?;
+
     Ok(json!({
         "ok": true,
         "drill": "supacloud.rust-ops-fault-drill.v1",
@@ -846,6 +849,7 @@ pub async fn execute_rust_ops_fault_drill() -> Result<Value, String> {
             "crash_mid_saga_fencing_and_replay_recovery",
             "upstream_dependency_fault_fail_closed_isolation",
             "multi_tenant_noisy_neighbor_fair_share_fence",
+            "zero_middleware_cluster_cas_gc_and_sub100ms_handoff",
         ],
     }))
 }
@@ -868,7 +872,7 @@ mod tests {
             res.get("verified_stages")
                 .and_then(Value::as_array)
                 .map(Vec::len),
-            Some(7)
+            Some(8)
         );
     }
 }

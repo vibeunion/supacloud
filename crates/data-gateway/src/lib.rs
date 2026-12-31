@@ -162,6 +162,16 @@ pub async fn run_data_gateway_from_env() {
     let control_db = control_db_dsn
         .as_deref()
         .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 4).ok());
+    snapshots.causal_lsn().set_primary_pool(control_db.clone());
+    if let Some(read_replica_pool) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|u| supacloud_runtime_core::pg_pool::build_pg_pool(&u, 2).ok())
+    {
+        snapshots
+            .causal_lsn()
+            .set_replica_pool(Some(read_replica_pool));
+    }
     let storage_cfg = storage_plane::StorageDataPlaneConfig::from_env();
     // Default storage_upstream_url to empty so data-gateway executes its native
     // multi-tenant storage_engine directly instead of looping back to control-bff (:9090).

@@ -83,34 +83,49 @@ fn read_tenant_gotrue_port(env: Option<&BTreeMap<String, String>>) -> Option<u16
     None
 }
 
+fn parse_replica_base_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let t = item.trim().trim_end_matches('/');
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("http://") || t.starts_with("https://") {
+            out.push(t.to_owned());
+        } else if let Ok(port) = t.parse::<u16>() {
+            if port > 0 {
+                out.push(format!("http://127.0.0.1:{port}"));
+            }
+        }
+    }
+    out
+}
+
 fn read_tenant_replica_bases(env: Option<&BTreeMap<String, String>>) -> Vec<String> {
-    let Some(map) = env else {
-        return Vec::new();
-    };
-    for key in [
-        "SUPACLOUD_READ_REPLICAS",
-        "READ_REPLICA_UPSTREAMS",
-        "READ_REPLICA_PORTS",
-    ] {
-        if let Some(raw) = map
-            .get(key)
-            .map(String::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            let mut out = Vec::new();
-            for item in raw.split(',') {
-                let t = item.trim().trim_end_matches('/');
-                if t.is_empty() {
-                    continue;
-                }
-                if t.starts_with("http://") || t.starts_with("https://") {
-                    out.push(t.to_owned());
-                } else if let Ok(port) = t.parse::<u16>() {
-                    if port > 0 {
-                        out.push(format!("http://127.0.0.1:{port}"));
-                    }
+    if let Some(map) = env {
+        for key in [
+            "SUPACLOUD_READ_REPLICAS",
+            "READ_REPLICA_UPSTREAMS",
+            "READ_REPLICA_PORTS",
+        ] {
+            if let Some(raw) = map
+                .get(key)
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let out = parse_replica_base_list(raw);
+                if !out.is_empty() {
+                    return out;
                 }
             }
+        }
+    }
+    for global_key in [
+        "SUPACLOUD_CLUSTER_READ_POSTRUST_URLS",
+        "SUPACLOUD_READ_REPLICAS",
+    ] {
+        if let Ok(raw) = std::env::var(global_key) {
+            let out = parse_replica_base_list(&raw);
             if !out.is_empty() {
                 return out;
             }
@@ -727,7 +742,9 @@ async fn forward_upstream(
     let mut buffered_body: Option<axum::body::Bytes> = None;
     let mut streaming_body: Option<Body> = Some(body);
     let mut db_route: Option<&'static str> = None;
+    let mut lsn_fence_status: Option<&'static str> = None;
     let mut fallback_primary_path: Option<String> = None;
+    let mut write_fence_tenant: Option<String> = None;
     let mut deletion_fence_ctx: Option<(String, uuid::Uuid, bool, uuid::Uuid)> = None;
 
     let (client, target_path) = if admin {
@@ -914,6 +931,7 @@ async fn forward_upstream(
             };
             if is_write {
                 record_project_primary_write(&tenant.project_ref, now_ms);
+                write_fence_tenant = Some(tenant.project_ref.clone());
             }
 
             let (primary_base, direct_daemon) = if tenant.postrust_port > 0 {
@@ -930,18 +948,54 @@ async fn forward_upstream(
                 .get("x-supacloud-prefer-primary")
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+            let client_min_lsn = headers
+                .get("x-supacloud-min-lsn")
+                .and_then(|v| v.to_str().ok())
+                .and_then(supacloud_runtime_core::cluster_lsn::parse_pg_lsn);
             let replicas = read_tenant_replica_bases(tenant_env.as_ref());
-            let can_use_replica = !is_write
-                && !prefer_primary
-                && !replicas.is_empty()
-                && !is_within_write_stickiness(&tenant.project_ref, now_ms);
 
-            if can_use_replica {
-                let idx = REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed) % replicas.len();
-                let replica_path = build_target_for_base(&replicas[idx], kind, suffix, true);
-                db_route = Some("replica");
-                fallback_primary_path = Some(primary_path);
-                (&state.http, replica_path)
+            if !is_write && !prefer_primary && !replicas.is_empty() {
+                let causal = state.snapshots.causal_lsn();
+                let _ = causal.refresh_replica_lsn_if_stale(now_ms, 50).await;
+                use supacloud_runtime_core::cluster_lsn::CausalReadRoute;
+                match causal.decide_read_route(
+                    &tenant.project_ref,
+                    client_min_lsn,
+                    now_ms,
+                    WRITE_STICKINESS_MS,
+                ) {
+                    CausalReadRoute::Replica => {
+                        if is_within_write_stickiness(&tenant.project_ref, now_ms)
+                            && causal.replica_replay_lsn().is_none()
+                        {
+                            db_route = Some("primary");
+                            (&state.http, primary_path)
+                        } else {
+                            let idx =
+                                REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed) % replicas.len();
+                            let replica_path =
+                                build_target_for_base(&replicas[idx], kind, suffix, true);
+                            db_route = Some("replica");
+                            fallback_primary_path = Some(primary_path);
+                            (&state.http, replica_path)
+                        }
+                    }
+                    CausalReadRoute::ReplicaCausalVerified { .. } => {
+                        let idx =
+                            REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed) % replicas.len();
+                        let replica_path =
+                            build_target_for_base(&replicas[idx], kind, suffix, true);
+                        db_route = Some("replica");
+                        lsn_fence_status = Some("verified");
+                        fallback_primary_path = Some(primary_path);
+                        (&state.http, replica_path)
+                    }
+                    CausalReadRoute::PrimaryCausalFence { .. } => {
+                        db_route = Some("primary");
+                        lsn_fence_status = Some("fenced");
+                        (&state.http, primary_path)
+                    }
+                }
             } else {
                 db_route = Some("primary");
                 (&state.http, primary_path)
@@ -1149,10 +1203,34 @@ async fn forward_upstream(
                     HeaderValue::from_static("true"),
                 );
             }
+            if let Some(ref written_proj) = write_fence_tenant {
+                if status.is_success() {
+                    let upstream_lsn = resp_headers
+                        .get("x-supacloud-commit-lsn")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(supacloud_runtime_core::cluster_lsn::parse_pg_lsn);
+                    let committed_lsn = state
+                        .snapshots
+                        .causal_lsn()
+                        .record_tenant_write(written_proj, upstream_lsn, now_ms)
+                        .await;
+                    let formatted =
+                        supacloud_runtime_core::cluster_lsn::format_pg_lsn(committed_lsn);
+                    if let Ok(hv) = HeaderValue::from_str(&formatted) {
+                        resp_headers.insert(HeaderName::from_static("x-supacloud-commit-lsn"), hv);
+                    }
+                }
+            }
             if let Some(route_val) = db_route {
                 resp_headers.insert(
                     HeaderName::from_static("x-supacloud-db-route"),
                     HeaderValue::from_static(route_val),
+                );
+            }
+            if let Some(fence_val) = lsn_fence_status {
+                resp_headers.insert(
+                    HeaderName::from_static("x-supacloud-lsn-fence"),
+                    HeaderValue::from_static(fence_val),
                 );
             }
             let stream = resp

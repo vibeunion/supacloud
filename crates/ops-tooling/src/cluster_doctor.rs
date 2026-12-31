@@ -1,0 +1,420 @@
+//! Distributed Cluster Doctor Health Checks (`supacloud-platformd doctor --cluster`).
+//!
+//! Verifies zero-middleware multi-node cluster invariants without exposing secret material:
+//! 1. `SUPACLOUD_CLUSTER_MESH_SECRET` strength, independence from `MASTER_TOKEN` / `JWT_SECRET`,
+//!    and short SHA-256 fingerprint (`sha256:<12hex>`) for cross-node operator comparison.
+//! 2. Host-vs-PostgreSQL clock skew (`< 500ms` OK, `500..30_000ms` WARN, `>= 30_000ms` ERROR
+//!    before hitting the 60s `PeerMeshNode` HMAC replay window).
+//! 3. PG19 Primary vs Read-Replica WAL LSN byte lag (`pg_current_wal_lsn()` vs
+//!    `pg_last_wal_replay_lsn()`).
+//! 4. Live `supacloud_cluster_nodes`, `supacloud_realtime_slot_leases` vs `pg_replication_slots`,
+//!    and `supacloud_cluster_artifacts` GC candidate footprint.
+
+use crate::doctor_health::HealthReport;
+use std::time::Duration;
+use supacloud_opsd::tokio_postgres::{self, NoTls};
+use supacloud_runtime_core::cluster_cas::compute_sha256_hex;
+use supacloud_runtime_core::cluster_lsn::lsn_lag_bytes;
+use supacloud_runtime_core::security::system_time_to_ms;
+
+pub const CLOCK_SKEW_WARN_MS: i64 = 500;
+pub const CLOCK_SKEW_ERROR_MS: i64 = 30_000;
+pub const REPLICA_LAG_WARN_BYTES: u64 = 16 * 1024 * 1024;
+
+pub fn secret_short_fingerprint(secret: &str) -> String {
+    let full = compute_sha256_hex(secret.as_bytes());
+    format!("sha256:{}", &full[..12])
+}
+
+pub fn evaluate_mesh_secret_policy(
+    mesh_addr: Option<&str>,
+    mesh_secret: Option<&str>,
+    master_token: Option<&str>,
+    jwt_secret: Option<&str>,
+) -> HealthReport {
+    let Some(addr) = mesh_addr.map(str::trim).filter(|s| !s.is_empty()) else {
+        return HealthReport {
+            component: "Cluster Peer Mesh".to_owned(),
+            status: "OK".to_owned(),
+            message: "Standalone Mode (Zero-Mesh Overhead; PeerMesh disabled)".to_owned(),
+            recommendation: None,
+        };
+    };
+
+    let Some(secret) = mesh_secret.map(str::trim).filter(|s| !s.is_empty()) else {
+        return HealthReport {
+            component: "Cluster Peer Mesh".to_owned(),
+            status: "ERROR".to_owned(),
+            message: format!(
+                "Mesh bind '{addr}' is configured without SUPACLOUD_CLUSTER_MESH_SECRET"
+            ),
+            recommendation: Some(
+                "Run 'supacloud-platformd init-env --distributed-cluster' to provision an independent 32+ byte mesh secret across all nodes."
+                    .to_owned(),
+            ),
+        };
+    };
+
+    if secret.len() < 32 {
+        return HealthReport {
+            component: "Cluster Peer Mesh".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Mesh bind '{addr}' active ({}) with short secret ({} < 32 chars)",
+                secret_short_fingerprint(secret),
+                secret.len()
+            ),
+            recommendation: Some(
+                "Rotate SUPACLOUD_CLUSTER_MESH_SECRET to at least 32 high-entropy characters."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let collides = master_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|m| m == secret)
+        || jwt_secret
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|j| j == secret);
+    if collides {
+        return HealthReport {
+            component: "Cluster Peer Mesh".to_owned(),
+            status: "ERROR".to_owned(),
+            message: "SUPACLOUD_CLUSTER_MESH_SECRET reuses MASTER_TOKEN or JWT_SECRET".to_owned(),
+            recommendation: Some(
+                "Provision an independent SUPACLOUD_CLUSTER_MESH_SECRET separate from API/JWT tokens."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    HealthReport {
+        component: "Cluster Peer Mesh".to_owned(),
+        status: "OK".to_owned(),
+        message: format!(
+            "Configured on {addr} (key fingerprint {})",
+            secret_short_fingerprint(secret)
+        ),
+        recommendation: None,
+    }
+}
+
+pub fn evaluate_clock_skew_report(skew_ms: i64) -> HealthReport {
+    let abs_ms = skew_ms.unsigned_abs();
+    if abs_ms >= CLOCK_SKEW_ERROR_MS as u64 {
+        HealthReport {
+            component: "Cluster Clock Skew".to_owned(),
+            status: "ERROR".to_owned(),
+            message: format!(
+                "Host-to-PostgreSQL clock skew is {skew_ms}ms (>= {CLOCK_SKEW_ERROR_MS}ms HMAC replay guard risk)"
+            ),
+            recommendation: Some(
+                "Enable chronyd / systemd-timesyncd on all cluster nodes and database hosts immediately."
+                    .to_owned(),
+            ),
+        }
+    } else if abs_ms >= CLOCK_SKEW_WARN_MS as u64 {
+        HealthReport {
+            component: "Cluster Clock Skew".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Host-to-PostgreSQL clock skew is {skew_ms}ms (>= {CLOCK_SKEW_WARN_MS}ms threshold)"
+            ),
+            recommendation: Some(
+                "Check NTP synchronization across cluster nodes to keep WAL lease handoff accurate."
+                    .to_owned(),
+            ),
+        }
+    } else {
+        HealthReport {
+            component: "Cluster Clock Skew".to_owned(),
+            status: "OK".to_owned(),
+            message: format!("Synchronized (skew {skew_ms}ms < {CLOCK_SKEW_WARN_MS}ms)"),
+            recommendation: None,
+        }
+    }
+}
+
+pub fn evaluate_replica_lag_report(primary_lsn: &str, replay_lsn: &str) -> HealthReport {
+    let Some(lag_bytes) = lsn_lag_bytes(primary_lsn, replay_lsn) else {
+        return HealthReport {
+            component: "Cluster Read Replica".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Connected, unable to compare LSNs (primary={primary_lsn}, replica={replay_lsn})"
+            ),
+            recommendation: None,
+        };
+    };
+    let is_high = lag_bytes >= REPLICA_LAG_WARN_BYTES;
+    let mib = lag_bytes as f64 / (1024.0 * 1024.0);
+    HealthReport {
+        component: "Cluster Read Replica".to_owned(),
+        status: if is_high { "WARN" } else { "OK" }.to_owned(),
+        message: format!(
+            "Replay LSN {replay_lsn} vs Primary {primary_lsn} (lag {lag_bytes} B / {mib:.2} MiB)"
+        ),
+        recommendation: is_high.then(|| {
+            "Read replica WAL replay lags >= 16 MiB; causal LSN reads will automatically fall back to Primary until replay catches up."
+                .to_owned()
+        }),
+    }
+}
+
+fn resolve_primary_cluster_dsn() -> String {
+    std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| {
+            let user = std::env::var("PG_USER").unwrap_or_else(|_| "postgres".to_owned());
+            let pass = std::env::var("PG_PASSWORD").unwrap_or_default();
+            let host = std::env::var("PG_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+            let port = std::env::var("PG_PORT").unwrap_or_else(|_| "5432".to_owned());
+            let db = std::env::var("PG_DATABASE").unwrap_or_else(|_| "supacloud".to_owned());
+            if pass.is_empty() {
+                format!("postgresql://{user}@{host}:{port}/{db}")
+            } else {
+                format!("postgresql://{user}:{pass}@{host}:{port}/{db}")
+            }
+        })
+}
+
+pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
+    let mut out = Vec::with_capacity(5);
+    let mesh_addr = std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR")
+        .or_else(|_| std::env::var("CLUSTER_MESH_BIND_ADDR"))
+        .ok();
+    let mesh_secret = std::env::var("SUPACLOUD_CLUSTER_MESH_SECRET").ok();
+    let master_tok = std::env::var("MASTER_TOKEN").ok();
+    let jwt_sec = std::env::var("JWT_SECRET").ok();
+
+    out.push(evaluate_mesh_secret_policy(
+        mesh_addr.as_deref(),
+        mesh_secret.as_deref(),
+        master_tok.as_deref(),
+        jwt_sec.as_deref(),
+    ));
+
+    let primary_dsn = resolve_primary_cluster_dsn();
+    let Ok(Ok((primary, conn))) = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio_postgres::connect(&primary_dsn, NoTls),
+    )
+    .await
+    else {
+        out.push(HealthReport {
+            component: "Cluster Coordination DB".to_owned(),
+            status: "ERROR".to_owned(),
+            message: "Unable to connect to Primary PostgreSQL for cluster topology scan".to_owned(),
+            recommendation: Some(
+                "Verify SUPACLOUD_CLUSTER_DATABASE_URL or DATABASE_URL connectivity.".to_owned(),
+            ),
+        });
+        return out;
+    };
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let local_now_ms = system_time_to_ms(std::time::SystemTime::now());
+    let mut primary_lsn_str = String::new();
+    if let Ok(row) = primary
+        .query_one(
+            "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint,
+                    CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()::text
+                         ELSE pg_current_wal_lsn()::text END",
+            &[],
+        )
+        .await
+    {
+        let db_ms: i64 = row.get(0);
+        primary_lsn_str = row.get::<_, Option<String>>(1).unwrap_or_default();
+        let skew_ms = i64::try_from(local_now_ms).unwrap_or(db_ms) - db_ms;
+        out.push(evaluate_clock_skew_report(skew_ms));
+    }
+
+    // Active nodes, WAL slot leases vs pg_replication_slots, and CAS footprint
+    let now_i64 = i64::try_from(local_now_ms).unwrap_or(i64::MAX);
+    let active_cutoff = now_i64.saturating_sub(30_000);
+    let nodes_summary = if primary
+        .query_one(
+            "SELECT to_regclass('public.supacloud_cluster_nodes') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+    {
+        primary
+            .query_one(
+                "SELECT count(*) FILTER (WHERE updated_at_ms >= $1)::bigint,
+                        count(*) FILTER (WHERE updated_at_ms < $1)::bigint
+                 FROM public.supacloud_cluster_nodes",
+                &[&active_cutoff],
+            )
+            .await
+            .ok()
+            .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)))
+    } else {
+        None
+    };
+
+    let leases_summary = if primary
+        .query_one(
+            "SELECT to_regclass('public.supacloud_realtime_slot_leases') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+    {
+        primary
+            .query_one(
+                "SELECT count(*) FILTER (WHERE lease_until_ms > $1)::bigint,
+                        (SELECT count(*)::bigint FROM pg_replication_slots WHERE plugin = 'wal2json' AND active)
+                 FROM public.supacloud_realtime_slot_leases",
+                &[&now_i64],
+            )
+            .await
+            .ok()
+            .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)))
+    } else {
+        None
+    };
+
+    let cas_summary = if primary
+        .query_one(
+            "SELECT to_regclass('public.supacloud_cluster_artifacts') IS NOT NULL
+                AND to_regclass('public.supacloud_cluster_pointers') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+    {
+        primary
+            .query_one(
+                "SELECT count(*)::bigint,
+                        COALESCE(sum(size_bytes), 0)::bigint,
+                        count(*) FILTER (WHERE NOT EXISTS (
+                            SELECT 1 FROM public.supacloud_cluster_pointers p
+                            WHERE p.artifact_sha256 = supacloud_cluster_artifacts.artifact_sha256
+                        ))::bigint
+                 FROM public.supacloud_cluster_artifacts",
+                &[],
+            )
+            .await
+            .ok()
+            .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, i64>(2)))
+    } else {
+        None
+    };
+
+    let (live_nodes, stale_nodes) = nodes_summary.unwrap_or((0, 0));
+    let (live_leases, active_pg_slots) = leases_summary.unwrap_or((0, 0));
+    let (cas_blobs, cas_bytes, orphan_blobs) = cas_summary.unwrap_or((0, 0, 0));
+    out.push(HealthReport {
+        component: "Cluster Topology & CAS".to_owned(),
+        status: if stale_nodes > 0 { "WARN" } else { "OK" }.to_owned(),
+        message: format!(
+            "Nodes: {live_nodes} live / {stale_nodes} stale | WAL leases: {live_leases} (PG active slots: {active_pg_slots}) | CAS: {cas_blobs} blobs ({cas_bytes} B, {orphan_blobs} unreferenced)"
+        ),
+        recommendation: (orphan_blobs > 10 || stale_nodes > 0).then(|| {
+            "Trigger POST /v1/platform/cluster/gc or wait for opsd automatic CAS maintenance sweep."
+                .to_owned()
+        }),
+    });
+
+    if let Some(replica_dsn) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio_postgres::connect(&replica_dsn, NoTls),
+        )
+        .await
+        {
+            Ok(Ok((replica, rep_conn))) => {
+                tokio::spawn(async move {
+                    let _ = rep_conn.await;
+                });
+                if let Ok(row) = replica
+                    .query_one(
+                        "SELECT CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()::text
+                                     ELSE pg_current_wal_lsn()::text END",
+                        &[],
+                    )
+                    .await
+                {
+                    let replay_lsn = row.get::<_, Option<String>>(0).unwrap_or_default();
+                    out.push(evaluate_replica_lag_report(&primary_lsn_str, &replay_lsn));
+                }
+            }
+            _ => {
+                out.push(HealthReport {
+                    component: "Cluster Read Replica".to_owned(),
+                    status: "ERROR".to_owned(),
+                    message: "SUPACLOUD_CLUSTER_READ_REPLICA_URL is configured but unreachable"
+                        .to_owned(),
+                    recommendation: Some(
+                        "Check streaming replica network connectivity and pg_hba.conf rules."
+                            .to_owned(),
+                    ),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_doctor_validates_secret_fingerprint_clock_skew_and_lsn_lag_thresholds() {
+        let standalone = evaluate_mesh_secret_policy(None, None, None, None);
+        assert_eq!(standalone.status, "OK");
+        assert!(standalone.message.contains("Standalone Mode"));
+
+        let missing_sec = evaluate_mesh_secret_policy(Some("0.0.0.0:9440"), None, None, None);
+        assert_eq!(missing_sec.status, "ERROR");
+
+        let colliding = evaluate_mesh_secret_policy(
+            Some("0.0.0.0:9440"),
+            Some("0123456789abcdef0123456789abcdef"),
+            Some("0123456789abcdef0123456789abcdef"),
+            None,
+        );
+        assert_eq!(colliding.status, "ERROR");
+
+        let healthy_mesh = evaluate_mesh_secret_policy(
+            Some("0.0.0.0:9440"),
+            Some("independent-cluster-mesh-secret-36chars!"),
+            Some("different-master-token-36chars-long!!"),
+            None,
+        );
+        assert_eq!(healthy_mesh.status, "OK");
+        assert!(healthy_mesh.message.contains("sha256:"));
+
+        assert_eq!(evaluate_clock_skew_report(45).status, "OK");
+        assert_eq!(evaluate_clock_skew_report(-850).status, "WARN");
+        assert_eq!(evaluate_clock_skew_report(35_000).status, "ERROR");
+
+        let low_lag = evaluate_replica_lag_report("0/16B4000", "0/16B3F00");
+        assert_eq!(low_lag.status, "OK");
+        let high_lag = evaluate_replica_lag_report("0/3000000", "0/1000000");
+        assert_eq!(high_lag.status, "WARN");
+    }
+}

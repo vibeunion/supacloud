@@ -415,7 +415,13 @@ fn check_cloud_storage() -> HealthReport {
 }
 
 pub async fn run_full_health_check() -> Vec<HealthReport> {
-    let mut reports = Vec::with_capacity(7);
+    let cluster_active = std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR").is_ok()
+        || std::env::var("CLUSTER_MESH_BIND_ADDR").is_ok();
+    run_full_health_check_with_options(cluster_active).await
+}
+
+pub async fn run_full_health_check_with_options(include_cluster: bool) -> Vec<HealthReport> {
+    let mut reports = Vec::with_capacity(11);
     reports.push(check_disk_space());
     reports.push(check_memory());
     reports.push(check_service_status("supacloud", "Management API"));
@@ -425,11 +431,17 @@ pub async fn run_full_health_check() -> Vec<HealthReport> {
     reports.push(check_pigsty_status());
     reports.push(check_postgres_health().await);
     reports.push(check_cloud_storage());
+    if include_cluster {
+        reports.extend(crate::cluster_doctor::run_cluster_doctor_checks().await);
+    }
     reports
 }
 
 pub async fn run_health_or_doctor_cli(mode: &str, args: &[String]) -> Result<(), String> {
-    let reports = run_full_health_check().await;
+    let include_cluster = args.iter().any(|a| a == "--cluster")
+        || std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR").is_ok()
+        || std::env::var("CLUSTER_MESH_BIND_ADDR").is_ok();
+    let reports = run_full_health_check_with_options(include_cluster).await;
     if mode == "health" || args.iter().any(|a| a == "--json") {
         println!(
             "{}",

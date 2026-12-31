@@ -12,6 +12,7 @@ pub mod compat_routes;
 pub mod database_sql;
 pub mod legacy_api_governance;
 pub mod orgs_and_projects;
+pub mod platform_cluster;
 pub mod platform_cutover;
 pub mod platform_ops;
 pub mod project_ai_gateway;
@@ -474,6 +475,27 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         summary:
             "Retire legacy HS256 JWT project API keys behind ES256 and zero-traffic telemetry gates",
     },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/platform/cluster/topology",
+        tag: "platform",
+        summary:
+            "Inspect zero-middleware cluster PeerMesh stats, active nodes, WAL slot leases, read-replica LSN lag, and CAS footprint",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/platform/cluster/gc",
+        tag: "platform",
+        summary:
+            "Trigger reference-counted CAS artifact and stale cluster metadata garbage collection",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/platform/cluster/drain",
+        tag: "platform",
+        summary:
+            "Gracefully release WAL replication slot leases and broadcast sub-100ms RealtimeSlotHandoff",
+    },
 ];
 
 pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
@@ -873,6 +895,18 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/platform/api-keys/retire-legacy",
             post(platform_cutover::retire_platform_legacy_api_keys),
+        )
+        .route(
+            "/v1/platform/cluster/topology",
+            get(platform_cluster::get_platform_cluster_topology),
+        )
+        .route(
+            "/v1/platform/cluster/gc",
+            post(platform_cluster::post_platform_cluster_gc),
+        )
+        .route(
+            "/v1/platform/cluster/drain",
+            post(platform_cluster::post_platform_cluster_drain),
         )
         .route(
             "/v1/projects/{project_ref}/storage/s3/credentials",

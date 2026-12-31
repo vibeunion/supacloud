@@ -2,8 +2,8 @@ use crate::server::AppState;
 use crate::shape_cdc::TenantWakeHook;
 use crate::shape_retention::ShapeRetentionConfig;
 use crate::shape_snapshot::{
-    clamp_max_snapshot_rows, PostgresShapeSnapshotProvider, ShapeSnapshotPayload,
-    ShapeSnapshotProvider, SnapshotPreference, SnapshotRlsContext, DEFAULT_MAX_SNAPSHOT_ROWS,
+    clamp_max_snapshot_rows, ShapeSnapshotPayload, ShapeSnapshotProvider, SnapshotPreference,
+    SnapshotRlsContext, DEFAULT_MAX_SNAPSHOT_ROWS,
 };
 use crate::shape_snapshot_handlers::{
     pull_shape_aligned, resolve_optional_subscriber_rls, serve_shape_websocket_aligned,
@@ -442,7 +442,7 @@ impl ShapeStreamHub {
             config,
             retention,
         );
-        hub.set_snapshot_provider(PostgresShapeSnapshotProvider::new(registry));
+        hub.set_snapshot_provider(crate::shape_replica_snapshot::CausalReplicaShapeSnapshotProvider::from_registry_and_env(registry));
         hub
     }
 
@@ -1370,6 +1370,7 @@ pub struct PullShapeQuery {
     pub snapshot_cursor: Option<String>,
     pub snapshot_id: Option<String>,
     pub subscriber_jwt: Option<String>,
+    pub min_lsn: Option<String>,
 }
 
 fn default_pull_limit() -> usize {
@@ -1503,6 +1504,16 @@ pub async fn api_pull_shape(
             snapshot_limit: query.snapshot_limit,
             snapshot_cursor: query.snapshot_cursor,
             snapshot_id: query.snapshot_id,
+            min_lsn: query
+                .min_lsn
+                .as_deref()
+                .and_then(crate::shape_snapshot::parse_pg_lsn)
+                .or_else(|| {
+                    headers
+                        .get("x-supacloud-min-lsn")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(crate::shape_snapshot::parse_pg_lsn)
+                }),
             rls,
         },
     )
