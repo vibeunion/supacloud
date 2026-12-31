@@ -106,8 +106,11 @@ pub enum MeshChannel {
     PgmqWake,
     GatewayReload,
     EdgeReload,
+    EdgeSecuritySync,
     AcmeChallenge,
     AiGatewaySync,
+    LeaseHandoff,
+    JitWake,
     Custom(String),
 }
 

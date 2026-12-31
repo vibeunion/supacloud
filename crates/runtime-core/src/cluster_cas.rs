@@ -66,6 +66,7 @@ pub enum CasArtifactKind {
     DataPlaneSnapshot,
     FunctionBundle,
     FrontendBundle,
+    ApplicationBundle,
     EdgeTlsBundle,
     GatewayConfig,
     Custom(String),
@@ -77,6 +78,7 @@ impl CasArtifactKind {
             Self::DataPlaneSnapshot => "data_plane_snapshot",
             Self::FunctionBundle => "function_bundle",
             Self::FrontendBundle => "frontend_bundle",
+            Self::ApplicationBundle => "application_bundle",
             Self::EdgeTlsBundle => "edge_tls_bundle",
             Self::GatewayConfig => "gateway_config",
             Self::Custom(s) => s.as_str(),
@@ -896,9 +898,9 @@ impl LocalCasMaterializer {
                 mesh_node.set_local_generation(record.generation);
                 let channel = match kind {
                     CasArtifactKind::DataPlaneSnapshot => MeshChannel::SnapshotGeneration,
-                    CasArtifactKind::FrontendBundle | CasArtifactKind::EdgeTlsBundle => {
-                        MeshChannel::EdgeReload
-                    }
+                    CasArtifactKind::FrontendBundle
+                    | CasArtifactKind::ApplicationBundle
+                    | CasArtifactKind::EdgeTlsBundle => MeshChannel::EdgeReload,
                     _ => MeshChannel::ArtifactWake,
                 };
                 let wake_payload = serde_json::to_vec(&serde_json::json!({

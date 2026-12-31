@@ -25,6 +25,7 @@ const MAX_ARCHIVE_FILES: usize = 4_096;
 pub const EDGE_FRONTEND_POINTER_PREFIX: &str = "edge/frontend/";
 pub const EDGE_TLS_POINTER_PREFIX: &str = "edge/tls/";
 pub const ACME_HTTP01_POINTER_PREFIX: &str = "acme/http01/";
+pub const APPLICATION_RELEASE_POINTER_PREFIX: &str = "app/release/";
 
 pub fn function_pointer_key(project_ref: &str, slug: &str) -> String {
     format!("fn:{project_ref}:{slug}")
@@ -64,6 +65,29 @@ pub fn parse_edge_tls_pointer_key(pointer_key: &str) -> Option<(&str, &str)> {
 
 pub fn acme_http01_pointer_key(token: &str) -> String {
     format!("{ACME_HTTP01_POINTER_PREFIX}{token}")
+}
+
+pub fn application_release_pointer_key(
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+) -> String {
+    format!("{APPLICATION_RELEASE_POINTER_PREFIX}{project_ref}/{application_id}/{environment_id}")
+}
+
+pub fn parse_application_release_pointer_key(pointer_key: &str) -> Option<(&str, &str, &str)> {
+    let rest = pointer_key.strip_prefix(APPLICATION_RELEASE_POINTER_PREFIX)?;
+    let (project_ref, tail) = rest.split_once('/')?;
+    let (application_id, environment_id) = tail.split_once('/')?;
+    if !project_ref.is_empty()
+        && !application_id.is_empty()
+        && !environment_id.is_empty()
+        && !environment_id.contains('/')
+    {
+        Some((project_ref, application_id, environment_id))
+    } else {
+        None
+    }
 }
 
 /// Parses `"fn:<project_ref>:<slug>"` -> `Some((project_ref, Some(slug)))`
