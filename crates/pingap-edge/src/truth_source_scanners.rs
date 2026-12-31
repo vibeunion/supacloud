@@ -29,8 +29,7 @@ pub(super) fn scan_frontend_deployments(
         };
         let Ok(dep_entries) = std::fs::read_dir(proj_entry.path()) else {
             continue;
-        }
-        ;
+        };
         for dep_entry in dep_entries.flatten() {
             if dep_entry
                 .file_type()
