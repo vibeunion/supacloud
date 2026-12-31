@@ -2637,7 +2637,16 @@
     "cluster_edge_nodes_regions": "边缘节点：{nodes}（地域：{regions}）",
     "cluster_edge_uncovered_regions": "缺少同域边缘网关的数据面地域：{regions}",
     "cluster_ai_gossip_active": "AI CRDT 配额/熔断 Gossip 活跃 · {count} 数据面网关",
-    "cluster_ai_gossip_idle": "AI Gossip 单点零税待机 · {count} 数据面网关"
+    "cluster_ai_gossip_idle": "AI Gossip 单点零税待机 · {count} 数据面网关",
+    "cluster_edge_ssr_bundles": "SSR 应用包 {ssr}",
+    "cluster_edge_security_sync_active": "防爆破热桶同步已激活",
+    "cluster_edge_uncovered_realtime_regions": "缺少同域边缘网关的 Realtime 地域：{regions}",
+    "cluster_singleton_jit_heading": "PG19 单主围栏租约（运维 / 调谐 / ACME）与 JIT 跨节点单飞唤醒",
+    "cluster_singleton_summary": "活跃单主租约：{count} · ACME 续签互斥锁：{acme}",
+    "cluster_singleton_leaders": "运维主节点：{maint} · 调谐主节点：{reconcile}",
+    "cluster_jit_singleflight_active": "JIT 跨节点单飞唤醒活跃 · {count} 网关",
+    "cluster_jit_singleflight_idle": "JIT 单飞零税待机 · {count} 网关",
+    "cluster_singleton_drain_succeeded": "已释放 {count} 个单主围栏租约并唤醒 {peers} 个对等节点接管"
   },
   "PlatformOperations": {
     "reload_configuration": "重载配置",
