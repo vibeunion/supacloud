@@ -142,6 +142,7 @@ pub struct SnapshotRegistry {
     active: ArcSwap<IndexedSnapshot>,
     ai_gateway_registry: Option<Arc<AiGatewayRegistry>>,
     tenants_dir: Option<std::path::PathBuf>,
+    causal_lsn: Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker>,
 }
 
 impl SnapshotRegistry {
@@ -159,7 +160,12 @@ impl SnapshotRegistry {
             active,
             ai_gateway_registry: None,
             tenants_dir: default_tenants_dir,
+            causal_lsn: supacloud_runtime_core::cluster_lsn::CausalLsnTracker::new(),
         }
+    }
+
+    pub fn causal_lsn(&self) -> &Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker> {
+        &self.causal_lsn
     }
 
     /// Configures the tenant `.env` authority directory so `/internal/snapshot/reload`

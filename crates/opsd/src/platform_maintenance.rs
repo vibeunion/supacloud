@@ -39,6 +39,8 @@ pub struct PlatformMaintenanceReport {
     pub backup_error: Option<String>,
     pub pgbackrest: Option<PgBackRestBackupSummary>,
     pub function_retention: Option<FunctionRetentionReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_cas_gc: Option<supacloud_runtime_core::cluster_cas::CasGcReport>,
 }
 
 fn system_time_ms(time: SystemTime) -> i64 {
@@ -300,6 +302,7 @@ pub fn run_maintenance_once(
         pgbackrest: None,
         function_retention: cleanup_enabled
             .then(|| prune_function_versions(&config.functions_root, function_policy)),
+        cluster_cas_gc: None,
     };
     if config.enabled && due {
         report.pgbackrest = Some(run_pgbackrest_auto_backup(config, now_ms / 1000));
@@ -356,6 +359,57 @@ fn log_maintenance_report(report: &PlatformMaintenanceReport) {
             warn!(%warning, "function version retention warning");
         }
     }
+    if let Some(cas_gc) = &report.cluster_cas_gc {
+        if cas_gc.deleted_artifacts > 0
+            || cas_gc.deleted_stale_nodes > 0
+            || cas_gc.deleted_expired_slot_leases > 0
+        {
+            info!(
+                deleted_artifacts = cas_gc.deleted_artifacts,
+                reclaimed_bytes = cas_gc.reclaimed_bytes,
+                deleted_stale_nodes = cas_gc.deleted_stale_nodes,
+                deleted_expired_slot_leases = cas_gc.deleted_expired_slot_leases,
+                "cluster CAS and metadata garbage collection completed"
+            );
+        }
+    }
+}
+
+pub async fn run_cluster_cas_gc_if_configured(
+    fallback_database_url: Option<&str>,
+    now_ms: u64,
+) -> Option<supacloud_runtime_core::cluster_cas::CasGcReport> {
+    if !env_bool("SUPACLOUD_CLUSTER_CAS_GC_ENABLED", true) {
+        return None;
+    }
+    let dsn = std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            fallback_database_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })?;
+    let pool = supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 1).ok()?;
+    let store = supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(pool, None);
+    let min_age_ms = env_u64("SUPACLOUD_CLUSTER_CAS_GC_MIN_AGE_SECS")
+        .map(|s| s.saturating_mul(1_000))
+        .unwrap_or(supacloud_runtime_core::cluster_cas::DEFAULT_CAS_GC_MIN_AGE_MS);
+    let stale_node_ttl_ms = env_u64("SUPACLOUD_CLUSTER_STALE_NODE_GC_SECS")
+        .map(|s| s.saturating_mul(1_000))
+        .unwrap_or(supacloud_runtime_core::cluster_cas::DEFAULT_STALE_NODE_GC_TTL_MS);
+    use supacloud_runtime_core::cluster_cas::{CasGcPolicy, ClusterCasStore};
+    store
+        .gc_unreferenced_artifacts(
+            CasGcPolicy {
+                min_age_ms,
+                stale_node_ttl_ms,
+            },
+            now_ms,
+        )
+        .await
+        .ok()
 }
 
 /// 启动后台自动维护循环。首个 tick 会立即清理旧函数版本，并在没有备份时创建首份快照。
@@ -395,6 +449,15 @@ pub fn spawn_platform_maintenance(config: PlatformBackupConfig, cancel: Cancella
                     if cleanup_due {
                         last_cleanup_ms = now_ms;
                     }
+                    let cas_gc = if cleanup_due {
+                        run_cluster_cas_gc_if_configured(
+                            config.database_url.as_deref(),
+                            u64::try_from(now_ms.max(0)).unwrap_or(0),
+                        )
+                        .await
+                    } else {
+                        None
+                    };
                     let cfg = config.clone();
                     let policy = function_policy.clone();
                     let run_cleanup = cleanup_due;
@@ -406,6 +469,7 @@ pub fn spawn_platform_maintenance(config: PlatformBackupConfig, cancel: Cancella
                             backup_error: None,
                             pgbackrest: None,
                             function_retention: None,
+                            cluster_cas_gc: cas_gc,
                         };
                         if run_cleanup {
                             let retention = prune_function_versions(&cfg.functions_root, &policy);

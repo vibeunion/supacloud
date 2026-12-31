@@ -36,8 +36,8 @@ const SNAPSHOT_LEASE_TTL: Duration = Duration::from_secs(60);
 /// RLS role probe + column/PK/generated-column introspection.
 const INTROSPECT_TABLE_SQL: &str = "\
 SELECT
-  pg_current_wal_lsn()::text AS snapshot_lsn,
-  pg_export_snapshot()::text AS exported_snapshot_id,
+  CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()::text ELSE pg_current_wal_lsn()::text END AS snapshot_lsn,
+  CASE WHEN pg_is_in_recovery() THEN '' ELSE pg_export_snapshot()::text END AS exported_snapshot_id,
   c.relrowsecurity AS rls_enabled,
   CASE WHEN $3::text = '' THEN true
        ELSE EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = $3::text)
@@ -298,6 +298,16 @@ pub trait ShapeSnapshotProvider: Send + Sync + 'static {
         req: SnapshotPageRequest,
     ) -> BoxFuture<'a, Result<RawTableSnapshot, String>>;
 
+    fn query_table_snapshot_page_fenced<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        definition: &'a ShapeDefinition,
+        req: SnapshotPageRequest,
+        _min_lsn: Option<u64>,
+    ) -> BoxFuture<'a, Result<RawTableSnapshot, String>> {
+        self.query_table_snapshot_page(tenant_id, definition, req)
+    }
+
     fn query_table_snapshot<'a>(
         &'a self,
         tenant_id: &'a str,
@@ -397,6 +407,7 @@ struct HeldPgSnapshotLease {
 /// subscriber JWT RLS context injection, and `pg_export_snapshot()` multi-page keyset leases.
 pub struct PostgresShapeSnapshotProvider {
     registry: Arc<TenantRegistry>,
+    endpoint_override: Option<(String, u16)>,
     pools: DashMap<String, Arc<Mutex<TenantConnPool>>>,
     leases: DashMap<String, HeldPgSnapshotLease>,
     tenant_lease_order: DashMap<String, Arc<Mutex<VecDeque<String>>>>,
@@ -406,6 +417,21 @@ impl PostgresShapeSnapshotProvider {
     pub fn new(registry: Arc<TenantRegistry>) -> Arc<Self> {
         Arc::new(Self {
             registry,
+            endpoint_override: None,
+            pools: DashMap::new(),
+            leases: DashMap::new(),
+            tenant_lease_order: DashMap::new(),
+        })
+    }
+
+    pub fn with_endpoint_override(
+        registry: Arc<TenantRegistry>,
+        host: String,
+        port: u16,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            registry,
+            endpoint_override: Some((host, port)),
             pools: DashMap::new(),
             leases: DashMap::new(),
             tenant_lease_order: DashMap::new(),
@@ -416,10 +442,14 @@ impl PostgresShapeSnapshotProvider {
         &self,
         tenant_id: &str,
     ) -> Result<(TenantEndpointKey, tokio_postgres::Client), String> {
-        let tenant = self
+        let mut tenant = self
             .registry
             .resolve_tenant(tenant_id)
             .ok_or_else(|| format!("tenant '{tenant_id}' is not registered"))?;
+        if let Some((ref host, port)) = self.endpoint_override {
+            tenant.db_host = host.clone();
+            tenant.db_port = port;
+        }
         let endpoint = TenantEndpointKey::from_tenant(&tenant);
 
         if let Some(entry) = self.pools.get(tenant_id) {

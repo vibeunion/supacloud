@@ -1,0 +1,335 @@
+import { requestValidatedJson } from "./validated-json";
+
+export type ClusterRequestFn = (url: string, options: RequestInit) => Promise<Response>;
+
+export type PlatformClusterMode = "standalone" | "distributed";
+
+export interface LocalMeshNodeSummary {
+  nodeId: string;
+  role: string;
+  advertiseAddr: string;
+  activePeers: number;
+  singleNodeShortCircuit: boolean;
+  framesSent: number;
+  framesReceived: number;
+  framesDropped: number;
+  authFailures: number;
+}
+
+export interface ClusterNodeSummary {
+  nodeId: string;
+  role: string;
+  meshAddr: string;
+  generation: number;
+  updatedAtMs: number;
+  ageMs: number;
+  healthy: boolean;
+}
+
+export interface RealtimeSlotLeaseSummary {
+  tenantId: string;
+  holderNodeId: string;
+  epoch: number;
+  leaseUntilMs: number;
+  remainingMs: number;
+  expired: boolean;
+}
+
+export interface ReadReplicaSummary {
+  configured: boolean;
+  reachable: boolean;
+  primaryLsn: string | null;
+  replayLsn: string | null;
+  lagBytes: number | null;
+}
+
+export interface ClusterCasSummary {
+  pointerCount: number;
+  artifactCount: number;
+  totalBytes: number;
+  unreferencedArtifacts: number;
+  unreferencedBytes: number;
+  latestSnapshotGeneration: number | null;
+}
+
+export interface PlatformClusterTopology {
+  schema: "supacloud.platform-cluster-topology.v1";
+  generatedAt: string;
+  mode: PlatformClusterMode;
+  meshSecretFingerprint: string | null;
+  clockSkewMs: number | null;
+  localNode: LocalMeshNodeSummary | null;
+  readReplica: ReadReplicaSummary;
+  nodes: ClusterNodeSummary[];
+  slotLeases: RealtimeSlotLeaseSummary[];
+  cas: ClusterCasSummary;
+}
+
+export interface PlatformClusterGcReceipt {
+  schema: "supacloud.platform-cluster-gc-receipt.v1";
+  executedAt: string;
+  deletedArtifacts: number;
+  reclaimedBytes: number;
+  deletedStaleNodes: number;
+  deletedExpiredSlotLeases: number;
+}
+
+export interface PlatformClusterDrainReceipt {
+  schema: "supacloud.platform-cluster-drain-receipt.v1";
+  executedAt: string;
+  nodeId: string | null;
+  releasedTenants: string[];
+  notifiedPeers: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asString(value: unknown, field: string): string {
+  if (typeof value !== "string") throw new Error(`Invalid string field: ${field}`);
+  return value;
+}
+
+function asNullableString(value: unknown, field: string): string | null {
+  if (value === null || value === undefined) return null;
+  return asString(value, field);
+}
+
+function asBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`Invalid boolean field: ${field}`);
+  return value;
+}
+
+function asNonNegativeInt(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid non-negative integer field: ${field}`);
+  }
+  return value;
+}
+
+function asNullableNonNegativeInt(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  return asNonNegativeInt(value, field);
+}
+
+function asNullableSignedInt(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new Error(`Invalid signed integer field: ${field}`);
+  }
+  return value;
+}
+
+function asStringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new Error(`Invalid string array field: ${field}`);
+  }
+  return value;
+}
+
+export function parsePlatformClusterTopology(value: unknown): PlatformClusterTopology {
+  if (!isRecord(value) || value.schema !== "supacloud.platform-cluster-topology.v1") {
+    throw new Error("Invalid platform cluster topology schema");
+  }
+  const rawMode = asString(value.mode, "mode");
+  if (rawMode !== "standalone" && rawMode !== "distributed") {
+    throw new Error(`Invalid cluster mode: ${rawMode}`);
+  }
+  if (!isRecord(value.readReplica)) throw new Error("Invalid readReplica summary");
+  if (!isRecord(value.cas)) throw new Error("Invalid cas summary");
+  if (!Array.isArray(value.nodes)) throw new Error("Invalid cluster nodes list");
+  if (!Array.isArray(value.slotLeases)) throw new Error("Invalid slotLeases list");
+
+  let localNode: LocalMeshNodeSummary | null = null;
+  if (value.localNode !== null && value.localNode !== undefined) {
+    if (!isRecord(value.localNode)) throw new Error("Invalid localNode summary");
+    localNode = {
+      nodeId: asString(value.localNode.nodeId, "localNode.nodeId"),
+      role: asString(value.localNode.role, "localNode.role"),
+      advertiseAddr: asString(value.localNode.advertiseAddr, "localNode.advertiseAddr"),
+      activePeers: asNonNegativeInt(value.localNode.activePeers, "localNode.activePeers"),
+      singleNodeShortCircuit: asBoolean(
+        value.localNode.singleNodeShortCircuit,
+        "localNode.singleNodeShortCircuit",
+      ),
+      framesSent: asNonNegativeInt(value.localNode.framesSent, "localNode.framesSent"),
+      framesReceived: asNonNegativeInt(value.localNode.framesReceived, "localNode.framesReceived"),
+      framesDropped: asNonNegativeInt(value.localNode.framesDropped, "localNode.framesDropped"),
+      authFailures: asNonNegativeInt(value.localNode.authFailures, "localNode.authFailures"),
+    };
+  }
+
+  return {
+    schema: "supacloud.platform-cluster-topology.v1",
+    generatedAt: asString(value.generatedAt, "generatedAt"),
+    mode: rawMode,
+    meshSecretFingerprint: asNullableString(value.meshSecretFingerprint, "meshSecretFingerprint"),
+    clockSkewMs: asNullableSignedInt(value.clockSkewMs, "clockSkewMs"),
+    localNode,
+    readReplica: {
+      configured: asBoolean(value.readReplica.configured, "readReplica.configured"),
+      reachable: asBoolean(value.readReplica.reachable, "readReplica.reachable"),
+      primaryLsn: asNullableString(value.readReplica.primaryLsn, "readReplica.primaryLsn"),
+      replayLsn: asNullableString(value.readReplica.replayLsn, "readReplica.replayLsn"),
+      lagBytes: asNullableNonNegativeInt(value.readReplica.lagBytes, "readReplica.lagBytes"),
+    },
+    nodes: value.nodes.map((node) => {
+      if (!isRecord(node)) throw new Error("Invalid cluster node entry");
+      return {
+        nodeId: asString(node.nodeId, "node.nodeId"),
+        role: asString(node.role, "node.role"),
+        meshAddr: asString(node.meshAddr, "node.meshAddr"),
+        generation: asNonNegativeInt(node.generation, "node.generation"),
+        updatedAtMs: asNonNegativeInt(node.updatedAtMs, "node.updatedAtMs"),
+        ageMs: asNonNegativeInt(node.ageMs, "node.ageMs"),
+        healthy: asBoolean(node.healthy, "node.healthy"),
+      };
+    }),
+    slotLeases: value.slotLeases.map((lease) => {
+      if (!isRecord(lease)) throw new Error("Invalid slot lease entry");
+      return {
+        tenantId: asString(lease.tenantId, "lease.tenantId"),
+        holderNodeId: asString(lease.holderNodeId, "lease.holderNodeId"),
+        epoch: asNonNegativeInt(lease.epoch, "lease.epoch"),
+        leaseUntilMs: asNonNegativeInt(lease.leaseUntilMs, "lease.leaseUntilMs"),
+        remainingMs: asNonNegativeInt(lease.remainingMs, "lease.remainingMs"),
+        expired: asBoolean(lease.expired, "lease.expired"),
+      };
+    }),
+    cas: {
+      pointerCount: asNonNegativeInt(value.cas.pointerCount, "cas.pointerCount"),
+      artifactCount: asNonNegativeInt(value.cas.artifactCount, "cas.artifactCount"),
+      totalBytes: asNonNegativeInt(value.cas.totalBytes, "cas.totalBytes"),
+      unreferencedArtifacts: asNonNegativeInt(
+        value.cas.unreferencedArtifacts,
+        "cas.unreferencedArtifacts",
+      ),
+      unreferencedBytes: asNonNegativeInt(value.cas.unreferencedBytes, "cas.unreferencedBytes"),
+      latestSnapshotGeneration: asNullableNonNegativeInt(
+        value.cas.latestSnapshotGeneration,
+        "cas.latestSnapshotGeneration",
+      ),
+    },
+  };
+}
+
+export function parsePlatformClusterGcReceipt(value: unknown): PlatformClusterGcReceipt {
+  if (!isRecord(value) || value.schema !== "supacloud.platform-cluster-gc-receipt.v1") {
+    throw new Error("Invalid platform cluster GC receipt schema");
+  }
+  return {
+    schema: "supacloud.platform-cluster-gc-receipt.v1",
+    executedAt: asString(value.executedAt, "executedAt"),
+    deletedArtifacts: asNonNegativeInt(value.deletedArtifacts, "deletedArtifacts"),
+    reclaimedBytes: asNonNegativeInt(value.reclaimedBytes, "reclaimedBytes"),
+    deletedStaleNodes: asNonNegativeInt(value.deletedStaleNodes, "deletedStaleNodes"),
+    deletedExpiredSlotLeases: asNonNegativeInt(
+      value.deletedExpiredSlotLeases,
+      "deletedExpiredSlotLeases",
+    ),
+  };
+}
+
+export function parsePlatformClusterDrainReceipt(value: unknown): PlatformClusterDrainReceipt {
+  if (!isRecord(value) || value.schema !== "supacloud.platform-cluster-drain-receipt.v1") {
+    throw new Error("Invalid platform cluster drain receipt schema");
+  }
+  return {
+    schema: "supacloud.platform-cluster-drain-receipt.v1",
+    executedAt: asString(value.executedAt, "executedAt"),
+    nodeId: asNullableString(value.nodeId, "nodeId"),
+    releasedTenants: asStringArray(value.releasedTenants, "releasedTenants"),
+    notifiedPeers: asNonNegativeInt(value.notifiedPeers, "notifiedPeers"),
+  };
+}
+
+export function formatClusterBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  return unitIdx === 0 ? `${Math.round(value)} B` : `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unitIdx]}`;
+}
+
+export function evaluateClockSkewTone(
+  clockSkewMs: number | null,
+): "positive" | "warning" | "negative" | "neutral" {
+  if (clockSkewMs === null || !Number.isFinite(clockSkewMs)) return "neutral";
+  const abs = Math.abs(clockSkewMs);
+  if (abs < 500) return "positive";
+  if (abs < 30_000) return "warning";
+  return "negative";
+}
+
+export function evaluateReplicaLagTone(
+  replica: ReadReplicaSummary,
+): "positive" | "warning" | "negative" | "neutral" {
+  if (!replica.configured) return "neutral";
+  if (!replica.reachable) return "negative";
+  if (replica.lagBytes === null) return "warning";
+  if (replica.lagBytes <= 1024 * 1024) return "positive";
+  if (replica.lagBytes <= 64 * 1024 * 1024) return "warning";
+  return "negative";
+}
+
+export async function loadPlatformClusterTopology(
+  request: ClusterRequestFn,
+  signal?: AbortSignal,
+): Promise<PlatformClusterTopology> {
+  return requestValidatedJson(
+    "/v1/platform/cluster/topology",
+    request,
+    (payload) => parsePlatformClusterTopology(payload),
+    signal ? { signal } : {},
+    { statuses: [200] },
+  );
+}
+
+export async function triggerPlatformClusterGc(
+  body: { minAgeSecs?: number; staleNodeTtlSecs?: number },
+  request: ClusterRequestFn,
+): Promise<PlatformClusterGcReceipt> {
+  const payloadBody: Record<string, number> = {};
+  if (body.minAgeSecs !== undefined && Number.isFinite(body.minAgeSecs)) {
+    payloadBody.minAgeSecs = Math.max(0, Math.trunc(body.minAgeSecs));
+  }
+  if (body.staleNodeTtlSecs !== undefined && Number.isFinite(body.staleNodeTtlSecs)) {
+    payloadBody.staleNodeTtlSecs = Math.max(0, Math.trunc(body.staleNodeTtlSecs));
+  }
+  return requestValidatedJson(
+    "/v1/platform/cluster/gc",
+    request,
+    (payload) => parsePlatformClusterGcReceipt(payload),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payloadBody),
+    },
+    { statuses: [200] },
+  );
+}
+
+export async function drainPlatformClusterNode(
+  body: { nodeId?: string; tenantId?: string },
+  request: ClusterRequestFn,
+): Promise<PlatformClusterDrainReceipt> {
+  const payloadBody: Record<string, string> = {};
+  if (body.nodeId?.trim()) payloadBody.nodeId = body.nodeId.trim();
+  if (body.tenantId?.trim()) payloadBody.tenantId = body.tenantId.trim();
+  return requestValidatedJson(
+    "/v1/platform/cluster/drain",
+    request,
+    (payload) => parsePlatformClusterDrainReceipt(payload),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payloadBody),
+    },
+    { statuses: [200] },
+  );
+}
