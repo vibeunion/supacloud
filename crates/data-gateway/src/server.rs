@@ -566,18 +566,8 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
         return Ok(explicit.to_owned());
     }
     if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        let first_host = host.split(',').next().unwrap_or(host).trim();
-        let hostname = first_host
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
-            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
-            .trim();
-        if hostname.parse::<std::net::IpAddr>().is_err() {
-            if let Some((subdomain, _)) = hostname.split_once('.') {
-                if supacloud_contracts::is_operational_project_ref(subdomain) {
-                    return Ok(subdomain.to_owned());
-                }
-            }
+        if let Some(project_ref) = supacloud_contracts::project_ref_from_api_host(host) {
+            return Ok(project_ref);
         }
     }
     Err(DataGatewayError::TenantUnavailable(

@@ -530,7 +530,12 @@ fn fallback_project_domains(project_ref: &str, settings: &Map<String, Value>) ->
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "localhost".to_owned());
     let mut candidates = Vec::new();
-    for key in ["custom_domain", "api_domain", "studio_domain"] {
+    for key in [
+        "custom_hostname",
+        "custom_domain",
+        "api_domain",
+        "studio_domain",
+    ] {
         if let Some(d) = settings.get(key).and_then(Value::as_str)
             && let Some(nd) = normalize_cert_domain(d)
         {
@@ -1771,5 +1776,14 @@ mod tests {
         assert_eq!(cert.challenge, "http-01");
         assert_eq!(cert.domains, vec!["proj1.api.supacloud.dev".to_owned()]);
         assert_eq!(cert.status, "not_configured");
+
+        let settings = json!({
+            "custom_hostname": "sapi.seagoo.top",
+            "api_domains": ["alias.seagoo.top"],
+        });
+        let domains =
+            fallback_project_domains("proj1", settings.as_object().expect("settings object"));
+        assert!(domains.contains(&"sapi.seagoo.top".to_owned()));
+        assert!(domains.contains(&"alias.seagoo.top".to_owned()));
     }
 }

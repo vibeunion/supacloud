@@ -529,14 +529,21 @@ fn normalize_origin_or_domain(raw: &str) -> String {
     }
 }
 
-pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
-    if let Some(ref explicit) = mat.api_url {
-        return normalize_origin_or_domain(explicit);
+fn configured_project_api_url(explicit_api_url: Option<&str>, config: &Value) -> Option<String> {
+    if let Some(explicit) = explicit_api_url {
+        return Some(normalize_origin_or_domain(explicit));
     }
-    for key in ["api_url", "custom_domain", "api_domain"] {
-        if let Some(val) = read_nonempty_str(mat.config.get(key)) {
-            return normalize_origin_or_domain(&val);
+    for key in ["api_url", "custom_hostname", "custom_domain", "api_domain"] {
+        if let Some(val) = read_nonempty_str(config.get(key)) {
+            return Some(normalize_origin_or_domain(&val));
         }
+    }
+    None
+}
+
+pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
+    if let Some(api_url) = configured_project_api_url(mat.api_url.as_deref(), &mat.config) {
+        return api_url;
     }
     if let Ok(template) =
         std::env::var("SUPACLOUD_API_EXTERNAL_URL").or_else(|_| std::env::var("API_EXTERNAL_URL"))
@@ -1205,4 +1212,25 @@ pub async fn get_internal_runtime_env(
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configured_project_api_url;
+    use serde_json::json;
+
+    #[test]
+    fn custom_hostname_is_used_for_project_api_url() {
+        assert_eq!(
+            configured_project_api_url(None, &json!({ "custom_hostname": "sapi.seagoo.top" })),
+            Some("https://sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(
+            configured_project_api_url(
+                Some("https://api.example.test"),
+                &json!({ "custom_hostname": "sapi.seagoo.top" })
+            ),
+            Some("https://api.example.test".to_owned())
+        );
+    }
 }

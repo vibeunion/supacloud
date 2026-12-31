@@ -382,34 +382,51 @@ fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.starts_with('_'))
 }
 
+fn resolve_ws_tenant(
+    registry: &TenantRegistry,
+    query_ref: Option<&str>,
+    header_ref: Option<&str>,
+    host: Option<&str>,
+    apikey: &str,
+) -> Option<TenantConfig> {
+    let host_ref = host.and_then(supacloud_contracts::project_ref_from_api_host);
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(tenant_ref) = query_ref.map(str::trim).filter(|value| !value.is_empty()) {
+        candidates.push(tenant_ref);
+    }
+    if let Some(tenant_ref) = header_ref.map(str::trim).filter(|value| !value.is_empty()) {
+        candidates.push(tenant_ref);
+    }
+    if let Some(host_ref) = host_ref.as_deref() {
+        candidates.push(host_ref);
+    }
+    if !apikey.is_empty() {
+        candidates.push(apikey);
+    }
+    candidates
+        .into_iter()
+        .find_map(|candidate| registry.resolve_tenant(candidate))
+}
+
 async fn ws_handler(
     State(state): State<AppState>,
     Query(query): Query<WsQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Resolve project/tenant reference
+    // Resolve project/tenant reference, falling back from a platform Host or
+    // explicit ref to the API key/JWT tenant when no earlier candidate exists.
     let apikey = query.apikey.clone().unwrap_or_default();
     let header_ref = extract_ws_header_project_ref(&headers);
+    let host = headers.get("host").and_then(|v| v.to_str().ok());
 
-    let host_ref = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split('.').next());
-
-    let candidate_ref = query
-        .ref_
-        .as_deref()
-        .or(header_ref)
-        .or(host_ref)
-        .or(if !apikey.is_empty() {
-            Some(&apikey)
-        } else {
-            None
-        })
-        .unwrap_or("default");
-
-    let Some(tenant) = state.registry.resolve_tenant(candidate_ref) else {
+    let Some(tenant) = resolve_ws_tenant(
+        &state.registry,
+        query.ref_.as_deref(),
+        header_ref,
+        host,
+        &apikey,
+    ) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if apikey.is_empty() {
@@ -1401,6 +1418,47 @@ mod tests {
             }
         }
         assert!(saw_revocation_err);
+    }
+
+    #[test]
+    fn ws_tenant_resolution_falls_back_from_custom_host_to_api_key() {
+        let secret = "ws-custom-host-fallback-secret-32bytes";
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "sapi",
+                "jwt_secret": secret,
+            }))
+            .unwrap(),
+        );
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "demo",
+                "jwt_secret": secret,
+                "publishable_key": "sb_publishable_demo",
+            }))
+            .unwrap(),
+        );
+
+        let tenant = resolve_ws_tenant(
+            &registry,
+            None,
+            None,
+            Some("sapi.seagoo.top"),
+            "sb_publishable_demo",
+        )
+        .expect("custom host must fall back to the API key tenant");
+        assert_eq!(tenant.id, "demo");
+
+        let tenant = resolve_ws_tenant(
+            &registry,
+            None,
+            None,
+            Some("demo.api.seagoo.top"),
+            "sb_publishable_demo",
+        )
+        .expect("platform api host still resolves");
+        assert_eq!(tenant.id, "demo");
     }
 
     #[test]

@@ -621,6 +621,71 @@ pub async fn put_project_pooling_state(
     get_project_pooling_state(State(state), Path(project_ref), Method::GET, uri, headers).await
 }
 
+fn normalize_custom_hostname(raw: &str) -> Option<String> {
+    let hostname = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if hostname.is_empty()
+        || hostname.len() > 253
+        || hostname.starts_with('.')
+        || hostname.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    let labels: Vec<&str> = hostname.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    if !labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return None;
+    }
+    Some(hostname)
+}
+
+async fn commit_custom_hostname_change(
+    state: &ControlBffState,
+    project_ref: &str,
+    next_hostname: Option<&str>,
+) -> Result<Value, Response> {
+    let previous = load_project_config_json(state, project_ref)
+        .await
+        .get("custom_hostname")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let next = next_hostname
+        .map(|hostname| Value::String(hostname.to_owned()))
+        .unwrap_or(Value::Null);
+    let _ =
+        save_project_config_patch(state, project_ref, &json!({ "custom_hostname": next })).await;
+    match crate::project_gateway::gateway_reconcile(state, project_ref).await {
+        Ok(receipt) => Ok(receipt),
+        Err((status, message)) => {
+            let _ = save_project_config_patch(
+                state,
+                project_ref,
+                &json!({ "custom_hostname": previous }),
+            )
+            .await;
+            let _ = crate::project_gateway::gateway_reconcile(state, project_ref).await;
+            Err(json_error(
+                if status.is_client_error() || status.is_server_error() {
+                    status
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                "CUSTOM_HOSTNAME_GATEWAY_RECONCILE_FAILED",
+                message,
+            ))
+        }
+    }
+}
+
 pub async fn get_custom_hostname(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -660,24 +725,24 @@ pub async fn post_custom_hostname(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if hostname.is_empty() {
+    let Some(hostname) = normalize_custom_hostname(hostname) else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",
-            "custom_hostname is required",
+            "custom_hostname must be a valid hostname",
         );
-    }
-    let _ = save_project_config_patch(
-        &state,
-        &project_ref,
-        &json!({ "custom_hostname": hostname }),
-    )
-    .await;
+    };
+    let gateway = match commit_custom_hostname_change(&state, &project_ref, Some(&hostname)).await {
+        Ok(gateway) => gateway,
+        Err(resp) => return resp,
+    };
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
         "custom_hostname": hostname,
         "status": "pending_verification",
+        "pingap_reconciled": true,
+        "gateway": gateway,
     }))
     .into_response()
 }
@@ -693,14 +758,18 @@ pub async fn delete_custom_hostname(
     {
         return resp;
     }
-    let _ = save_project_config_patch(
-        &state,
-        &project_ref,
-        &json!({ "custom_hostname": Value::Null }),
-    )
-    .await;
-    Json(json!({ "ok": true, "project_ref": project_ref, "custom_hostname": Value::Null }))
-        .into_response()
+    let gateway = match commit_custom_hostname_change(&state, &project_ref, None).await {
+        Ok(gateway) => gateway,
+        Err(resp) => return resp,
+    };
+    Json(json!({
+        "ok": true,
+        "project_ref": project_ref,
+        "custom_hostname": Value::Null,
+        "pingap_reconciled": true,
+        "gateway": gateway,
+    }))
+    .into_response()
 }
 
 pub async fn post_custom_hostname_verify(
@@ -1003,4 +1072,160 @@ pub async fn get_workspace_approval(
         "APPROVAL_NOT_FOUND",
         format!("Workspace approval '{approval_id}' not found"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::State as AxumState;
+    use axum::routing::post;
+    use parking_lot::Mutex;
+    use supacloud_meta_db::{
+        ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+
+    type Captured = Arc<Mutex<Vec<Value>>>;
+
+    async fn mock_reconcile(
+        AxumState((captured, fail)): AxumState<(Captured, bool)>,
+        Json(body): Json<Value>,
+    ) -> Response {
+        captured.lock().push(body);
+        if fail {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "ok": false, "error": "pingap unavailable" })),
+            )
+                .into_response();
+        }
+        Json(json!({ "ok": true, "config_hash": "reconcile-hash" })).into_response()
+    }
+
+    async fn gateway_admin(fail: bool) -> (String, Captured, tokio::task::JoinHandle<()>) {
+        let captured: Captured = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route("/api/v1/reconcile", post(mock_reconcile))
+            .with_state((Arc::clone(&captured), fail));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock pingap admin");
+        let addr = listener.local_addr().expect("mock pingap addr");
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured, handle)
+    }
+
+    fn control_bff_state(gateway_admin_url: &str) -> Arc<ControlBffState> {
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-token".to_owned()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::new()),
+                "0123456789abcdef0123456789abcdef",
+                "edge-runtime",
+                "http://127.0.0.1:9091",
+                "http://127.0.0.1:9092",
+            )
+            .with_gateway_admin_url(gateway_admin_url),
+        );
+        state
+            .mem
+            .lock()
+            .project_runtime_materials
+            .entry("demo".to_owned())
+            .or_default()
+            .config = json!({});
+        state
+    }
+
+    fn admin_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer master-token"),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn custom_hostname_reconciles_pingap_and_rolls_back_on_failure() {
+        let (gateway_url, captured, handle) = gateway_admin(false).await;
+        let state = control_bff_state(&gateway_url);
+        let method = Method::POST;
+        let uri: Uri = "/v1/projects/demo/custom-hostname"
+            .parse()
+            .expect("custom-hostname uri");
+        let resp = post_custom_hostname(
+            State(Arc::clone(&state)),
+            Path("demo".to_owned()),
+            method.clone(),
+            uri.clone(),
+            admin_headers(),
+            Json(json!({ "custom_hostname": "SAPI.Seagoo.Top." })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["custom_hostname"], "sapi.seagoo.top");
+        assert_eq!(body["pingap_reconciled"], true);
+        assert_eq!(body["gateway"]["config_hash"], "reconcile-hash");
+        assert_eq!(
+            load_project_config_json(&state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&json!("sapi.seagoo.top"))
+        );
+        assert_eq!(captured.lock().len(), 1);
+        assert_eq!(captured.lock()[0]["project_ref"], "demo");
+        handle.abort();
+
+        let (fail_url, fail_captured, fail_handle) = gateway_admin(true).await;
+        let fail_state = control_bff_state(&fail_url);
+        let resp = post_custom_hostname(
+            State(Arc::clone(&fail_state)),
+            Path("demo".to_owned()),
+            method,
+            uri,
+            admin_headers(),
+            Json(json!({ "custom_hostname": "new.example.test" })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            load_project_config_json(&fail_state, "demo")
+                .await
+                .get("custom_hostname"),
+            Some(&Value::Null)
+        );
+        assert_eq!(fail_captured.lock().len(), 2);
+        fail_handle.abort();
+    }
+
+    #[test]
+    fn custom_hostname_rejects_non_hostnames() {
+        assert_eq!(
+            normalize_custom_hostname("SAPI.Seagoo.Top."),
+            Some("sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(normalize_custom_hostname("sapi"), None);
+        assert_eq!(normalize_custom_hostname("https://sapi.seagoo.top"), None);
+        assert_eq!(normalize_custom_hostname("127.0.0.1"), None);
+    }
 }

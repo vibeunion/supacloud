@@ -757,6 +757,11 @@ pub fn parse_project_row_with_keys(
         .and_then(Value::as_str)
         .map(normalize_host)
         .filter(|s| !s.is_empty());
+    let custom_hostname = obj
+        .get("custom_hostname")
+        .and_then(Value::as_str)
+        .map(normalize_host)
+        .filter(|s| !s.is_empty());
 
     let mut api_hosts = vec![
         format!("{project_ref}.api.{base_domain}"),
@@ -766,6 +771,9 @@ pub fn parse_project_row_with_keys(
         api_hosts.push(d.clone());
     } else if let Some(ref base) = custom_base {
         api_hosts.push(format!("api.{base}"));
+    }
+    if let Some(hostname) = &custom_hostname {
+        api_hosts.push(hostname.clone());
     }
     for key in ["additional_api_domains", "api_domains"] {
         if let Some(arr) = obj.get(key).and_then(Value::as_array) {
@@ -1322,3 +1330,31 @@ use truth_source_scanners::{
     parse_allowed_ips, parse_read_replica_dials, resolve_application_activations,
     scan_frontend_deployments, scan_manual_certificates,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_hostname_is_included_in_compiled_api_hosts() {
+        let spec = parse_project_row_with_keys(
+            "demo",
+            None,
+            None,
+            None,
+            &json!({
+                "postrust_port": 3000,
+                "gotrue_port": 3001,
+                "custom_hostname": "sapi.seagoo.top",
+            }),
+            "seagoo.top",
+        )
+        .expect("project spec");
+        assert!(
+            spec.api_hosts.contains(&"sapi.seagoo.top".to_owned()),
+            "custom_hostname must become a routed API host: {:?}",
+            spec.api_hosts
+        );
+    }
+}
