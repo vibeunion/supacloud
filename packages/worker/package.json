@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/worker",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Project-scoped process worker integration for pgflow",
   "type": "module",
   "main": "./dist/index.js",

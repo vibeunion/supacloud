@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/vibeunion/supacloud/compare/worker-v0.8.0...worker-v0.9.0) (2026-12-31)
+
+
+### Features
+
+* **cluster:** implement Wave 15 region-aware PGMQ & Edge Worker affinity scheduling ([#3682](https://github.com/vibeunion/supacloud/issues/3682)) ([a06c458](https://github.com/vibeunion/supacloud/commit/a06c45873d3953645d49389e3d55e5622f6a1655))
+
 ## [0.8.0](https://github.com/vibeunion/supacloud/compare/worker-v0.7.1...worker-v0.8.0) (2026-12-26)
 
 

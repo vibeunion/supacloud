@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.51.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.50.0...delivery-v0.51.0) (2026-12-31)
+
+
+### Features
+
+* **postrust:** upgrade runtime pin to v6.0.0 ([#3674](https://github.com/vibeunion/supacloud/issues/3674)) ([392f65a](https://github.com/vibeunion/supacloud/commit/392f65a53d5d112e398768c62b10299e2452dce2))
+
+
+### Bug Fixes
+
+* **gateway:** resolve custom domains across edge, data, auth, and realtime without project-ref header ([#3680](https://github.com/vibeunion/supacloud/issues/3680)) ([52e9c7c](https://github.com/vibeunion/supacloud/commit/52e9c7c77ca6606640e88a7e8f38928296267c80))
+
 ## [0.50.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.49.0...delivery-v0.50.0) (2026-12-30)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/vibeunion/supacloud/compare/query-v0.12.1...query-v0.13.0) (2026-12-31)
+
+
+### Features
+
+* **realtime:** stream pgoutput v1 invalidations and retire postgres_changes & container rollback ([#3686](https://github.com/vibeunion/supacloud/issues/3686)) ([c4f7137](https://github.com/vibeunion/supacloud/commit/c4f7137c3e0a246f04e933308f368ff1602710d0))
+
 ## [0.12.1](https://github.com/vibeunion/supacloud/compare/query-v0.12.0...query-v0.12.1) (2026-12-25)
 
 
