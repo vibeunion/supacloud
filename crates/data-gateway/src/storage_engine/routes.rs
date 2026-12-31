@@ -957,8 +957,9 @@ pub(super) async fn handle_render_routes(
     };
 
     if vis == "sign" {
-        if let Err(resp) = crate::storage_compat::verify_signed_render_query(
+        if let Err(resp) = crate::storage_compat::verify_signed_render_query_with_snapshots(
             &state.storage_compat,
+            Some(&state.snapshots),
             headers,
             bucket,
             &clean_key,

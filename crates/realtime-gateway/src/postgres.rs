@@ -1361,6 +1361,7 @@ mod tests {
             poll_interval_ms: wal::DEFAULT_POLL_INTERVAL_MS,
             poll_max_changes: wal::DEFAULT_POLL_MAX_CHANGES,
             poll_max_record_bytes: wal::DEFAULT_POLL_MAX_RECORD_BYTES as i32,
+            domains: Vec::new(),
         }
     }
 

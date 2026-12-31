@@ -295,9 +295,23 @@ export async function rpcSourceContract(sql: string, role: string): Promise<RpcS
   };
 }
 
+function classifyPgVectorSqlType(sqlType: string): "vector" | "sparsevec" | null {
+  const normalized = sqlType.trim();
+  if (/^(?:[a-z_][a-z0-9_$]*\.)?(?:vector|halfvec)(?:\(\s*\d+\s*\))?$/i.test(normalized)) {
+    return "vector";
+  }
+  if (/^(?:[a-z_][a-z0-9_$]*\.)?sparsevec(?:\(\s*\d+\s*\))?$/i.test(normalized)) {
+    return "sparsevec";
+  }
+  return null;
+}
+
 export function rpcSqlTypeToTs(sqlType: string): string {
   if (sqlType.startsWith("SETOF ")) return `Array<${rpcSqlTypeToTs(sqlType.slice(6))} | null>`;
   if (sqlType.endsWith("[]")) return `Array<${rpcSqlTypeToTs(sqlType.slice(0, -2))} | null>`;
+  const vectorKind = classifyPgVectorSqlType(sqlType);
+  if (vectorKind === "vector") return "number[] | string";
+  if (vectorKind === "sparsevec") return "string";
   if (["bigint", "numeric", "decimal"].includes(sqlType)) return "number | string";
   if (["smallint", "integer", "real", "double precision"].includes(sqlType)) return "number";
   if (sqlType === "boolean") return "boolean";
@@ -353,6 +367,13 @@ function renderScalarCheckExpr(sqlType: string, valueExpr: string): string {
   if (sqlType.endsWith("[]")) {
     const inner = sqlType.slice(0, -2);
     return `(Array.isArray(${valueExpr}) && ${valueExpr}.every((__el) => __el === null || ${renderScalarCheckExpr(inner, "__el")}))`;
+  }
+  const vectorKind = classifyPgVectorSqlType(sqlType);
+  if (vectorKind === "vector") {
+    return `((typeof ${valueExpr} === "string") || (Array.isArray(${valueExpr}) && ${valueExpr}.every((__el) => typeof __el === "number" && Number.isFinite(__el))))`;
+  }
+  if (vectorKind === "sparsevec") {
+    return `(typeof ${valueExpr} === "string")`;
   }
   if (["bigint", "numeric", "decimal"].includes(sqlType)) {
     return `((typeof ${valueExpr} === "number" && Number.isFinite(${valueExpr})) || (typeof ${valueExpr} === "string" && /^-?\\d+(?:\\.\\d+)?$/.test(${valueExpr})))`;

@@ -830,6 +830,7 @@ pub async fn delete_edge_function(
     Json(serde_json::json!({ "deleted": true, "slug": slug })).into_response()
 }
 
+#[cfg(test)]
 fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
     if let Some(explicit) = headers
         .get("x-supacloud-project-ref")
@@ -840,12 +841,7 @@ fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
         return Some(explicit.to_owned());
     }
     let host = headers.get("host").and_then(|v| v.to_str().ok())?;
-    let hostname = host.split(':').next().unwrap_or(host).trim();
-    if hostname.parse::<std::net::IpAddr>().is_ok() {
-        return None;
-    }
-    let (subdomain, _) = hostname.split_once('.')?;
-    supacloud_contracts::is_operational_project_ref(subdomain).then(|| subdomain.to_owned())
+    supacloud_contracts::project_ref_from_api_host(host)
 }
 
 fn percent_decode_path(input: &str) -> String {
@@ -884,6 +880,7 @@ pub async fn proxy_dataplane_compat(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     body: Body,
 ) -> Response {
     if uri.path() == "/functions/v1" || uri.path().starts_with("/functions/v1/") {
@@ -900,7 +897,44 @@ pub async fn proxy_dataplane_compat(
             "Requested Postrust system path is blocked on the public SDK gateway",
         );
     }
-    let project_ref = compat_project_ref(&headers);
+    let peer_addr = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let trusted_proxy =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
+    let explicit_hdr = if trusted_proxy {
+        headers
+            .get("x-supacloud-project-ref")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('_'))
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let project_ref = match explicit_hdr {
+        Some(found) => Some(found),
+        None => {
+            match crate::runtime_material::resolve_project_ref_by_host(
+                &state,
+                &headers,
+                Some(&uri),
+                trusted_proxy,
+            )
+            .await
+            {
+                Ok(Some(found)) => Some(found),
+                Ok(None) => None,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "AMBIGUOUS_TENANT_HOST",
+                        "Ambiguous custom domain configuration",
+                    );
+                }
+            }
+        }
+    };
     forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
 }
 
@@ -1112,6 +1146,7 @@ async fn forward_dataplane_to_gateway(
                 | "x-supacloud-internal-auth"
                 | "x-supacloud-base-domain"
                 | "x-project-ref"
+                | "x-supabase-project"
                 | "x-supacloud-project-ref"
         ) {
             continue;
@@ -1311,6 +1346,10 @@ mod tests {
         let mut internal = HeaderMap::new();
         internal.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
         assert_eq!(compat_project_ref(&internal), None);
+
+        let mut custom_host = HeaderMap::new();
+        custom_host.insert("host", HeaderValue::from_static("sapi.seagoo.top"));
+        assert_eq!(compat_project_ref(&custom_host), None);
     }
 
     #[test]
@@ -1612,6 +1651,7 @@ mod tests {
             Method::POST,
             "/functions/v1/hello".parse().unwrap(),
             fn_headers,
+            axum::http::Extensions::new(),
             Body::empty(),
         )
         .await;

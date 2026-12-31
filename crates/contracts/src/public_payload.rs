@@ -103,6 +103,68 @@ pub fn is_operational_project_ref(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+/// Extract a project reference only from a SupaCloud platform API hostname
+/// (`{ref}.api.{base}` or local `{ref}.localhost`).
+///
+/// A custom hostname such as `sapi.seagoo.top` is intentionally not a project
+/// reference even though its first label passes `is_operational_project_ref`.
+pub fn project_ref_from_api_host(host_header: &str) -> Option<String> {
+    let first_host = host_header.split(',').next().unwrap_or(host_header).trim();
+    if first_host.is_empty() {
+        return None;
+    }
+    let hostname = first_host
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if hostname.is_empty() || hostname.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let mut labels = hostname.split('.');
+    let candidate = labels.next()?;
+    let second = labels.next()?;
+    if !is_operational_project_ref(candidate) {
+        return None;
+    }
+    let platform_api = second.eq_ignore_ascii_case("api") && labels.next().is_some();
+    let local_dev = second.eq_ignore_ascii_case("localhost") && labels.next().is_none();
+    (platform_api || local_dev).then(|| candidate.to_owned())
+}
+
+/// Normalize and validate a single custom API hostname.
+///
+/// Rejects wildcards, IP literals, schemes, ports, paths, comma-separated
+/// host lists, and single-label names. Returns the lowercase hostname without
+/// a trailing dot.
+pub fn normalize_custom_hostname(raw: &str) -> Option<String> {
+    let hostname = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if hostname.is_empty()
+        || hostname.len() > 253
+        || hostname.starts_with('.')
+        || hostname.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    let labels: Vec<&str> = hostname.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    if !labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return None;
+    }
+    Some(hostname)
+}
 
 pub fn is_environment_id(value: &str) -> bool {
     !value.is_empty()
@@ -238,4 +300,42 @@ pub fn stable_sha256(value: &Value) -> Result<String, ContractError> {
     let mut hasher = Sha256::new();
     hasher.update(&json_bytes);
     Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_custom_hostname, project_ref_from_api_host};
+
+    #[test]
+    fn project_ref_from_api_host_accepts_platform_hosts_only() {
+        assert_eq!(
+            project_ref_from_api_host("demo.api.example.test"),
+            Some("demo".to_owned())
+        );
+        assert_eq!(
+            project_ref_from_api_host("DEMO.api.example.test:443, proxy.internal"),
+            Some("demo".to_owned())
+        );
+        assert_eq!(
+            project_ref_from_api_host("demo.localhost"),
+            Some("demo".to_owned())
+        );
+        assert_eq!(project_ref_from_api_host("sapi.seagoo.top"), None);
+        assert_eq!(project_ref_from_api_host("demo.example.test"), None);
+        assert_eq!(project_ref_from_api_host("127.0.0.1:9112"), None);
+        assert_eq!(project_ref_from_api_host("api.example.test"), None);
+    }
+
+    #[test]
+    fn normalize_custom_hostname_requires_one_valid_hostname() {
+        assert_eq!(
+            normalize_custom_hostname(" SAPI.Seagoo.Top. "),
+            Some("sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(normalize_custom_hostname("*.seagoo.top"), None);
+        assert_eq!(normalize_custom_hostname("a.seagoo.top,b.seagoo.top"), None);
+        assert_eq!(normalize_custom_hostname("https://sapi.seagoo.top"), None);
+        assert_eq!(normalize_custom_hostname("sapi"), None);
+        assert_eq!(normalize_custom_hostname("127.0.0.1"), None);
+    }
 }

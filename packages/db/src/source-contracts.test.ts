@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "./typescript";
 import { databaseSources, parseDatabaseSourcesConfig, type DatabaseSourcesConfig } from "./source-contracts";
-import { migrationFunctionIdentities, rpcSourceContract, renderRpcSourceTypes } from "./rpc-source-contracts";
+import { migrationFunctionIdentities, rpcSourceContract, renderRpcSourceTypes, renderRpcValidatorsModule } from "./rpc-source-contracts";
 
 const roots: string[] = [];
 const config: DatabaseSourcesConfig = {
@@ -202,4 +202,20 @@ test("new source modules pass scoped strict TypeScript diagnostics", async () =>
   }));
   const diagnostics = (await ts.getPreEmitDiagnostics(program)).filter(item => !item.file || files.includes(resolve(item.file.fileName)));
   expect(diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, "\n"))).toEqual([]);
+});
+
+test("pgvector RPC contracts emit typed array/string args and matching static validators", async () => {
+  const vectorSql = `CREATE FUNCTION public.search_similar(query_embedding vector(1536), match_count integer DEFAULT 10)
+RETURNS TABLE(id integer, embedding extensions.halfvec(4), sparse sparsevec(8))
+LANGUAGE sql STABLE AS $$ SELECT 1, NULL::extensions.halfvec(4), NULL::sparsevec(8) $$;
+GRANT EXECUTE ON FUNCTION public.search_similar(vector, integer) TO PUBLIC;`;
+  const contract = await rpcSourceContract(vectorSql, config.role);
+  const rendered = renderRpcSourceTypes([contract]);
+  expect(rendered).toContain('"query_embedding": number[] | string | null');
+  expect(rendered).toContain('"embedding": number[] | string | null');
+  expect(rendered).toContain('"sparse": string | null');
+
+  const validators = renderRpcValidatorsModule([contract]);
+  expect(validators).toContain('Number.isFinite(__el)');
+  expect(validators).toContain('typeof __row["sparse"] === "string"');
 });

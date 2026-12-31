@@ -214,6 +214,7 @@ export interface TenantDataPlaneProjection {
   activeFunctionReleaseId: string | null;
   activeFrontendReleaseId: string | null;
   aiGatewayConfig?: Record<string, unknown> | null;
+  apiHosts?: string[];
 }
 
 export interface DataPlaneSnapshot {

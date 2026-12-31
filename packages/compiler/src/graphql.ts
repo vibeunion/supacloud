@@ -168,7 +168,13 @@ export async function renderGraphql(options: CompileOptions): Promise<GraphqlArt
       dedupeOperationSuffix: false,
       omitOperationSuffix: false,
       defaultScalarType: "unknown",
-      scalars: { ID: { input: "string", output: "string" }, ...options.graphql.scalars },
+      scalars: {
+        ID: { input: "string", output: "string" },
+        vector: { input: "readonly number[] | string", output: "number[] | string" },
+        halfvec: { input: "readonly number[] | string", output: "number[] | string" },
+        sparsevec: { input: "string", output: "string" },
+        ...options.graphql.scalars,
+      },
     } satisfies operations.TypeScriptDocumentsPluginConfig;
     const generated = await codegen({
       filename: "graphql.ts",

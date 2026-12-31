@@ -81,6 +81,7 @@ mod tests {
     #[test]
     fn embeds_non_empty_supabase_schema_and_all_11_sql_modules() {
         assert!(TENANT_SUPABASE_SCHEMA_SQL.len() > 80_000);
+        assert!(TENANT_SUPABASE_SCHEMA_SQL.contains("CREATE EXTENSION IF NOT EXISTS vector"));
         assert!(TASK_OUTPUT_JOURNAL_SQL.contains("CREATE"));
         assert!(TASK_OUTPUT_GOVERNANCE_SQL.contains("CREATE"));
         assert_eq!(EMBEDDED_SQL_MODULES.len(), 11);

@@ -97,6 +97,10 @@ pub fn create_router(state: AppState) -> Router {
             "/api/tenants/{id}",
             get(get_tenant).put(update_tenant).delete(delete_tenant),
         )
+        .route(
+            "/api/tenants/{id}/domains",
+            axum::routing::put(update_tenant_domains),
+        )
         .route("/api/tenants/{id}/cdc", post(ingest_cdc))
         .route("/api/tenants/{id}/crdt/rooms", get(api_list_rooms))
         .route(
@@ -330,6 +334,34 @@ async fn update_tenant(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct TenantDomainsUpdateBody {
+    domains: Vec<String>,
+}
+
+async fn update_tenant_domains(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<TenantDomainsUpdateBody>,
+) -> Response {
+    let Some(updated) = state.registry.update_domains(&id, body.domains) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Tenant not found" })),
+        )
+            .into_response();
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "message": "Tenant domains updated successfully",
+            "id": updated.id,
+            "domains": updated.domains,
+        })),
+    )
+        .into_response()
+}
+
 /// Retired. Injecting a decoded row here skipped `realtime.apply_rls`.
 async fn ingest_cdc() -> impl IntoResponse {
     (
@@ -376,41 +408,74 @@ async fn api_broadcast(
 fn extract_ws_header_project_ref(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-supacloud-project-ref")
-        .or_else(|| headers.get("x-supabase-project"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('_'))
+}
+
+fn resolve_ws_tenant(
+    registry: &TenantRegistry,
+    query: &WsQuery,
+    headers: &HeaderMap,
+    apikey: &str,
+    trusted_proxy: bool,
+) -> Result<Option<TenantConfig>, &'static str> {
+    let explicit_query = query
+        .ref_
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let explicit_header = if trusted_proxy {
+        extract_ws_header_project_ref(headers)
+    } else {
+        None
+    };
+    match (explicit_query, explicit_header) {
+        (Some(q), Some(h)) if !q.eq_ignore_ascii_case(h) => return Ok(None),
+        (Some(q), _) => return Ok(registry.get(q)),
+        (None, Some(h)) => return Ok(registry.get(h)),
+        (None, None) => {}
+    }
+    let host_headers: &[&str] = if trusted_proxy {
+        &["host", "x-forwarded-host"]
+    } else {
+        &["host"]
+    };
+    for header_name in host_headers {
+        if let Some(raw_host) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(tenant) = registry.resolve_tenant_by_host(raw_host)? {
+                return Ok(Some(tenant));
+            }
+            if supacloud_contracts::project_ref_from_api_host(raw_host).is_some() {
+                return Ok(None);
+            }
+        }
+    }
+    if !apikey.is_empty() {
+        if let Some(tenant) = registry.resolve_tenant(apikey) {
+            return Ok(Some(tenant));
+        }
+    }
+    Ok(registry.get("default"))
 }
 
 async fn ws_handler(
     State(state): State<AppState>,
     Query(query): Query<WsQuery>,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Resolve project/tenant reference
+    let peer_addr = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let trusted_proxy =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
     let apikey = query.apikey.clone().unwrap_or_default();
-    let header_ref = extract_ws_header_project_ref(&headers);
-
-    let host_ref = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split('.').next());
-
-    let candidate_ref = query
-        .ref_
-        .as_deref()
-        .or(header_ref)
-        .or(host_ref)
-        .or(if !apikey.is_empty() {
-            Some(&apikey)
-        } else {
-            None
-        })
-        .unwrap_or("default");
-
-    let Some(tenant) = state.registry.resolve_tenant(candidate_ref) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let tenant = match resolve_ws_tenant(&state.registry, &query, &headers, &apikey, trusted_proxy)
+    {
+        Ok(Some(tenant)) => tenant,
+        Ok(None) | Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
     };
     if apikey.is_empty() {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -1404,18 +1469,184 @@ mod tests {
     }
 
     #[test]
+    fn ws_tenant_resolution_falls_back_from_custom_host_to_api_key() {
+        let secret = "ws-custom-host-fallback-secret-32bytes";
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "sapi",
+                "jwt_secret": secret,
+            }))
+            .unwrap(),
+        );
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "demo",
+                "jwt_secret": secret,
+                "publishable_key": "sb_publishable_demo",
+            }))
+            .unwrap(),
+        );
+
+        let resolve = |qref: Option<&str>, href: Option<&str>, host: &str| {
+            let query = WsQuery {
+                apikey: None,
+                vsn: "2.0.0".to_owned(),
+                ref_: qref.map(str::to_owned),
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert("host", host.parse().unwrap());
+            if let Some(h) = href {
+                headers.insert("x-supacloud-project-ref", h.parse().unwrap());
+            }
+            resolve_ws_tenant(&registry, &query, &headers, "sb_publishable_demo", true)
+                .expect("no ambiguity")
+        };
+
+        let tenant = resolve(None, None, "sapi.seagoo.top")
+            .expect("custom host must fall back to the API key tenant");
+        assert_eq!(tenant.id, "demo");
+
+        let tenant =
+            resolve(None, None, "demo.api.seagoo.top").expect("platform api host still resolves");
+        assert_eq!(tenant.id, "demo");
+
+        assert!(
+            resolve(Some("unknown-tenant"), None, "sapi.seagoo.top").is_none(),
+            "an unresolved explicit query ref must not fall back to a valid API key"
+        );
+        assert!(
+            resolve(None, Some("unknown-tenant"), "demo.api.seagoo.top").is_none(),
+            "an unresolved explicit project header must not fall back to a valid API key"
+        );
+        assert!(
+            resolve(Some("unknown-tenant"), Some("demo"), "demo.api.seagoo.top").is_none(),
+            "an unresolved query ref must not fall through to a valid project header"
+        );
+        assert!(
+            resolve(Some("demo"), Some("sapi"), "demo.api.seagoo.top").is_none(),
+            "contradictory explicit refs must be rejected"
+        );
+        assert!(
+            resolve(None, None, "ghost.api.seagoo.top").is_none(),
+            "an unknown platform project host must not fall back to a valid API key"
+        );
+    }
+
+    #[test]
     fn ws_header_project_ref_prefers_canonical_x_supacloud_project_ref() {
         let mut headers = HeaderMap::new();
         headers.insert("x-supabase-project", "legacy-sb".parse().unwrap());
-        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
+        assert_eq!(extract_ws_header_project_ref(&headers), None);
 
         headers.insert("x-project-ref", "legacy-proj".parse().unwrap());
-        assert_eq!(extract_ws_header_project_ref(&headers), Some("legacy-sb"));
+        assert_eq!(extract_ws_header_project_ref(&headers), None);
 
         headers.insert("x-supacloud-project-ref", "canonical-proj".parse().unwrap());
         assert_eq!(
             extract_ws_header_project_ref(&headers),
             Some("canonical-proj")
         );
+    }
+
+    #[test]
+    fn ws_tenant_resolution_supports_custom_domains_and_falls_back_to_apikey() {
+        let registry = TenantRegistry::new(None);
+        let tenant = TenantConfig::from_registration(json!({
+            "id": "dglewlzugrtygzysqrce",
+            "jwt_secret": "0123456789abcdef0123456789abcdef",
+            "publishable_key": "sb_publishable_seagoo_ws",
+            "domains": ["sapi.seagoo.top"],
+        }))
+        .unwrap();
+        registry.register(tenant);
+
+        // 1. Registered custom domain resolves directly (and ignores untrusted project-ref header)
+        let mut custom_headers = HeaderMap::new();
+        custom_headers.insert("host", "sapi.seagoo.top:443".parse().unwrap());
+        custom_headers.insert("x-supacloud-project-ref", "spoofed_tenant".parse().unwrap());
+        let empty_query = WsQuery {
+            apikey: None,
+            vsn: "2.0.0".to_owned(),
+            ref_: None,
+        };
+        let resolved = resolve_ws_tenant(&registry, &empty_query, &custom_headers, "", false)
+            .expect("no ambiguity")
+            .expect("registered custom domain must resolve");
+        assert_eq!(resolved.id, "dglewlzugrtygzysqrce");
+
+        // 2. Explicit query.ref takes precedence per strict explicit-ref contract
+        let explicit_query = WsQuery {
+            apikey: None,
+            vsn: "2.0.0".to_owned(),
+            ref_: Some("other_tenant".to_owned()),
+        };
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "other_tenant",
+                "jwt_secret": "0123456789abcdef0123456789abcdef",
+            }))
+            .unwrap(),
+        );
+        let query_wins = resolve_ws_tenant(&registry, &explicit_query, &custom_headers, "", false)
+            .expect("no ambiguity")
+            .expect("explicit query.ref must resolve its tenant");
+        assert_eq!(query_wins.id, "other_tenant");
+
+        // 3. Unregistered custom Host does not short-circuit opaque publishable apikey fallback
+        let mut unreg_headers = HeaderMap::new();
+        unreg_headers.insert("host", "other.seagoo.top".parse().unwrap());
+        let fallback = resolve_ws_tenant(
+            &registry,
+            &empty_query,
+            &unreg_headers,
+            "sb_publishable_seagoo_ws",
+            false,
+        )
+        .expect("no ambiguity")
+        .expect("unmatched custom Host must fall back to apikey resolution");
+        assert_eq!(fallback.id, "dglewlzugrtygzysqrce");
+
+        // 4. Ambiguous custom domain across two tenants fails closed even with valid apikey or default tenant
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "default",
+                "jwt_secret": "0123456789abcdef0123456789abcdef",
+            }))
+            .unwrap(),
+        );
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "conflict_tenant",
+                "jwt_secret": "0123456789abcdef0123456789abcdef",
+                "domains": ["sapi.seagoo.top"],
+            }))
+            .unwrap(),
+        );
+        assert!(
+            resolve_ws_tenant(
+                &registry,
+                &empty_query,
+                &custom_headers,
+                "sb_publishable_seagoo_ws",
+                false,
+            )
+            .is_err(),
+            "ambiguous custom domain must fail closed instead of falling back to apikey or default"
+        );
+
+        // 5. In-place domain update updates routing without clearing jwt_secret
+        let updated = registry
+            .update_domains(
+                "conflict_tenant",
+                vec!["https://Conflict.Seagoo.Top/".to_owned()],
+            )
+            .expect("tenant exists");
+        assert_eq!(updated.jwt_secret, "0123456789abcdef0123456789abcdef");
+        assert_eq!(updated.domains, vec!["conflict.seagoo.top"]);
+        let resolved_after = resolve_ws_tenant(&registry, &empty_query, &custom_headers, "", false)
+            .expect("ambiguity cleared")
+            .expect("tenant resolves");
+        assert_eq!(resolved_after.id, "dglewlzugrtygzysqrce");
     }
 }

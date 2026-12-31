@@ -811,8 +811,10 @@ impl Plugin for SupacloudCompatPlugin {
             }
         }
 
-        // Unconditionally strip retired external `x-project-ref` header at ingress.
+        // Unconditionally strip retired/internal routing headers at ingress.
         let _ = session.req_header_mut().remove_header("x-project-ref");
+        let _ = session.req_header_mut().remove_header("x-supabase-project");
+        let _ = session.req_header_mut().remove_header("x-supacloud-role");
 
         let path = session.req_header().uri.path().to_owned();
         let query = session.req_header().uri.query().map(str::to_owned);

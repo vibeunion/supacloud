@@ -102,6 +102,8 @@ pub(crate) struct TenantRegistrationBody {
     pub service_role_key_hash: Option<String>,
     #[serde(default)]
     pub legacy_api_keys_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
     #[serde(default)]
     pub extensions: Vec<TenantRegistrationExtension>,
 }

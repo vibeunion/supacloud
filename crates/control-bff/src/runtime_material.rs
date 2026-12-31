@@ -549,14 +549,377 @@ fn normalize_origin_or_domain(raw: &str) -> String {
     }
 }
 
-pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
-    if let Some(ref explicit) = mat.api_url {
-        return normalize_origin_or_domain(explicit);
+pub(crate) fn normalize_lookup_host(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
     }
-    for key in ["api_url", "custom_domain", "api_domain"] {
-        if let Some(val) = read_nonempty_str(mat.config.get(key)) {
-            return normalize_origin_or_domain(&val);
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host)
+}
+
+pub(crate) fn extract_configured_project_hosts_with_env(
+    config: &Value,
+    api_url: Option<&str>,
+    tenant_env: Option<&BTreeMap<String, String>>,
+) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut push_host = |raw: &str| {
+        for item in raw.split(',') {
+            if let Some(h) = normalize_lookup_host(item) {
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
         }
+    };
+    if let Some(u) = api_url {
+        push_host(u);
+    }
+    for key in [
+        "api_url",
+        "api_domain",
+        "custom_hostname",
+        "custom_domain",
+        "auth_domain",
+    ] {
+        if let Some(val) = read_nonempty_str(config.get(key)) {
+            if key == "custom_domain" {
+                if let Some(base) = normalize_lookup_host(&val) {
+                    push_host(&format!("api.{base}"));
+                    push_host(&format!("auth.{base}"));
+                    push_host(&base);
+                }
+            } else {
+                push_host(&val);
+            }
+        }
+    }
+    for key in ["api_domains", "additional_api_domains"] {
+        if let Some(arr) = config.get(key).and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push_host(item);
+            }
+        }
+    }
+    if let Some(env) = tenant_env {
+        for key in [
+            "SUPABASE_URL",
+            "SUPACLOUD_PROJECT_API_HOST",
+            "API_EXTERNAL_URL",
+            "SUPABASE_PUBLIC_URL",
+            "SUPACLOUD_API_DOMAINS",
+        ] {
+            if let Some(val) = env.get(key) {
+                push_host(val);
+            }
+        }
+    }
+    hosts
+}
+
+pub(crate) fn extract_configured_project_hosts(
+    config: &Value,
+    api_url: Option<&str>,
+) -> Vec<String> {
+    extract_configured_project_hosts_with_env(config, api_url, None)
+}
+
+fn record_unique_host_match(
+    matched: &mut Option<String>,
+    project_ref: String,
+) -> Result<(), &'static str> {
+    if matched.as_deref().is_some_and(|m| m != project_ref) {
+        return Err("AMBIGUOUS_PROJECT_HOST");
+    }
+    if matched.is_none() {
+        *matched = Some(project_ref);
+    }
+    Ok(())
+}
+
+pub(crate) async fn resolve_project_ref_by_host(
+    state: &ControlBffState,
+    headers: &HeaderMap,
+    uri: Option<&Uri>,
+    trust_forwarded_headers: bool,
+) -> Result<Option<String>, &'static str> {
+    let mut candidates = Vec::new();
+    let mut push_candidate = |raw: Option<&str>| {
+        if let Some(h) = raw.and_then(normalize_lookup_host) {
+            if !candidates.contains(&h) {
+                candidates.push(h);
+            }
+        }
+    };
+    push_candidate(headers.get("host").and_then(|v| v.to_str().ok()));
+    push_candidate(uri.and_then(|u| u.authority().map(|a| a.as_str())));
+    if trust_forwarded_headers {
+        push_candidate(
+            headers
+                .get("x-forwarded-host")
+                .and_then(|v| v.to_str().ok()),
+        );
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    // Pass 1: exact configured custom domain lookup (memory + meta DB + tenant env overlay).
+    let mem_entries: Vec<(String, Value, Option<String>)> = {
+        let mem = state.mem.lock();
+        mem.project_runtime_materials
+            .iter()
+            .map(|(pref, rec)| (pref.clone(), rec.config.clone(), rec.api_url.clone()))
+            .collect()
+    };
+    let db_entries: Vec<(String, Value)> = if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            client
+                .query(
+                    "SELECT ref, COALESCE(config, '{}'::jsonb) AS config
+                     FROM public.projects
+                     WHERE deleted_at IS NULL AND config IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|row| (row.get::<_, String>("ref"), row.get::<_, Value>("config")))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    for host in &candidates {
+        let mut matched: Option<String> = None;
+        let mut checked_refs = BTreeSet::new();
+
+        for (pref, cfg, api_url) in &mem_entries {
+            checked_refs.insert(pref.clone());
+            let tenant_env = read_tenant_env(&state.tenants_dir, pref).ok();
+            let configured = extract_configured_project_hosts_with_env(
+                cfg,
+                api_url.as_deref(),
+                tenant_env.as_ref(),
+            );
+            if configured.iter().any(|c| c == host) {
+                record_unique_host_match(&mut matched, pref.clone())?;
+            }
+        }
+        for (pref, cfg) in &db_entries {
+            if !checked_refs.insert(pref.clone()) {
+                continue;
+            }
+            let tenant_env = read_tenant_env(&state.tenants_dir, pref).ok();
+            let configured =
+                extract_configured_project_hosts_with_env(cfg, None, tenant_env.as_ref());
+            if configured.iter().any(|c| c == host) {
+                record_unique_host_match(&mut matched, pref.clone())?;
+            }
+        }
+        if matched.is_none() && state.tenants_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&state.tenants_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("env") {
+                        continue;
+                    }
+                    let Some(pref) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if checked_refs.contains(pref)
+                        || !supacloud_contracts::is_operational_project_ref(pref)
+                    {
+                        continue;
+                    }
+                    if let Ok(tenant_env) = read_tenant_env(&state.tenants_dir, pref) {
+                        let configured = extract_configured_project_hosts_with_env(
+                            &Value::Null,
+                            None,
+                            Some(&tenant_env),
+                        );
+                        if configured.iter().any(|c| c == host) {
+                            record_unique_host_match(&mut matched, pref.to_owned())?;
+                        }
+                    }
+                }
+            }
+        }
+        if matched.is_some() {
+            return Ok(matched);
+        }
+    }
+
+    // Pass 2: canonical platform API hosts only (`{ref}.api.{base}` / `{ref}.localhost`).
+    for host in &candidates {
+        if let Some(project_ref) = supacloud_contracts::project_ref_from_api_host(host) {
+            return Ok(Some(project_ref));
+        }
+    }
+    Ok(None)
+}
+
+fn upsert_tenant_env_api_domains(
+    tenants_dir: &std::path::Path,
+    project_ref: &str,
+    domains: &[String],
+) -> Result<(), String> {
+    if !supacloud_contracts::is_operational_project_ref(project_ref) {
+        return Ok(());
+    }
+    let filename = format!("{project_ref}.env");
+    let env_path = tenants_dir.join(&filename);
+    if !env_path.is_file() {
+        return Ok(());
+    }
+    let content = std::fs::read_to_string(&env_path)
+        .map_err(|e| format!("failed to read tenant env {filename}: {e}"))?;
+    let mut lines: Vec<String> = content
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            let stripped = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+            !stripped
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == "SUPACLOUD_API_DOMAINS")
+        })
+        .map(ToOwned::to_owned)
+        .collect();
+    if !domains.is_empty() {
+        lines.push(format!("SUPACLOUD_API_DOMAINS={}", domains.join(",")));
+    }
+    let mut updated = lines.join("\n");
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    supacloud_fs_authority::atomic_write_durable(tenants_dir, &filename, updated.as_bytes(), 0o600)
+        .map(|_| ())
+        .map_err(|e| format!("failed to update tenant env {filename}: {e}"))
+}
+
+pub(crate) async fn sync_project_domains_to_dataplane(
+    state: &ControlBffState,
+    project_ref: &str,
+    config: &Value,
+) {
+    let domains = extract_configured_project_hosts(config, None);
+    let _ = upsert_tenant_env_api_domains(&state.tenants_dir, project_ref, &domains);
+
+    let dgw_token = std::env::var("DATA_GATEWAY_INTERNAL_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("PGREDIS_RUNTIME_INTERNAL_TOKEN").ok())
+        .or_else(|| state.master_token.clone())
+        .or_else(|| std::env::var("MASTER_TOKEN").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let dgw_base = state.data_gateway_url.trim_end_matches('/');
+    if !dgw_base.is_empty() {
+        if let Some(ref token) = dgw_token {
+            let _ = state
+                .http
+                .post(format!("{dgw_base}/internal/snapshot/reload"))
+                .header("x-supacloud-internal-auth", format!("Bearer {token}"))
+                .timeout(std::time::Duration::from_secs(2))
+                .send()
+                .await;
+        }
+    }
+    state.broadcast_gateway_reload("project_domains_updated");
+
+    let rt_token = std::env::var("REALTIME_CONTROL_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("REALTIME_API_SECRET").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let rt_base = std::env::var("REALTIME_ADMIN_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty());
+    if let (Some(token), Some(base)) = (rt_token, rt_base) {
+        let _ = state
+            .http
+            .put(format!("{base}/api/tenants/{project_ref}/domains"))
+            .bearer_auth(&token)
+            .json(&json!({ "domains": domains }))
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await;
+    }
+}
+
+fn configured_project_api_url_with_custom(
+    explicit_api_url: Option<&str>,
+    config: &Value,
+    allow_custom_hostname: bool,
+) -> Option<String> {
+    if let Some(explicit) = explicit_api_url {
+        return Some(normalize_origin_or_domain(explicit));
+    }
+    if let Some(val) = read_nonempty_str(config.get("api_url")) {
+        return Some(normalize_origin_or_domain(&val));
+    }
+    if allow_custom_hostname {
+        if let Some(hostname) = config
+            .get("custom_hostname")
+            .and_then(Value::as_str)
+            .and_then(supacloud_contracts::normalize_custom_hostname)
+        {
+            let verified_for = config
+                .get("custom_hostname_verified_for")
+                .and_then(Value::as_str)
+                .and_then(supacloud_contracts::normalize_custom_hostname);
+            if verified_for.as_deref() == Some(hostname.as_str()) {
+                return Some(format!("https://{hostname}"));
+            }
+        }
+    }
+    for key in ["api_domain", "custom_domain"] {
+        if let Some(val) = read_nonempty_str(config.get(key)) {
+            return Some(normalize_origin_or_domain(&val));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+fn configured_project_api_url(explicit_api_url: Option<&str>, config: &Value) -> Option<String> {
+    configured_project_api_url_with_custom(explicit_api_url, config, true)
+}
+
+fn resolve_project_api_url_with_custom(
+    mat: &LoadedProjectMaterial,
+    allow_custom_hostname: bool,
+) -> String {
+    if let Some(api_url) = configured_project_api_url_with_custom(
+        mat.api_url.as_deref(),
+        &mat.config,
+        allow_custom_hostname,
+    ) {
+        return api_url;
     }
     if let Ok(template) =
         std::env::var("SUPACLOUD_API_EXTERNAL_URL").or_else(|_| std::env::var("API_EXTERNAL_URL"))
@@ -576,6 +939,10 @@ pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
     } else {
         format!("https://{}.{}", mat.project_ref, base_domain)
     }
+}
+
+pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
+    resolve_project_api_url_with_custom(mat, true)
 }
 
 pub(crate) fn host_from_url_str(raw: &str) -> String {
@@ -601,7 +968,10 @@ fn resolve_shared_auth_issuer(owner: &LoadedProjectMaterial) -> String {
     if let Some(auth_dom) = read_nonempty_str(owner.config.get("auth_domain")) {
         return format!("{}/auth/v1", normalize_origin_or_domain(&auth_dom));
     }
-    format!("{}/auth/v1", resolve_project_api_url(owner))
+    format!(
+        "{}/auth/v1",
+        resolve_project_api_url_with_custom(owner, false)
+    )
 }
 
 fn resolve_effective_legacy_api_keys_enabled(
@@ -1257,4 +1627,72 @@ pub async fn get_internal_runtime_env(
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configured_project_api_url;
+    use serde_json::json;
+
+    #[test]
+    fn custom_hostname_is_used_for_project_api_url_only_after_verification() {
+        assert_eq!(
+            configured_project_api_url(None, &json!({ "custom_hostname": "sapi.seagoo.top" })),
+            None,
+            "an unverified custom hostname must not become a trusted runtime origin"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified": true,
+                })
+            ),
+            None,
+            "an unbound legacy boolean must not become a trusted runtime origin"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            Some("https://sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "new.example.test",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            None,
+            "verification must be bound to the exact hostname"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "*.seagoo.top",
+                    "custom_hostname_verified_for": "*.seagoo.top",
+                })
+            ),
+            None,
+            "invalid persisted hostnames must not become runtime origins"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                Some("https://api.example.test"),
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            Some("https://api.example.test".to_owned())
+        );
+    }
 }

@@ -131,7 +131,7 @@ impl WorkerClusterSync {
 
     pub fn stats(&self) -> (u64, u64) {
         (
-            self.pull_count.load(Ordering::Relaxed),
+            self.pull_count.load(Ordering::Acquire),
             self.wake_events.load(Ordering::Relaxed),
         )
     }
@@ -168,7 +168,6 @@ impl WorkerClusterSync {
             .await
         {
             Ok(Some((gen, written))) => {
-                self.pull_count.fetch_add(1, Ordering::Relaxed);
                 self.materialized.insert(
                     pointer_key.to_owned(),
                     MaterializedSlot {
@@ -176,6 +175,7 @@ impl WorkerClusterSync {
                         last_verified_ms: now_ms,
                     },
                 );
+                self.pull_count.fetch_add(1, Ordering::Release);
                 if written > 0 {
                     tracing::info!(
                         pointer_key = %pointer_key,
@@ -306,7 +306,7 @@ mod tests {
             .path()
             .join("proj_z/.versions/billing/1/src/.supacloud-entry.js");
         for _ in 0..40 {
-            if entry_a.is_file() {
+            if entry_a.is_file() && worker_a_sync.stats().0 >= 1 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -316,6 +316,7 @@ mod tests {
             "export default { fetch() { return new Response('billing-v1'); } };"
         );
         let (pulls_before, wakes_a) = worker_a_sync.stats();
+        assert_eq!(pulls_before, 1);
         assert_eq!(wakes_a, 1);
 
         // Hot dispatch check on Worker A hits DashMap in O(1) without querying CAS again!

@@ -311,6 +311,9 @@ model SupportArticle {
 
     const hybridTs = generateHybridSearchClientFromCatalog(catalog, r2Zmodel);
     expect(hybridTs).toContain("matchSupportArticleHybrid");
+    expect(hybridTs).toContain("matchSupportArticleHybridRpc");
+    expect(hybridTs).toContain("HybridSearchRpcClient");
+    expect(hybridTs).toContain("Float32Array");
     expect(hybridTs).toContain("$2::vector(384)");
     expect(hybridTs).not.toMatch(/\bany\b/);
 

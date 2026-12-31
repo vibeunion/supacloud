@@ -65,6 +65,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             active_function_release_id: None,
             active_frontend_release_id: None,
             ai_gateway_config: None,
+            api_hosts: Vec::new(),
         },
     );
     let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);

@@ -1746,3 +1746,134 @@ async fn proxy_auth_v1_accepts_grace_window_publishable_key_and_resolves_per_ten
 
     mock_handle.abort();
 }
+
+#[tokio::test]
+async fn auth_v1_resolves_project_from_configured_custom_hostname_without_project_ref_header() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gotrue_port = listener.local_addr().unwrap().port();
+    let mock_gotrue = Router::new().route(
+        "/settings",
+        get(|| async { Json(json!({ "external": { "email": true } })) }),
+    );
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let state = build_test_bff_state(None);
+    let project_ref = "dglewlzugrtygzysqrce";
+    let keys = seed_project_in_state(
+        &state,
+        project_ref,
+        "custom-domain-jwt-secret-0123456789abcdef",
+        None,
+        Some(loopback_url(gotrue_port, "")),
+        None,
+        None,
+        8105,
+        json!({
+            "custom_hostname": "sapi.seagoo.top"
+        }),
+    );
+
+    let req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("host", "sapi.seagoo.top")
+        .header("apikey", &keys.anon_key)
+        .body(Body::empty())
+        .unwrap();
+    let resp = proxy_auth_v1(State(Arc::clone(&state)), req).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "custom_hostname Host header must resolve /auth/v1 tenant without x-supacloud-project-ref"
+    );
+
+    mock_handle.abort();
+}
+
+#[tokio::test]
+async fn auth_v1_ignores_spoofed_forwarded_host_and_untrusted_project_ref_and_fails_closed_on_ambiguity(
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gotrue_port = listener.local_addr().unwrap().port();
+    let mock_gotrue = Router::new().route(
+        "/settings",
+        get(|headers: HeaderMap| async move {
+            let xfh = headers
+                .get("x-forwarded-host")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            Json(json!({ "xfh": xfh }))
+        }),
+    );
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let state = build_test_bff_state(None);
+    let project_a = "dglewlzugrtygzysqrce";
+    let keys_a = seed_project_in_state(
+        &state,
+        project_a,
+        "custom-domain-jwt-secret-a-0123456789abcdef",
+        None,
+        Some(loopback_url(gotrue_port, "")),
+        None,
+        None,
+        8106,
+        json!({ "custom_hostname": "sapi.seagoo.top" }),
+    );
+
+    // 1. Forged X-Forwarded-Host and untrusted ConnectInfo x-supacloud-project-ref must NOT hijack Host: sapi.seagoo.top
+    let mut req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("host", "sapi.seagoo.top")
+        .header("x-forwarded-host", "aaaaaaaaaaaaaaaaaaaa.attacker.test")
+        .header("x-supacloud-project-ref", "bbbbbbbbbbbbbbbbbbbb")
+        .header("x-supabase-project", "cccccccccccccccccccc")
+        .header("apikey", &keys_a.anon_key)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "198.51.100.88:50000"
+            .parse::<std::net::SocketAddr>()
+            .unwrap(),
+    ));
+    let resp = proxy_auth_v1(State(Arc::clone(&state)), req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["xfh"], "sapi.seagoo.top");
+
+    // 2. Ambiguous custom_hostname across two projects fails closed with 409 CONFLICT
+    let project_b = "zzzzzzzzzzzzzzzzzzzz";
+    seed_project_in_state(
+        &state,
+        project_b,
+        "custom-domain-jwt-secret-b-0123456789abcdef",
+        None,
+        Some(loopback_url(gotrue_port, "")),
+        None,
+        None,
+        8107,
+        json!({ "custom_hostname": "sapi.seagoo.top" }),
+    );
+    let req_ambig = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri("/auth/v1/settings")
+        .header("host", "sapi.seagoo.top")
+        .header("apikey", &keys_a.anon_key)
+        .body(Body::empty())
+        .unwrap();
+    let resp_ambig = proxy_auth_v1(State(Arc::clone(&state)), req_ambig).await;
+    assert_eq!(resp_ambig.status(), StatusCode::CONFLICT);
+
+    mock_handle.abort();
+}

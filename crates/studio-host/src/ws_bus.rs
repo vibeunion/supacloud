@@ -484,21 +484,209 @@ fn resolve_realtime_api_key_owner(
     None
 }
 
-fn resolve_realtime_explicit_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
-    for name in ["x-supacloud-project-ref", "x-supabase-project"] {
+fn normalize_studio_lookup_host(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host)
+}
+
+fn configured_hosts_from_json_and_env(
+    config: &serde_json::Value,
+    api_url: Option<&str>,
+    tenant_env: Option<&std::collections::BTreeMap<String, String>>,
+) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut push = |raw: &str| {
+        for item in raw.split(',') {
+            if let Some(h) = normalize_studio_lookup_host(item) {
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+        }
+    };
+    if let Some(u) = api_url {
+        push(u);
+    }
+    for key in [
+        "api_url",
+        "api_domain",
+        "custom_hostname",
+        "custom_domain",
+        "auth_domain",
+    ] {
+        if let Some(val) = config.get(key).and_then(serde_json::Value::as_str) {
+            if key == "custom_domain" {
+                if let Some(base) = normalize_studio_lookup_host(val) {
+                    push(&format!("api.{base}"));
+                    push(&format!("auth.{base}"));
+                    push(&base);
+                }
+            } else {
+                push(val);
+            }
+        }
+    }
+    for key in ["api_domains", "additional_api_domains"] {
+        if let Some(items) = config.get(key).and_then(serde_json::Value::as_array) {
+            for val in items.iter().filter_map(serde_json::Value::as_str) {
+                push(val);
+            }
+        }
+    }
+    if let Some(env) = tenant_env {
+        for key in [
+            "SUPABASE_URL",
+            "SUPACLOUD_PROJECT_API_HOST",
+            "API_EXTERNAL_URL",
+            "SUPABASE_PUBLIC_URL",
+            "SUPACLOUD_API_DOMAINS",
+        ] {
+            if let Some(val) = env.get(key) {
+                push(val);
+            }
+        }
+    }
+    hosts
+}
+
+fn resolve_studio_project_ref_by_host(
+    state: &StudioHostState,
+    headers: &HeaderMap,
+    trust_forwarded: bool,
+) -> Result<Option<String>, &'static str> {
+    let host_headers: &[&str] = if trust_forwarded {
+        &["host", "x-forwarded-host"]
+    } else {
+        &["host"]
+    };
+    let mut candidates = Vec::new();
+    for name in host_headers {
+        if let Some(h) = headers
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(normalize_studio_lookup_host)
+        {
+            if !candidates.contains(&h) {
+                candidates.push(h);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    let tenants_dir = &state.bff_state.tenants_dir;
+    let mem_entries: Vec<(String, serde_json::Value, Option<String>)> = {
+        let mem = state.bff_state.mem.lock();
+        mem.project_runtime_materials
+            .iter()
+            .map(|(pref, rec)| (pref.clone(), rec.config.clone(), rec.api_url.clone()))
+            .collect()
+    };
+
+    for host in &candidates {
+        let mut matched: Option<String> = None;
+        let mut checked = std::collections::BTreeSet::new();
+        for (pref, cfg, api_url) in &mem_entries {
+            checked.insert(pref.clone());
+            let env = supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, pref).ok();
+            let configured =
+                configured_hosts_from_json_and_env(cfg, api_url.as_deref(), env.as_ref());
+            if configured.iter().any(|c| c == host) {
+                if matched.as_deref().is_some_and(|m| m != pref) {
+                    return Err("AMBIGUOUS_PROJECT_HOST");
+                }
+                matched = Some(pref.clone());
+            }
+        }
+        if matched.is_none() && tenants_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(tenants_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("env") {
+                        continue;
+                    }
+                    let Some(pref) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if checked.contains(pref)
+                        || !supacloud_contracts::is_operational_project_ref(pref)
+                    {
+                        continue;
+                    }
+                    if let Ok(env) =
+                        supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, pref)
+                    {
+                        let configured = configured_hosts_from_json_and_env(
+                            &serde_json::Value::Null,
+                            None,
+                            Some(&env),
+                        );
+                        if configured.iter().any(|c| c == host) {
+                            if matched.as_deref().is_some_and(|m| m != pref) {
+                                return Err("AMBIGUOUS_PROJECT_HOST");
+                            }
+                            matched = Some(pref.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if matched.is_some() {
+            return Ok(matched);
+        }
+    }
+
+    for host in &candidates {
+        if let Some(pref) = supacloud_contracts::project_ref_from_api_host(host) {
+            return Ok(Some(pref));
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_realtime_explicit_project_ref(
+    state: &StudioHostState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    trust_forwarded: bool,
+) -> Result<Option<String>, &'static str> {
+    if trust_forwarded {
         if let Some(val) = headers
-            .get(name)
+            .get("x-supacloud-project-ref")
             .and_then(|v| v.to_str().ok())
             .map(|s| s.split(',').next().unwrap_or(s).trim())
             .filter(|s| !s.is_empty() && !s.starts_with('_'))
         {
-            return Some(val.to_owned());
+            return Ok(Some(val.to_owned()));
         }
     }
     if let Some(q) = uri.query() {
         for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
             if k == "ref" && !v.trim().is_empty() {
-                return Some(v.trim().to_owned());
+                return Ok(Some(v.trim().to_owned()));
             }
         }
     }
@@ -508,31 +696,12 @@ fn resolve_realtime_explicit_project_ref(headers: &HeaderMap, uri: &Uri) -> Opti
         if let Some(rest) = path.strip_prefix(prefix) {
             if let Some((tenant_seg, _)) = rest.split_once('/') {
                 if supacloud_contracts::is_operational_project_ref(tenant_seg) {
-                    return Some(tenant_seg.to_owned());
+                    return Ok(Some(tenant_seg.to_owned()));
                 }
             }
         }
     }
-    if let Some(host) = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(axum::http::header::HOST))
-        .and_then(|v| v.to_str().ok())
-    {
-        let first_host = host.split(',').next().unwrap_or(host).trim();
-        let hostname = first_host
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
-            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
-            .trim();
-        if hostname.parse::<std::net::IpAddr>().is_err() {
-            if let Some((sub, _)) = hostname.split_once('.') {
-                if supacloud_contracts::is_operational_project_ref(sub) {
-                    return Some(sub.to_owned());
-                }
-            }
-        }
-    }
-    None
+    resolve_studio_project_ref_by_host(state, headers, trust_forwarded)
 }
 
 fn translate_opaque_realtime_key(
@@ -662,6 +831,7 @@ pub async fn get_realtime_v1_bridge(
     State(state): State<Arc<StudioHostState>>,
     uri: Uri,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(upgrade) = ws else {
@@ -687,7 +857,25 @@ pub async fn get_realtime_v1_bridge(
     };
 
     let tenants_dir = &state.bff_state.tenants_dir;
-    let explicit_ref = resolve_realtime_explicit_project_ref(&headers, &uri);
+    let peer_addr = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let trusted_proxy =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
+    let explicit_ref =
+        match resolve_realtime_explicit_project_ref(&state, &headers, &uri, trusted_proxy) {
+            Ok(found) => found,
+            Err(_) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": "AMBIGUOUS_TENANT_HOST",
+                        "message": "Ambiguous custom domain configuration",
+                    })),
+                )
+                    .into_response();
+            }
+        };
     let key_owner = resolve_realtime_api_key_owner(tenants_dir, &candidate_key);
 
     if let (Some(ref exp), Some(ref owner)) = (&explicit_ref, &key_owner) {
@@ -922,7 +1110,30 @@ pub async fn proxy_realtime_v1_api(
         .trim_start_matches('/');
 
     let tenants_dir = &state.bff_state.tenants_dir;
-    let explicit_ref = resolve_realtime_explicit_project_ref(&parts.headers, &parts.uri);
+    let peer_addr = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let trusted_proxy =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
+    let explicit_ref = match resolve_realtime_explicit_project_ref(
+        &state,
+        &parts.headers,
+        &parts.uri,
+        trusted_proxy,
+    ) {
+        Ok(found) => found,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "AMBIGUOUS_TENANT_HOST",
+                    "message": "Ambiguous custom domain configuration",
+                })),
+            )
+                .into_response();
+        }
+    };
     let candidate_key = extract_realtime_candidate_apikey(&parts.headers, parts.uri.query());
     let key_owner = candidate_key
         .as_deref()

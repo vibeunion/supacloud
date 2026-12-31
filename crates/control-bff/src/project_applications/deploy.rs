@@ -347,6 +347,17 @@ async fn execute_declarative_cutover(
                 next_cfg_obj.insert(key.to_owned(), Value::Array(kept));
             }
         }
+        for single_key in ["custom_hostname", "api_domain"] {
+            if let Some(dom) = next_cfg_obj.get(single_key).and_then(Value::as_str) {
+                let norm = dom.trim().to_ascii_lowercase();
+                if strip_set.contains(norm.as_str()) {
+                    if !stripped_domains_out.contains(&norm) {
+                        stripped_domains_out.push(norm);
+                    }
+                    next_cfg_obj.insert(single_key.to_owned(), Value::Null);
+                }
+            }
+        }
     }
 
     let mut upserted_route_ids: Vec<String> = Vec::new();
@@ -494,6 +505,14 @@ async fn execute_declarative_cutover(
 
     match reconcile_outcome {
         Ok(rec) => {
+            if !stripped_domains_out.is_empty() {
+                crate::runtime_material::sync_project_domains_to_dataplane(
+                    state,
+                    project_ref,
+                    &next_config,
+                )
+                .await;
+            }
             let gw_hash = rec
                 .get("config_hash")
                 .and_then(Value::as_str)
@@ -540,6 +559,14 @@ async fn execute_declarative_cutover(
                 .await;
             }
             let _ = gateway_reconcile(state, project_ref).await;
+            if !stripped_domains_out.is_empty() {
+                crate::runtime_material::sync_project_domains_to_dataplane(
+                    state,
+                    project_ref,
+                    &original_config,
+                )
+                .await;
+            }
             Err((
                 StatusCode::BAD_GATEWAY,
                 "APPLICATION_CUTOVER_GATEWAY_FAILED",

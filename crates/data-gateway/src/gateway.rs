@@ -46,6 +46,37 @@ pub enum DataGatewayError {
 struct IndexedSnapshot {
     raw: Arc<DataPlaneSnapshot>,
     tenants: HashMap<String, Arc<TenantDataPlaneProjection>>,
+    host_to_tenant: HashMap<String, Option<Arc<TenantDataPlaneProjection>>>,
+}
+
+pub(crate) fn normalize_lookup_hostname(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let hostname = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if hostname.is_empty()
+        || hostname == "localhost"
+        || hostname.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    Some(hostname)
 }
 
 fn overlay_tenant_env_opaque_keys(
@@ -117,18 +148,55 @@ fn overlay_tenant_env_opaque_keys(
             });
         }
     }
+
+    for env_key in [
+        "SUPABASE_URL",
+        "SUPACLOUD_PROJECT_API_HOST",
+        "API_EXTERNAL_URL",
+        "SUPABASE_PUBLIC_URL",
+        "SUPACLOUD_API_DOMAINS",
+    ] {
+        if let Some(raw_val) = env.get(env_key) {
+            for item in raw_val.split(',') {
+                if let Some(host) = normalize_lookup_hostname(item) {
+                    if !projection.api_hosts.contains(&host) {
+                        projection.api_hosts.push(host);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl IndexedSnapshot {
     fn from_snapshot(mut snap: DataPlaneSnapshot, tenants_dir: Option<&std::path::Path>) -> Self {
         let mut tenants = HashMap::with_capacity(snap.tenants.len());
+        let mut host_to_tenant: HashMap<String, Option<Arc<TenantDataPlaneProjection>>> =
+            HashMap::new();
         for (project_ref, projection) in &mut snap.tenants {
             overlay_tenant_env_opaque_keys(tenants_dir, projection);
-            tenants.insert(project_ref.clone(), Arc::new(projection.clone()));
+            let arc_proj = Arc::new(projection.clone());
+            for raw_host in &arc_proj.api_hosts {
+                if let Some(host) = normalize_lookup_hostname(raw_host) {
+                    match host_to_tenant.get(&host) {
+                        None => {
+                            host_to_tenant.insert(host, Some(Arc::clone(&arc_proj)));
+                        }
+                        Some(Some(existing)) if existing.project_ref == *project_ref => {}
+                        Some(_) => {
+                            // Keep ambiguous hosts indexed so lookups fail closed instead of
+                            // falling through to project-ref subdomain matching.
+                            host_to_tenant.insert(host, None);
+                        }
+                    }
+                }
+            }
+            tenants.insert(project_ref.clone(), arc_proj);
         }
         Self {
             raw: Arc::new(snap),
             tenants,
+            host_to_tenant,
         }
     }
 }
@@ -181,7 +249,6 @@ impl SnapshotRegistry {
     pub fn local_region(&self) -> Option<String> {
         self.local_region.read().clone()
     }
-
     pub fn record_primary_write(&self, project_ref: &str, now_ms: u64) {
         self.primary_write_ms.insert(project_ref.to_owned(), now_ms);
     }
@@ -242,6 +309,49 @@ impl SnapshotRegistry {
             self.tenants_dir.as_deref(),
         )));
         Ok(gen)
+    }
+
+    pub fn resolve_active_tenant_by_host(
+        &self,
+        raw_host: &str,
+    ) -> Result<Option<Arc<TenantDataPlaneProjection>>, DataGatewayError> {
+        let Some(hostname) = normalize_lookup_hostname(raw_host) else {
+            return Ok(None);
+        };
+        let guard = self.active.load();
+        if guard.raw.global_maintenance_quiesced {
+            return Err(DataGatewayError::MaintenanceQuiesced);
+        }
+        if let Some(entry) = guard.host_to_tenant.get(&hostname) {
+            return match entry {
+                Some(tenant) => match tenant.status {
+                    TenantServingStatus::Active => Ok(Some(Arc::clone(tenant))),
+                    TenantServingStatus::MaintenanceQuiesced => {
+                        Err(DataGatewayError::MaintenanceQuiesced)
+                    }
+                    TenantServingStatus::Paused => Err(DataGatewayError::TenantUnavailable(
+                        tenant.project_ref.clone(),
+                    )),
+                },
+                None => Err(DataGatewayError::TenantUnavailable(
+                    "ambiguous project host".to_owned(),
+                )),
+            };
+        }
+        if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&hostname) {
+            if let Some(tenant) = guard.tenants.get(&subdomain) {
+                return match tenant.status {
+                    TenantServingStatus::Active => Ok(Some(Arc::clone(tenant))),
+                    TenantServingStatus::MaintenanceQuiesced => {
+                        Err(DataGatewayError::MaintenanceQuiesced)
+                    }
+                    TenantServingStatus::Paused => Err(DataGatewayError::TenantUnavailable(
+                        tenant.project_ref.clone(),
+                    )),
+                };
+            }
+        }
+        Ok(None)
     }
 
     pub fn resolve_active_tenant(
@@ -1161,9 +1271,121 @@ mod tests {
                 active_function_release_id: None,
                 active_frontend_release_id: None,
                 ai_gateway_config: config,
+                api_hosts: Vec::new(),
             },
         );
         DataPlaneSnapshot::unsigned(1, "2026-12-22T00:00:00.000Z", false, tenants)
+    }
+
+    fn host_resolution_tenant(
+        project_ref: &str,
+        status: TenantServingStatus,
+        api_hosts: Vec<String>,
+    ) -> TenantDataPlaneProjection {
+        TenantDataPlaneProjection {
+            project_ref: project_ref.to_owned(),
+            status,
+            postrust_port: 3101,
+            rate_limit_rps: 200,
+            storage_max_object_bytes: 1_073_741_824,
+            opaque_keys: Vec::new(),
+            jwks_public_keys: Vec::new(),
+            background_routes: BTreeMap::new(),
+            active_function_release_id: None,
+            active_frontend_release_id: None,
+            ai_gateway_config: None,
+            api_hosts,
+        }
+    }
+
+    #[test]
+    fn host_resolution_indexes_snapshot_api_hosts_and_tenant_env_domains() {
+        let dir = TempDir::new().expect("tempdir");
+        let env_project = "dglewlzugrtygzysqrce";
+        std::fs::write(
+            dir.path().join(format!("{env_project}.env")),
+            "SUPABASE_URL=\"https://SAPI.Seagoo.Top/\"\n",
+        )
+        .unwrap();
+        let mut tenants = BTreeMap::new();
+        tenants.insert(
+            env_project.to_owned(),
+            host_resolution_tenant(env_project, TenantServingStatus::Active, Vec::new()),
+        );
+        tenants.insert(
+            "abcdefghijklmnopqrst".to_owned(),
+            host_resolution_tenant(
+                "abcdefghijklmnopqrst",
+                TenantServingStatus::Active,
+                vec!["api.example.top".to_owned()],
+            ),
+        );
+        let snap = DataPlaneSnapshot::unsigned(1, "2026-12-22T00:00:00.000Z", false, tenants);
+        let key = b"snapshot-custom-host-signing-key".to_vec();
+        let registry = SnapshotRegistry::new(SnapshotFileStore::new(dir.path()), key, snap)
+            .with_tenants_dir(dir.path().to_path_buf());
+
+        assert_eq!(
+            registry
+                .resolve_active_tenant_by_host("sapi.seagoo.top:443")
+                .expect("host lookup")
+                .expect("env custom domain tenant")
+                .project_ref,
+            env_project
+        );
+        assert_eq!(
+            registry
+                .resolve_active_tenant_by_host("API.Example.Top")
+                .expect("host lookup")
+                .expect("snapshot api host tenant")
+                .project_ref,
+            "abcdefghijklmnopqrst"
+        );
+    }
+
+    #[test]
+    fn host_resolution_fails_closed_for_ambiguous_and_paused_hosts() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut tenants = BTreeMap::new();
+        tenants.insert(
+            "dglewlzugrtygzysqrce".to_owned(),
+            host_resolution_tenant(
+                "dglewlzugrtygzysqrce",
+                TenantServingStatus::Active,
+                vec!["sapi.seagoo.top".to_owned()],
+            ),
+        );
+        tenants.insert(
+            "abcdefghijklmnopqrst".to_owned(),
+            host_resolution_tenant(
+                "abcdefghijklmnopqrst",
+                TenantServingStatus::Active,
+                vec!["sapi.seagoo.top".to_owned()],
+            ),
+        );
+        tenants.insert(
+            "zyxwvutsrqponmlkjihg".to_owned(),
+            host_resolution_tenant(
+                "zyxwvutsrqponmlkjihg",
+                TenantServingStatus::Paused,
+                vec!["paused.example.top".to_owned()],
+            ),
+        );
+        let snap = DataPlaneSnapshot::unsigned(1, "2026-12-22T00:00:00.000Z", false, tenants);
+        let registry = SnapshotRegistry::new(
+            SnapshotFileStore::new(dir.path()),
+            b"snapshot-custom-host-signing-key".to_vec(),
+            snap,
+        );
+
+        assert!(matches!(
+            registry.resolve_active_tenant_by_host("sapi.seagoo.top"),
+            Err(DataGatewayError::TenantUnavailable(_))
+        ));
+        assert!(matches!(
+            registry.resolve_active_tenant_by_host("paused.example.top"),
+            Err(DataGatewayError::TenantUnavailable(_))
+        ));
     }
 
     #[test]
