@@ -1,5 +1,5 @@
 {
-  "packages/web-console": "0.79.0",
+  "packages/web-console": "0.80.0",
   "packages/edge-runtime": "0.56.0",
   "packages/query": "0.13.0",
   "packages/supacloud-js": "0.59.0",

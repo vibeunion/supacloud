@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.80.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.79.0...web-console-v0.80.0) (2026-12-31)
+
+
+### Features
+
+* **cluster:** Wave 17 PG19 fenced singleton leases, Realtime/SSR multi-upstream & JIT singleflight wake ([#3687](https://github.com/vibeunion/supacloud/issues/3687)) ([42968a1](https://github.com/vibeunion/supacloud/commit/42968a1f5a73073881a1fe6fe3ae9afea7a7f1fe))
+
 ## [0.79.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.78.0...web-console-v0.79.0) (2026-12-31)
 
 
