@@ -36,7 +36,7 @@ export interface ZModelOptimisticLockDirective {
 }
 
 export interface ZModelRealtimeDirective {
-  readonly mode?: "true" | "full" | "postgres_changes";
+  readonly mode?: "true" | "full" | "invalidation" | "shapes";
   readonly replicaIdentityFull: boolean;
   readonly channels: readonly string[];
 }
@@ -1076,7 +1076,8 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
     let realtimeMode = metas.get("supacloud:realtime")?.[0]?.trim().toLowerCase() as
       | "true"
       | "full"
-      | "postgres_changes"
+      | "invalidation"
+      | "shapes"
       | undefined;
     let replicaIdentityFull =
       realtimeMode === "full"
@@ -1296,7 +1297,7 @@ export function parseZModelIr(zmodelSource: string): ZModelDocumentIR {
       if (attr.name === "realtime") {
         const modeRaw = parsed.named.get("mode") ?? parsed.positional[0];
         const modeLit = modeRaw ? (parseZModelStringLiteral(modeRaw) ?? modeRaw.trim()).toLowerCase() : "true";
-        if (modeLit === "true" || modeLit === "full" || modeLit === "postgres_changes") {
+        if (modeLit === "true" || modeLit === "full" || modeLit === "invalidation" || modeLit === "shapes") {
           realtimeMode = modeLit;
           if (modeLit === "full") replicaIdentityFull = true;
           pushMeta("supacloud:realtime", modeLit);

@@ -1,17 +1,17 @@
-//! End-to-end integration tests for the automatic Postgres CDC (`wal2json` v2)
-//! -> `ShapeStreamHub` single-slot dual-consumer bridge.
+//! End-to-end integration tests for the automatic Postgres CDC (`pgoutput` v1)
+//! -> `ShapeStreamHub` & `table_invalidated` Broadcast single-slot dual-consumer bridge.
 //!
 //! Covers:
-//! 1. Live PGv3 TCP wire-protocol single-slot dual-consumer (`DUAL_LIST_CHANGES_SQL`)
+//! 1. Live PGv3 TCP wire-protocol `replication=database` `CopyBoth` `pgoutput` v1 stream
 //!    simultaneously delivering `INSERT` / `UPDATE` / out-of-filter synthetic `DELETE` /
-//!    `REPLICA IDENTITY DEFAULT` `DELETE` to BOTH Phoenix `postgres_changes` WebSocket
-//!    subscribers and `/realtime/v1/shapes/{tenant}/{shape}` local-first Shape WebSocket
-//!    + HTTP `/pull` consumers with **zero** `/ingest` calls.
-//! 2. Scale-to-Zero standby preservation (`DISCARD_SLOT_SQL` never discards WAL when a
-//!    tenant has registered shapes, `sync_if_ready` wakes & drains offline WAL on HTTP
-//!    `/pull`, and cold-start gateway restart reconstructs `known_keys` for `DELETE`
-//!    isolation).
-//! 3. Full black-box `PostgreSQL + wal2json + pinned 2.150.0 schema` cluster fixture
+//!    `REPLICA IDENTITY DEFAULT` `DELETE` to BOTH Phoenix `realtime:invalidation:{schema}:{table}`
+//!    Broadcast subscribers (row-free `table_invalidated` ticks with `lsn`) and
+//!    `/realtime/v1/shapes/{tenant}/{shape}` local-first Shape WebSocket + HTTP `/pull`
+//!    consumers with **zero** `/ingest` calls and **zero** idle SQL polling.
+//! 2. Scale-to-Zero standby preservation (`sync_if_ready` wakes & drains offline WAL via
+//!    `pgoutput` on HTTP `/pull`, and cold-start gateway restart reconstructs `known_keys`
+//!    for `DELETE` isolation).
+//! 3. Full black-box `PostgreSQL (built-in pgoutput) + pinned 2.150.0 schema` cluster fixture
 //!    (auto-discovered via `POSTGRES_BIN` / `pg_config`, matching `tests/cdc.rs`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,11 +21,11 @@ use hmac::{Hmac, Mac};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::Sha256;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpListener as StdTcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_realtime_gateway::{
@@ -35,22 +35,18 @@ use supacloud_realtime_gateway::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
 const CONTROL_TOKEN: &str = "cdc-shape-bridge-control-token";
 const TENANT_SECRET: &str = "cdc-shape-bridge-jwt-secret-at-least-32-chars";
 
 const OID_BOOL: i32 = 16;
-const OID_NAME: i32 = 19;
-const OID_INT8: i32 = 20;
-const OID_INT2: i32 = 21;
 const OID_INT4: i32 = 23;
 const OID_TEXT: i32 = 25;
-const OID_FLOAT8: i32 = 701;
-const OID_BOOL_ARRAY: i32 = 1000;
-const OID_TEXT_ARRAY: i32 = 1009;
-const OID_UUID: i32 = 2950;
 const OID_JSONB: i32 = 3802;
+
+const PG_EPOCH_OFFSET_MICROS: i64 = 946_684_800_000_000;
 
 fn hs256_jwt(role: &str, sub: &str) -> String {
     let exp = SystemTime::now()
@@ -69,85 +65,262 @@ fn hs256_jwt(role: &str, sub: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Embedded PGv3 Wire-Protocol Replication Slot Server
+// Embedded PGv3 Wire-Protocol `pgoutput` Replication Server
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct QueuedSlotWal {
-    raw_wal: Value,
-    applied_rls_wal: Option<Value>,
+enum MockTaskOp {
+    Insert {
+        id: i32,
+        title: &'static str,
+        meta: &'static str,
+        org_id: &'static str,
+        secret: Option<&'static str>,
+    },
+    Update {
+        id: i32,
+        title: &'static str,
+        meta: Option<&'static str>,
+        org_id: &'static str,
+        secret: Option<&'static str>,
+    },
+    Delete {
+        id: i32,
+    },
 }
 
 struct MockPgState {
-    wal_queue: Mutex<VecDeque<QueuedSlotWal>>,
-    subscription_ids: Mutex<Vec<String>>,
+    wal_queue: Mutex<VecDeque<MockTaskOp>>,
+    wal_notify: Notify,
+    current_lsn: AtomicU64,
+    replication_sync_calls: AtomicUsize,
+    sql_poll_calls: AtomicUsize,
     has_persisted_shapes: AtomicBool,
-    dual_poll_calls: AtomicUsize,
-    single_poll_calls: AtomicUsize,
-    discard_calls: AtomicUsize,
     active_connections: AtomicUsize,
+    legacy_slot_lookups: AtomicUsize,
 }
 
 impl MockPgState {
     fn new(has_persisted_shapes: bool) -> Arc<Self> {
         Arc::new(Self {
             wal_queue: Mutex::new(VecDeque::new()),
-            subscription_ids: Mutex::new(Vec::new()),
+            wal_notify: Notify::new(),
+            current_lsn: AtomicU64::new(0x1000),
+            replication_sync_calls: AtomicUsize::new(0),
+            sql_poll_calls: AtomicUsize::new(0),
             has_persisted_shapes: AtomicBool::new(has_persisted_shapes),
-            dual_poll_calls: AtomicUsize::new(0),
-            single_poll_calls: AtomicUsize::new(0),
-            discard_calls: AtomicUsize::new(0),
             active_connections: AtomicUsize::new(0),
+            legacy_slot_lookups: AtomicUsize::new(0),
         })
     }
 
-    fn push_wal(&self, raw_wal: Value, applied_rls_wal: Option<Value>) {
-        self.wal_queue.lock().push_back(QueuedSlotWal {
-            raw_wal,
-            applied_rls_wal,
-        });
+    fn push_op(&self, op: MockTaskOp) {
+        self.wal_queue.lock().push_back(op);
+        self.wal_notify.notify_waiters();
     }
+}
+
+fn fmt_lsn(lsn: u64) -> String {
+    format!("{:X}/{:X}", lsn >> 32, lsn & 0xFFFF_FFFF)
+}
+
+fn now_pg_micros() -> i64 {
+    let us = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_micros()).ok())
+        .unwrap_or(0);
+    us.saturating_sub(PG_EPOCH_OFFSET_MICROS)
+}
+
+fn push_cstr(buf: &mut Vec<u8>, s: &str) {
+    buf.extend_from_slice(s.as_bytes());
+    buf.push(0);
+}
+
+fn encode_tuple_text(cells: &[Option<&str>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(cells.len() as u16).to_be_bytes());
+    for cell in cells {
+        match cell {
+            None => out.push(b'n'),
+            Some(text) => {
+                out.push(b't');
+                out.extend_from_slice(&(text.len() as u32).to_be_bytes());
+                out.extend_from_slice(text.as_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn encode_xlog_data(lsn: u64, pg_us: i64, pgoutput_msg: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(25 + pgoutput_msg.len());
+    payload.push(b'w');
+    payload.extend_from_slice(&lsn.to_be_bytes());
+    payload.extend_from_slice(&lsn.to_be_bytes());
+    payload.extend_from_slice(&pg_us.to_be_bytes());
+    payload.extend_from_slice(pgoutput_msg);
+    pg_msg(b'd', &payload)
+}
+
+fn encode_keepalive(wal_end: u64, pg_us: i64, reply_requested: bool) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(18);
+    payload.push(b'k');
+    payload.extend_from_slice(&wal_end.to_be_bytes());
+    payload.extend_from_slice(&pg_us.to_be_bytes());
+    payload.push(u8::from(reply_requested));
+    pg_msg(b'd', &payload)
+}
+
+fn encode_tasks_relation(rel_id: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'R');
+    out.extend_from_slice(&rel_id.to_be_bytes());
+    push_cstr(&mut out, "public");
+    push_cstr(&mut out, "tasks");
+    out.push(b'd'); // REPLICA IDENTITY DEFAULT
+    let cols: &[(&str, u32, u8)] = &[
+        ("id", OID_INT4 as u32, 1),
+        ("title", OID_TEXT as u32, 0),
+        ("meta", OID_JSONB as u32, 0),
+        ("org_id", OID_TEXT as u32, 0),
+        ("secret", OID_TEXT as u32, 0),
+    ];
+    out.extend_from_slice(&(cols.len() as u16).to_be_bytes());
+    for (name, oid, flags) in cols {
+        out.push(*flags);
+        push_cstr(&mut out, name);
+        out.extend_from_slice(&oid.to_be_bytes());
+        out.extend_from_slice(&(-1_i32).to_be_bytes());
+    }
+    out
+}
+
+fn encode_task_tx_frames(
+    op: &MockTaskOp,
+    lsn: u64,
+    xid: u32,
+    sent_relations: &mut HashSet<u32>,
+) -> Vec<u8> {
+    const TASKS_REL_ID: u32 = 16_384;
+    let pg_us = now_pg_micros();
+    let mut out = Vec::new();
+
+    let mut begin = Vec::with_capacity(21);
+    begin.push(b'B');
+    begin.extend_from_slice(&lsn.to_be_bytes());
+    begin.extend_from_slice(&pg_us.to_be_bytes());
+    begin.extend_from_slice(&xid.to_be_bytes());
+    out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &begin));
+
+    if sent_relations.insert(TASKS_REL_ID) {
+        let rel = encode_tasks_relation(TASKS_REL_ID);
+        out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &rel));
+    }
+
+    match op {
+        MockTaskOp::Insert {
+            id,
+            title,
+            meta,
+            org_id,
+            secret,
+        } => {
+            let id_str = id.to_string();
+            let mut ins = Vec::new();
+            ins.push(b'I');
+            ins.extend_from_slice(&TASKS_REL_ID.to_be_bytes());
+            ins.push(b'N');
+            ins.extend_from_slice(&encode_tuple_text(&[
+                Some(id_str.as_str()),
+                Some(title),
+                Some(meta),
+                Some(org_id),
+                *secret,
+            ]));
+            out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &ins));
+        }
+        MockTaskOp::Update {
+            id,
+            title,
+            meta,
+            org_id,
+            secret,
+        } => {
+            let id_str = id.to_string();
+            let mut upd = Vec::new();
+            upd.push(b'U');
+            upd.extend_from_slice(&TASKS_REL_ID.to_be_bytes());
+            upd.push(b'K');
+            upd.extend_from_slice(&encode_tuple_text(&[
+                Some(id_str.as_str()),
+                None,
+                None,
+                None,
+                None,
+            ]));
+            upd.push(b'N');
+            upd.extend_from_slice(&encode_tuple_text(&[
+                Some(id_str.as_str()),
+                Some(title),
+                *meta,
+                Some(org_id),
+                *secret,
+            ]));
+            out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &upd));
+        }
+        MockTaskOp::Delete { id } => {
+            let id_str = id.to_string();
+            let mut del = Vec::new();
+            del.push(b'D');
+            del.extend_from_slice(&TASKS_REL_ID.to_be_bytes());
+            del.push(b'K');
+            del.extend_from_slice(&encode_tuple_text(&[
+                Some(id_str.as_str()),
+                None,
+                None,
+                None,
+                None,
+            ]));
+            out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &del));
+        }
+    }
+
+    let mut commit = Vec::with_capacity(26);
+    commit.push(b'C');
+    commit.push(0); // flags
+    commit.extend_from_slice(&lsn.to_be_bytes()); // commit_lsn
+    commit.extend_from_slice(&lsn.to_be_bytes()); // end_lsn
+    commit.extend_from_slice(&pg_us.to_be_bytes());
+    out.extend_from_slice(&encode_xlog_data(lsn, pg_us, &commit));
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SqlKind {
-    SlotLookup,
-    HasApplyRls,
-    BroadcastCursor,
-    BroadcastPoll,
+    PgOutputSlotLookup,
+    LegacyWal2JsonSlotLookup,
+    DropSlot,
+    CreatePgOutputSlot,
+    LegacyListChangesPoll,
     HasPersistedShapes,
-    LoadPublication,
-    SingleListChanges,
-    DualListChanges,
-    DiscardSlot,
-    InsertSubscription,
-    DeleteSubscription,
     OtherExec,
 }
 
 fn classify_sql(sql: &str) -> SqlKind {
-    if sql.contains("FROM pg_replication_slots") {
-        SqlKind::SlotLookup
-    } else if sql.contains("to_regprocedure('realtime.apply_rls") {
-        SqlKind::HasApplyRls
-    } else if sql.contains("00000000-0000-0000-0000-000000000000") {
-        SqlKind::BroadcastCursor
-    } else if sql.contains("FROM realtime.messages") {
-        SqlKind::BroadcastPoll
+    if sql.contains("FROM pg_replication_slots") && sql.contains("plugin = 'pgoutput'") {
+        SqlKind::PgOutputSlotLookup
+    } else if sql.contains("FROM pg_replication_slots") && sql.contains("plugin = 'wal2json'") {
+        SqlKind::LegacyWal2JsonSlotLookup
+    } else if sql.contains("pg_drop_replication_slot") {
+        SqlKind::DropSlot
+    } else if sql.contains("pg_create_logical_replication_slot") {
+        SqlKind::CreatePgOutputSlot
+    } else if sql.contains("realtime.list_changes") || sql.contains("FROM realtime.messages") {
+        SqlKind::LegacyListChangesPoll
     } else if sql.contains("SELECT EXISTS (SELECT 1 FROM realtime.shape_streams)") {
         SqlKind::HasPersistedShapes
-    } else if sql.contains("FROM pg_publication p WHERE") {
-        SqlKind::LoadPublication
-    } else if sql.contains("SELECT row_kind, wal, subscription_ids, errors") {
-        SqlKind::DualListChanges
-    } else if sql.contains("FROM realtime.list_changes") {
-        SqlKind::SingleListChanges
-    } else if sql.contains("SELECT count(*) FROM pg_logical_slot_get_changes") {
-        SqlKind::DiscardSlot
-    } else if sql.contains("INSERT INTO realtime.subscription") {
-        SqlKind::InsertSubscription
-    } else if sql.contains("DELETE FROM realtime.subscription") {
-        SqlKind::DeleteSubscription
     } else {
         SqlKind::OtherExec
     }
@@ -155,61 +328,24 @@ fn classify_sql(sql: &str) -> SqlKind {
 
 fn param_oids_for(kind: SqlKind) -> Vec<i32> {
     match kind {
-        SqlKind::SlotLookup | SqlKind::LoadPublication => vec![OID_TEXT],
-        SqlKind::HasApplyRls | SqlKind::BroadcastCursor | SqlKind::HasPersistedShapes => vec![],
-        SqlKind::BroadcastPoll => vec![OID_FLOAT8, OID_UUID, OID_INT8],
-        SqlKind::SingleListChanges => vec![OID_NAME, OID_NAME, OID_INT4, OID_INT4],
-        SqlKind::DualListChanges => vec![OID_NAME, OID_NAME, OID_INT4, OID_INT4, OID_TEXT_ARRAY],
-        SqlKind::DiscardSlot => vec![OID_TEXT, OID_INT4],
-        SqlKind::InsertSubscription => vec![
-            OID_TEXT,
-            OID_TEXT,
-            OID_TEXT,
-            OID_TEXT,
-            OID_JSONB,
-            OID_TEXT_ARRAY,
-            OID_TEXT_ARRAY,
-            OID_TEXT_ARRAY,
-            OID_BOOL_ARRAY,
-            OID_TEXT,
-            OID_TEXT_ARRAY,
-        ],
-        SqlKind::DeleteSubscription => vec![OID_TEXT_ARRAY],
-        SqlKind::OtherExec => vec![],
+        SqlKind::PgOutputSlotLookup
+        | SqlKind::LegacyWal2JsonSlotLookup
+        | SqlKind::DropSlot
+        | SqlKind::CreatePgOutputSlot => vec![OID_TEXT],
+        SqlKind::HasPersistedShapes | SqlKind::LegacyListChangesPoll | SqlKind::OtherExec => vec![],
     }
 }
 
 fn result_cols_for(kind: SqlKind) -> Vec<(&'static str, i32)> {
     match kind {
-        SqlKind::SlotLookup => vec![("slot_name", OID_TEXT)],
-        SqlKind::HasApplyRls | SqlKind::HasPersistedShapes => vec![("ok", OID_BOOL)],
-        SqlKind::BroadcastCursor => vec![("ts", OID_FLOAT8), ("id", OID_UUID)],
-        SqlKind::BroadcastPoll => vec![
-            ("id", OID_UUID),
-            ("topic", OID_TEXT),
-            ("event", OID_TEXT),
-            ("payload", OID_TEXT),
-            ("ts", OID_FLOAT8),
-        ],
-        SqlKind::LoadPublication => vec![
-            ("pubinsert", OID_BOOL),
-            ("pubupdate", OID_BOOL),
-            ("pubdelete", OID_BOOL),
-            ("tables", OID_TEXT),
-        ],
-        SqlKind::SingleListChanges => vec![
-            ("wal", OID_JSONB),
-            ("subscription_ids", OID_TEXT_ARRAY),
-            ("errors", OID_TEXT_ARRAY),
-        ],
-        SqlKind::DualListChanges => vec![
-            ("row_kind", OID_INT2),
-            ("wal", OID_JSONB),
-            ("subscription_ids", OID_TEXT_ARRAY),
-            ("errors", OID_TEXT_ARRAY),
-        ],
-        SqlKind::DiscardSlot => vec![("count", OID_INT8)],
-        SqlKind::InsertSubscription | SqlKind::DeleteSubscription | SqlKind::OtherExec => vec![],
+        SqlKind::PgOutputSlotLookup | SqlKind::LegacyWal2JsonSlotLookup => {
+            vec![("slot_name", OID_TEXT)]
+        }
+        SqlKind::HasPersistedShapes => vec![("ok", OID_BOOL)],
+        SqlKind::DropSlot
+        | SqlKind::CreatePgOutputSlot
+        | SqlKind::LegacyListChangesPoll
+        | SqlKind::OtherExec => vec![],
     }
 }
 
@@ -285,13 +421,7 @@ fn pg_row_desc(cols: &[(&str, i32)], fmt_codes: &[i16]) -> Vec<u8> {
 
 enum PgCell {
     Bool(bool),
-    Int2(i16),
-    Int8(i64),
-    Float8(f64),
-    UuidNil,
     Text(String),
-    Jsonb(Value),
-    TextArray(Vec<String>),
 }
 
 fn encode_data_row(cells: &[PgCell], result_formats: &[i16]) -> Vec<u8> {
@@ -306,51 +436,12 @@ fn encode_data_row(cells: &[PgCell], result_formats: &[i16]) -> Vec<u8> {
         let bytes: Vec<u8> = if fmt == 1 {
             match cell {
                 PgCell::Bool(v) => vec![u8::from(*v)],
-                PgCell::Int2(v) => v.to_be_bytes().to_vec(),
-                PgCell::Int8(v) => v.to_be_bytes().to_vec(),
-                PgCell::Float8(v) => v.to_be_bytes().to_vec(),
-                PgCell::UuidNil => vec![0_u8; 16],
                 PgCell::Text(s) => s.as_bytes().to_vec(),
-                PgCell::Jsonb(val) => {
-                    let s = serde_json::to_vec(val).unwrap();
-                    let mut b = Vec::with_capacity(1 + s.len());
-                    b.push(1_u8);
-                    b.extend_from_slice(&s);
-                    b
-                }
-                PgCell::TextArray(items) => {
-                    if items.is_empty() {
-                        let mut b = Vec::with_capacity(12);
-                        b.extend_from_slice(&0_i32.to_be_bytes()); // ndim = 0
-                        b.extend_from_slice(&0_i32.to_be_bytes()); // has_null = 0
-                        b.extend_from_slice(&OID_TEXT.to_be_bytes());
-                        b
-                    } else {
-                        let mut b = Vec::new();
-                        b.extend_from_slice(&1_i32.to_be_bytes()); // ndim = 1
-                        b.extend_from_slice(&0_i32.to_be_bytes()); // has_null = 0
-                        b.extend_from_slice(&OID_TEXT.to_be_bytes());
-                        b.extend_from_slice(&(items.len() as i32).to_be_bytes());
-                        b.extend_from_slice(&1_i32.to_be_bytes()); // lower_bound = 1
-                        for item in items {
-                            let raw = item.as_bytes();
-                            b.extend_from_slice(&(raw.len() as i32).to_be_bytes());
-                            b.extend_from_slice(raw);
-                        }
-                        b
-                    }
-                }
             }
         } else {
             match cell {
                 PgCell::Bool(v) => (if *v { "t" } else { "f" }).as_bytes().to_vec(),
-                PgCell::Int2(v) => v.to_string().into_bytes(),
-                PgCell::Int8(v) => v.to_string().into_bytes(),
-                PgCell::Float8(v) => v.to_string().into_bytes(),
-                PgCell::UuidNil => b"00000000-0000-0000-0000-000000000000".to_vec(),
                 PgCell::Text(s) => s.as_bytes().to_vec(),
-                PgCell::Jsonb(val) => serde_json::to_vec(val).unwrap(),
-                PgCell::TextArray(items) => format!("{{{}}}", items.join(",")).into_bytes(),
             }
         };
         p.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
@@ -377,11 +468,137 @@ struct BoundPortal {
     result_formats: Vec<i16>,
 }
 
+async fn drain_mock_wal_to_stream(
+    socket: &mut TcpStream,
+    state: &Arc<MockPgState>,
+    xid: &mut u32,
+    sent_relations: &mut HashSet<u32>,
+) -> std::io::Result<()> {
+    let ops: Vec<MockTaskOp> = state.wal_queue.lock().drain(..).collect();
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    for op in ops {
+        let lsn = state.current_lsn.fetch_add(0x10, Ordering::AcqRel) + 0x10;
+        *xid = xid.wrapping_add(1);
+        bytes.extend_from_slice(&encode_task_tx_frames(&op, lsn, *xid, sent_relations));
+    }
+    socket.write_all(&bytes).await?;
+    socket.flush().await
+}
+
+async fn serve_replication_session(
+    socket: &mut TcpStream,
+    state: &Arc<MockPgState>,
+) -> std::io::Result<()> {
+    let mut sent_relations = HashSet::new();
+    let mut xid: u32 = 100;
+    loop {
+        let mut tag_buf = [0_u8; 1];
+        if socket.read_exact(&mut tag_buf).await.is_err() {
+            return Ok(());
+        }
+        let len = socket.read_i32().await? as usize;
+        let body_len = len.saturating_sub(4);
+        let mut body = vec![0_u8; body_len];
+        if body_len > 0 {
+            socket.read_exact(&mut body).await?;
+        }
+        match tag_buf[0] {
+            b'X' => return Ok(()),
+            b'Q' => {
+                let mut pos = 0;
+                let sql = read_cstr(&body, &mut pos);
+                let upper = sql.trim().to_ascii_uppercase();
+                if upper.starts_with("IDENTIFY_SYSTEM") {
+                    let head = state.current_lsn.load(Ordering::Acquire);
+                    let mut resp = pg_row_desc(
+                        &[
+                            ("systemid", OID_TEXT),
+                            ("timeline", OID_INT4),
+                            ("xlogpos", OID_TEXT),
+                            ("dbname", OID_TEXT),
+                        ],
+                        &[0, 0, 0, 0],
+                    );
+                    resp.extend_from_slice(&encode_data_row(
+                        &[
+                            PgCell::Text("1234567890".into()),
+                            PgCell::Text("1".into()),
+                            PgCell::Text(fmt_lsn(head)),
+                            PgCell::Text("postgres".into()),
+                        ],
+                        &[0, 0, 0, 0],
+                    ));
+                    resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
+                    resp.extend_from_slice(&pg_ready(b'I'));
+                    socket.write_all(&resp).await?;
+                    socket.flush().await?;
+                } else if upper.starts_with("START_REPLICATION") {
+                    socket.write_all(&pg_msg(b'W', &[0, 0, 0])).await?;
+                    socket.flush().await?;
+                    drain_mock_wal_to_stream(socket, state, &mut xid, &mut sent_relations).await?;
+                    loop {
+                        let mut ctag = [0_u8; 1];
+                        tokio::select! {
+                            _ = state.wal_notify.notified() => {
+                                drain_mock_wal_to_stream(socket, state, &mut xid, &mut sent_relations).await?;
+                            }
+                            read_res = socket.read_exact(&mut ctag) => {
+                                if read_res.is_err() {
+                                    return Ok(());
+                                }
+                                let clen = socket.read_i32().await? as usize;
+                                let cbody_len = clen.saturating_sub(4);
+                                let mut cbody = vec![0_u8; cbody_len];
+                                if cbody_len > 0 {
+                                    socket.read_exact(&mut cbody).await?;
+                                }
+                                match ctag[0] {
+                                    b'd' if cbody.first() == Some(&b'r') => {
+                                        drain_mock_wal_to_stream(socket, state, &mut xid, &mut sent_relations).await?;
+                                        let reply_requested = cbody.get(33).copied().unwrap_or(0) != 0;
+                                        if reply_requested {
+                                            state.replication_sync_calls.fetch_add(1, Ordering::AcqRel);
+                                            let wal_end = state.current_lsn.load(Ordering::Acquire);
+                                            socket
+                                                .write_all(&encode_keepalive(wal_end, now_pg_micros(), false))
+                                                .await?;
+                                            socket.flush().await?;
+                                        }
+                                    }
+                                    b'c' => {
+                                        let mut done = pg_msg(b'c', &[]);
+                                        done.extend_from_slice(&pg_cmd_complete("COPY 0"));
+                                        done.extend_from_slice(&pg_ready(b'I'));
+                                        socket.write_all(&done).await?;
+                                        socket.flush().await?;
+                                        break;
+                                    }
+                                    b'X' => return Ok(()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mut resp = pg_cmd_complete("OK");
+                    resp.extend_from_slice(&pg_ready(b'I'));
+                    socket.write_all(&resp).await?;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn serve_pg_connection(
     mut socket: TcpStream,
     state: &Arc<MockPgState>,
 ) -> std::io::Result<()> {
     // 1. Startup / optional SSLRequest
+    let mut is_replication = false;
     loop {
         let len = socket.read_i32().await? as usize;
         let code = socket.read_i32().await?;
@@ -393,6 +610,14 @@ async fn serve_pg_connection(
         if code == 80_877_103 {
             socket.write_all(b"N").await?;
             continue;
+        }
+        let mut pos = 0;
+        while pos < rest.len() && rest[pos] != 0 {
+            let k = read_cstr(&rest, &mut pos);
+            let v = read_cstr(&rest, &mut pos);
+            if k == "replication" && (v == "database" || v == "true") {
+                is_replication = true;
+            }
         }
         break;
     }
@@ -408,6 +633,10 @@ async fn serve_pg_connection(
     hello.extend_from_slice(&pg_msg(b'K', &key_data));
     hello.extend_from_slice(&pg_ready(b'I'));
     socket.write_all(&hello).await?;
+
+    if is_replication {
+        return serve_replication_session(&mut socket, state).await;
+    }
 
     let mut statements: HashMap<String, SqlKind> = HashMap::new();
     let mut portals: HashMap<String, BoundPortal> = HashMap::new();
@@ -517,25 +746,22 @@ async fn serve_pg_connection(
                 if let Some(portal) = portals.get(&portal_name) {
                     let fmts = &portal.result_formats;
                     match portal.kind {
-                        SqlKind::SlotLookup => {
+                        SqlKind::PgOutputSlotLookup => {
                             resp.extend_from_slice(&encode_data_row(
                                 &[PgCell::Text("supabase_realtime_mock".into())],
                                 fmts,
                             ));
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        SqlKind::HasApplyRls => {
-                            resp.extend_from_slice(&encode_data_row(&[PgCell::Bool(true)], fmts));
+                        SqlKind::LegacyWal2JsonSlotLookup => {
+                            state.legacy_slot_lookups.fetch_add(1, Ordering::AcqRel);
+                            resp.extend_from_slice(&pg_cmd_complete("SELECT 0"));
+                        }
+                        SqlKind::DropSlot | SqlKind::CreatePgOutputSlot => {
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        SqlKind::BroadcastCursor => {
-                            resp.extend_from_slice(&encode_data_row(
-                                &[PgCell::Float8(0.0), PgCell::UuidNil],
-                                fmts,
-                            ));
-                            resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
-                        }
-                        SqlKind::BroadcastPoll => {
+                        SqlKind::LegacyListChangesPoll => {
+                            state.sql_poll_calls.fetch_add(1, Ordering::AcqRel);
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 0"));
                         }
                         SqlKind::HasPersistedShapes => {
@@ -543,97 +769,8 @@ async fn serve_pg_connection(
                             resp.extend_from_slice(&encode_data_row(&[PgCell::Bool(has)], fmts));
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        SqlKind::LoadPublication => {
-                            resp.extend_from_slice(&encode_data_row(
-                                &[
-                                    PgCell::Bool(true),
-                                    PgCell::Bool(true),
-                                    PgCell::Bool(true),
-                                    PgCell::Text("public\u{1}tasks".into()),
-                                ],
-                                fmts,
-                            ));
-                            resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
-                        }
-                        SqlKind::InsertSubscription => {
-                            if let Some(Some(raw_id)) = portal.params.get(3) {
-                                let sub_id = String::from_utf8_lossy(raw_id).into_owned();
-                                state.subscription_ids.lock().push(sub_id);
-                            }
-                            resp.extend_from_slice(&pg_cmd_complete("INSERT 0 1"));
-                        }
-                        SqlKind::DeleteSubscription => {
-                            state.subscription_ids.lock().clear();
-                            resp.extend_from_slice(&pg_cmd_complete("DELETE 1"));
-                        }
-                        SqlKind::DiscardSlot => {
-                            state.discard_calls.fetch_add(1, Ordering::AcqRel);
-                            let drained = state.wal_queue.lock().len() as i64;
-                            state.wal_queue.lock().clear();
-                            resp.extend_from_slice(&encode_data_row(
-                                &[PgCell::Int8(drained)],
-                                fmts,
-                            ));
-                            resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
-                        }
-                        SqlKind::SingleListChanges => {
-                            state.single_poll_calls.fetch_add(1, Ordering::AcqRel);
-                            let subs = state.subscription_ids.lock().clone();
-                            let items: Vec<QueuedSlotWal> =
-                                state.wal_queue.lock().drain(..).collect();
-                            let mut count = 0;
-                            for item in items {
-                                if !subs.is_empty() {
-                                    if let Some(rls_wal) = item.applied_rls_wal {
-                                        resp.extend_from_slice(&encode_data_row(
-                                            &[
-                                                PgCell::Jsonb(rls_wal),
-                                                PgCell::TextArray(subs.clone()),
-                                                PgCell::TextArray(Vec::new()),
-                                            ],
-                                            fmts,
-                                        ));
-                                        count += 1;
-                                    }
-                                }
-                            }
-                            resp.extend_from_slice(&pg_cmd_complete(&format!("SELECT {count}")));
-                        }
-                        SqlKind::DualListChanges => {
-                            state.dual_poll_calls.fetch_add(1, Ordering::AcqRel);
-                            let subs = state.subscription_ids.lock().clone();
-                            let items: Vec<QueuedSlotWal> =
-                                state.wal_queue.lock().drain(..).collect();
-                            let mut count = 0;
-                            for item in items {
-                                if !subs.is_empty() {
-                                    if let Some(rls_wal) = item.applied_rls_wal {
-                                        resp.extend_from_slice(&encode_data_row(
-                                            &[
-                                                PgCell::Int2(0),
-                                                PgCell::Jsonb(rls_wal),
-                                                PgCell::TextArray(subs.clone()),
-                                                PgCell::TextArray(Vec::new()),
-                                            ],
-                                            fmts,
-                                        ));
-                                        count += 1;
-                                    }
-                                }
-                                resp.extend_from_slice(&encode_data_row(
-                                    &[
-                                        PgCell::Int2(1),
-                                        PgCell::Jsonb(item.raw_wal),
-                                        PgCell::TextArray(Vec::new()),
-                                        PgCell::TextArray(Vec::new()),
-                                    ],
-                                    fmts,
-                                ));
-                                count += 1;
-                            }
-                            resp.extend_from_slice(&pg_cmd_complete(&format!("SELECT {count}")));
-                        }
                         SqlKind::OtherExec => {
+                            let _ = &portal.params;
                             resp.extend_from_slice(&pg_cmd_complete("OK"));
                         }
                     }
@@ -689,7 +826,7 @@ async fn spawn_gateway_with_cdc_and_shapes(
 }
 
 #[tokio::test]
-async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_changes_and_shape_ws_without_ingest(
+async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_invalidation_and_shape_ws_without_ingest(
 ) {
     let pg_state = MockPgState::new(false);
     let (pg_port, pg_task) = spawn_mock_pg_server(pg_state.clone()).await;
@@ -708,7 +845,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
     let http = reqwest::Client::new();
     let tenant_id = "cdc-dual-tenant";
 
-    // 1. Register tenant pointing at our PGv3 wire server (fast 35ms poll interval)
+    // 1. Register tenant pointing at our PGv3 `pgoutput` wire server
     let reg_tenant = http
         .post(format!("http://127.0.0.1:{gw_port}/api/tenants"))
         .bearer_auth(CONTROL_TOKEN)
@@ -749,7 +886,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
     pg_state.has_persisted_shapes.store(true, Ordering::Release);
 
     // 3. Connect BOTH:
-    //    (a) Phoenix `/socket/websocket` subscribed to `postgres_changes`
+    //    (a) Phoenix `/socket/websocket` subscribed to `realtime:invalidation:public:tasks`
     //    (b) Local-first Shape WebSocket `/realtime/v1/shapes/{tenant}/org1-tasks`
     let service_jwt = hs256_jwt("service_role", "svc");
     let phx_url =
@@ -757,7 +894,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
     let (mut phx_ws, _) = connect_async(&phx_url).await.expect("phoenix ws connect");
     phx_ws
         .send(WsMessage::Text(
-            r#"["1","1","realtime:public:tasks","phx_join",{"config":{"postgres_changes":[{"id":"sub-tasks","event":"*","schema":"public","table":"tasks"}]}}]"#
+            r#"["1","1","realtime:invalidation:public:tasks","phx_join",{"config":{"broadcast":{"self":true}}}]"#
                 .into(),
         ))
         .await
@@ -777,7 +914,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
             break;
         }
     }
-    assert!(joined_ok, "Phoenix postgres_changes join must succeed");
+    assert!(joined_ok, "Phoenix invalidation join must succeed");
 
     let user_jwt = hs256_jwt("authenticated", "local-first-client");
     let shape_ws_url = format!(
@@ -799,138 +936,73 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
     assert_eq!(init_frame["event"], "shape_up_to_date");
     assert_eq!(init_frame["offset"], 0);
 
-    // 4. Queue authentic `wal2json` v2 WAL mutations WITHOUT ever calling `/ingest`!
-    //    (1) INSERT id=1 (org-1, with jsonb + secret) -> delivered to BOTH Phoenix WS & Shape WS
-    pg_state.push_wal(
-        json!({
-            "action": "I",
-            "timestamp": "2026-12-19 15:00:00.100000+00",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "typeoid": 23, "value": 1},
-                {"name": "title", "type": "text", "typeoid": 25, "value": "Draft Spec"},
-                {"name": "meta", "type": "jsonb", "typeoid": 3802, "value": "{\"priority\":\"p0\"}"},
-                {"name": "org_id", "type": "text", "typeoid": 25, "value": "org-1"},
-                {"name": "secret", "type": "text", "typeoid": 25, "value": "never-expose"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        Some(json!({
-            "schema": "public",
-            "table": "tasks",
-            "type": "INSERT",
-            "commit_timestamp": "2026-12-19T15:00:00.100Z",
-            "columns": [{"name": "id", "type": "int4"}, {"name": "title", "type": "text"}],
-            "record": {"id": 1, "title": "Draft Spec"}
-        })),
-    );
-    //    (2) INSERT id=2 (org-2) -> filtered out of `org1-tasks`
-    pg_state.push_wal(
-        json!({
-            "action": "I",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 2},
-                {"name": "title", "type": "text", "value": "Org2 Private"},
-                {"name": "meta", "type": "jsonb", "typeoid": 3802, "value": "{}"},
-                {"name": "org_id", "type": "text", "value": "org-2"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    //    (3) UPDATE id=1 in-filter -> `op = "update"`
-    pg_state.push_wal(
-        json!({
-            "action": "U",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 1},
-                {"name": "title", "type": "text", "value": "Approved Spec"},
-                {"name": "meta", "type": "jsonb", "typeoid": 3802, "value": "{\"priority\":\"p1\"}"},
-                {"name": "org_id", "type": "text", "value": "org-1"},
-                {"name": "secret", "type": "text", "value": "still-hidden"}
-            ],
-            "identity": [{"name": "id", "type": "integer", "value": 1}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    //    (4) UPDATE id=1 moving org_id from org-1 -> org-2 -> synthetic `op = "delete"` eviction!
-    pg_state.push_wal(
-        json!({
-            "action": "U",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 1},
-                {"name": "title", "type": "text", "value": "Moved Org"},
-                {"name": "org_id", "type": "text", "value": "org-2"}
-            ],
-            "identity": [{"name": "id", "type": "integer", "value": 1}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    //    (5) INSERT id=3 (org-1), DELETE id=2 (org-2 REPLICA IDENTITY DEFAULT -> ignored),
-    //        DELETE id=3 (org-1 REPLICA IDENTITY DEFAULT -> delivered!)
-    pg_state.push_wal(
-        json!({
-            "action": "I",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 3},
-                {"name": "title", "type": "text", "value": "Ephemeral"},
-                {"name": "meta", "type": "jsonb", "typeoid": 3802, "value": "{\"ok\":true}"},
-                {"name": "org_id", "type": "text", "value": "org-1"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    pg_state.push_wal(
-        json!({
-            "action": "D",
-            "schema": "public",
-            "table": "tasks",
-            "identity": [{"name": "id", "type": "integer", "value": 2}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    pg_state.push_wal(
-        json!({
-            "action": "D",
-            "schema": "public",
-            "table": "tasks",
-            "identity": [{"name": "id", "type": "integer", "value": 3}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
+    // 4. Push authentic binary `pgoutput` v1 WAL mutations WITHOUT ever calling `/ingest`!
+    pg_state.push_op(MockTaskOp::Insert {
+        id: 1,
+        title: "Draft Spec",
+        meta: r#"{"priority":"p0"}"#,
+        org_id: "org-1",
+        secret: Some("never-expose"),
+    });
+    pg_state.push_op(MockTaskOp::Insert {
+        id: 2,
+        title: "Org2 Private",
+        meta: "{}",
+        org_id: "org-2",
+        secret: None,
+    });
+    pg_state.push_op(MockTaskOp::Update {
+        id: 1,
+        title: "Approved Spec",
+        meta: Some(r#"{"priority":"p1"}"#),
+        org_id: "org-1",
+        secret: Some("still-hidden"),
+    });
+    pg_state.push_op(MockTaskOp::Update {
+        id: 1,
+        title: "Moved Org",
+        meta: None,
+        org_id: "org-2",
+        secret: None,
+    });
+    pg_state.push_op(MockTaskOp::Insert {
+        id: 3,
+        title: "Ephemeral",
+        meta: r#"{"ok":true}"#,
+        org_id: "org-1",
+        secret: None,
+    });
+    pg_state.push_op(MockTaskOp::Delete { id: 2 });
+    pg_state.push_op(MockTaskOp::Delete { id: 3 });
 
-    // 5. Assert Phoenix `postgres_changes` WebSocket receives its RLS-filtered INSERT frame
-    let mut got_phx_cdc = false;
-    for _ in 0..4 {
+    // 5. Assert Phoenix invalidation topic receives row-free `table_invalidated` broadcast ticks
+    let mut got_invalidation_tick = false;
+    for _ in 0..8 {
         let frame = tokio::time::timeout(Duration::from_secs(3), phx_ws.next())
             .await
-            .expect("phoenix cdc timeout")
+            .expect("phoenix invalidation timeout")
             .unwrap()
             .unwrap();
         let parsed: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-        if parsed[3] == "postgres_changes" {
-            assert_eq!(parsed[4]["data"]["type"], "INSERT");
-            assert_eq!(parsed[4]["data"]["record"]["title"], "Draft Spec");
-            assert_eq!(parsed[4]["ids"], json!(["sub-tasks"]));
-            got_phx_cdc = true;
+        if parsed[3] == "broadcast" && parsed[4]["event"] == "table_invalidated" {
+            let tick = &parsed[4]["payload"];
+            assert_eq!(tick["schema"], "public");
+            assert_eq!(tick["table"], "tasks");
+            assert!(
+                tick["lsn"].as_str().is_some_and(|s| s.contains('/')),
+                "table_invalidated tick must carry WAL LSN: {tick}"
+            );
+            assert!(
+                tick.get("record").is_none()
+                    && tick.get("new").is_none()
+                    && tick.get("old").is_none(),
+                "table_invalidated tick must be row-free: {tick}"
+            );
+            got_invalidation_tick = true;
             break;
         }
     }
-    assert!(got_phx_cdc);
+    assert!(got_invalidation_tick);
 
     // 6. Assert Shape WebSocket receives the exact 5 projected local-first events in order!
     let mut live_shape_events = Vec::new();
@@ -972,7 +1044,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
     assert!(live_shape_events[0]["record"].get("secret").is_none());
     assert!(live_shape_events[1]["record"].get("secret").is_none());
 
-    // 7. Verify HTTP `/pull` & `/metrics` & `/healthcheck` + persistence
+    // 7. Verify HTTP `/pull` & `/metrics` & `/healthcheck` + ZERO idle SQL polling
     shape_hub.flush_all().await;
     let pull: Value = http
         .get(format!(
@@ -987,8 +1059,8 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
         .unwrap();
     assert_eq!(pull["next_offset"], 5);
     assert_eq!(pull["changes"].as_array().unwrap().len(), 5);
-    assert!(pg_state.dual_poll_calls.load(Ordering::Acquire) >= 1);
-    assert_eq!(pg_state.discard_calls.load(Ordering::Acquire), 0);
+    assert_eq!(pg_state.sql_poll_calls.load(Ordering::Acquire), 0);
+    assert!(pg_state.replication_sync_calls.load(Ordering::Acquire) >= 1);
 
     let health: Value = http
         .get(format!("http://127.0.0.1:{gw_port}/healthcheck"))
@@ -1069,26 +1141,19 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     .unwrap();
     pg_state.has_persisted_shapes.store(true, Ordering::Release);
 
-    // Push row 401 while 0 WebSockets are connected, then wait > 2.2s so BOTH:
+    // Push row 401 while 0 WebSockets are connected, then wait so BOTH:
     // - `ShapeStreamHub` evicts `org1-tasks` from RAM (`stream_count() == 0`), AND
     // - `PostgresListenerManager` parks into `IdleStandby` (`active_connections == 0`)
-    //   AFTER draining row 401 into `ShapeStreamHub` (with `discard_calls == 0`!).
-    pg_state.push_wal(
-        json!({
-            "action": "I",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 401},
-                {"name": "title", "type": "text", "value": "Before Standby"},
-                {"name": "org_id", "type": "text", "value": "org-1"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
+    //   AFTER draining row 401 into `ShapeStreamHub`.
+    pg_state.push_op(MockTaskOp::Insert {
+        id: 401,
+        title: "Before Standby",
+        meta: "{}",
+        org_id: "org-1",
+        secret: None,
+    });
 
-    let standby_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let standby_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
     loop {
         if pg_state.active_connections.load(Ordering::Acquire) == 0
             && shape_hub1.stream_count() == 0
@@ -1102,28 +1167,16 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
         );
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    assert_eq!(
-        pg_state.discard_calls.load(Ordering::Acquire),
-        0,
-        "DISCARD_SLOT_SQL must never be run when a tenant has registered shapes"
-    );
 
     // Now while completely scaled to zero (`0` PG sockets, `0` RAM shape slots),
     // queue an offline WAL INSERT `id = 402` and immediately call HTTP `/pull?offset=0`!
-    pg_state.push_wal(
-        json!({
-            "action": "I",
-            "schema": "public",
-            "table": "tasks",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 402},
-                {"name": "title", "type": "text", "value": "Written While Asleep"},
-                {"name": "org_id", "type": "text", "value": "org-1"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
+    pg_state.push_op(MockTaskOp::Insert {
+        id: 402,
+        title: "Written While Asleep",
+        meta: "{}",
+        org_id: "org-1",
+        secret: None,
+    });
 
     let pull1: Value = http
         .get(format!(
@@ -1138,7 +1191,7 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
         .unwrap();
     assert_eq!(
         pull1["next_offset"], 2,
-        "sync_if_ready must wake IdleStandby poller and drain offline WAL before returning /pull"
+        "sync_if_ready must wake IdleStandby stream and drain offline WAL before returning /pull"
     );
     assert_eq!(pull1["changes"][0]["key"], "401");
     assert_eq!(pull1["changes"][1]["key"], "402");
@@ -1159,8 +1212,7 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     let (gw_port2, shape_hub2, pg_manager2, gw_task2) =
         spawn_gateway_with_cdc_and_shapes(store.clone(), fast_cfg).await;
     assert_eq!(shape_hub2.stream_count(), 0);
-    let poll_baseline = pg_state.dual_poll_calls.load(Ordering::Acquire)
-        + pg_state.single_poll_calls.load(Ordering::Acquire);
+    let sync_baseline = pg_state.replication_sync_calls.load(Ordering::Acquire);
 
     http.post(format!("http://127.0.0.1:{gw_port2}/api/tenants"))
         .bearer_auth(CONTROL_TOKEN)
@@ -1180,42 +1232,23 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
         .unwrap();
 
     // Wait for cold-start gateway #2 to connect, adopt the slot, and finish its
-    // initial poll cycle so the delete pull below exercises the live wake path.
+    // initial keepalive sync before queueing delete operations.
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        let poll_calls = pg_state.dual_poll_calls.load(Ordering::Acquire)
-            + pg_state.single_poll_calls.load(Ordering::Acquire);
-        if pg_state.active_connections.load(Ordering::Acquire) > 0 && poll_calls > poll_baseline {
+        let sync_calls = pg_state.replication_sync_calls.load(Ordering::Acquire);
+        if pg_state.active_connections.load(Ordering::Acquire) > 0 && sync_calls > sync_baseline {
             break;
         }
         assert!(
             tokio::time::Instant::now() < ready_deadline,
-            "gateway #2 listener should connect and complete its first poll cycle"
+            "gateway #2 listener should connect and complete its initial pgoutput sync"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
     // Queue REPLICA IDENTITY DEFAULT delete of unmatched `id = 999` + matched `id = 402`
-    pg_state.push_wal(
-        json!({
-            "action": "D",
-            "schema": "public",
-            "table": "tasks",
-            "identity": [{"name": "id", "type": "integer", "value": 999}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
-    pg_state.push_wal(
-        json!({
-            "action": "D",
-            "schema": "public",
-            "table": "tasks",
-            "identity": [{"name": "id", "type": "integer", "value": 402}],
-            "pk": [{"name": "id", "type": "integer"}]
-        }),
-        None,
-    );
+    pg_state.push_op(MockTaskOp::Delete { id: 999 });
+    pg_state.push_op(MockTaskOp::Delete { id: 402 });
 
     let pull2: Value = http
         .get(format!(
@@ -1232,6 +1265,7 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     assert_eq!(pull2["changes"].as_array().unwrap().len(), 1);
     assert_eq!(pull2["changes"][0]["op"], "delete");
     assert_eq!(pull2["changes"][0]["key"], "402");
+    assert_eq!(pg_state.sql_poll_calls.load(Ordering::Acquire), 0);
 
     pg_manager2.stop_listener(tenant_id);
     gw_task2.abort();
@@ -1321,15 +1355,13 @@ impl RealLogicalPostgres {
             bin_dir,
             port,
         };
-        let _ = pg.try_psql("ALTER SYSTEM SET output_plugin_libraries = 'wal2json'");
-        let _ = pg.try_psql("SELECT pg_reload_conf()");
         if pg
-            .try_psql("SELECT pg_create_logical_replication_slot('w2j_probe', 'wal2json')")
+            .try_psql("SELECT pg_create_logical_replication_slot('pgout_probe', 'pgoutput')")
             .is_err()
         {
             return None;
         }
-        pg.psql("SELECT pg_drop_replication_slot('w2j_probe')");
+        pg.psql("SELECT pg_drop_replication_slot('pgout_probe')");
         Some(pg)
     }
 
@@ -1474,12 +1506,10 @@ fn discover_postgres_bin() -> Option<PathBuf> {
 }
 
 #[tokio::test]
-async fn real_postgres_wal2json_cdc_automatically_streams_insert_update_and_delete_to_shapes_and_persists(
+async fn real_postgres_pgoutput_cdc_automatically_streams_insert_update_and_delete_to_shapes_and_persists(
 ) {
     let Some(pg) = RealLogicalPostgres::start() else {
-        eprintln!(
-            "skipping real PostgreSQL + wal2json Shape CDC test: no local PostgreSQL/wal2json"
-        );
+        eprintln!("skipping real PostgreSQL + pgoutput Shape CDC test: no local PostgreSQL");
         return;
     };
     pg.install_realtime_schema_and_tasks_table();
@@ -1535,11 +1565,11 @@ async fn real_postgres_wal2json_cdc_automatically_streams_insert_update_and_dele
         .unwrap();
     assert_eq!(reg.status(), 201);
 
-    // Wait for the wal2json replication slot to exist
+    // Wait for the native pgoutput replication slot to exist
     let slot_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let slot = pg.psql(
-            "SELECT coalesce((SELECT slot_name FROM pg_replication_slots WHERE plugin = 'wal2json' LIMIT 1), '')",
+            "SELECT coalesce((SELECT slot_name FROM pg_replication_slots WHERE plugin = 'pgoutput' LIMIT 1), '')",
         );
         if !slot.is_empty() {
             break;

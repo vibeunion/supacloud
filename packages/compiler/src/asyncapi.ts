@@ -435,17 +435,10 @@ export function renderAsyncApi(
     for (const model of [...options.catalog.models].sort((a, b) => a.table.localeCompare(b.table))) {
       if (model.ignored) continue;
       const channelId = sanitizeKey(`realtime.${model.schema}.${model.table}`);
-      const msgName = `${model.name}ChangeEvent`;
-      const recordProps: Record<string, unknown> = {};
-      const requiredCols: string[] = [];
-      for (const field of model.fields) {
-        if (field.ignored || field.kind === "relation") continue;
-        recordProps[field.column] = mapCatalogTypeToJsonSchema(field.typeName, field.array);
-        if (!field.optional) requiredCols.push(field.column);
-      }
+      const msgName = `${model.name}InvalidationEvent`;
       channels[channelId] = {
-        address: `realtime:postgres_changes:${model.schema}:${model.table}`,
-        description: `Supabase Realtime CDC channel for ${model.schema}.${model.table}`,
+        address: `realtime:invalidation:${model.schema}:${model.table}`,
+        description: `SupaCloud Realtime pgoutput invalidation broadcast channel for ${model.schema}.${model.table}`,
         messages: {
           [msgName]: {
             name: msgName,
@@ -453,13 +446,13 @@ export function renderAsyncApi(
             payload: {
               type: "object",
               properties: {
-                eventType: { type: "string", enum: ["INSERT", "UPDATE", "DELETE"] },
                 schema: { type: "string", const: model.schema },
                 table: { type: "string", const: model.table },
-                new: { type: "object", properties: recordProps, required: requiredCols },
-                old: { type: "object", properties: recordProps },
+                op: { type: "string", enum: ["INSERT", "UPDATE", "DELETE"] },
+                lsn: { type: "string" },
+                commit_ts_ms: { type: "integer" },
               },
-              required: ["eventType", "schema", "table"],
+              required: ["schema", "table", "op"],
             },
           },
         },
@@ -469,7 +462,7 @@ export function renderAsyncApi(
       operations[opId] = {
         action: "receive",
         channel: { $ref: `#/channels/${channelId}` },
-        summary: `Subscribe to CDC events for ${model.schema}.${model.table}`,
+        summary: `Subscribe to row-free table_invalidated ticks for ${model.schema}.${model.table}`,
         messages: [{ $ref: `#/channels/${channelId}/messages/${msgName}` }],
       };
     }

@@ -1,26 +1,13 @@
-//! Black-box fixtures for the Postgres CDC delivery path.
+//! Black-box fixtures for the native PostgreSQL `pgoutput` CDC delivery path.
 //!
-//! `tests/websocket.rs` proves the socket and the authorization refusal. What it
-//! could not prove is that a table write on a real database reaches a subscribed
-//! client with the right row, and only when the subscription asks for it.
-//! `PostgresListenerManager` had no end-to-end test at all, which is
-//! uncomfortable for the component whose failure mode is another tenant's rows
-//! arriving on a socket.
+//! The gateway streams each tenant's built-in `pgoutput` logical replication
+//! slot over PGv3 `CopyBoth` and emits row-free `table_invalidated` broadcast
+//! ticks (`{ schema, table, op, lsn, commit_ts_ms }`) plus database-originated
+//! `realtime.messages` broadcasts.
 //!
-//! The gateway consumes the tenant's `wal2json` replication slot by calling
-//! `realtime.list_changes`, which applies `realtime.apply_rls` to the
-//! subscriptions stored in `realtime.subscription`. The fixture therefore
-//! installs the pinned Realtime 2.150.0 tenant schema, starts a cluster with
-//! `wal_level=logical`, creates the publication and a table, registers a tenant,
-//! subscribes over the socket, and writes rows.
-//!
-//! Requires the PostgreSQL server binaries **and** the `wal2json` output plugin.
-//! The binaries are found via `POSTGRES_BIN`, then `pg_config --bindir`, then the
-//! usual installation prefixes. When none of those exist the test prints why it
-//! did nothing and returns, so a developer without PostgreSQL does not see a red
-//! suite. When `POSTGRES_BIN` is set but the binaries or the plugin are missing,
-//! or when nothing is found on CI, the test fails: CI must not skip this
-//! silently.
+//! Requires stock PostgreSQL server binaries (`wal_level=logical`); no external
+//! `wal2json` C output plugin is required. When `POSTGRES_BIN` and `pg_config`
+//! are absent locally (outside CI), the fixture prints why it skipped and returns.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -80,16 +67,9 @@ impl Postgres {
             },
         };
 
-        // `initdb` and the port handshake are serialized: `free_port` closes its
-        // listener before PostgreSQL binds, so two fixtures starting at the same
-        // time can be handed the same port. One start at a time removes the race,
-        // and each `initdb` takes a fraction of a second.
         static START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _start_guard = START_LOCK.lock().unwrap_or_else(|error| error.into_inner());
 
-        // A short base directory on purpose: PostgreSQL's Unix socket path is
-        // limited to 103 bytes, and the platform temp directory on macOS
-        // (`/var/folders/…`) is long enough to exceed it.
         let base = std::path::Path::new("/tmp");
         let base = if base.is_dir() {
             base.to_path_buf()
@@ -137,39 +117,24 @@ impl Postgres {
             bin_dir,
             port,
         };
-        postgres.allow_wal2json();
-        postgres.assert_wal2json();
+        postgres.assert_pgoutput();
         Some(postgres)
     }
 
-    /// PostgreSQL 17 and later accept an output plugin only when it is listed in
-    /// `output_plugin_libraries`. Older releases have no such setting and reject
-    /// the statement, which is why the failure is ignored.
-    fn allow_wal2json(&self) {
-        let _ = self.try_psql(
-            "postgres",
-            "ALTER SYSTEM SET output_plugin_libraries = 'wal2json'",
-        );
-        let _ = self.try_psql("postgres", "SELECT pg_reload_conf()");
-    }
-
-    /// Creating a slot is the only honest availability check: `wal2json` is an
-    /// output plugin, not an extension, so `pg_available_extensions` cannot see
-    /// it. A missing plugin fails here instead of looking like a delivery bug.
-    fn assert_wal2json(&self) {
+    fn assert_pgoutput(&self) {
         let created = self.try_psql(
             "postgres",
-            "SELECT pg_create_logical_replication_slot('wal2json_probe', 'wal2json')",
+            "SELECT pg_create_logical_replication_slot('pgoutput_probe', 'pgoutput')",
         );
         match created {
             Ok(_) => {
                 self.psql(
                     "postgres",
-                    "SELECT pg_drop_replication_slot('wal2json_probe')",
+                    "SELECT pg_drop_replication_slot('pgoutput_probe')",
                 );
             }
             Err(error) => panic!(
-                "the CDC fixtures need the wal2json output plugin in {}: {error}",
+                "the CDC fixtures need logical replication (pgoutput) in {}: {error}",
                 self.bin_dir.display()
             ),
         }
@@ -333,7 +298,7 @@ impl Postgres {
             let slot = self.psql(
                 database,
                 "SELECT coalesce((SELECT slot_name FROM pg_replication_slots \
-                 WHERE database = current_database() AND plugin = 'wal2json' \
+                 WHERE database = current_database() AND plugin = 'pgoutput' \
                  ORDER BY slot_name LIMIT 1), '')",
             );
             if !slot.is_empty() {
@@ -341,7 +306,7 @@ impl Postgres {
             }
             assert!(
                 Instant::now() < deadline,
-                "the gateway did not open a wal2json slot on {database} within {READY_TIMEOUT:?}"
+                "the gateway did not open a pgoutput slot on {database} within {READY_TIMEOUT:?}"
             );
             sleep(Duration::from_millis(50));
         }
@@ -640,43 +605,20 @@ impl Socket {
             .expect("the subscribed client never received the event")
     }
 
-    /// Subscribes and requires the join to be accepted. A refused join means the
-    /// subscription row was not stored, so nothing may be delivered.
-    fn subscribe(&mut self, topic: &str, subscription: &str) {
-        self.subscribe_with_access_token(topic, subscription, None)
-    }
-
-    fn subscribe_with_access_token(
-        &mut self,
-        topic: &str,
-        subscription: &str,
-        access_token: Option<&str>,
-    ) {
+    /// Joins a Broadcast / invalidation topic and requires `phx_reply` status `ok`.
+    fn join_topic(&mut self, topic: &str, access_token: Option<&str>) {
         let auth = access_token
             .map(|token| format!(r#""access_token":"{token}","#))
             .unwrap_or_default();
         self.send_text(&format!(
-            r#"[null,"1","{topic}","phx_join",{{{auth}"config":{{"postgres_changes":[{subscription}]}}}}]"#
+            r#"[null,"1","{topic}","phx_join",{{{auth}"config":{{"broadcast":{{"self":true}}}}}}]"#
         ));
         let reply = self
             .read_frame(|frame| frame[3] == "phx_reply")
             .expect("the join should be answered");
         assert_eq!(
             reply[4]["status"], "ok",
-            "a CDC join should be accepted: {reply}"
-        );
-        let expected: serde_json::Value = serde_json::from_str(subscription).unwrap();
-        let returned = &reply[4]["response"]["postgres_changes"][0];
-        for key in ["id", "event", "schema", "table"] {
-            assert_eq!(
-                returned[key], expected[key],
-                "the join reply must echo the client binding `{key}`: {reply}"
-            );
-        }
-        assert_eq!(
-            returned.get("filter").unwrap_or(&serde_json::Value::Null),
-            expected.get("filter").unwrap_or(&serde_json::Value::Null),
-            "the join reply must echo the client filter: {reply}"
+            "topic join should be accepted: {reply}"
         );
     }
 }
@@ -718,179 +660,68 @@ fn now_seconds() -> u64 {
         .as_secs()
 }
 
+fn is_table_invalidated(frame: &serde_json::Value) -> bool {
+    frame[3] == "broadcast" && frame[4]["event"] == "table_invalidated"
+}
+
 #[test]
-fn an_insert_reaches_a_service_role_subscriber() {
+fn inserts_updates_and_deletes_emit_row_free_table_invalidated_ticks() {
     let Some(postgres) = Postgres::start() else {
         return;
     };
     postgres.create_tables("postgres");
     postgres.publish("postgres", &["todos"]);
     let server = Server::start();
-    server.register_tenant("cdc-insert", &postgres);
+    server.register_tenant("cdc-invalidation", &postgres);
     postgres.wait_for_slot("postgres");
 
-    let mut socket = server.socket(&token("service_role"), "cdc-insert");
-    socket.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-insert","event":"INSERT","schema":"public","table":"todos"}"#,
-    );
+    let mut socket = server.socket(&token("service_role"), "cdc-invalidation");
+    socket.join_topic("realtime:invalidation:public:todos", None);
 
-    // The previous implementation listened on this channel. Nothing publishes it
-    // any more, so it must not be able to satisfy the assertion below.
     postgres.notify_legacy_channel("postgres");
     postgres.insert_todo("postgres", "write the fixture");
 
-    let delivered = socket.expect_event(is_postgres_change);
-    assert_eq!(delivered[2], "realtime:public:todos");
-    assert_eq!(delivered[4]["data"]["schema"], "public");
-    assert_eq!(delivered[4]["data"]["table"], "todos");
-    assert_eq!(delivered[4]["data"]["type"], "INSERT");
-    assert_eq!(delivered[4]["data"]["record"]["task"], "write the fixture");
-    assert_eq!(delivered[4]["data"]["record"]["done"], false);
-    assert_eq!(
-        delivered[4]["data"]["columns"],
-        serde_json::json!([
-            {"name": "id", "type": "int4"},
-            {"name": "task", "type": "text"},
-            {"name": "done", "type": "bool"}
-        ]),
-        "the client needs the column list to build its typed rows"
-    );
-    assert_eq!(
-        delivered[4]["ids"],
-        serde_json::json!(["sub-insert"]),
-        "the delivery must name the subscription that matched"
-    );
-    let timestamp = delivered[4]["data"]["commit_timestamp"]
-        .as_str()
-        .expect("a change carries its commit timestamp");
-    assert!(
-        timestamp.contains('T') && timestamp.ends_with('Z'),
-        "commit_timestamp should be the UTC value realtime.apply_rls emits: {timestamp}"
-    );
+    let inserted = socket.expect_event(is_table_invalidated);
+    assert_eq!(inserted[2], "realtime:invalidation:public:todos");
+    let tick = &inserted[4]["payload"];
+    assert_eq!(tick["schema"], "public");
+    assert_eq!(tick["table"], "todos");
+    assert_eq!(tick["op"], "INSERT");
+    assert!(tick["lsn"].as_str().is_some_and(|s| s.contains('/')));
+    assert!(tick.get("record").is_none() && tick.get("new").is_none());
+
+    postgres.psql("postgres", "UPDATE todos SET task = 'second', done = true");
+    let updated = socket.expect_event(is_table_invalidated);
+    assert_eq!(updated[4]["payload"]["op"], "UPDATE");
+
+    postgres.psql("postgres", "DELETE FROM todos");
+    let deleted = socket.expect_event(is_table_invalidated);
+    assert_eq!(deleted[4]["payload"]["op"], "DELETE");
 }
 
 #[test]
-fn updates_and_deletes_carry_the_row_identity() {
+fn unpublished_tables_do_not_emit_invalidation_ticks() {
     let Some(postgres) = Postgres::start() else {
         return;
     };
     postgres.create_tables("postgres");
-    postgres.publish("postgres", &["todos"]);
-    let server = Server::start();
-    server.register_tenant("cdc-mutations", &postgres);
-    postgres.wait_for_slot("postgres");
-
-    let mut socket = server.socket(&token("service_role"), "cdc-mutations");
-    socket.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-mutations","event":"*","schema":"public","table":"todos"}"#,
-    );
-
-    postgres.insert_todo("postgres", "first");
-    let inserted = socket.expect_event(is_postgres_change);
-    assert_eq!(inserted[4]["data"]["type"], "INSERT");
-    let id = inserted[4]["data"]["record"]["id"].clone();
-    assert_eq!(
-        inserted[4]["data"]["old_record"],
-        serde_json::Value::Null,
-        "an insert has no previous row"
-    );
-
-    postgres.psql(
-        "postgres",
-        &format!("UPDATE todos SET task = 'second', done = true WHERE id = {id}"),
-    );
-    let updated = socket.expect_event(is_postgres_change);
-    assert_eq!(updated[4]["data"]["type"], "UPDATE");
-    assert_eq!(updated[4]["data"]["record"]["task"], "second");
-    assert_eq!(
-        updated[4]["data"]["old_record"]["id"], id,
-        "an update has to name the row it replaced: {updated}"
-    );
-
-    postgres.psql("postgres", &format!("DELETE FROM todos WHERE id = {id}"));
-    let deleted = socket.expect_event(is_postgres_change);
-    assert_eq!(deleted[4]["data"]["type"], "DELETE");
-    assert!(
-        deleted[4]["data"]["record"].is_null(),
-        "realtime.apply_rls omits the new row on DELETE: {deleted}"
-    );
-    assert_eq!(
-        deleted[4]["data"]["old_record"]["id"], id,
-        "a delete has to name the row it removed: {deleted}"
-    );
-}
-
-#[test]
-fn a_subscriber_only_receives_the_table_and_event_it_asked_for() {
-    let Some(postgres) = Postgres::start() else {
-        return;
-    };
-    postgres.create_tables("postgres");
-    // `notes` exists but is not a publication member, so no change to it is even
-    // decoded.
     postgres.publish("postgres", &["todos"]);
     let server = Server::start();
     server.register_tenant("cdc-scope", &postgres);
     postgres.wait_for_slot("postgres");
 
     let mut socket = server.socket(&token("service_role"), "cdc-scope");
-    socket.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-scope","event":"INSERT","schema":"public","table":"todos"}"#,
-    );
+    socket.join_topic("realtime:invalidation:public:notes", None);
     socket.set_read_timeout(Duration::from_millis(400));
 
     postgres.psql(
         "postgres",
         "INSERT INTO notes (body) VALUES ('unpublished')",
     );
-    postgres.psql("postgres", "UPDATE todos SET done = true");
     assert!(
-        socket.read_frame(is_postgres_change).is_none(),
-        "a non-member table or an unsubscribed event was delivered"
+        socket.read_frame(is_table_invalidated).is_none(),
+        "an unpublished table must not emit table_invalidated ticks"
     );
-
-    socket.set_read_timeout(FRAME_TIMEOUT);
-    postgres.insert_todo("postgres", "right event");
-    let delivered = socket.expect_event(is_postgres_change);
-    assert_eq!(delivered[4]["data"]["type"], "INSERT");
-    assert_eq!(
-        delivered[4]["data"]["record"]["task"], "right event",
-        "an earlier event was delivered: {delivered}"
-    );
-}
-
-#[test]
-fn a_column_filter_limits_delivery_to_matching_rows() {
-    let Some(postgres) = Postgres::start() else {
-        return;
-    };
-    postgres.create_tables("postgres");
-    postgres.publish("postgres", &["todos"]);
-    let server = Server::start();
-    server.register_tenant("cdc-filter", &postgres);
-    postgres.wait_for_slot("postgres");
-
-    let mut socket = server.socket(&token("service_role"), "cdc-filter");
-    socket.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-filter","event":"INSERT","schema":"public","table":"todos","filter":"task=eq.keep"}"#,
-    );
-    socket.set_read_timeout(Duration::from_millis(400));
-
-    postgres.insert_todo("postgres", "skip");
-    assert!(
-        socket.read_frame(is_postgres_change).is_none(),
-        "the filter let a non-matching row through"
-    );
-
-    socket.set_read_timeout(FRAME_TIMEOUT);
-    postgres.insert_todo("postgres", "keep");
-    let delivered = socket.expect_event(is_postgres_change);
-    assert_eq!(delivered[4]["data"]["record"]["task"], "keep");
-    assert_eq!(delivered[4]["ids"], serde_json::json!(["sub-filter"]));
 }
 
 #[test]
@@ -910,174 +741,39 @@ fn one_tenant_database_does_not_reach_another_tenant() {
     postgres.wait_for_slot("tenant_other");
 
     let mut owner = server.socket(&token("service_role"), "cdc-owner");
-    owner.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-owner","event":"INSERT","schema":"public","table":"todos"}"#,
-    );
-    // The other tenant subscribes to the same topic name in its own database.
+    owner.join_topic("realtime:invalidation:public:todos", None);
     let mut other = server.socket(&token("service_role"), "cdc-other");
-    other.subscribe(
-        "realtime:public:todos",
-        r#"{"id":"sub-other","event":"INSERT","schema":"public","table":"todos"}"#,
-    );
+    other.join_topic("realtime:invalidation:public:todos", None);
     other.set_read_timeout(Duration::from_millis(600));
 
-    postgres.insert_todo("tenant_owner", "only the owner may see this");
-    let delivered = owner.expect_event(is_postgres_change);
-    assert_eq!(
-        delivered[4]["data"]["record"]["task"],
-        "only the owner may see this"
-    );
-    assert_eq!(delivered[4]["ids"], serde_json::json!(["sub-owner"]));
+    postgres.insert_todo("tenant_owner", "only the owner may trigger invalidation");
+    let delivered = owner.expect_event(is_table_invalidated);
+    assert_eq!(delivered[4]["payload"]["table"], "todos");
     assert!(
-        other.read_frame(is_postgres_change).is_none(),
-        "tenant isolation failed: another tenant received the row"
-    );
-}
-
-fn is_postgres_change(frame: &serde_json::Value) -> bool {
-    frame[3] == "postgres_changes"
-}
-
-#[test]
-fn row_level_security_hides_a_row_from_another_role() {
-    let Some(postgres) = Postgres::start() else {
-        return;
-    };
-    postgres.create_tables("postgres");
-    postgres.psql(
-        "postgres",
-        "CREATE TABLE secrets (
-            id serial primary key,
-            body text,
-            owner_id text,
-            visibility text
-         );
-         ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
-         GRANT SELECT ON secrets TO anon, authenticated, service_role;
-         CREATE POLICY anon_sees_public ON secrets
-           FOR SELECT TO anon
-           USING (visibility = 'public');
-         CREATE POLICY authenticated_sees_own ON secrets
-           FOR SELECT TO authenticated
-           USING (owner_id = current_setting('request.jwt.claims', true)::json->>'sub')",
-    );
-    postgres.publish("postgres", &["secrets"]);
-    let server = Server::start();
-    server.register_tenant("cdc-rls", &postgres);
-    postgres.wait_for_slot("postgres");
-
-    let mut alice = server.socket(&token_for("authenticated", "alice"), "cdc-rls");
-    alice.subscribe(
-        "realtime:public:secrets",
-        r#"{"id":"alice","event":"INSERT","schema":"public","table":"secrets"}"#,
-    );
-    let mut bob = server.socket(&token_for("authenticated", "bob"), "cdc-rls");
-    bob.subscribe(
-        "realtime:public:secrets",
-        r#"{"id":"bob","event":"INSERT","schema":"public","table":"secrets"}"#,
-    );
-    let mut anon = server.socket(&token_for("anon", "anon-user"), "cdc-rls");
-    anon.subscribe(
-        "realtime:public:secrets",
-        r#"{"id":"anon","event":"INSERT","schema":"public","table":"secrets"}"#,
-    );
-    let mut service = server.socket(&token("service_role"), "cdc-rls");
-    service.subscribe(
-        "realtime:public:secrets",
-        r#"{"id":"service","event":"INSERT","schema":"public","table":"secrets"}"#,
-    );
-
-    postgres.psql(
-        "postgres",
-        "INSERT INTO secrets (body, owner_id, visibility) VALUES ('alice-private', 'alice', 'private')",
-    );
-    let alice_private = alice.expect_event(is_postgres_change);
-    assert_eq!(alice_private[4]["data"]["record"]["body"], "alice-private");
-    assert_eq!(alice_private[4]["ids"], serde_json::json!(["alice"]));
-    let service_private = service.expect_event(is_postgres_change);
-    assert_eq!(
-        service_private[4]["data"]["record"]["body"],
-        "alice-private"
-    );
-    assert_eq!(service_private[4]["ids"], serde_json::json!(["service"]));
-
-    bob.set_read_timeout(Duration::from_millis(400));
-    anon.set_read_timeout(Duration::from_millis(400));
-    assert!(
-        bob.read_frame(is_postgres_change).is_none(),
-        "authenticated bob saw a row owned by alice"
-    );
-    assert!(
-        anon.read_frame(is_postgres_change).is_none(),
-        "anon saw a private row"
-    );
-
-    bob.set_read_timeout(FRAME_TIMEOUT);
-    anon.set_read_timeout(FRAME_TIMEOUT);
-    alice.set_read_timeout(FRAME_TIMEOUT);
-    service.set_read_timeout(FRAME_TIMEOUT);
-    postgres.psql(
-        "postgres",
-        "INSERT INTO secrets (body, owner_id, visibility) VALUES ('posted', 'alice', 'public')",
-    );
-    let alice_public = alice.expect_event(is_postgres_change);
-    assert_eq!(alice_public[4]["data"]["record"]["body"], "posted");
-    let anon_public = anon.expect_event(is_postgres_change);
-    assert_eq!(anon_public[4]["data"]["record"]["body"], "posted");
-    assert_eq!(anon_public[4]["ids"], serde_json::json!(["anon"]));
-    let service_public = service.expect_event(is_postgres_change);
-    assert_eq!(service_public[4]["ids"], serde_json::json!(["service"]));
-    bob.set_read_timeout(Duration::from_millis(400));
-    assert!(
-        bob.read_frame(is_postgres_change).is_none(),
-        "authenticated bob saw alice's public row"
+        other.read_frame(is_table_invalidated).is_none(),
+        "tenant isolation failed: another tenant received the tick"
     );
 }
 
 #[test]
-fn join_access_token_selects_the_authenticated_rls_role() {
+fn legacy_postgres_changes_join_is_rejected() {
     let Some(postgres) = Postgres::start() else {
         return;
     };
     postgres.create_tables("postgres");
-    postgres.psql(
-        "postgres",
-        "CREATE TABLE secrets (
-            id serial primary key,
-            body text,
-            owner_id text
-        );
-        ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
-        GRANT SELECT ON secrets TO anon, authenticated, service_role;
-        CREATE POLICY authenticated_sees_own ON secrets
-          FOR SELECT TO authenticated
-          USING (owner_id = current_setting('request.jwt.claims', true)::json->>'sub');
-        CREATE POLICY anon_sees_nothing ON secrets
-          FOR SELECT TO anon
-          USING (false)",
-    );
-    postgres.publish("postgres", &["secrets"]);
+    postgres.publish("postgres", &["todos"]);
     let server = Server::start();
-    server.register_tenant("cdc-join-auth", &postgres);
+    server.register_tenant("cdc-retired", &postgres);
     postgres.wait_for_slot("postgres");
 
-    // This is the shape supabase-js sends: the URL key is the anon key, while
-    // the user JWT travels in the join payload.
-    let mut alice = server.socket(&token("anon"), "cdc-join-auth");
-    alice.subscribe_with_access_token(
-        "realtime:public:secrets",
-        r#"{"id":"alice-join","event":"INSERT","schema":"public","table":"secrets"}"#,
-        Some(&token_for("authenticated", "alice")),
+    let mut socket = server.socket(&token_for("authenticated", "alice"), "cdc-retired");
+    socket.send_text(
+        r#"[null,"1","realtime:public:todos","phx_join",{"config":{"postgres_changes":[{"id":"sub","event":"*","schema":"public","table":"todos"}]}}]"#,
     );
-
-    postgres.psql(
-        "postgres",
-        "INSERT INTO secrets (body, owner_id) VALUES ('alice-private', 'alice')",
-    );
-    let delivered = alice.expect_event(is_postgres_change);
-    assert_eq!(delivered[4]["data"]["record"]["body"], "alice-private");
-    assert_eq!(delivered[4]["ids"], serde_json::json!(["alice-join"]));
+    let reply = socket
+        .read_frame(|frame| frame[3] == "phx_reply")
+        .expect("the retired join should be answered");
+    assert_eq!(reply[4]["status"], "error");
 }
 #[test]
 fn private_channel_requires_realtime_messages_select_policy() {

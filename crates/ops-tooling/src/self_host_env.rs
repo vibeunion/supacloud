@@ -10,7 +10,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -263,16 +263,6 @@ fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|s| !s.is_empty())
 }
 
-fn sibling_file(output: Option<&Path>, name: &str) -> PathBuf {
-    match output {
-        Some(out) => out
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from(name), |p| p.join(name)),
-        None => PathBuf::from(format!("./{name}")),
-    }
-}
-
 pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, String> {
     let is_podman = opts.flavor == SelfHostFlavor::Podman;
     let postgres_password = match &opts.postgres_password {
@@ -331,9 +321,6 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
             }
         })
         .unwrap_or_else(|| "Asia/Shanghai".to_owned());
-
-    let realtime_container_env_path =
-        sibling_file(opts.output.as_deref(), ".realtime-container.env");
 
     let dashboard_password = opts
         .dashboard_password
@@ -467,10 +454,6 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
         format!("GOTRUE_DB_ENCRYPTION_KEY_ID={gotrue_encryption_key_id}"),
         format!("GOTRUE_DB_ENCRYPTION_KEY={gotrue_encryption_key}"),
         format!("GOTRUE_DB_DECRYPTION_KEYS={gotrue_encryption_key_id}:{gotrue_encryption_key}"),
-        format!(
-            "REALTIME_CONTAINER_ENV_FILE={}",
-            realtime_container_env_path.display()
-        ),
         format!("SUPAOAUTH_BFF_SIGNING_SECRET={bff_signing_secret}"),
         format!("PUBLIC_URL={}", opts.public_url),
         format!("STUDIO_URL={}", opts.studio_url),
@@ -603,7 +586,6 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
 
     let env_payload = format!("{}\n", env_lines.join("\n"));
     if let Some(ref output_path) = opts.output {
-        prepare_realtime_container_env(&realtime_container_env_path, &jwt_secret)?;
         write_private_env(output_path, &env_payload)?;
         return Ok(None);
     }
@@ -810,27 +792,10 @@ pub fn ensure_env_var_in_file(env_path: &Path, key: &str, value: &str) -> Result
 }
 
 pub fn rewrite_podman_container_realtime(
-    systemd_dir: &Path,
-    quadlet_dir: &Path,
+    _systemd_dir: &Path,
+    _quadlet_dir: &Path,
 ) -> Result<(), String> {
-    for path in [
-        systemd_dir.join("supacloud.target"),
-        quadlet_dir.join("supacloud-management-api.container"),
-    ] {
-        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let replaced = text.replace(
-            "supacloud-realtime-gateway.service",
-            "supacloud-realtime.service",
-        );
-        let filtered: Vec<&str> = replaced
-            .lines()
-            .filter(|line| !line.starts_with("AddHost=realtime:"))
-            .collect();
-        let mut f = File::create(&path).map_err(|e| e.to_string())?;
-        f.write_all(format!("{}\n", filtered.join("\n")).as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    Err("Elixir container Realtime rollback (SUPACLOUD_REALTIME_ENGINE=container) has been retired; use supacloud-realtime-gateway".to_owned())
 }
 
 pub fn run_init_env_cli(args: &[String]) -> Result<(), (i32, String)> {
@@ -1078,8 +1043,7 @@ mod tests {
             first["MASTER_TOKEN"]
         );
 
-        let rt_env = fs::read_to_string(dir.path().join(".realtime-container.env")).unwrap();
-        assert_eq!(rt_env, format!("API_JWT_SECRET={}\n", first["JWT_SECRET"]));
+        assert!(!dir.path().join(".realtime-container.env").exists());
 
         // Rerun preserves DASHBOARD_PASSWORD, SUPAOAUTH_BFF_SIGNING_SECRET, PGSODIUM_KEY, VAULT_KEY
         generate_self_host_env(&InitEnvOptions {

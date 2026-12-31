@@ -30,7 +30,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `127.0.0.1:9112` | `supacloud-data-gateway.service` (`crates/data-gateway`) | `/functions/v1*`, `/storage/v1*`, `/ai/v1*`, `pgredis` cache & rate-limiters, distributed locks, 4-state idempotency barriers, SSE tail, and `dev-sessions` |
 | `127.0.0.1:9114` | `supacloud-worker-supervisor.service` (`crates/worker-supervisor`) | Worker lifecycle/quarantine, `compat_epoch >= 2` enforcement, async `project_tasks` + DLQ, cron/one-shot schedules, and `v1=` HMAC-SHA256 Webhook Outbox |
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service` (`@supacloud/edge-runtime`) | External Bun Worker Thread Pool executing `/proc/self/fd`-attested zero-eval Edge Function bundles (`EDGE_RUNTIME_MODE=external`) |
-| `:4000` | `supacloud-realtime-gateway` (`crates/realtime-gateway`) | Pure-Rust Realtime WebSocket server (`wal2json` logical replication CDC, Broadcast, Presence, `realtime.messages` RLS) |
+| `:4000` | `supacloud-realtime-gateway` (`crates/realtime-gateway`) | Pure-Rust Realtime WebSocket server (native `pgoutput` `CopyBoth` streaming, `table_invalidated` Broadcast, Local-First Shapes, CRDT, Presence, `realtime.messages` RLS) |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway` (`crates/jit-gateway`) | Control listener (`:9012`) and CIDR-allowlisted ephemeral TCP PostgreSQL proxy range (`6600-6699`) |
 | `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | Per-project isolated Postrust `v6.0.0` REST/GraphQL and GoTrue `v2.200.0` Auth instances |
 
@@ -74,7 +74,7 @@ Ports `9110`, `9112`, and `9114` are hard-reserved in `RESERVED_PLATFORM_PORTS`,
 | `EDGE_RUNTIME_MODE` / `EDGE_RUNTIME_MIN_COMPAT_EPOCH` / `SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION` | `external` / `2` (clamped `>= 2`) / `20` | External systemd supervision mode, compatibility epoch floor (Epoch 1 retired), and per-function retained bundle count |
 | `SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS` | Empty | Comma-separated host-only trusted outbound origins allowed to bypass Edge Function private-CIDR SSRF blocks |
 | `SUPACLOUD_EDGE_TLS_CA_FILE` / `SUPACLOUD_EDGE_TLS_CA` / `SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY` | Empty / Empty / `false` | Custom PEM CA bundle path or inline certificate for outbound `fetch()` inside Edge Workers (`INSECURE_SKIP_VERIFY` is last-resort only) |
-| `SUPACLOUD_REALTIME_ENGINE` / `REALTIME_PORT` | `rust` / `4000` | Native pure-Rust Realtime engine (`container` is explicit Elixir rollback only; zero `LISTEN/NOTIFY` fallback) |
+| `SUPACLOUD_REALTIME_ENGINE` / `REALTIME_PORT` | `rust` / `4000` | Pure-Rust `pgoutput` Realtime engine (`container` Elixir rollback is retired; zero `LISTEN/NOTIFY` fallback) |
 | `SUPACLOUD_ASYNC_SCHEDULER_ENGINE` | `rust` | `supacloud-worker-supervisor` cron/one-shot and async `project_tasks` execution engine |
 | `IMGPROXY_KEY` / `IMGPROXY_SALT` / `IMGPROXY_ALLOWED_SOURCES` / `SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS` | Empty (strict allowlist) | `supacloud-image-gateway` HMAC URL signing secrets, source origin wildcards, and remote watermark origin allowlist |
 | `JIT_DATABASE_GATEWAY_PUBLIC_HOST` / `..._PORT_RANGE` / `..._CONTROL_PORT` | `INTERNAL_IP` / `6600-6699` / `9012` | `supacloud-jit-gateway` external hostname, ephemeral CIDR-guarded TCP port pool, and control port |

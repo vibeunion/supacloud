@@ -9,6 +9,7 @@ pub mod crdt;
 pub mod crdt_retention;
 pub mod crdt_store;
 pub mod filter;
+pub mod pgoutput;
 pub mod postgres;
 pub mod presence;
 pub mod protocol;
@@ -20,11 +21,10 @@ pub mod shape_snapshot;
 pub mod shape_snapshot_handlers;
 pub mod shape_store;
 pub mod shape_stream;
-mod subscriptions;
 pub mod tenant;
 pub mod wal;
 
-pub use broadcast::{ChannelHub, PostgresChangeEvent, PostgresChangeSubscription};
+pub use broadcast::{ChannelHub, TableInvalidationTick};
 pub use cluster_cdc::{
     InMemorySlotLeaseStore, PostgresSlotLeaseStore, RealtimeCdcMeshPayload,
     RealtimeClusterCoordinator, RealtimeCrdtMeshPayload, SlotLeaseRecord, SlotLeaseStore,
@@ -39,6 +39,10 @@ pub use crdt_store::{
     PersistedCrdtRecord, PostgresCrdtSnapshotStore, ENSURE_CRDT_SNAPSHOTS_SQL,
 };
 pub use filter::{ColumnFilter, FilterOp};
+pub use pgoutput::{
+    build_table_invalidation_ticks, CommittedWalTransaction, DbBroadcastRecord, PgOutputDecoder,
+    PgOutputStream, ReplicationFrame,
+};
 pub use postgres::PostgresListenerManager;
 pub use presence::{PresenceDiff, PresenceManager, PresenceMeta};
 pub use protocol::{PhoenixV2Message, ProtocolError, RawBinaryBroadcastPush};

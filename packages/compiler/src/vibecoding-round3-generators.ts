@@ -456,6 +456,7 @@ export function generateQueryBridgeFromCatalogAndGraph(
     "  readonly table: string;",
     "  readonly primaryKeyColumns: readonly string[];",
     "  readonly channelPattern: string | null;",
+    "  readonly invalidationTopic?: string;",
     "  readonly invalidateTags: readonly string[];",
     "}",
     "",
@@ -494,6 +495,7 @@ export function generateQueryBridgeFromCatalogAndGraph(
       `    table: ${JSON.stringify(model.table)},`,
       `    primaryKeyColumns: [${pkCols.map((c) => JSON.stringify(c)).join(", ")}],`,
       `    channelPattern: ${channel ? JSON.stringify(channel) : "null"},`,
+      `    invalidationTopic: ${JSON.stringify(`invalidation:${model.schema}:${model.table}`)},`,
       `    invalidateTags: [${[...matchingTags].sort().map((t) => JSON.stringify(t)).join(", ")}],`,
       `  },`,
     );

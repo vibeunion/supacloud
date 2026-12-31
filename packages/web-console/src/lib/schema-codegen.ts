@@ -497,7 +497,7 @@ export function generateDurableCommandSnippet(spec: CodegenTableSpec): string {
 
 /**
  * Generates a typed `@supabase/supabase-js` client helper with Realtime
- * `postgres_changes` reactive subscription for the target table.
+ * `table_invalidated` broadcast subscription for the target table.
  */
 export function generateTypedSdkSnippet(spec: CodegenTableSpec, apiUrl: string): string {
   const pascal = toPascalCase(spec.table);
@@ -525,11 +525,11 @@ export function generateTypedSdkSnippet(spec: CodegenTableSpec, apiUrl: string):
     `  return data as ${pascal}Row;`,
     "}",
     "",
-    `// Reactive Realtime subscription (auto-updates local state on INSERT/UPDATE/DELETE)`,
+    `// Reactive Realtime invalidation subscription (refetch on row-free pgoutput ticks)`,
     `export function subscribe${pascal}(onChange: () => void): () => void {`,
     "  const channel = supabase",
-    `    .channel("${spec.schema}:${spec.table}:changes")`,
-    `    .on("postgres_changes", { event: "*", schema: "${spec.schema}", table: "${spec.table}" }, () => onChange())`,
+    `    .channel("invalidation:${spec.schema}:${spec.table}")`,
+    `    .on("broadcast", { event: "table_invalidated" }, () => onChange())`,
     "    .subscribe();",
     "  return () => { void supabase.removeChannel(channel); };",
     "}",

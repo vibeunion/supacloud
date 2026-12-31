@@ -1,7 +1,5 @@
 use crate::authorize;
-use crate::broadcast::{
-    next_connection_id, ChannelHub, PostgresChangeSubscription, TopicSubscriptionConfig,
-};
+use crate::broadcast::{next_connection_id, ChannelHub, TopicSubscriptionConfig};
 use crate::crdt::{
     api_apply_update, api_compact_room, api_delete_room, api_get_room, api_list_rooms,
     crdt_ws_handler, CrdtRoomHub,
@@ -15,7 +13,6 @@ use crate::shape_stream::{
     api_delete_shape, api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape,
     shape_ws_handler, ShapeStreamHub,
 };
-use crate::subscriptions::{self, ChangeSpec};
 use crate::tenant::{TenantConfig, TenantRegistry};
 use axum::{
     extract::{
@@ -620,12 +617,6 @@ async fn handle_socket(
     // Client disconnected. Drop the subscription rows first so a later poll
     // cannot hand this socket a change it has already left.
     send_task.abort();
-    let subscription_ids = hub.subscription_db_ids(&conn_id);
-    if let Some(tenant) = state.registry.get(&tenant_id) {
-        if let Err(error) = subscriptions::delete_subscriptions(&tenant, &subscription_ids).await {
-            warn!(conn_id = %conn_id, error = %error, "Failed to delete realtime.subscription rows");
-        }
-    }
     let presence_diffs = hub.remove_connection(&conn_id);
     for (topic, diff) in presence_diffs {
         let diff_msg =
@@ -841,70 +832,22 @@ async fn handle_client_message(
             true
         };
 
-        let mut specs: Vec<ChangeSpec> = Vec::new();
-        if let Some(changes_val) = config.get("postgres_changes").and_then(Value::as_array) {
-            for (idx, item) in changes_val.iter().enumerate() {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                match subscriptions::change_spec_from_config(obj, idx) {
-                    Ok(spec) => specs.push(spec),
-                    Err(reason) => {
-                        let reply = PhoenixV2Message::reply(
-                            join_ref,
-                            reference,
-                            topic,
-                            "error",
-                            json!({ "reason": reason }),
-                        );
-                        hub.send_to_connection(conn_id, reply);
-                        return;
-                    }
-                }
-            }
-        }
-
-        let stored = if specs.is_empty() {
-            Vec::new()
-        } else {
-            let Some(tenant) = state.registry.get(tenant_id) else {
-                let reply = PhoenixV2Message::reply(
-                    join_ref,
-                    reference,
-                    topic,
-                    "error",
-                    json!({
-                        "reason": "postgres_changes subscription was not stored: tenant is not registered"
-                    }),
-                );
-                hub.send_to_connection(conn_id, reply);
-                return;
-            };
-            match subscriptions::store_subscriptions(&tenant, &claims, &specs).await {
-                Ok(stored) => stored,
-                Err(reason) => {
-                    let reply = PhoenixV2Message::reply(
-                        join_ref,
-                        reference,
-                        topic,
-                        "error",
-                        json!({ "reason": reason }),
-                    );
-                    hub.send_to_connection(conn_id, reply);
-                    return;
-                }
-            }
-        };
-
-        let mut change_subs = Vec::new();
-        for (spec, row) in specs.iter().zip(stored.iter()) {
-            change_subs.push(PostgresChangeSubscription {
-                id: Some(spec.client_id.clone()),
-                db_id: Some(row.db_id.clone()),
-                event: spec.action_filter.clone(),
-                schema: spec.schema.clone(),
-                table: Some(spec.table.clone()),
-            });
+        if config
+            .get("postgres_changes")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+        {
+            let reply = PhoenixV2Message::reply(
+                join_ref,
+                reference,
+                topic,
+                "error",
+                json!({
+                    "reason": "postgres_changes has been retired; subscribe to broadcast event 'table_invalidated' or /realtime/v1/shapes"
+                }),
+            );
+            hub.send_to_connection(conn_id, reply);
+            return;
         }
 
         let (replayed_crdt_bytes, crdt_lease) = if crdt_enabled {
@@ -928,7 +871,6 @@ async fn handle_client_message(
             crdt_lease,
             private: is_private,
             can_broadcast,
-            postgres_changes: change_subs,
         };
 
         hub.subscribe(conn_id, tenant_id, topic, sub_config);
@@ -940,7 +882,7 @@ async fn handle_client_message(
             topic,
             "ok",
             json!({
-                "postgres_changes": postgres_changes_reply(&specs)
+                "postgres_changes": []
             }),
         );
         hub.send_to_connection(conn_id, reply);
@@ -965,14 +907,6 @@ async fn handle_client_message(
 
     // 3. phx_leave
     if event == "phx_leave" {
-        let subscription_ids = hub.subscription_db_ids_for_topic(conn_id, Some(topic));
-        if let Some(tenant) = state.registry.get(tenant_id) {
-            if let Err(error) =
-                subscriptions::delete_subscriptions(&tenant, &subscription_ids).await
-            {
-                warn!(conn_id = %conn_id, error = %error, "Failed to delete realtime.subscription rows");
-            }
-        }
         let diff = hub.unsubscribe(conn_id, tenant_id, topic);
         if let Some(diff) = diff {
             let diff_msg =
@@ -1078,7 +1012,7 @@ async fn handle_client_message(
                     .map(|claims| (tenant, claims))
             });
         let valid = match verified {
-            Some((tenant, claims)) => {
+            Some((_tenant, claims)) => {
                 let role = claims
                     .get("role")
                     .and_then(Value::as_str)
@@ -1086,12 +1020,6 @@ async fn handle_client_message(
                     .unwrap_or("anon")
                     .to_owned();
                 hub.update_connection_auth(conn_id, role.clone(), claims.clone());
-                let subscription_ids = hub.subscription_db_ids(conn_id);
-                if let Err(error) =
-                    subscriptions::update_claims(&tenant, &subscription_ids, &claims).await
-                {
-                    warn!(conn_id = %conn_id, error = %error, "Failed to update realtime.subscription claims");
-                }
                 reauthorize_private_channels(state, tenant_id, conn_id, &role, &claims).await;
                 true
             }
@@ -1184,23 +1112,6 @@ fn verify_join_access_token(
     Ok((role, claims))
 }
 
-fn postgres_changes_reply(specs: &[ChangeSpec]) -> Value {
-    Value::Array(
-        specs
-            .iter()
-            .map(|spec| {
-                json!({
-                    "id": spec.client_id,
-                    "event": spec.client_event,
-                    "schema": spec.client_schema,
-                    "table": spec.client_table,
-                    "filter": spec.filter,
-                })
-            })
-            .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1270,7 +1181,6 @@ mod tests {
                 crdt_lease: None,
                 private: false,
                 can_broadcast: true,
-                postgres_changes: Vec::new(),
             },
         );
         let state = AppState {
@@ -1287,27 +1197,6 @@ mod tests {
             messages.push(message);
         }
         messages
-    }
-
-    #[test]
-    fn postgres_changes_reply_echoes_the_client_binding() {
-        let reply = postgres_changes_reply(&[ChangeSpec {
-            client_id: "client-1".into(),
-            client_event: "insert".into(),
-            client_schema: None,
-            client_table: Some("cards".into()),
-            action_filter: "INSERT".into(),
-            schema: "public".into(),
-            table: "cards".into(),
-            filter: Some("id=eq.42".into()),
-            filters: Vec::new(),
-            selected_columns: None,
-        }]);
-        assert_eq!(reply[0]["id"], "client-1");
-        assert_eq!(reply[0]["event"], "insert");
-        assert_eq!(reply[0]["schema"], Value::Null);
-        assert_eq!(reply[0]["table"], "cards");
-        assert_eq!(reply[0]["filter"], "id=eq.42");
     }
 
     #[test]
@@ -1425,7 +1314,6 @@ mod tests {
                 crdt_lease: None,
                 private: true,
                 can_broadcast: true,
-                postgres_changes: Vec::new(),
             },
         );
         assert!(hub.can_broadcast("conn", "realtime:private-room"));

@@ -357,7 +357,7 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         primary
             .query_one(
                 "SELECT count(*) FILTER (WHERE lease_until_ms > $1)::bigint,
-                        (SELECT count(*)::bigint FROM pg_replication_slots WHERE plugin = 'wal2json' AND active)
+                        (SELECT count(*)::bigint FROM pg_replication_slots WHERE plugin = 'pgoutput' AND active)
                  FROM public.supacloud_realtime_slot_leases",
                 &[&now_i64],
             )

@@ -1660,7 +1660,7 @@ export interface GraphqlContractSummary {
   /** Generated operation capability; omitted by older consumers and query-only by default. */
   mode?: "query-only" | "query-mutation";
   documents: string[];
-  operations: Array<{ name: string; file: string; line: number }>;
+  operations: Array<{ name: string; file: string; line: number; tables?: readonly string[] }>;
 }
 
 export interface TypeSafetyOptions {

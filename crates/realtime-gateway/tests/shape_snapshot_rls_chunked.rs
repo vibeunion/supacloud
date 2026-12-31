@@ -1244,8 +1244,7 @@ impl RealPg18RlsCluster {
                 "-o",
                 &format!(
                     "-k {} -p {port} -c listen_addresses=127.0.0.1 -c timezone=UTC \
-                     -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8 \
-                     -c output_plugin_libraries=pgoutput,test_decoding,wal2json",
+                     -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8",
                     data_dir.display()
                 ),
             ])
@@ -1272,7 +1271,7 @@ impl RealPg18RlsCluster {
             return None;
         }
         if cluster
-            .try_psql("SELECT pg_create_logical_replication_slot('rls_chunk_probe', 'wal2json')")
+            .try_psql("SELECT pg_create_logical_replication_slot('rls_chunk_probe', 'pgoutput')")
             .is_err()
         {
             return None;

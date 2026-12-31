@@ -10,6 +10,7 @@ export interface VibecodingRealtimeTableBinding {
   readonly table: string;
   readonly primaryKeyColumns: readonly string[];
   readonly channelPattern: string | null;
+  readonly invalidationTopic?: string;
   readonly invalidateTags: readonly string[];
 }
 

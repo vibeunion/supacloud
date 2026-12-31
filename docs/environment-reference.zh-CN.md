@@ -30,7 +30,7 @@
 | `127.0.0.1:9112` | `supacloud-data-gateway.service`（`crates/data-gateway`） | `/functions/v1*`、`/storage/v1*`、`/ai/v1*`、`pgredis` 零拷贝缓存与限流、分布式锁、四态幂等屏障、SSE 实时日志流与免 SSH `dev-sessions` |
 | `127.0.0.1:9114` | `supacloud-worker-supervisor.service`（`crates/worker-supervisor`） | Worker 生命周期与隔离、`compat_epoch >= 2` 准入、`project_tasks` 异步函数与 DLQ、Cron/单次定时调度及 `v1=` HMAC-SHA256 Webhook Outbox 投递 |
 | `127.0.0.1:9005` | `supacloud-edge-runtime.service`（`@supacloud/edge-runtime`） | 外部独立托管的 `/proc/self/fd` 认证零 `eval` Bun Worker 线程池（`EDGE_RUNTIME_MODE=external`） |
-| `:4000` | `supacloud-realtime-gateway`（`crates/realtime-gateway`） | 纯 Rust Realtime WebSocket 网关（`wal2json` 逻辑复制 CDC、Broadcast、Presence、`realtime.messages` RLS） |
+| `:4000` | `supacloud-realtime-gateway`（`crates/realtime-gateway`） | 纯 Rust Realtime WebSocket 网关（内置 `pgoutput` `CopyBoth` 流式逻辑复制、`table_invalidated` 失效广播、Shapes、CRDT、Presence、`realtime.messages` RLS） |
 | `:9012` & `6600-6699` | `supacloud-jit-gateway`（`crates/jit-gateway`） | 控制端口（`:9012`）与按 CIDR 白名单授权的临时数据库连接代理端口池（`6600-6699`） |
 | `:310x` / `:410x` | `supacloud-postrust@<ref>` / `supacloud-gotrue@<ref>` | 每项目独立隔离的 Postrust `v6.0.0` REST/GraphQL 与 GoTrue `v2.200.0` 认证服务实例 |
 
@@ -74,7 +74,7 @@
 | `EDGE_RUNTIME_MODE` / `EDGE_RUNTIME_MIN_COMPAT_EPOCH` / `SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION` | `external` / `2`（硬下限 `>= 2`） / `20` | 外部独立 systemd 托管模式、兼容纪元下限（Epoch 1 已退役）及单函数历史版本保留数 |
 | `SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS` | 空 | 允许豁免每项目私网 CIDR SSRF 拦截的逗号分隔可信出站域名白名单 |
 | `SUPACLOUD_EDGE_TLS_CA_FILE` / `SUPACLOUD_EDGE_TLS_CA` / `SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY` | 空 / 空 / `false` | Edge Worker 出站 HTTPS `fetch()` 的自定义 CA 证书路径或内联 PEM（`INSECURE_SKIP_VERIFY` 仅作最后兼容手段） |
-| `SUPACLOUD_REALTIME_ENGINE` / `REALTIME_PORT` | `rust` / `4000` | 默认纯 Rust Realtime 引擎与端口（`container` 仅作显式 Elixir 回退，无任何 `LISTEN/NOTIFY` 静默降级） |
+| `SUPACLOUD_REALTIME_ENGINE` / `REALTIME_PORT` | `rust` / `4000` | 纯 Rust `pgoutput` Realtime 引擎与端口（`container` Elixir 回退通道已退役，无任何 `LISTEN/NOTIFY` 静默降级） |
 | `SUPACLOUD_ASYNC_SCHEDULER_ENGINE` | `rust` | `supacloud-worker-supervisor` 异步任务与定时调度执行引擎 |
 | `IMGPROXY_KEY` / `IMGPROXY_SALT` / `IMGPROXY_ALLOWED_SOURCES` / `SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS` | 空（严格白名单） | `supacloud-image-gateway` URL HMAC 签名密钥、源图白名单与远程水印源域名白名单 |
 | `JIT_DATABASE_GATEWAY_PUBLIC_HOST` / `..._PORT_RANGE` / `..._CONTROL_PORT` | `INTERNAL_IP` / `6600-6699` / `9012` | `supacloud-jit-gateway` 公网可达地址、CIDR 受限临时 TCP 端口池与控制端口 |

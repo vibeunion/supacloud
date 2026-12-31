@@ -1,26 +1,23 @@
 # SupaCloud Realtime Adapter
 
-`@supacloud/js/realtime` provides a pluggable, standard-compliant Realtime Channel facade that fully mimics the syntax and ergonomics of `@supabase/supabase-js`.
-
-It allows decoupling client application code from backend real-time protocols (Phoenix Channel, Centrifugo, lightweight WebSocket brokers, or SSE) without altering client syntax.
+`@supacloud/js/realtime` provides a pluggable Realtime Channel facade for SupaCloud's native `pgoutput` streaming engine (`supacloud-realtime-gateway`).
 
 ---
 
 ## 1. Features
 
-- **100% Supabase-compatible channel API**:
-  - `channel.on('postgres_changes', filter, callback)`
+- **Unified Broadcast & Presence API**:
+  - `channel.onTableInvalidated(filter, callback)` — subscribes to row-free `table_invalidated` Broadcast ticks (`{ schema, table, op, lsn, commit_ts_ms }`).
   - `channel.on('broadcast', filter, callback)`
   - `channel.on('presence', filter, callback)`
-  - `channel.subscribe(callback)`
+  - `channel.subscribe(callback)` / `channel.unsubscribe()`
   - `channel.send(broadcast)`
-  - `channel.track(payload)` / `channel.untrack()`
-  - `channel.presenceState()`
+  - `channel.track(payload)` / `channel.untrack()` / `channel.presenceState()`
+- **Retired `postgres_changes`**:
+  - Calling `channel.on('postgres_changes', ...)` throws a deterministic retirement error. Use `onTableInvalidated` + `x-supacloud-min-lsn` refetch or Local-First Shapes (`/realtime/v1/shapes`).
 - **Custom Transport Interface**:
-  - Implement `RealtimeTransport` to direct messages through any broker or backend service.
-  - Built-in `MemoryRealtimeTransport` for zero-setup local testing and single-node in-memory event dispatch.
-- **Client-side Filter Matching**:
-  - Evaluates standard Supabase filter strings (`id=eq.1`, `status=neq.deleted`, `score=gte.10`, `role=in.(admin,editor)`) locally.
+  - Implement `RealtimeTransport` to route messages through any broker or backend service.
+  - Built-in `MemoryRealtimeTransport` for zero-setup local testing and in-memory event dispatch.
 
 ---
 
@@ -31,13 +28,12 @@ import { createRealtimeAdapter } from "@supacloud/js/realtime";
 
 const realtime = createRealtimeAdapter();
 
-const channel = realtime.channel("room-1")
-  .on(
-    "postgres_changes",
-    { event: "*", schema: "public", table: "messages" },
-    (payload) => {
-      console.log("Postgres change:", payload.new);
-    }
+const channel = realtime.channel("invalidation:public:messages")
+  .onTableInvalidated(
+    { schema: "public", table: "messages", op: "*" },
+    (tick) => {
+      console.log("Table invalidated:", tick.table, tick.op, tick.lsn);
+    },
   )
   .on("broadcast", { event: "cursor" }, ({ payload }) => {
     console.log("Cursor position:", payload);
@@ -79,6 +75,5 @@ const client = createSupaCloudClient({
   realtimeTransport: new MemoryRealtimeTransport(),
 });
 
-// Returns the adapted RealtimeChannel instance
 const channel = client.channel("room-1");
 ```

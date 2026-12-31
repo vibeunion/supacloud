@@ -25,6 +25,7 @@ export type {
 export {
   applyRealtimeRowPatch,
   bindRealtimeInvalidation,
+  comparePgLsn,
   createOptimisticMutationOptions,
   defineOptimisticUpdate,
 } from "./realtime-bridge.js";
@@ -39,6 +40,7 @@ export type {
   RealtimePostgresEvent,
   RealtimeQueryPatchTarget,
   RealtimeTableInvalidationBinding,
+  RealtimeTableInvalidationTick,
 } from "./realtime-bridge.js";
 export {
   createIndexedDbOutboxStorage,

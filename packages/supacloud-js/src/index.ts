@@ -1686,20 +1686,19 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
       if (closed || !realtime || channel) return;
       stopRealtimeRecovery();
       channel = this.options.supabase
-        .channel(`supacloud-task:${this.options.projectRef}:${taskId}`)
+        .channel(`invalidation:${realtime.schema}:${realtime.table}`)
         .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: realtime.schema,
-            table: realtime.table,
-            filter: `id=eq.${taskId}`,
-          },
-          (payload) => {
-            const next = payload.new && Object.keys(payload.new).length > 0
-              ? payload.new
-              : payload.old;
-            if (next) emitTask(next);
+          "broadcast",
+          { event: "table_invalidated" },
+          () => {
+            if (closed) return;
+            void readTask(readController.signal)
+              .then((next) => {
+                if (!closed) emitTask(next);
+              })
+              .catch((err) => {
+                if (!closed) reportError(err);
+              });
           },
         );
       channel.subscribe(async (status, error) => {

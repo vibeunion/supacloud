@@ -88,7 +88,6 @@ CONFIG_DIR="$(prefix_path /etc/supacloud)"
 STATE_DIR="$(prefix_path /var/lib/supacloud)"
 QUADLET_DIR="$(prefix_path /etc/containers/systemd)"
 ENV_FILE="${CONFIG_DIR}/supacloud.env"
-REALTIME_ENV_FILE="${CONFIG_DIR}/realtime.env"
 LEGACY_MIGRATION_FILE="${CONFIG_DIR}/.legacy-secrets-migration.env"
 SYSTEMD_DIR="$(prefix_path /etc/systemd/system)"
 
@@ -246,44 +245,12 @@ ensure_env STORAGE_MOUNT_POINT /data/storage
 ensure_env SUPACLOUD_REALTIME_ENGINE rust
 ensure_env REALTIME_ADMIN_URL http://realtime:4000
 ensure_env REALTIME_API_SECRET "$jwt_secret"
-ensure_env SUPACLOUD_REALTIME_CONTAINER_ENV_FILE "$REALTIME_ENV_FILE"
 
-if [[ ! -f "$REALTIME_ENV_FILE" ]]; then
-  realtime_secret_key_base="$("$PLATFORMD_EXEC" podman-helper random-urlsafe 48)"
-  realtime_db_enc_key="$("$PLATFORMD_EXEC" podman-helper random-hex 8)"
-  cat > "$REALTIME_ENV_FILE" <<EOF
-PORT=4000
-DB_HOST=postgres
-DB_PORT=5432
-DB_USER=postgres
-DB_PASSWORD=${postgres_password}
-DB_USER_REALTIME=postgres
-DB_PASS_REALTIME=${postgres_password}
-DB_NAME=postgres
-DB_AFTER_CONNECT_QUERY=SET search_path TO _realtime
-DB_ENC_KEY=${realtime_db_enc_key}
-DB_SSL=false
-API_JWT_SECRET=${jwt_secret}
-JWT_SECRET=${jwt_secret}
-SECRET_KEY_BASE=${realtime_secret_key_base}
-METRICS_JWT_SECRET=${jwt_secret}
-ERL_AFLAGS=-proto_dist inet_tcp
-DNS_NODES=
-RLIMIT_NOFILE=10000
-APP_NAME=realtime
-SEED_SELF_HOST=false
-RUN_JANITOR=false
-SECURE_CHANNELS=false
-REGION=us-east-1
-DISABLE_HEALTHCHECK_LOGGING=true
-EOF
-  chmod 600 "$REALTIME_ENV_FILE"
-fi
-[[ ! -L "$REALTIME_ENV_FILE" && -f "$REALTIME_ENV_FILE" ]] || {
-  echo "Realtime environment file must be a regular non-symlink: $REALTIME_ENV_FILE" >&2
+realtime_engine="$(read_env SUPACLOUD_REALTIME_ENGINE)"
+if [[ "$realtime_engine" == "container" ]]; then
+  echo "Elixir container Realtime rollback (SUPACLOUD_REALTIME_ENGINE=container) has been retired; use supacloud-realtime-gateway." >&2
   exit 1
-}
-chmod 600 "$REALTIME_ENV_FILE"
+fi
 
 # A recovered environment may predate this file. Create only if absent; never
 # truncate an existing one-shot migration key before its database checkpoint.
@@ -322,40 +289,31 @@ if [[ "$SKIP_BUILD" != "true" && "$DRY_RUN" != "true" ]]; then
   podman build --pull=missing -f "$REPO_ROOT/docker/self-host/postrust/Dockerfile" -t localhost/supacloud-postrust:local "$REPO_ROOT"
 fi
 
-realtime_engine="$(read_env SUPACLOUD_REALTIME_ENGINE)"
-[[ -n "$realtime_engine" ]] || realtime_engine=rust
-
 if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
   for unit in "$SCRIPT_DIR"/quadlet/*.container "$SCRIPT_DIR"/quadlet/*.network; do
     base="$(basename "$unit")"
-    # The Elixir quadlet is the explicit rollback. The default install does not
-    # copy it, so enabling the target cannot start a second server on port 4000.
-    if [[ "$base" == "supacloud-realtime.container" && "$realtime_engine" != "container" ]]; then
+    if [[ "$base" == "supacloud-realtime.container" ]]; then
       continue
     fi
     install -m 0644 "$unit" "$QUADLET_DIR/$base"
   done
   install -m 0644 "$SCRIPT_DIR/systemd/supacloud.target" "$SYSTEMD_DIR/supacloud.target"
-  if [[ "$realtime_engine" == "container" ]]; then
-    "$PLATFORMD_EXEC" podman-helper rewrite-container-realtime "$SYSTEMD_DIR" "$QUADLET_DIR"
-  else
-    install -m 0644 "$SCRIPT_DIR/systemd/supacloud-realtime-gateway.service" \
-      "$SYSTEMD_DIR/supacloud-realtime-gateway.service"
-    gateway_env="${CONFIG_DIR}/realtime-gateway.env"
-    if [[ ! -f "$gateway_env" ]]; then
-      token="$("$PLATFORMD_EXEC" podman-helper random-hex 32)"
-      previous_umask="$(umask)"
-      umask 077
-      printf 'REALTIME_CONTROL_TOKEN=%s\n' "$token" > "$gateway_env"
-      umask "$previous_umask"
-      chmod 600 "$gateway_env"
-    fi
+  install -m 0644 "$SCRIPT_DIR/systemd/supacloud-realtime-gateway.service" \
+    "$SYSTEMD_DIR/supacloud-realtime-gateway.service"
+  gateway_env="${CONFIG_DIR}/realtime-gateway.env"
+  if [[ ! -f "$gateway_env" ]]; then
+    token="$("$PLATFORMD_EXEC" podman-helper random-hex 32)"
+    previous_umask="$(umask)"
+    umask 077
+    printf 'REALTIME_CONTROL_TOKEN=%s\n' "$token" > "$gateway_env"
+    umask "$previous_umask"
+    chmod 600 "$gateway_env"
   fi
 fi
 
 if [[ "$START" == "true" && "$DRY_RUN" != "true" ]]; then
-  if [[ "$realtime_engine" != "container" && ! -x /usr/local/bin/supacloud-realtime-gateway ]]; then
-    echo "The Rust Realtime gateway binary is missing at /usr/local/bin/supacloud-realtime-gateway. Build it before starting, or set SUPACLOUD_REALTIME_ENGINE=container to roll back to the Elixir container." >&2
+  if [[ ! -x /usr/local/bin/supacloud-realtime-gateway ]]; then
+    echo "The Rust Realtime gateway binary is missing at /usr/local/bin/supacloud-realtime-gateway. Build and install it before starting." >&2
     exit 1
   fi
   systemctl daemon-reload

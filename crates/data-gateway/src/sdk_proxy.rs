@@ -855,6 +855,19 @@ async fn forward_upstream(
 
         let mut graphql_is_mutation = false;
         if kind == "graphql" {
+            let upgrade_hdr = headers
+                .get(axum::http::header::UPGRADE)
+                .and_then(|v| v.to_str().ok());
+            if supacloud_dataplane_core::postrust_guard::is_websocket_upgrade_header(upgrade_hdr) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "code": "GRAPHQL_SUBSCRIPTION_USE_REALTIME",
+                        "error": "GraphQL WebSocket subscriptions are disabled; use /realtime/v1/websocket or /realtime/v1/shapes"
+                    })),
+                )
+                    .into_response();
+            }
             let disable_introspection = tenant_env
                 .as_ref()
                 .and_then(|m| m.get("SUPACLOUD_GRAPHQL_DISABLE_INTROSPECTION"))

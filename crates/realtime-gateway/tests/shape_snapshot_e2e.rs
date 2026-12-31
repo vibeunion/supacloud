@@ -29,14 +29,10 @@ const CONTROL_TOKEN: &str = "shape-snapshot-e2e-control-token";
 const TENANT_SECRET: &str = "shape-snapshot-e2e-jwt-secret-at-least-32-chars";
 
 const OID_BOOL: i32 = 16;
-const OID_NAME: i32 = 19;
 const OID_INT8: i32 = 20;
-const OID_INT2: i32 = 21;
 const OID_INT4: i32 = 23;
 const OID_TEXT: i32 = 25;
-const OID_FLOAT8: i32 = 701;
 const OID_TEXT_ARRAY: i32 = 1009;
-const OID_UUID: i32 = 2950;
 const OID_JSONB: i32 = 3802;
 const OID_TIMESTAMPTZ: i32 = 1184;
 
@@ -421,7 +417,8 @@ async fn ws_and_http_must_refetch_automatically_recover_via_lsn_aligned_snapshot
 
 struct SnapshotPgWireState {
     current_lsn: Mutex<String>,
-    wal_queue: Mutex<VecDeque<Value>>,
+    wal_queue: Mutex<VecDeque<(u64, i32, &'static str, &'static str)>>,
+    wal_notify: tokio::sync::Notify,
     repeatable_read_txs: AtomicUsize,
     last_snapshot_sql: Mutex<String>,
     last_snapshot_params: Mutex<Vec<String>>,
@@ -432,6 +429,7 @@ impl SnapshotPgWireState {
         Arc::new(Self {
             current_lsn: Mutex::new(lsn.to_owned()),
             wal_queue: Mutex::new(VecDeque::new()),
+            wal_notify: tokio::sync::Notify::new(),
             repeatable_read_txs: AtomicUsize::new(0),
             last_snapshot_sql: Mutex::new(String::new()),
             last_snapshot_params: Mutex::new(Vec::new()),
@@ -444,13 +442,9 @@ enum WireSql {
     CurrentWalLsn,
     IntrospectTable,
     SnapshotSelect,
-    SlotLookup,
-    HasApplyRls,
-    BroadcastCursor,
-    BroadcastPoll,
+    PgOutputSlotLookup,
+    LegacyWal2JsonSlotLookup,
     HasPersistedShapes,
-    LoadPublication,
-    DualListChanges,
     UpsertStreamMeta,
     LoadStreamMeta,
     LoadStreamEvents,
@@ -465,20 +459,12 @@ fn classify_wire_sql(sql: &str) -> WireSql {
         WireSql::CurrentWalLsn
     } else if sql.contains("AS row_key,") && sql.contains("AS row_json") {
         WireSql::SnapshotSelect
-    } else if sql.contains("FROM pg_replication_slots") {
-        WireSql::SlotLookup
-    } else if sql.contains("to_regprocedure('realtime.apply_rls") {
-        WireSql::HasApplyRls
-    } else if sql.contains("00000000-0000-0000-0000-000000000000") {
-        WireSql::BroadcastCursor
-    } else if sql.contains("FROM realtime.messages") {
-        WireSql::BroadcastPoll
+    } else if sql.contains("FROM pg_replication_slots") && sql.contains("plugin = 'pgoutput'") {
+        WireSql::PgOutputSlotLookup
+    } else if sql.contains("FROM pg_replication_slots") && sql.contains("plugin = 'wal2json'") {
+        WireSql::LegacyWal2JsonSlotLookup
     } else if sql.contains("SELECT EXISTS (SELECT 1 FROM realtime.shape_streams)") {
         WireSql::HasPersistedShapes
-    } else if sql.contains("SELECT row_kind, wal, subscription_ids, errors") {
-        WireSql::DualListChanges
-    } else if sql.contains("FROM pg_publication p WHERE") {
-        WireSql::LoadPublication
     } else if sql.contains("INSERT INTO realtime.shape_streams") {
         WireSql::UpsertStreamMeta
     } else if sql.contains("FROM realtime.shape_streams\nWHERE shape_key = $1") {
@@ -494,19 +480,15 @@ fn classify_wire_sql(sql: &str) -> WireSql {
 
 fn wire_param_oids(kind: WireSql) -> Vec<i32> {
     match kind {
-        WireSql::CurrentWalLsn
-        | WireSql::HasApplyRls
-        | WireSql::BroadcastCursor
-        | WireSql::HasPersistedShapes
-        | WireSql::ListStreamSummaries => vec![],
+        WireSql::CurrentWalLsn | WireSql::HasPersistedShapes | WireSql::ListStreamSummaries => {
+            vec![]
+        }
         WireSql::IntrospectTable => vec![OID_TEXT, OID_TEXT, OID_TEXT],
         WireSql::SnapshotSelect => vec![OID_TEXT],
-        WireSql::SlotLookup
-        | WireSql::LoadPublication
+        WireSql::PgOutputSlotLookup
+        | WireSql::LegacyWal2JsonSlotLookup
         | WireSql::LoadStreamMeta
         | WireSql::LoadStreamEvents => vec![OID_TEXT],
-        WireSql::BroadcastPoll => vec![OID_FLOAT8, OID_UUID, OID_INT8],
-        WireSql::DualListChanges => vec![OID_NAME, OID_NAME, OID_INT4, OID_INT4, OID_TEXT_ARRAY],
         WireSql::UpsertStreamMeta => vec![
             OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT, OID_INT4, OID_INT8,
         ],
@@ -532,28 +514,10 @@ fn wire_result_cols(kind: WireSql) -> Vec<(&'static str, i32)> {
             ("row_json", OID_JSONB),
             ("key_tuple", OID_TEXT_ARRAY),
         ],
-        WireSql::SlotLookup => vec![("slot_name", OID_TEXT)],
-        WireSql::HasApplyRls | WireSql::HasPersistedShapes => vec![("ok", OID_BOOL)],
-        WireSql::BroadcastCursor => vec![("ts", OID_FLOAT8), ("id", OID_UUID)],
-        WireSql::BroadcastPoll => vec![
-            ("id", OID_UUID),
-            ("topic", OID_TEXT),
-            ("event", OID_TEXT),
-            ("payload", OID_TEXT),
-            ("ts", OID_FLOAT8),
-        ],
-        WireSql::LoadPublication => vec![
-            ("i", OID_BOOL),
-            ("u", OID_BOOL),
-            ("d", OID_BOOL),
-            ("tables", OID_TEXT),
-        ],
-        WireSql::DualListChanges => vec![
-            ("row_kind", OID_INT2),
-            ("wal", OID_JSONB),
-            ("sub_ids", OID_TEXT_ARRAY),
-            ("errors", OID_TEXT_ARRAY),
-        ],
+        WireSql::PgOutputSlotLookup | WireSql::LegacyWal2JsonSlotLookup => {
+            vec![("slot_name", OID_TEXT)]
+        }
+        WireSql::HasPersistedShapes => vec![("ok", OID_BOOL)],
         WireSql::UpsertStreamMeta => vec![("revision", OID_INT8)],
         WireSql::LoadStreamMeta => vec![
             ("shape_key", OID_TEXT),
@@ -643,11 +607,8 @@ fn pg_row_desc(cols: &[(&str, i32)], fmt_codes: &[i16]) -> Vec<u8> {
 
 enum WireCell {
     Bool(bool),
-    Int2(i16),
     Int4(i32),
     Int8(i64),
-    Float8(f64),
-    UuidNil,
     Text(String),
     Jsonb(Value),
     TextArray(Vec<String>),
@@ -665,11 +626,8 @@ fn encode_wire_row(cells: &[WireCell], result_formats: &[i16]) -> Vec<u8> {
         let bytes: Vec<u8> = if fmt == 1 {
             match cell {
                 WireCell::Bool(v) => vec![u8::from(*v)],
-                WireCell::Int2(v) => v.to_be_bytes().to_vec(),
                 WireCell::Int4(v) => v.to_be_bytes().to_vec(),
                 WireCell::Int8(v) => v.to_be_bytes().to_vec(),
-                WireCell::Float8(v) => v.to_be_bytes().to_vec(),
-                WireCell::UuidNil => vec![0_u8; 16],
                 WireCell::Text(s) => s.as_bytes().to_vec(),
                 WireCell::Jsonb(val) => {
                     let s = serde_json::to_vec(val).unwrap();
@@ -703,11 +661,8 @@ fn encode_wire_row(cells: &[WireCell], result_formats: &[i16]) -> Vec<u8> {
         } else {
             match cell {
                 WireCell::Bool(v) => (if *v { "t" } else { "f" }).as_bytes().to_vec(),
-                WireCell::Int2(v) => v.to_string().into_bytes(),
                 WireCell::Int4(v) => v.to_string().into_bytes(),
                 WireCell::Int8(v) => v.to_string().into_bytes(),
-                WireCell::Float8(v) => v.to_string().into_bytes(),
-                WireCell::UuidNil => b"00000000-0000-0000-0000-000000000000".to_vec(),
                 WireCell::Text(s) => s.as_bytes().to_vec(),
                 WireCell::Jsonb(val) => serde_json::to_vec(val).unwrap(),
                 WireCell::TextArray(items) => format!("{{{}}}", items.join(",")).into_bytes(),
@@ -738,21 +693,232 @@ struct WirePortal {
     result_formats: Vec<i16>,
 }
 
+fn snap_encode_xlog(lsn: u64, msg: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(25 + msg.len());
+    payload.push(b'w');
+    payload.extend_from_slice(&lsn.to_be_bytes());
+    payload.extend_from_slice(&lsn.to_be_bytes());
+    payload.extend_from_slice(&0_i64.to_be_bytes());
+    payload.extend_from_slice(msg);
+    pg_msg(b'd', &payload)
+}
+
+fn snap_encode_insert_tx(
+    lsn: u64,
+    id: i32,
+    title: &str,
+    org_id: &str,
+    sent_rel: &mut bool,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut begin = Vec::with_capacity(21);
+    begin.push(b'B');
+    begin.extend_from_slice(&lsn.to_be_bytes());
+    begin.extend_from_slice(&0_i64.to_be_bytes());
+    begin.extend_from_slice(&1_u32.to_be_bytes());
+    out.extend_from_slice(&snap_encode_xlog(lsn, &begin));
+
+    const REL_ID: u32 = 16_385;
+    if !*sent_rel {
+        *sent_rel = true;
+        let mut rel = Vec::new();
+        rel.push(b'R');
+        rel.extend_from_slice(&REL_ID.to_be_bytes());
+        rel.extend_from_slice(b"public\0tasks\0d");
+        rel.extend_from_slice(&3_u16.to_be_bytes());
+        for (flags, name, oid) in [
+            (1_u8, "id", OID_INT4 as u32),
+            (0_u8, "title", OID_TEXT as u32),
+            (0_u8, "org_id", OID_TEXT as u32),
+        ] {
+            rel.push(flags);
+            rel.extend_from_slice(name.as_bytes());
+            rel.push(0);
+            rel.extend_from_slice(&oid.to_be_bytes());
+            rel.extend_from_slice(&(-1_i32).to_be_bytes());
+        }
+        out.extend_from_slice(&snap_encode_xlog(lsn, &rel));
+    }
+
+    let id_str = id.to_string();
+    let mut ins = Vec::new();
+    ins.push(b'I');
+    ins.extend_from_slice(&REL_ID.to_be_bytes());
+    ins.push(b'N');
+    ins.extend_from_slice(&3_u16.to_be_bytes());
+    for val in [id_str.as_str(), title, org_id] {
+        ins.push(b't');
+        ins.extend_from_slice(&(val.len() as u32).to_be_bytes());
+        ins.extend_from_slice(val.as_bytes());
+    }
+    out.extend_from_slice(&snap_encode_xlog(lsn, &ins));
+
+    let mut commit = Vec::with_capacity(26);
+    commit.push(b'C');
+    commit.push(0);
+    commit.extend_from_slice(&lsn.to_be_bytes());
+    commit.extend_from_slice(&lsn.to_be_bytes());
+    commit.extend_from_slice(&0_i64.to_be_bytes());
+    out.extend_from_slice(&snap_encode_xlog(lsn, &commit));
+    out
+}
+
+fn snap_encode_keepalive(wal_end: u64) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(18);
+    payload.push(b'k');
+    payload.extend_from_slice(&wal_end.to_be_bytes());
+    payload.extend_from_slice(&0_i64.to_be_bytes());
+    payload.push(0);
+    pg_msg(b'd', &payload)
+}
+
+async fn drain_snap_wal(
+    socket: &mut TcpStream,
+    st: &Arc<SnapshotPgWireState>,
+    sent_rel: &mut bool,
+    last_lsn: &mut u64,
+) -> std::io::Result<()> {
+    let items: Vec<(u64, i32, &'static str, &'static str)> =
+        st.wal_queue.lock().drain(..).collect();
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    for (lsn, id, title, org_id) in items {
+        *last_lsn = (*last_lsn).max(lsn);
+        *st.current_lsn.lock() = format!("{:X}/{:X}", lsn >> 32, lsn & 0xFFFF_FFFF);
+        bytes.extend_from_slice(&snap_encode_insert_tx(lsn, id, title, org_id, sent_rel));
+    }
+    socket.write_all(&bytes).await?;
+    socket.flush().await
+}
+
+async fn serve_snapshot_replication_session(
+    socket: &mut TcpStream,
+    st: &Arc<SnapshotPgWireState>,
+) -> std::io::Result<()> {
+    let mut sent_rel = false;
+    let mut last_lsn: u64 = 0x5000;
+    loop {
+        let mut tag_buf = [0_u8; 1];
+        if socket.read_exact(&mut tag_buf).await.is_err() {
+            return Ok(());
+        }
+        let len = socket.read_i32().await? as usize;
+        let blen = len.saturating_sub(4);
+        let mut body = vec![0_u8; blen];
+        if blen > 0 {
+            socket.read_exact(&mut body).await?;
+        }
+        match tag_buf[0] {
+            b'X' => return Ok(()),
+            b'Q' => {
+                let mut pos = 0;
+                let sql = read_cstr(&body, &mut pos);
+                let upper = sql.trim().to_ascii_uppercase();
+                if upper.starts_with("IDENTIFY_SYSTEM") {
+                    let lsn = st.current_lsn.lock().clone();
+                    let mut resp = pg_row_desc(
+                        &[
+                            ("systemid", OID_TEXT),
+                            ("timeline", OID_INT4),
+                            ("xlogpos", OID_TEXT),
+                            ("dbname", OID_TEXT),
+                        ],
+                        &[0, 0, 0, 0],
+                    );
+                    resp.extend_from_slice(&encode_wire_row(
+                        &[
+                            WireCell::Text("1234567890".into()),
+                            WireCell::Text("1".into()),
+                            WireCell::Text(lsn),
+                            WireCell::Text("postgres".into()),
+                        ],
+                        &[0, 0, 0, 0],
+                    ));
+                    resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
+                    resp.extend_from_slice(&pg_ready(b'I'));
+                    socket.write_all(&resp).await?;
+                    socket.flush().await?;
+                } else if upper.starts_with("START_REPLICATION") {
+                    socket.write_all(&pg_msg(b'W', &[0, 0, 0])).await?;
+                    socket.flush().await?;
+                    drain_snap_wal(socket, st, &mut sent_rel, &mut last_lsn).await?;
+                    loop {
+                        let mut ctag = [0_u8; 1];
+                        tokio::select! {
+                            _ = st.wal_notify.notified() => {
+                                drain_snap_wal(socket, st, &mut sent_rel, &mut last_lsn).await?;
+                            }
+                            read_res = socket.read_exact(&mut ctag) => {
+                                if read_res.is_err() {
+                                    return Ok(());
+                                }
+                                let clen = socket.read_i32().await? as usize;
+                                let cblen = clen.saturating_sub(4);
+                                let mut cbody = vec![0_u8; cblen];
+                                if cblen > 0 {
+                                    socket.read_exact(&mut cbody).await?;
+                                }
+                                match ctag[0] {
+                                    b'd' if cbody.first() == Some(&b'r') => {
+                                        drain_snap_wal(socket, st, &mut sent_rel, &mut last_lsn).await?;
+                                        if cbody.get(33).copied().unwrap_or(0) != 0 {
+                                            socket
+                                                .write_all(&snap_encode_keepalive(last_lsn))
+                                                .await?;
+                                            socket.flush().await?;
+                                        }
+                                    }
+                                    b'c' => {
+                                        let mut done = pg_msg(b'c', &[]);
+                                        done.extend_from_slice(&pg_cmd_complete("COPY 0"));
+                                        done.extend_from_slice(&pg_ready(b'I'));
+                                        socket.write_all(&done).await?;
+                                        socket.flush().await?;
+                                        break;
+                                    }
+                                    b'X' => return Ok(()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mut resp = pg_cmd_complete("OK");
+                    resp.extend_from_slice(&pg_ready(b'I'));
+                    socket.write_all(&resp).await?;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn serve_snapshot_pg_wire(
     mut socket: TcpStream,
     st: &Arc<SnapshotPgWireState>,
 ) -> std::io::Result<()> {
+    let mut is_replication = false;
     loop {
         let len = socket.read_i32().await? as usize;
         let code = socket.read_i32().await?;
         let rem = len.saturating_sub(8);
+        let mut rest = vec![0_u8; rem];
         if rem > 0 {
-            let mut skip = vec![0_u8; rem];
-            socket.read_exact(&mut skip).await?;
+            socket.read_exact(&mut rest).await?;
         }
         if code == 80_877_103 {
             socket.write_all(b"N").await?;
             continue;
+        }
+        let mut pos = 0;
+        while pos < rest.len() && rest[pos] != 0 {
+            let k = read_cstr(&rest, &mut pos);
+            let v = read_cstr(&rest, &mut pos);
+            if k == "replication" && (v == "database" || v == "true") {
+                is_replication = true;
+            }
         }
         break;
     }
@@ -766,6 +932,10 @@ async fn serve_snapshot_pg_wire(
     hello.extend_from_slice(&pg_msg(b'K', &kd));
     hello.extend_from_slice(&pg_ready(b'I'));
     socket.write_all(&hello).await?;
+
+    if is_replication {
+        return serve_snapshot_replication_session(&mut socket, st).await;
+    }
 
     let mut stmts: HashMap<String, (WireSql, String)> = HashMap::new();
     let mut portals: HashMap<String, WirePortal> = HashMap::new();
@@ -935,75 +1105,37 @@ async fn serve_snapshot_pg_wire(
                             ));
                             // Simulate a concurrent post-snapshot WAL commit (`0/5050` > `0/5000`)
                             // arriving right while the snapshot SELECT executes!
-                            st.wal_queue.lock().push_back(json!({
-                                "_lsn": "0/5050",
-                                "action": "I",
-                                "schema": "public",
-                                "table": "tasks",
-                                "columns": [
-                                    {"name": "id", "type": "integer", "value": 102},
-                                    {"name": "title", "type": "text", "value": "Concurrent Post-Snapshot Row"},
-                                    {"name": "org_id", "type": "text", "value": "org-1"}
-                                ],
-                                "pk": [{"name": "id", "type": "integer"}]
-                            }));
+                            st.wal_queue.lock().push_back((
+                                0x5050,
+                                102,
+                                "Concurrent Post-Snapshot Row",
+                                "org-1",
+                            ));
+                            st.wal_notify.notify_waiters();
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        WireSql::SlotLookup => {
+                        WireSql::PgOutputSlotLookup => {
                             resp.extend_from_slice(&encode_wire_row(
                                 &[WireCell::Text("supabase_realtime_wire".into())],
                                 fmts,
                             ));
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        WireSql::HasApplyRls | WireSql::HasPersistedShapes => {
+                        WireSql::LegacyWal2JsonSlotLookup => {
+                            resp.extend_from_slice(&pg_cmd_complete("SELECT 0"));
+                        }
+                        WireSql::HasPersistedShapes => {
                             resp.extend_from_slice(&encode_wire_row(&[WireCell::Bool(true)], fmts));
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
                         }
-                        WireSql::BroadcastCursor => {
-                            resp.extend_from_slice(&encode_wire_row(
-                                &[WireCell::Float8(0.0), WireCell::UuidNil],
-                                fmts,
-                            ));
-                            resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
-                        }
-                        WireSql::BroadcastPoll
-                        | WireSql::LoadStreamMeta
+                        WireSql::LoadStreamMeta
                         | WireSql::LoadStreamEvents
                         | WireSql::ListStreamSummaries => {
                             resp.extend_from_slice(&pg_cmd_complete("SELECT 0"));
                         }
-                        WireSql::LoadPublication => {
-                            resp.extend_from_slice(&encode_wire_row(
-                                &[
-                                    WireCell::Bool(true),
-                                    WireCell::Bool(true),
-                                    WireCell::Bool(true),
-                                    WireCell::Text("public\u{1}tasks".into()),
-                                ],
-                                fmts,
-                            ));
-                            resp.extend_from_slice(&pg_cmd_complete("SELECT 1"));
-                        }
                         WireSql::UpsertStreamMeta => {
                             resp.extend_from_slice(&encode_wire_row(&[WireCell::Int8(1)], fmts));
                             resp.extend_from_slice(&pg_cmd_complete("INSERT 0 1"));
-                        }
-                        WireSql::DualListChanges => {
-                            let items: Vec<Value> = st.wal_queue.lock().drain(..).collect();
-                            let cnt = items.len();
-                            for wal in items {
-                                resp.extend_from_slice(&encode_wire_row(
-                                    &[
-                                        WireCell::Int2(1),
-                                        WireCell::Jsonb(wal),
-                                        WireCell::TextArray(Vec::new()),
-                                        WireCell::TextArray(Vec::new()),
-                                    ],
-                                    fmts,
-                                ));
-                            }
-                            resp.extend_from_slice(&pg_cmd_complete(&format!("SELECT {cnt}")));
                         }
                         WireSql::OtherExec => {
                             resp.extend_from_slice(&pg_cmd_complete("OK"));
@@ -1154,7 +1286,7 @@ async fn pgv3_wire_postgres_snapshot_provider_executes_repeatable_read_catalog_i
 }
 
 // ---------------------------------------------------------------------------
-// Real PostgreSQL + wal2json Black-Box Initial Snapshot & must_refetch E2E
+// Real PostgreSQL + pgoutput Black-Box Initial Snapshot & must_refetch E2E
 // ---------------------------------------------------------------------------
 
 struct RealPostgresCluster {
@@ -1221,8 +1353,7 @@ impl RealPostgresCluster {
                 "-o",
                 &format!(
                     "-k {} -p {port} -c listen_addresses=127.0.0.1 -c timezone=UTC \
-                     -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8 \
-                     -c output_plugin_libraries=pgoutput,test_decoding,wal2json",
+                     -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8",
                     data_dir.display()
                 ),
             ])
@@ -1249,7 +1380,7 @@ impl RealPostgresCluster {
             return None;
         }
         if pg
-            .try_psql("SELECT pg_create_logical_replication_slot('snap_probe', 'wal2json')")
+            .try_psql("SELECT pg_create_logical_replication_slot('snap_probe', 'pgoutput')")
             .is_err()
         {
             return None;
@@ -1334,9 +1465,9 @@ fn discover_pg_bin() -> Option<PathBuf> {
 }
 
 #[tokio::test]
-async fn real_postgres_wal2json_initial_snapshot_and_must_refetch_e2e() {
+async fn real_postgres_pgoutput_initial_snapshot_and_must_refetch_e2e() {
     let Some(pg) = RealPostgresCluster::start() else {
-        eprintln!("skipping real PostgreSQL initial snapshot E2E: no local PostgreSQL/wal2json");
+        eprintln!("skipping real PostgreSQL initial snapshot E2E: no local PostgreSQL");
         return;
     };
     pg.try_psql(

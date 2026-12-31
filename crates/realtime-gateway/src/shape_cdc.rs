@@ -27,6 +27,7 @@ use crate::shape_store::canonical_shape_key;
 use crate::shape_stream::{
     now_epoch_ms, ShapeChangeEvent, ShapeDefinition, ShapeSlot, ShapeStreamHub,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,14 +37,14 @@ const PG_JSONB_OID: u64 = 3802;
 
 pub type TenantWakeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WalMutationKind {
     Insert,
     Update,
     Delete,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WalTableMutation {
     pub schema: String,
     pub table: String,
@@ -182,7 +183,7 @@ fn decode_typed_value(raw: Value, col_type: &str, type_oid: Option<u64>) -> Valu
     raw
 }
 
-fn extract_row_key(
+pub(crate) fn extract_row_key(
     pk_columns: &[String],
     new_map: &Map<String, Value>,
     old_map: &Map<String, Value>,
@@ -552,19 +553,15 @@ impl ShapeStreamHub {
         }
     }
 
-    /// Routes one raw `wal2json` v2 JSON payload from `PostgresListenerManager`
-    /// into every matching `ShapeDefinition` for `tenant_id`.
+    /// Routes one structured `WalTableMutation` (from `pgoutput` streaming or `wal2json`
+    /// fallback parser) into every matching `ShapeDefinition` for `tenant_id`.
     ///
     /// Returns the number of shapes that accepted and emitted a `ShapeChangeEvent`.
-    pub async fn ingest_wal_change(
+    pub async fn ingest_mutation(
         self: &Arc<Self>,
         tenant_id: &str,
-        raw_wal: &Value,
+        mutation: &WalTableMutation,
     ) -> Result<usize, String> {
-        let Some(mutation) = parse_wal2json_v2_mutation(raw_wal) else {
-            return Ok(0);
-        };
-
         self.ensure_tenant_catalog_indexed(tenant_id).await;
         let shape_keys =
             self.candidate_shapes_for_table(tenant_id, &mutation.schema, &mutation.table);
@@ -575,7 +572,7 @@ impl ShapeStreamHub {
         let mut delivered_shapes = 0usize;
         for shape_key in shape_keys {
             let slot = self.ensure_hydrated(tenant_id, &shape_key).await;
-            let emitted = apply_wal_mutation_to_slot(&slot, &mutation);
+            let emitted = apply_wal_mutation_to_slot(&slot, mutation);
             if emitted {
                 delivered_shapes += 1;
                 self.cdc_events_total.fetch_add(1, Ordering::Relaxed);
@@ -589,16 +586,8 @@ impl ShapeStreamHub {
         Ok(delivered_shapes)
     }
 
-    /// Invalidates the cached tenant shape table catalog when a remote peer registers
-    /// or deletes a shape stream.
-    pub(crate) fn invalidate_tenant_catalog_cache(&self, tenant_id: &str) {
-        self.catalog_loaded.remove(tenant_id);
-    }
-
-    /// Applies a WAL mutation relayed over `PeerMeshNode` from the single-leader
-    /// replication slot holder, fanning live `ShapeChangeEvent`s out to active
-    /// WebSocket subscribers on this follower replica without double-flushing to PG.
-    pub(crate) async fn ingest_remote_wal_change(
+    /// Routes one raw `wal2json` v2 JSON payload into every matching `ShapeDefinition`.
+    pub async fn ingest_wal_change(
         self: &Arc<Self>,
         tenant_id: &str,
         raw_wal: &Value,
@@ -606,6 +595,22 @@ impl ShapeStreamHub {
         let Some(mutation) = parse_wal2json_v2_mutation(raw_wal) else {
             return Ok(0);
         };
+        self.ingest_mutation(tenant_id, &mutation).await
+    }
+
+    /// Invalidates the cached tenant shape table catalog when a remote peer registers
+    /// or deletes a shape stream.
+    pub(crate) fn invalidate_tenant_catalog_cache(&self, tenant_id: &str) {
+        self.catalog_loaded.remove(tenant_id);
+    }
+
+    /// Applies a structured WAL mutation relayed over `PeerMeshNode` from the single-leader
+    /// replication slot holder without double-flushing to PostgreSQL.
+    pub(crate) async fn ingest_remote_mutation(
+        self: &Arc<Self>,
+        tenant_id: &str,
+        mutation: &WalTableMutation,
+    ) -> Result<usize, String> {
         self.ensure_tenant_catalog_indexed(tenant_id).await;
         let mut shape_keys =
             self.candidate_shapes_for_table(tenant_id, &mutation.schema, &mutation.table);
@@ -626,7 +631,7 @@ impl ShapeStreamHub {
                 continue;
             }
             let slot = self.ensure_hydrated(tenant_id, &shape_key).await;
-            if apply_wal_mutation_to_slot(&slot, &mutation) {
+            if apply_wal_mutation_to_slot(&slot, mutation) {
                 {
                     let mut state = slot.inner.write();
                     if state.next_offset > state.persisted_offset {
@@ -643,6 +648,18 @@ impl ShapeStreamHub {
             }
         }
         Ok(delivered_shapes)
+    }
+
+    /// Applies a raw `wal2json` v2 WAL payload relayed over `PeerMeshNode`.
+    pub(crate) async fn ingest_remote_wal_change(
+        self: &Arc<Self>,
+        tenant_id: &str,
+        raw_wal: &Value,
+    ) -> Result<usize, String> {
+        let Some(mutation) = parse_wal2json_v2_mutation(raw_wal) else {
+            return Ok(0);
+        };
+        self.ingest_remote_mutation(tenant_id, &mutation).await
     }
 }
 

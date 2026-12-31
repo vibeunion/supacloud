@@ -212,7 +212,6 @@ services:
       SUPACLOUD_LOG_COLLECTOR_JOURNAL_ENABLED: "false"
       VICTORIALOGS_URL: http://victorialogs:9428
       SUPACLOUD_PIPELINE_RUNTIME_MODE: unavailable
-      SUPACLOUD_REALTIME_CONTAINER_ENV_FILE: /run/secrets/supacloud-realtime-container.env
       MQTT_ENABLED: ${MQTT_ENABLED:-false}
       MQTT_PROVIDER: ${MQTT_PROVIDER:-rmqtt}
       MQTT_BROKER_URL: ${MQTT_BROKER_URL:-mqtt://rmqtt:1883}
@@ -230,12 +229,6 @@ services:
       - pingap-managed-config:/etc/supacloud/pingap
       - pingap-managed-state:/var/lib/supacloud/pingap
       - log-collector-state:/var/lib/supacloud/log-collector
-      - type: bind
-        source: ${REALTIME_CONTAINER_ENV_FILE:-./.realtime-container.env}
-        target: /run/secrets/supacloud-realtime-container.env
-        read_only: true
-        bind:
-          create_host_path: false
     ports:
       - "${API_PORT:-9090}:9090"
       - "${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}:${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}"

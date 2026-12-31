@@ -3,23 +3,32 @@ import { createQueryAdapter, type QueryClientLike, type QueryKey } from "../src/
 import {
   applyRealtimeRowPatch,
   bindRealtimeInvalidation,
+  comparePgLsn,
   createOptimisticMutationOptions,
   defineOptimisticUpdate,
-  type RealtimeChangePayloadLike,
   type RealtimeChannelLike,
 } from "../src/realtime-bridge.js";
 
-test("bindRealtimeInvalidation coalesces CDC events and invalidates matching tagged queries", async () => {
+test("comparePgLsn orders HI/LO hex WAL LSN strings accurately", () => {
+  expect(comparePgLsn("0/100", "0/200")).toBe(-1);
+  expect(comparePgLsn("1/10", "0/FFFFFFFF")).toBe(1);
+  expect(comparePgLsn("0/1a", "0/1A")).toBe(0);
+  expect(comparePgLsn("invalid", "0/10")).toBe(0);
+});
+
+test("bindRealtimeInvalidation coalesces table_invalidated broadcast ticks and tracks monotonic LSN", async () => {
   type Listener = {
-    filter: { event: string; schema: string; table?: string };
-    cb: (payload: RealtimeChangePayloadLike) => void;
+    type: string;
+    filter: { event: string };
+    cb: (envelope: unknown) => void;
   };
   const listeners: Listener[] = [];
+  let subscribedTopic = "";
   let unsubscribed = false;
 
   const channel: RealtimeChannelLike = {
-    on(_type, filter, cb) {
-      listeners.push({ filter, cb });
+    on(type, filter, cb) {
+      listeners.push({ type, filter, cb });
       return channel;
     },
     subscribe() {
@@ -30,10 +39,10 @@ test("bindRealtimeInvalidation coalesces CDC events and invalidates matching tag
     },
   };
 
-  const invalidatedTagSets: string[][] = [];
+  const invalidatedTagSets: Array<{ tags: string[]; lsn: string | null }> = [];
   const registeredQueries: Array<{ queryKey: QueryKey; meta?: Record<string, unknown> }> = [
     { queryKey: ["supacloud", "tenant-1", "orders"], meta: { tags: ["orders:list"] } },
-    { queryKey: ["supacloud", "tenant-1", "order", "ord-42"], meta: { tags: ["orders:ord-42"] } },
+    { queryKey: ["supacloud", "tenant-1", "order", "UPDATE"], meta: { tags: ["orders:UPDATE"] } },
     { queryKey: ["supacloud", "tenant-1", "profile"], meta: { tags: ["users:me"] } },
   ];
 
@@ -49,7 +58,12 @@ test("bindRealtimeInvalidation coalesces CDC events and invalidates matching tag
   };
 
   const bridge = bindRealtimeInvalidation({
-    realtime: { channel: () => channel },
+    realtime: {
+      channel: (topic) => {
+        subscribedTopic = topic;
+        return channel;
+      },
+    },
     queryClient,
     keyPrefix: ["supacloud", "tenant-1"],
     debounceMs: 10,
@@ -59,32 +73,47 @@ test("bindRealtimeInvalidation coalesces CDC events and invalidates matching tag
         table: "orders",
         event: "*",
         tags: ["orders:list"],
-        resolveTags: (payload) => (payload.new.id ? [`orders:${String(payload.new.id)}`] : []),
+        resolveTags: (tick) => [`orders:${tick.op}`],
       },
     ],
-    onInvalidated: (tags) => invalidatedTagSets.push([...tags]),
+    onInvalidated: (tags, meta) => invalidatedTagSets.push({ tags: [...tags], lsn: meta.lsn }),
   });
 
-  // Burst 2 CDC updates for orders
+  expect(subscribedTopic).toBe("supacloud-query-invalidation");
+  expect(listeners).toHaveLength(1);
+  expect(listeners[0]!.type).toBe("broadcast");
+  expect(listeners[0]!.filter.event).toBe("table_invalidated");
+
+  // Unmatched table is ignored for invalidation (LSN still advances monotonically)
   listeners[0]!.cb({
-    schema: "public",
-    table: "orders",
-    eventType: "UPDATE",
-    new: { id: "ord-42", status: "paid" },
-    old: { id: "ord-42", status: "pending" },
+    type: "broadcast",
+    event: "table_invalidated",
+    payload: { schema: "public", table: "audit", op: "INSERT", lsn: "0/10" },
+  });
+  expect(bridge.stats().eventsReceived).toBe(0);
+  expect(bridge.latestLsn()).toBe("0/10");
+
+  // Burst 2 ticks for orders (out-of-order LSN verifies monotonic tracking)
+  listeners[0]!.cb({
+    type: "broadcast",
+    event: "table_invalidated",
+    payload: { schema: "public", table: "orders", op: "UPDATE", lsn: "0/200", commit_ts_ms: 1700 },
   });
   listeners[0]!.cb({
     schema: "public",
     table: "orders",
-    eventType: "INSERT",
-    new: { id: "ord-99", status: "pending" },
-    old: {},
+    op: "INSERT",
+    lsn: "0/180",
   });
 
   expect(bridge.stats().eventsReceived).toBe(2);
+  expect(bridge.latestLsn()).toBe("0/200");
   await bridge.flush();
   expect(bridge.stats().invalidationsTriggered).toBe(1);
-  expect(invalidatedTagSets[0]).toEqual(["orders:list", "orders:ord-42", "orders:ord-99"]);
+  expect(invalidatedTagSets[0]).toEqual({
+    tags: ["orders:list", "orders:UPDATE", "orders:INSERT"],
+    lsn: "0/200",
+  });
   expect(invalidatedKeys).toHaveLength(2);
   expect(invalidatedKeys.some((k) => k.includes("profile"))).toBe(false);
 
@@ -169,20 +198,7 @@ test("createOptimisticMutationOptions applies optimistic data and rolls back on 
   expect(invalidated).toEqual(["orders"]);
 });
 
-test("applyRealtimeRowPatch and bindRealtimeInvalidation patch collection/single caches in-place without refetching", async () => {
-  type Listener = (payload: RealtimeChangePayloadLike) => void;
-  const listeners: Listener[] = [];
-  const channel: RealtimeChannelLike = {
-    on(_type, _filter, cb) {
-      listeners.push(cb);
-      return channel;
-    },
-    subscribe() {
-      return channel;
-    },
-    async unsubscribe() {},
-  };
-
+test("applyRealtimeRowPatch patches collection/single caches in-place as a pure helper", () => {
   const cache = new Map<string, unknown>([
     [
       JSON.stringify(["tenant-1", "open-orders"]),
@@ -194,11 +210,8 @@ test("applyRealtimeRowPatch and bindRealtimeInvalidation patch collection/single
     ],
   ]);
 
-  let invalidations = 0;
   const queryClient: QueryClientLike = {
-    async invalidateQueries() {
-      invalidations += 1;
-    },
+    async invalidateQueries() {},
     getQueryData<T>(queryKey: QueryKey): T | undefined {
       return cache.get(JSON.stringify(queryKey)) as T | undefined;
     },
@@ -218,59 +231,40 @@ test("applyRealtimeRowPatch and bindRealtimeInvalidation patch collection/single
   expect(
     applyRealtimeRowPatch(
       queryClient,
-      { queryKey: listKey, mode: "collection" },
+      { queryKey: listKey, mode: "collection", matchesFilter: (row) => row.status === "open" },
       { schema: "public", table: "orders", eventType: "INSERT", new: { id: "ord-2", status: "open", amount: 25 }, old: {} },
     ),
   ).toBe(true);
   expect(cache.get(JSON.stringify(listKey))).toHaveLength(2);
 
-  const bridge = bindRealtimeInvalidation({
-    realtime: { channel: () => channel },
-    queryClient,
-    bindings: [
-      {
-        schema: "public",
-        table: "orders",
-        event: "*",
-        patchQueries: [
-          {
-            queryKey: listKey,
-            mode: "collection",
-            matchesFilter: (row) => row.status === "open",
-            fallbackToInvalidate: false,
-          },
-          {
-            queryKey: singleKey,
-            mode: "single",
-            fallbackToInvalidate: false,
-          },
-        ],
-      },
-    ],
-  });
-
   // Update ord-2 to closed -> removed from open-orders collection + updated in single detail cache
-  listeners[0]!({
+  const closedPayload = {
     schema: "public",
     table: "orders",
     eventType: "UPDATE",
     new: { id: "ord-2", status: "closed", amount: 25 },
     old: { id: "ord-2", status: "open" },
-  });
-  // Delete ord-1 -> removed from collection cache
-  listeners[0]!({
-    schema: "public",
-    table: "orders",
-    eventType: "DELETE",
-    new: {},
-    old: { id: "ord-1" },
-  });
+  };
+  expect(
+    applyRealtimeRowPatch(
+      queryClient,
+      { queryKey: listKey, mode: "collection", matchesFilter: (row) => row.status === "open" },
+      closedPayload,
+    ),
+  ).toBe(true);
+  expect(
+    applyRealtimeRowPatch(queryClient, { queryKey: singleKey, mode: "single" }, closedPayload),
+  ).toBe(true);
 
-  await bridge.flush();
-  expect(invalidations).toBe(0);
-  expect(bridge.stats().invalidationsTriggered).toBe(0);
-  expect(bridge.stats().patchesApplied).toBe(3);
+  // Delete ord-1 -> removed from collection cache
+  expect(
+    applyRealtimeRowPatch(
+      queryClient,
+      { queryKey: listKey, mode: "collection" },
+      { schema: "public", table: "orders", eventType: "DELETE", new: {}, old: { id: "ord-1" } },
+    ),
+  ).toBe(true);
+
   expect(cache.get(JSON.stringify(listKey))).toEqual([]);
   expect(cache.get(JSON.stringify(singleKey))).toEqual({ id: "ord-2", status: "closed", amount: 25 });
-  await bridge.unsubscribe();
 });
