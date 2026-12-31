@@ -300,6 +300,7 @@ fn managed_application_upstream_resolves_blue_green_ports_and_fails_closed_when_
         activation_id: "11111111-1111-4111-8111-111111111111".to_owned(),
         targets: Vec::new(),
         target_ports: BTreeMap::from([("api".to_owned(), 23488)]),
+        target_extra_dials: BTreeMap::new(),
     };
     world.applications = vec![blue.clone()];
     let compiled_blue = compile_world_to_pingap(&world).expect("compile blue");
@@ -326,6 +327,7 @@ fn managed_application_upstream_resolves_blue_green_ports_and_fails_closed_when_
         activation_id: "22222222-2222-4222-8222-222222222222".to_owned(),
         targets: Vec::new(),
         target_ports: BTreeMap::from([("api".to_owned(), 24199)]),
+        target_extra_dials: BTreeMap::new(),
     };
     world.applications = vec![green.clone()];
     let compiled_green = compile_world_to_pingap(&world).expect("compile green");
@@ -364,6 +366,7 @@ fn canonical_x_supacloud_project_ref_is_emitted_everywhere_and_legacy_x_project_
             port: 24501,
         }],
         target_ports: BTreeMap::new(),
+        target_extra_dials: BTreeMap::new(),
     }];
 
     let compiled = compile_world_to_pingap(&world).expect("compile canonical-only headers");
@@ -563,5 +566,79 @@ fn regional_data_gateway_dials_compile_into_ordered_multi_upstream_pool_with_acm
     assert!(
         acme_plugs.iter().any(|p| p == "plug_compat_acme_challenge"),
         "ACME challenge location must attach plug_compat_acme_challenge: {acme_plugs:?}"
+    );
+}
+
+#[test]
+fn regional_realtime_and_cluster_ssr_application_dials_compile_multi_upstreams() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec {
+        id: "ssr-api".to_owned(),
+        hosts: vec!["demo.api.supacloud.internal".to_owned()],
+        paths: vec!["/ssr/*".to_owned()],
+        managed_upstream: Some("application:portal:prod:web".to_owned()),
+        enabled: true,
+        ..Default::default()
+    });
+    world.env.extra_realtime_gateway_dials =
+        vec!["10.10.0.8:4000".to_owned(), "10.20.0.8:4000".to_owned()];
+    world.applications = vec![ApplicationActivationSpec {
+        project_ref: "demo".to_owned(),
+        application_id: "portal".to_owned(),
+        environment_id: "prod".to_owned(),
+        release_id: "d".repeat(64),
+        activation_id: "44444444-4444-4444-8444-444444444444".to_owned(),
+        targets: vec![ApplicationTargetRouteSpec {
+            target: "web".to_owned(),
+            hosts: vec!["portal.demo.supacloud.internal".to_owned()],
+            port: 39100,
+        }],
+        target_ports: BTreeMap::from([("web".to_owned(), 39100)]),
+        target_extra_dials: BTreeMap::from([(
+            "web".to_owned(),
+            vec!["10.10.0.9:39100".to_owned(), "10.20.0.9:39100".to_owned()],
+        )]),
+    }];
+
+    let compiled = compile_world_to_pingap(&world).expect("compile wave17 multi-upstreams");
+    verify_application_activation(&compiled, &world.applications[0])
+        .expect("multi-node SSR application activation invariant must pass");
+
+    for loc_key in [
+        "loc_route_project_demo_realtime",
+        "loc_route_project_demo_realtime_shapes",
+        "loc_route_project_demo_realtime_crdt",
+        "loc_route_project_demo_realtime_api",
+    ] {
+        let loc = compiled.locations.get(loc_key).expect(loc_key);
+        let up = compiled
+            .upstreams
+            .get(loc.upstream.as_deref().expect("rt upstream"))
+            .expect("rt upstream conf");
+        assert_eq!(
+            up.addrs,
+            vec![
+                "127.0.0.1:9090".to_owned(),
+                "10.10.0.8:4000".to_owned(),
+                "10.20.0.8:4000".to_owned(),
+            ],
+            "location {loc_key} must compile ordered regional realtime multi-upstream pool"
+        );
+    }
+
+    let ssr_loc = compiled
+        .locations
+        .get("loc_route-custom-gateway-demo-ssr-api")
+        .expect("ssr custom location");
+    let ssr_up = compiled
+        .upstreams
+        .get(ssr_loc.upstream.as_deref().expect("ssr upstream"))
+        .expect("ssr upstream conf");
+    assert_eq!(
+        ssr_up.addrs,
+        vec![
+            "127.0.0.1:39100".to_owned(),
+            "10.10.0.9:39100".to_owned(),
+            "10.20.0.9:39100".to_owned(),
+        ]
     );
 }
