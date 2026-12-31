@@ -17,11 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use supacloud_runtime_core::cluster_bundle::{
-    EDGE_FRONTEND_POINTER_PREFIX, EDGE_TLS_POINTER_PREFIX,
+    APPLICATION_RELEASE_POINTER_PREFIX, EDGE_FRONTEND_POINTER_PREFIX, EDGE_TLS_POINTER_PREFIX,
 };
 use supacloud_runtime_core::cluster_cas::{
     compute_sha256_hex, CasGcPolicy, CasGcReport, ClusterCasStore, PostgresClusterCasStore,
     DEFAULT_CAS_GC_MIN_AGE_MS, DEFAULT_STALE_NODE_GC_TTL_MS, SNAPSHOT_POINTER_KEY,
+};
+use supacloud_runtime_core::cluster_lease::{
+    ACME_ORDER_LEASE_PREFIX, LEASE_CONTROL_RECONCILERS, LEASE_PLATFORM_MAINTENANCE,
 };
 use supacloud_runtime_core::cluster_lsn::lsn_lag_bytes;
 use supacloud_runtime_core::cluster_mesh::MeshChannel;
@@ -119,8 +122,16 @@ pub struct EdgeMeshTopologySummary {
     pub edge_regions: Vec<String>,
     pub data_gateway_regions: Vec<String>,
     pub uncovered_gateway_regions: Vec<String>,
+    #[serde(default)]
+    pub realtime_gateway_regions: Vec<String>,
+    #[serde(default)]
+    pub uncovered_realtime_regions: Vec<String>,
     pub synced_tls_bundles: u64,
     pub synced_frontend_bundles: u64,
+    #[serde(default)]
+    pub synced_application_bundles: u64,
+    #[serde(default)]
+    pub edge_security_sync_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -128,6 +139,36 @@ pub struct EdgeMeshTopologySummary {
 pub struct AiGatewayClusterSummary {
     pub synced_data_gateways: u64,
     pub gossip_channel_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingletonLeaseEntrySummary {
+    pub lease_key: String,
+    pub holder_node_id: String,
+    pub holder_role: String,
+    pub holder_region: Option<String>,
+    pub fencing_epoch: u64,
+    pub expires_at_ms: u64,
+    pub remaining_ms: u64,
+    pub expired: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingletonLeaseTopologySummary {
+    pub active_leases: u64,
+    pub maintenance_leader_node_id: Option<String>,
+    pub reconciler_leader_node_id: Option<String>,
+    pub active_acme_order_leases: u64,
+    pub leases: Vec<SingletonLeaseEntrySummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JitWakeClusterSummary {
+    pub active_jit_gateways: u64,
+    pub singleflight_channel_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +188,8 @@ pub struct PlatformClusterTopologyResponse {
     pub task_affinity: TaskQueueAffinitySummary,
     pub edge_mesh: EdgeMeshTopologySummary,
     pub ai_gateway_cluster: AiGatewayClusterSummary,
+    pub singleton_leases: SingletonLeaseTopologySummary,
+    pub jit_wake_cluster: JitWakeClusterSummary,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -161,6 +204,7 @@ pub struct TriggerClusterGcInput {
 pub struct TriggerClusterDrainInput {
     pub node_id: Option<String>,
     pub tenant_id: Option<String>,
+    pub lease_key: Option<String>,
 }
 
 fn resolve_mesh_secret_fingerprint() -> Option<String> {
@@ -182,6 +226,46 @@ fn is_ai_gossip_env_enabled() -> bool {
             )
         })
         .unwrap_or(true)
+}
+
+fn is_edge_security_sync_env_enabled() -> bool {
+    std::env::var("SUPACLOUD_EDGE_SECURITY_SYNC")
+        .ok()
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true)
+}
+
+fn summarize_singleton_leases(
+    entries: Vec<SingletonLeaseEntrySummary>,
+) -> SingletonLeaseTopologySummary {
+    let mut active_leases = 0u64;
+    let mut maintenance_leader_node_id = None;
+    let mut reconciler_leader_node_id = None;
+    let mut active_acme_order_leases = 0u64;
+    for item in &entries {
+        if !item.expired {
+            active_leases += 1;
+            if item.lease_key == LEASE_PLATFORM_MAINTENANCE {
+                maintenance_leader_node_id = Some(item.holder_node_id.clone());
+            } else if item.lease_key == LEASE_CONTROL_RECONCILERS {
+                reconciler_leader_node_id = Some(item.holder_node_id.clone());
+            } else if item.lease_key.starts_with(ACME_ORDER_LEASE_PREFIX) {
+                active_acme_order_leases += 1;
+            }
+        }
+    }
+    SingletonLeaseTopologySummary {
+        active_leases,
+        maintenance_leader_node_id,
+        reconciler_leader_node_id,
+        active_acme_order_leases,
+        leases: entries,
+    }
 }
 
 fn resolve_cluster_primary_pool(state: &ControlBffState) -> Option<deadpool_postgres::Pool> {
@@ -239,6 +323,9 @@ pub async fn get_platform_cluster_topology(
     let mut edge_region_set: BTreeSet<String> = BTreeSet::new();
     let mut dg_node_ids: BTreeSet<String> = BTreeSet::new();
     let mut dg_region_set: BTreeSet<String> = BTreeSet::new();
+    let mut rt_region_set: BTreeSet<String> = BTreeSet::new();
+    let mut jit_node_ids: BTreeSet<String> = BTreeSet::new();
+    let mut singleton_entries: Vec<SingletonLeaseEntrySummary> = Vec::new();
 
     if let Some(ref mesh) = state.cluster_mesh {
         match mesh.role() {
@@ -258,6 +345,14 @@ pub async fn get_platform_cluster_topology(
                 if let Some(r) = mesh.region().filter(|r| *r != "local") {
                     dg_region_set.insert(r.to_owned());
                 }
+            }
+            "realtime-gateway" => {
+                if let Some(r) = mesh.region().filter(|r| *r != "local") {
+                    rt_region_set.insert(r.to_owned());
+                }
+            }
+            "jit-gateway" => {
+                jit_node_ids.insert(mesh.node_id().to_owned());
             }
             _ => {}
         }
@@ -288,6 +383,42 @@ pub async fn get_platform_cluster_topology(
                 dg_region_set.insert(reg);
             }
         }
+        for peer in mesh.connected_peers_for_role("realtime-gateway") {
+            if let Some(reg) = peer
+                .region
+                .as_deref()
+                .and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag)
+                .filter(|r| r != "local")
+            {
+                rt_region_set.insert(reg);
+            }
+        }
+        for peer in mesh.connected_peers_for_role("jit-gateway") {
+            jit_node_ids.insert(peer.node_id);
+        }
+    }
+
+    if let Some(ref lease_store) = state.cluster_leases {
+        if let Ok(records) = lease_store.list_leases(None).await {
+            for rec in records {
+                let expired = rec.expires_at_ms <= now_ms;
+                let remaining_ms = if expired {
+                    0
+                } else {
+                    rec.expires_at_ms - now_ms
+                };
+                singleton_entries.push(SingletonLeaseEntrySummary {
+                    lease_key: rec.lease_key,
+                    holder_node_id: rec.holder_node_id,
+                    holder_role: rec.holder_role,
+                    holder_region: rec.holder_region,
+                    fencing_epoch: rec.fencing_epoch,
+                    expires_at_ms: rec.expires_at_ms,
+                    remaining_ms,
+                    expired,
+                });
+            }
+        }
     }
 
     if let Some(ref materializer) = state.cluster_cas {
@@ -311,6 +442,21 @@ pub async fn get_platform_cluster_topology(
             .await
         {
             edge_mesh.synced_frontend_bundles = ptrs.len() as u64;
+        }
+        if let Ok(ptrs) = materializer
+            .store()
+            .list_pointers_by_prefix(APPLICATION_RELEASE_POINTER_PREFIX)
+            .await
+        {
+            edge_mesh.synced_application_bundles = ptrs
+                .iter()
+                .filter(|p| {
+                    !p.metadata
+                        .get("retired")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .count() as u64;
         }
     }
 
@@ -400,6 +546,16 @@ pub async fn get_platform_cluster_topology(
                                             dg_region_set.insert(r.clone());
                                         }
                                     }
+                                }
+                                "realtime-gateway" => {
+                                    if let Some(ref r) = norm_reg {
+                                        if r != "local" {
+                                            rt_region_set.insert(r.clone());
+                                        }
+                                    }
+                                }
+                                "jit-gateway" => {
+                                    jit_node_ids.insert(node_id_str.clone());
                                 }
                                 _ => {}
                             }
@@ -613,7 +769,10 @@ pub async fn get_platform_cluster_topology(
                                 WHERE p.artifact_sha256 = supacloud_cluster_artifacts.artifact_sha256
                             )), 0)::bigint,
                             (SELECT count(*)::bigint FROM public.supacloud_cluster_pointers WHERE pointer_key LIKE 'edge/tls/%'),
-                            (SELECT count(*)::bigint FROM public.supacloud_cluster_pointers WHERE pointer_key LIKE 'edge/frontend/%')
+                            (SELECT count(*)::bigint FROM public.supacloud_cluster_pointers WHERE pointer_key LIKE 'edge/frontend/%'),
+                            (SELECT count(*)::bigint FROM public.supacloud_cluster_pointers
+                             WHERE pointer_key LIKE 'app/release/%'
+                               AND COALESCE((metadata->>'retired')::boolean, false) = false)
                          FROM public.supacloud_cluster_artifacts",
                         &[],
                     )
@@ -630,6 +789,8 @@ pub async fn get_platform_cluster_topology(
                         u64::try_from(row.get::<_, i64>(5).max(0)).unwrap_or(0);
                     edge_mesh.synced_frontend_bundles =
                         u64::try_from(row.get::<_, i64>(6).max(0)).unwrap_or(0);
+                    edge_mesh.synced_application_bundles =
+                        u64::try_from(row.get::<_, i64>(7).max(0)).unwrap_or(0);
                 }
                 if cas.latest_snapshot_generation.is_none() {
                     if let Ok(Some(r)) = client
@@ -641,6 +802,50 @@ pub async fn get_platform_cluster_topology(
                     {
                         let g: i64 = r.get(0);
                         cas.latest_snapshot_generation = Some(u64::try_from(g.max(0)).unwrap_or(0));
+                    }
+                }
+            }
+
+            if singleton_entries.is_empty()
+                && client
+                    .query_one(
+                        "SELECT to_regclass('public.supacloud_cluster_singleton_leases') IS NOT NULL",
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, bool>(0))
+                    .unwrap_or(false)
+            {
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT lease_key, holder_node_id, holder_role, holder_region,
+                                fencing_epoch, expires_at_ms
+                         FROM public.supacloud_cluster_singleton_leases
+                         ORDER BY lease_key ASC
+                         LIMIT 200",
+                        &[],
+                    )
+                    .await
+                {
+                    for row in rows {
+                        let raw_reg: Option<String> = row.get(3);
+                        let ep_i64: i64 = row.get(4);
+                        let exp_i64: i64 = row.get(5);
+                        let exp_ms = u64::try_from(exp_i64.max(0)).unwrap_or(0);
+                        let expired = exp_ms <= now_ms;
+                        let remaining_ms = if expired { 0 } else { exp_ms - now_ms };
+                        singleton_entries.push(SingletonLeaseEntrySummary {
+                            lease_key: row.get(0),
+                            holder_node_id: row.get(1),
+                            holder_role: row.get(2),
+                            holder_region: raw_reg.as_deref().and_then(
+                                supacloud_runtime_core::cluster_mesh::normalize_region_tag,
+                            ),
+                            fencing_epoch: u64::try_from(ep_i64.max(1)).unwrap_or(1),
+                            expires_at_ms: exp_ms,
+                            remaining_ms,
+                            expired,
+                        });
                     }
                 }
             }
@@ -752,17 +957,34 @@ pub async fn get_platform_cluster_topology(
             .cloned()
             .collect()
     };
+    edge_mesh.realtime_gateway_regions = rt_region_set.iter().cloned().collect();
+    edge_mesh.uncovered_realtime_regions = if edge_node_ids.is_empty() {
+        Vec::new()
+    } else {
+        rt_region_set
+            .difference(&edge_region_set)
+            .cloned()
+            .collect()
+    };
 
     let is_distributed = local_node.is_some()
         || state.cluster_cas.is_some()
+        || state.cluster_leases.is_some()
         || !nodes.is_empty()
         || read_replica.configured
         || !regional_replicas.is_empty();
+    edge_mesh.edge_security_sync_enabled =
+        is_distributed && is_edge_security_sync_env_enabled() && !edge_node_ids.is_empty();
     let ai_gateway_cluster = AiGatewayClusterSummary {
         synced_data_gateways: dg_node_ids.len() as u64,
         gossip_channel_enabled: is_distributed
             && is_ai_gossip_env_enabled()
             && !dg_node_ids.is_empty(),
+    };
+    let singleton_leases = summarize_singleton_leases(singleton_entries);
+    let jit_wake_cluster = JitWakeClusterSummary {
+        active_jit_gateways: jit_node_ids.len() as u64,
+        singleflight_channel_enabled: is_distributed && !jit_node_ids.is_empty(),
     };
     let resp = PlatformClusterTopologyResponse {
         schema: "supacloud.platform-cluster-topology.v1",
@@ -783,6 +1005,8 @@ pub async fn get_platform_cluster_topology(
         task_affinity,
         edge_mesh,
         ai_gateway_cluster,
+        singleton_leases,
+        jit_wake_cluster,
     };
     (StatusCode::OK, Json(resp)).into_response()
 }
@@ -867,63 +1091,153 @@ pub async fn post_platform_cluster_drain(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let target_lease_key = input
+        .lease_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
-    if target_node.is_none() && target_tenant.is_none() {
+    if target_node.is_none() && target_tenant.is_none() && target_lease_key.is_none() {
         return json_error(
             StatusCode::BAD_REQUEST,
             "MISSING_DRAIN_TARGET",
-            "Specify nodeId or tenantId to drain WAL replication slot leases",
+            "Specify nodeId, tenantId, or leaseKey to drain cluster leases",
         );
     }
 
     let mut released_tenants: Vec<String> = Vec::new();
+    let mut released_singleton_leases: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(ref lease_store) = state.cluster_leases {
+        if let Some(ref lkey) = target_lease_key {
+            if let Ok(all) = lease_store.list_leases(Some(lkey.as_str())).await {
+                for rec in all {
+                    if rec.lease_key == *lkey
+                        && target_node
+                            .as_deref()
+                            .is_none_or(|nid| rec.holder_node_id == nid)
+                        && lease_store
+                            .release_if_holder(
+                                &rec.lease_key,
+                                &rec.holder_node_id,
+                                rec.fencing_epoch,
+                            )
+                            .await
+                            .unwrap_or(false)
+                    {
+                        released_singleton_leases.insert(rec.lease_key);
+                    }
+                }
+            }
+        } else if target_tenant.is_none() {
+            if let Some(ref nid) = target_node {
+                if let Ok(keys) = lease_store.release_all_for_holder(nid).await {
+                    released_singleton_leases.extend(keys);
+                }
+            }
+        }
+    }
+
     if let Some(pool) = resolve_cluster_primary_pool(&state) {
         if let Ok(Ok(client)) = tokio::time::timeout(Duration::from_secs(3), pool.get()).await {
-            let leases_exist = client
-                .query_one(
-                    "SELECT to_regclass('public.supacloud_realtime_slot_leases') IS NOT NULL",
-                    &[],
-                )
-                .await
-                .map(|r| r.get::<_, bool>(0))
-                .unwrap_or(false);
-            if leases_exist {
-                let rows_res = match (&target_node, &target_tenant) {
-                    (Some(nid), Some(tid)) => {
+            if target_lease_key.is_none() {
+                let leases_exist = client
+                    .query_one(
+                        "SELECT to_regclass('public.supacloud_realtime_slot_leases') IS NOT NULL",
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, bool>(0))
+                    .unwrap_or(false);
+                if leases_exist {
+                    let rows_res = match (&target_node, &target_tenant) {
+                        (Some(nid), Some(tid)) => {
+                            client
+                                .query(
+                                    "DELETE FROM public.supacloud_realtime_slot_leases
+                                     WHERE holder_node_id = $1 AND tenant_id = $2
+                                     RETURNING tenant_id",
+                                    &[nid, tid],
+                                )
+                                .await
+                        }
+                        (Some(nid), None) => {
+                            client
+                                .query(
+                                    "DELETE FROM public.supacloud_realtime_slot_leases
+                                     WHERE holder_node_id = $1
+                                     RETURNING tenant_id",
+                                    &[nid],
+                                )
+                                .await
+                        }
+                        (None, Some(tid)) => {
+                            client
+                                .query(
+                                    "DELETE FROM public.supacloud_realtime_slot_leases
+                                     WHERE tenant_id = $1
+                                     RETURNING tenant_id",
+                                    &[tid],
+                                )
+                                .await
+                        }
+                        (None, None) => Ok(Vec::new()),
+                    };
+                    if let Ok(rows) = rows_res {
+                        for row in rows {
+                            released_tenants.push(row.get(0));
+                        }
+                    }
+                }
+            }
+
+            if target_tenant.is_none()
+                && client
+                    .query_one(
+                        "SELECT to_regclass('public.supacloud_cluster_singleton_leases') IS NOT NULL",
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, bool>(0))
+                    .unwrap_or(false)
+            {
+                let sing_rows = match (&target_node, &target_lease_key) {
+                    (Some(nid), Some(lkey)) => {
                         client
                             .query(
-                                "DELETE FROM public.supacloud_realtime_slot_leases
-                                 WHERE holder_node_id = $1 AND tenant_id = $2
-                                 RETURNING tenant_id",
-                                &[nid, tid],
+                                "DELETE FROM public.supacloud_cluster_singleton_leases
+                                 WHERE holder_node_id = $1 AND lease_key = $2
+                                 RETURNING lease_key",
+                                &[nid, lkey],
+                            )
+                            .await
+                    }
+                    (None, Some(lkey)) => {
+                        client
+                            .query(
+                                "DELETE FROM public.supacloud_cluster_singleton_leases
+                                 WHERE lease_key = $1
+                                 RETURNING lease_key",
+                                &[lkey],
                             )
                             .await
                     }
                     (Some(nid), None) => {
                         client
                             .query(
-                                "DELETE FROM public.supacloud_realtime_slot_leases
+                                "DELETE FROM public.supacloud_cluster_singleton_leases
                                  WHERE holder_node_id = $1
-                                 RETURNING tenant_id",
+                                 RETURNING lease_key",
                                 &[nid],
-                            )
-                            .await
-                    }
-                    (None, Some(tid)) => {
-                        client
-                            .query(
-                                "DELETE FROM public.supacloud_realtime_slot_leases
-                                 WHERE tenant_id = $1
-                                 RETURNING tenant_id",
-                                &[tid],
                             )
                             .await
                     }
                     (None, None) => Ok(Vec::new()),
                 };
-                if let Ok(rows) = rows_res {
+                if let Ok(rows) = sing_rows {
                     for row in rows {
-                        released_tenants.push(row.get(0));
+                        released_singleton_leases.insert(row.get(0));
                     }
                 }
             }
@@ -936,6 +1250,7 @@ pub async fn post_platform_cluster_drain(
         }
     }
 
+    let released_singleton_vec: Vec<String> = released_singleton_leases.into_iter().collect();
     let mut notified_peers = 0usize;
     if let Some(ref mesh) = state.cluster_mesh {
         for tid in &released_tenants {
@@ -944,6 +1259,21 @@ pub async fn post_platform_cluster_drain(
                 Some(tid.as_str()),
                 "slot:handoff",
                 Bytes::from_static(b"admin-drain"),
+            ));
+        }
+        if !released_singleton_vec.is_empty() {
+            let hint_bytes = Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "origin_node_id": target_node,
+                    "released_keys": released_singleton_vec,
+                }))
+                .unwrap_or_default(),
+            );
+            notified_peers = notified_peers.max(mesh.broadcast(
+                MeshChannel::LeaseHandoff,
+                None,
+                "singleton:handoff",
+                hint_bytes,
             ));
         }
     }
@@ -955,6 +1285,7 @@ pub async fn post_platform_cluster_drain(
             "executedAt": now_utc_iso(),
             "nodeId": target_node,
             "releasedTenants": released_tenants,
+            "releasedSingletonLeases": released_singleton_vec,
             "notifiedPeers": notified_peers,
         })),
     )
@@ -971,9 +1302,14 @@ mod tests {
         ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
         MemoryAuditSink, StudioSessionManager,
     };
-    use supacloud_runtime_core::cluster_bundle::{edge_tls_pointer_key, frontend_pointer_key};
+    use supacloud_runtime_core::cluster_bundle::{
+        application_release_pointer_key, edge_tls_pointer_key, frontend_pointer_key,
+    };
     use supacloud_runtime_core::cluster_cas::{
         CasArtifactKind, InMemoryClusterCasStore, LocalCasMaterializer,
+    };
+    use supacloud_runtime_core::cluster_lease::{
+        acme_order_lease_key, ClusterSingletonLeaseStore, InMemorySingletonLeaseStore,
     };
     use supacloud_runtime_core::cluster_mesh::PeerMeshNode;
 
@@ -1028,7 +1364,10 @@ mod tests {
         assert_eq!(body["schema"], "supacloud.platform-cluster-topology.v1");
         assert_eq!(body["mode"], "standalone");
         assert_eq!(body["edgeMesh"]["activeEdgeNodes"], 0);
+        assert_eq!(body["edgeMesh"]["edgeSecuritySyncEnabled"], false);
         assert_eq!(body["aiGatewayCluster"]["gossipChannelEnabled"], false);
+        assert_eq!(body["singletonLeases"]["activeLeases"], 0);
+        assert_eq!(body["jitWakeCluster"]["singleflightChannelEnabled"], false);
 
         let secret = b"bff-cluster-topology-secret-32b!";
         let bff_mesh = PeerMeshNode::new_with_region(
@@ -1066,10 +1405,18 @@ mod tests {
             Some("ap-southeast-1"),
             secret,
         );
+        let jit_peer = PeerMeshNode::new_with_region(
+            "jit-1",
+            "jit-gateway",
+            "10.0.0.5:9446",
+            Some("ap-northeast-1"),
+            secret,
+        );
         PeerMeshNode::connect_duplex_pair(&bff_mesh, &rt_mesh);
         PeerMeshNode::connect_duplex_pair(&bff_mesh, &edge_mesh_peer);
         PeerMeshNode::connect_duplex_pair(&bff_mesh, &dg_tokyo);
         PeerMeshNode::connect_duplex_pair(&bff_mesh, &dg_sg);
+        PeerMeshNode::connect_duplex_pair(&bff_mesh, &jit_peer);
         let mut rt_rx = rt_mesh.subscribe();
 
         let cas_store = Arc::new(InMemoryClusterCasStore::new());
@@ -1108,11 +1455,52 @@ mod tests {
             )
             .await
             .unwrap();
+        cas_mat
+            .publish_and_broadcast(
+                CasArtifactKind::ApplicationBundle,
+                Some("proj_1"),
+                &application_release_pointer_key("proj_1", "web", "prod"),
+                1,
+                Bytes::from_static(b"mock-ssr-tar-zst"),
+                json!({"retired": false}),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let lease_store: Arc<dyn ClusterSingletonLeaseStore> =
+            Arc::new(InMemorySingletonLeaseStore::new());
+        let now_test_ms = system_time_to_ms(std::time::SystemTime::now());
+        lease_store
+            .try_acquire_or_renew(
+                LEASE_PLATFORM_MAINTENANCE,
+                "opsd-1",
+                "opsd",
+                Some("ap-northeast-1"),
+                60_000,
+                now_test_ms,
+                json!({}),
+            )
+            .await
+            .unwrap();
+        lease_store
+            .try_acquire_or_renew(
+                &acme_order_lease_key("api.example.com"),
+                "edge-1",
+                "pingap-edge",
+                Some("ap-northeast-1"),
+                60_000,
+                now_test_ms,
+                json!({}),
+            )
+            .await
+            .unwrap();
 
         let dist_state = Arc::new(
             test_bff_state()
                 .with_cluster_mesh(Some(bff_mesh))
-                .with_cluster_cas(Some(cas_mat)),
+                .with_cluster_cas(Some(cas_mat))
+                .with_cluster_leases(Some(lease_store)),
         );
         let _dist_router = build_control_bff_router(Arc::clone(&dist_state));
 
@@ -1131,8 +1519,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(topo_json["mode"], "distributed");
-        assert_eq!(topo_json["localNode"]["activePeers"], 4);
-        assert_eq!(topo_json["localNode"]["sameRegionPeers"], 3);
+        assert_eq!(topo_json["localNode"]["activePeers"], 5);
+        assert_eq!(topo_json["localNode"]["sameRegionPeers"], 4);
         assert_eq!(topo_json["localNode"]["region"], "ap-northeast-1");
         assert!(topo_json["regionalReplicas"].is_array());
         assert!(topo_json["taskAffinity"]["workerRegions"].is_array());
@@ -1146,10 +1534,28 @@ mod tests {
             topo_json["edgeMesh"]["uncoveredGatewayRegions"],
             json!(["ap-southeast-1"])
         );
+        assert_eq!(
+            topo_json["edgeMesh"]["realtimeGatewayRegions"],
+            json!(["ap-northeast-1"])
+        );
+        assert_eq!(topo_json["edgeMesh"]["uncoveredRealtimeRegions"], json!([]));
         assert_eq!(topo_json["edgeMesh"]["syncedTlsBundles"], 1);
         assert_eq!(topo_json["edgeMesh"]["syncedFrontendBundles"], 1);
+        assert_eq!(topo_json["edgeMesh"]["syncedApplicationBundles"], 1);
+        assert_eq!(topo_json["edgeMesh"]["edgeSecuritySyncEnabled"], true);
         assert_eq!(topo_json["aiGatewayCluster"]["syncedDataGateways"], 2);
         assert_eq!(topo_json["aiGatewayCluster"]["gossipChannelEnabled"], true);
+        assert_eq!(topo_json["singletonLeases"]["activeLeases"], 2);
+        assert_eq!(
+            topo_json["singletonLeases"]["maintenanceLeaderNodeId"],
+            "opsd-1"
+        );
+        assert_eq!(topo_json["singletonLeases"]["activeAcmeOrderLeases"], 1);
+        assert_eq!(topo_json["jitWakeCluster"]["activeJitGateways"], 1);
+        assert_eq!(
+            topo_json["jitWakeCluster"]["singleflightChannelEnabled"],
+            true
+        );
 
         let gc_resp = post_platform_cluster_gc(
             State(Arc::clone(&dist_state)),
@@ -1173,13 +1579,14 @@ mod tests {
         assert_eq!(gc_json["reclaimedBytes"], 19);
 
         let drain_resp = post_platform_cluster_drain(
-            State(dist_state),
+            State(Arc::clone(&dist_state)),
             Method::POST,
             "/v1/platform/cluster/drain".parse().unwrap(),
-            headers,
+            headers.clone(),
             Some(Json(TriggerClusterDrainInput {
                 node_id: Some("rt-1".into()),
                 tenant_id: Some("proj_1".into()),
+                lease_key: None,
             })),
         )
         .await;
@@ -1190,12 +1597,41 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(drain_json["notifiedPeers"], 4);
+        assert_eq!(drain_json["notifiedPeers"], 5);
         let handoff_env = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(handoff_env.channel, MeshChannel::RealtimeSlotHandoff);
         assert_eq!(handoff_env.tenant_id.as_deref(), Some("proj_1"));
+
+        let sing_drain_resp = post_platform_cluster_drain(
+            State(dist_state),
+            Method::POST,
+            "/v1/platform/cluster/drain".parse().unwrap(),
+            headers,
+            Some(Json(TriggerClusterDrainInput {
+                node_id: Some("opsd-1".into()),
+                tenant_id: None,
+                lease_key: None,
+            })),
+        )
+        .await;
+        assert_eq!(sing_drain_resp.status(), StatusCode::OK);
+        let sing_drain_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(sing_drain_resp.into_body(), 16 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sing_drain_json["releasedSingletonLeases"],
+            json!([LEASE_PLATFORM_MAINTENANCE])
+        );
+        let sing_env = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sing_env.channel, MeshChannel::LeaseHandoff);
     }
 }

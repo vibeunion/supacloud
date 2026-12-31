@@ -185,6 +185,45 @@ pub async fn issue_certificate_native_http01(
     if domains.is_empty() {
         return Err("At least one certificate domain is required".to_owned());
     }
+    let acme_lease_token = if let Some(sync) = crate::cluster_sync::global_edge_cluster_sync() {
+        match sync
+            .try_acquire_acme_order_lease(
+                &domains[0],
+                crate::cluster_sync::DEFAULT_ACME_ORDER_LEASE_TTL_MS,
+            )
+            .await?
+        {
+            supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::Acquired(tok) => Some(tok),
+            supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::HeldByPeer {
+                holder_node_id,
+                ..
+            } => {
+                return Err(format!(
+                    "ACME_ORDER_IN_PROGRESS_ON_PEER: certificate issuance for '{}' is already in progress on node '{holder_node_id}'",
+                    domains[0]
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    let res = issue_certificate_native_http01_fenced(state_dir, webroot, email, domains).await;
+    if let (Some(sync), Some(tok)) = (
+        crate::cluster_sync::global_edge_cluster_sync(),
+        acme_lease_token.as_ref(),
+    ) {
+        let _ = sync.release_acme_order_lease(tok).await;
+    }
+    res
+}
+
+async fn issue_certificate_native_http01_fenced(
+    state_dir: &Path,
+    webroot: &Path,
+    email: &str,
+    domains: &[String],
+) -> Result<(String, String, String), String> {
     pingap_certificate::install_default_crypto_provider();
 
     let directory_url = std::env::var("ACME_DIRECTORY_URL")
