@@ -649,8 +649,20 @@ pub(super) fn compile_tenant_project(
         },
     );
 
-    // Realtime API & WebSocket
-    let rt_ws_up = b.register_upstream(&mgmt_dial_for(world), false, false, None, 86_400);
+    // Realtime API & WebSocket (region-ordered multi-upstream pool when cluster peers exist)
+    let mut rt_dials = vec![mgmt_dial_for(world)];
+    for extra_rt in &world.env.extra_realtime_gateway_dials {
+        let trimmed = extra_rt.trim();
+        if !trimmed.is_empty() && !rt_dials.iter().any(|d| d == trimmed) {
+            rt_dials.push(trimmed.to_owned());
+        }
+    }
+    let rt_ws_up = b.register_multi_upstream(&rt_dials, 86_400);
+    let rt_api_up = if world.env.extra_realtime_gateway_dials.is_empty() {
+        mgmt_upstream.to_owned()
+    } else {
+        b.register_multi_upstream(&rt_dials, world.env.rest_proxy_timeout_sec)
+    };
     let mut rt_plugs = vec![tenant_cors_plug.clone()];
     rt_plugs.extend(tenant_rl_plugs.clone());
     b.emit_location(
@@ -659,7 +671,7 @@ pub(super) fn compile_tenant_project(
         LocationConf {
             host: Some(api_hosts.join(",")),
             path: Some("/realtime/v1/api".to_owned()),
-            upstream: Some(mgmt_upstream.to_owned()),
+            upstream: Some(rt_api_up.clone()),
             proxy_set_headers: Some(std_headers.clone()),
             enable_reverse_proxy_headers: Some(true),
             plugins: Some(rt_plugs.clone()),
@@ -871,7 +883,7 @@ pub(super) fn compile_tenant_project(
                     None,
                 )
             } else if normalized_path.starts_with("/realtime/v1/api") {
-                (mgmt_upstream.to_owned(), None, std_headers.clone(), None)
+                (rt_api_up.clone(), None, std_headers.clone(), None)
             } else if normalized_path.starts_with("/realtime/v1") {
                 (rt_ws_up.clone(), None, std_headers.clone(), None)
             } else {

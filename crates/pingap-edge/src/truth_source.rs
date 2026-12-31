@@ -402,6 +402,13 @@ impl EdgeReconcileCoordinator {
             env.extra_rust_data_gateway_dials = self
                 .cluster_sync
                 .discover_regional_data_gateway_dials(&env.rust_data_gateway_internal);
+            let rt_primary = std::env::var("REALTIME_GATEWAY_INTERNAL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| env.management_api_internal.clone());
+            env.extra_realtime_gateway_dials = self
+                .cluster_sync
+                .discover_regional_realtime_gateway_dials(&rt_primary);
         }
 
         let (mut projects, global_custom_routes) = if let Some(ref dsn) = self.database_url {
@@ -424,7 +431,13 @@ impl EdgeReconcileCoordinator {
 
         let frontends =
             scan_frontend_deployments(&self.frontends_dir, &env.base_domain, &project_delivery);
-        let applications = resolve_application_activations(&self.applications_dir, &self.state_dir);
+        let mut applications =
+            resolve_application_activations(&self.applications_dir, &self.state_dir);
+        if self.cluster_sync.is_cluster_enabled() {
+            self.cluster_sync
+                .merge_cluster_application_activations(&mut applications)
+                .await;
+        }
         let certificates = scan_manual_certificates(&self.state_dir);
 
         Ok(GatewayWorldState {
@@ -663,6 +676,7 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
         rust_data_gateway_enabled,
         rust_data_gateway_internal: env_str(&["RUST_DATA_GATEWAY_INTERNAL"], "127.0.0.1:9112"),
         extra_rust_data_gateway_dials: Vec::new(),
+        extra_realtime_gateway_dials: Vec::new(),
         edge_runtime_internal: env_str(&["EDGE_RUNTIME_INTERNAL"], "127.0.0.1:9005"),
         storage_data_plane_internal: env_str(&["STORAGE_DATA_PLANE_INTERNAL"], "127.0.0.1:9108"),
         edge_functions_cors_mode: env_str(&["EDGE_FUNCTIONS_CORS_MODE"], "auto"),
