@@ -10,6 +10,7 @@ Type=simple
 User=root
 Group=root
 EnvironmentFile=-/etc/supabase/management-api.env
+EnvironmentFile=-/etc/supabase/edge-gateway.env
 ExecStart=/usr/local/bin/supacloud-edge-gateway -c /etc/supacloud/pingap/pingap.toml
 TimeoutStopSec=10s
 LimitNOFILE=1048576

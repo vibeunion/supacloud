@@ -12,6 +12,7 @@ Environment=JIT_GATEWAY_CONTROL_PORT=9012
 Environment=JIT_GATEWAY_BIND_HOST=::
 Environment=JIT_GATEWAY_UPSTREAM_HOST=127.0.0.1
 Environment=JIT_GATEWAY_UPSTREAM_PORT=5432
+EnvironmentFile=-/etc/supabase/management-api.env
 EnvironmentFile=-/etc/supabase/jit-gateway.env
 ExecStartPre=/bin/sh -ec 'test -x "$${JIT_GATEWAY_BINARY}"'
 ExecStart=/bin/sh -ec 'exec "$${JIT_GATEWAY_BINARY}"'
