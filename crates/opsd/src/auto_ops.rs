@@ -515,9 +515,10 @@ impl PlannedDowntimeCutoverEngine {
                     active_function_release_id: fn_auth.map(|a| a.mutation_id),
                     active_frontend_release_id: web_auth.map(|w| w.release_id),
                     ai_gateway_config: None,
-                    api_hosts: previous
-                        .map(|tenant| tenant.api_hosts.clone())
-                        .unwrap_or_default(),
+                    api_hosts: collect_cutover_api_hosts(
+                        &env,
+                        previous.map_or(&[], |tenant| tenant.api_hosts.as_slice()),
+                    ),
                 },
             );
         }
@@ -686,6 +687,67 @@ pub async fn migrate_unexpired_idempotency_keys(
     Ok(migrated_total)
 }
 
+fn normalize_cutover_api_host(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let hostname = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if hostname.is_empty()
+        || hostname == "localhost"
+        || hostname.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    Some(hostname)
+}
+
+fn collect_cutover_api_hosts(env: &BTreeMap<String, String>, previous: &[String]) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut push_host = |raw: &str| {
+        for item in raw.split(',') {
+            if let Some(host) = normalize_cutover_api_host(item) {
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+        }
+    };
+    let has_explicit_domains = env.contains_key("SUPACLOUD_API_DOMAINS");
+    for key in [
+        "SUPABASE_URL",
+        "SUPACLOUD_PROJECT_API_HOST",
+        "API_EXTERNAL_URL",
+        "SUPABASE_PUBLIC_URL",
+        "SUPACLOUD_API_DOMAINS",
+    ] {
+        if let Some(val) = env.get(key) {
+            push_host(val);
+        }
+    }
+    if !has_explicit_domains {
+        for host in previous {
+            push_host(host);
+        }
+    }
+    hosts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +832,36 @@ SINGLE='C:\temp\n'
         let mut malformed_only = BTreeMap::new();
         malformed_only.insert("JWT_JWKS".to_owned(), "{not-json".to_owned());
         assert!(parse_public_jwks(&malformed_only).is_empty());
+    }
+
+    #[test]
+    fn collect_cutover_api_hosts_reads_env_domains_and_respects_explicit_override() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "API_EXTERNAL_URL".to_owned(),
+            "https://SAPI.Seagoo.Top/".to_owned(),
+        );
+        env.insert(
+            "SUPABASE_PUBLIC_URL".to_owned(),
+            "https://pub.seagoo.top:443".to_owned(),
+        );
+        env.insert(
+            "SUPABASE_URL".to_owned(),
+            "http://127.0.0.1:8000".to_owned(),
+        );
+        let prev = vec!["old.seagoo.top".to_owned()];
+        assert_eq!(
+            collect_cutover_api_hosts(&env, &prev),
+            vec!["sapi.seagoo.top", "pub.seagoo.top", "old.seagoo.top"]
+        );
+
+        env.insert(
+            "SUPACLOUD_API_DOMAINS".to_owned(),
+            "new.seagoo.top, sapi.seagoo.top".to_owned(),
+        );
+        assert_eq!(
+            collect_cutover_api_hosts(&env, &prev),
+            vec!["sapi.seagoo.top", "pub.seagoo.top", "new.seagoo.top"]
+        );
     }
 }

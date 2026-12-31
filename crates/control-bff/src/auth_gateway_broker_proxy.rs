@@ -24,16 +24,32 @@ pub async fn proxy_auth_v1(
         Err(resp) => return resp,
     };
 
-    let explicit_ref = match first_header_token(&headers, "x-supacloud-project-ref")
-        .filter(|s| !s.starts_with('_'))
-        .or_else(|| {
-            first_header_token(&headers, "x-supabase-project").filter(|s| !s.starts_with('_'))
-        })
-        .or_else(|| extract_host_project_ref(&headers, &uri))
-    {
+    let trusted_proxy =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
+    let explicit_ref = match if trusted_proxy {
+        first_header_token(&headers, "x-supacloud-project-ref").filter(|s| !s.starts_with('_'))
+    } else {
+        None
+    } {
         Some(found) => Some(found),
         None => {
-            crate::runtime_material::resolve_project_ref_by_host(&state, &headers, Some(&uri)).await
+            match crate::runtime_material::resolve_project_ref_by_host(
+                &state,
+                &headers,
+                Some(&uri),
+                trusted_proxy,
+            )
+            .await
+            {
+                Ok(found) => found,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "AMBIGUOUS_TENANT_HOST",
+                        "Ambiguous custom domain configuration",
+                    );
+                }
+            }
         }
     };
 
@@ -225,7 +241,32 @@ pub async fn proxy_auth_v1(
             Some(q) => format!("{gotrue_base}{subpath}?{q}"),
             None => format!("{gotrue_base}{subpath}"),
         };
-        let public_host = host_from_url_str(&resolve_project_api_url(&project));
+        let public_host = {
+            let configured = crate::runtime_material::extract_configured_project_hosts_with_env(
+                &project.config,
+                project.api_url.as_deref(),
+                Some(&project.tenant_env),
+            );
+            let mut matched = None;
+            let host_headers: &[&str] = if trusted_proxy {
+                &["host", "x-forwarded-host"]
+            } else {
+                &["host"]
+            };
+            for hname in host_headers {
+                if let Some(h) = headers
+                    .get(*hname)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(crate::runtime_material::normalize_lookup_host)
+                {
+                    if configured.iter().any(|c| c == &h) {
+                        matched = Some(h);
+                        break;
+                    }
+                }
+            }
+            matched.unwrap_or_else(|| host_from_url_str(&resolve_project_api_url(&project)))
+        };
         return forward_raw_gotrue_http(
             &state,
             method,
@@ -264,7 +305,32 @@ pub async fn proxy_auth_v1(
         Some(q) => format!("{gotrue_base}{subpath}?{q}"),
         None => format!("{gotrue_base}{subpath}"),
     };
-    let public_host = host_from_url_str(&resolve_project_api_url(&project));
+    let public_host = {
+        let configured = crate::runtime_material::extract_configured_project_hosts_with_env(
+            &project.config,
+            project.api_url.as_deref(),
+            Some(&project.tenant_env),
+        );
+        let mut matched = None;
+        let host_headers: &[&str] = if trusted_proxy {
+            &["host", "x-forwarded-host"]
+        } else {
+            &["host"]
+        };
+        for hname in host_headers {
+            if let Some(h) = headers
+                .get(*hname)
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::runtime_material::normalize_lookup_host)
+            {
+                if configured.iter().any(|c| c == &h) {
+                    matched = Some(h);
+                    break;
+                }
+            }
+        }
+        matched.unwrap_or_else(|| host_from_url_str(&resolve_project_api_url(&project)))
+    };
     forward_raw_gotrue_http(
         &state,
         method,

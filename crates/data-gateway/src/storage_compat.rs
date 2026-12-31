@@ -467,7 +467,7 @@ fn canonical_transform_from_raw_query(raw_query: Option<&str>) -> Result<Option<
     Ok(Some(ordered.join("&")))
 }
 
-fn mint_relative_signed_download_url(
+pub(crate) fn mint_relative_signed_download_url(
     compat: &StorageCompatState,
     project_ref: &str,
     bucket: &str,
@@ -642,8 +642,9 @@ pub struct SignedUrlQuery {
     pub expires_at_camel: Option<u64>,
 }
 
-fn verify_signed_download_sync(
+fn verify_signed_download_sync_with_snapshots(
     state: &StorageCompatState,
+    snapshots: Option<&crate::gateway::SnapshotRegistry>,
     headers: &HeaderMap,
     bucket: &str,
     object_path: &str,
@@ -656,7 +657,10 @@ fn verify_signed_download_sync(
         .filter(|t| !t.is_empty())
         .ok_or_else(|| storage_error(StatusCode::UNAUTHORIZED, "Missing signed URL token"))?;
 
-    let req_project_ref = resolve_project_ref_header(headers).ok();
+    let req_project_ref = match snapshots {
+        Some(s) => resolve_project_ref_with_snapshots(s, headers).ok(),
+        None => resolve_project_ref_header(headers).ok(),
+    };
     let scope_matches = |actual: &str| -> bool {
         match expected_scope {
             None | Some("object") => actual.is_empty() || actual == "object",
@@ -744,6 +748,46 @@ fn verify_signed_download_sync(
     Ok(record.project_ref)
 }
 
+#[cfg(test)]
+fn verify_signed_download_sync(
+    state: &StorageCompatState,
+    headers: &HeaderMap,
+    bucket: &str,
+    object_path: &str,
+    query: &SignedUrlQuery,
+    expected_scope: Option<&str>,
+) -> Result<String, Response> {
+    verify_signed_download_sync_with_snapshots(
+        state,
+        None,
+        headers,
+        bucket,
+        object_path,
+        query,
+        expected_scope,
+    )
+}
+
+pub async fn verify_signed_download_with_snapshots(
+    state: &StorageCompatState,
+    snapshots: Option<&crate::gateway::SnapshotRegistry>,
+    headers: &HeaderMap,
+    bucket: &str,
+    object_path: &str,
+    query: &SignedUrlQuery,
+) -> Result<String, Response> {
+    verify_signed_download_sync_with_snapshots(
+        state,
+        snapshots,
+        headers,
+        bucket,
+        object_path,
+        query,
+        Some("object"),
+    )
+}
+
+#[cfg(test)]
 pub async fn verify_signed_download(
     state: &StorageCompatState,
     headers: &HeaderMap,
@@ -751,11 +795,12 @@ pub async fn verify_signed_download(
     object_path: &str,
     query: &SignedUrlQuery,
 ) -> Result<String, Response> {
-    verify_signed_download_sync(state, headers, bucket, object_path, query, Some("object"))
+    verify_signed_download_with_snapshots(state, None, headers, bucket, object_path, query).await
 }
 
-pub fn verify_signed_render_query(
+pub fn verify_signed_render_query_with_snapshots(
     compat: &StorageCompatState,
+    snapshots: Option<&crate::gateway::SnapshotRegistry>,
     headers: &HeaderMap,
     bucket: &str,
     object_path: &str,
@@ -792,13 +837,34 @@ pub fn verify_signed_render_query(
         expires_at,
         expires_at_camel: None,
     };
-    verify_signed_download_sync(
+    verify_signed_download_sync_with_snapshots(
         compat,
+        snapshots,
         headers,
         bucket,
         object_path,
         &parsed,
         Some(&bound_scope),
+    )
+}
+
+#[cfg(test)]
+pub fn verify_signed_render_query(
+    compat: &StorageCompatState,
+    headers: &HeaderMap,
+    bucket: &str,
+    object_path: &str,
+    raw_query: Option<&str>,
+    expected_scope: &str,
+) -> Result<String, Response> {
+    verify_signed_render_query_with_snapshots(
+        compat,
+        None,
+        headers,
+        bucket,
+        object_path,
+        raw_query,
+        expected_scope,
     )
 }
 
@@ -823,8 +889,9 @@ pub async fn download_signed_object(
             );
         }
     }
-    let project_ref = match verify_signed_download(
+    let project_ref = match verify_signed_download_with_snapshots(
         &state.storage_compat,
+        Some(&state.snapshots),
         &headers,
         &bucket,
         &object_path,

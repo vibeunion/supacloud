@@ -378,6 +378,61 @@ impl TenantRegistry {
         out
     }
 
+    pub fn update_domains(&self, id: &str, raw_domains: Vec<String>) -> Option<TenantConfig> {
+        let mut updated = self.get(id)?;
+        let mut domains = Vec::new();
+        for domain in raw_domains {
+            if let Some(normalized) = normalize_tenant_domain(&domain) {
+                if !domains.contains(&normalized) {
+                    domains.push(normalized);
+                }
+            }
+        }
+        updated.domains = domains;
+        let primary_key = updated.id.clone();
+        if let Some(ext) = &updated.external_id {
+            self.tenants.insert(ext.clone(), updated.clone());
+        }
+        self.tenants.insert(primary_key, updated.clone());
+        Some(updated)
+    }
+
+    pub fn resolve_tenant_by_host(
+        &self,
+        raw_host: &str,
+    ) -> Result<Option<TenantConfig>, &'static str> {
+        let Some(host) = normalize_tenant_domain(raw_host) else {
+            return Ok(None);
+        };
+        let mut seen = HashSet::new();
+        let mut matched: Option<TenantConfig> = None;
+        for entry in self.tenants.iter() {
+            let cfg = entry.value();
+            if !seen.insert(cfg.id.clone()) {
+                continue;
+            }
+            if cfg
+                .domains
+                .iter()
+                .any(|d| normalize_tenant_domain(d).as_deref() == Some(host.as_str()))
+            {
+                if matched.is_some() {
+                    return Err("ambiguous tenant domain");
+                }
+                matched = Some(cfg.clone());
+            }
+        }
+        if matched.is_some() {
+            return Ok(matched);
+        }
+        if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&host) {
+            if let Some(tenant) = self.tenants.get(&subdomain) {
+                return Ok(Some(tenant.value().clone()));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn resolve_tenant(&self, candidate: &str) -> Option<TenantConfig> {
         let trimmed = candidate.trim();
         if trimmed.is_empty() {
@@ -399,41 +454,22 @@ impl TenantRegistry {
             }
             return None;
         }
-        if let Some(host) = normalize_tenant_domain(trimmed) {
-            if let Some(tenant) = self.tenants.get(&host) {
-                return Some(tenant.value().clone());
-            }
-            let mut seen = HashSet::new();
-            let mut matched: Option<TenantConfig> = None;
-            let mut ambiguous = false;
-            for entry in self.tenants.iter() {
-                let cfg = entry.value();
-                if !seen.insert(cfg.id.clone()) {
-                    continue;
-                }
-                if cfg
-                    .domains
-                    .iter()
-                    .any(|d| normalize_tenant_domain(d).as_deref() == Some(host.as_str()))
-                {
-                    if matched.is_some() {
-                        ambiguous = true;
-                        break;
+        if trimmed.starts_with("eyJ") && trimmed.split('.').count() == 3 {
+            if let Some(claims) = self.decode_jwt_unverified(trimmed) {
+                if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
+                    if let Some(tenant) = self.tenants.get(ref_val) {
+                        return Some(tenant.value().clone());
                     }
-                    matched = Some(cfg.clone());
                 }
             }
-            if ambiguous {
-                return None;
+            return None;
+        }
+        if let Ok(found) = self.resolve_tenant_by_host(trimmed) {
+            if found.is_some() {
+                return found;
             }
-            if matched.is_some() {
-                return matched;
-            }
-            if let Some(subdomain) = supacloud_contracts::project_ref_from_api_host(&host) {
-                if let Some(tenant) = self.tenants.get(&subdomain) {
-                    return Some(tenant.value().clone());
-                }
-            }
+        } else {
+            return None;
         }
         if let Some(claims) = self.decode_jwt_unverified(trimmed) {
             if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
@@ -563,7 +599,7 @@ pub(crate) fn normalize_tenant_domain(raw: &str) -> Option<String> {
         .trim()
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if host.is_empty() {
+    if host.is_empty() || host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
         return None;
     }
     Some(host)

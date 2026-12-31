@@ -703,6 +703,8 @@ fn collect_realtime_tenant_domains(
         "SUPABASE_URL",
         "SUPACLOUD_PROJECT_API_HOST",
         "API_EXTERNAL_URL",
+        "SUPABASE_PUBLIC_URL",
+        "SUPACLOUD_API_DOMAINS",
     ] {
         if let Some(value) = tenant_env.get(key) {
             push(value);

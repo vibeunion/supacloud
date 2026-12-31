@@ -505,6 +505,14 @@ async fn execute_declarative_cutover(
 
     match reconcile_outcome {
         Ok(rec) => {
+            if !stripped_domains_out.is_empty() {
+                crate::runtime_material::sync_project_domains_to_dataplane(
+                    state,
+                    project_ref,
+                    &next_config,
+                )
+                .await;
+            }
             let gw_hash = rec
                 .get("config_hash")
                 .and_then(Value::as_str)
@@ -551,6 +559,14 @@ async fn execute_declarative_cutover(
                 .await;
             }
             let _ = gateway_reconcile(state, project_ref).await;
+            if !stripped_domains_out.is_empty() {
+                crate::runtime_material::sync_project_domains_to_dataplane(
+                    state,
+                    project_ref,
+                    &original_config,
+                )
+                .await;
+            }
             Err((
                 StatusCode::BAD_GATEWAY,
                 "APPLICATION_CUTOVER_GATEWAY_FAILED",

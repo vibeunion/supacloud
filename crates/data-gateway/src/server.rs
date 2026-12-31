@@ -517,22 +517,40 @@ fn apply_forward_request_headers(
     let mut outbound = builder;
     let mut sanitized = HeaderMap::new();
     sanitize_proxy_request_headers(headers, &mut sanitized);
+    let mut has_forwarded_host = false;
     for (name, value) in &sanitized {
         let lower = name.as_str().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
             "x-project-ref"
+                | "x-supabase-project"
                 | "x-supacloud-project-ref"
                 | "x-supacloud-role"
                 | "x-supacloud-request-id"
         ) {
             continue;
         }
+        if lower == "x-forwarded-host" && value.to_str().ok().is_some_and(|s| !s.trim().is_empty())
+        {
+            has_forwarded_host = true;
+        }
         if let (Ok(n), Ok(v)) = (
             reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
             reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
         ) {
             outbound = outbound.header(n, v);
+        }
+    }
+    if !has_forwarded_host {
+        if let Some(raw_host) = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|raw| crate::gateway::normalize_lookup_hostname(raw).is_some())
+        {
+            if let Ok(hv) = reqwest::header::HeaderValue::from_str(raw_host) {
+                outbound = outbound.header("x-forwarded-host", hv);
+            }
         }
     }
     outbound
@@ -577,27 +595,37 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
     ))
 }
 
-pub(crate) fn resolve_project_ref_with_snapshots(
+pub(crate) fn resolve_project_ref_with_snapshots_for_peer(
     snapshots: &SnapshotRegistry,
     headers: &HeaderMap,
+    peer_addr: Option<std::net::SocketAddr>,
 ) -> Result<String, DataGatewayError> {
-    if let Some(explicit) = headers
-        .get("x-supacloud-project-ref")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('_'))
-    {
-        return Ok(explicit.to_owned());
+    let trust_forwarded =
+        supacloud_runtime_core::proxy_stream::is_trusted_reverse_proxy_peer(peer_addr);
+    if trust_forwarded {
+        if let Some(explicit) = headers
+            .get("x-supacloud-project-ref")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('_'))
+        {
+            return Ok(explicit.to_owned());
+        }
     }
-    for header_name in ["host", "x-forwarded-host"] {
-        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+    let host_headers: &[&str] = if trust_forwarded {
+        &["host", "x-forwarded-host"]
+    } else {
+        &["host"]
+    };
+    for header_name in host_headers {
+        if let Some(raw_host) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
             if let Some(tenant) = snapshots.resolve_active_tenant_by_host(raw_host)? {
                 return Ok(tenant.project_ref.clone());
             }
         }
     }
-    for header_name in ["host", "x-forwarded-host"] {
-        if let Some(raw_host) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+    for header_name in host_headers {
+        if let Some(raw_host) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
             if let Some(project_ref) = supacloud_contracts::project_ref_from_api_host(raw_host) {
                 return Ok(project_ref);
             }
@@ -606,6 +634,13 @@ pub(crate) fn resolve_project_ref_with_snapshots(
     Err(DataGatewayError::TenantUnavailable(
         "missing project reference".to_owned(),
     ))
+}
+
+pub(crate) fn resolve_project_ref_with_snapshots(
+    snapshots: &SnapshotRegistry,
+    headers: &HeaderMap,
+) -> Result<String, DataGatewayError> {
+    resolve_project_ref_with_snapshots_for_peer(snapshots, headers, None)
 }
 
 fn extract_raw_credential(headers: &HeaderMap) -> Option<&str> {

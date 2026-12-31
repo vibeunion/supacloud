@@ -202,6 +202,14 @@ fn is_trusted_reverse_proxy_peer_with_nets(
     is_trusted_proxy_ip(sock.ip(), trusted_nets)
 }
 
+/// Returns `true` when the immediate peer socket is a trusted reverse proxy
+/// (in-process/UDS `None`, loopback, or an explicitly configured
+/// `SUPACLOUD_TRUSTED_PROXY_IPS` / `DOCKER_HOST_IP` IP or CIDR subnet).
+pub fn is_trusted_reverse_proxy_peer(peer_addr: Option<std::net::SocketAddr>) -> bool {
+    let trusted_nets = load_trusted_proxy_nets();
+    is_trusted_reverse_proxy_peer_with_nets(peer_addr, &trusted_nets)
+}
+
 /// Resolves the canonical client IP string to forward to upstream daemons (such
 /// as GoTrue and Postrust) without trusting spoofed headers from untrusted peers.
 ///
@@ -932,5 +940,19 @@ mod tests {
                 "spool file must strictly have 0o600 permissions"
             );
         }
+    }
+
+    #[test]
+    fn trusted_reverse_proxy_peer_allows_local_and_rejects_remote_peer() {
+        assert!(is_trusted_reverse_proxy_peer(None));
+        assert!(is_trusted_reverse_proxy_peer(Some(
+            "127.0.0.1:40000".parse().unwrap()
+        )));
+        assert!(is_trusted_reverse_proxy_peer(Some(
+            "[::1]:40000".parse().unwrap()
+        )));
+        assert!(!is_trusted_reverse_proxy_peer(Some(
+            "198.51.100.25:40000".parse().unwrap()
+        )));
     }
 }

@@ -1,5 +1,5 @@
 use crate::gateway::{current_epoch_ms, registered_api_key, SnapshotRegistry};
-use crate::server::resolve_project_ref_with_snapshots;
+use crate::server::resolve_project_ref_with_snapshots_for_peer;
 use axum::http::{header::AUTHORIZATION, HeaderMap, HeaderValue, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -40,8 +40,9 @@ impl AuthAdmin {
         &self,
         snapshots: &SnapshotRegistry,
         headers: &mut HeaderMap,
+        peer_addr: Option<std::net::SocketAddr>,
     ) -> Result<u16, StatusCode> {
-        let project = resolve_project_ref_with_snapshots(snapshots, headers)
+        let project = resolve_project_ref_with_snapshots_for_peer(snapshots, headers, peer_addr)
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
         let tenant = snapshots
             .resolve_active_tenant(&project)
@@ -138,6 +139,7 @@ impl AuthAdmin {
         headers.remove("apikey");
         headers.remove("x-supacloud-role");
         headers.remove("x-project-ref");
+        headers.remove("x-supabase-project");
         let project = HeaderValue::from_str(&project).map_err(|_| StatusCode::BAD_REQUEST)?;
         headers.insert("x-supacloud-project-ref", project);
         Ok(port)
