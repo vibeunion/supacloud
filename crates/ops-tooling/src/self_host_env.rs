@@ -216,11 +216,13 @@ pub struct InitEnvOptions {
     pub pgredis_runtime_internal_token: Option<String>,
     pub distributed_cluster: bool,
     pub cluster_node_id: Option<String>,
+    pub cluster_region: Option<String>,
     pub cluster_mesh_addr: Option<String>,
     pub cluster_advertise_addr: Option<String>,
     pub cluster_mesh_secret: Option<String>,
     pub cluster_database_url: Option<String>,
     pub cluster_read_replica_url: Option<String>,
+    pub cluster_read_replica_urls: Option<String>,
     pub output: Option<PathBuf>,
     pub timezone: Option<String>,
 }
@@ -244,11 +246,13 @@ impl Default for InitEnvOptions {
             pgredis_runtime_internal_token: None,
             distributed_cluster: false,
             cluster_node_id: None,
+            cluster_region: None,
             cluster_mesh_addr: None,
             cluster_advertise_addr: None,
             cluster_mesh_secret: None,
             cluster_database_url: None,
             cluster_read_replica_url: None,
+            cluster_read_replica_urls: None,
             output: None,
             timezone: None,
         }
@@ -499,10 +503,12 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
     ]);
 
     let cluster_enabled = opts.distributed_cluster
+        || opts.cluster_region.is_some()
         || opts.cluster_mesh_addr.is_some()
         || opts.cluster_advertise_addr.is_some()
         || opts.cluster_database_url.is_some()
-        || opts.cluster_read_replica_url.is_some();
+        || opts.cluster_read_replica_url.is_some()
+        || opts.cluster_read_replica_urls.is_some();
     if cluster_enabled {
         let mesh_secret = opts
             .cluster_mesh_secret
@@ -553,18 +559,43 @@ pub fn generate_self_host_env(opts: &InitEnvOptions) -> Result<Option<String>, S
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
+        let cluster_region = match opts
+            .cluster_region
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_reg) => supacloud_runtime_core::cluster_mesh::normalize_region_tag(raw_reg)
+                .ok_or_else(|| {
+                    format!("invalid --cluster-region '{raw_reg}' (expected [a-z0-9._-])")
+                })?,
+            None => String::new(),
+        };
         let cluster_replica_url = opts
             .cluster_read_replica_url
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
+        let cluster_replica_urls = opts
+            .cluster_read_replica_urls
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        if contains_control_chars(&cluster_replica_urls) {
+            return Err(
+                "SUPACLOUD_CLUSTER_READ_REPLICA_URLS must not contain control characters"
+                    .to_owned(),
+            );
+        }
         env_lines.extend([
             format!("SUPACLOUD_NODE_ID={node_id}"),
+            format!("SUPACLOUD_CLUSTER_REGION={cluster_region}"),
             format!("SUPACLOUD_CLUSTER_MESH_ADDR={mesh_addr}"),
             format!("SUPACLOUD_CLUSTER_ADVERTISE_ADDR={advertise_addr}"),
             format!("SUPACLOUD_CLUSTER_MESH_SECRET={mesh_secret}"),
             format!("SUPACLOUD_CLUSTER_DATABASE_URL={cluster_db_url}"),
             format!("SUPACLOUD_CLUSTER_READ_REPLICA_URL={cluster_replica_url}"),
+            format!("SUPACLOUD_CLUSTER_READ_REPLICA_URLS={cluster_replica_urls}"),
             "SUPACLOUD_CLUSTER_CAS_ENABLED=true".to_owned(),
             "SUPACLOUD_DISTRIBUTED_TUS=true".to_owned(),
         ]);
@@ -891,6 +922,10 @@ pub fn run_init_env_cli(args: &[String]) -> Result<(), (i32, String)> {
                 opts.cluster_node_id = Some(next_val()?);
                 idx += 2;
             }
+            "--cluster-region" => {
+                opts.cluster_region = Some(next_val()?);
+                idx += 2;
+            }
             "--cluster-mesh-addr" => {
                 opts.cluster_mesh_addr = Some(next_val()?);
                 idx += 2;
@@ -909,6 +944,10 @@ pub fn run_init_env_cli(args: &[String]) -> Result<(), (i32, String)> {
             }
             "--cluster-read-replica-url" => {
                 opts.cluster_read_replica_url = Some(next_val()?);
+                idx += 2;
+            }
+            "--cluster-read-replica-urls" => {
+                opts.cluster_read_replica_urls = Some(next_val()?);
                 idx += 2;
             }
             "--output" => {
@@ -1109,6 +1148,7 @@ mod tests {
             flavor: SelfHostFlavor::Podman,
             distributed_cluster: true,
             cluster_node_id: Some("tokyo-az1".to_owned()),
+            cluster_region: Some("AP-Northeast-1".to_owned()),
             cluster_mesh_addr: Some("0.0.0.0:9440".to_owned()),
             cluster_advertise_addr: Some("10.20.1.11:9440".to_owned()),
             cluster_database_url: Some(
@@ -1116,6 +1156,9 @@ mod tests {
             ),
             cluster_read_replica_url: Some(
                 "postgres://postgres:pw@10.20.0.6:5432/supacloud".to_owned(),
+            ),
+            cluster_read_replica_urls: Some(
+                "ap-northeast-1=postgres://postgres:pw@10.20.0.6:5432/supacloud,ap-southeast-1=postgres://postgres:pw@10.30.0.6:5432/supacloud".to_owned(),
             ),
             output: Some(supacloud_env),
             ..InitEnvOptions::default()
@@ -1154,5 +1197,9 @@ mod tests {
             mgmt["SUPACLOUD_CLUSTER_MESH_SECRET"],
             dg["SUPACLOUD_CLUSTER_MESH_SECRET"]
         );
+        for projected in [&mgmt, &dg, &rt, &worker] {
+            assert_eq!(projected["SUPACLOUD_CLUSTER_REGION"], "ap-northeast-1");
+            assert!(projected["SUPACLOUD_CLUSTER_READ_REPLICA_URLS"].contains("ap-southeast-1="));
+        }
     }
 }

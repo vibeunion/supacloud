@@ -576,8 +576,9 @@ impl RealtimeClusterCoordinator {
     }
 
     /// Marks this node as draining, releases all owned WAL replication slot leases in one
-    /// atomic store call, and wakes remote follower replicas in 1-hop (`< 100ms` rolling
-    /// upgrade failover without waiting for `lease_ttl_ms` expiration).
+    /// atomic store call, and wakes same-region follower replicas first in 1-hop (`< 100ms`
+    /// rolling upgrade failover with automatic cross-region fallback when no same-region
+    /// peer is connected).
     pub async fn drain_and_handoff_all(&self) -> Vec<String> {
         self.draining.store(true, Ordering::Release);
         let released = self
@@ -587,7 +588,8 @@ impl RealtimeClusterCoordinator {
             .unwrap_or_default();
         if !self.mesh.is_single_node() {
             for tenant_id in &released {
-                self.mesh.broadcast(
+                self.mesh.broadcast_prefer_region(
+                    None,
                     MeshChannel::RealtimeSlotHandoff,
                     Some(tenant_id.as_str()),
                     "slot:handoff",
@@ -987,6 +989,101 @@ mod tests {
         assert_eq!(
             lease_store.holder("proj_rolling", now_ms).as_deref(),
             Some("rt-drain-b")
+        );
+    }
+
+    #[tokio::test]
+    async fn regional_sigterm_drain_hands_off_wal_slot_to_same_region_peer_before_remote_region() {
+        let secret = b"realtime-regional-drain-secret!!";
+        let tokyo_1 = PeerMeshNode::new_with_region(
+            "rt-tokyo-1",
+            "realtime-gateway",
+            "10.1.0.1:9462",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let tokyo_2 = PeerMeshNode::new_with_region(
+            "rt-tokyo-2",
+            "realtime-gateway",
+            "10.1.0.2:9462",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let frankfurt_1 = PeerMeshNode::new_with_region(
+            "rt-fra-1",
+            "realtime-gateway",
+            "10.2.0.1:9462",
+            Some("eu-central-1"),
+            secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&tokyo_1, &tokyo_2);
+        PeerMeshNode::connect_duplex_pair(&tokyo_1, &frankfurt_1);
+        PeerMeshNode::connect_duplex_pair(&tokyo_2, &frankfurt_1);
+
+        let lease_store = InMemorySlotLeaseStore::new();
+        let coord_tokyo_1 = RealtimeClusterCoordinator::attach_with_ttl(
+            tokyo_1,
+            lease_store.clone(),
+            10_000,
+            ChannelHub::new(),
+            None,
+            None,
+        );
+        let coord_tokyo_2 = RealtimeClusterCoordinator::attach_with_ttl(
+            tokyo_2,
+            lease_store.clone(),
+            10_000,
+            ChannelHub::new(),
+            None,
+            None,
+        );
+        let coord_fra_1 = RealtimeClusterCoordinator::attach_with_ttl(
+            frankfurt_1,
+            lease_store.clone(),
+            10_000,
+            ChannelHub::new(),
+            None,
+            None,
+        );
+
+        let notify_tokyo_2 = Arc::new(tokio::sync::Notify::new());
+        let nt2 = Arc::clone(&notify_tokyo_2);
+        let ct2 = Arc::clone(&coord_tokyo_2);
+        coord_tokyo_2.set_leader_wake_hook(Arc::new(move |tid: &str| {
+            let c = Arc::clone(&ct2);
+            let n = Arc::clone(&nt2);
+            let tenant = tid.to_owned();
+            tokio::spawn(async move {
+                if c.try_acquire_slot_lease(&tenant).await == Ok(true) {
+                    n.notify_one();
+                }
+            });
+        }));
+
+        let fra_woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fw = Arc::clone(&fra_woken);
+        coord_fra_1.set_leader_wake_hook(Arc::new(move |_tid: &str| {
+            fw.store(true, Ordering::Release);
+        }));
+
+        assert!(coord_tokyo_1
+            .try_acquire_slot_lease("proj_tokyo")
+            .await
+            .unwrap());
+        let released = coord_tokyo_1.drain_and_handoff_all().await;
+        assert_eq!(released, vec!["proj_tokyo".to_owned()]);
+
+        tokio::time::timeout(Duration::from_millis(100), notify_tokyo_2.notified())
+            .await
+            .expect("same-region peer rt-tokyo-2 must take over WAL slot in < 100ms");
+        let now_ms = system_time_to_ms(std::time::SystemTime::now());
+        assert_eq!(
+            lease_store.holder("proj_tokyo", now_ms).as_deref(),
+            Some("rt-tokyo-2")
+        );
+        assert!(
+            !fra_woken.load(Ordering::Acquire),
+            "remote region peer must not be woken when a healthy same-region peer takes over"
         );
     }
 }

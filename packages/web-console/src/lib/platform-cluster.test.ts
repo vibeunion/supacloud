@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   drainPlatformClusterNode,
   evaluateClockSkewTone,
+  evaluateRegionalReplicaTone,
   evaluateReplicaLagTone,
   formatClusterBytes,
   loadPlatformClusterTopology,
@@ -70,7 +71,9 @@ describe("platform-cluster contract & helpers", () => {
             nodeId: "ctrl-1",
             role: "control-bff",
             advertiseAddr: "10.0.0.1:9440",
+            region: "ap-northeast-1",
             activePeers: 3,
+            sameRegionPeers: 2,
             singleNodeShortCircuit: false,
             framesSent: 128,
             framesReceived: 256,
@@ -84,11 +87,28 @@ describe("platform-cluster contract & helpers", () => {
             replayLsn: "0/2000000",
             lagBytes: 256,
           },
+          regionalReplicas: [
+            {
+              region: "ap-northeast-1",
+              reachable: true,
+              primaryLsn: "0/2000100",
+              replayLsn: "0/2000000",
+              lagBytes: 256,
+            },
+            {
+              region: "ap-southeast-1",
+              reachable: false,
+              primaryLsn: "0/2000100",
+              replayLsn: null,
+              lagBytes: null,
+            },
+          ],
           nodes: [
             {
               nodeId: "rt-1",
               role: "realtime-gateway",
               meshAddr: "10.0.0.2:9442",
+              region: "ap-northeast-1",
               generation: 4,
               updatedAtMs: 1_798_754_700_000,
               ageMs: 1_200,
@@ -143,6 +163,12 @@ describe("platform-cluster contract & helpers", () => {
     const topology = await loadPlatformClusterTopology(mockRequest);
     expect(topology.mode).toBe("distributed");
     expect(topology.localNode?.activePeers).toBe(3);
+    expect(topology.localNode?.region).toBe("ap-northeast-1");
+    expect(topology.localNode?.sameRegionPeers).toBe(2);
+    expect(topology.nodes[0]?.region).toBe("ap-northeast-1");
+    expect(topology.regionalReplicas).toHaveLength(2);
+    expect(evaluateRegionalReplicaTone(topology.regionalReplicas[0]!)).toBe("positive");
+    expect(evaluateRegionalReplicaTone(topology.regionalReplicas[1]!)).toBe("negative");
     expect(topology.cas.unreferencedArtifacts).toBe(3);
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("warning");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("positive");

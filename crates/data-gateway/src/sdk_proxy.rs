@@ -14,13 +14,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use dashmap::DashMap;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use supacloud_contracts::{ApiPrincipalRole, TenantDataPlaneProjection};
 use supacloud_dataplane_core::auth_kernel::is_opaque_api_key;
@@ -37,22 +36,7 @@ const WRITE_STICKINESS_MS: u64 = 5_000;
 const DEFAULT_GRAPHQL_MAX_DEPTH: usize = 15;
 const MAX_GRAPHQL_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-static LAST_PRIMARY_WRITE_MS: OnceLock<DashMap<String, u64>> = OnceLock::new();
 static REPLICA_RR_CURSOR: AtomicUsize = AtomicUsize::new(0);
-
-fn primary_write_map() -> &'static DashMap<String, u64> {
-    LAST_PRIMARY_WRITE_MS.get_or_init(DashMap::new)
-}
-
-pub fn record_project_primary_write(project_ref: &str, now_ms: u64) {
-    primary_write_map().insert(project_ref.to_owned(), now_ms);
-}
-
-fn is_within_write_stickiness(project_ref: &str, now_ms: u64) -> bool {
-    primary_write_map()
-        .get(project_ref)
-        .is_some_and(|ts| now_ms.saturating_sub(*ts) <= WRITE_STICKINESS_MS)
-}
 
 #[allow(dead_code)]
 pub(crate) fn tenants_config_dir() -> PathBuf {
@@ -83,25 +67,56 @@ fn read_tenant_gotrue_port(env: Option<&BTreeMap<String, String>>) -> Option<u16
     None
 }
 
-fn parse_replica_base_list(raw: &str) -> Vec<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplicaBaseTarget {
+    region: Option<String>,
+    base_url: String,
+}
+
+fn parse_replica_base_list(raw: &str) -> Vec<ReplicaBaseTarget> {
     let mut out = Vec::new();
-    for item in raw.split(',') {
-        let t = item.trim().trim_end_matches('/');
+    for entry in supacloud_runtime_core::cluster_lsn::parse_regional_endpoints(raw) {
+        let t = entry.endpoint.trim().trim_end_matches('/');
         if t.is_empty() {
             continue;
         }
         if t.starts_with("http://") || t.starts_with("https://") {
-            out.push(t.to_owned());
+            out.push(ReplicaBaseTarget {
+                region: entry.region,
+                base_url: t.to_owned(),
+            });
         } else if let Ok(port) = t.parse::<u16>() {
             if port > 0 {
-                out.push(format!("http://127.0.0.1:{port}"));
+                out.push(ReplicaBaseTarget {
+                    region: entry.region,
+                    base_url: format!("http://127.0.0.1:{port}"),
+                });
             }
         }
     }
     out
 }
 
-fn read_tenant_replica_bases(env: Option<&BTreeMap<String, String>>) -> Vec<String> {
+fn resolve_preferred_read_region(
+    headers: &HeaderMap,
+    local_region: Option<&str>,
+) -> Option<String> {
+    for header_name in [
+        "x-supacloud-prefer-region",
+        "x-supacloud-region",
+        "x-forwarded-region",
+        "fly-region",
+    ] {
+        if let Some(raw) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            if let Some(norm) = supacloud_runtime_core::cluster_mesh::normalize_region_tag(raw) {
+                return Some(norm);
+            }
+        }
+    }
+    local_region.and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag)
+}
+
+fn read_tenant_replica_bases(env: Option<&BTreeMap<String, String>>) -> Vec<ReplicaBaseTarget> {
     if let Some(map) = env {
         for key in [
             "SUPACLOUD_READ_REPLICAS",
@@ -748,6 +763,7 @@ async fn forward_upstream(
     let mut streaming_body: Option<Body> = Some(body);
     let mut db_route: Option<&'static str> = None;
     let mut lsn_fence_status: Option<&'static str> = None;
+    let mut selected_db_region: Option<String> = None;
     let mut fallback_primary_path: Option<String> = None;
     let mut write_fence_tenant: Option<String> = None;
     let mut deletion_fence_ctx: Option<(String, uuid::Uuid, bool, uuid::Uuid)> = None;
@@ -935,7 +951,9 @@ async fn forward_upstream(
                 !matches!(method, Method::GET | Method::HEAD)
             };
             if is_write {
-                record_project_primary_write(&tenant.project_ref, now_ms);
+                state
+                    .snapshots
+                    .record_primary_write(&tenant.project_ref, now_ms);
                 write_fence_tenant = Some(tenant.project_ref.clone());
             }
 
@@ -961,41 +979,56 @@ async fn forward_upstream(
 
             if !is_write && !prefer_primary && !replicas.is_empty() {
                 let causal = state.snapshots.causal_lsn();
-                let _ = causal.refresh_replica_lsn_if_stale(now_ms, 50).await;
-                use supacloud_runtime_core::cluster_lsn::CausalReadRoute;
-                match causal.decide_read_route(
+                causal.refresh_all_replica_lsns_if_stale(now_ms, 50).await;
+                let local_region = state.snapshots.local_region();
+                let preferred_region =
+                    resolve_preferred_read_region(&headers, local_region.as_deref());
+                let candidate_regions: Vec<Option<&str>> =
+                    replicas.iter().map(|r| r.region.as_deref()).collect();
+                let rr_seed = REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed);
+                use supacloud_runtime_core::cluster_lsn::RegionalCausalReadRoute;
+                match causal.decide_regional_read_route(
                     &tenant.project_ref,
+                    preferred_region.as_deref(),
+                    &candidate_regions,
+                    rr_seed,
                     client_min_lsn,
                     now_ms,
                     WRITE_STICKINESS_MS,
                 ) {
-                    CausalReadRoute::Replica => {
-                        if is_within_write_stickiness(&tenant.project_ref, now_ms)
-                            && causal.replica_replay_lsn().is_none()
+                    RegionalCausalReadRoute::Replica {
+                        index,
+                        region,
+                        causal_verified,
+                        ..
+                    } => {
+                        if !causal_verified
+                            && state.snapshots.is_within_write_stickiness(
+                                &tenant.project_ref,
+                                now_ms,
+                                WRITE_STICKINESS_MS,
+                            )
+                            && !causal.has_any_replica_lsn()
                         {
                             db_route = Some("primary");
                             (&state.http, primary_path)
                         } else {
-                            let idx =
-                                REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed) % replicas.len();
-                            let replica_path =
-                                build_target_for_base(&replicas[idx], kind, suffix, true);
+                            let replica_path = build_target_for_base(
+                                &replicas[index].base_url,
+                                kind,
+                                suffix,
+                                true,
+                            );
                             db_route = Some("replica");
+                            selected_db_region = region;
+                            if causal_verified {
+                                lsn_fence_status = Some("verified");
+                            }
                             fallback_primary_path = Some(primary_path);
                             (&state.http, replica_path)
                         }
                     }
-                    CausalReadRoute::ReplicaCausalVerified { .. } => {
-                        let idx =
-                            REPLICA_RR_CURSOR.fetch_add(1, Ordering::Relaxed) % replicas.len();
-                        let replica_path =
-                            build_target_for_base(&replicas[idx], kind, suffix, true);
-                        db_route = Some("replica");
-                        lsn_fence_status = Some("verified");
-                        fallback_primary_path = Some(primary_path);
-                        (&state.http, replica_path)
-                    }
-                    CausalReadRoute::PrimaryCausalFence { .. } => {
+                    RegionalCausalReadRoute::PrimaryCausalFence { .. } => {
                         db_route = Some("primary");
                         lsn_fence_status = Some("fenced");
                         (&state.http, primary_path)
@@ -1140,12 +1173,14 @@ async fn forward_upstream(
         {
             let primary_url = fallback_target.as_deref().unwrap_or(&target);
             db_route = Some("primary; reason=replica_fallback");
+            selected_db_region = None;
             build_request(primary_url, None).send().await
         }
         Ok(resp) => Ok(resp),
         Err(_err) if fallback_target.is_some() && can_replay_body => {
             let primary_url = fallback_target.as_deref().unwrap_or(&target);
             db_route = Some("primary; reason=replica_fallback");
+            selected_db_region = None;
             build_request(primary_url, None).send().await
         }
         Err(err) if can_replay_body && err.is_connect() => {
@@ -1237,6 +1272,11 @@ async fn forward_upstream(
                     HeaderName::from_static("x-supacloud-lsn-fence"),
                     HeaderValue::from_static(fence_val),
                 );
+            }
+            if let Some(ref reg_val) = selected_db_region {
+                if let Ok(hv) = HeaderValue::from_str(reg_val) {
+                    resp_headers.insert(HeaderName::from_static("x-supacloud-db-region"), hv);
+                }
             }
             let stream = resp
                 .bytes_stream()

@@ -8,7 +8,9 @@ export interface LocalMeshNodeSummary {
   nodeId: string;
   role: string;
   advertiseAddr: string;
+  region: string | null;
   activePeers: number;
+  sameRegionPeers: number;
   singleNodeShortCircuit: boolean;
   framesSent: number;
   framesReceived: number;
@@ -20,10 +22,19 @@ export interface ClusterNodeSummary {
   nodeId: string;
   role: string;
   meshAddr: string;
+  region: string | null;
   generation: number;
   updatedAtMs: number;
   ageMs: number;
   healthy: boolean;
+}
+
+export interface RegionalReadReplicaSummary {
+  region: string;
+  reachable: boolean;
+  primaryLsn: string | null;
+  replayLsn: string | null;
+  lagBytes: number | null;
 }
 
 export interface RealtimeSlotLeaseSummary {
@@ -60,6 +71,7 @@ export interface PlatformClusterTopology {
   clockSkewMs: number | null;
   localNode: LocalMeshNodeSummary | null;
   readReplica: ReadReplicaSummary;
+  regionalReplicas: RegionalReadReplicaSummary[];
   nodes: ClusterNodeSummary[];
   slotLeases: RealtimeSlotLeaseSummary[];
   cas: ClusterCasSummary;
@@ -148,7 +160,12 @@ export function parsePlatformClusterTopology(value: unknown): PlatformClusterTop
       nodeId: asString(value.localNode.nodeId, "localNode.nodeId"),
       role: asString(value.localNode.role, "localNode.role"),
       advertiseAddr: asString(value.localNode.advertiseAddr, "localNode.advertiseAddr"),
+      region: asNullableString(value.localNode.region, "localNode.region"),
       activePeers: asNonNegativeInt(value.localNode.activePeers, "localNode.activePeers"),
+      sameRegionPeers:
+        value.localNode.sameRegionPeers !== undefined
+          ? asNonNegativeInt(value.localNode.sameRegionPeers, "localNode.sameRegionPeers")
+          : 0,
       singleNodeShortCircuit: asBoolean(
         value.localNode.singleNodeShortCircuit,
         "localNode.singleNodeShortCircuit",
@@ -174,12 +191,25 @@ export function parsePlatformClusterTopology(value: unknown): PlatformClusterTop
       replayLsn: asNullableString(value.readReplica.replayLsn, "readReplica.replayLsn"),
       lagBytes: asNullableNonNegativeInt(value.readReplica.lagBytes, "readReplica.lagBytes"),
     },
+    regionalReplicas: Array.isArray(value.regionalReplicas)
+      ? value.regionalReplicas.map((rep) => {
+          if (!isRecord(rep)) throw new Error("Invalid regional replica entry");
+          return {
+            region: asString(rep.region, "regionalReplicas.region"),
+            reachable: asBoolean(rep.reachable, "regionalReplicas.reachable"),
+            primaryLsn: asNullableString(rep.primaryLsn, "regionalReplicas.primaryLsn"),
+            replayLsn: asNullableString(rep.replayLsn, "regionalReplicas.replayLsn"),
+            lagBytes: asNullableNonNegativeInt(rep.lagBytes, "regionalReplicas.lagBytes"),
+          };
+        })
+      : [],
     nodes: value.nodes.map((node) => {
       if (!isRecord(node)) throw new Error("Invalid cluster node entry");
       return {
         nodeId: asString(node.nodeId, "node.nodeId"),
         role: asString(node.role, "node.role"),
         meshAddr: asString(node.meshAddr, "node.meshAddr"),
+        region: asNullableString(node.region, "node.region"),
         generation: asNonNegativeInt(node.generation, "node.generation"),
         updatedAtMs: asNonNegativeInt(node.updatedAtMs, "node.updatedAtMs"),
         ageMs: asNonNegativeInt(node.ageMs, "node.ageMs"),
@@ -270,6 +300,16 @@ export function evaluateReplicaLagTone(
   replica: ReadReplicaSummary,
 ): "positive" | "warning" | "negative" | "neutral" {
   if (!replica.configured) return "neutral";
+  if (!replica.reachable) return "negative";
+  if (replica.lagBytes === null) return "warning";
+  if (replica.lagBytes <= 1024 * 1024) return "positive";
+  if (replica.lagBytes <= 64 * 1024 * 1024) return "warning";
+  return "negative";
+}
+
+export function evaluateRegionalReplicaTone(
+  replica: RegionalReadReplicaSummary,
+): "positive" | "warning" | "negative" {
   if (!replica.reachable) return "negative";
   if (replica.lagBytes === null) return "warning";
   if (replica.lagBytes <= 1024 * 1024) return "positive";

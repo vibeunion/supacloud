@@ -139,9 +139,21 @@ pub fn evaluate_clock_skew_report(skew_ms: i64) -> HealthReport {
 }
 
 pub fn evaluate_replica_lag_report(primary_lsn: &str, replay_lsn: &str) -> HealthReport {
+    evaluate_regional_replica_lag_report(None, primary_lsn, replay_lsn)
+}
+
+pub fn evaluate_regional_replica_lag_report(
+    region: Option<&str>,
+    primary_lsn: &str,
+    replay_lsn: &str,
+) -> HealthReport {
+    let component = match region.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(reg) => format!("Cluster Read Replica ({reg})"),
+        None => "Cluster Read Replica".to_owned(),
+    };
     let Some(lag_bytes) = lsn_lag_bytes(primary_lsn, replay_lsn) else {
         return HealthReport {
-            component: "Cluster Read Replica".to_owned(),
+            component,
             status: "WARN".to_owned(),
             message: format!(
                 "Connected, unable to compare LSNs (primary={primary_lsn}, replica={replay_lsn})"
@@ -152,13 +164,13 @@ pub fn evaluate_replica_lag_report(primary_lsn: &str, replay_lsn: &str) -> Healt
     let is_high = lag_bytes >= REPLICA_LAG_WARN_BYTES;
     let mib = lag_bytes as f64 / (1024.0 * 1024.0);
     HealthReport {
-        component: "Cluster Read Replica".to_owned(),
+        component,
         status: if is_high { "WARN" } else { "OK" }.to_owned(),
         message: format!(
             "Replay LSN {replay_lsn} vs Primary {primary_lsn} (lag {lag_bytes} B / {mib:.2} MiB)"
         ),
         recommendation: is_high.then(|| {
-            "Read replica WAL replay lags >= 16 MiB; causal LSN reads will automatically fall back to Primary until replay catches up."
+            "Read replica WAL replay lags >= 16 MiB; causal LSN reads will fail over to caught-up peer regions or Primary until replay catches up."
                 .to_owned()
         }),
     }
@@ -375,6 +387,60 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         }
     }
 
+    if let Some(raw_regional_urls) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URLS")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        for entry in
+            supacloud_runtime_core::cluster_lsn::parse_regional_endpoints(&raw_regional_urls)
+        {
+            let reg_label = entry.region.as_deref();
+            match tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio_postgres::connect(&entry.endpoint, NoTls),
+            )
+            .await
+            {
+                Ok(Ok((replica, rep_conn))) => {
+                    tokio::spawn(async move {
+                        let _ = rep_conn.await;
+                    });
+                    if let Ok(row) = replica
+                        .query_one(
+                            "SELECT CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()::text
+                                         ELSE pg_current_wal_lsn()::text END",
+                            &[],
+                        )
+                        .await
+                    {
+                        let replay_lsn = row.get::<_, Option<String>>(0).unwrap_or_default();
+                        out.push(evaluate_regional_replica_lag_report(
+                            reg_label,
+                            &primary_lsn_str,
+                            &replay_lsn,
+                        ));
+                    }
+                }
+                _ => {
+                    let comp = match reg_label {
+                        Some(r) => format!("Cluster Read Replica ({r})"),
+                        None => "Cluster Read Replica".to_owned(),
+                    };
+                    out.push(HealthReport {
+                        component: comp,
+                        status: "ERROR".to_owned(),
+                        message: "Regional read replica DSN is configured but unreachable".to_owned(),
+                        recommendation: Some(
+                            "Verify regional streaming replica connectivity and firewall/pg_hba rules."
+                                .to_owned(),
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     out
 }
 
@@ -416,5 +482,12 @@ mod tests {
         assert_eq!(low_lag.status, "OK");
         let high_lag = evaluate_replica_lag_report("0/3000000", "0/1000000");
         assert_eq!(high_lag.status, "WARN");
+        let regional_ok =
+            evaluate_regional_replica_lag_report(Some("ap-northeast-1"), "0/16B4000", "0/16B3F00");
+        assert_eq!(
+            regional_ok.component,
+            "Cluster Read Replica (ap-northeast-1)"
+        );
+        assert_eq!(regional_ok.status, "OK");
     }
 }
