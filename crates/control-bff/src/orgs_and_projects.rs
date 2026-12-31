@@ -47,12 +47,22 @@ pub struct CreateTeamRequest {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateProjectRequest {
     pub name: String,
     #[serde(rename = "ref")]
     pub project_ref: Option<String>,
     pub region: Option<String>,
+    #[serde(default)]
+    pub jwt_secret: Option<String>,
+    #[serde(default)]
+    pub jwt_secret_is_base64: bool,
+    #[serde(default)]
+    pub anon_key: Option<String>,
+    #[serde(default)]
+    pub service_role_key: Option<String>,
+    #[serde(default)]
+    pub legacy_jwt_ref: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -421,21 +431,79 @@ pub async fn create_project(
         created_at_iso: now.clone(),
         updated_at_iso: Some(now.clone()),
     };
-    let jwt_secret = format!(
-        "jwt_{}_{}{}",
-        project_ref,
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    );
+    let has_import_material = body
+        .jwt_secret
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || body
+            .anon_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || body
+            .service_role_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || body
+            .legacy_jwt_ref
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let (jwt_secret, anon_key, service_role_key, imported_legacy_jwt_ref) = if has_import_material {
+        let Some(raw_jwt_secret) = body.jwt_secret.clone().filter(|s| !s.trim().is_empty()) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_SUPABASE_JWT_SECRET",
+                "jwt_secret is required when importing external Supabase keys during project creation",
+            );
+        };
+        let resolved = match crate::supabase_auth_migration::resolve_imported_supabase_material(
+            &project_ref,
+            &crate::supabase_auth_migration::ImportSupabaseAuthMaterialRequest {
+                jwt_secret: raw_jwt_secret,
+                jwt_secret_is_base64: body.jwt_secret_is_base64,
+                anon_key: body.anon_key.clone(),
+                service_role_key: body.service_role_key.clone(),
+                legacy_jwt_ref: body.legacy_jwt_ref.clone(),
+                enable_legacy_api_keys: Some(true),
+            },
+        ) {
+            Ok(r) => r,
+            Err((status, code, msg)) => return json_error(status, code, msg),
+        };
+        (
+            resolved.jwt_secret,
+            resolved.anon_key,
+            resolved.service_role_key,
+            resolved.legacy_jwt_ref,
+        )
+    } else {
+        let generated_secret = format!(
+            "jwt_{}_{}{}",
+            project_ref,
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let generated_anon = crate::auth_gateway_broker::mint_hs256_project_role_jwt(
+            &project_ref,
+            "anon",
+            &generated_secret,
+        );
+        let generated_sr = crate::auth_gateway_broker::mint_hs256_project_role_jwt(
+            &project_ref,
+            "service_role",
+            &generated_secret,
+        );
+        (generated_secret, generated_anon, generated_sr, None)
+    };
+    let initial_config = match imported_legacy_jwt_ref {
+        Some(ref alias) => serde_json::json!({
+            "legacy_jwt_ref": alias,
+            "legacy_api_keys_enabled": true,
+            "supabase_auth_imported_at": now,
+        }),
+        None => serde_json::json!({}),
+    };
     let db_password = format!("pw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let s3_secret = format!("s3_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let anon_key =
-        crate::auth_gateway_broker::mint_hs256_project_role_jwt(&project_ref, "anon", &jwt_secret);
-    let service_role_key = crate::auth_gateway_broker::mint_hs256_project_role_jwt(
-        &project_ref,
-        "service_role",
-        &jwt_secret,
-    );
     if let Some(ref pool) = state.meta_pool {
         let client = match pool.inner().get().await {
             Ok(c) => c,
@@ -550,7 +618,7 @@ pub async fn create_project(
                     service_role_key, service_role_key_encrypted, service_role_key_hash,
                     publishable_key, secret_key_hash, secret_key_encrypted,
                     s3_bucket, s3_access_key, s3_secret_key, s3_secret_key_encrypted,
-                    region, status
+                    region, status, config
                  ) VALUES (
                     $1, $2, $3, $4, $5,
                     NULL, $6,
@@ -559,7 +627,7 @@ pub async fn create_project(
                     NULL, $10, $11,
                     $12, $13, $14,
                     $15, $16, NULL, $17,
-                    $18, $19
+                    $18, $19, $20
                  )",
                 &[
                     &project_uuid,
@@ -581,6 +649,7 @@ pub async fn create_project(
                     &s3_enc,
                     &entry.region,
                     &entry.status,
+                    &initial_config,
                 ],
             )
             .await
@@ -608,24 +677,26 @@ pub async fn create_project(
             service_role_key,
             publishable_key: pub_key.clone(),
             secret_key: sec_key.clone(),
+            config: initial_config,
             ..ProjectRuntimeMaterialRecord::default()
         },
     );
 
-    (
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "id": entry.id,
-            "ref": entry.project_ref,
-            "name": entry.name,
-            "status": entry.status,
-            "region": entry.region,
-            "publishable_key": pub_key,
-            "secret_key": sec_key,
-            "created_at": now,
-        })),
-    )
-        .into_response()
+    let mut created_payload = serde_json::json!({
+        "id": entry.id,
+        "ref": entry.project_ref,
+        "name": entry.name,
+        "status": entry.status,
+        "region": entry.region,
+        "publishable_key": pub_key,
+        "secret_key": sec_key,
+        "created_at": now,
+    });
+    if let Some(alias) = imported_legacy_jwt_ref {
+        created_payload["legacy_jwt_ref"] = serde_json::Value::String(alias);
+    }
+
+    (StatusCode::CREATED, Json(created_payload)).into_response()
 }
 
 pub async fn get_project(

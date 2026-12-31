@@ -891,13 +891,14 @@ export function registerAuthTools(
     registerTool(server,
         "auth",
         `Auth & OAuth provider management, business OAuth 2.1 / OIDC client lifecycle (supacloud auth oauth-clients <list|get|create|update|delete>), controlled user lookup, and login-link generation.
-Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_mini, wechat_open, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server, oauth_clients_list, oauth_clients_get, oauth_clients_create, oauth_clients_update, oauth_clients_delete`,
+Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_status, wechat_mini, wechat_mp, wechat_open, import_supabase, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server, oauth_clients_list, oauth_clients_get, oauth_clients_create, oauth_clients_update, oauth_clients_delete`,
         {
             action: withDescription(stringEnum([
                 "list_users", "get_user", "generate_link",
                 "list_providers", "get_provider", "configure_provider", "update_provider",
                 "disable_provider", "supported_providers",
-                "wechat_mini", "wechat_open",
+                "wechat_status", "wechat_mini", "wechat_mp", "wechat_open",
+                "import_supabase",
                 "get_settings", "update_settings",
                 "get_config", "update_config",
                 "get_oauth_server", "migrate_oauth_server",
@@ -930,6 +931,11 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
             url: optional(Type.String(), "[configure] Custom OAuth URL"),
             app_id: optional(Type.String(), "[wechat_*] WeChat App ID"),
             app_secret: optional(Type.String(), "[wechat_*] WeChat App Secret"),
+            pseudo_email_domain: optional(Type.String(), "[wechat_mini] Pseudo-email domain for newly created WeChat users (default: wechat.supacloud.local)"),
+            jwt_secret: optional(Type.String(), "[import_supabase] Original external Supabase GOTRUE_JWT_SECRET"),
+            anon_key: optional(Type.String(), "[import_supabase] Original external Supabase SUPABASE_ANON_KEY"),
+            service_role_key: optional(Type.String(), "[import_supabase] Original external Supabase SUPABASE_SERVICE_ROLE_KEY"),
+            legacy_jwt_ref: optional(Type.String(), "[import_supabase] Optional external Supabase project ref claim alias"),
             config: optional(authConfigSchema, "[update_settings/update_config] Config fields as a JSON object"),
             allow_dynamic_registration: optional(Type.Boolean(), "[migrate_oauth_server] Enable dynamic client registration"),
             authorization_path: optional(Type.String(), "[migrate_oauth_server] Hosted OAuth authorization path"),
@@ -939,7 +945,7 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
             const args = rawArgs.action === "supported_providers" || rawArgs.ref !== undefined || !resolvedRef
                 ? rawArgs
                 : { ...rawArgs, ref: resolvedRef };
-            const { action, ref, provider, client_id, client_secret, redirect_uri, url, app_id, app_secret, config } = args;
+            const { action, ref, provider, client_id, client_secret, redirect_uri, url, app_id, app_secret, pseudo_email_domain, jwt_secret, anon_key, service_role_key, legacy_jwt_ref, config } = args;
             const need = (f: string) => { if (!ref) throw new Error(`'${f}' required for '${action}'`); };
             const ok = (res: HttpResult<unknown>) => res.ok ? JSON.stringify(res.data, null, 2) : `❌ Failed (${res.status}): ${JSON.stringify(res.data)}`;
 
@@ -1001,16 +1007,41 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                 case "supported_providers":
                     text = ok(await http.get("/v1/projects/_/auth/supported-providers"));
                     break;
-                case "wechat_mini":
-                    need("ref"); if (!app_id || !app_secret) throw new Error("app_id and app_secret required");
-                    text = ok(await http.post(`/v1/projects/${ref}/auth/wechat/miniprogram`, { app_id, app_secret, deploy_function: true }));
+                case "wechat_status":
+                    need("ref");
+                    text = ok(await http.get(`/v1/projects/${encodeURIComponent(ref!)}/auth/wechat`));
                     break;
+                case "wechat_mini": {
+                    need("ref"); if (!app_id || !app_secret) throw new Error("app_id and app_secret required");
+                    const b: Record<string, string> = { app_id, app_secret };
+                    if (pseudo_email_domain) b.pseudo_email_domain = pseudo_email_domain;
+                    text = ok(await http.post(`/v1/projects/${encodeURIComponent(ref!)}/auth/wechat/miniprogram`, b));
+                    break;
+                }
+                case "wechat_mp": {
+                    need("ref"); if (!app_id || !app_secret) throw new Error("app_id and app_secret required");
+                    const b: Record<string, string> = { app_id, app_secret };
+                    if (redirect_uri) b.redirect_uri = redirect_uri;
+                    text = ok(await http.post(`/v1/projects/${encodeURIComponent(ref!)}/auth/wechat/mp`, b));
+                    break;
+                }
                 case "wechat_open": {
                     need("ref"); if (!app_id || !app_secret) throw new Error("app_id and app_secret required");
                     const b: Record<string, string> = { app_id, app_secret };
                     if (redirect_uri) b.redirect_uri = redirect_uri;
-                    text = ok(await http.post(`/v1/projects/${ref}/auth/wechat/open`, b));
+                    text = ok(await http.post(`/v1/projects/${encodeURIComponent(ref!)}/auth/wechat/open`, b));
                     break;
+                }
+                case "import_supabase": {
+                    need("ref"); if (!jwt_secret) throw new Error("'jwt_secret' required for 'import_supabase'");
+                    const b: Record<string, string> = { jwt_secret };
+                    if (anon_key) b.anon_key = anon_key;
+                    if (service_role_key) b.service_role_key = service_role_key;
+                    if (legacy_jwt_ref) b.legacy_jwt_ref = legacy_jwt_ref;
+                    return authMutationResult(
+                        await http.post(`/v1/projects/${encodeURIComponent(ref!)}/auth/import-supabase`, b),
+                        "✅ Imported external Supabase Auth material",
+                    );
                 }
                 case "get_settings":
                     need("ref"); text = ok(await http.get(`/v1/projects/${ref}/auth/config`));

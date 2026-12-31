@@ -430,6 +430,8 @@ pub struct TenantRuntimeMaterialInput {
     #[serde(default)]
     pub legacy_api_keys_enabled: Option<bool>,
     #[serde(default)]
+    pub legacy_jwt_ref: Option<String>,
+    #[serde(default)]
     pub auth_mode: Option<String>,
     #[serde(default)]
     pub authority_project_ref: Option<String>,
@@ -1216,16 +1218,24 @@ impl TenantRuntimeHostEngine {
 
         // An older runtime reconciler may omit this field on restart. Never
         // undo a project's explicit retirement of legacy API keys.
-        let legacy_keys = match mat.legacy_api_keys_enabled {
-            Some(enabled) => enabled,
-            None => {
-                use supacloud_fs_authority::tenant_env::{
-                    legacy_api_keys_enabled, read_tenant_env,
-                };
-                let old = read_tenant_env(&dir, project_ref).map_err(|e| e.to_string())?;
-                legacy_api_keys_enabled(&old)
-            }
-        };
+        let existing_env = supacloud_fs_authority::tenant_env::read_tenant_env(&dir, project_ref)
+            .map_err(|e| e.to_string())?;
+        let legacy_keys = mat.legacy_api_keys_enabled.unwrap_or_else(|| {
+            supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&existing_env)
+        });
+        let effective_legacy_jwt_ref = mat
+            .legacy_jwt_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                existing_env
+                    .get("SUPACLOUD_IMPORTED_LEGACY_JWT_REF")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
         let mut pgrst_lines = vec![
             format!(
                 "# Managed by SupaCloud Management API. Legacy shell tooling must not overwrite this file.\n# SupaCloud Tenant Postrust Runtime: {project_ref}\n# SupaCloud Edge Runtime Injection"
@@ -1242,6 +1252,12 @@ impl TenantRuntimeHostEngine {
         ];
         if !shared_auth {
             pgrst_lines.push(render_systemd_env_line("JWT_SECRET", &mat.jwt_secret)?);
+        }
+        if let Some(ref legacy_ref) = effective_legacy_jwt_ref {
+            pgrst_lines.push(render_systemd_env_line(
+                "SUPACLOUD_IMPORTED_LEGACY_JWT_REF",
+                legacy_ref,
+            )?);
         }
         pgrst_lines.push(render_systemd_env_line(
             "SUPACLOUD_AUTH_RUNTIME_MODE",

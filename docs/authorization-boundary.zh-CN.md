@@ -18,10 +18,10 @@ SupaCloud 严格划分三个互不越权、失败关闭（fail-closed）的安�
 
 | 模式 | 配置方式 | 运行与密码学规则 |
 | --- | --- | --- |
-| **本地模式（默认）** | 每项目独立 `supacloud-gotrue@<ref>.service` | 独占 `supa_<ref>.auth` Schema、`enc:v2:` 加密保存的项目 `JWT_SECRET` 以及完整的单项目 Studio 用户/登录源管理 |
+| **本地模式（默认）** | 每项目独立 `supacloud-gotrue@<ref>.service` | 独占 `supa_<ref>.auth` Schema、`enc:v2:` 加密保存的项目 `JWT_SECRET`（支持通过 `POST /v1/projects/{ref}/auth/import-supabase` 原样导入外部 Supabase `JWT_SECRET` 及跨项目 `legacy_jwt_ref` 别名），以及完整的单项目 Studio 用户/登录源管理 |
 | **SupAuth 共享模式** | `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` | 主项目强制采用非对称 **ES256 或 RS256** 签发令牌（拒绝仅启用 HS256 的主项目）。从属项目不运行本地 GoTrue，将 `/auth/v1` 路由至 `<owner-ref>` 并通过公开 JWKS 验签，同时禁用 Studio 内的 GoTrue 写操作，由本地 `supa_<ref>` 库独立掌控业务表、成员关系与 RLS |
 
-注：由于上游 Realtime 租户鉴权协议依赖单项目对称密钥而非外部非对称 JWKS，共享模式下的从属项目暂不支持需鉴权的 Realtime 私有频道；需要鉴权 Realtime 订阅的项目请使用本地模式。
+注：由于上游 Realtime 租户鉴权协议依赖单项目对称密钥而非外部非对称 JWKS，共享模式下的从属项目暂不支持需鉴权的 Realtime 私有频道；需要鉴权 Realtime 订阅或存量 Supabase 零停机平迁的项目请使用本地模式（详见 [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md)）。
 
 ## 3. 项目级 OAuth 2.1 / OIDC 服务端与国内企业登录
 
@@ -34,9 +34,9 @@ SupaCloud 严格划分三个互不越权、失败关闭（fail-closed）的安�
 
 ### 国内 OAuth 登录源与腾讯云短信 OTP
 
-平台内置原生适配器，无需外挂第三方认证代理即可开箱接入国内企业与消费级登录：
+平台内置纯 Rust 原生适配器，无需外挂第三方认证代理或动态部署云函数即可开箱接入国内企业与消费级登录：
 
-- **微信生态（`wechat` / `wechat_mp`）**：开放平台网页扫码登录、公众号 OAuth2 与小程序 `code2Session`（支持 `openid` / `unionid` 与加密手机号绑定）。
+- **微信生态（`wechat` / `wechat_miniprogram` / `wechat_mp`）**：由 `supacloud-auth-broker::wechat` 原生承载 `/auth/v1/wechat/open`（开放平台网页扫码）、`/auth/v1/wechat/mp`（公众号 OAuth2）与 `/auth/v1/wechat/miniprogram`（小程序 `jscode2session`、`phone_code` 换取手机号、AES-128-CBC `encrypted_data` + `iv` 解密与 `watermark.appid` 校验，`enc:v2:` 密钥加密落盘，并自动零重复匹配存量 `@wechat.com` / `@wechat.local` 迁移用户）。
 - **支付宝与钉钉**：企业级与消费级 OAuth2 身份交换及自动账号关联策略。
 - **腾讯云短信 OTP**：原生支持腾讯云短信 SDK AppID、备案签名 `SignName`、模板 `TemplateId` 及按 IP / 手机号多维限流。
 

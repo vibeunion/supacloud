@@ -350,14 +350,52 @@ pub async fn list_auth_providers(
     {
         return resp;
     }
-    Json(serde_json::json!({
-        "providers": [
-            { "name": "email", "enabled": true },
-            { "name": "github", "enabled": false },
-            { "name": "google", "enabled": false }
-        ]
-    }))
-    .into_response()
+    let ext = crate::wechat_auth::load_external_providers_map(&state, &project_ref).await;
+    let sms_resp = supacloud_auth_broker::tencent_sms::get_auth_sms(
+        axum::extract::State(Arc::clone(&state)),
+        axum::extract::Path(project_ref.clone()),
+        Method::GET,
+        uri,
+        headers,
+    )
+    .await;
+    let phone_enabled = axum::body::to_bytes(sms_resp.into_body(), 32 * 1024)
+        .await
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("enabled").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    let mut items = vec![
+        serde_json::json!({ "name": "email", "enabled": true }),
+        serde_json::json!({ "name": "phone", "enabled": phone_enabled }),
+    ];
+    for key in [
+        "github",
+        "google",
+        "gitlab",
+        "apple",
+        "azure",
+        "discord",
+        "wechat",
+        "wechat_miniprogram",
+        "wechat_mp",
+    ] {
+        let entry = ext.get(key);
+        let enabled = entry
+            .and_then(|v| v.get("enabled"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let client_id = entry
+            .and_then(|v| v.get("client_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        items.push(serde_json::json!({
+            "name": key,
+            "enabled": enabled,
+            "client_id": client_id,
+        }));
+    }
+    Json(serde_json::json!({ "providers": items })).into_response()
 }
 
 pub async fn list_auth_users(

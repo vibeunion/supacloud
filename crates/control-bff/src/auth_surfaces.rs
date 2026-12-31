@@ -100,24 +100,32 @@ pub async fn patch_auth_provider(
             "Invalid provider identifier",
         );
     }
-    let Value::Object(mut obj) = payload else {
+    let Value::Object(obj) = payload else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",
             "Provider configuration must be a JSON object",
         );
     };
-    obj.insert("name".to_owned(), Value::String(name.clone()));
-    obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
-    let stored = Value::Object(obj);
-    state
-        .mem
-        .lock()
-        .auth_providers
-        .entry(project_ref)
-        .or_default()
-        .insert(name, stored.clone());
-    Json(stored).into_response()
+    if supacloud_auth_broker::wechat::is_wechat_provider_key(&name) {
+        return match supacloud_auth_broker::wechat::upsert_wechat_studio_provider(
+            &*state,
+            &project_ref,
+            &name,
+            &obj,
+        )
+        .await
+        {
+            Ok(receipt) => Json(receipt).into_response(),
+            Err(resp) => resp,
+        };
+    }
+    match crate::wechat_auth::persist_non_wechat_oauth_provider(&state, &project_ref, &name, obj)
+        .await
+    {
+        Ok(stored) => Json(stored).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 pub async fn get_auth_templates(

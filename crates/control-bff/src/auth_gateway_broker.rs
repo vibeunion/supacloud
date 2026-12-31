@@ -29,7 +29,7 @@ use supacloud_meta_db::crypto::{
     hash_secret_api_key, is_opaque_api_key, sha256_hex, PUBLISHABLE_API_KEY_PREFIX,
     SECRET_API_KEY_PREFIX,
 };
-use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms;
+use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms_with_alias;
 use supacloud_runtime_core::security::{
     constant_time_str_eq, format_iso8601_utc_ms, is_valid_project_ref, system_time_to_ms,
 };
@@ -208,6 +208,73 @@ async fn lookup_project_ref_by_credential(state: &ControlBffState, token: &str) 
     if let Some((_, _, _, _, payload)) = parse_jwt_parts(token) {
         let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
         if matches!(role, "anon" | "service_role") {
+            let candidate_hash = sha256_hex(token);
+            if let Some(ref pool) = state.meta_pool {
+                if let Ok(client) = pool.inner().get().await {
+                    if let Ok(Some(row)) = client
+                        .query_opt(
+                            "SELECT ref FROM projects
+                             WHERE deleted_at IS NULL
+                               AND (anon_key_hash = $1 OR service_role_key_hash = $1)
+                             LIMIT 1",
+                            &[&candidate_hash],
+                        )
+                        .await
+                    {
+                        return Some(row.get("ref"));
+                    }
+                    if let Some(claim_ref) = payload
+                        .get("ref")
+                        .or_else(|| payload.get("project_ref"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                    {
+                        if let Ok(Some(row)) = client
+                            .query_opt(
+                                "SELECT ref FROM projects
+                                 WHERE deleted_at IS NULL
+                                   AND (ref = $1 OR COALESCE(config->>'legacy_jwt_ref', '') = $1)
+                                 ORDER BY CASE WHEN ref = $1 THEN 0 ELSE 1 END
+                                 LIMIT 1",
+                                &[&claim_ref],
+                            )
+                            .await
+                        {
+                            return Some(row.get("ref"));
+                        }
+                    }
+                }
+            }
+            {
+                let guard = state.mem.lock();
+                for (p_ref, mat) in &guard.project_runtime_materials {
+                    if (!mat.anon_key.is_empty() && constant_time_str_eq(token, &mat.anon_key))
+                        || (!mat.service_role_key.is_empty()
+                            && constant_time_str_eq(token, &mat.service_role_key))
+                    {
+                        return Some(p_ref.clone());
+                    }
+                }
+                if let Some(claim_ref) = payload
+                    .get("ref")
+                    .or_else(|| payload.get("project_ref"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                {
+                    if guard.projects.contains_key(claim_ref) {
+                        return Some(claim_ref.to_owned());
+                    }
+                    for (p_ref, mat) in &guard.project_runtime_materials {
+                        if mat.config.get("legacy_jwt_ref").and_then(Value::as_str)
+                            == Some(claim_ref)
+                        {
+                            return Some(p_ref.clone());
+                        }
+                    }
+                }
+            }
             if let Some(claim_ref) = payload
                 .get("ref")
                 .and_then(Value::as_str)
@@ -276,8 +343,12 @@ fn active_legacy_key(
     if !project.legacy_api_keys_enabled || !legacy_key_registered(project, candidate, role) {
         return false;
     }
-    let Some(expires_at_ms) = legacy_project_key_expiry_ms(candidate, &project.project_ref, role)
-    else {
+    let Some(expires_at_ms) = legacy_project_key_expiry_ms_with_alias(
+        candidate,
+        &project.project_ref,
+        project.legacy_jwt_ref.as_deref(),
+        role,
+    ) else {
         return false;
     };
     if now_ms >= expires_at_ms {

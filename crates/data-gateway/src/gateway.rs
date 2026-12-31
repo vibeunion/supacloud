@@ -17,7 +17,7 @@ use supacloud_contracts::{
 use supacloud_dataplane_core::auth_kernel::{constant_time_eq_bytes, is_opaque_api_key};
 use supacloud_fs_authority::SnapshotFileStore;
 use supacloud_runtime_core::jwt::{
-    legacy_project_key_expiry_ms, StructuralJwk, UnifiedJwtVerifier,
+    legacy_project_key_expiry_ms_with_alias, StructuralJwk, UnifiedJwtVerifier,
 };
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -444,19 +444,25 @@ fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), Da
     Ok(())
 }
 
-fn live_tenant_legacy_api_keys_disabled(project_ref: &str) -> bool {
+pub(crate) fn live_tenant_legacy_policy(project_ref: &str) -> (bool, Option<String>) {
     if !supacloud_contracts::is_operational_project_ref(project_ref) {
-        return false;
+        return (false, None);
     }
     let dir = std::env::var_os("TENANT_CONFIG_DIR")
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"));
     let Ok(env) = supacloud_fs_authority::tenant_env::read_tenant_env(&dir, project_ref) else {
-        return false;
+        return (false, None);
     };
-    env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
-        && !supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env)
+    let disabled = env.contains_key("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
+        && !supacloud_fs_authority::tenant_env::legacy_api_keys_enabled(&env);
+    let alias = env
+        .get("SUPACLOUD_IMPORTED_LEGACY_JWT_REF")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (disabled, alias)
 }
 
 /// Only a signed, tenant-local registration grants an API key role. Legacy
@@ -468,11 +474,16 @@ pub(crate) fn registered_api_key(
 ) -> Result<Option<ApiPrincipalRole>, DataGatewayError> {
     let opaque = is_opaque_api_key(token);
     let digest = hash_opaque_api_key(token);
+    let (legacy_disabled, legacy_ref_alias) = if opaque {
+        (false, None)
+    } else {
+        live_tenant_legacy_policy(&tenant.project_ref)
+    };
     for entry in &tenant.opaque_keys {
         if !constant_time_eq_bytes(digest.as_bytes(), entry.digest_sha256.as_bytes()) {
             continue;
         }
-        if !opaque && live_tenant_legacy_api_keys_disabled(&tenant.project_ref) {
+        if !opaque && legacy_disabled {
             return Err(DataGatewayError::Unauthorized(
                 "legacy HS256 project API keys are retired for this project".into(),
             ));
@@ -481,8 +492,13 @@ pub(crate) fn registered_api_key(
         if entry.expires_at_ms.is_some_and(|exp| now_ms >= exp)
             || (!opaque
                 && (entry.key_id != entry.role.as_claim_str()
-                    || legacy_project_key_expiry_ms(token, &tenant.project_ref, &entry.key_id)
-                        .is_none_or(|exp| now_ms >= exp)))
+                    || legacy_project_key_expiry_ms_with_alias(
+                        token,
+                        &tenant.project_ref,
+                        legacy_ref_alias.as_deref(),
+                        &entry.key_id,
+                    )
+                    .is_none_or(|exp| now_ms >= exp)))
         {
             return Err(DataGatewayError::Unauthorized(
                 "invalid or expired project key".into(),
@@ -526,15 +542,17 @@ pub fn authenticate_credential_with_verifier(
         return Ok(role);
     }
 
+    let (_, legacy_ref_alias) = live_tenant_legacy_policy(&tenant.project_ref);
     let now_secs = now_ms / 1_000;
     if !tenant.jwks_public_keys.is_empty() {
         let structural = to_structural_jwks(&tenant.jwks_public_keys);
         if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
             validate_data_plane_jwt_exp(claims.exp, now_secs)?;
             let require_ref = claims.role.as_deref() == Some("service_role");
-            if !supacloud_runtime_core::jwt::claims_match_project_ref(
+            if !supacloud_runtime_core::jwt::claims_match_project_ref_or_alias(
                 &claims,
                 &tenant.project_ref,
+                legacy_ref_alias.as_deref(),
                 require_ref,
             ) {
                 return Err(DataGatewayError::Unauthorized(
@@ -549,9 +567,10 @@ pub fn authenticate_credential_with_verifier(
         if let Ok(secret_str) = std::str::from_utf8(secret_bytes) {
             if let Some(claims) = verifier.verify_hs256(trimmed, Some(secret_str)) {
                 validate_data_plane_jwt_exp(claims.exp, now_secs)?;
-                if !supacloud_runtime_core::jwt::claims_match_project_ref(
+                if !supacloud_runtime_core::jwt::claims_match_project_ref_or_alias(
                     &claims,
                     &tenant.project_ref,
+                    legacy_ref_alias.as_deref(),
                     false,
                 ) {
                     return Err(DataGatewayError::Unauthorized(
@@ -579,7 +598,7 @@ pub fn authenticate_credential_with_verifier(
             .project_ref
             .as_deref()
             .filter(|s| !s.is_empty())
-            .is_some_and(|r| r != tenant.project_ref)
+            .is_some_and(|r| r != tenant.project_ref && legacy_ref_alias.as_deref() != Some(r))
         {
             return Err(DataGatewayError::Unauthorized(
                 "JWT project_ref mismatch".into(),

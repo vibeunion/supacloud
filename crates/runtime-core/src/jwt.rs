@@ -29,6 +29,19 @@ pub fn claims_match_project_ref(
     expected_project_ref: &str,
     require_ref_claim: bool,
 ) -> bool {
+    claims_match_project_ref_or_alias(claims, expected_project_ref, None, require_ref_claim)
+}
+
+/// Same as [`claims_match_project_ref`], while also accepting an explicitly configured imported
+/// external Supabase `legacy_jwt_ref_alias` (for example, when migrating a Supabase Cloud project
+/// whose shipped `ANON_KEY` and active user JWTs carry `"ref": "<old_cloud_ref>"` into a
+/// SupaCloud project with a different `project_ref`).
+pub fn claims_match_project_ref_or_alias(
+    claims: &VerifiedJwtClaims,
+    expected_project_ref: &str,
+    legacy_jwt_ref_alias: Option<&str>,
+    require_ref_claim: bool,
+) -> bool {
     let claim_ref = claims
         .extra
         .get("ref")
@@ -36,8 +49,11 @@ pub fn claims_match_project_ref(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let alias = legacy_jwt_ref_alias
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match claim_ref {
-        Some(actual) => actual == expected_project_ref,
+        Some(actual) => actual == expected_project_ref || alias == Some(actual),
         None => !require_ref_claim,
     }
 }
@@ -45,6 +61,17 @@ pub fn claims_match_project_ref(
 /// Metadata checks only. Callers must bind the entire token to a trusted
 /// per-project key (or its signed digest) before granting the configured role.
 pub fn legacy_project_key_expiry_ms(token: &str, project: &str, role: &str) -> Option<u64> {
+    legacy_project_key_expiry_ms_with_alias(token, project, None, role)
+}
+
+/// Same as [`legacy_project_key_expiry_ms`], while also accepting an explicitly configured
+/// imported external Supabase `legacy_jwt_ref_alias` on `"ref"` / `"project_ref"`.
+pub fn legacy_project_key_expiry_ms_with_alias(
+    token: &str,
+    project: &str,
+    legacy_jwt_ref_alias: Option<&str>,
+    role: &str,
+) -> Option<u64> {
     if !matches!(role, "anon" | "service_role")
         || decode_header(token).ok()?.alg != Algorithm::HS256
         || token.rsplit_once('.')?.1.is_empty()
@@ -53,7 +80,7 @@ pub fn legacy_project_key_expiry_ms(token: &str, project: &str, role: &str) -> O
     }
     let claims = UnifiedJwtVerifier::decode_unverified(token)?;
     if claims.role.as_deref() != Some(role)
-        || claims.extra.get("ref").is_some_and(|r| r != project)
+        || !claims_match_project_ref_or_alias(&claims, project, legacy_jwt_ref_alias, false)
         || claims.sub.is_some()
     {
         return None;
@@ -332,5 +359,27 @@ mod tests {
         let claims = verifier.verify_hs256(&ok_tok, Some(secret)).unwrap();
         assert!(claims_match_project_ref(&claims, "proj_a", true));
         assert!(!claims_match_project_ref(&claims, "proj_b", false));
+        assert!(claims_match_project_ref_or_alias(
+            &claims,
+            "seagoo",
+            Some("proj_a"),
+            true
+        ));
+        assert!(!claims_match_project_ref_or_alias(
+            &claims,
+            "seagoo",
+            Some("proj_other"),
+            false
+        ));
+        assert!(legacy_project_key_expiry_ms(&ok_tok, "seagoo", "service_role").is_none());
+        assert_eq!(
+            legacy_project_key_expiry_ms_with_alias(
+                &ok_tok,
+                "seagoo",
+                Some("proj_a"),
+                "service_role"
+            ),
+            Some((now + 600) * 1000)
+        );
     }
 }

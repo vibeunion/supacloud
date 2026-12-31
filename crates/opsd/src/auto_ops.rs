@@ -16,7 +16,7 @@ use supacloud_fs_authority::{
     FrontendAuthorityStore, FsAuthorityError, FunctionAuthorityStore, PostrustPointerStore,
     SnapshotFileStore,
 };
-use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms;
+use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms_with_alias;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -185,7 +185,16 @@ fn project_keys(
             Some(prefix) if value.starts_with(prefix) && value.len() > prefix.len() => None,
             Some(_) => continue,
             None => {
-                let Some(exp) = legacy_project_key_expiry_ms(value, project_ref, id) else {
+                let legacy_ref_alias = env
+                    .get("SUPACLOUD_IMPORTED_LEGACY_JWT_REF")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let Some(exp) = legacy_project_key_expiry_ms_with_alias(
+                    value,
+                    project_ref,
+                    legacy_ref_alias,
+                    id,
+                ) else {
                     continue;
                 };
                 Some(exp)

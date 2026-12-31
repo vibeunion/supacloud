@@ -2,13 +2,14 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 35 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
+本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 36 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
 
 ## 1. 产品总览与边界定位
 
 - [项目全景介绍](./project-introduction.zh-CN.md) — 基于 29 个纯 Rust Crates 与 22 个 TypeScript Packages 的总体架构、核心子系统、关键工作流、部署形态与能力边界 ([English](./project-introduction.md))
 - [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) — 首要支持组合（Ubuntu 24.04 LTS `amd64`、Pigsty `v4.7.0` / PostgreSQL 19）、四道验收门、证据状态与租户隔离核查表 ([English](./self-hosted-stable-baseline.md))
 - [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版、Supabase Cloud 与官方自托管栈在多租户控制面、交付与运维责任上的差异 ([English](./supacloud-vs-supabase.md))
+- [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md) — 两阶段标准迁移操作单：第一阶段原样导入 `JWT_SECRET` 与跨 `ref` 旧密钥（`legacy_jwt_ref`）、完整保留 `auth.users` UUID、`/rest/v1/rpc/*` 及 `1883` 现场硬件 MQTT；第二阶段双轨平滑升级至纯 Rust `/auth/v1/wechat/*` 与 `sb_publishable_*` ([English](./supabase-migration.md))
 
 ## 2. 平台架构与编译期规范
 

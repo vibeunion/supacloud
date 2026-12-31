@@ -53,7 +53,16 @@ pub async fn proxy_auth_v1(
         }
     };
 
-    let raw_apikey = first_header_token(&headers, "apikey");
+    let is_wechat_subpath = supacloud_auth_broker::wechat::is_wechat_auth_subpath(&subpath);
+    let raw_apikey = first_header_token(&headers, "apikey").or_else(|| {
+        if is_wechat_subpath && method == Method::GET {
+            query_param_value(uri.query(), "apikey")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    });
     let raw_bearer = extract_bearer_token(&headers);
 
     if let Some(ref exp) = explicit_ref {
@@ -174,6 +183,49 @@ pub async fn proxy_auth_v1(
             "Tenant backend not active",
         );
     };
+
+    if is_wechat_subpath {
+        let Some(admin_token) = resolve_gotrue_admin_token(&state, &authority) else {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "GOTRUE_ADMIN_CREDENTIAL_UNAVAILABLE",
+                "GoTrue authority admin credential is unavailable",
+            );
+        };
+        let body_bytes = match axum::body::to_bytes(body, 512 * 1024).await {
+            Ok(b) => b,
+            Err(_) => {
+                return json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "413",
+                    "WeChat authentication payload too large",
+                )
+            }
+        };
+        let wx_ctx = supacloud_auth_broker::wechat::WechatTenantAuthContext {
+            project_ref: project_ref.clone(),
+            authority_project_ref: authority.project_ref.clone(),
+            shared_auth_mode: auth_mode == AuthRuntimeMode::Shared,
+            gotrue_base_url: gotrue_base,
+            gotrue_admin_token: admin_token,
+            gotrue_anon_token: authority.anon_key.clone(),
+            project_api_url: resolve_project_api_url(&project),
+            site_url: project.site_url.clone(),
+            uri_allow_list: project.uri_allow_list.clone(),
+            client_ip,
+            forwarded_proto: forwarded_proto.map(str::to_owned),
+        };
+        return supacloud_auth_broker::wechat::handle_data_plane_wechat_request(
+            &*state,
+            &wx_ctx,
+            method,
+            &subpath,
+            uri.query(),
+            &headers,
+            body_bytes,
+        )
+        .await;
+    }
 
     if admin_route {
         let Some(admin_token) = resolve_gotrue_admin_token(&state, &authority) else {

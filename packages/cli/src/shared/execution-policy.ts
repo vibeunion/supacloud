@@ -54,8 +54,8 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         ],
     },
     auth: {
-        read: ["list_users", "get_user", "list_providers", "get_provider", "supported_providers", "get_settings", "get_config", "get_oauth_server", "oauth_clients_list", "oauth_clients_get"],
-        write: ["generate_link", "configure_provider", "update_provider", "disable_provider", "wechat_mini", "wechat_open", "update_settings", "update_config", "migrate_oauth_server", "oauth_clients_create", "oauth_clients_update", "oauth_clients_delete"],
+        read: ["list_users", "get_user", "list_providers", "get_provider", "supported_providers", "wechat_status", "get_settings", "get_config", "get_oauth_server", "oauth_clients_list", "oauth_clients_get"],
+        write: ["generate_link", "configure_provider", "update_provider", "disable_provider", "wechat_mini", "wechat_mp", "wechat_open", "import_supabase", "update_settings", "update_config", "migrate_oauth_server", "oauth_clients_create", "oauth_clients_update", "oauth_clients_delete"],
     },
     oauth_clients: {
         read: ["list", "get"],

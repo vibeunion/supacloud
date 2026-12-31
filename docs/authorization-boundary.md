@@ -18,10 +18,10 @@ A valid JWT `sub` never implies cross-project membership. Protected endpoints ve
 
 | Mode | Configuration | Operational & Cryptographic Rules |
 | --- | --- | --- |
-| **Local Mode** (default) | Per-project `supacloud-gotrue@<ref>.service` | Dedicated `supa_<ref>.auth` schema, AES-256-GCM encrypted project `JWT_SECRET`, and full per-project Studio user/provider management |
+| **Local Mode** (default) | Per-project `supacloud-gotrue@<ref>.service` | Dedicated `supa_<ref>.auth` schema, AES-256-GCM encrypted project `JWT_SECRET` (including imported external Supabase `JWT_SECRET` and cross-`ref` `legacy_jwt_ref` aliases via `POST /v1/projects/{ref}/auth/import-supabase`), and full per-project Studio user/provider management |
 | **SupAuth Shared Mode** | `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` | Owner project signs tokens with asymmetric **ES256 or RS256** (HS256-only owners are rejected). Dependents run zero local GoTrue processes, route `/auth/v1` to `<owner-ref>`, verify JWTs via public JWKS, block GoTrue mutations in Studio, and retain local `supa_<ref>` authority for business tables, memberships, and RLS |
 
-Note: Because upstream Realtime tenant auth expects a single project HS256 secret rather than asymmetric external JWKS, authenticated Realtime subscriptions on shared-mode dependent projects remain unsupported; use Local Mode when authenticated Realtime channels are required.
+Note: Because upstream Realtime tenant auth expects a single project HS256 secret rather than asymmetric external JWKS, authenticated Realtime subscriptions on shared-mode dependent projects remain unsupported; use Local Mode when authenticated Realtime channels or zero-downtime Supabase migrations are required (see [Supabase Migration & Native WeChat Upgrade Guide](./supabase-migration.md)).
 
 ## 3. Project-Scoped OAuth 2.1 / OIDC Server & China Enterprise Auth
 
@@ -34,9 +34,9 @@ Each Local-Mode (or SupAuth owner) project can act as a standards-compliant OAut
 
 ### China OAuth Providers & Tencent Cloud SMS
 
-First-class built-in adapters cover domestic enterprise and consumer login workflows without external auth proxies:
+First-class built-in pure-Rust adapters cover domestic enterprise and consumer login workflows without external auth proxies or generated Edge Functions:
 
-- **WeChat (`wechat` / `wechat_mp`)**: Open Platform Web QR login, Official Account OAuth2, and Mini-Program `code2Session` (`openid` / `unionid` + encrypted phone-number binding).
+- **WeChat (`wechat` / `wechat_miniprogram` / `wechat_mp`)**: Pure-Rust `supacloud-auth-broker::wechat` endpoints `/auth/v1/wechat/open` (Open Platform Web QR), `/auth/v1/wechat/mp` (Official Account OAuth2), and `/auth/v1/wechat/miniprogram` (`jscode2session`, `phone_code`, and AES-128-CBC `encrypted_data` + `iv` with `watermark.appid` enforcement, `enc:v2:` secret persistence, and zero-duplicate matching of migrated `@wechat.com` / `@wechat.local` accounts).
 - **Alipay & DingTalk**: Enterprise and consumer OAuth2 identity exchange with automatic account-linking policies.
 - **Tencent Cloud SMS OTP**: Native phone OTP & Auth Hook delivery supporting Tencent Cloud SMS SDK AppID, approved `SignName`, `TemplateId`, and per-IP / per-phone rate limiting.
 

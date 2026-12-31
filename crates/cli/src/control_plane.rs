@@ -473,6 +473,38 @@ async fn handle_project(
         "api_keys" | "api-keys" => {
             outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/api-keys")).await)
         }
+        "import_supabase" | "import-supabase" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = if find_flag_value(sub_args, &["--data", "--json", "--payload"]).is_some() {
+                parse_json_payload_arg(sub_args).map_err(|e| (2, e))?
+            } else {
+                let jwt_secret = find_flag_value(sub_args, &["--jwt_secret", "--jwt-secret"])
+                    .ok_or_else(|| (2, "missing --jwt-secret <secret>".to_owned()))?;
+                let mut m = serde_json::Map::new();
+                m.insert("jwt_secret".to_owned(), Value::String(jwt_secret));
+                if let Some(anon) = find_flag_value(sub_args, &["--anon_key", "--anon-key"]) {
+                    m.insert("anon_key".to_owned(), Value::String(anon));
+                }
+                if let Some(sr) =
+                    find_flag_value(sub_args, &["--service_role_key", "--service-role-key"])
+                {
+                    m.insert("service_role_key".to_owned(), Value::String(sr));
+                }
+                if let Some(legacy_ref) =
+                    find_flag_value(sub_args, &["--legacy_jwt_ref", "--legacy-jwt-ref"])
+                {
+                    m.insert("legacy_jwt_ref".to_owned(), Value::String(legacy_ref));
+                }
+                Value::Object(m)
+            };
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/api-keys/import-supabase"),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
         "settings" => outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/settings")).await),
         "pause" => {
             enforce_project_write_policy(ctx, true, true, Some(&r), flags).map_err(|e| (1, e))?;
@@ -1268,6 +1300,49 @@ async fn handle_auth(
             outcome_to_result(
                 http.post(
                     &format!("/v1/projects/{enc_r}/auth/wechat/open"),
+                    Some(&body),
+                )
+                .await,
+            )
+        }
+        "wechat_mp" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = parse_json_payload_arg(sub_args).map_err(|e| (2, e))?;
+            outcome_to_result(
+                http.post(&format!("/v1/projects/{enc_r}/auth/wechat/mp"), Some(&body))
+                    .await,
+            )
+        }
+        "wechat_status" | "wechat_get" | "get_wechat" => {
+            outcome_to_result(http.get(&format!("/v1/projects/{enc_r}/auth/wechat")).await)
+        }
+        "import_supabase" | "import-supabase" => {
+            enforce_project_write_policy(ctx, true, false, Some(&r), flags).map_err(|e| (1, e))?;
+            let body = if find_flag_value(sub_args, &["--data", "--json", "--payload"]).is_some() {
+                parse_json_payload_arg(sub_args).map_err(|e| (2, e))?
+            } else {
+                let jwt_secret = find_flag_value(sub_args, &["--jwt_secret", "--jwt-secret"])
+                    .ok_or_else(|| (2, "missing --jwt-secret <secret>".to_owned()))?;
+                let mut m = serde_json::Map::new();
+                m.insert("jwt_secret".to_owned(), Value::String(jwt_secret));
+                if let Some(anon) = find_flag_value(sub_args, &["--anon_key", "--anon-key"]) {
+                    m.insert("anon_key".to_owned(), Value::String(anon));
+                }
+                if let Some(sr) =
+                    find_flag_value(sub_args, &["--service_role_key", "--service-role-key"])
+                {
+                    m.insert("service_role_key".to_owned(), Value::String(sr));
+                }
+                if let Some(legacy_ref) =
+                    find_flag_value(sub_args, &["--legacy_jwt_ref", "--legacy-jwt-ref"])
+                {
+                    m.insert("legacy_jwt_ref".to_owned(), Value::String(legacy_ref));
+                }
+                Value::Object(m)
+            };
+            outcome_to_result(
+                http.post(
+                    &format!("/v1/projects/{enc_r}/auth/import-supabase"),
                     Some(&body),
                 )
                 .await,

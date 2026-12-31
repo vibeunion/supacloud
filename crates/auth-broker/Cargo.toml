@@ -3,11 +3,13 @@ name = "supacloud-auth-broker"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Auth broker provider abstractions for SupaCloud: Tencent Cloud SMS OTP provider, GoTrue send_sms_hook verification, and control-plane SMS configuration routing"
+description = "Auth broker provider abstractions for SupaCloud: Tencent Cloud SMS OTP provider, native WeChat Mini-Program/MP/Open OAuth broker, and GoTrue send_sms_hook verification"
 
 [dependencies]
 supacloud-meta-db.workspace = true
+aes.workspace = true
 axum.workspace = true
+cbc.workspace = true
 http.workspace = true
 tokio.workspace = true
 reqwest.workspace = true

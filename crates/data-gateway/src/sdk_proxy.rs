@@ -1070,6 +1070,11 @@ async fn forward_upstream(
             )
         }
     } else if kind == "auth" {
+        let is_wechat_broker = suffix
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .is_some_and(|seg| seg.eq_ignore_ascii_case("wechat"));
         let resolved = match resolve_sdk_tenant(state, &headers, peer_addr, now_ms) {
             Ok(r) => r,
             Err(err) => return map_gateway_err(err),
@@ -1077,7 +1082,9 @@ async fn forward_upstream(
         if let Some((tenant, _)) = resolved {
             let tenants_dir = state.auth_admin.tenants_dir();
             let env = read_tenant_env_map(tenants_dir, &tenant.project_ref);
-            if is_shared_auth_subordinate(tenants_dir, &tenant.project_ref, env.as_ref()) {
+            if !is_wechat_broker
+                && is_shared_auth_subordinate(tenants_dir, &tenant.project_ref, env.as_ref())
+            {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -1087,23 +1094,35 @@ async fn forward_upstream(
                 )
                     .into_response();
             }
-            if let Err(resp) = validate_auth_v1_credentials(&tenant, &headers, now_ms) {
-                return resp;
+            let has_explicit_cred = headers.contains_key("apikey")
+                || headers.contains_key(axum::http::header::AUTHORIZATION);
+            if !is_wechat_broker || has_explicit_cred || method != Method::GET {
+                if let Err(resp) = validate_auth_v1_credentials(&tenant, &headers, now_ms) {
+                    return resp;
+                }
             }
-            translate_opaque_headers(
-                tenants_dir,
-                &mut headers,
-                &tenant.project_ref,
-                &tenant,
-                now_ms,
-                true,
-            );
+            if !is_wechat_broker {
+                translate_opaque_headers(
+                    tenants_dir,
+                    &mut headers,
+                    &tenant.project_ref,
+                    &tenant,
+                    now_ms,
+                    true,
+                );
+            }
             headers.remove("x-project-ref");
             headers.remove("x-supabase-project");
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
-            if let Some(gotrue_port) = read_tenant_gotrue_port(env.as_ref()) {
+            if is_wechat_broker {
+                let base = upstream_for(state, kind).trim_end_matches('/');
+                (
+                    &state.http,
+                    build_target_for_base(base, kind, suffix, false),
+                )
+            } else if let Some(gotrue_port) = read_tenant_gotrue_port(env.as_ref()) {
                 let path = build_target_for_base(
                     &format!("http://127.0.0.1:{gotrue_port}"),
                     "auth",

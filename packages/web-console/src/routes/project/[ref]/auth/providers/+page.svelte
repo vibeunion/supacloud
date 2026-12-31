@@ -2,7 +2,7 @@
   import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
-  import { Loader2, Search, ChevronDown, ChevronUp, Save, Eye, EyeOff } from "lucide-svelte";
+  import { Loader2, Search, ChevronDown, ChevronUp, Save, Eye, EyeOff, PowerOff } from "lucide-svelte";
   import {
     parseProviderReceipt,
     parseStudioProviders,
@@ -13,6 +13,7 @@
     name: string;
     key: string;
     category: "built_in" | "social" | "china";
+    nativeEndpoint?: string;
   }
 
   const PROVIDERS_DEF: ProviderDefinition[] = [
@@ -35,9 +36,9 @@
     { name: "Slack (OIDC)", key: "slack_oidc", category: "social" },
     { name: "Spotify", key: "spotify", category: "social" },
     { name: "Zoom", key: "zoom", category: "social" },
-    { name: "微信网页", key: "wechat", category: "china" },
-    { name: "微信小程序", key: "wechat_miniprogram", category: "china" },
-    { name: "微信公众号", key: "wechat_mp", category: "china" },
+    { name: "微信网页 (开放平台)", key: "wechat", category: "china", nativeEndpoint: "/auth/v1/wechat/open" },
+    { name: "微信小程序", key: "wechat_miniprogram", category: "china", nativeEndpoint: "/auth/v1/wechat/miniprogram" },
+    { name: "微信公众号", key: "wechat_mp", category: "china", nativeEndpoint: "/auth/v1/wechat/mp" },
     { name: "QQ 登录", key: "qq", category: "china" },
     { name: "钉钉", key: "dingtalk", category: "china" },
     { name: "企业微信", key: "wecom", category: "china" },
@@ -52,16 +53,16 @@
   let loadError = $state(false);
   let expanded = $state<string | null>(null);
   let showSecret = $state(false);
-  let draft = $state({ client_id: "", client_secret: "" });
+  let draft = $state({ client_id: "", client_secret: "", redirect_uri: "" });
   let saving = $state(false);
-  let message = $state<{ kind: "warning" | "error"; text: string } | null>(null);
+  let message = $state<{ kind: "success" | "warning" | "error"; text: string } | null>(null);
 
   $effect(() => {
     const ref = projectRef;
     const controller = new AbortController();
     providers = {};
     expanded = null;
-    draft = { client_id: "", client_secret: "" };
+    draft = { client_id: "", client_secret: "", redirect_uri: "" };
     message = null;
     loadError = false;
     loading = Boolean(ref);
@@ -86,7 +87,10 @@
 
   const filteredProviders = $derived(
     searchQuery.trim()
-      ? PROVIDERS_DEF.filter((provider) => provider.name.toLowerCase().includes(searchQuery.toLowerCase()))
+      ? PROVIDERS_DEF.filter((provider) =>
+          provider.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          provider.key.toLowerCase().includes(searchQuery.toLowerCase()),
+        )
       : PROVIDERS_DEF,
   );
 
@@ -103,14 +107,23 @@
     expanded = provider.key;
     showSecret = false;
     const settings = settingsFor(provider.key);
-    draft = { client_id: settings.client_id, client_secret: "" };
+    draft = {
+      client_id: settings.client_id,
+      client_secret: "",
+      redirect_uri: provider.key === "wechat_miniprogram" ? "" : settings.redirect_uri,
+    };
   }
 
   async function saveProvider(provider: ProviderDefinition) {
     const ref = projectRef;
     if (!ref || saving) return;
-    const body = { client_id: draft.client_id, client_secret: draft.client_secret };
+    const body: Record<string, string> = { client_id: draft.client_id.trim() };
+    if (draft.client_secret.trim()) body.client_secret = draft.client_secret.trim();
+    if (provider.key !== "wechat_miniprogram" && draft.redirect_uri.trim()) {
+      body.redirect_uri = draft.redirect_uri.trim();
+    }
     saving = true;
+    message = null;
     try {
       const response = await apiClient(
         `/v1/projects/${encodeURIComponent(ref)}/auth/providers/${encodeURIComponent(provider.key)}`,
@@ -124,11 +137,52 @@
       if (!response.ok) throw new Error("Failed to save provider");
       const receipt = parseProviderReceipt(payload, provider.key, true);
       if (projectRef === ref) {
-        if (receipt.warning) message = { kind: "warning", text: receipt.warning };
+        providers = {
+          ...providers,
+          [provider.key]: {
+            ...settingsFor(provider.key),
+            enabled: true,
+            client_id: draft.client_id.trim(),
+            redirect_uri: provider.key === "wechat_miniprogram"
+              ? "/auth/v1/wechat/miniprogram"
+              : draft.redirect_uri.trim(),
+          },
+        };
         draft = { ...draft, client_secret: "" };
+        message = receipt.warning
+          ? { kind: "warning", text: receipt.warning }
+          : { kind: "success", text: `已保存并启用 ${provider.name}` };
       }
     } catch {
-      if (projectRef === ref) message = { kind: "error", text: "保存失败，请稍后重试" };
+      if (projectRef === ref) message = { kind: "error", text: "保存失败，请检查 App ID / App Secret 后重试" };
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function disableProvider(provider: ProviderDefinition) {
+    const ref = projectRef;
+    if (!ref || saving) return;
+    saving = true;
+    message = null;
+    try {
+      const response = await apiClient(
+        `/v1/projects/${encodeURIComponent(ref)}/auth/providers/${encodeURIComponent(provider.key)}`,
+        { method: "DELETE" },
+      );
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) throw new Error("Failed to disable provider");
+      parseProviderReceipt(payload, provider.key, false);
+      if (projectRef === ref) {
+        providers = {
+          ...providers,
+          [provider.key]: { ...settingsFor(provider.key), enabled: false },
+        };
+        draft = { ...draft, client_secret: "" };
+        message = { kind: "success", text: `已停用 ${provider.name}` };
+      }
+    } catch {
+      if (projectRef === ref) message = { kind: "error", text: "停用失败，请稍后重试" };
     } finally {
       saving = false;
     }
@@ -138,18 +192,24 @@
     if (category === "built_in") return "内置";
     return category === "china" ? "国内" : "社交";
   }
+
+  function messageBannerClass(kind: "success" | "warning" | "error"): string {
+    if (kind === "error") return "bg-red-500/5 border-red-500/20 text-red-700";
+    if (kind === "warning") return "bg-amber-500/5 border-amber-500/20 text-amber-700";
+    return "bg-emerald-500/5 border-emerald-500/20 text-emerald-700";
+  }
 </script>
 
 <div class="h-full flex flex-col space-y-4">
   <div>
     <h1 class="text-2xl font-bold">认证提供者</h1>
-    <p class="text-sm text-muted-foreground mt-1">配置 OAuth 登录提供者 — 展开填写 Client ID / Secret 后保存即生效</p>
+    <p class="text-sm text-muted-foreground mt-1">配置 OAuth 与原生微信登录提供者 — 密钥统一采用 enc:v2 信封加密持久化</p>
   </div>
 
   {#if message}
     <div
       role={message.kind === "error" ? "alert" : "status"}
-      class="rounded-lg border px-4 py-2 text-xs font-medium {message.kind === 'error' ? 'bg-red-500/5 border-red-500/20 text-red-700' : 'bg-amber-500/5 border-amber-500/20 text-amber-700'}"
+      class="rounded-lg border px-4 py-2 text-xs font-medium {messageBannerClass(message.kind)}"
     >
       {message.text}
     </div>
@@ -176,7 +236,7 @@
     {:else}
       <div class="overflow-auto max-h-[70vh] divide-y divide-border/20">
         {#each filteredProviders as provider (provider.key)}
-          {let settings = $derived(settingsFor(provider.key))}
+          {@const settings = settingsFor(provider.key)}
           <div class="group">
             <div
               role="button"
@@ -188,6 +248,9 @@
               <div class="flex items-center gap-3">
                 <span class="font-medium text-sm">{provider.name}</span>
                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-muted text-muted-foreground">{categoryLabel(provider.category)}</span>
+                {#if provider.nativeEndpoint}
+                  <code class="hidden sm:inline-block px-1.5 py-0.5 rounded text-[10px] font-mono bg-primary/5 text-primary">{provider.nativeEndpoint}</code>
+                {/if}
               </div>
               <div class="flex items-center gap-3">
                 {#if provider.category !== "built_in"}
@@ -208,7 +271,12 @@
             </div>
 
             {#if expanded === provider.key && provider.category !== "built_in"}
-              <div class="px-5 pb-4 pt-1 bg-muted/5 border-t border-border/10 space-y-3">
+              <div class="px-5 pb-4 pt-2 bg-muted/5 border-t border-border/10 space-y-3">
+                {#if provider.nativeEndpoint}
+                  <div class="rounded-lg border border-border/40 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                    原生网关认证端点：<code class="font-mono text-foreground">{provider.nativeEndpoint}</code>（无需额外部署 Edge Function，自动兼容存量 <code class="font-mono">@wechat.com</code> / <code class="font-mono">@wechat.local</code> 迁移用户）
+                  </div>
+                {/if}
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <span class="text-[10px] font-semibold text-muted-foreground uppercase">Client ID (App ID)</span>
@@ -224,7 +292,7 @@
                       <input
                         type={showSecret ? "text" : "password"}
                         bind:value={draft.client_secret}
-                        placeholder="填写 Client Secret / App Secret"
+                        placeholder={settings.enabled ? "已加密保存（留空则保持原密钥不变）" : "填写 Client Secret / App Secret"}
                         class="w-full px-3 py-2 pr-8 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                       <button
@@ -238,7 +306,28 @@
                     </div>
                   </div>
                 </div>
-                <div class="flex items-center justify-end pt-2">
+                {#if provider.key !== "wechat_miniprogram"}
+                  <div>
+                    <span class="text-[10px] font-semibold text-muted-foreground uppercase">回调地址 Redirect URI（可选）</span>
+                    <Input
+                      type="text"
+                      bind:value={draft.redirect_uri}
+                      placeholder="留空则默认使用当前项目 /auth/v1 网关回调地址"
+                      class="w-full mt-1 text-xs font-mono" />
+                  </div>
+                {/if}
+                <div class="flex items-center justify-end gap-2 pt-2">
+                  {#if settings.enabled}
+                    <button
+                      type="button"
+                      onclick={() => disableProvider(provider)}
+                      disabled={saving}
+                      class="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
+                    >
+                      <PowerOff size={12} />
+                      停用
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     onclick={() => saveProvider(provider)}

@@ -194,7 +194,13 @@ pub fn extract_verified_caller_claims(
         }
 
         if let Some(claims) = verified {
-            if supacloud_runtime_core::jwt::claims_match_project_ref(&claims, project_ref, false) {
+            let (_, legacy_ref_alias) = crate::gateway::live_tenant_legacy_policy(project_ref);
+            if supacloud_runtime_core::jwt::claims_match_project_ref_or_alias(
+                &claims,
+                project_ref,
+                legacy_ref_alias.as_deref(),
+                false,
+            ) {
                 let sub = claims.sub.clone().filter(|s| !s.is_empty());
                 let mut val = serde_json::to_value(&claims).unwrap_or_else(|_| json!({}));
                 if let Some(obj) = val.as_object_mut() {
