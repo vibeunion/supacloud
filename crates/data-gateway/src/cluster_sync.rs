@@ -29,6 +29,9 @@ impl DataGatewayClusterHandle {
     ) -> Arc<Self> {
         pgredis.attach_cluster_mesh(Arc::clone(&mesh));
         snapshots.causal_lsn().attach_cluster_mesh(&mesh);
+        if mesh.region().is_some() {
+            snapshots.set_local_region(mesh.region());
+        }
 
         let cas_for_rx = cas.clone();
         let snaps_for_rx = Arc::clone(&snapshots);
@@ -787,5 +790,255 @@ mod tests {
 
         primary_srv.abort();
         replica_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_region_gateway_routes_to_local_region_fails_over_to_caught_up_peer_region_and_fences_to_primary(
+    ) {
+        use axum::{routing::any, Json, Router};
+        use supacloud_runtime_core::cluster_lsn::parse_pg_lsn;
+
+        let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary_listener.local_addr().unwrap().port();
+        let primary_app = Router::new().fallback(any(|method: axum::http::Method| async move {
+            if method == axum::http::Method::POST {
+                let mut h = HeaderMap::new();
+                h.insert(
+                    "x-supacloud-commit-lsn",
+                    HeaderValue::from_static("0/16B9000"),
+                );
+                (StatusCode::CREATED, h, Json(json!({"written": true})))
+            } else {
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    Json(json!({"source": "primary"})),
+                )
+            }
+        }));
+        let primary_srv = tokio::spawn(async move {
+            let _ = axum::serve(primary_listener, primary_app).await;
+        });
+
+        let tokyo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tokyo_port = tokyo_listener.local_addr().unwrap().port();
+        let tokyo_srv = tokio::spawn(async move {
+            let app = Router::new().fallback(any(|| async {
+                (StatusCode::OK, Json(json!({"source": "replica-tokyo"})))
+            }));
+            let _ = axum::serve(tokyo_listener, app).await;
+        });
+
+        let sg_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sg_port = sg_listener.local_addr().unwrap().port();
+        let sg_srv = tokio::spawn(async move {
+            let app = Router::new().fallback(any(|| async {
+                (StatusCode::OK, Json(json!({"source": "replica-sg"})))
+            }));
+            let _ = axum::serve(sg_listener, app).await;
+        });
+
+        let storage_root = TempDir::new().unwrap();
+        let tokyo_dir = TempDir::new().unwrap();
+        let sg_dir = TempDir::new().unwrap();
+        let cluster_tus = InMemoryClusterTusStore::new();
+
+        for dir in [&tokyo_dir, &sg_dir] {
+            std::fs::write(
+                dir.path().join("vxmnblbzsxzutzrjntyu.env"),
+                format!(
+                    "SUPACLOUD_READ_REPLICAS=ap-northeast-1=http://127.0.0.1:{tokyo_port},ap-southeast-1=http://127.0.0.1:{sg_port}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let state_tokyo = build_stateless_gateway_node(
+            &tokyo_dir,
+            storage_root.path().to_path_buf(),
+            cluster_tus.clone(),
+        );
+        let state_sg =
+            build_stateless_gateway_node(&sg_dir, storage_root.path().to_path_buf(), cluster_tus);
+
+        let snap_key = b"tus-cluster-snapshot-key-32bytes".to_vec();
+        for (dir, st) in [(&tokyo_dir, &state_tokyo), (&sg_dir, &state_sg)] {
+            let mut snap = (*st.snapshots.current()).clone();
+            snap.generation = 2;
+            snap.tenants
+                .get_mut("vxmnblbzsxzutzrjntyu")
+                .unwrap()
+                .postrust_port = primary_port;
+            SnapshotFileStore::new(dir.path())
+                .publish_signed(&mut snap, &snap_key)
+                .unwrap();
+            st.snapshots.reload_from_disk().unwrap();
+        }
+
+        let mesh_secret = b"dg-multi-region-lsn-secret-32b!!";
+        let mesh_tokyo = PeerMeshNode::new_with_region(
+            "dg-tokyo-1",
+            "data-gateway",
+            "10.1.0.1:9441",
+            Some("ap-northeast-1"),
+            mesh_secret,
+        );
+        let mesh_sg = PeerMeshNode::new_with_region(
+            "dg-sg-1",
+            "data-gateway",
+            "10.2.0.1:9441",
+            Some("ap-southeast-1"),
+            mesh_secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&mesh_tokyo, &mesh_sg);
+        let _ht = DataGatewayClusterHandle::attach(
+            Arc::clone(&state_tokyo.snapshots),
+            Arc::clone(&state_tokyo.pgredis),
+            mesh_tokyo,
+            None,
+        );
+        let _hs = DataGatewayClusterHandle::attach(
+            Arc::clone(&state_sg.snapshots),
+            Arc::clone(&state_sg.pgredis),
+            mesh_sg,
+            None,
+        );
+
+        let now_ms = crate::gateway::current_epoch_ms();
+        let base_lsn = parse_pg_lsn("0/16B8000").unwrap();
+        for st in [&state_tokyo, &state_sg] {
+            st.snapshots.causal_lsn().set_regional_replica_replay_lsn(
+                "ap-northeast-1",
+                base_lsn,
+                now_ms,
+            );
+            st.snapshots.causal_lsn().set_regional_replica_replay_lsn(
+                "ap-southeast-1",
+                base_lsn,
+                now_ms,
+            );
+        }
+
+        // 1. Local region affinity: Tokyo gateway hits Tokyo replica, SG gateway hits SG replica
+        let get_tokyo = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::empty())
+            .unwrap();
+        let resp_tokyo =
+            crate::sdk_proxy::proxy_rest_root(State(state_tokyo.clone()), get_tokyo).await;
+        assert_eq!(
+            resp_tokyo.headers().get("x-supacloud-db-route").unwrap(),
+            "replica"
+        );
+        assert_eq!(
+            resp_tokyo.headers().get("x-supacloud-db-region").unwrap(),
+            "ap-northeast-1"
+        );
+        let body_tokyo: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_tokyo.into_body(), 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_tokyo["source"], "replica-tokyo");
+
+        let get_sg = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::empty())
+            .unwrap();
+        let resp_sg = crate::sdk_proxy::proxy_rest_root(State(state_sg.clone()), get_sg).await;
+        assert_eq!(
+            resp_sg.headers().get("x-supacloud-db-region").unwrap(),
+            "ap-southeast-1"
+        );
+
+        // 2. Write commits at 0/16B9000 on Tokyo gateway; SG replica replays 0/16B9000 first while Tokyo replica lags ->
+        //    Tokyo gateway fails over to SG replica (Tier 2 Cross-Region Causal Hit)!
+        let write_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/rest/v1/orders")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::from(r#"{"total":200}"#))
+            .unwrap();
+        let write_resp =
+            crate::sdk_proxy::proxy_rest_root(State(state_tokyo.clone()), write_req).await;
+        assert_eq!(write_resp.status(), StatusCode::CREATED);
+
+        let commit_lsn = parse_pg_lsn("0/16B9000").unwrap();
+        state_tokyo
+            .snapshots
+            .causal_lsn()
+            .set_regional_replica_replay_lsn(
+                "ap-southeast-1",
+                commit_lsn,
+                crate::gateway::current_epoch_ms(),
+            );
+
+        let failover_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .body(Body::empty())
+            .unwrap();
+        let failover_resp =
+            crate::sdk_proxy::proxy_rest_root(State(state_tokyo.clone()), failover_req).await;
+        assert_eq!(
+            failover_resp.headers().get("x-supacloud-db-route").unwrap(),
+            "replica"
+        );
+        assert_eq!(
+            failover_resp
+                .headers()
+                .get("x-supacloud-lsn-fence")
+                .unwrap(),
+            "verified"
+        );
+        assert_eq!(
+            failover_resp
+                .headers()
+                .get("x-supacloud-db-region")
+                .unwrap(),
+            "ap-southeast-1"
+        );
+        let failover_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(failover_resp.into_body(), 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(failover_body["source"], "replica-sg");
+
+        // 3. Client demands future LSN 0/16B9999 ahead of all regional replicas -> fences to Primary!
+        let fence_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/rest/v1/orders?select=*")
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_secret_tus_cluster_admin")
+            .header("x-supacloud-min-lsn", "0/16B9999")
+            .body(Body::empty())
+            .unwrap();
+        let fence_resp =
+            crate::sdk_proxy::proxy_rest_root(State(state_tokyo.clone()), fence_req).await;
+        assert_eq!(
+            fence_resp.headers().get("x-supacloud-db-route").unwrap(),
+            "primary"
+        );
+        assert_eq!(
+            fence_resp.headers().get("x-supacloud-lsn-fence").unwrap(),
+            "fenced"
+        );
+        assert!(fence_resp.headers().get("x-supacloud-db-region").is_none());
+
+        primary_srv.abort();
+        tokyo_srv.abort();
+        sg_srv.abort();
     }
 }

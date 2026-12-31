@@ -211,6 +211,7 @@ pub struct SnapshotRegistry {
     ai_gateway_registry: Option<Arc<AiGatewayRegistry>>,
     tenants_dir: Option<std::path::PathBuf>,
     causal_lsn: Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker>,
+    local_region: RwLock<Option<String>>,
     primary_write_ms: DashMap<String, u64>,
 }
 
@@ -223,6 +224,7 @@ impl SnapshotRegistry {
             initial,
             default_tenants_dir.as_deref(),
         ));
+        let initial_region = supacloud_runtime_core::cluster_mesh::resolve_local_region_from_env();
         Self {
             store,
             signing_key,
@@ -230,6 +232,7 @@ impl SnapshotRegistry {
             ai_gateway_registry: None,
             tenants_dir: default_tenants_dir,
             causal_lsn: supacloud_runtime_core::cluster_lsn::CausalLsnTracker::new(),
+            local_region: RwLock::new(initial_region),
             primary_write_ms: DashMap::new(),
         }
     }
@@ -238,6 +241,14 @@ impl SnapshotRegistry {
         &self.causal_lsn
     }
 
+    pub fn set_local_region(&self, region: Option<&str>) {
+        *self.local_region.write() =
+            region.and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag);
+    }
+
+    pub fn local_region(&self) -> Option<String> {
+        self.local_region.read().clone()
+    }
     pub fn record_primary_write(&self, project_ref: &str, now_ms: u64) {
         self.primary_write_ms.insert(project_ref.to_owned(), now_ms);
     }

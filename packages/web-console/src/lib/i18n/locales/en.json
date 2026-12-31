@@ -2622,7 +2622,11 @@
     "cluster_drain_button": "Graceful Drain",
     "cluster_draining": "Draining...",
     "cluster_drain_succeeded": "Released {count} tenant slot(s) and notified {peers} peer(s)",
-    "cluster_drain_failed": "Failed to drain WAL replication slot lease"
+    "cluster_drain_failed": "Failed to drain WAL replication slot lease",
+    "cluster_col_region": "Region",
+    "cluster_region_unlabelled": "Default",
+    "cluster_same_region_peers": "{region} · {count} in-region",
+    "cluster_regional_replicas_heading": "Multi-Region Causal Read-Replica LSN Watermarks"
   },
   "PlatformOperations": {
     "reload_configuration": "Reload configuration",

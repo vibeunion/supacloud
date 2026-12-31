@@ -172,6 +172,25 @@ pub async fn run_data_gateway_from_env() {
             .causal_lsn()
             .set_replica_pool(Some(read_replica_pool));
     }
+    if let Ok(raw_regional_urls) = std::env::var("SUPACLOUD_CLUSTER_READ_REPLICA_URLS") {
+        let mut regional_pools = std::collections::BTreeMap::new();
+        for entry in
+            supacloud_runtime_core::cluster_lsn::parse_regional_endpoints(&raw_regional_urls)
+        {
+            if let Ok(pool) = supacloud_runtime_core::pg_pool::build_pg_pool(&entry.endpoint, 2) {
+                if let Some(reg) = entry.region {
+                    regional_pools.insert(reg, pool);
+                } else if snapshots.causal_lsn().replica_replay_lsn().is_none() {
+                    snapshots.causal_lsn().set_replica_pool(Some(pool));
+                }
+            }
+        }
+        if !regional_pools.is_empty() {
+            snapshots
+                .causal_lsn()
+                .set_regional_replica_pools(regional_pools);
+        }
+    }
     let storage_cfg = storage_plane::StorageDataPlaneConfig::from_env();
     // Default storage_upstream_url to empty so data-gateway executes its native
     // multi-tenant storage_engine directly instead of looping back to control-bff (:9090).

@@ -12,11 +12,13 @@
   import {
     drainPlatformClusterNode,
     evaluateClockSkewTone,
+    evaluateRegionalReplicaTone,
     evaluateReplicaLagTone,
     formatClusterBytes,
     loadPlatformClusterTopology,
     triggerPlatformClusterGc,
     type PlatformClusterTopology,
+    type RegionalReadReplicaSummary,
   } from "$lib/platform-cluster";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
@@ -102,6 +104,23 @@
 
   function leaseRowKey(nodeId: string, tenantId: string): string {
     return `${nodeId}:${tenantId}`;
+  }
+
+  function regionalReplicaBadgeClass(rep: RegionalReadReplicaSummary): string {
+    const tone = evaluateRegionalReplicaTone(rep);
+    if (tone === "positive") {
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    }
+    if (tone === "warning") {
+      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    }
+    return "border-destructive/30 bg-destructive/10 text-destructive";
+  }
+
+  function formatRegionalReplicaLag(rep: RegionalReadReplicaSummary): string {
+    if (!rep.reachable) return $t("PlatformMonitoring.cluster_replica_unreachable");
+    if (rep.lagBytes !== null) return formatClusterBytes(rep.lagBytes);
+    return rep.replayLsn ?? "0 B";
   }
 
   async function handleDrainLease(nodeId: string, tenantId?: string) {
@@ -266,7 +285,14 @@
               ? `${clusterTopology.localNode.activePeers}`
               : `${clusterTopology.nodes.filter((n) => n.healthy).length}`}
             detail={clusterTopology.localNode
-              ? `${clusterTopology.localNode.nodeId} (${clusterTopology.localNode.role})`
+              ? clusterTopology.localNode.region
+                ? $t("PlatformMonitoring.cluster_same_region_peers", {
+                    values: {
+                      region: clusterTopology.localNode.region,
+                      count: clusterTopology.localNode.sameRegionPeers,
+                    },
+                  })
+                : `${clusterTopology.localNode.nodeId} (${clusterTopology.localNode.role})`
               : "—"}
             trendTone={clusterTopology.localNode && clusterTopology.localNode.authFailures > 0 ? "negative" : "positive"}
           />
@@ -298,6 +324,25 @@
         {#if clusterTopology.mode === "standalone"}
           <FeedbackNotice tone="info" message={$t("PlatformMonitoring.cluster_standalone_notice")} />
         {:else}
+          {#if clusterTopology.regionalReplicas.length > 0}
+            <div class="space-y-2 rounded-lg border bg-card p-3">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_regional_replicas_heading")}
+              </h3>
+              <div class="flex flex-wrap items-center gap-2">
+                {#each clusterTopology.regionalReplicas as rep (rep.region)}
+                  <div class={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-mono ${regionalReplicaBadgeClass(rep)}`}>
+                    <span class="font-semibold">{rep.region}</span>
+                    <span>{formatRegionalReplicaLag(rep)}</span>
+                    {#if rep.replayLsn}
+                      <span class="opacity-75">({rep.replayLsn})</span>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div class="space-y-2 rounded-lg border bg-card p-3">
               <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
@@ -312,6 +357,7 @@
                       <tr>
                         <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_node")}</th>
                         <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_role")}</th>
+                        <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_region")}</th>
                         <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_addr")}</th>
                         <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_generation")}</th>
                         <th class="py-1.5 pr-2 font-medium">{$t("PlatformMonitoring.cluster_col_heartbeat")}</th>
@@ -323,6 +369,11 @@
                         <tr>
                           <td class="py-1.5 pr-2 font-mono">{node.nodeId}</td>
                           <td class="py-1.5 pr-2">{node.role}</td>
+                          <td class="py-1.5 pr-2 font-mono">
+                            <span class="rounded bg-muted px-1.5 py-0.5 text-xs">
+                              {node.region ?? $t("PlatformMonitoring.cluster_region_unlabelled")}
+                            </span>
+                          </td>
                           <td class="py-1.5 pr-2 font-mono text-muted-foreground">{node.meshAddr}</td>
                           <td class="py-1.5 pr-2 font-mono">#{node.generation}</td>
                           <td class="py-1.5 pr-2 font-mono">{Math.round(node.ageMs / 100) / 10}s</td>
