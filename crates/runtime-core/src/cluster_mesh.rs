@@ -101,6 +101,9 @@ pub enum MeshChannel {
     PgredisInvalidate,
     SnapshotGeneration,
     ArtifactWake,
+    TaskWake,
+    TaskCancel,
+    PgmqWake,
     GatewayReload,
     Custom(String),
 }
@@ -445,6 +448,7 @@ type PeerDisconnectListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone)]
 struct PeerWriterHandle {
+    role: Option<String>,
     mesh_addr: String,
     region: Option<String>,
     tx: mpsc::Sender<Bytes>,
@@ -610,6 +614,49 @@ impl PeerMeshNode {
             *counts.entry(key).or_insert(0) += 1;
         }
         counts
+    }
+
+    /// Returns the sorted list of normalized region tags that currently have at least one
+    /// live daemon matching `target_role` (including this node itself when `self.role == target_role`).
+    pub fn active_regions_for_role(&self, target_role: &str) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        if self.role == target_role {
+            if let Some(ref reg) = self.region {
+                set.insert(reg.clone());
+            }
+        }
+        for entry in self.peers.iter() {
+            let h = entry.value();
+            if h.tx.is_closed() {
+                continue;
+            }
+            if h.role.as_deref() == Some(target_role) {
+                if let Some(ref reg) = h.region {
+                    set.insert(reg.clone());
+                }
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    /// Returns `true` if either this node or at least one connected peer has `role == target_role`
+    /// in `target_region`.
+    pub fn has_role_in_region(&self, target_role: &str, target_region: &str) -> bool {
+        let Some(norm) = normalize_region_tag(target_region) else {
+            return false;
+        };
+        if self.role == target_role && self.region.as_deref() == Some(norm.as_str()) {
+            return true;
+        }
+        if self.peer_count() == 0 {
+            return false;
+        }
+        self.peers.iter().any(|entry| {
+            let h = entry.value();
+            !h.tx.is_closed()
+                && h.role.as_deref() == Some(target_role)
+                && h.region.as_deref() == Some(norm.as_str())
+        })
     }
 
     /// Returns `true` when zero remote peers are attached, allowing callers to
@@ -792,6 +839,44 @@ impl PeerMeshNode {
         self.deliver_frame_filtered(&frame, |_, _| true)
     }
 
+    /// Role-scoped topology-affinity broadcast: delivers to peers whose `role` matches `target_role`
+    /// (or is unknown `None`) in `preferred_region` first, seamlessly falling back to matching-role
+    /// peers in other regions when zero same-region role peers exist.
+    pub fn broadcast_to_role_prefer_region(
+        &self,
+        target_role: &str,
+        preferred_region: Option<&str>,
+        channel: MeshChannel,
+        tenant_id: Option<&str>,
+        topic: &str,
+        payload: impl Into<Bytes>,
+    ) -> usize {
+        if self.active_peer_count.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let target_reg = preferred_region
+            .and_then(normalize_region_tag)
+            .or_else(|| self.region.clone());
+        let Some(frame) = self.encode_outbound_frame(channel, tenant_id, topic, payload.into())
+        else {
+            return 0;
+        };
+        let role_matches =
+            |h: &PeerWriterHandle| -> bool { h.role.as_deref().is_none_or(|r| r == target_role) };
+        if let Some(ref reg) = target_reg {
+            let local_delivered = self.deliver_frame_filtered(&frame, |_, handle| {
+                role_matches(handle) && handle.region.as_deref() == Some(reg.as_str())
+            });
+            if local_delivered > 0 {
+                return local_delivered;
+            }
+            return self.deliver_frame_filtered(&frame, |_, handle| {
+                role_matches(handle) && handle.region.as_deref() != Some(reg.as_str())
+            });
+        }
+        self.deliver_frame_filtered(&frame, |_, handle| role_matches(handle))
+    }
+
     fn remove_peer_if_generation(&self, peer_id: &str, expected_gen: u64) {
         if self
             .peers
@@ -830,13 +915,27 @@ impl PeerMeshNode {
     ) where
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        self.attach_outbound_writer_with_region(peer_id, mesh_addr, None, writer);
+        self.attach_outbound_writer_with_topology(peer_id, None, mesh_addr, None, writer);
     }
 
     /// Attaches an outbound `AsyncWrite` stream to `peer_id` (`mesh_addr`) with optional `region`.
     pub fn attach_outbound_writer_with_region<W>(
         self: &Arc<Self>,
         peer_id: impl Into<String>,
+        mesh_addr: impl Into<String>,
+        region: Option<&str>,
+        writer: W,
+    ) where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        self.attach_outbound_writer_with_topology(peer_id, None, mesh_addr, region, writer);
+    }
+
+    /// Attaches an outbound `AsyncWrite` stream to `peer_id` with full `role` and `region` topology metadata.
+    pub fn attach_outbound_writer_with_topology<W>(
+        self: &Arc<Self>,
+        peer_id: impl Into<String>,
+        role: Option<&str>,
         mesh_addr: impl Into<String>,
         region: Option<&str>,
         mut writer: W,
@@ -848,12 +947,17 @@ impl PeerMeshNode {
             return;
         }
         let mesh_addr = mesh_addr.into();
+        let norm_role = role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         let norm_region = region.and_then(normalize_region_tag);
         let (tx, mut rx) = mpsc::channel::<Bytes>(self.outbox_capacity);
         let gen = self.next_conn_gen.fetch_add(1, Ordering::Relaxed);
         self.peers.insert(
             peer_id.clone(),
             PeerWriterHandle {
+                role: norm_role,
                 mesh_addr,
                 region: norm_region,
                 tx,
@@ -913,20 +1017,22 @@ impl PeerMeshNode {
     }
 
     /// Connects two [`PeerMeshNode`]s in-process using `tokio::io::duplex` streams,
-    /// propagating each peer's `region` label and exercising the exact production
+    /// propagating each peer's `role` and `region` labels and exercising the exact production
     /// binary framing & HMAC-SHA256 wire protocol without opening OS TCP ports.
     pub fn connect_duplex_pair(node_a: &Arc<Self>, node_b: &Arc<Self>) {
         let (ab_write, ab_read) = tokio::io::duplex(256 * 1024);
         let (ba_write, ba_read) = tokio::io::duplex(256 * 1024);
-        node_a.attach_outbound_writer_with_region(
+        node_a.attach_outbound_writer_with_topology(
             node_b.node_id().to_owned(),
+            Some(node_b.role()),
             node_b.advertise_addr().to_owned(),
             node_b.region(),
             ab_write,
         );
         node_b.spawn_inbound_reader(ab_read);
-        node_b.attach_outbound_writer_with_region(
+        node_b.attach_outbound_writer_with_topology(
             node_a.node_id().to_owned(),
+            Some(node_a.role()),
             node_a.advertise_addr().to_owned(),
             node_a.region(),
             ba_write,
@@ -954,7 +1060,7 @@ impl PeerMeshNode {
     }
 
     /// Reconciles active outbound TCP streams with the latest PG-discovered peers:
-    /// evicts peers absent from discovery, refreshes changed `region` tags in-place,
+    /// evicts peers absent from discovery, refreshes changed `role`/`region` tags in-place,
     /// and dials newly discovered or changed endpoints.
     pub async fn reconcile_discovered_peers(self: &Arc<Self>, discovered: &[ClusterNodeRecord]) {
         let live_ids: HashSet<&str> = discovered.iter().map(|r| r.node_id.as_str()).collect();
@@ -973,9 +1079,15 @@ impl PeerMeshNode {
             if peer.node_id == self.node_id || peer.mesh_addr.is_empty() {
                 continue;
             }
+            let norm_role = Some(peer.role.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             let norm_region = peer.region.as_deref().and_then(normalize_region_tag);
             if let Some(mut existing) = self.peers.get_mut(&peer.node_id) {
                 if existing.mesh_addr == peer.mesh_addr && !existing.tx.is_closed() {
+                    if existing.role != norm_role {
+                        existing.role = norm_role;
+                    }
                     if existing.region != norm_region {
                         existing.region = norm_region;
                     }
@@ -987,8 +1099,9 @@ impl PeerMeshNode {
                     .await
             {
                 let _ = stream.set_nodelay(true);
-                self.attach_outbound_writer_with_region(
+                self.attach_outbound_writer_with_topology(
                     peer.node_id.clone(),
+                    norm_role.as_deref(),
                     peer.mesh_addr.clone(),
                     norm_region.as_deref(),
                     stream,
@@ -1237,5 +1350,103 @@ mod tests {
             .expect("frankfurt timeout")
             .expect("frankfurt msg");
         assert_eq!(fra_msg.payload, Bytes::from_static(b"drain-fallback"));
+    }
+
+    #[tokio::test]
+    async fn role_scoped_regional_task_wake_skips_non_worker_peers_and_tracks_active_worker_regions(
+    ) {
+        let secret = b"wave15-role-region-hmac-key-32b!";
+        let gw_sg = PeerMeshNode::new_with_region(
+            "gw-sg-1",
+            "data-gateway",
+            "10.10.0.1:9441",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let rt_sg = PeerMeshNode::new_with_region(
+            "rt-sg-1",
+            "realtime-gateway",
+            "10.10.0.2:9442",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let wk_sg = PeerMeshNode::new_with_region(
+            "wk-sg-1",
+            "worker-supervisor",
+            "10.10.0.3:9443",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let wk_eu = PeerMeshNode::new_with_region(
+            "wk-eu-1",
+            "worker-supervisor",
+            "10.20.0.3:9443",
+            Some("eu-central-1"),
+            secret,
+        );
+
+        PeerMeshNode::connect_duplex_pair(&gw_sg, &rt_sg);
+        PeerMeshNode::connect_duplex_pair(&gw_sg, &wk_sg);
+        PeerMeshNode::connect_duplex_pair(&gw_sg, &wk_eu);
+
+        assert_eq!(
+            gw_sg.active_regions_for_role("worker-supervisor"),
+            vec!["ap-southeast-1".to_owned(), "eu-central-1".to_owned()]
+        );
+        assert!(gw_sg.has_role_in_region("worker-supervisor", "ap-southeast-1"));
+        assert!(!gw_sg.has_role_in_region("worker-supervisor", "us-east-1"));
+
+        let mut rx_rt_sg = rt_sg.subscribe();
+        let mut rx_wk_sg = wk_sg.subscribe();
+        let mut rx_wk_eu = wk_eu.subscribe();
+
+        // Wake strictly same-region worker-supervisor (skips rt_sg and wk_eu)
+        let delivered = gw_sg.broadcast_to_role_prefer_region(
+            "worker-supervisor",
+            Some("ap-southeast-1"),
+            MeshChannel::TaskWake,
+            Some("proj_sg"),
+            "task:1",
+            Bytes::from_static(b"{\"task_id\":\"1\"}"),
+        );
+        assert_eq!(delivered, 1);
+        let wk_msg = tokio::time::timeout(Duration::from_secs(1), rx_wk_sg.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wk_msg.channel, MeshChannel::TaskWake);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), rx_rt_sg.recv())
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), rx_wk_eu.recv())
+                .await
+                .is_err()
+        );
+
+        // Evict wk_sg: even though rt_sg is still in ap-southeast-1, worker-supervisor coverage
+        // in ap-southeast-1 drops to false and TaskWake falls back directly to wk_eu!
+        assert!(gw_sg.evict_peer("wk-sg-1"));
+        assert!(!gw_sg.has_role_in_region("worker-supervisor", "ap-southeast-1"));
+        assert_eq!(
+            gw_sg.active_regions_for_role("worker-supervisor"),
+            vec!["eu-central-1".to_owned()]
+        );
+        let fallback = gw_sg.broadcast_to_role_prefer_region(
+            "worker-supervisor",
+            Some("ap-southeast-1"),
+            MeshChannel::TaskWake,
+            Some("proj_sg"),
+            "task:2",
+            Bytes::from_static(b"{\"task_id\":\"2\"}"),
+        );
+        assert_eq!(fallback, 1);
+        let eu_msg = tokio::time::timeout(Duration::from_secs(1), rx_wk_eu.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(eu_msg.topic, "task:2");
     }
 }

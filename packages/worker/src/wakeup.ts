@@ -16,8 +16,28 @@ export interface PgmqWakeupTransport {
 
 export interface NativePgmqWakeupOptions {
   readonly projectRef: string;
+  /** Optional default region tag (`ap-southeast-1`, `eu-central-1`, ...) for mesh wakeup affinity. */
+  readonly preferredRegion?: string;
   /** When true (default), transport-level supervisor errors do not fail PG `pg_notify`. */
   readonly bestEffortSupervisor?: boolean;
+}
+
+/**
+ * Computes a deterministic region-isolated PGMQ physical queue identifier for strict
+ * data-residency workloads without altering upstream `pgmq.q_*` table schemas.
+ * When `region` is unset or `'local'`, returns the validated `baseQueueName` unchanged.
+ */
+export function regionalPgmqQueueName(baseQueueName: string, region?: string | null): string {
+  const base = validateQueueName(baseQueueName);
+  const trimmed = region?.trim().toLowerCase() ?? "";
+  if (!trimmed || trimmed === "local") {
+    return base;
+  }
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(trimmed)) {
+    throw new Error("WORKER_REGION_INVALID");
+  }
+  const suffix = trimmed.replace(/-/g, "_");
+  return validateQueueName(`${base}__r_${suffix}`);
 }
 
 export function pgmqWakeupChannel(queueName: string): string {
@@ -48,7 +68,7 @@ export function createPgmqWakeup(transport: PgmqWakeupTransport, queueName: stri
 
 /**
  * Dual-path PGMQ wakeup coordinator: emits PostgreSQL `pg_notify` and simultaneously
- * registers coalesced immediate-rewake signals in `supacloud-worker-supervisor`.
+ * registers coalesced immediate-rewake + same-region `PeerMeshNode` signals in `supacloud-worker-supervisor`.
  */
 export function createNativePgmqWakeup(
   transport: PgmqWakeupTransport,
@@ -58,6 +78,7 @@ export function createNativePgmqWakeup(
 ) {
   const base = createPgmqWakeup(transport, queueName);
   const bestEffort = options.bestEffortSupervisor !== false;
+  const defaultRegion = options.preferredRegion?.trim().toLowerCase() || undefined;
 
   return {
     channel: base.channel,
@@ -68,14 +89,19 @@ export function createNativePgmqWakeup(
       }
       return resolved.channel;
     },
-    async signal(jobKey?: string): Promise<NativeWakeupSignalResponse | null> {
+    async signal(
+      jobKey?: string,
+      preferredRegion?: string,
+    ): Promise<NativeWakeupSignalResponse | null> {
       const validatedKey = jobKey === undefined ? undefined : validateJobKey(jobKey);
+      const effectiveRegion = preferredRegion?.trim().toLowerCase() || defaultRegion;
       await base.signal(validatedKey);
       try {
         return await signalNativeWakeup(supervisor, {
           projectRef: options.projectRef,
           queueName,
           ...(validatedKey !== undefined ? { jobKey: validatedKey } : {}),
+          ...(effectiveRegion !== undefined ? { preferredRegion: effectiveRegion } : {}),
         });
       } catch (err) {
         if (!bestEffort) {

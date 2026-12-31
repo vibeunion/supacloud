@@ -185,17 +185,48 @@ impl AsyncSchedulerRuntime {
         if let Ok(mut tx_client) = self.control_db.get().await {
             if let Ok(tx) = tx_client.transaction().await {
                 let lease_until = ms_to_system_time(now_ms + 60_000);
+                let local_region = self.local_region();
+                let active_regions = self.active_worker_regions();
+                let grace_ms =
+                    i64::try_from(self.cfg.cron_region_affinity_grace_ms).unwrap_or(5_000);
                 let due_rows = tx
                     .query(
                         "WITH candidates AS (
-                           SELECT project_ref, schedule_id
-                           FROM public.scheduled_jobs
-                           WHERE enabled
-                             AND next_run_at <= $1
-                             AND (claim_lease_until IS NULL OR claim_lease_until <= $1)
-                           ORDER BY next_run_at ASC
+                           SELECT sj.project_ref, sj.schedule_id
+                           FROM public.scheduled_jobs sj
+                           LEFT JOIN public.projects p ON p.ref = sj.project_ref
+                           CROSS JOIN LATERAL (
+                             SELECT
+                               NULLIF(NULLIF(LOWER(BTRIM(COALESCE(p.region, ''))), ''), 'local') AS pref_region,
+                               LOWER(BTRIM(COALESCE(
+                                 p.config->'background_tasks'->>'region_pinning',
+                                 'soft'
+                               ))) AS pinning_mode
+                           ) eff
+                           WHERE sj.enabled
+                             AND sj.next_run_at <= $1
+                             AND (sj.claim_lease_until IS NULL OR sj.claim_lease_until <= $1)
+                             AND (
+                               eff.pref_region IS NULL
+                               OR ($4::text IS NOT NULL AND eff.pref_region = $4::text)
+                               OR (
+                                 eff.pinning_mode <> 'strict'
+                                 AND (
+                                   $4::text IS NULL
+                                   OR NOT (eff.pref_region = ANY($5::text[]))
+                                   OR sj.next_run_at <= $1 - ($6::bigint * INTERVAL '1 millisecond')
+                                 )
+                               )
+                             )
+                           ORDER BY
+                             CASE
+                               WHEN $4::text IS NOT NULL AND eff.pref_region = $4::text THEN 0
+                               WHEN eff.pref_region IS NULL THEN 1
+                               ELSE 2
+                             END ASC,
+                             sj.next_run_at ASC
                            LIMIT 100
-                           FOR UPDATE SKIP LOCKED
+                           FOR UPDATE OF sj SKIP LOCKED
                          )
                          UPDATE public.scheduled_jobs j
                          SET claim_lease_until = $2,
@@ -211,7 +242,14 @@ impl AsyncSchedulerRuntime {
                                    COALESCE(j.misfire_grace_seconds, 300),
                                    COALESCE(j.max_catch_up, 1),
                                    j.slug, j.next_run_at",
-                        &[&now_ts, &lease_until, &self.cfg.worker_id],
+                        &[
+                            &now_ts,
+                            &lease_until,
+                            &self.cfg.worker_id,
+                            &local_region,
+                            &active_regions,
+                            &grace_ms,
+                        ],
                     )
                     .await
                     .unwrap_or_default();

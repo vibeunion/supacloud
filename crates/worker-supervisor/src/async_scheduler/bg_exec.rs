@@ -108,40 +108,86 @@ impl AsyncSchedulerRuntime {
         .await
         .map_err(|e| e.to_string())?;
 
-        tx.execute(
-            "INSERT INTO public.project_task_attempts (
-               task_id, project_ref, attempt_no, status, started_at, completed_at,
-               duration_ms, error, response_status, logs
-             )
-             VALUES (
-               $1, $2, $3, $4,
-               clock_timestamp() - ($5::int * INTERVAL '1 millisecond'),
-               clock_timestamp(),
-               $5, $6, $7, $8::text::jsonb
-             )
-             ON CONFLICT (task_id, attempt_no) DO UPDATE SET
-               status = EXCLUDED.status,
-               completed_at = EXCLUDED.completed_at,
-               duration_ms = EXCLUDED.duration_ms,
-               error = EXCLUDED.error,
-               response_status = EXCLUDED.response_status,
-               logs = EXCLUDED.logs,
-               updated_at = clock_timestamp()
-             WHERE project_task_attempts.project_ref = EXCLUDED.project_ref
-               AND project_task_attempts.status = 'running'",
-            &[
-                &task.id,
-                &task.project_ref,
-                &task.attempt,
-                &final_status,
-                &duration_ms,
-                &final_error,
-                &response_status,
-                &logs_json,
-            ],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let local_reg = self.local_region();
+        let attempt_res = tx
+            .execute(
+                "INSERT INTO public.project_task_attempts (
+                   task_id, project_ref, attempt_no, status, worker_id, executed_region, started_at, completed_at,
+                   duration_ms, error, response_status, logs
+                 )
+                 VALUES (
+                   $1, $2, $3, $4, $9, $10,
+                   clock_timestamp() - ($5::int * INTERVAL '1 millisecond'),
+                   clock_timestamp(),
+                   $5, $6, $7, $8::text::jsonb
+                 )
+                 ON CONFLICT (task_id, attempt_no) DO UPDATE SET
+                   status = EXCLUDED.status,
+                   worker_id = COALESCE(project_task_attempts.worker_id, EXCLUDED.worker_id),
+                   executed_region = COALESCE(project_task_attempts.executed_region, EXCLUDED.executed_region),
+                   completed_at = EXCLUDED.completed_at,
+                   duration_ms = EXCLUDED.duration_ms,
+                   error = EXCLUDED.error,
+                   response_status = EXCLUDED.response_status,
+                   logs = EXCLUDED.logs,
+                   updated_at = clock_timestamp()
+                 WHERE project_task_attempts.project_ref = EXCLUDED.project_ref
+                   AND project_task_attempts.status = 'running'",
+                &[
+                    &task.id,
+                    &task.project_ref,
+                    &task.attempt,
+                    &final_status,
+                    &duration_ms,
+                    &final_error,
+                    &response_status,
+                    &logs_json,
+                    &self.cfg.worker_id,
+                    &local_reg,
+                ],
+            )
+            .await;
+        if let Err(e) = attempt_res {
+            let msg = e.to_string();
+            if msg.contains("executed_region") || msg.contains("worker_id") {
+                tx.execute(
+                    "INSERT INTO public.project_task_attempts (
+                       task_id, project_ref, attempt_no, status, started_at, completed_at,
+                       duration_ms, error, response_status, logs
+                     )
+                     VALUES (
+                       $1, $2, $3, $4,
+                       clock_timestamp() - ($5::int * INTERVAL '1 millisecond'),
+                       clock_timestamp(),
+                       $5, $6, $7, $8::text::jsonb
+                     )
+                     ON CONFLICT (task_id, attempt_no) DO UPDATE SET
+                       status = EXCLUDED.status,
+                       completed_at = EXCLUDED.completed_at,
+                       duration_ms = EXCLUDED.duration_ms,
+                       error = EXCLUDED.error,
+                       response_status = EXCLUDED.response_status,
+                       logs = EXCLUDED.logs,
+                       updated_at = clock_timestamp()
+                     WHERE project_task_attempts.project_ref = EXCLUDED.project_ref
+                       AND project_task_attempts.status = 'running'",
+                    &[
+                        &task.id,
+                        &task.project_ref,
+                        &task.attempt,
+                        &final_status,
+                        &duration_ms,
+                        &final_error,
+                        &response_status,
+                        &logs_json,
+                    ],
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            } else {
+                return Err(msg);
+            }
+        }
 
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(Some(final_status.to_owned()))
@@ -441,6 +487,20 @@ impl AsyncSchedulerRuntime {
         if slug.is_empty() {
             return Err((false, Some(400), "Missing function_slug".to_owned()));
         }
+        let maybe_cs = self.cluster_sync.read().clone();
+        if let Some(cs) = maybe_cs {
+            if let Err(err) = cs
+                .ensure_function_materialized(&task.project_ref, slug)
+                .await
+            {
+                warn!(
+                    project_ref = %task.project_ref,
+                    slug = %slug,
+                    %err,
+                    "background task cluster CAS lazy materialization warning"
+                );
+            }
+        }
         let (_permit, _) = self
             .pool
             .admit_execution(&task.project_ref, 2)
@@ -520,7 +580,14 @@ impl AsyncSchedulerRuntime {
             )
             .header("x-supacloud-signature-version", "v1")
             .header("x-supacloud-signature-timestamp", &timestamp_iso)
-            .header("x-supacloud-signature", sig);
+            .header("x-supacloud-signature", sig)
+            .header("x-supacloud-task-locality", task.claim_locality.as_str());
+        if let Some(local_reg) = self.local_region() {
+            req = req.header("x-supacloud-worker-region", local_reg);
+        }
+        if let Some(ref pref_reg) = task.preferred_region {
+            req = req.header("x-supacloud-preferred-region", pref_reg.as_str());
+        }
 
         if let Some(auth) = auth_obj {
             if let Some(uid) = auth.get("invoker_user_id").and_then(Value::as_str) {

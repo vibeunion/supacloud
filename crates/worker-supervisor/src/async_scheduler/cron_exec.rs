@@ -22,15 +22,47 @@ impl AsyncSchedulerRuntime {
     ) -> Option<(Uuid, String, Uuid, String, i32, i32)> {
         let mut tx_client = self.control_db.get().await.ok()?;
         let tx = tx_client.transaction().await.ok()?;
+        let local_region = self.local_region();
+        let active_regions = self.active_worker_regions();
+        let grace_ms = i64::try_from(self.cfg.cron_region_affinity_grace_ms).unwrap_or(5_000);
         let cand = tx
             .query_opt(
-                "SELECT id FROM public.scheduled_function_runs
-                 WHERE status IN ('pending', 'retry_scheduled')
-                   AND next_attempt_at <= NOW()
-                 ORDER BY next_attempt_at ASC, created_at ASC
+                "SELECT r.id
+                 FROM public.scheduled_function_runs r
+                 LEFT JOIN public.projects p ON p.ref = r.project_ref
+                 CROSS JOIN LATERAL (
+                   SELECT
+                     NULLIF(NULLIF(LOWER(BTRIM(COALESCE(p.region, ''))), ''), 'local') AS pref_region,
+                     LOWER(BTRIM(COALESCE(
+                       p.config->'background_tasks'->>'region_pinning',
+                       'soft'
+                     ))) AS pinning_mode
+                 ) eff
+                 WHERE r.status IN ('pending', 'retry_scheduled')
+                   AND r.next_attempt_at <= NOW()
+                   AND (
+                     eff.pref_region IS NULL
+                     OR ($1::text IS NOT NULL AND eff.pref_region = $1::text)
+                     OR (
+                       eff.pinning_mode <> 'strict'
+                       AND (
+                         $1::text IS NULL
+                         OR NOT (eff.pref_region = ANY($2::text[]))
+                         OR r.next_attempt_at <= NOW() - ($3::bigint * INTERVAL '1 millisecond')
+                       )
+                     )
+                   )
+                 ORDER BY
+                   CASE
+                     WHEN $1::text IS NOT NULL AND eff.pref_region = $1::text THEN 0
+                     WHEN eff.pref_region IS NULL THEN 1
+                     ELSE 2
+                   END ASC,
+                   r.next_attempt_at ASC,
+                   r.created_at ASC
                  LIMIT 1
-                 FOR UPDATE SKIP LOCKED",
-                &[],
+                 FOR UPDATE OF r SKIP LOCKED",
+                &[&local_region, &active_regions, &grace_ms],
             )
             .await
             .ok()??;
@@ -246,6 +278,9 @@ impl AsyncSchedulerRuntime {
                 .header("authorization", format!("Bearer {service_role_key}"));
         }
         req = req.header("x-supacloud-project-ref", &project_ref);
+        if let Some(local_reg) = self.local_region() {
+            req = req.header("x-supacloud-worker-region", local_reg);
+        }
 
         if req_method == reqwest::Method::POST {
             if let Some(body_val) = sched.get("body").filter(|b| !b.is_null()) {

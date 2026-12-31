@@ -14,6 +14,7 @@
     evaluateClockSkewTone,
     evaluateRegionalReplicaTone,
     evaluateReplicaLagTone,
+    evaluateTaskAffinityTone,
     formatClusterBytes,
     loadPlatformClusterTopology,
     triggerPlatformClusterGc,
@@ -342,6 +343,62 @@
               </div>
             </div>
           {/if}
+
+          <div class="space-y-2 rounded-lg border bg-card p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_task_affinity_heading")}
+              </h3>
+              <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <span class="rounded-md border bg-muted/40 px-2 py-0.5">
+                  {$t("PlatformMonitoring.cluster_task_affinity_queue", {
+                    values: {
+                      pending: clusterTopology.taskAffinity.pendingTasks,
+                      running: clusterTopology.taskAffinity.runningTasks,
+                    },
+                  })}
+                </span>
+                <span class="rounded-md border bg-muted/40 px-2 py-0.5">
+                  {$t("PlatformMonitoring.cluster_task_affinity_24h", {
+                    values: {
+                      same: clusterTopology.taskAffinity.completedSameRegion24h,
+                      cross: clusterTopology.taskAffinity.completedCrossRegion24h,
+                    },
+                  })}
+                </span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <span class="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
+                {$t("PlatformMonitoring.cluster_task_worker_regions", {
+                  values: {
+                    regions:
+                      clusterTopology.taskAffinity.workerRegions.length > 0
+                        ? clusterTopology.taskAffinity.workerRegions.join(", ")
+                        : $t("PlatformMonitoring.cluster_region_unlabelled"),
+                  },
+                })}
+              </span>
+              {#each Object.entries(clusterTopology.taskAffinity.regionalPendingByRegion) as [reg, cnt] (reg)}
+                <span class="rounded-md border bg-muted px-2 py-1">
+                  {reg}: {cnt}
+                </span>
+              {/each}
+              {#if clusterTopology.taskAffinity.unservedStrictRegions.length > 0}
+                <span
+                  class={evaluateTaskAffinityTone(clusterTopology.taskAffinity) === "negative"
+                    ? "rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-700 dark:text-rose-300"
+                    : "rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300"}
+                >
+                  {$t("PlatformMonitoring.cluster_task_strict_unserved", {
+                    values: {
+                      regions: clusterTopology.taskAffinity.unservedStrictRegions.join(", "),
+                    },
+                  })}
+                </span>
+              {/if}
+            </div>
+          </div>
 
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div class="space-y-2 rounded-lg border bg-card p-3">

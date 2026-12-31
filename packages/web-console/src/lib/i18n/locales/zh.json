@@ -2626,7 +2626,12 @@
     "cluster_col_region": "地域",
     "cluster_region_unlabelled": "默认未标记",
     "cluster_same_region_peers": "{region} · 同域 {count} 节点",
-    "cluster_regional_replicas_heading": "跨地域只读副本因果 LSN 水位"
+    "cluster_regional_replicas_heading": "跨地域只读副本因果 LSN 水位",
+    "cluster_task_affinity_heading": "后台任务与 PGMQ Worker 跨地域亲和调度",
+    "cluster_task_affinity_queue": "排队 {pending} · 执行中 {running}",
+    "cluster_task_affinity_24h": "24h 同域执行 {same} · 跨域兜底 {cross}",
+    "cluster_task_worker_regions": "活跃 Worker 地域：{regions}",
+    "cluster_task_strict_unserved": "严格驻留缺口：{regions}"
   },
   "PlatformOperations": {
     "reload_configuration": "重载配置",

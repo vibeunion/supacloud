@@ -176,6 +176,72 @@ pub fn evaluate_regional_replica_lag_report(
     }
 }
 
+/// Evaluates whether projects configured with strict regional background-task residency
+/// (`background_tasks.region_pinning = 'strict'`) have at least one live `worker-supervisor`
+/// node registered in `active_worker_regions`.
+pub fn evaluate_strict_regional_worker_coverage(
+    strict_regions_pending: &[(String, i64)],
+    active_worker_regions: &[String],
+) -> HealthReport {
+    use std::collections::{BTreeMap, BTreeSet};
+    use supacloud_runtime_core::cluster_mesh::normalize_region_tag;
+
+    let live_set: BTreeSet<String> = active_worker_regions
+        .iter()
+        .filter_map(|r| normalize_region_tag(r))
+        .filter(|r| r != "local")
+        .collect();
+    let mut unserved: BTreeMap<String, i64> = BTreeMap::new();
+    for (raw_reg, pending) in strict_regions_pending {
+        let Some(reg) = normalize_region_tag(raw_reg).filter(|r| r != "local") else {
+            continue;
+        };
+        if !live_set.contains(&reg) {
+            *unserved.entry(reg).or_insert(0) += (*pending).max(0);
+        }
+    }
+
+    if unserved.is_empty() {
+        let regions_label = if live_set.is_empty() {
+            "unlabeled/local".to_owned()
+        } else {
+            live_set.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        return HealthReport {
+            component: "Regional Worker Affinity".to_owned(),
+            status: "OK".to_owned(),
+            message: format!(
+                "All strict regional pinning targets covered (active worker regions: {regions_label})"
+            ),
+            recommendation: None,
+        };
+    }
+
+    let stranded_total: i64 = unserved.values().copied().sum();
+    let summary = unserved
+        .iter()
+        .map(|(reg, cnt)| format!("{reg} ({cnt} pending)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    HealthReport {
+        component: "Regional Worker Affinity".to_owned(),
+        status: if stranded_total > 0 { "ERROR" } else { "WARN" }.to_owned(),
+        message: if stranded_total > 0 {
+            format!(
+                "Strict regional background tasks stranded with zero live worker-supervisor nodes: {summary}"
+            )
+        } else {
+            format!(
+                "Strict regional pinning configured without active worker-supervisor coverage: {summary}"
+            )
+        },
+        recommendation: Some(
+            "Deploy at least one supacloud-worker-supervisor node with SUPACLOUD_CLUSTER_REGION matching each strict residency region, or switch background_tasks.region_pinning to 'soft'."
+                .to_owned(),
+        ),
+    }
+}
+
 fn resolve_primary_cluster_dsn() -> String {
     std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
         .ok()
@@ -441,6 +507,77 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         }
     }
 
+    // Wave 15: Verify strict regional background-task residency coverage across live worker-supervisor nodes
+    let has_nodes_region_and_projects = primary
+        .query_one(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'supacloud_cluster_nodes' AND column_name = 'region'
+             ) AND to_regclass('public.projects') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false);
+    if has_nodes_region_and_projects {
+        let worker_regions: Vec<String> = primary
+            .query(
+                "SELECT DISTINCT LOWER(BTRIM(region))
+                 FROM public.supacloud_cluster_nodes
+                 WHERE role = 'worker-supervisor'
+                   AND updated_at_ms >= $1
+                   AND region IS NOT NULL
+                   AND BTRIM(region) <> ''",
+                &[&active_cutoff],
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect();
+
+        let has_tasks_pref_region = primary
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'project_tasks' AND column_name = 'preferred_region'
+                 )",
+                &[],
+            )
+            .await
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        let strict_sql = if has_tasks_pref_region {
+            "SELECT LOWER(BTRIM(p.region)) AS strict_reg,
+                    COALESCE((
+                      SELECT count(*)::bigint FROM public.project_tasks t
+                      WHERE t.project_ref = p.ref
+                        AND t.status IN ('pending', 'retry_scheduled')
+                    ), 0)::bigint
+             FROM public.projects p
+             WHERE p.region IS NOT NULL
+               AND BTRIM(p.region) <> ''
+               AND LOWER(BTRIM(COALESCE(p.config->'background_tasks'->>'region_pinning', 'soft'))) = 'strict'"
+        } else {
+            "SELECT LOWER(BTRIM(p.region)) AS strict_reg, 0::bigint
+             FROM public.projects p
+             WHERE p.region IS NOT NULL
+               AND BTRIM(p.region) <> ''
+               AND LOWER(BTRIM(COALESCE(p.config->'background_tasks'->>'region_pinning', 'soft'))) = 'strict'"
+        };
+        let strict_rows = primary.query(strict_sql, &[]).await.unwrap_or_default();
+        let strict_pending: Vec<(String, i64)> = strict_rows
+            .into_iter()
+            .map(|r| (r.get::<_, String>(0), r.get::<_, i64>(1)))
+            .collect();
+        if !strict_pending.is_empty() || !worker_regions.is_empty() {
+            out.push(evaluate_strict_regional_worker_coverage(
+                &strict_pending,
+                &worker_regions,
+            ));
+        }
+    }
+
     out
 }
 
@@ -489,5 +626,24 @@ mod tests {
             "Cluster Read Replica (ap-northeast-1)"
         );
         assert_eq!(regional_ok.status, "OK");
+
+        let covered = evaluate_strict_regional_worker_coverage(
+            &[("ap-southeast-1".to_owned(), 4)],
+            &["AP-Southeast-1".to_owned(), "eu-central-1".to_owned()],
+        );
+        assert_eq!(covered.status, "OK");
+
+        let unserved_idle = evaluate_strict_regional_worker_coverage(
+            &[("eu-central-1".to_owned(), 0)],
+            &["ap-southeast-1".to_owned()],
+        );
+        assert_eq!(unserved_idle.status, "WARN");
+
+        let stranded = evaluate_strict_regional_worker_coverage(
+            &[("eu-central-1".to_owned(), 3)],
+            &["ap-southeast-1".to_owned()],
+        );
+        assert_eq!(stranded.status, "ERROR");
+        assert!(stranded.message.contains("eu-central-1 (3 pending)"));
     }
 }

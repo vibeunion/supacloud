@@ -217,11 +217,17 @@ ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS leased_by TEXT;
 ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
 ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
 ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS preferred_region TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS claimed_by TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS claimed_region TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_tasks_idem
   ON public.project_tasks (project_ref, task_type, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_project_tasks_ready
   ON public.project_tasks (project_ref, status, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_project_tasks_region_ready
+  ON public.project_tasks (task_type, preferred_region, next_run_at, created_at)
+  WHERE status IN ('pending', 'retry_scheduled') AND cancel_requested_at IS NULL;
 ALTER TABLE public.project_tasks ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.project_tasks TO service_role;
 

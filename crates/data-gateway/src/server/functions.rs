@@ -263,6 +263,33 @@ pub(super) async fn handle_function_dispatch(
             json!({})
         };
 
+        let preferred_region = if let Some(raw_reg) = headers
+            .get("x-supacloud-preferred-region")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match supacloud_runtime_core::cluster_mesh::normalize_region_tag(raw_reg) {
+                Some(norm) => Some(norm),
+                None => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error_code": "INVALID_PREFERRED_REGION",
+                            "message": "x-supacloud-preferred-region must match [a-z0-9._-] (1..=64 chars)"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            metadata_val
+                .get("preferred_region")
+                .and_then(Value::as_str)
+                .and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag)
+                .or_else(|| state.snapshots.local_region())
+        };
+
         let task_id = Uuid::new_v4().to_string();
         let raw_body_str = String::from_utf8_lossy(&body_bytes).into_owned();
         let mut fwd_headers = serde_json::Map::new();
@@ -388,6 +415,7 @@ pub(super) async fn handle_function_dispatch(
             "correlation_id": correlation_id,
             "business_task_id": business_task_id,
             "invoker_user_id": caller_claims.sub,
+            "preferred_region": preferred_region,
             "metadata": metadata_val,
             "headers": Value::Object(fwd_headers),
             "auth": Value::Object(auth_obj),
@@ -403,6 +431,7 @@ pub(super) async fn handle_function_dispatch(
             path: path_with_query.clone(),
             role: role.as_claim_str().to_owned(),
             enqueued_at_ms: now,
+            preferred_region: preferred_region.clone(),
         };
         match state
             .queue
@@ -425,24 +454,30 @@ pub(super) async fn handle_function_dispatch(
                     },
                     false,
                 );
-                let mut resp = (
-                    StatusCode::ACCEPTED,
-                    Json(json!({
-                        "accepted": true,
-                        "task_id": id,
-                        "request_id": request_id,
-                        "status": "pending",
-                        "project_ref": project_ref,
-                        "function_slug": slug,
-                        "function_version": function_version,
-                        "attempt": 0,
-                        "max_attempts": 3,
-                    })),
-                )
-                    .into_response();
+                let mut body_obj = json!({
+                    "accepted": true,
+                    "task_id": id,
+                    "request_id": request_id,
+                    "status": "pending",
+                    "project_ref": project_ref,
+                    "function_slug": slug,
+                    "function_version": function_version,
+                    "attempt": 0,
+                    "max_attempts": 3,
+                });
+                if let (Some(ref reg), Some(map)) = (&preferred_region, body_obj.as_object_mut()) {
+                    map.insert("preferred_region".to_owned(), Value::String(reg.clone()));
+                }
+                let mut resp = (StatusCode::ACCEPTED, Json(body_obj)).into_response();
                 if let Ok(hv) = HeaderValue::from_str(&id) {
                     resp.headers_mut()
                         .insert(HeaderName::from_static("x-supacloud-task-id"), hv);
+                }
+                if let Some(ref reg) = preferred_region {
+                    if let Ok(hv) = HeaderValue::from_str(reg) {
+                        resp.headers_mut()
+                            .insert(HeaderName::from_static("x-supacloud-preferred-region"), hv);
+                    }
                 }
                 return resp;
             }
@@ -501,6 +536,9 @@ pub(super) async fn handle_function_dispatch(
             if !internal_tok.trim().is_empty() {
                 outbound = outbound.header("x-supacloud-internal-auth", internal_tok.as_str());
             }
+        }
+        if let Some(reg) = state.snapshots.local_region() {
+            outbound = outbound.header("x-supacloud-gateway-region", reg);
         }
     }
     let upstream_res = outbound

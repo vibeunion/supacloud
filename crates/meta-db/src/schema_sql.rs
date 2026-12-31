@@ -195,6 +195,9 @@ CREATE TABLE IF NOT EXISTS project_tasks (
   business_task_id VARCHAR(255),
   invoker_user_id UUID,
   auth_authority_ref VARCHAR(20),
+  preferred_region VARCHAR(64),
+  claimed_by VARCHAR(128),
+  claimed_region VARCHAR(64),
   metadata JSONB DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -207,6 +210,8 @@ CREATE TABLE IF NOT EXISTS project_task_attempts (
   project_ref VARCHAR(20) NOT NULL REFERENCES projects(ref) ON DELETE CASCADE,
   attempt_no INTEGER NOT NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'running',
+  worker_id VARCHAR(128),
+  executed_region VARCHAR(64),
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ,
   duration_ms INTEGER,
@@ -523,7 +528,12 @@ ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS correlation_id VARCHAR(255);
 ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS business_task_id VARCHAR(255);
 ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS invoker_user_id UUID;
 ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS auth_authority_ref VARCHAR(20);
+ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS preferred_region VARCHAR(64);
+ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(128);
+ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS claimed_region VARCHAR(64);
 ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE project_task_attempts ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128);
+ALTER TABLE project_task_attempts ADD COLUMN IF NOT EXISTS executed_region VARCHAR(64);
 UPDATE project_tasks SET next_run_at = COALESCE(next_run_at, created_at, NOW());
 UPDATE project_tasks SET max_attempts = COALESCE(max_attempts, 3);
 UPDATE project_tasks SET attempt = COALESCE(attempt, retries, 0);
@@ -532,6 +542,9 @@ CREATE INDEX IF NOT EXISTS idx_project_tasks_project_created_desc ON project_tas
 CREATE INDEX IF NOT EXISTS idx_project_tasks_next_run ON project_tasks(next_run_at);
 CREATE INDEX IF NOT EXISTS idx_project_tasks_queue_ready
   ON project_tasks(project_ref, task_type, status, next_run_at, created_at)
+  WHERE status IN ('pending', 'retry_scheduled') AND cancel_requested_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_project_tasks_region_queue_ready
+  ON project_tasks(task_type, preferred_region, next_run_at, created_at)
   WHERE status IN ('pending', 'retry_scheduled') AND cancel_requested_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_project_tasks_active_lease
   ON project_tasks(project_ref, task_type, status, lease_until)
@@ -1277,6 +1290,7 @@ BEGIN
       'id', NEW.id,
       'project_ref', NEW.project_ref,
       'task_type', NEW.task_type,
+      'preferred_region', NEW.preferred_region,
       'next_run_at', NEW.next_run_at
     )::text
   );
