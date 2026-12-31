@@ -144,6 +144,7 @@ pub struct SnapshotRegistry {
     tenants_dir: Option<std::path::PathBuf>,
     causal_lsn: Arc<supacloud_runtime_core::cluster_lsn::CausalLsnTracker>,
     local_region: RwLock<Option<String>>,
+    primary_write_ms: DashMap<String, u64>,
 }
 
 impl SnapshotRegistry {
@@ -164,6 +165,7 @@ impl SnapshotRegistry {
             tenants_dir: default_tenants_dir,
             causal_lsn: supacloud_runtime_core::cluster_lsn::CausalLsnTracker::new(),
             local_region: RwLock::new(initial_region),
+            primary_write_ms: DashMap::new(),
         }
     }
 
@@ -178,6 +180,21 @@ impl SnapshotRegistry {
 
     pub fn local_region(&self) -> Option<String> {
         self.local_region.read().clone()
+    }
+
+    pub fn record_primary_write(&self, project_ref: &str, now_ms: u64) {
+        self.primary_write_ms.insert(project_ref.to_owned(), now_ms);
+    }
+
+    pub fn is_within_write_stickiness(
+        &self,
+        project_ref: &str,
+        now_ms: u64,
+        max_age_ms: u64,
+    ) -> bool {
+        self.primary_write_ms
+            .get(project_ref)
+            .is_some_and(|ts| now_ms.saturating_sub(*ts) <= max_age_ms)
     }
 
     /// Configures the tenant `.env` authority directory so `/internal/snapshot/reload`

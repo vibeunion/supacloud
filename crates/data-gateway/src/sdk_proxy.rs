@@ -14,13 +14,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use dashmap::DashMap;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use supacloud_contracts::{ApiPrincipalRole, TenantDataPlaneProjection};
 use supacloud_dataplane_core::auth_kernel::is_opaque_api_key;
@@ -37,22 +36,7 @@ const WRITE_STICKINESS_MS: u64 = 5_000;
 const DEFAULT_GRAPHQL_MAX_DEPTH: usize = 15;
 const MAX_GRAPHQL_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-static LAST_PRIMARY_WRITE_MS: OnceLock<DashMap<String, u64>> = OnceLock::new();
 static REPLICA_RR_CURSOR: AtomicUsize = AtomicUsize::new(0);
-
-fn primary_write_map() -> &'static DashMap<String, u64> {
-    LAST_PRIMARY_WRITE_MS.get_or_init(DashMap::new)
-}
-
-pub fn record_project_primary_write(project_ref: &str, now_ms: u64) {
-    primary_write_map().insert(project_ref.to_owned(), now_ms);
-}
-
-fn is_within_write_stickiness(project_ref: &str, now_ms: u64) -> bool {
-    primary_write_map()
-        .get(project_ref)
-        .is_some_and(|ts| now_ms.saturating_sub(*ts) <= WRITE_STICKINESS_MS)
-}
 
 #[allow(dead_code)]
 pub(crate) fn tenants_config_dir() -> PathBuf {
@@ -967,7 +951,9 @@ async fn forward_upstream(
                 !matches!(method, Method::GET | Method::HEAD)
             };
             if is_write {
-                record_project_primary_write(&tenant.project_ref, now_ms);
+                state
+                    .snapshots
+                    .record_primary_write(&tenant.project_ref, now_ms);
                 write_fence_tenant = Some(tenant.project_ref.clone());
             }
 
@@ -1017,7 +1003,11 @@ async fn forward_upstream(
                         ..
                     } => {
                         if !causal_verified
-                            && is_within_write_stickiness(&tenant.project_ref, now_ms)
+                            && state.snapshots.is_within_write_stickiness(
+                                &tenant.project_ref,
+                                now_ms,
+                                WRITE_STICKINESS_MS,
+                            )
                             && !causal.has_any_replica_lsn()
                         {
                             db_route = Some("primary");
