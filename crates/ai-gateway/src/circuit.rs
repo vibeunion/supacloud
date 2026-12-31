@@ -1,13 +1,16 @@
+use crate::cluster_gossip::AiGatewayClusterGossip;
 use crate::config::{
     matches_model_pattern, AiModelRouteRule, AiUpstreamEntry, ProjectAiGatewayConfig,
 };
 use dashmap::DashMap;
-use serde::Serialize;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureClass {
     RateLimited,
@@ -98,9 +101,16 @@ pub struct UpstreamHealthSnapshot {
 pub struct CircuitBreakerRegistry {
     entries: DashMap<(String, String), CircuitEntry>,
     rr_counter: AtomicU64,
+    gossip_enabled: AtomicBool,
+    gossip: RwLock<Option<Arc<AiGatewayClusterGossip>>>,
 }
 
 impl CircuitBreakerRegistry {
+    pub fn set_cluster_gossip(&self, gossip: Arc<AiGatewayClusterGossip>) {
+        *self.gossip.write() = Some(gossip);
+        self.gossip_enabled.store(true, Ordering::Release);
+    }
+
     pub fn is_open(&self, project_ref: &str, upstream_id: &str) -> bool {
         let key = (project_ref.to_owned(), upstream_id.to_owned());
         self.entries
@@ -112,6 +122,35 @@ impl CircuitBreakerRegistry {
     pub fn record_success(&self, project_ref: &str, upstream_id: &str) {
         let key = (project_ref.to_owned(), upstream_id.to_owned());
         self.entries.remove(&key);
+    }
+
+    /// Applies a remote peer's circuit-breaker open transition without re-broadcasting.
+    pub fn apply_remote_trip(
+        &self,
+        project_ref: &str,
+        upstream_id: &str,
+        class: FailureClass,
+        cooldown_ms: u64,
+    ) {
+        if cooldown_ms == 0 {
+            return;
+        }
+        let until = Instant::now() + Duration::from_millis(cooldown_ms);
+        let key = (project_ref.to_owned(), upstream_id.to_owned());
+        self.entries
+            .entry(key)
+            .and_modify(|cur| {
+                cur.consecutive_failures = cur.consecutive_failures.max(2);
+                cur.last_failure = Some(class);
+                if cur.open_until.is_none_or(|prev| prev < until) {
+                    cur.open_until = Some(until);
+                }
+            })
+            .or_insert(CircuitEntry {
+                consecutive_failures: 2,
+                open_until: Some(until),
+                last_failure: Some(class),
+            });
     }
 
     pub fn record_failure(
@@ -126,24 +165,36 @@ impl CircuitBreakerRegistry {
             return;
         }
         let key = (project_ref.to_owned(), upstream_id.to_owned());
-        let mut entry = self.entries.entry(key).or_insert(CircuitEntry {
-            consecutive_failures: 0,
-            open_until: None,
-            last_failure: None,
-        });
-        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-        entry.last_failure = Some(class);
-        let threshold = if matches!(
-            class,
-            FailureClass::AuthInvalid | FailureClass::QuotaExhausted
-        ) {
-            1
-        } else {
-            2
-        };
-        if entry.consecutive_failures >= threshold {
-            let cooldown = Duration::from_millis(base_cooldown_ms.saturating_mul(u64::from(mult)));
-            entry.open_until = Some(Instant::now() + cooldown);
+        let mut tripped_cooldown_ms = None;
+        {
+            let mut entry = self.entries.entry(key).or_insert(CircuitEntry {
+                consecutive_failures: 0,
+                open_until: None,
+                last_failure: None,
+            });
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            entry.last_failure = Some(class);
+            let threshold = if matches!(
+                class,
+                FailureClass::AuthInvalid | FailureClass::QuotaExhausted
+            ) {
+                1
+            } else {
+                2
+            };
+            if entry.consecutive_failures >= threshold {
+                let cooldown_ms = base_cooldown_ms.saturating_mul(u64::from(mult));
+                entry.open_until = Some(Instant::now() + Duration::from_millis(cooldown_ms));
+                tripped_cooldown_ms = Some(cooldown_ms);
+            }
+        }
+        if let Some(cooldown_ms) = tripped_cooldown_ms {
+            if self.gossip_enabled.load(Ordering::Acquire) {
+                if let Some(ref gossip) = *self.gossip.read() {
+                    let _ =
+                        gossip.broadcast_circuit_trip(project_ref, upstream_id, class, cooldown_ms);
+                }
+            }
         }
     }
 
@@ -284,9 +335,35 @@ pub fn select_route_candidates<'a>(
 #[derive(Default)]
 pub struct TpmLimiter {
     windows: DashMap<String, VecDeque<(Instant, Option<String>, u64)>>,
+    gossip_enabled: AtomicBool,
+    gossip: RwLock<Option<Arc<AiGatewayClusterGossip>>>,
 }
 
 impl TpmLimiter {
+    pub fn set_cluster_gossip(&self, gossip: Arc<AiGatewayClusterGossip>) {
+        *self.gossip.write() = Some(gossip);
+        self.gossip_enabled.store(true, Ordering::Release);
+    }
+
+    fn remote_cluster_tokens(&self, key: &str) -> u64 {
+        if !self.gossip_enabled.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.gossip
+            .read()
+            .as_ref()
+            .map_or(0, |g| g.remote_active_tokens(key))
+    }
+
+    fn notify_gossip(&self, key: &str, local_active_tokens: u64, limit_tpm: Option<u64>) {
+        if !self.gossip_enabled.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(ref gossip) = *self.gossip.read() {
+            gossip.record_local_tpm_window(key, local_active_tokens, limit_tpm);
+        }
+    }
+
     pub fn check_and_reserve(&self, key: &str, estimated_tokens: u64, limit_tpm: u64) -> bool {
         self.check_and_reserve_tagged(key, None, estimated_tokens, limit_tpm)
     }
@@ -303,16 +380,27 @@ impl TpmLimiter {
         }
         let now = Instant::now();
         let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
-        let mut guard = self.windows.entry(key.to_owned()).or_default();
-        while guard.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
-            guard.pop_front();
-        }
-        let current: u64 = guard.iter().map(|(_, _, n)| *n).sum();
-        if current.saturating_add(estimated_tokens) > limit_tpm {
-            return false;
-        }
+        let remote_tokens = self.remote_cluster_tokens(key);
+        let next_local = {
+            let mut guard = self.windows.entry(key.to_owned()).or_default();
+            while guard.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
+                guard.pop_front();
+            }
+            let local_current: u64 = guard.iter().map(|(_, _, n)| *n).sum();
+            if local_current
+                .saturating_add(remote_tokens)
+                .saturating_add(estimated_tokens)
+                > limit_tpm
+            {
+                return false;
+            }
+            if estimated_tokens > 0 {
+                guard.push_back((now, reservation_id.map(str::to_owned), estimated_tokens));
+            }
+            local_current.saturating_add(estimated_tokens)
+        };
         if estimated_tokens > 0 {
-            guard.push_back((now, reservation_id.map(str::to_owned), estimated_tokens));
+            self.notify_gossip(key, next_local, Some(limit_tpm));
         }
         true
     }
@@ -322,18 +410,24 @@ impl TpmLimiter {
     /// or refunding to 0 if the request failed before consuming tokens).
     pub fn reconcile(&self, key: &str, reservation_id: &str, actual_tokens: u64) {
         let now = Instant::now();
-        let mut guard = self.windows.entry(key.to_owned()).or_default();
-        if let Some(slot) = guard
-            .iter_mut()
-            .rev()
-            .find(|(_, id, _)| id.as_deref() == Some(reservation_id))
-        {
-            slot.2 = actual_tokens;
-            return;
-        }
-        if actual_tokens > 0 {
-            guard.push_back((now, Some(reservation_id.to_owned()), actual_tokens));
-        }
+        let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+        let next_local = {
+            let mut guard = self.windows.entry(key.to_owned()).or_default();
+            while guard.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
+                guard.pop_front();
+            }
+            if let Some(slot) = guard
+                .iter_mut()
+                .rev()
+                .find(|(_, id, _)| id.as_deref() == Some(reservation_id))
+            {
+                slot.2 = actual_tokens;
+            } else if actual_tokens > 0 {
+                guard.push_back((now, Some(reservation_id.to_owned()), actual_tokens));
+            }
+            guard.iter().map(|(_, _, n)| *n).sum()
+        };
+        self.notify_gossip(key, next_local, None);
     }
 
     pub fn record_actual(&self, key: &str, additional_tokens: u64) {
@@ -341,8 +435,16 @@ impl TpmLimiter {
             return;
         }
         let now = Instant::now();
-        let mut guard = self.windows.entry(key.to_owned()).or_default();
-        guard.push_back((now, None, additional_tokens));
+        let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+        let next_local = {
+            let mut guard = self.windows.entry(key.to_owned()).or_default();
+            while guard.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
+                guard.pop_front();
+            }
+            guard.push_back((now, None, additional_tokens));
+            guard.iter().map(|(_, _, n)| *n).sum()
+        };
+        self.notify_gossip(key, next_local, None);
     }
 }
 

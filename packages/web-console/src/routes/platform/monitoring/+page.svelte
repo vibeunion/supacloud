@@ -12,6 +12,7 @@
   import {
     drainPlatformClusterNode,
     evaluateClockSkewTone,
+    evaluateEdgeMeshTone,
     evaluateRegionalReplicaTone,
     evaluateReplicaLagTone,
     evaluateTaskAffinityTone,
@@ -393,6 +394,65 @@
                   {$t("PlatformMonitoring.cluster_task_strict_unserved", {
                     values: {
                       regions: clusterTopology.taskAffinity.unservedStrictRegions.join(", "),
+                    },
+                  })}
+                </span>
+              {/if}
+            </div>
+          </div>
+
+          <div class="space-y-2 rounded-lg border bg-card p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_edge_ai_heading")}
+              </h3>
+              <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <span class="rounded-md border bg-muted/40 px-2 py-0.5">
+                  {$t("PlatformMonitoring.cluster_edge_cas_bundles", {
+                    values: {
+                      tls: clusterTopology.edgeMesh.syncedTlsBundles,
+                      frontend: clusterTopology.edgeMesh.syncedFrontendBundles,
+                    },
+                  })}
+                </span>
+                <span
+                  class={clusterTopology.aiGatewayCluster.gossipChannelEnabled
+                    ? "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300"
+                    : "rounded-md border bg-muted/40 px-2 py-0.5"}
+                >
+                  {clusterTopology.aiGatewayCluster.gossipChannelEnabled
+                    ? $t("PlatformMonitoring.cluster_ai_gossip_active", {
+                        values: { count: clusterTopology.aiGatewayCluster.syncedDataGateways },
+                      })
+                    : $t("PlatformMonitoring.cluster_ai_gossip_idle", {
+                        values: { count: clusterTopology.aiGatewayCluster.syncedDataGateways },
+                      })}
+                </span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <span
+                class={evaluateEdgeMeshTone(clusterTopology.edgeMesh) === "positive"
+                  ? "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-700 dark:text-emerald-300"
+                  : evaluateEdgeMeshTone(clusterTopology.edgeMesh) === "warning"
+                    ? "rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300"
+                    : "rounded-md border bg-muted px-2.5 py-1"}
+              >
+                {$t("PlatformMonitoring.cluster_edge_nodes_regions", {
+                  values: {
+                    nodes: clusterTopology.edgeMesh.activeEdgeNodes,
+                    regions:
+                      clusterTopology.edgeMesh.edgeRegions.length > 0
+                        ? clusterTopology.edgeMesh.edgeRegions.join(", ")
+                        : $t("PlatformMonitoring.cluster_region_unlabelled"),
+                  },
+                })}
+              </span>
+              {#if clusterTopology.edgeMesh.uncoveredGatewayRegions.length > 0}
+                <span class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300">
+                  {$t("PlatformMonitoring.cluster_edge_uncovered_regions", {
+                    values: {
+                      regions: clusterTopology.edgeMesh.uncoveredGatewayRegions.join(", "),
                     },
                   })}
                 </span>

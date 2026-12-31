@@ -78,6 +78,7 @@ pub struct SupacloudCompatPlugin {
     redirect_to: Option<String>,
     redirect_status: StatusCode,
     exclude_acme_challenge: bool,
+    serve_acme_challenge: bool,
     static_status: Option<StatusCode>,
     static_body: Bytes,
     static_content_type: String,
@@ -207,6 +208,7 @@ impl SupacloudCompatPlugin {
             redirect_to: non_empty(get_str_conf(params, "redirect_to")),
             redirect_status,
             exclude_acme_challenge: get_bool_conf(params, "exclude_acme_challenge"),
+            serve_acme_challenge: get_bool_conf(params, "serve_acme_challenge"),
             static_status,
             static_body: Bytes::from(get_str_conf(params, "static_body")),
             static_content_type,
@@ -819,6 +821,21 @@ impl Plugin for SupacloudCompatPlugin {
         let path = session.req_header().uri.path().to_owned();
         let query = session.req_header().uri.query().map(str::to_owned);
         let method = session.req_header().method.clone();
+
+        // 0. Distributed ACME HTTP-01 challenge relay (local webroot -> PeerMesh -> PG CAS fallback)
+        if (self.serve_acme_challenge
+            || self.exclude_acme_challenge
+            || self.static_status == Some(StatusCode::NOT_FOUND))
+            && matches!(method, Method::GET | Method::HEAD)
+            && path.starts_with("/.well-known/acme-challenge/")
+            && let Some(acme_resp) = crate::cluster_sync::try_respond_acme_http01_challenge(
+                &path,
+                method == Method::HEAD,
+            )
+            .await
+        {
+            return Ok(RequestPluginResult::Respond(acme_resp));
+        }
 
         // 1. Optional HTTP -> HTTPS redirect (skipping HTTP-01 ACME challenge when configured)
         if let Some(ref redirect_tpl) = self.redirect_to {

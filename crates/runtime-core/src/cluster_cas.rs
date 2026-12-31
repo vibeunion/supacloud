@@ -66,6 +66,7 @@ pub enum CasArtifactKind {
     DataPlaneSnapshot,
     FunctionBundle,
     FrontendBundle,
+    EdgeTlsBundle,
     GatewayConfig,
     Custom(String),
 }
@@ -76,6 +77,7 @@ impl CasArtifactKind {
             Self::DataPlaneSnapshot => "data_plane_snapshot",
             Self::FunctionBundle => "function_bundle",
             Self::FrontendBundle => "frontend_bundle",
+            Self::EdgeTlsBundle => "edge_tls_bundle",
             Self::GatewayConfig => "gateway_config",
             Self::Custom(s) => s.as_str(),
         }
@@ -172,6 +174,14 @@ pub trait ClusterCasStore: Send + Sync {
         &'a self,
         artifact_sha256: &'a str,
     ) -> BoxFuture<'a, Result<Option<Bytes>, CasError>>;
+
+    /// Lists active CAS pointer records whose `pointer_key` starts with `prefix`.
+    fn list_pointers_by_prefix<'a>(
+        &'a self,
+        _prefix: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ClusterPointerRecord>, CasError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// Sweeps unreferenced CAS blobs older than `policy.min_age_ms` alongside
     /// dead cluster node heartbeats and expired WAL replication slot leases.
@@ -406,6 +416,75 @@ impl ClusterCasStore for PostgresClusterCasStore {
                 }
             }
             Self::query_artifact_on_pool(&self.write_pool, artifact_sha256).await
+        })
+    }
+
+    fn list_pointers_by_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ClusterPointerRecord>, CasError>> {
+        Box::pin(async move {
+            let mut escaped = String::with_capacity(prefix.len() + 2);
+            for ch in prefix.chars() {
+                if matches!(ch, '\\' | '%' | '_') {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
+            escaped.push('%');
+            let pool = self.read_replica_pool.as_ref().unwrap_or(&self.write_pool);
+            let query_on = |target_pool: &Pool, pat: String| {
+                let target_pool = target_pool.clone();
+                async move {
+                    let client = target_pool
+                        .get()
+                        .await
+                        .map_err(|e| CasError::Database(format!("PG checkout failed: {e}")))?;
+                    let exists: bool = client
+                        .query_one(
+                            "SELECT to_regclass('public.supacloud_cluster_pointers') IS NOT NULL",
+                            &[],
+                        )
+                        .await
+                        .map(|r| r.get(0))
+                        .unwrap_or(false);
+                    if !exists {
+                        return Ok::<Vec<ClusterPointerRecord>, CasError>(Vec::new());
+                    }
+                    let rows = client
+                        .query(
+                            "SELECT pointer_key, generation, artifact_sha256, metadata, updated_at_ms
+                             FROM public.supacloud_cluster_pointers
+                             WHERE pointer_key LIKE $1 ESCAPE '\\'
+                             ORDER BY pointer_key ASC",
+                            &[&pat],
+                        )
+                        .await
+                        .map_err(|e| CasError::Database(format!("list pointers failed: {e}")))?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|r| {
+                            let gen_i64: i64 = r.get(1);
+                            let upd_i64: i64 = r.get(4);
+                            ClusterPointerRecord {
+                                pointer_key: r.get(0),
+                                generation: u64::try_from(gen_i64.max(0)).unwrap_or(0),
+                                artifact_sha256: r.get(2),
+                                metadata: r.get(3),
+                                updated_at_ms: u64::try_from(upd_i64.max(0)).unwrap_or(0),
+                            }
+                        })
+                        .collect())
+                }
+            };
+            if self.read_replica_pool.is_some() {
+                if let Ok(items) = query_on(pool, escaped.clone()).await {
+                    if !items.is_empty() {
+                        return Ok(items);
+                    }
+                }
+            }
+            query_on(&self.write_pool, escaped).await
         })
     }
 
@@ -700,6 +779,22 @@ impl ClusterCasStore for InMemoryClusterCasStore {
         })
     }
 
+    fn list_pointers_by_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ClusterPointerRecord>, CasError>> {
+        Box::pin(async move {
+            let mut out: Vec<ClusterPointerRecord> = self
+                .primary_pointers
+                .iter()
+                .filter(|entry| entry.key().starts_with(prefix))
+                .map(|entry| entry.value().clone())
+                .collect();
+            out.sort_by(|a, b| a.pointer_key.cmp(&b.pointer_key));
+            Ok(out)
+        })
+    }
+
     fn gc_unreferenced_artifacts(
         &self,
         policy: CasGcPolicy,
@@ -799,10 +894,12 @@ impl LocalCasMaterializer {
         let notified = if advanced {
             if let Some(mesh_node) = mesh {
                 mesh_node.set_local_generation(record.generation);
-                let channel = if kind == CasArtifactKind::DataPlaneSnapshot {
-                    MeshChannel::SnapshotGeneration
-                } else {
-                    MeshChannel::ArtifactWake
+                let channel = match kind {
+                    CasArtifactKind::DataPlaneSnapshot => MeshChannel::SnapshotGeneration,
+                    CasArtifactKind::FrontendBundle | CasArtifactKind::EdgeTlsBundle => {
+                        MeshChannel::EdgeReload
+                    }
+                    _ => MeshChannel::ArtifactWake,
                 };
                 let wake_payload = serde_json::to_vec(&serde_json::json!({
                     "pointer_key": record.pointer_key,

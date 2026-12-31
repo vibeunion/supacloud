@@ -105,6 +105,9 @@ pub enum MeshChannel {
     TaskCancel,
     PgmqWake,
     GatewayReload,
+    EdgeReload,
+    AcmeChallenge,
+    AiGatewaySync,
     Custom(String),
 }
 
@@ -637,6 +640,40 @@ impl PeerMeshNode {
             }
         }
         set.into_iter().collect()
+    }
+
+    /// Returns active connected peers matching `target_role`, ordered same-region-first
+    /// (matching `self.region` when set) followed by cross-region / unlabelled peers.
+    pub fn connected_peers_for_role(&self, target_role: &str) -> Vec<ClusterNodeRecord> {
+        if self.peer_count() == 0 {
+            return Vec::new();
+        }
+        let local_reg = self.region.as_deref();
+        let mut same_region = Vec::new();
+        let mut cross_region = Vec::new();
+        for entry in self.peers.iter() {
+            let h = entry.value();
+            if h.tx.is_closed() || h.role.as_deref() != Some(target_role) {
+                continue;
+            }
+            let rec = ClusterNodeRecord {
+                node_id: entry.key().clone(),
+                role: target_role.to_owned(),
+                mesh_addr: h.mesh_addr.clone(),
+                region: h.region.clone(),
+                generation: h.generation,
+                updated_at_ms: 0,
+            };
+            if local_reg.is_some() && h.region.as_deref() == local_reg {
+                same_region.push(rec);
+            } else {
+                cross_region.push(rec);
+            }
+        }
+        same_region.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        cross_region.sort_by(|a, b| (&a.region, &a.node_id).cmp(&(&b.region, &b.node_id)));
+        same_region.extend(cross_region);
+        same_region
     }
 
     /// Returns `true` if either this node or at least one connected peer has `role == target_role`

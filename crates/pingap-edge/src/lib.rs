@@ -5,6 +5,7 @@
 
 pub mod acme_native;
 pub mod admin_plugin;
+pub mod cluster_sync;
 pub mod compat_plugin;
 pub mod compiler;
 pub mod control_plane;
@@ -209,6 +210,7 @@ where
         config_manager.clone(),
         PathBuf::from(&conf_path),
     ));
+    crate::cluster_sync::install_global_edge_cluster_sync(reconciler.cluster_sync().clone());
 
     let admin_plugin = Arc::new(SupacloudAdminPlugin::new(
         config_manager.clone(),

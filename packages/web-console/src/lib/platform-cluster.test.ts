@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   drainPlatformClusterNode,
   evaluateClockSkewTone,
+  evaluateEdgeMeshTone,
   evaluateRegionalReplicaTone,
   evaluateReplicaLagTone,
   evaluateTaskAffinityTone,
@@ -50,6 +51,11 @@ describe("platform-cluster contract & helpers", () => {
     expect(topology.localNode).toBeNull();
     expect(topology.taskAffinity.pendingTasks).toBe(0);
     expect(topology.taskAffinity.workerRegions).toEqual([]);
+    expect(topology.edgeMesh.activeEdgeNodes).toBe(0);
+    expect(topology.edgeMesh.syncedTlsBundles).toBe(0);
+    expect(topology.aiGatewayCluster.syncedDataGateways).toBe(0);
+    expect(topology.aiGatewayCluster.gossipChannelEnabled).toBe(false);
+    expect(evaluateEdgeMeshTone(topology.edgeMesh)).toBe("neutral");
     expect(evaluateTaskAffinityTone(topology.taskAffinity)).toBe("positive");
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("positive");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("neutral");
@@ -149,6 +155,18 @@ describe("platform-cluster contract & helpers", () => {
             completedSameRegion24h: 120,
             completedCrossRegion24h: 5,
           },
+          edgeMesh: {
+            activeEdgeNodes: 2,
+            edgeRegions: ["ap-northeast-1"],
+            dataGatewayRegions: ["ap-northeast-1", "ap-southeast-1"],
+            uncoveredGatewayRegions: ["ap-southeast-1"],
+            syncedTlsBundles: 4,
+            syncedFrontendBundles: 6,
+          },
+          aiGatewayCluster: {
+            syncedDataGateways: 3,
+            gossipChannelEnabled: true,
+          },
         });
       }
 
@@ -195,6 +213,18 @@ describe("platform-cluster contract & helpers", () => {
         regionalPendingByRegion: { "ap-northeast-1": 3 },
       }),
     ).toBe("warning");
+    expect(topology.edgeMesh.activeEdgeNodes).toBe(2);
+    expect(topology.edgeMesh.syncedTlsBundles).toBe(4);
+    expect(topology.edgeMesh.syncedFrontendBundles).toBe(6);
+    expect(evaluateEdgeMeshTone(topology.edgeMesh)).toBe("warning");
+    expect(
+      evaluateEdgeMeshTone({
+        ...topology.edgeMesh,
+        uncoveredGatewayRegions: [],
+      }),
+    ).toBe("positive");
+    expect(topology.aiGatewayCluster.syncedDataGateways).toBe(3);
+    expect(topology.aiGatewayCluster.gossipChannelEnabled).toBe(true);
     expect(topology.cas.unreferencedArtifacts).toBe(3);
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("warning");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("positive");

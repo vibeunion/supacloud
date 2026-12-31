@@ -18,6 +18,7 @@ use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode};
 pub struct DataGatewayClusterHandle {
     pub mesh: Arc<PeerMeshNode>,
     pub cas: Option<Arc<LocalCasMaterializer>>,
+    pub ai_gossip: Option<Arc<supacloud_ai_gateway::AiGatewayClusterGossip>>,
 }
 
 impl DataGatewayClusterHandle {
@@ -27,11 +28,22 @@ impl DataGatewayClusterHandle {
         mesh: Arc<PeerMeshNode>,
         cas: Option<Arc<LocalCasMaterializer>>,
     ) -> Arc<Self> {
+        Self::attach_with_ai_engine(snapshots, pgredis, None, mesh, cas)
+    }
+
+    pub fn attach_with_ai_engine(
+        snapshots: Arc<SnapshotRegistry>,
+        pgredis: Arc<TenantCacheRegistry>,
+        ai_engine: Option<Arc<crate::ai_gateway::AiGatewayEngine>>,
+        mesh: Arc<PeerMeshNode>,
+        cas: Option<Arc<LocalCasMaterializer>>,
+    ) -> Arc<Self> {
         pgredis.attach_cluster_mesh(Arc::clone(&mesh));
         snapshots.causal_lsn().attach_cluster_mesh(&mesh);
         if mesh.region().is_some() {
             snapshots.set_local_region(mesh.region());
         }
+        let ai_gossip = ai_engine.map(|engine| engine.attach_cluster_mesh(Arc::clone(&mesh)));
 
         let cas_for_rx = cas.clone();
         let snaps_for_rx = Arc::clone(&snapshots);
@@ -84,7 +96,11 @@ impl DataGatewayClusterHandle {
             }
         });
 
-        Arc::new(Self { mesh, cas })
+        Arc::new(Self {
+            mesh,
+            cas,
+            ai_gossip,
+        })
     }
 }
 
@@ -1040,5 +1056,92 @@ mod tests {
         primary_srv.abort();
         tokyo_srv.abort();
         sg_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_node_data_gateway_attaches_ai_gossip_and_converges_circuit_breakers_and_tpm() {
+        let storage_root = TempDir::new().unwrap();
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let cluster_tus = InMemoryClusterTusStore::new();
+
+        let state_a = build_stateless_gateway_node(
+            &dir_a,
+            storage_root.path().to_path_buf(),
+            cluster_tus.clone(),
+        );
+        let state_b =
+            build_stateless_gateway_node(&dir_b, storage_root.path().to_path_buf(), cluster_tus);
+
+        let mesh_secret = b"dg-ai-gossip-attach-secret-32b!!";
+        let mesh_a = PeerMeshNode::new("dg-ai-1", "data-gateway", "10.9.0.1:9441", mesh_secret);
+        let mesh_b = PeerMeshNode::new("dg-ai-2", "data-gateway", "10.9.0.2:9441", mesh_secret);
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_b);
+
+        let ha = DataGatewayClusterHandle::attach_with_ai_engine(
+            Arc::clone(&state_a.snapshots),
+            Arc::clone(&state_a.pgredis),
+            Some(Arc::clone(&state_a.ai_engine)),
+            mesh_a,
+            None,
+        );
+        let hb = DataGatewayClusterHandle::attach_with_ai_engine(
+            Arc::clone(&state_b.snapshots),
+            Arc::clone(&state_b.pgredis),
+            Some(Arc::clone(&state_b.ai_engine)),
+            mesh_b,
+            None,
+        );
+        assert!(ha.ai_gossip.is_some());
+        assert!(hb.ai_gossip.is_some());
+
+        // 1. Node A trips circuit breaker -> Node B observes open circuit via MeshChannel::AiGatewaySync
+        state_a.ai_engine.circuits.record_failure(
+            "vxmnblbzsxzutzrjntyu",
+            "openai_primary",
+            supacloud_ai_gateway::FailureClass::QuotaExhausted,
+            20_000,
+        );
+        for _ in 0..40 {
+            if state_b
+                .ai_engine
+                .circuits
+                .is_open("vxmnblbzsxzutzrjntyu", "openai_primary")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(state_b
+            .ai_engine
+            .circuits
+            .is_open("vxmnblbzsxzutzrjntyu", "openai_primary"));
+
+        // 2. Node A reserves 800 / 1,000 TPM -> Node B rejects 300-token overflow reservation
+        assert!(state_a.ai_engine.tpm.check_and_reserve_tagged(
+            "tpm:vxmnblbzsxzutzrjntyu:vk:k1",
+            Some("r1"),
+            800,
+            1_000,
+        ));
+        ha.ai_gossip.as_ref().unwrap().flush_dirty_usage_now();
+        for _ in 0..40 {
+            if hb
+                .ai_gossip
+                .as_ref()
+                .unwrap()
+                .remote_active_tokens("tpm:vxmnblbzsxzutzrjntyu:vk:k1")
+                == 800
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!state_b.ai_engine.tpm.check_and_reserve_tagged(
+            "tpm:vxmnblbzsxzutzrjntyu:vk:k1",
+            Some("r2"),
+            300,
+            1_000,
+        ));
     }
 }

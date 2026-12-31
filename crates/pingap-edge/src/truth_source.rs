@@ -76,6 +76,7 @@ pub struct EdgeReconcileCoordinator {
     applications_dir: PathBuf,
     tenants_dir: PathBuf,
     database_url: Option<String>,
+    cluster_sync: Arc<crate::cluster_sync::EdgeClusterSync>,
 }
 
 impl EdgeReconcileCoordinator {
@@ -101,6 +102,7 @@ impl EdgeReconcileCoordinator {
         let database_url = std::env::var("DATABASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let cluster_sync = crate::cluster_sync::EdgeClusterSync::from_env(database_url.as_deref());
 
         Self {
             lock: Mutex::new(()),
@@ -111,6 +113,7 @@ impl EdgeReconcileCoordinator {
             applications_dir,
             tenants_dir,
             database_url,
+            cluster_sync,
         }
     }
 
@@ -124,6 +127,31 @@ impl EdgeReconcileCoordinator {
 
     pub fn database_url(&self) -> Option<&str> {
         self.database_url.as_deref()
+    }
+
+    pub fn cluster_sync(&self) -> &Arc<crate::cluster_sync::EdgeClusterSync> {
+        &self.cluster_sync
+    }
+
+    pub fn notify_cluster_reload(&self, project_ref: Option<&str>, reason: &str) {
+        let _ = self.cluster_sync.broadcast_edge_reload(project_ref, reason);
+    }
+
+    pub async fn publish_cluster_certificate(
+        &self,
+        project_ref: &str,
+        cert_id: &str,
+        domains: &[String],
+        cert_pem: &str,
+        key_pem: &str,
+    ) {
+        if let Err(err) = self
+            .cluster_sync
+            .publish_sealed_tls_certificate(project_ref, cert_id, domains, cert_pem, key_pem)
+            .await
+        {
+            warn!(project_ref, cert_id, %err, "Failed to publish sealed TLS bundle to cluster CAS");
+        }
     }
 
     pub async fn read_project_config_json(
@@ -356,6 +384,26 @@ impl EdgeReconcileCoordinator {
             env.studio_port = overrides.studio_port;
         }
 
+        if self.cluster_sync.is_cluster_enabled() {
+            if let Err(err) = self
+                .cluster_sync
+                .sync_tls_certificates_from_cas(&self.state_dir)
+                .await
+            {
+                warn!(%err, "Cluster TLS CAS pull skipped during edge world reconcile");
+            }
+            if let Err(err) = self
+                .cluster_sync
+                .sync_frontend_deployments_from_cas(&self.frontends_dir)
+                .await
+            {
+                warn!(%err, "Cluster frontend CAS pull skipped during edge world reconcile");
+            }
+            env.extra_rust_data_gateway_dials = self
+                .cluster_sync
+                .discover_regional_data_gateway_dials(&env.rust_data_gateway_internal);
+        }
+
         let (mut projects, global_custom_routes) = if let Some(ref dsn) = self.database_url {
             query_active_projects(dsn, &env.base_domain)
                 .await
@@ -410,8 +458,15 @@ pub fn spawn_autonomous_reconcile_loop(
                 return;
             };
             rt.block_on(async move {
-                // Initial bootstrap self-reconcile if DATABASE_URL or local state is present
+                let mesh_cancel = tokio_util::sync::CancellationToken::new();
+                coordinator
+                    .cluster_sync()
+                    .start_background_tasks(mesh_cancel.clone())
+                    .await;
+
+                // Initial bootstrap self-reconcile if DATABASE_URL, cluster CAS, or local state is present
                 if coordinator.database_url.is_some()
+                    || coordinator.cluster_sync().is_cluster_enabled()
                     || coordinator.frontends_dir.exists()
                     || coordinator.applications_dir.exists()
                 {
@@ -434,6 +489,22 @@ pub fn spawn_autonomous_reconcile_loop(
                             );
                         }
                     }
+                }
+
+                // Sub-50ms PeerMeshNode EdgeReload push wakeup listener
+                if coordinator.cluster_sync().is_cluster_enabled() {
+                    let notify = coordinator.cluster_sync().reload_notifier();
+                    let coord_mesh = coordinator.clone();
+                    let on_hash_mesh = on_hash.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            notify.notified().await;
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            if let Ok(r) = coord_mesh.reconcile(ReconcileRequest::default()).await {
+                                on_hash_mesh(r.config_hash);
+                            }
+                        }
+                    });
                 }
 
                 // Optional PG LISTEN/NOTIFY sub-task for sub-millisecond reactive sync
@@ -591,6 +662,7 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
         management_api_internal,
         rust_data_gateway_enabled,
         rust_data_gateway_internal: env_str(&["RUST_DATA_GATEWAY_INTERNAL"], "127.0.0.1:9112"),
+        extra_rust_data_gateway_dials: Vec::new(),
         edge_runtime_internal: env_str(&["EDGE_RUNTIME_INTERNAL"], "127.0.0.1:9005"),
         storage_data_plane_internal: env_str(&["STORAGE_DATA_PLANE_INTERNAL"], "127.0.0.1:9108"),
         edge_functions_cors_mode: env_str(&["EDGE_FUNCTIONS_CORS_MODE"], "auto"),
@@ -1370,6 +1442,7 @@ mod tests {
             applications_dir: dir.path().join("applications"),
             tenants_dir: dir.path().join("tenants"),
             database_url: None,
+            cluster_sync: crate::cluster_sync::EdgeClusterSync::from_env(None),
         };
         let world = crate::world::GatewayWorldState {
             env: crate::world::GatewayEnvironmentSpec::default(),

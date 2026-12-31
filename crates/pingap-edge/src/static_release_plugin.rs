@@ -495,6 +495,13 @@ impl Plugin for SupacloudStaticReleasePlugin {
         let head_only = method == Method::HEAD;
         let raw_path = session.req_header().uri.path().to_owned();
 
+        if raw_path.starts_with("/.well-known/acme-challenge/")
+            && let Some(acme_resp) =
+                crate::cluster_sync::try_respond_acme_http01_challenge(&raw_path, head_only).await
+        {
+            return Ok(RequestPluginResult::Respond(acme_resp));
+        }
+
         let (build_dir, active_release_id) = match self.resolve_build_dir_and_release() {
             Ok(pair) => pair,
             Err(resp) => return Ok(RequestPluginResult::Respond(resp)),

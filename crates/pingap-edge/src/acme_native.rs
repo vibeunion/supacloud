@@ -28,11 +28,15 @@ pub fn is_valid_acme_http01_token(token: &str) -> bool {
 
 struct ChallengeCleanupGuard {
     files: Vec<PathBuf>,
+    tokens: Vec<String>,
 }
 
 impl ChallengeCleanupGuard {
     fn new() -> Self {
-        Self { files: Vec::new() }
+        Self {
+            files: Vec::new(),
+            tokens: Vec::new(),
+        }
     }
 
     fn write_token(
@@ -50,6 +54,7 @@ impl ChallengeCleanupGuard {
         fs::write(&token_path, key_auth.as_bytes())
             .map_err(|e| format!("failed to write ACME HTTP-01 challenge token: {e}"))?;
         self.files.push(token_path);
+        self.tokens.push(token.to_owned());
         Ok(())
     }
 }
@@ -58,6 +63,11 @@ impl Drop for ChallengeCleanupGuard {
     fn drop(&mut self) {
         for path in &self.files {
             let _ = fs::remove_file(path);
+        }
+        if let Some(sync) = crate::cluster_sync::global_edge_cluster_sync() {
+            for tok in &self.tokens {
+                let _ = sync.remove_acme_challenge(tok);
+            }
         }
     }
 }
@@ -233,6 +243,15 @@ pub async fn issue_certificate_native_http01(
                 .ok_or_else(|| "ACME CA did not offer an HTTP-01 challenge".to_owned())?;
             let key_auth = challenge.key_authorization();
             cleanup.write_token(&challenge_dir, &challenge.token, key_auth.as_str())?;
+            if let Some(sync) = crate::cluster_sync::global_edge_cluster_sync() {
+                let _ = sync
+                    .publish_acme_challenge(
+                        &challenge.token,
+                        key_auth.as_str(),
+                        crate::cluster_sync::DEFAULT_ACME_CHALLENGE_TTL_MS,
+                    )
+                    .await;
+            }
             bounded_acme(
                 "set_challenge_ready",
                 ACME_STEP_TIMEOUT,

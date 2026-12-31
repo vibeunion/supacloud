@@ -121,6 +121,39 @@ impl OpsdClusterSnapshotPublisher {
             tracing::warn!(generation, %err, "opsd failed to publish signed snapshot to cluster CAS");
         }
     }
+
+    pub async fn publish_frontend_release(
+        &self,
+        frontends_root: &std::path::Path,
+        project_ref: &str,
+        deployment_id: &str,
+        active_release_id: Option<&str>,
+    ) {
+        let _ = self.cas.store().ensure_schema().await;
+        let generation =
+            supacloud_runtime_core::security::system_time_to_ms(std::time::SystemTime::now())
+                .max(1);
+        if let Err(err) = self
+            .cas
+            .publish_frontend_deployment_bundle(
+                frontends_root,
+                project_ref,
+                deployment_id,
+                active_release_id,
+                generation,
+                self.mesh.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(
+                project_ref,
+                deployment_id,
+                ?active_release_id,
+                %err,
+                "opsd failed to publish frontend deployment bundle to cluster CAS"
+            );
+        }
+    }
 }
 
 pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {

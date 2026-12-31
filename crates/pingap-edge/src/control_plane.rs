@@ -749,7 +749,10 @@ async fn commit_project_config_and_reconcile(
         })
         .await
     {
-        Ok(receipt) => Ok(receipt.config_hash),
+        Ok(receipt) => {
+            reconciler.notify_cluster_reload(Some(project_ref), "control_plane_mutation");
+            Ok(receipt.config_hash)
+        }
         Err(err) => {
             let mut msg = err.message;
             if let Err(rb_err) = reconciler
@@ -1331,6 +1334,9 @@ pub async fn handle_control_plane_request(
                 ));
             }
         };
+        reconciler
+            .publish_cluster_certificate(project_ref, &cert_id, &req_domains, cert_pem, key_pem)
+            .await;
 
         let updated_cert = ProjectCertificateSettings {
             mode: "manual".to_owned(),
@@ -1586,6 +1592,9 @@ pub async fn handle_control_plane_request(
                 ));
             }
         };
+        reconciler
+            .publish_cluster_certificate(project_ref, &cert_id, &saved.domains, &cert_pem, &key_pem)
+            .await;
 
         saved.mode = "lego".to_owned();
         saved.certificate_id = Some(cert_id);

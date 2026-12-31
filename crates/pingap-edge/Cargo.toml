@@ -8,6 +8,7 @@ license.workspace = true
 supacloud-contracts.workspace = true
 supacloud-dataplane-core.workspace = true
 supacloud-fs-authority = { path = "../fs-authority" }
+supacloud-runtime-core.workspace = true
 
 ahash = "0.8"
 arc-swap = "1.7"
@@ -16,6 +17,7 @@ base64.workspace = true
 bytes.workspace = true
 cap-std.workspace = true
 clap = { version = "4.5", default-features = false, features = ["derive", "std", "help", "usage"] }
+dashmap.workspace = true
 hex.workspace = true
 http.workspace = true
 moka.workspace = true
@@ -40,6 +42,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+tokio-util.workspace = true
 toml = "1.1"
 tracing.workspace = true
 url.workspace = true
