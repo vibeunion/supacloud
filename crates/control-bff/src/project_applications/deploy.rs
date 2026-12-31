@@ -347,6 +347,17 @@ async fn execute_declarative_cutover(
                 next_cfg_obj.insert(key.to_owned(), Value::Array(kept));
             }
         }
+        for single_key in ["custom_hostname", "api_domain"] {
+            if let Some(dom) = next_cfg_obj.get(single_key).and_then(Value::as_str) {
+                let norm = dom.trim().to_ascii_lowercase();
+                if strip_set.contains(norm.as_str()) {
+                    if !stripped_domains_out.contains(&norm) {
+                        stripped_domains_out.push(norm);
+                    }
+                    next_cfg_obj.insert(single_key.to_owned(), Value::Null);
+                }
+            }
+        }
     }
 
     let mut upserted_route_ids: Vec<String> = Vec::new();

@@ -862,7 +862,23 @@ pub async fn proxy_dataplane_compat(
             "Requested Postrust system path is blocked on the public SDK gateway",
         );
     }
-    let project_ref = compat_project_ref(&headers);
+    let explicit_hdr = headers
+        .get("x-supacloud-project-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('_'))
+        .map(str::to_owned);
+    let project_ref = match explicit_hdr {
+        Some(found) => Some(found),
+        None => {
+            match crate::runtime_material::resolve_project_ref_by_host(&state, &headers, Some(&uri))
+                .await
+            {
+                Some(found) => Some(found),
+                None => compat_project_ref(&headers),
+            }
+        }
+    };
     forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
 }
 
