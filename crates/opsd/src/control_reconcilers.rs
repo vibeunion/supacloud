@@ -288,9 +288,48 @@ pub async fn run_single_reconciler_sweep(pool: &Pool, telemetry: &ControlReconci
     }
 }
 
+pub async fn try_acquire_reconciler_singleton_fence(
+    lease_manager: &supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager,
+    ttl_ms: u64,
+    now_ms: u64,
+) -> Option<u64> {
+    match lease_manager
+        .try_acquire(
+            supacloud_runtime_core::cluster_lease::LEASE_CONTROL_RECONCILERS,
+            ttl_ms,
+            now_ms,
+            serde_json::json!({ "reconcilers": CONTROL_RECONCILER_NAMES.len() }),
+        )
+        .await
+    {
+        Ok(supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::Acquired(tok)) => {
+            Some(tok.fencing_epoch)
+        }
+        Ok(supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::HeldByPeer { .. }) => None,
+        Err(err) => {
+            warn!(%err, "failed to acquire control reconciler singleton lease");
+            None
+        }
+    }
+}
+
 pub fn spawn_control_reconcilers(
     pool: Option<Pool>,
     interval: Duration,
+    cancel: CancellationToken,
+) -> ControlReconcilerTelemetry {
+    spawn_control_reconcilers_with_lease(
+        pool,
+        interval,
+        supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager::disabled("opsd"),
+        cancel,
+    )
+}
+
+pub fn spawn_control_reconcilers_with_lease(
+    pool: Option<Pool>,
+    interval: Duration,
+    lease_manager: Arc<supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager>,
     cancel: CancellationToken,
 ) -> ControlReconcilerTelemetry {
     let telemetry = ControlReconcilerTelemetry::new();
@@ -309,7 +348,12 @@ pub fn spawn_control_reconcilers(
 
     let telemetry_bg = telemetry.clone();
     let period = interval.max(Duration::from_secs(5));
+    let lease_ttl_ms = u64::try_from(period.as_millis() * 2)
+        .unwrap_or(60_000)
+        .max(30_000);
+    let handoff_notify = lease_manager.handoff_notifier();
     tokio::spawn(async move {
+        let _ = lease_manager.ensure_schema().await;
         let mut ticker = tokio::time::interval(period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -318,9 +362,18 @@ pub fn spawn_control_reconcilers(
                     debug!("supacloud-opsd control reconcilers shutting down cleanly");
                     break;
                 }
-                _ = ticker.tick() => {
-                    run_single_reconciler_sweep(&pool, &telemetry_bg).await;
+                _ = handoff_notify.notified() => {
+                    debug!("control reconcilers woken by peer singleton lease handoff");
                 }
+                _ = ticker.tick() => {}
+            }
+            let now_ms =
+                supacloud_runtime_core::security::system_time_to_ms(std::time::SystemTime::now());
+            if try_acquire_reconciler_singleton_fence(&lease_manager, lease_ttl_ms, now_ms)
+                .await
+                .is_some()
+            {
+                run_single_reconciler_sweep(&pool, &telemetry_bg).await;
             }
         }
     });
@@ -350,6 +403,45 @@ mod tests {
         assert_eq!(
             snap["scale-to-zero"].last_error.as_deref(),
             Some("simulated timeout")
+        );
+    }
+
+    #[tokio::test]
+    async fn singleton_lease_fences_concurrent_opsd_reconcilers_and_wakes_standby_on_drain() {
+        use supacloud_runtime_core::cluster_lease::{
+            ClusterSingletonLeaseManager, ClusterSingletonLeaseStore, InMemorySingletonLeaseStore,
+        };
+
+        let store: Arc<dyn ClusterSingletonLeaseStore> =
+            Arc::new(InMemorySingletonLeaseStore::new());
+        let opsd_a = ClusterSingletonLeaseManager::new(
+            "opsd-a",
+            "opsd",
+            Some("ap-northeast-1"),
+            Arc::clone(&store),
+            None,
+        );
+        let opsd_b = ClusterSingletonLeaseManager::new(
+            "opsd-b",
+            "opsd",
+            Some("ap-northeast-1"),
+            Arc::clone(&store),
+            None,
+        );
+
+        assert_eq!(
+            try_acquire_reconciler_singleton_fence(&opsd_a, 60_000, 1_000).await,
+            Some(1)
+        );
+        assert_eq!(
+            try_acquire_reconciler_singleton_fence(&opsd_b, 60_000, 1_500).await,
+            None
+        );
+
+        opsd_a.drain_and_handoff_all().await.unwrap();
+        assert_eq!(
+            try_acquire_reconciler_singleton_fence(&opsd_b, 60_000, 1_600).await,
+            Some(2)
         );
     }
 }
