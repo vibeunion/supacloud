@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.79.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.78.0...web-console-v0.79.0) (2026-12-31)
+
+
+### Features
+
+* **auth:** seamless Supabase JWT/key import, cross-ref alias & pure-Rust native WeChat auth closure ([#3681](https://github.com/vibeunion/supacloud/issues/3681)) ([7aff555](https://github.com/vibeunion/supacloud/commit/7aff55516d9baecb05329e0ab3a14ca71f0970f6))
+* **cluster:** implement Wave 14 region-aware PeerMesh affinity & multi-region causal read-replica routing ([#3678](https://github.com/vibeunion/supacloud/issues/3678)) ([7442be9](https://github.com/vibeunion/supacloud/commit/7442be9503d53d07e6277a990c2ee360d2a11d0a))
+* **cluster:** implement Wave 15 region-aware PGMQ & Edge Worker affinity scheduling ([#3682](https://github.com/vibeunion/supacloud/issues/3682)) ([a06c458](https://github.com/vibeunion/supacloud/commit/a06c45873d3953645d49389e3d55e5622f6a1655))
+* **cluster:** implement Wave 16 distributed pingap-edge ACME/TLS/static sync & AI gateway CRDT gossip ([#3683](https://github.com/vibeunion/supacloud/issues/3683)) ([ff2a11c](https://github.com/vibeunion/supacloud/commit/ff2a11c40e3baa8c1ba40ca40363e06e6d5c8672))
+* **cluster:** implement Waves 11-13 CAS GC, sub-100ms WAL slot handoff, cluster topology UI & causal LSN replica offload ([#3676](https://github.com/vibeunion/supacloud/issues/3676)) ([ea62271](https://github.com/vibeunion/supacloud/commit/ea62271f8432576ebd981c09fa50c4c8ef672363))
+* **realtime:** stream pgoutput v1 invalidations and retire postgres_changes & container rollback ([#3686](https://github.com/vibeunion/supacloud/issues/3686)) ([c4f7137](https://github.com/vibeunion/supacloud/commit/c4f7137c3e0a246f04e933308f368ff1602710d0))
+
 ## [0.78.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.77.3...web-console-v0.78.0) (2026-12-30)
 
 

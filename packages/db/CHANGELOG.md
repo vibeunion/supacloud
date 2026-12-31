@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.49.0](https://github.com/vibeunion/supacloud/compare/db-v0.48.0...db-v0.49.0) (2026-12-31)
+
+
+### Features
+
+* **postrust,js:** enable pgvector by default and add typed vector codecs & typegen ([#3684](https://github.com/vibeunion/supacloud/issues/3684)) ([e272fbd](https://github.com/vibeunion/supacloud/commit/e272fbd772a7d97479cd9a5bfab8c3372108cb4f))
+* **realtime:** stream pgoutput v1 invalidations and retire postgres_changes & container rollback ([#3686](https://github.com/vibeunion/supacloud/issues/3686)) ([c4f7137](https://github.com/vibeunion/supacloud/commit/c4f7137c3e0a246f04e933308f368ff1602710d0))
+
 ## [0.48.0](https://github.com/vibeunion/supacloud/compare/db-v0.47.0...db-v0.48.0) (2026-12-30)
 
 

@@ -14,6 +14,15 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.166.0](https://github.com/vibeunion/supacloud/compare/cli-v0.165.2...cli-v0.166.0) (2026-12-31)
+
+
+### Features
+
+* **auth:** seamless Supabase JWT/key import, cross-ref alias & pure-Rust native WeChat auth closure ([#3681](https://github.com/vibeunion/supacloud/issues/3681)) ([7aff555](https://github.com/vibeunion/supacloud/commit/7aff55516d9baecb05329e0ab3a14ca71f0970f6))
+* **postrust,js:** enable pgvector by default and add typed vector codecs & typegen ([#3684](https://github.com/vibeunion/supacloud/issues/3684)) ([e272fbd](https://github.com/vibeunion/supacloud/commit/e272fbd772a7d97479cd9a5bfab8c3372108cb4f))
+* **realtime:** stream pgoutput v1 invalidations and retire postgres_changes & container rollback ([#3686](https://github.com/vibeunion/supacloud/issues/3686)) ([c4f7137](https://github.com/vibeunion/supacloud/commit/c4f7137c3e0a246f04e933308f368ff1602710d0))
+
 ## [0.165.2](https://github.com/vibeunion/supacloud/compare/cli-v0.165.1...cli-v0.165.2) (2026-12-30)
 
 

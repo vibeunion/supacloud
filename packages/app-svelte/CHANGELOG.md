@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.15.1...app-svelte-v0.16.0) (2026-12-31)
+
+
+### Features
+
+* **realtime:** stream pgoutput v1 invalidations and retire postgres_changes & container rollback ([#3686](https://github.com/vibeunion/supacloud/issues/3686)) ([c4f7137](https://github.com/vibeunion/supacloud/commit/c4f7137c3e0a246f04e933308f368ff1602710d0))
+
 ## [0.15.1](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.15.0...app-svelte-v0.15.1) (2026-12-25)
 
 
