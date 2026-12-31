@@ -6,8 +6,104 @@ use crate::world::{
     sanitize_pingap_key,
 };
 use pingap_config::PingapConfig;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use toml::Value as TomlValue;
+
+#[derive(Default)]
+struct HostClaims {
+    literals: BTreeMap<String, String>,
+    patterns: Vec<(String, String)>,
+}
+
+fn host_selector_terms(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(normalize_host)
+        .filter(|term| !term.is_empty())
+        .collect()
+}
+
+fn wildcard_term_matches(pattern: &str, host: &str) -> bool {
+    if pattern == host {
+        return true;
+    }
+    let Some(suffix) = pattern.strip_prefix("*.") else {
+        return false;
+    };
+    host.len() > suffix.len()
+        && host.ends_with(suffix)
+        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+}
+
+fn regex_matches_term(pattern: &str, term: &str) -> bool {
+    regex::Regex::new(pattern).is_ok_and(|re| re.is_match(term))
+}
+
+fn selector_terms_overlap(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if let Some(pattern) = a.strip_prefix('~') {
+        return !b.starts_with('~') && regex_matches_term(pattern, b);
+    }
+    if let Some(pattern) = b.strip_prefix('~') {
+        return !a.starts_with('~') && regex_matches_term(pattern, a);
+    }
+    if let (Some(a_suffix), Some(b_suffix)) = (a.strip_prefix("*."), b.strip_prefix("*.")) {
+        return a_suffix == b_suffix
+            || a_suffix.ends_with(&format!(".{b_suffix}"))
+            || b_suffix.ends_with(&format!(".{a_suffix}"));
+    }
+    wildcard_term_matches(a, b) || wildcard_term_matches(b, a)
+}
+
+fn is_pattern_term(term: &str) -> bool {
+    term.starts_with('~') || term.contains('*')
+}
+
+fn claim_host(claims: &mut HostClaims, raw: &str, owner: &str) -> Result<(), String> {
+    for term in host_selector_terms(raw) {
+        if is_pattern_term(&term) {
+            for (existing, previous) in claims.literals.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            for (existing, previous) in claims.patterns.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            if !claims
+                .patterns
+                .iter()
+                .any(|(existing, existing_owner)| existing == &term && existing_owner == owner)
+            {
+                claims.patterns.push((term, owner.to_owned()));
+            }
+        } else {
+            if let Some(previous) = claims.literals.get(&term)
+                && previous != owner
+            {
+                return Err(format!(
+                    "GATEWAY_HOST_CONFLICT: {term} claimed by {previous} and {owner}"
+                ));
+            }
+            for (existing, previous) in claims.patterns.iter() {
+                if previous != owner && selector_terms_overlap(&term, existing) {
+                    return Err(format!(
+                        "GATEWAY_HOST_CONFLICT: {term} conflicts with {existing} claimed by {previous} and {owner}"
+                    ));
+                }
+            }
+            claims.literals.insert(term, owner.to_owned());
+        }
+    }
+    Ok(())
+}
 
 pub fn application_target_id(app: &ApplicationActivationSpec, target_name: &str) -> String {
     format!(
@@ -18,53 +114,53 @@ pub fn application_target_id(app: &ApplicationActivationSpec, target_name: &str)
 
 pub fn validate_application_invariants(world: &GatewayWorldState) -> Result<(), String> {
     let mut claimed_non_app_hosts = BTreeSet::new();
+    let mut host_claims = HostClaims::default();
+    let mut claim_non_app = |raw: &str, owner: &str| -> Result<(), String> {
+        claim_host(&mut host_claims, raw, owner)?;
+        for nh in host_selector_terms(raw) {
+            claimed_non_app_hosts.insert(nh);
+        }
+        Ok(())
+    };
 
+    let system_owner = "system";
     for h in [
         world.env.host_ip.as_str(),
         world.env.base_domain.as_str(),
         &format!("api.{}", world.env.base_domain),
     ] {
-        let nh = normalize_host(h);
-        if !nh.is_empty() {
-            claimed_non_app_hosts.insert(nh);
-        }
+        claim_non_app(h, system_owner)?;
     }
     if let Some(ref sd) = world.env.studio_domain {
-        let nh = normalize_host(sd);
-        if !nh.is_empty() {
-            claimed_non_app_hosts.insert(nh);
-        }
+        claim_non_app(sd, system_owner)?;
     }
     if world.env.hosted_auth_enabled
         && let Some(ref ah) = world.env.hosted_auth_host
     {
-        let nh = normalize_host(ah);
-        if !nh.is_empty() {
-            claimed_non_app_hosts.insert(nh);
-        }
+        claim_non_app(ah, system_owner)?;
     }
 
     for p in &world.projects {
+        let project_owner = format!("project:{}", p.project_ref);
         for h in p
             .api_hosts
             .iter()
             .chain(p.auth_hosts.iter())
             .chain(p.studio_hosts.iter())
         {
-            let nh = normalize_host(h);
-            if !nh.is_empty() {
-                claimed_non_app_hosts.insert(nh);
-            }
+            claim_non_app(h, &project_owner)?;
         }
         for cr in &p.custom_gateway_routes {
             if !cr.enabled {
                 continue;
             }
             for h in &cr.hosts {
-                let nh = normalize_host(h);
-                if !nh.is_empty() {
-                    claimed_non_app_hosts.insert(nh);
-                }
+                claim_non_app(h, &project_owner)?;
+            }
+        }
+        for sr in &p.streaming_routes {
+            for h in &sr.hosts {
+                claim_non_app(h, &project_owner)?;
             }
         }
     }
@@ -73,20 +169,16 @@ pub fn validate_application_invariants(world: &GatewayWorldState) -> Result<(), 
         if !cr.enabled {
             continue;
         }
+        let route_owner = format!("global-custom-route:{}", cr.id);
         for h in &cr.hosts {
-            let nh = normalize_host(h);
-            if !nh.is_empty() {
-                claimed_non_app_hosts.insert(nh);
-            }
+            claim_non_app(h, &route_owner)?;
         }
     }
 
     for f in &world.frontends {
+        let frontend_owner = format!("project:{}", f.project_ref);
         for h in &f.hosts {
-            let nh = normalize_host(h);
-            if !nh.is_empty() {
-                claimed_non_app_hosts.insert(nh);
-            }
+            claim_non_app(h, &frontend_owner)?;
         }
     }
 

@@ -529,14 +529,55 @@ fn normalize_origin_or_domain(raw: &str) -> String {
     }
 }
 
-pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
-    if let Some(ref explicit) = mat.api_url {
-        return normalize_origin_or_domain(explicit);
+fn configured_project_api_url_with_custom(
+    explicit_api_url: Option<&str>,
+    config: &Value,
+    allow_custom_hostname: bool,
+) -> Option<String> {
+    if let Some(explicit) = explicit_api_url {
+        return Some(normalize_origin_or_domain(explicit));
     }
-    for key in ["api_url", "custom_domain", "api_domain"] {
-        if let Some(val) = read_nonempty_str(mat.config.get(key)) {
-            return normalize_origin_or_domain(&val);
+    if let Some(val) = read_nonempty_str(config.get("api_url")) {
+        return Some(normalize_origin_or_domain(&val));
+    }
+    if allow_custom_hostname {
+        if let Some(hostname) = config
+            .get("custom_hostname")
+            .and_then(Value::as_str)
+            .and_then(supacloud_contracts::normalize_custom_hostname)
+        {
+            let verified_for = config
+                .get("custom_hostname_verified_for")
+                .and_then(Value::as_str)
+                .and_then(supacloud_contracts::normalize_custom_hostname);
+            if verified_for.as_deref() == Some(hostname.as_str()) {
+                return Some(format!("https://{hostname}"));
+            }
         }
+    }
+    for key in ["custom_domain", "api_domain"] {
+        if let Some(val) = read_nonempty_str(config.get(key)) {
+            return Some(normalize_origin_or_domain(&val));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+fn configured_project_api_url(explicit_api_url: Option<&str>, config: &Value) -> Option<String> {
+    configured_project_api_url_with_custom(explicit_api_url, config, true)
+}
+
+fn resolve_project_api_url_with_custom(
+    mat: &LoadedProjectMaterial,
+    allow_custom_hostname: bool,
+) -> String {
+    if let Some(api_url) = configured_project_api_url_with_custom(
+        mat.api_url.as_deref(),
+        &mat.config,
+        allow_custom_hostname,
+    ) {
+        return api_url;
     }
     if let Ok(template) =
         std::env::var("SUPACLOUD_API_EXTERNAL_URL").or_else(|_| std::env::var("API_EXTERNAL_URL"))
@@ -556,6 +597,10 @@ pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
     } else {
         format!("https://{}.{}", mat.project_ref, base_domain)
     }
+}
+
+pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
+    resolve_project_api_url_with_custom(mat, true)
 }
 
 pub(crate) fn host_from_url_str(raw: &str) -> String {
@@ -581,7 +626,10 @@ fn resolve_shared_auth_issuer(owner: &LoadedProjectMaterial) -> String {
     if let Some(auth_dom) = read_nonempty_str(owner.config.get("auth_domain")) {
         return format!("{}/auth/v1", normalize_origin_or_domain(&auth_dom));
     }
-    format!("{}/auth/v1", resolve_project_api_url(owner))
+    format!(
+        "{}/auth/v1",
+        resolve_project_api_url_with_custom(owner, false)
+    )
 }
 
 fn resolve_effective_legacy_api_keys_enabled(
@@ -1205,4 +1253,72 @@ pub async fn get_internal_runtime_env(
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configured_project_api_url;
+    use serde_json::json;
+
+    #[test]
+    fn custom_hostname_is_used_for_project_api_url_only_after_verification() {
+        assert_eq!(
+            configured_project_api_url(None, &json!({ "custom_hostname": "sapi.seagoo.top" })),
+            None,
+            "an unverified custom hostname must not become a trusted runtime origin"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified": true,
+                })
+            ),
+            None,
+            "an unbound legacy boolean must not become a trusted runtime origin"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            Some("https://sapi.seagoo.top".to_owned())
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "new.example.test",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            None,
+            "verification must be bound to the exact hostname"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                None,
+                &json!({
+                    "custom_hostname": "*.seagoo.top",
+                    "custom_hostname_verified_for": "*.seagoo.top",
+                })
+            ),
+            None,
+            "invalid persisted hostnames must not become runtime origins"
+        );
+        assert_eq!(
+            configured_project_api_url(
+                Some("https://api.example.test"),
+                &json!({
+                    "custom_hostname": "sapi.seagoo.top",
+                    "custom_hostname_verified_for": "sapi.seagoo.top",
+                })
+            ),
+            Some("https://api.example.test".to_owned())
+        );
+    }
 }

@@ -181,7 +181,6 @@ impl SnapshotRegistry {
     pub fn local_region(&self) -> Option<String> {
         self.local_region.read().clone()
     }
-
     pub fn record_primary_write(&self, project_ref: &str, now_ms: u64) {
         self.primary_write_ms.insert(project_ref.to_owned(), now_ms);
     }

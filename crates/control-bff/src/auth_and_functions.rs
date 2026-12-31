@@ -802,12 +802,7 @@ fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
         return Some(explicit.to_owned());
     }
     let host = headers.get("host").and_then(|v| v.to_str().ok())?;
-    let hostname = host.split(':').next().unwrap_or(host).trim();
-    if hostname.parse::<std::net::IpAddr>().is_ok() {
-        return None;
-    }
-    let (subdomain, _) = hostname.split_once('.')?;
-    supacloud_contracts::is_operational_project_ref(subdomain).then(|| subdomain.to_owned())
+    supacloud_contracts::project_ref_from_api_host(host)
 }
 
 fn percent_decode_path(input: &str) -> String {
@@ -1273,6 +1268,10 @@ mod tests {
         let mut internal = HeaderMap::new();
         internal.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
         assert_eq!(compat_project_ref(&internal), None);
+
+        let mut custom_host = HeaderMap::new();
+        custom_host.insert("host", HeaderValue::from_static("sapi.seagoo.top"));
+        assert_eq!(compat_project_ref(&custom_host), None);
     }
 
     #[test]
