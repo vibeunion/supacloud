@@ -283,9 +283,10 @@ pub async fn run_data_gateway_from_env() {
                 ),
             ))
         });
-        let _cluster_handle = cluster_sync::DataGatewayClusterHandle::attach(
+        let _cluster_handle = cluster_sync::DataGatewayClusterHandle::attach_with_ai_engine(
             Arc::clone(&shared_state.snapshots),
             Arc::clone(&shared_state.pgredis),
+            Some(Arc::clone(&shared_state.ai_engine)),
             Arc::clone(&mesh),
             cas,
         );

@@ -326,16 +326,27 @@ impl SupacloudAdminPlugin {
                 );
             }
         };
+        self.reconciler
+            .publish_cluster_certificate(
+                &payload.project_ref,
+                &cert_id,
+                &domains,
+                &payload.cert,
+                &payload.key,
+            )
+            .await;
 
         match self
             .reconciler
             .reconcile(ReconcileRequest {
-                project_ref: Some(payload.project_ref),
+                project_ref: Some(payload.project_ref.clone()),
                 ..Default::default()
             })
             .await
         {
             Ok(receipt) => {
+                self.reconciler
+                    .notify_cluster_reload(Some(&payload.project_ref), "admin_certificate_deploy");
                 self.set_active_hash(receipt.config_hash.clone());
                 json_response(
                     StatusCode::OK,

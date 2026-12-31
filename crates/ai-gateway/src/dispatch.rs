@@ -87,6 +87,8 @@ pub struct AiGatewayEngine {
     pub hook_executor: BoundedAsyncExecutor,
     pub shadow_executor: BoundedAsyncExecutor,
     pub inflight_semaphore: Arc<Semaphore>,
+    cluster_gossip: parking_lot::RwLock<Option<Arc<crate::cluster_gossip::AiGatewayClusterGossip>>>,
+    cluster_gossip_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl Default for AiGatewayEngine {
@@ -105,6 +107,8 @@ impl Default for AiGatewayEngine {
             hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
             shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
             inflight_semaphore: Arc::new(Semaphore::new(DEFAULT_MAX_INFLIGHT_REQUESTS)),
+            cluster_gossip: parking_lot::RwLock::new(None),
+            cluster_gossip_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -133,7 +137,40 @@ impl AiGatewayEngine {
             hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
             shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
             inflight_semaphore: Arc::new(Semaphore::new(max_inflight)),
+            cluster_gossip: parking_lot::RwLock::new(None),
+            cluster_gossip_enabled: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Attaches [`AiGatewayClusterGossip`] to an existing [`PeerMeshNode`] so TPM, RPM,
+    /// and circuit-breaker trips converge across all `data-gateway` replicas.
+    pub fn attach_cluster_mesh(
+        &self,
+        mesh: Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>,
+    ) -> Arc<crate::cluster_gossip::AiGatewayClusterGossip> {
+        let gossip =
+            crate::cluster_gossip::AiGatewayClusterGossip::attach(mesh, &self.circuits, &self.tpm);
+        *self.cluster_gossip.write() = Some(Arc::clone(&gossip));
+        self.cluster_gossip_enabled
+            .store(true, std::sync::atomic::Ordering::Release);
+        gossip
+    }
+
+    pub fn cluster_gossip(&self) -> Option<Arc<crate::cluster_gossip::AiGatewayClusterGossip>> {
+        self.cluster_gossip.read().clone()
+    }
+
+    pub fn check_cluster_rpm(&self, rpm_key: &str, limit_rpm: u32) -> bool {
+        if !self
+            .cluster_gossip_enabled
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
+        self.cluster_gossip
+            .read()
+            .as_ref()
+            .is_none_or(|g| g.check_and_record_cluster_rpm(rpm_key, limit_rpm))
     }
 
     /// Replaces the default `UsageEventHub` sink with any platform
@@ -311,7 +348,9 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
     } else {
         (format!("ai:{}", ctx.project_ref), cfg.rate_limit_rpm)
     };
-    if !ctx.rate_limiter.check_rpm(&rpm_key, rpm_limit) {
+    if !ctx.rate_limiter.check_rpm(&rpm_key, rpm_limit)
+        || !ctx.engine.check_cluster_rpm(&rpm_key, rpm_limit)
+    {
         let mut resp = ai_error(
             StatusCode::TOO_MANY_REQUESTS,
             "AI_GATEWAY_RATE_LIMITED",

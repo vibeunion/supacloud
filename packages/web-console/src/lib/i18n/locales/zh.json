@@ -2631,7 +2631,13 @@
     "cluster_task_affinity_queue": "排队 {pending} · 执行中 {running}",
     "cluster_task_affinity_24h": "24h 同域执行 {same} · 跨域兜底 {cross}",
     "cluster_task_worker_regions": "活跃 Worker 地域：{regions}",
-    "cluster_task_strict_unserved": "严格驻留缺口：{regions}"
+    "cluster_task_strict_unserved": "严格驻留缺口：{regions}",
+    "cluster_edge_ai_heading": "Pingap 边缘网格（ACME / 加密 TLS / 静态发布 CAS）与 AI 网关 CRDT Gossip 协同",
+    "cluster_edge_cas_bundles": "加密 TLS 证书包 {tls} · 静态前端发布包 {frontend}",
+    "cluster_edge_nodes_regions": "边缘节点：{nodes}（地域：{regions}）",
+    "cluster_edge_uncovered_regions": "缺少同域边缘网关的数据面地域：{regions}",
+    "cluster_ai_gossip_active": "AI CRDT 配额/熔断 Gossip 活跃 · {count} 数据面网关",
+    "cluster_ai_gossip_idle": "AI Gossip 单点零税待机 · {count} 数据面网关"
   },
   "PlatformOperations": {
     "reload_configuration": "重载配置",

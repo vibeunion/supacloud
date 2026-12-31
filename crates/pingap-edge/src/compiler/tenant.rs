@@ -88,14 +88,15 @@ pub(super) fn compile_tenant_project(
     let use_rust_dg = proj
         .rust_data_gateway_enabled
         .unwrap_or(world.env.rust_data_gateway_enabled);
+    let mut rust_dg_dials = vec![world.env.rust_data_gateway_internal.clone()];
+    for extra_dg in &world.env.extra_rust_data_gateway_dials {
+        let trimmed = extra_dg.trim();
+        if !trimmed.is_empty() && !rust_dg_dials.iter().any(|d| d == trimmed) {
+            rust_dg_dials.push(trimmed.to_owned());
+        }
+    }
     let opaque_data_upstream = if use_rust_dg {
-        b.register_upstream(
-            &world.env.rust_data_gateway_internal,
-            false,
-            false,
-            None,
-            world.env.rest_proxy_timeout_sec,
-        )
+        b.register_multi_upstream(&rust_dg_dials, world.env.rest_proxy_timeout_sec)
     } else {
         mgmt_upstream.to_owned()
     };
@@ -425,13 +426,7 @@ pub(super) fn compile_tenant_project(
     let canonical_api_host = format!("{ref_id}.api.{}", world.env.base_domain);
     let fn_headers = super::standard_proxy_headers(&canonical_api_host, ref_id, "$host");
     let fn_primary = if use_rust_dg {
-        b.register_upstream(
-            &world.env.rust_data_gateway_internal,
-            false,
-            false,
-            None,
-            500,
-        )
+        b.register_multi_upstream(&rust_dg_dials, 500)
     } else {
         mgmt_upstream.to_owned()
     };
@@ -490,15 +485,19 @@ pub(super) fn compile_tenant_project(
             if sroute.paths.is_empty() {
                 continue;
             }
-            let dial = sroute
-                .upstream_dial
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&world.env.rust_data_gateway_internal);
             let timeout_sec = sroute
                 .read_timeout_sec
                 .unwrap_or(world.env.streaming_proxy_timeout_sec);
-            let stream_up = b.register_upstream(dial, false, false, None, timeout_sec);
+            let stream_up = match sroute
+                .upstream_dial
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(explicit_dial) => {
+                    b.register_upstream(explicit_dial, false, false, None, timeout_sec)
+                }
+                None => b.register_multi_upstream(&rust_dg_dials, timeout_sec),
+            };
 
             let host_list = if sroute.hosts.is_empty() {
                 api_hosts.join(",")
@@ -562,24 +561,12 @@ pub(super) fn compile_tenant_project(
     // Storage (/storage/v1/upload/resumable & /storage/v1)
     let storage_headers = super::standard_proxy_headers(&canonical_api_host, ref_id, "$host");
     let storage_resumable_up = if use_rust_dg {
-        b.register_upstream(
-            &world.env.rust_data_gateway_internal,
-            false,
-            false,
-            None,
-            900,
-        )
+        b.register_multi_upstream(&rust_dg_dials, 900)
     } else {
         b.register_upstream(&mgmt_dial_for(world), false, false, None, 900)
     };
     let storage_primary_up = if use_rust_dg {
-        b.register_upstream(
-            &world.env.rust_data_gateway_internal,
-            false,
-            false,
-            None,
-            500,
-        )
+        b.register_multi_upstream(&rust_dg_dials, 500)
     } else {
         mgmt_upstream.to_owned()
     };
@@ -779,6 +766,16 @@ pub(super) fn compile_tenant_project(
             acme_hosts.push(sh.clone());
         }
     }
+    let acme_plug_name = "plug_compat_acme_challenge".to_owned();
+    if !b.plugins.contains_key(&acme_plug_name) {
+        let mut acme_compat = PluginConf::new();
+        acme_compat.insert(
+            "category".to_owned(),
+            TomlValue::String("supacloud_compat".to_owned()),
+        );
+        acme_compat.insert("serve_acme_challenge".to_owned(), TomlValue::Boolean(true));
+        b.plugins.insert(acme_plug_name.clone(), acme_compat);
+    }
     b.emit_location(
         sanitize_pingap_key(&format!("loc_route_project_{ref_id}_acme")),
         "both",
@@ -788,7 +785,7 @@ pub(super) fn compile_tenant_project(
             upstream: Some(mgmt_upstream.to_owned()),
             proxy_set_headers: Some(std_headers.clone()),
             enable_reverse_proxy_headers: Some(true),
-            plugins: Some(vec![tenant_cors_plug.clone()]),
+            plugins: Some(vec![tenant_cors_plug.clone(), acme_plug_name]),
             weight: Some(36_000),
             remark: Some(format!("@id:route-project-{ref_id}-acme")),
             ..Default::default()

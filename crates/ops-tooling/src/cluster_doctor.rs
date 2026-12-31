@@ -242,6 +242,98 @@ pub fn evaluate_strict_regional_worker_coverage(
     }
 }
 
+/// Evaluates `pingap-edge` regional coverage relative to active `data-gateway` regions
+/// and verifies `edge/tls/*` + `edge/frontend/*` CAS pointer reference integrity.
+pub fn evaluate_edge_mesh_coverage(
+    active_edge_nodes: usize,
+    edge_regions: &[String],
+    data_gateway_regions: &[String],
+    synced_tls_bundles: u64,
+    synced_frontend_bundles: u64,
+    dangling_edge_pointers: u64,
+) -> HealthReport {
+    use std::collections::BTreeSet;
+    use supacloud_runtime_core::cluster_mesh::normalize_region_tag;
+
+    if dangling_edge_pointers > 0 {
+        return HealthReport {
+            component: "Edge Mesh & TLS/Frontend CAS".to_owned(),
+            status: "ERROR".to_owned(),
+            message: format!(
+                "{dangling_edge_pointers} edge/tls/* or edge/frontend/* CAS pointer(s) reference missing artifact blobs (TLS={synced_tls_bundles}, Frontend={synced_frontend_bundles})"
+            ),
+            recommendation: Some(
+                "Re-publish affected custom-domain TLS certificates or frontend releases so CAS artifacts and pointers converge."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let edge_set: BTreeSet<String> = edge_regions
+        .iter()
+        .filter_map(|r| normalize_region_tag(r))
+        .filter(|r| r != "local")
+        .collect();
+    let dg_set: BTreeSet<String> = data_gateway_regions
+        .iter()
+        .filter_map(|r| normalize_region_tag(r))
+        .filter(|r| r != "local")
+        .collect();
+
+    let uncovered_dg: Vec<String> = if active_edge_nodes > 0 && !edge_set.is_empty() {
+        dg_set.difference(&edge_set).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let cross_region_only_edge: Vec<String> = if active_edge_nodes > 0 && !dg_set.is_empty() {
+        edge_set.difference(&dg_set).cloned().collect()
+    } else {
+        Vec::new()
+    };
+
+    if !uncovered_dg.is_empty() || !cross_region_only_edge.is_empty() {
+        let mut details = Vec::new();
+        if !uncovered_dg.is_empty() {
+            details.push(format!(
+                "data-gateway regions without local pingap-edge: {}",
+                uncovered_dg.join(", ")
+            ));
+        }
+        if !cross_region_only_edge.is_empty() {
+            details.push(format!(
+                "pingap-edge regions using cross-region data-gateway failover: {}",
+                cross_region_only_edge.join(", ")
+            ));
+        }
+        return HealthReport {
+            component: "Edge Mesh & TLS/Frontend CAS".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Edge nodes: {active_edge_nodes} | Sealed TLS: {synced_tls_bundles} | Frontend bundles: {synced_frontend_bundles} | {}",
+                details.join("; ")
+            ),
+            recommendation: Some(
+                "Co-locate supacloud-pingap-edge and supacloud-data-gateway pairs in each active region to keep ingress-to-gateway hops in-region."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let edge_reg_label = if edge_set.is_empty() {
+        "unlabeled/local".to_owned()
+    } else {
+        edge_set.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    HealthReport {
+        component: "Edge Mesh & TLS/Frontend CAS".to_owned(),
+        status: "OK".to_owned(),
+        message: format!(
+            "Edge nodes: {active_edge_nodes} (regions: {edge_reg_label}) | Sealed TLS bundles: {synced_tls_bundles} | Frontend bundles: {synced_frontend_bundles}"
+        ),
+        recommendation: None,
+    }
+}
+
 fn resolve_primary_cluster_dsn() -> String {
     std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
         .ok()
@@ -266,7 +358,7 @@ fn resolve_primary_cluster_dsn() -> String {
 }
 
 pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
-    let mut out = Vec::with_capacity(5);
+    let mut out = Vec::with_capacity(6);
     let mesh_addr = std::env::var("SUPACLOUD_CLUSTER_MESH_ADDR")
         .or_else(|_| std::env::var("CLUSTER_MESH_BIND_ADDR"))
         .ok();
@@ -322,15 +414,15 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
     // Active nodes, WAL slot leases vs pg_replication_slots, and CAS footprint
     let now_i64 = i64::try_from(local_now_ms).unwrap_or(i64::MAX);
     let active_cutoff = now_i64.saturating_sub(30_000);
-    let nodes_summary = if primary
+    let has_nodes_table = primary
         .query_one(
             "SELECT to_regclass('public.supacloud_cluster_nodes') IS NOT NULL",
             &[],
         )
         .await
         .map(|r| r.get::<_, bool>(0))
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let nodes_summary = if has_nodes_table {
         primary
             .query_one(
                 "SELECT count(*) FILTER (WHERE updated_at_ms >= $1)::bigint,
@@ -368,7 +460,7 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         None
     };
 
-    let cas_summary = if primary
+    let has_cas_tables = primary
         .query_one(
             "SELECT to_regclass('public.supacloud_cluster_artifacts') IS NOT NULL
                 AND to_regclass('public.supacloud_cluster_pointers') IS NOT NULL",
@@ -376,8 +468,8 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         )
         .await
         .map(|r| r.get::<_, bool>(0))
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let cas_summary = if has_cas_tables {
         primary
             .query_one(
                 "SELECT count(*)::bigint,
@@ -507,19 +599,113 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         }
     }
 
+    let has_nodes_region_col = has_nodes_table
+        && primary
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'supacloud_cluster_nodes' AND column_name = 'region'
+                 )",
+                &[],
+            )
+            .await
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+
+    // Wave 16: Verify pingap-edge regional alignment & edge/tls/* + edge/frontend/* CAS pointer integrity
+    let mut active_edge_nodes = 0usize;
+    let mut edge_regions: Vec<String> = Vec::new();
+    let mut dg_regions: Vec<String> = Vec::new();
+    if has_nodes_table {
+        if let Ok(row) = primary
+            .query_one(
+                "SELECT count(*)::bigint FROM public.supacloud_cluster_nodes
+                 WHERE role = 'pingap-edge' AND updated_at_ms >= $1",
+                &[&active_cutoff],
+            )
+            .await
+        {
+            active_edge_nodes = usize::try_from(row.get::<_, i64>(0).max(0)).unwrap_or(0);
+        }
+        if has_nodes_region_col {
+            edge_regions = primary
+                .query(
+                    "SELECT DISTINCT LOWER(BTRIM(region))
+                     FROM public.supacloud_cluster_nodes
+                     WHERE role = 'pingap-edge'
+                       AND updated_at_ms >= $1
+                       AND region IS NOT NULL
+                       AND BTRIM(region) <> ''",
+                    &[&active_cutoff],
+                )
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect();
+            dg_regions = primary
+                .query(
+                    "SELECT DISTINCT LOWER(BTRIM(region))
+                     FROM public.supacloud_cluster_nodes
+                     WHERE role = 'data-gateway'
+                       AND updated_at_ms >= $1
+                       AND region IS NOT NULL
+                       AND BTRIM(region) <> ''",
+                    &[&active_cutoff],
+                )
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect();
+        }
+    }
+    let (synced_tls, synced_frontend, dangling_edge_ptrs) = if has_cas_tables {
+        primary
+            .query_one(
+                "SELECT count(*) FILTER (WHERE p.pointer_key LIKE 'edge/tls/%')::bigint,
+                        count(*) FILTER (WHERE p.pointer_key LIKE 'edge/frontend/%')::bigint,
+                        count(*) FILTER (
+                            WHERE (p.pointer_key LIKE 'edge/tls/%' OR p.pointer_key LIKE 'edge/frontend/%')
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM public.supacloud_cluster_artifacts a
+                                  WHERE a.artifact_sha256 = p.artifact_sha256
+                              )
+                        )::bigint
+                 FROM public.supacloud_cluster_pointers p",
+                &[],
+            )
+            .await
+            .ok()
+            .map(|r| {
+                (
+                    u64::try_from(r.get::<_, i64>(0).max(0)).unwrap_or(0),
+                    u64::try_from(r.get::<_, i64>(1).max(0)).unwrap_or(0),
+                    u64::try_from(r.get::<_, i64>(2).max(0)).unwrap_or(0),
+                )
+            })
+            .unwrap_or((0, 0, 0))
+    } else {
+        (0, 0, 0)
+    };
+    if active_edge_nodes > 0 || synced_tls > 0 || synced_frontend > 0 || dangling_edge_ptrs > 0 {
+        out.push(evaluate_edge_mesh_coverage(
+            active_edge_nodes,
+            &edge_regions,
+            &dg_regions,
+            synced_tls,
+            synced_frontend,
+            dangling_edge_ptrs,
+        ));
+    }
+
     // Wave 15: Verify strict regional background-task residency coverage across live worker-supervisor nodes
-    let has_nodes_region_and_projects = primary
-        .query_one(
-            "SELECT EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'supacloud_cluster_nodes' AND column_name = 'region'
-             ) AND to_regclass('public.projects') IS NOT NULL",
-            &[],
-        )
+    let has_projects = primary
+        .query_one("SELECT to_regclass('public.projects') IS NOT NULL", &[])
         .await
         .map(|r| r.get::<_, bool>(0))
         .unwrap_or(false);
-    if has_nodes_region_and_projects {
+    if has_nodes_region_col && has_projects {
         let worker_regions: Vec<String> = primary
             .query(
                 "SELECT DISTINCT LOWER(BTRIM(region))
@@ -645,5 +831,37 @@ mod tests {
         );
         assert_eq!(stranded.status, "ERROR");
         assert!(stranded.message.contains("eu-central-1 (3 pending)"));
+
+        let edge_ok = evaluate_edge_mesh_coverage(
+            2,
+            &["ap-northeast-1".to_owned(), "ap-southeast-1".to_owned()],
+            &["AP-Northeast-1".to_owned(), "ap-southeast-1".to_owned()],
+            3,
+            5,
+            0,
+        );
+        assert_eq!(edge_ok.status, "OK");
+        assert!(edge_ok.message.contains("Sealed TLS bundles: 3"));
+
+        let edge_gap = evaluate_edge_mesh_coverage(
+            1,
+            &["ap-northeast-1".to_owned()],
+            &["ap-northeast-1".to_owned(), "eu-central-1".to_owned()],
+            2,
+            1,
+            0,
+        );
+        assert_eq!(edge_gap.status, "WARN");
+        assert!(edge_gap.message.contains("eu-central-1"));
+
+        let edge_dangling = evaluate_edge_mesh_coverage(
+            2,
+            &["ap-northeast-1".to_owned()],
+            &["ap-northeast-1".to_owned()],
+            2,
+            1,
+            1,
+        );
+        assert_eq!(edge_dangling.status, "ERROR");
     }
 }

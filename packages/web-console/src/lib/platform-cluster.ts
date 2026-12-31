@@ -73,6 +73,20 @@ export interface TaskQueueAffinitySummary {
   completedCrossRegion24h: number;
 }
 
+export interface EdgeMeshTopologySummary {
+  activeEdgeNodes: number;
+  edgeRegions: string[];
+  dataGatewayRegions: string[];
+  uncoveredGatewayRegions: string[];
+  syncedTlsBundles: number;
+  syncedFrontendBundles: number;
+}
+
+export interface AiGatewayClusterSummary {
+  syncedDataGateways: number;
+  gossipChannelEnabled: boolean;
+}
+
 export interface PlatformClusterTopology {
   schema: "supacloud.platform-cluster-topology.v1";
   generatedAt: string;
@@ -86,6 +100,8 @@ export interface PlatformClusterTopology {
   slotLeases: RealtimeSlotLeaseSummary[];
   cas: ClusterCasSummary;
   taskAffinity: TaskQueueAffinitySummary;
+  edgeMesh: EdgeMeshTopologySummary;
+  aiGatewayCluster: AiGatewayClusterSummary;
 }
 
 export interface PlatformClusterGcReceipt {
@@ -253,6 +269,8 @@ export function parsePlatformClusterTopology(value: unknown): PlatformClusterTop
       ),
     },
     taskAffinity: parseTaskQueueAffinitySummary(value.taskAffinity),
+    edgeMesh: parseEdgeMeshTopologySummary(value.edgeMesh),
+    aiGatewayCluster: parseAiGatewayClusterSummary(value.aiGatewayCluster),
   };
 }
 
@@ -296,6 +314,57 @@ function parseTaskQueueAffinitySummary(raw: unknown): TaskQueueAffinitySummary {
     completedCrossRegion24h: asNonNegativeInt(
       raw.completedCrossRegion24h ?? 0,
       "taskAffinity.completedCrossRegion24h",
+    ),
+  };
+}
+
+function parseEdgeMeshTopologySummary(raw: unknown): EdgeMeshTopologySummary {
+  if (!isRecord(raw)) {
+    return {
+      activeEdgeNodes: 0,
+      edgeRegions: [],
+      dataGatewayRegions: [],
+      uncoveredGatewayRegions: [],
+      syncedTlsBundles: 0,
+      syncedFrontendBundles: 0,
+    };
+  }
+  return {
+    activeEdgeNodes: asNonNegativeInt(raw.activeEdgeNodes ?? 0, "edgeMesh.activeEdgeNodes"),
+    edgeRegions: Array.isArray(raw.edgeRegions)
+      ? raw.edgeRegions.map((r, i) => asString(r, `edgeMesh.edgeRegions[${i}]`))
+      : [],
+    dataGatewayRegions: Array.isArray(raw.dataGatewayRegions)
+      ? raw.dataGatewayRegions.map((r, i) => asString(r, `edgeMesh.dataGatewayRegions[${i}]`))
+      : [],
+    uncoveredGatewayRegions: Array.isArray(raw.uncoveredGatewayRegions)
+      ? raw.uncoveredGatewayRegions.map((r, i) =>
+          asString(r, `edgeMesh.uncoveredGatewayRegions[${i}]`),
+        )
+      : [],
+    syncedTlsBundles: asNonNegativeInt(raw.syncedTlsBundles ?? 0, "edgeMesh.syncedTlsBundles"),
+    syncedFrontendBundles: asNonNegativeInt(
+      raw.syncedFrontendBundles ?? 0,
+      "edgeMesh.syncedFrontendBundles",
+    ),
+  };
+}
+
+function parseAiGatewayClusterSummary(raw: unknown): AiGatewayClusterSummary {
+  if (!isRecord(raw)) {
+    return {
+      syncedDataGateways: 0,
+      gossipChannelEnabled: false,
+    };
+  }
+  return {
+    syncedDataGateways: asNonNegativeInt(
+      raw.syncedDataGateways ?? 0,
+      "aiGatewayCluster.syncedDataGateways",
+    ),
+    gossipChannelEnabled: asBoolean(
+      raw.gossipChannelEnabled ?? false,
+      "aiGatewayCluster.gossipChannelEnabled",
     ),
   };
 }
@@ -381,6 +450,22 @@ export function evaluateTaskAffinityTone(
     (reg) => (affinity.regionalPendingByRegion[reg] ?? 0) > 0,
   );
   return strandedInStrict ? "negative" : "warning";
+}
+
+export function evaluateEdgeMeshTone(
+  edgeMesh: EdgeMeshTopologySummary,
+): "positive" | "warning" | "neutral" {
+  if (
+    edgeMesh.activeEdgeNodes === 0 &&
+    edgeMesh.syncedTlsBundles === 0 &&
+    edgeMesh.syncedFrontendBundles === 0
+  ) {
+    return "neutral";
+  }
+  if (edgeMesh.uncoveredGatewayRegions.length > 0) {
+    return "warning";
+  }
+  return "positive";
 }
 
 export async function loadPlatformClusterTopology(

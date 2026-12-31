@@ -507,3 +507,61 @@ fn local_auth_and_rest_opaque_keys_route_to_data_gateway_while_user_delete_and_s
         vec!["127.0.0.1:9090".to_owned()]
     );
 }
+
+#[test]
+fn regional_data_gateway_dials_compile_into_ordered_multi_upstream_pool_with_acme_plugin() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    world.env.rust_data_gateway_enabled = true;
+    world.env.rust_data_gateway_internal = "127.0.0.1:9112".to_owned();
+    world.env.extra_rust_data_gateway_dials =
+        vec!["10.10.0.5:9112".to_owned(), "10.20.0.5:9112".to_owned()];
+    world.projects[0].streaming_routes = vec![StreamingRouteSpec {
+        id: "ai_gateway".to_owned(),
+        hosts: Vec::new(),
+        paths: vec!["/ai/v1".to_owned()],
+        upstream_dial: None,
+        read_timeout_sec: None,
+        disable_compression: true,
+        cors_origins: None,
+        preserve_host_header: false,
+        weight: Some(33_500),
+    }];
+
+    let compiled = compile_world_to_pingap(&world).expect("compile cluster regional pool");
+    let fn_loc = compiled
+        .locations
+        .get("loc_route_project_demo_functions")
+        .expect("functions location");
+    let fn_up = compiled
+        .upstreams
+        .get(fn_loc.upstream.as_deref().unwrap())
+        .expect("functions upstream pool");
+    assert_eq!(
+        fn_up.addrs,
+        vec![
+            "127.0.0.1:9112".to_owned(),
+            "10.10.0.5:9112".to_owned(),
+            "10.20.0.5:9112".to_owned(),
+        ]
+    );
+
+    let ai_loc = compiled
+        .locations
+        .get("loc_route_project_demo_stream_ai_gateway")
+        .expect("ai stream location");
+    let ai_up = compiled
+        .upstreams
+        .get(ai_loc.upstream.as_deref().unwrap())
+        .expect("ai stream upstream pool");
+    assert_eq!(ai_up.addrs, fn_up.addrs);
+
+    let acme_loc = compiled
+        .locations
+        .get("loc_route_project_demo_acme")
+        .expect("acme location");
+    let acme_plugs = acme_loc.plugins.as_deref().unwrap_or(&[]);
+    assert!(
+        acme_plugs.iter().any(|p| p == "plug_compat_acme_challenge"),
+        "ACME challenge location must attach plug_compat_acme_challenge: {acme_plugs:?}"
+    );
+}

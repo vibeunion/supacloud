@@ -285,6 +285,7 @@ pub struct FrontendReleaseHostEngine {
     pub default_storage: FrontendReleaseStorage,
     pub mutations: Arc<dyn MutationStorePort>,
     pub gateway: Arc<dyn FrontendGatewayPort>,
+    pub cluster_publisher: Option<crate::server::OpsdClusterSnapshotPublisher>,
 }
 
 impl FrontendReleaseHostEngine {
@@ -297,7 +298,16 @@ impl FrontendReleaseHostEngine {
             default_storage,
             mutations,
             gateway,
+            cluster_publisher: None,
         }
+    }
+
+    pub fn with_cluster_publisher(
+        mut self,
+        cluster_publisher: Option<crate::server::OpsdClusterSnapshotPublisher>,
+    ) -> Self {
+        self.cluster_publisher = cluster_publisher;
+        self
     }
 
     pub fn storage_for(&self, custom_base_dir: Option<&str>) -> FrontendReleaseStorage {
@@ -819,6 +829,16 @@ impl FrontendReleaseHostEngine {
 
         // Phase 2: `authority_applied` -> `route_applied`
         if cp.phase == "authority_applied" {
+            if let Some(ref pub_handle) = self.cluster_publisher {
+                pub_handle
+                    .publish_frontend_release(
+                        storage.base_dir(),
+                        &input.project_ref,
+                        &input.deployment_id,
+                        Some(&release.release_id),
+                    )
+                    .await;
+            }
             if let Err(gw_err) = self
                 .gateway
                 .reconcile_frontend_route(&input.project_ref, &input.deployment_id)
@@ -846,6 +866,18 @@ impl FrontendReleaseHostEngine {
                     &input.deployment_id,
                     cp.previous_authority.as_ref(),
                 )?;
+                if let Some(ref pub_handle) = self.cluster_publisher {
+                    pub_handle
+                        .publish_frontend_release(
+                            storage.base_dir(),
+                            &input.project_ref,
+                            &input.deployment_id,
+                            cp.previous_authority
+                                .as_ref()
+                                .map(|a| a.release_id.as_str()),
+                        )
+                        .await;
+                }
                 let _ = self
                     .gateway
                     .reconcile_frontend_route(&input.project_ref, &input.deployment_id)

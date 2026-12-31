@@ -807,11 +807,7 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
     let postrust_runtime = Arc::new(HostPostrustRuntime::new(Arc::new(|_ref| {
         Some((3101, "local-jwt-secret".to_owned()))
     })));
-    let frontend_release = Arc::new(crate::frontend_activation::FrontendReleaseHostEngine::new(
-        crate::frontend_release::FrontendReleaseStorage::new(&frontend_root),
-        Arc::clone(&mutations),
-        Arc::new(crate::frontend_activation::PingapFrontendGatewayAdapter::from_env()),
-    ));
+    let frontend_release_mutations = Arc::clone(&mutations);
     let orchestrator = Arc::new(ReleaseSagaOrchestrator {
         mutations,
         functions_fs: FunctionAuthorityStore::new(&functions_root),
@@ -901,6 +897,15 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
     } else {
         None
     };
+
+    let frontend_release = Arc::new(
+        crate::frontend_activation::FrontendReleaseHostEngine::new(
+            crate::frontend_release::FrontendReleaseStorage::new(&frontend_root),
+            frontend_release_mutations,
+            Arc::new(crate::frontend_activation::PingapFrontendGatewayAdapter::from_env()),
+        )
+        .with_cluster_publisher(cluster_publisher.clone()),
+    );
 
     let app = crate::server::build_opsd_router_with_cluster_publisher(
         Arc::new(OpsdAppState {

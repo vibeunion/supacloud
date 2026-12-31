@@ -2631,7 +2631,13 @@
     "cluster_task_affinity_queue": "Queued {pending} · Running {running}",
     "cluster_task_affinity_24h": "24h Same-Region {same} · Cross-Region {cross}",
     "cluster_task_worker_regions": "Worker Regions: {regions}",
-    "cluster_task_strict_unserved": "Strict Unserved: {regions}"
+    "cluster_task_strict_unserved": "Strict Unserved: {regions}",
+    "cluster_edge_ai_heading": "Pingap Edge Mesh (ACME / Sealed TLS / Static CAS) & AI Gateway CRDT Gossip",
+    "cluster_edge_cas_bundles": "Sealed TLS {tls} · Static Releases {frontend}",
+    "cluster_edge_nodes_regions": "Edge Nodes: {nodes} (Regions: {regions})",
+    "cluster_edge_uncovered_regions": "Uncovered Gateway Regions: {regions}",
+    "cluster_ai_gossip_active": "AI CRDT Gossip Active · {count} Gateways",
+    "cluster_ai_gossip_idle": "AI Gossip Standby · {count} Gateways"
   },
   "PlatformOperations": {
     "reload_configuration": "Reload configuration",

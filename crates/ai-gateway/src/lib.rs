@@ -14,6 +14,7 @@
 pub mod adapters;
 pub mod batch_sink;
 pub mod circuit;
+pub mod cluster_gossip;
 pub mod config;
 pub mod declarative;
 pub mod dispatch;
@@ -31,6 +32,10 @@ pub use batch_sink::{
     AsyncBatchUsageSink, BatchSinkConfig, BatchSinkMetrics, BatchUsageFlusher, BatchUsageRecord,
 };
 pub use circuit::{CircuitBreakerRegistry, FailureClass, TpmLimiter, UpstreamHealthSnapshot};
+pub use cluster_gossip::{
+    AiClusterGossipStats, AiGatewayClusterGossip, AiGatewaySyncFrame, ScopeUsageDelta,
+    AI_GOSSIP_COALESCE_INTERVAL_MS,
+};
 pub use config::{
     hash_virtual_key, AiConfigError, AiGatewayRegistry, AiHookConfig, AiModelRouteRule,
     AiProviderKind, AiUpstreamEntry, AiVirtualKeyConfig, ProjectAiGatewayConfig,

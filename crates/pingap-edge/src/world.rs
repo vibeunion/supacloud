@@ -134,6 +134,8 @@ pub struct GatewayEnvironmentSpec {
     pub management_api_internal: String,
     pub rust_data_gateway_enabled: bool,
     pub rust_data_gateway_internal: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_rust_data_gateway_dials: Vec<String>,
     pub edge_runtime_internal: String,
     pub storage_data_plane_internal: String,
     pub edge_functions_cors_mode: String,
@@ -198,6 +200,7 @@ impl Default for GatewayEnvironmentSpec {
             management_api_internal: "127.0.0.1:9090".to_owned(),
             rust_data_gateway_enabled: true,
             rust_data_gateway_internal: "127.0.0.1:9112".to_owned(),
+            extra_rust_data_gateway_dials: Vec::new(),
             edge_runtime_internal: "127.0.0.1:9005".to_owned(),
             storage_data_plane_internal: "127.0.0.1:9108".to_owned(),
             edge_functions_cors_mode: "auto".to_owned(),

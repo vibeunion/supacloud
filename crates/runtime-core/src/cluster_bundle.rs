@@ -22,12 +22,48 @@ const BUNDLE_VERSION: u32 = 1;
 const MAX_REL_PATH_BYTES: usize = 512;
 const MAX_ARCHIVE_FILES: usize = 4_096;
 
+pub const EDGE_FRONTEND_POINTER_PREFIX: &str = "edge/frontend/";
+pub const EDGE_TLS_POINTER_PREFIX: &str = "edge/tls/";
+pub const ACME_HTTP01_POINTER_PREFIX: &str = "acme/http01/";
+
 pub fn function_pointer_key(project_ref: &str, slug: &str) -> String {
     format!("fn:{project_ref}:{slug}")
 }
 
 pub fn project_release_pointer_key(project_ref: &str) -> String {
     format!("fn_release:{project_ref}")
+}
+
+pub fn frontend_pointer_key(project_ref: &str, deployment_id: &str) -> String {
+    format!("{EDGE_FRONTEND_POINTER_PREFIX}{project_ref}/{deployment_id}")
+}
+
+pub fn parse_frontend_pointer_key(pointer_key: &str) -> Option<(&str, &str)> {
+    let rest = pointer_key.strip_prefix(EDGE_FRONTEND_POINTER_PREFIX)?;
+    let (project_ref, deployment_id) = rest.split_once('/')?;
+    if !project_ref.is_empty() && !deployment_id.is_empty() && !deployment_id.contains('/') {
+        Some((project_ref, deployment_id))
+    } else {
+        None
+    }
+}
+
+pub fn edge_tls_pointer_key(project_ref: &str, cert_id: &str) -> String {
+    format!("{EDGE_TLS_POINTER_PREFIX}{project_ref}/{cert_id}")
+}
+
+pub fn parse_edge_tls_pointer_key(pointer_key: &str) -> Option<(&str, &str)> {
+    let rest = pointer_key.strip_prefix(EDGE_TLS_POINTER_PREFIX)?;
+    let (project_ref, cert_id) = rest.split_once('/')?;
+    if !project_ref.is_empty() && !cert_id.is_empty() && !cert_id.contains('/') {
+        Some((project_ref, cert_id))
+    } else {
+        None
+    }
+}
+
+pub fn acme_http01_pointer_key(token: &str) -> String {
+    format!("{ACME_HTTP01_POINTER_PREFIX}{token}")
 }
 
 /// Parses `"fn:<project_ref>:<slug>"` -> `Some((project_ref, Some(slug)))`
@@ -459,6 +495,47 @@ pub fn pack_project_function_release_archive(
     encode_cas_directory_archive(&entries)
 }
 
+/// Packs `<project_ref>/<deployment_id>/deployment.json`, `active-release.json` (if present),
+/// and the active immutable release (`releases/<release_id>/release.json` + `build/**`) or
+/// legacy static `build/**` tree into a deterministic `SCBA` v1 archive relative to `frontends_root`.
+pub fn pack_frontend_deployment_archive(
+    frontends_root: &Path,
+    project_ref: &str,
+    deployment_id: &str,
+    active_release_id: Option<&str>,
+) -> Result<Bytes, CasError> {
+    let dep_dir = frontends_root.join(project_ref).join(deployment_id);
+    let mut entries = BTreeMap::new();
+    insert_single_regular_file_sync(
+        frontends_root,
+        &dep_dir.join("deployment.json"),
+        &mut entries,
+    )?;
+    insert_single_regular_file_sync(
+        frontends_root,
+        &dep_dir.join("active-release.json"),
+        &mut entries,
+    )?;
+    if let Some(rel_id) = active_release_id.filter(|r| !r.is_empty() && *r != "absent") {
+        let rel_dir = dep_dir.join("releases").join(rel_id);
+        insert_single_regular_file_sync(
+            frontends_root,
+            &rel_dir.join("release.json"),
+            &mut entries,
+        )?;
+        let build_dir = rel_dir.join("build");
+        if build_dir.exists() {
+            collect_regular_files_sync(frontends_root, &build_dir, &mut entries)?;
+        }
+    } else {
+        let legacy_build = dep_dir.join("build");
+        if legacy_build.exists() {
+            collect_regular_files_sync(frontends_root, &legacy_build, &mut entries)?;
+        }
+    }
+    encode_cas_directory_archive(&entries)
+}
+
 impl LocalCasMaterializer {
     /// Publishes an Edge Function slug bundle archive into PostgreSQL CAS (`fn:<project_ref>:<slug>`)
     /// and wakes remote `worker-supervisor` peers in 1-hop via [`PeerMeshNode`].
@@ -562,6 +639,46 @@ impl LocalCasMaterializer {
         };
         let written = unpack_cas_directory_archive(&archive_bytes, dest_root).await?;
         Ok(Some((pointer.generation, written)))
+    }
+
+    /// Publishes an immutable static frontend deployment archive (`edge/frontend/<project_ref>/<deployment_id>`)
+    /// into PostgreSQL CAS and wakes all remote `pingap-edge` nodes via `MeshChannel::EdgeReload`.
+    pub async fn publish_frontend_deployment_bundle(
+        &self,
+        frontends_root: &Path,
+        project_ref: &str,
+        deployment_id: &str,
+        active_release_id: Option<&str>,
+        generation: u64,
+        mesh: Option<&PeerMeshNode>,
+    ) -> Result<usize, CasError> {
+        let root = frontends_root.to_path_buf();
+        let pref = project_ref.to_owned();
+        let dep = deployment_id.to_owned();
+        let rel = active_release_id.map(str::to_owned);
+        let archive = tokio::task::spawn_blocking(move || {
+            pack_frontend_deployment_archive(&root, &pref, &dep, rel.as_deref())
+        })
+        .await
+        .map_err(|e| CasError::Database(format!("pack frontend archive task failed: {e}")))??;
+
+        let pointer_key = frontend_pointer_key(project_ref, deployment_id);
+        let (_, notified) = self
+            .publish_and_broadcast(
+                CasArtifactKind::FrontendBundle,
+                Some(project_ref),
+                &pointer_key,
+                generation.max(1),
+                archive,
+                json!({
+                    "project_ref": project_ref,
+                    "deployment_id": deployment_id,
+                    "active_release_id": active_release_id.unwrap_or("legacy"),
+                }),
+                mesh,
+            )
+            .await?;
+        Ok(notified)
     }
 }
 
