@@ -310,6 +310,7 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
         activation_id,
         targets,
         target_ports,
+        target_extra_dials: BTreeMap::new(),
     })
 }
 

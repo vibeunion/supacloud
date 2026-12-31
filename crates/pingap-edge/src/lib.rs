@@ -417,6 +417,7 @@ mod tests {
                 port: 39123,
             }],
             target_ports: BTreeMap::from([("web".to_owned(), 39123)]),
+            target_extra_dials: BTreeMap::new(),
         };
 
         let world = GatewayWorldState {

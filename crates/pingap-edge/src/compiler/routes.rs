@@ -136,19 +136,21 @@ pub(super) fn compile_custom_gateway_route(
     }
 
     // Case C: Reverse proxy
-    let dial = match route.managed_upstream.as_deref().map(str::trim) {
+    let dials: Vec<String> = match route.managed_upstream.as_deref().map(str::trim) {
         None | Some("") => match route.upstream_dial {
-            Some(ref d) => d.clone(),
+            Some(ref d) => vec![d.clone()],
             None => return,
         },
         Some(raw_managed) => match parse_managed_upstream(raw_managed) {
-            Ok(ManagedUpstreamTarget::EdgeFunctions) => world.env.edge_runtime_internal.clone(),
+            Ok(ManagedUpstreamTarget::EdgeFunctions) => {
+                vec![world.env.edge_runtime_internal.clone()]
+            }
             Ok(ManagedUpstreamTarget::Application {
                 application_id,
                 environment_id,
                 target,
             }) => {
-                let resolved_port = world
+                let resolved_dials = world
                     .applications
                     .iter()
                     .find(|app| {
@@ -156,9 +158,10 @@ pub(super) fn compile_custom_gateway_route(
                             && app.application_id == application_id
                             && app.environment_id == environment_id
                     })
-                    .and_then(|app| app.resolve_target_port(&target));
-                if let Some(port) = resolved_port {
-                    format!("127.0.0.1:{port}")
+                    .map(|app| app.resolve_target_dials(&target))
+                    .unwrap_or_default();
+                if !resolved_dials.is_empty() {
+                    resolved_dials
                 } else {
                     let mut plugs = Vec::new();
                     if let Some(ref cors) = route.cors
@@ -215,13 +218,17 @@ pub(super) fn compile_custom_gateway_route(
     let explicit_host = normalized_headers
         .get("Host")
         .or_else(|| normalized_headers.get("host"));
-    let up_name = b.register_upstream(
-        &dial,
-        route.upstream_tls,
-        route.upstream_tls_insecure_skip_verify,
-        explicit_host.map(String::as_str),
-        300,
-    );
+    let up_name = if dials.len() > 1 && !route.upstream_tls && explicit_host.is_none() {
+        b.register_multi_upstream(&dials, 300)
+    } else {
+        b.register_upstream(
+            &dials[0],
+            route.upstream_tls,
+            route.upstream_tls_insecure_skip_verify,
+            explicit_host.map(String::as_str),
+            300,
+        )
+    };
     let mut proxy_headers = super::standard_proxy_headers(
         explicit_host.map_or("$host", String::as_str),
         project_ref,
@@ -443,14 +450,12 @@ pub(super) fn compile_application_activation(
         if hosts.is_empty() {
             continue;
         }
+        let dials = app.resolve_target_dials(&target.target);
+        if dials.is_empty() {
+            continue;
+        }
         let child_id = application_target_id(app, &target.target);
-        let up_name = b.register_upstream(
-            &format!("127.0.0.1:{}", target.port),
-            false,
-            false,
-            None,
-            60,
-        );
+        let up_name = b.register_multi_upstream(&dials, 60);
         b.emit_location(
             sanitize_pingap_key(&format!("loc_{child_id}")),
             "both",

@@ -41,6 +41,8 @@ pub struct PlatformMaintenanceReport {
     pub function_retention: Option<FunctionRetentionReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_cas_gc: Option<supacloud_runtime_core::cluster_cas::CasGcReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_epoch: Option<u64>,
 }
 
 fn system_time_ms(time: SystemTime) -> i64 {
@@ -303,6 +305,7 @@ pub fn run_maintenance_once(
         function_retention: cleanup_enabled
             .then(|| prune_function_versions(&config.functions_root, function_policy)),
         cluster_cas_gc: None,
+        fencing_epoch: None,
     };
     if config.enabled && due {
         report.pgbackrest = Some(run_pgbackrest_auto_backup(config, now_ms / 1000));
@@ -414,6 +417,20 @@ pub async fn run_cluster_cas_gc_if_configured(
 
 /// 启动后台自动维护循环。首个 tick 会立即清理旧函数版本，并在没有备份时创建首份快照。
 pub fn spawn_platform_maintenance(config: PlatformBackupConfig, cancel: CancellationToken) {
+    spawn_platform_maintenance_with_lease(
+        config,
+        supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager::disabled("opsd"),
+        cancel,
+    );
+}
+
+pub fn spawn_platform_maintenance_with_lease(
+    config: PlatformBackupConfig,
+    lease_manager: std::sync::Arc<
+        supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager,
+    >,
+    cancel: CancellationToken,
+) {
     let cleanup_enabled = env_bool("SUPACLOUD_FUNCTION_CLEANUP_ENABLED", true);
     if !config.enabled && !cleanup_enabled {
         info!("platform auto backup and function cleanup disabled");
@@ -425,7 +442,9 @@ pub fn spawn_platform_maintenance(config: PlatformBackupConfig, cancel: Cancella
         .max(60) as i64
         * 1000;
     let poll_secs = config.poll_secs.max(30);
+    let handoff_notify = lease_manager.handoff_notifier();
     tokio::spawn(async move {
+        let _ = lease_manager.ensure_schema().await;
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_cleanup_ms: i64 = 0;
@@ -435,64 +454,96 @@ pub fn spawn_platform_maintenance(config: PlatformBackupConfig, cancel: Cancella
                     debug!("platform maintenance shutting down cleanly");
                     break;
                 }
-                _ = ticker.tick() => {
-                    let now = SystemTime::now();
-                    let now_ms = system_time_ms(now);
-                    let backup_due = config.enabled
-                        && latest_backup_age_ms(&config.backup_root, now_ms)
-                            .is_none_or(|age| age >= config.interval_secs as i64 * 1000);
-                    let cleanup_due = cleanup_enabled
-                        && now_ms.saturating_sub(last_cleanup_ms) >= cleanup_interval_ms;
-                    if !backup_due && !cleanup_due {
-                        continue;
-                    }
-                    if cleanup_due {
-                        last_cleanup_ms = now_ms;
-                    }
-                    let cas_gc = if cleanup_due {
-                        run_cluster_cas_gc_if_configured(
-                            config.database_url.as_deref(),
-                            u64::try_from(now_ms.max(0)).unwrap_or(0),
-                        )
-                        .await
-                    } else {
-                        None
-                    };
-                    let cfg = config.clone();
-                    let policy = function_policy.clone();
-                    let run_cleanup = cleanup_due;
-                    let force_backup = backup_due;
-                    let result = tokio::task::spawn_blocking(move || {
-                        let mut report = PlatformMaintenanceReport {
-                            backup_due: force_backup,
-                            backup: None,
-                            backup_error: None,
-                            pgbackrest: None,
-                            function_retention: None,
-                            cluster_cas_gc: cas_gc,
-                        };
-                        if run_cleanup {
-                            let retention = prune_function_versions(&cfg.functions_root, &policy);
-                            report.function_retention = Some(retention);
-                        }
-                        if force_backup {
-                            report.pgbackrest = Some(run_pgbackrest_auto_backup(
-                                &cfg,
-                                now_ms / 1000,
-                            ));
-                            match create_platform_backup(&cfg, now_ms) {
-                                Ok(backup) => report.backup = Some(backup),
-                                Err(err) => report.backup_error = Some(err),
-                            }
-                        }
-                        report
-                    })
-                    .await;
-                    match result {
-                        Ok(report) => log_maintenance_report(&report),
-                        Err(err) => warn!(%err, "platform maintenance worker task failed"),
+                _ = handoff_notify.notified() => {
+                    debug!("platform maintenance woken by peer singleton lease handoff");
+                }
+                _ = ticker.tick() => {}
+            }
+            let now = SystemTime::now();
+            let now_ms = system_time_ms(now);
+            let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
+            let backup_due = config.enabled
+                && latest_backup_age_ms(&config.backup_root, now_ms)
+                    .is_none_or(|age| age >= config.interval_secs as i64 * 1000);
+            let cleanup_due =
+                cleanup_enabled && now_ms.saturating_sub(last_cleanup_ms) >= cleanup_interval_ms;
+            if !backup_due && !cleanup_due {
+                continue;
+            }
+
+            let lease_ttl_ms = (DEFAULT_PGBACKREST_TIMEOUT_SECS.saturating_add(120)) * 1_000;
+            let fencing_epoch = match lease_manager
+                .try_acquire(
+                    supacloud_runtime_core::cluster_lease::LEASE_PLATFORM_MAINTENANCE,
+                    lease_ttl_ms,
+                    now_u64,
+                    serde_json::json!({ "backup_due": backup_due, "cleanup_due": cleanup_due }),
+                )
+                .await
+            {
+                Ok(supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::Acquired(tok)) => {
+                    Some(tok.fencing_epoch)
+                }
+                Ok(supacloud_runtime_core::cluster_lease::LeaseAcquireOutcome::HeldByPeer {
+                    holder_node_id,
+                    ..
+                }) => {
+                    debug!(
+                        leader = %holder_node_id,
+                        "skipping cluster-wide DB backup & CAS GC on standby opsd node"
+                    );
+                    None
+                }
+                Err(err) => {
+                    warn!(%err, "singleton lease check failed for platform maintenance; skipping global backup");
+                    None
+                }
+            };
+
+            if cleanup_due {
+                last_cleanup_ms = now_ms;
+            }
+            // Only the fenced singleton leader runs cluster-wide PostgreSQL CAS GC & pgBackRest/pg_dump backups
+            let is_cluster_leader = fencing_epoch.is_some();
+            if !is_cluster_leader && !cleanup_due {
+                continue;
+            }
+            let cas_gc = if cleanup_due && is_cluster_leader {
+                run_cluster_cas_gc_if_configured(config.database_url.as_deref(), now_u64).await
+            } else {
+                None
+            };
+            let cfg = config.clone();
+            let policy = function_policy.clone();
+            let run_cleanup = cleanup_due;
+            let force_backup = backup_due && is_cluster_leader;
+            let result = tokio::task::spawn_blocking(move || {
+                let mut report = PlatformMaintenanceReport {
+                    backup_due: force_backup,
+                    backup: None,
+                    backup_error: None,
+                    pgbackrest: None,
+                    function_retention: None,
+                    cluster_cas_gc: cas_gc,
+                    fencing_epoch,
+                };
+                if run_cleanup {
+                    let retention = prune_function_versions(&cfg.functions_root, &policy);
+                    report.function_retention = Some(retention);
+                }
+                if force_backup {
+                    report.pgbackrest = Some(run_pgbackrest_auto_backup(&cfg, now_ms / 1000));
+                    match create_platform_backup(&cfg, now_ms) {
+                        Ok(backup) => report.backup = Some(backup),
+                        Err(err) => report.backup_error = Some(err),
                     }
                 }
+                report
+            })
+            .await;
+            match result {
+                Ok(report) => log_maintenance_report(&report),
+                Err(err) => warn!(%err, "platform maintenance worker task failed"),
             }
         }
     });

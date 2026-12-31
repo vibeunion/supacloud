@@ -15,6 +15,7 @@
     evaluateEdgeMeshTone,
     evaluateRegionalReplicaTone,
     evaluateReplicaLagTone,
+    evaluateSingletonLeasesTone,
     evaluateTaskAffinityTone,
     formatClusterBytes,
     loadPlatformClusterTopology,
@@ -125,19 +126,16 @@
     return rep.replayLsn ?? "0 B";
   }
 
-  async function handleDrainLease(nodeId: string, tenantId?: string) {
-    const key = tenantId ? leaseRowKey(nodeId, tenantId) : nodeId;
+  async function handleDrainLease(nodeId: string, tenantId?: string, leaseKey?: string) {
+    const key = leaseKey ? `singleton:${leaseKey}` : tenantId ? leaseRowKey(nodeId, tenantId) : nodeId;
     drainingKey = key;
     try {
-      const receipt = await drainPlatformClusterNode({ nodeId, tenantId }, apiClient);
-      toast.success(
-        $t("PlatformMonitoring.cluster_drain_succeeded", {
-          values: {
-            count: receipt.releasedTenants.length,
-            peers: receipt.notifiedPeers,
-          },
-        }),
-      );
+      const receipt = await drainPlatformClusterNode({ nodeId, tenantId, leaseKey }, apiClient);
+      const msgKey = leaseKey
+        ? "PlatformMonitoring.cluster_singleton_drain_succeeded"
+        : "PlatformMonitoring.cluster_drain_succeeded";
+      const releasedCount = leaseKey ? receipt.releasedSingletonLeases.length : receipt.releasedTenants.length;
+      toast.success($t(msgKey, { values: { count: releasedCount, peers: receipt.notifiedPeers } }));
       await refreshClusterTopology();
     } catch {
       toast.error($t("PlatformMonitoring.cluster_drain_failed"));
@@ -413,8 +411,15 @@
                       tls: clusterTopology.edgeMesh.syncedTlsBundles,
                       frontend: clusterTopology.edgeMesh.syncedFrontendBundles,
                     },
+                  })} · {$t("PlatformMonitoring.cluster_edge_ssr_bundles", {
+                    values: { ssr: clusterTopology.edgeMesh.syncedApplicationBundles },
                   })}
                 </span>
+                {#if clusterTopology.edgeMesh.edgeSecuritySyncEnabled}
+                  <span class="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                    {$t("PlatformMonitoring.cluster_edge_security_sync_active")}
+                  </span>
+                {/if}
                 <span
                   class={clusterTopology.aiGatewayCluster.gossipChannelEnabled
                     ? "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300"
@@ -457,6 +462,73 @@
                   })}
                 </span>
               {/if}
+              {#if clusterTopology.edgeMesh.uncoveredRealtimeRegions.length > 0}
+                <span class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300">
+                  {$t("PlatformMonitoring.cluster_edge_uncovered_realtime_regions", {
+                    values: {
+                      regions: clusterTopology.edgeMesh.uncoveredRealtimeRegions.join(", "),
+                    },
+                  })}
+                </span>
+              {/if}
+            </div>
+          </div>
+
+          <div class="space-y-2 rounded-lg border bg-card p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {$t("PlatformMonitoring.cluster_singleton_jit_heading")}
+              </h3>
+              <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <span
+                  class={evaluateSingletonLeasesTone(clusterTopology.singletonLeases) === "warning"
+                    ? "rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-300"
+                    : "rounded-md border bg-muted/40 px-2 py-0.5"}
+                >
+                  {$t("PlatformMonitoring.cluster_singleton_summary", {
+                    values: {
+                      count: clusterTopology.singletonLeases.activeLeases,
+                      acme: clusterTopology.singletonLeases.activeAcmeOrderLeases,
+                    },
+                  })}
+                </span>
+                <span
+                  class={clusterTopology.jitWakeCluster.singleflightChannelEnabled
+                    ? "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300"
+                    : "rounded-md border bg-muted/40 px-2 py-0.5"}
+                >
+                  {clusterTopology.jitWakeCluster.singleflightChannelEnabled
+                    ? $t("PlatformMonitoring.cluster_jit_singleflight_active", {
+                        values: { count: clusterTopology.jitWakeCluster.activeJitGateways },
+                      })
+                    : $t("PlatformMonitoring.cluster_jit_singleflight_idle", {
+                        values: { count: clusterTopology.jitWakeCluster.activeJitGateways },
+                      })}
+                </span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <span class="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
+                {$t("PlatformMonitoring.cluster_singleton_leaders", {
+                  values: {
+                    maint: clusterTopology.singletonLeases.maintenanceLeaderNodeId ?? "—",
+                    reconcile: clusterTopology.singletonLeases.reconcilerLeaderNodeId ?? "—",
+                  },
+                })}
+              </span>
+              {#each clusterTopology.singletonLeases.leases as slease (slease.leaseKey)}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  onclick={() => handleDrainLease(slease.holderNodeId, undefined, slease.leaseKey)}
+                  disabled={drainingKey === `singleton:${slease.leaseKey}`}
+                  aria-busy={drainingKey === `singleton:${slease.leaseKey}`}
+                >
+                  <ArrowRightLeft size={12} />
+                  {slease.leaseKey} ({slease.holderNodeId} · e{slease.fencingEpoch})
+                </Button>
+              {/each}
             </div>
           </div>
 

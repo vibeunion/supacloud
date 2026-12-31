@@ -338,6 +338,8 @@ pub struct PgWakeProxyStatus {
     pub total_connections: u64,
     pub wake_triggers: u64,
     pub rejected_sleeping: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_wake: Option<crate::cluster_wake::JitClusterWakeStats>,
 }
 
 #[derive(Default)]
@@ -352,6 +354,7 @@ pub struct PgWakeProxyHandle {
     listen_addr: Option<SocketAddr>,
     upstream_addr: String,
     metrics: Arc<PgWakeProxyMetrics>,
+    cluster_wake: Option<Arc<crate::cluster_wake::ClusterSingleflightWakeResolver>>,
     lifecycle: DaemonLifecycle,
 }
 
@@ -361,6 +364,7 @@ impl PgWakeProxyHandle {
             listen_addr: None,
             upstream_addr: format!("{upstream_host}:{upstream_port}"),
             metrics: Arc::new(PgWakeProxyMetrics::default()),
+            cluster_wake: None,
             lifecycle: DaemonLifecycle::new(),
         }
     }
@@ -378,6 +382,7 @@ impl PgWakeProxyHandle {
             total_connections: self.metrics.total_connections.load(Ordering::Relaxed),
             wake_triggers: self.metrics.wake_triggers.load(Ordering::Relaxed),
             rejected_sleeping: self.metrics.rejected_sleeping.load(Ordering::Relaxed),
+            cluster_wake: self.cluster_wake.as_ref().map(|c| c.stats()),
         }
     }
 
@@ -527,11 +532,18 @@ async fn start_pg_wake_proxy_with_tls(
         listen_addr: Some(local_addr),
         upstream_addr,
         metrics,
+        cluster_wake: None,
         lifecycle,
     })
 }
 
 pub async fn start_configured_pg_wake_proxy_from_env() -> PgWakeProxyHandle {
+    start_configured_pg_wake_proxy_from_env_with_mesh(None).await
+}
+
+pub async fn start_configured_pg_wake_proxy_from_env_with_mesh(
+    mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
+) -> PgWakeProxyHandle {
     let mut upstream_host = std::env::var("PG_WAKE_PROXY_UPSTREAM_HOST")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -569,19 +581,26 @@ pub async fn start_configured_pg_wake_proxy_from_env() -> PgWakeProxyHandle {
         return PgWakeProxyHandle::disabled(&upstream_host, upstream_port);
     }
     let bind_host = std::env::var("PG_WAKE_PROXY_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
-    let resolver = Arc::new(PostgresHttpWakeResolver::from_env());
+    let base_resolver: Arc<dyn ProjectWakeResolver> =
+        Arc::new(PostgresHttpWakeResolver::from_env());
+    let sf_resolver =
+        crate::cluster_wake::ClusterSingleflightWakeResolver::new(base_resolver, mesh);
+    let dyn_resolver: Arc<dyn ProjectWakeResolver> = sf_resolver.clone();
     let tls = load_tls_config_from_env();
     match start_pg_wake_proxy_with_tls(
         &bind_host,
         listen_port,
         upstream_host.clone(),
         upstream_port,
-        resolver,
+        dyn_resolver,
         tls,
     )
     .await
     {
-        Ok(handle) => handle,
+        Ok(mut handle) => {
+            handle.cluster_wake = Some(sf_resolver);
+            handle
+        }
         Err(err) => {
             warn!("{err}");
             PgWakeProxyHandle::disabled(&upstream_host, upstream_port)

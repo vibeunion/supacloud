@@ -192,6 +192,8 @@ pub struct ControlBffState {
     pub ops: Arc<dyn PlatformOps>,
     pub cluster_mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
     pub cluster_cas: Option<Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>>,
+    pub cluster_leases:
+        Option<Arc<dyn supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseStore>>,
     pub mem: Mutex<InMemoryBffStore>,
 }
 
@@ -326,6 +328,7 @@ impl ControlBffState {
             ops: Arc::new(NoopPlatformOps),
             cluster_mesh: None,
             cluster_cas: None,
+            cluster_leases: None,
             mem: Mutex::new(store),
         }
     }
@@ -343,6 +346,14 @@ impl ControlBffState {
         cas: Option<Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>>,
     ) -> Self {
         self.cluster_cas = cas;
+        self
+    }
+
+    pub fn with_cluster_leases(
+        mut self,
+        leases: Option<Arc<dyn supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseStore>>,
+    ) -> Self {
+        self.cluster_leases = leases;
         self
     }
 

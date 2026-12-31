@@ -16,7 +16,7 @@ use crate::gateway::{
     CreateBindingRequest, CreateBindingResult, DeleteBindingResult, DeleteBindingStatus,
     GatewayManager, GetBindingResult, ListBindingsResponse,
 };
-use crate::wake_proxy::{start_configured_pg_wake_proxy_from_env, PgWakeProxyHandle};
+use crate::wake_proxy::{start_configured_pg_wake_proxy_from_env_with_mesh, PgWakeProxyHandle};
 
 #[derive(Clone)]
 pub struct JitGatewayAppState {
@@ -77,8 +77,12 @@ pub async fn run_jit_gateway_from_env() {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(5432);
 
+    let uds_cancel = tokio_util::sync::CancellationToken::new();
+    let cluster_mesh =
+        crate::cluster_wake::spawn_jit_cluster_mesh_from_env(uds_cancel.clone()).await;
     let manager = Arc::new(GatewayManager::new(bind_host, upstream_host, upstream_port));
-    let wake_proxy = Arc::new(start_configured_pg_wake_proxy_from_env().await);
+    let wake_proxy =
+        Arc::new(start_configured_pg_wake_proxy_from_env_with_mesh(cluster_mesh).await);
     let state = JitGatewayAppState {
         manager,
         wake_proxy: Arc::clone(&wake_proxy),
@@ -105,8 +109,6 @@ pub async fn run_jit_gateway_from_env() {
         "SupaCloud JIT Database Gateway + PG Wake Proxy (Rust) control listening on http://{}",
         control_addr
     );
-
-    let uds_cancel = tokio_util::sync::CancellationToken::new();
     #[cfg(unix)]
     let uds_task = std::env::var("JIT_GATEWAY_UDS_PATH")
         .ok()
@@ -164,6 +166,9 @@ async fn manifest() -> impl IntoResponse {
         BoundaryManifest::new("jit-gateway", env!("CARGO_PKG_VERSION"), "axum-tower");
     manifest.capabilities.push("database-gateway".to_owned());
     manifest.capabilities.push("pg-wake-proxy".to_owned());
+    manifest
+        .capabilities
+        .push("cluster-singleflight-wake".to_owned());
     manifest
         .routes
         .extend(JIT_GATEWAY_ROUTES.iter().map(|route| (*route).to_owned()));

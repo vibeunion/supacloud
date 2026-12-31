@@ -334,6 +334,105 @@ pub fn evaluate_edge_mesh_coverage(
     }
 }
 
+/// Evaluates Wave 17 PG19 fenced singleton leases (`supacloud_cluster_singleton_leases`),
+/// `pingap-edge` regional coverage of `realtime-gateway` peers, and `app/release/*` SSR CAS pointers.
+pub fn evaluate_singleton_leases_and_app_bundles(
+    active_singleton_leases: usize,
+    stale_expired_singleton_leases: usize,
+    edge_regions: &[String],
+    realtime_gateway_regions: &[String],
+    synced_application_bundles: u64,
+    dangling_app_pointers: u64,
+) -> HealthReport {
+    use std::collections::BTreeSet;
+    use supacloud_runtime_core::cluster_mesh::normalize_region_tag;
+
+    if dangling_app_pointers > 0 {
+        return HealthReport {
+            component: "Singleton Leases, Realtime & SSR CAS".to_owned(),
+            status: "ERROR".to_owned(),
+            message: format!(
+                "{dangling_app_pointers} app/release/* CAS pointer(s) reference missing artifact blobs (SSR bundles={synced_application_bundles})"
+            ),
+            recommendation: Some(
+                "Re-confirm affected SSR application activations so app/release/* CAS artifacts and pointers converge."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let edge_set: BTreeSet<String> = edge_regions
+        .iter()
+        .filter_map(|r| normalize_region_tag(r))
+        .filter(|r| r != "local")
+        .collect();
+    let rt_set: BTreeSet<String> = realtime_gateway_regions
+        .iter()
+        .filter_map(|r| normalize_region_tag(r))
+        .filter(|r| r != "local")
+        .collect();
+    let uncovered_rt: Vec<String> = if !edge_set.is_empty() && !rt_set.is_empty() {
+        rt_set.difference(&edge_set).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let cross_region_edge_rt: Vec<String> = if !edge_set.is_empty() && !rt_set.is_empty() {
+        edge_set.difference(&rt_set).cloned().collect()
+    } else {
+        Vec::new()
+    };
+
+    if stale_expired_singleton_leases > 0
+        || !uncovered_rt.is_empty()
+        || !cross_region_edge_rt.is_empty()
+    {
+        let mut warnings = Vec::new();
+        if stale_expired_singleton_leases > 0 {
+            warnings.push(format!(
+                "{stale_expired_singleton_leases} expired singleton lease(s) awaiting takeover/GC"
+            ));
+        }
+        if !uncovered_rt.is_empty() {
+            warnings.push(format!(
+                "realtime-gateway regions without local pingap-edge: {}",
+                uncovered_rt.join(", ")
+            ));
+        }
+        if !cross_region_edge_rt.is_empty() {
+            warnings.push(format!(
+                "pingap-edge regions routing /realtime/v1/* cross-region: {}",
+                cross_region_edge_rt.join(", ")
+            ));
+        }
+        return HealthReport {
+            component: "Singleton Leases, Realtime & SSR CAS".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Singleton leases: {active_singleton_leases} active | SSR bundles: {synced_application_bundles} | {}",
+                warnings.join("; ")
+            ),
+            recommendation: Some(
+                "Verify standby opsd/edge nodes can acquire expired singleton leases and co-locate realtime-gateway in each edge region."
+                    .to_owned(),
+            ),
+        };
+    }
+
+    let rt_reg_label = if rt_set.is_empty() {
+        "unlabeled/local".to_owned()
+    } else {
+        rt_set.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    HealthReport {
+        component: "Singleton Leases, Realtime & SSR CAS".to_owned(),
+        status: "OK".to_owned(),
+        message: format!(
+            "Singleton leases: {active_singleton_leases} active | Realtime regions: {rt_reg_label} | SSR application bundles: {synced_application_bundles}"
+        ),
+        recommendation: None,
+    }
+}
+
 fn resolve_primary_cluster_dsn() -> String {
     std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
         .ok()
@@ -699,6 +798,100 @@ pub async fn run_cluster_doctor_checks() -> Vec<HealthReport> {
         ));
     }
 
+    // Wave 17: Verify PG19 singleton leases, realtime-gateway regional alignment, and app/release/* SSR CAS integrity
+    let rt_regions: Vec<String> = if has_nodes_region_col {
+        primary
+            .query(
+                "SELECT DISTINCT LOWER(BTRIM(region))
+                 FROM public.supacloud_cluster_nodes
+                 WHERE role = 'realtime-gateway'
+                   AND updated_at_ms >= $1
+                   AND region IS NOT NULL
+                   AND BTRIM(region) <> ''",
+                &[&active_cutoff],
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (active_singleton, stale_singleton) = if primary
+        .query_one(
+            "SELECT to_regclass('public.supacloud_cluster_singleton_leases') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+    {
+        let stale_cutoff = now_i64.saturating_sub(60_000);
+        primary
+            .query_one(
+                "SELECT count(*) FILTER (WHERE expires_at_ms > $1)::bigint,
+                        count(*) FILTER (WHERE expires_at_ms <= $2)::bigint
+                 FROM public.supacloud_cluster_singleton_leases",
+                &[&now_i64, &stale_cutoff],
+            )
+            .await
+            .ok()
+            .map(|r| {
+                (
+                    usize::try_from(r.get::<_, i64>(0).max(0)).unwrap_or(0),
+                    usize::try_from(r.get::<_, i64>(1).max(0)).unwrap_or(0),
+                )
+            })
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let (synced_apps, dangling_app_ptrs) = if has_cas_tables {
+        primary
+            .query_one(
+                "SELECT count(*) FILTER (
+                            WHERE p.pointer_key LIKE 'app/release/%'
+                              AND COALESCE((p.metadata->>'retired')::boolean, false) = false
+                        )::bigint,
+                        count(*) FILTER (
+                            WHERE p.pointer_key LIKE 'app/release/%'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM public.supacloud_cluster_artifacts a
+                                  WHERE a.artifact_sha256 = p.artifact_sha256
+                              )
+                        )::bigint
+                 FROM public.supacloud_cluster_pointers p",
+                &[],
+            )
+            .await
+            .ok()
+            .map(|r| {
+                (
+                    u64::try_from(r.get::<_, i64>(0).max(0)).unwrap_or(0),
+                    u64::try_from(r.get::<_, i64>(1).max(0)).unwrap_or(0),
+                )
+            })
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    if active_singleton > 0
+        || stale_singleton > 0
+        || !rt_regions.is_empty()
+        || synced_apps > 0
+        || dangling_app_ptrs > 0
+    {
+        out.push(evaluate_singleton_leases_and_app_bundles(
+            active_singleton,
+            stale_singleton,
+            &edge_regions,
+            &rt_regions,
+            synced_apps,
+            dangling_app_ptrs,
+        ));
+    }
+
     // Wave 15: Verify strict regional background-task residency coverage across live worker-supervisor nodes
     let has_projects = primary
         .query_one("SELECT to_regclass('public.projects') IS NOT NULL", &[])
@@ -863,5 +1056,38 @@ mod tests {
             1,
         );
         assert_eq!(edge_dangling.status, "ERROR");
+
+        let w17_ok = evaluate_singleton_leases_and_app_bundles(
+            2,
+            0,
+            &["ap-northeast-1".to_owned()],
+            &["AP-Northeast-1".to_owned()],
+            4,
+            0,
+        );
+        assert_eq!(w17_ok.status, "OK");
+        assert!(w17_ok.message.contains("SSR application bundles: 4"));
+
+        let w17_warn = evaluate_singleton_leases_and_app_bundles(
+            1,
+            1,
+            &["ap-northeast-1".to_owned()],
+            &["ap-northeast-1".to_owned(), "eu-central-1".to_owned()],
+            2,
+            0,
+        );
+        assert_eq!(w17_warn.status, "WARN");
+        assert!(w17_warn.message.contains("expired singleton lease"));
+        assert!(w17_warn.message.contains("eu-central-1"));
+
+        let w17_err = evaluate_singleton_leases_and_app_bundles(
+            2,
+            0,
+            &["ap-northeast-1".to_owned()],
+            &["ap-northeast-1".to_owned()],
+            2,
+            1,
+        );
+        assert_eq!(w17_err.status, "ERROR");
     }
 }
