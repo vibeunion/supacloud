@@ -9,6 +9,7 @@ export interface AdaptivePollingOptions {
   minIntervalMs?: number;
   maxIntervalMs?: number;
   idleBackoffFactor?: number;
+  regionAffinityDeferMs?: number;
 }
 
 export type AdaptivePollInterval = (messageCount?: number) => number;
@@ -16,6 +17,8 @@ export type AdaptivePollInterval = (messageCount?: number) => number;
 export interface NativeAdaptivePollerBinding {
   readonly projectRef: string;
   readonly queueName: string;
+  readonly preferredRegion?: string;
+  readonly workerRegion?: string;
 }
 
 export interface NativeAdaptivePollerOptions extends AdaptivePollingOptions {
@@ -36,11 +39,15 @@ export function adaptivePollInterval(options: AdaptivePollingOptions = {}): Adap
   const min = options.minIntervalMs ?? 25;
   const max = options.maxIntervalMs ?? 1000;
   const factor = options.idleBackoffFactor ?? 1.5;
+  const defer = options.regionAffinityDeferMs ?? 300;
   if (
     !Number.isSafeInteger(min) ||
     !Number.isSafeInteger(max) ||
+    !Number.isSafeInteger(defer) ||
     min < 1 ||
     max < min ||
+    defer < 0 ||
+    defer > 60_000 ||
     !Number.isFinite(factor) ||
     factor < 1 ||
     factor > 4
@@ -57,9 +64,9 @@ export function adaptivePollInterval(options: AdaptivePollingOptions = {}): Adap
 }
 
 /**
- * Delegates adaptive poll-interval calculation and coalesced `pg_notify` wakeup
- * draining to `supacloud-worker-supervisor` (`/v1/polling/evaluate`), with optional
- * fallback to the local deterministic interval state machine.
+ * Delegates adaptive poll-interval calculation and coalesced `pg_notify` + `PeerMeshNode`
+ * regional wakeup draining to `supacloud-worker-supervisor` (`/v1/polling/evaluate`), with
+ * optional fallback to the local deterministic interval state machine.
  */
 export function createNativeAdaptivePoller(
   supervisor: NativeSupervisorClientConfig,
@@ -69,12 +76,16 @@ export function createNativeAdaptivePoller(
   const minIntervalMs = options.minIntervalMs ?? 25;
   const maxIntervalMs = options.maxIntervalMs ?? 1000;
   const idleBackoffFactor = options.idleBackoffFactor ?? 1.5;
+  const regionAffinityDeferMs = options.regionAffinityDeferMs;
   const localFallback = adaptivePollInterval({
     minIntervalMs,
     maxIntervalMs,
     idleBackoffFactor,
+    ...(regionAffinityDeferMs !== undefined ? { regionAffinityDeferMs } : {}),
   });
   const wakeupChannel = pgmqWakeupChannel(binding.queueName);
+  const normPref = binding.preferredRegion?.trim().toLowerCase() || undefined;
+  const normWorker = binding.workerRegion?.trim().toLowerCase() || undefined;
   let latestIntervalMs = minIntervalMs;
   let localEmptyPolls = 0;
 
@@ -91,8 +102,11 @@ export function createNativeAdaptivePoller(
             minIntervalMs,
             maxIntervalMs,
             idleBackoffFactor,
+            ...(regionAffinityDeferMs !== undefined ? { regionAffinityDeferMs } : {}),
           },
           ...(messageCount !== undefined ? { messageCount } : {}),
+          ...(normPref !== undefined ? { preferredRegion: normPref } : {}),
+          ...(normWorker !== undefined ? { workerRegion: normWorker } : {}),
         });
         latestIntervalMs = res.currentIntervalMs;
         localEmptyPolls = res.consecutiveEmptyPolls;
@@ -105,16 +119,27 @@ export function createNativeAdaptivePoller(
         if (messageCount !== undefined) {
           localEmptyPolls = messageCount > 0 ? 0 : localEmptyPolls + 1;
         }
+        const deferFloor = regionAffinityDeferMs ?? 300;
+        const shouldDefer =
+          Boolean(normPref && normWorker && normPref !== "local" && normPref !== normWorker) &&
+          deferFloor > 0 &&
+          (messageCount ?? 0) === 0;
+        const recommendedSleepMs = shouldDefer
+          ? Math.max(latestIntervalMs, Math.min(maxIntervalMs, Math.max(minIntervalMs, deferFloor)))
+          : latestIntervalMs;
         return {
           projectRef: binding.projectRef,
           queueName: binding.queueName,
           wakeupChannel,
           currentIntervalMs: latestIntervalMs,
-          recommendedSleepMs: latestIntervalMs,
+          recommendedSleepMs,
           immediateRewake: false,
           coalescedWakeupsDrained: 0,
           consecutiveEmptyPolls: localEmptyPolls,
           lastWakeupJobKey: null,
+          ...(normPref !== undefined ? { preferredRegion: normPref } : {}),
+          ...(normWorker !== undefined ? { workerRegion: normWorker } : {}),
+          ...(shouldDefer ? { regionAffinityDeferred: true } : {}),
         };
       }
     },

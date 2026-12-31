@@ -113,28 +113,6 @@ pub async fn run_worker_supervisor_from_env() {
     );
     let internal_token = Some(String::from_utf8_lossy(&secret_bytes).into_owned());
 
-    let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
-    let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
-    let scheduler_runtime =
-        async_scheduler::AsyncSchedulerConfig::from_env(&bun_worker_url).map(|cfg| {
-            let rt = async_scheduler::AsyncSchedulerRuntime::new(
-                cfg,
-                pool.clone(),
-                scheduler_metrics.clone(),
-                task_aborts.clone(),
-            );
-            rt.spawn();
-            rt
-        });
-
-    let _platform_workers =
-        platform_workers::spawn_platform_heavy_workers_from_env(lifecycle.token());
-    let log_pipeline_runtime = log_pipeline::LogPipelineConfig::from_env().map(|cfg| {
-        let rt = log_pipeline::LogPipelineRuntime::new(cfg, lifecycle.clone());
-        rt.spawn();
-        rt
-    });
-
     let addr = resolve_socket_addr(
         "WORKER_SUPERVISOR_BIND_HOST",
         &["WORKER_SUPERVISOR_PORT"],
@@ -145,6 +123,7 @@ pub async fn run_worker_supervisor_from_env() {
 
     let maybe_mesh_pair =
         supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("worker-supervisor");
+    let active_mesh = maybe_mesh_pair.as_ref().map(|(m, _)| Arc::clone(m));
     let cas_explicitly_enabled = std::env::var("SUPACLOUD_CLUSTER_CAS_ENABLED")
         .ok()
         .is_some_and(|v| {
@@ -172,6 +151,7 @@ pub async fn run_worker_supervisor_from_env() {
             if let Ok(mesh_listener) = tokio::net::TcpListener::bind(mesh_bind).await {
                 tracing::info!(
                     node_id = %mesh.node_id(),
+                    region = ?mesh.region(),
                     bind = %mesh_bind,
                     advertise = %mesh.advertise_addr(),
                     "supacloud-worker-supervisor cluster peer mesh active"
@@ -215,23 +195,50 @@ pub async fn run_worker_supervisor_from_env() {
         None
     };
 
+    let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
+    let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
+    let poller_coordinator = Arc::new(poller_wakeup::AdaptivePollerCoordinator::new());
+    let scheduler_runtime =
+        async_scheduler::AsyncSchedulerConfig::from_env(&bun_worker_url).map(|cfg| {
+            let rt = async_scheduler::AsyncSchedulerRuntime::new(
+                cfg,
+                pool.clone(),
+                scheduler_metrics.clone(),
+                task_aborts.clone(),
+            );
+            rt.attach_cluster_sync(cluster_sync.clone());
+            rt
+        });
+
+    let _platform_workers =
+        platform_workers::spawn_platform_heavy_workers_from_env(lifecycle.token());
+    let log_pipeline_runtime = log_pipeline::LogPipelineConfig::from_env().map(|cfg| {
+        let rt = log_pipeline::LogPipelineRuntime::new(cfg, lifecycle.clone());
+        rt.spawn();
+        rt
+    });
+
     let has_auth_token = internal_token.is_some();
-    let app = server::build_supervisor_router_with_cluster_sync(
-        Arc::new(server::SupervisorHttpState {
-            pool,
-            bun_worker_url,
-            bun_worker_tcp_fallback_url,
-            http,
-            scheduler_metrics,
-            task_aborts,
-            scheduler_runtime: scheduler_runtime.clone(),
-            log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
-            poller_coordinator: Arc::new(poller_wakeup::AdaptivePollerCoordinator::new()),
-            bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
-            internal_token,
-        }),
-        cluster_sync,
-    );
+    let http_state = Arc::new(server::SupervisorHttpState {
+        pool,
+        bun_worker_url,
+        bun_worker_tcp_fallback_url,
+        http,
+        scheduler_metrics,
+        task_aborts,
+        scheduler_runtime: scheduler_runtime.clone(),
+        log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+        poller_coordinator,
+        bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
+        internal_token,
+    });
+    if let Some(mesh) = active_mesh {
+        http_state.attach_cluster_mesh(mesh);
+    }
+    if let Some(ref rt) = scheduler_runtime {
+        rt.spawn();
+    }
+    let app = server::build_supervisor_router_with_cluster_sync(http_state, cluster_sync);
 
     let disable_tcp = is_worker_supervisor_tcp_disabled(
         std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")
@@ -1511,5 +1518,182 @@ mod tests {
             empty_resp["content_length"].is_null()
                 || empty_resp["content_length"].as_str() == Some("0")
         );
+    }
+
+    #[tokio::test]
+    async fn cluster_mesh_relays_realtime_task_cancel_and_exposes_regional_metrics() {
+        use supacloud_runtime_core::cluster_mesh::PeerMeshNode;
+
+        let secret = b"wave15-supervisor-mesh-secret-32";
+        let mesh_sg = PeerMeshNode::new_with_region(
+            "sup-sg-1",
+            "worker-supervisor",
+            "10.10.0.1:9443",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let mesh_eu = PeerMeshNode::new_with_region(
+            "sup-eu-1",
+            "worker-supervisor",
+            "10.20.0.1:9443",
+            Some("eu-central-1"),
+            secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&mesh_sg, &mesh_eu);
+
+        let tok = "wave15-internal-secret";
+        let make_state = |mesh: Arc<PeerMeshNode>| {
+            let driver = Arc::new(MockDriver {
+                hang_destroy: AtomicBool::new(false),
+                kills: AtomicUsize::new(0),
+            });
+            let pool = Arc::new(WorkerPoolSupervisor::new(
+                2,
+                4,
+                128 * 1024 * 1024,
+                Duration::from_millis(50),
+                driver,
+            ));
+            let st = Arc::new(SupervisorHttpState {
+                pool,
+                bun_worker_url: format!("{}://127.0.0.1:9", "http"),
+                bun_worker_tcp_fallback_url: None,
+                http: reqwest::Client::new(),
+                scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+                task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+                scheduler_runtime: None,
+                log_pipeline_metrics: None,
+                poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+                bounded_admission: Arc::new(
+                    crate::hotpath_admission::BoundedAdmissionController::default(),
+                ),
+                internal_token: Some(tok.to_owned()),
+            });
+            st.attach_cluster_mesh(mesh);
+            st
+        };
+
+        let state_sg = make_state(Arc::clone(&mesh_sg));
+        let state_eu = make_state(Arc::clone(&mesh_eu));
+
+        // Register an active background task stream on SG Node A
+        let task_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let mut sg_abort_rx = state_sg.task_aborts.register(task_id, 2);
+
+        let listener_sg = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_sg = listener_sg.local_addr().unwrap();
+        let app_sg = build_supervisor_router(Arc::clone(&state_sg));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener_sg, app_sg).await;
+        });
+
+        let listener_eu = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_eu = listener_eu.local_addr().unwrap();
+        let app_eu = build_supervisor_router(Arc::clone(&state_eu));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener_eu, app_eu).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base_sg = format!("{}://{addr_sg}", "http");
+        let base_eu = format!("{}://{addr_eu}", "http");
+
+        // 1. Cancel issued on EU Node B aborts in-flight task on SG Node A over PeerMeshNode!
+        let cancel_resp: Value = client
+            .post(format!("{base_eu}/internal/tasks/{task_id}/cancel"))
+            .header("x-supacloud-internal-auth", tok)
+            .json(&json!({ "attempt": 2 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cancel_resp["cancelled"], true);
+        assert_eq!(cancel_resp["mesh_peers_notified"], 1);
+
+        tokio::time::timeout(Duration::from_millis(500), sg_abort_rx.changed())
+            .await
+            .expect("SG task abort must fire within 500ms")
+            .expect("watch channel alive");
+        assert!(*sg_abort_rx.borrow_and_update());
+
+        // 2. PGMQ wakeup signaled on SG Node A targeting eu-central-1 relays to EU Node B
+        let wake_resp: Value = client
+            .post(format!("{base_sg}/v1/wakeup/signal"))
+            .header("x-supacloud-internal-auth", tok)
+            .json(&json!({
+                "projectRef": "proj-eu",
+                "queueName": "scw_eu_ledger",
+                "jobKey": "ledger:77",
+                "preferredRegion": "eu-central-1"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wake_resp["meshPeersWoken"], 1);
+        assert_eq!(wake_resp["pendingWakeups"], 0);
+
+        // SG Node A defers empty cross-region poll while EU Node B is alive
+        let sg_poll: Value = client
+            .post(format!("{base_sg}/v1/polling/evaluate"))
+            .header("x-supacloud-internal-auth", tok)
+            .json(&json!({
+                "projectRef": "proj-eu",
+                "queueName": "scw_eu_ledger",
+                "policy": {
+                    "minIntervalMs": 25,
+                    "maxIntervalMs": 1000,
+                    "idleBackoffFactor": 1.5,
+                    "regionAffinityDeferMs": 400
+                },
+                "messageCount": 0,
+                "preferredRegion": "eu-central-1"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sg_poll["regionAffinityDeferred"], true);
+        assert_eq!(sg_poll["recommendedSleepMs"], 400);
+
+        // 3. Scheduler JSON & Prometheus /metrics expose Wave 15 regional counters
+        let sg_sched: Value = client
+            .get(format!("{base_sg}/internal/scheduler-metrics"))
+            .header("x-supacloud-internal-auth", tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sg_sched["region"], "ap-southeast-1");
+        assert_eq!(
+            sg_sched["background_tasks"]["mesh_task_cancels_received"],
+            1
+        );
+        assert_eq!(sg_sched["pgmq_affinity"]["wakeupsRelayed"], 1);
+        assert_eq!(sg_sched["pgmq_affinity"]["crossRegionPollsDeferred"], 1);
+
+        let sg_prom = client
+            .get(format!("{base_sg}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(sg_prom
+            .contains("supacloud_background_claims_by_locality_total{locality=\"same_region\"}"));
+        assert!(sg_prom.contains("supacloud_worker_mesh_events_total{kind=\"task_cancel\"} 1"));
+        assert!(
+            sg_prom.contains("supacloud_worker_mesh_events_total{kind=\"pgmq_wake_relayed\"} 1")
+        );
+        assert!(sg_prom.contains("supacloud_pgmq_cross_region_polls_deferred_total 1"));
     }
 }

@@ -4,6 +4,7 @@ import {
   evaluateClockSkewTone,
   evaluateRegionalReplicaTone,
   evaluateReplicaLagTone,
+  evaluateTaskAffinityTone,
   formatClusterBytes,
   loadPlatformClusterTopology,
   parsePlatformClusterTopology,
@@ -47,6 +48,9 @@ describe("platform-cluster contract & helpers", () => {
 
     expect(topology.mode).toBe("standalone");
     expect(topology.localNode).toBeNull();
+    expect(topology.taskAffinity.pendingTasks).toBe(0);
+    expect(topology.taskAffinity.workerRegions).toEqual([]);
+    expect(evaluateTaskAffinityTone(topology.taskAffinity)).toBe("positive");
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("positive");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("neutral");
   });
@@ -133,6 +137,18 @@ describe("platform-cluster contract & helpers", () => {
             unreferencedBytes: 524_288,
             latestSnapshotGeneration: 19,
           },
+          taskAffinity: {
+            pendingTasks: 4,
+            runningTasks: 2,
+            regionalPendingByRegion: {
+              "ap-northeast-1": 3,
+              "eu-central-1": 1,
+            },
+            workerRegions: ["ap-northeast-1", "ap-southeast-1"],
+            unservedStrictRegions: ["eu-central-1"],
+            completedSameRegion24h: 120,
+            completedCrossRegion24h: 5,
+          },
         });
       }
 
@@ -169,6 +185,16 @@ describe("platform-cluster contract & helpers", () => {
     expect(topology.regionalReplicas).toHaveLength(2);
     expect(evaluateRegionalReplicaTone(topology.regionalReplicas[0]!)).toBe("positive");
     expect(evaluateRegionalReplicaTone(topology.regionalReplicas[1]!)).toBe("negative");
+    expect(topology.taskAffinity.pendingTasks).toBe(4);
+    expect(topology.taskAffinity.completedSameRegion24h).toBe(120);
+    expect(topology.taskAffinity.unservedStrictRegions).toEqual(["eu-central-1"]);
+    expect(evaluateTaskAffinityTone(topology.taskAffinity)).toBe("negative");
+    expect(
+      evaluateTaskAffinityTone({
+        ...topology.taskAffinity,
+        regionalPendingByRegion: { "ap-northeast-1": 3 },
+      }),
+    ).toBe("warning");
     expect(topology.cas.unreferencedArtifacts).toBe(3);
     expect(evaluateClockSkewTone(topology.clockSkewMs)).toBe("warning");
     expect(evaluateReplicaLagTone(topology.readReplica)).toBe("positive");

@@ -45,6 +45,7 @@ export {
   createNativePgmqWakeup,
   createPgmqWakeup,
   pgmqWakeupChannel,
+  regionalPgmqQueueName,
   type NativePgmqWakeupOptions,
   type PgmqWakeupTransport,
 } from "./wakeup.js";

@@ -15,6 +15,7 @@ import {
   validateUnixSocketPath,
   normalizeJobPolicy,
   pgmqWakeupChannel,
+  regionalPgmqQueueName,
   retryDelaySeconds,
   stableJobKey,
   submitBoundedTaskWithSupervisor,
@@ -108,6 +109,8 @@ function createInProcessSupervisorHarness() {
       const projectRef = String(body["projectRef"] ?? "");
       const queueName = String(body["queueName"] ?? "");
       const jobKey = typeof body["jobKey"] === "string" ? body["jobKey"] : null;
+      const preferredRegion =
+        typeof body["preferredRegion"] === "string" ? body["preferredRegion"].toLowerCase() : null;
       const channel = pgmqWakeupChannel(queueName);
       const slotKey = `${projectRef}:${queueName}`;
       const existing = pollerSlots.get(slotKey) ?? {
@@ -125,6 +128,7 @@ function createInProcessSupervisorHarness() {
         channel,
         payload: jobKey ?? "",
         pendingWakeups: existing.wakeups,
+        ...(preferredRegion !== null ? { preferredRegion, meshPeersWoken: 1 } : {}),
       });
     }
 
@@ -135,7 +139,13 @@ function createInProcessSupervisorHarness() {
       const min = typeof pol["minIntervalMs"] === "number" ? pol["minIntervalMs"] : 25;
       const max = typeof pol["maxIntervalMs"] === "number" ? pol["maxIntervalMs"] : 1000;
       const factor = typeof pol["idleBackoffFactor"] === "number" ? pol["idleBackoffFactor"] : 1.5;
+      const deferMs =
+        typeof pol["regionAffinityDeferMs"] === "number" ? pol["regionAffinityDeferMs"] : 300;
       const msgCount = typeof body["messageCount"] === "number" ? body["messageCount"] : undefined;
+      const preferredRegion =
+        typeof body["preferredRegion"] === "string" ? body["preferredRegion"].toLowerCase() : null;
+      const workerRegion =
+        typeof body["workerRegion"] === "string" ? body["workerRegion"].toLowerCase() : null;
 
       const slotKey = `${projectRef}:${queueName}`;
       const slot = pollerSlots.get(slotKey) ?? {
@@ -166,16 +176,30 @@ function createInProcessSupervisorHarness() {
       }
       pollerSlots.set(slotKey, slot);
 
+      const deferred =
+        !immediateRewake &&
+        Boolean(preferredRegion && workerRegion && preferredRegion !== "local" && preferredRegion !== workerRegion) &&
+        deferMs > 0 &&
+        (msgCount ?? 0) === 0;
+      const recommendedSleepMs = immediateRewake
+        ? 0
+        : deferred
+          ? Math.max(slot.intervalMs, Math.min(max, Math.max(min, deferMs)))
+          : slot.intervalMs;
+
       return Response.json({
         projectRef,
         queueName,
         wakeupChannel: pgmqWakeupChannel(queueName),
         currentIntervalMs: slot.intervalMs,
-        recommendedSleepMs: immediateRewake ? 0 : slot.intervalMs,
+        recommendedSleepMs,
         immediateRewake,
         coalescedWakeupsDrained: drained,
         consecutiveEmptyPolls: slot.emptyPolls,
         lastWakeupJobKey: lastJobKey,
+        ...(preferredRegion !== null ? { preferredRegion } : {}),
+        ...(workerRegion !== null ? { workerRegion } : {}),
+        ...(deferred ? { regionAffinityDeferred: true } : {}),
       });
     }
 
@@ -1035,5 +1059,57 @@ describe("packages/worker -> crates/worker-supervisor native hot-path bridge", (
       expect(tcpFallbackCfg.unixSocketPath).toBeUndefined();
       expect(tcpFallbackCfg.endpoint).toContain("127.0.0.1:9114");
     }
+  });
+
+  test("supports Wave 15 regionalPgmqQueueName, regional wakeup mesh relay, and cross-region poll deferral", async () => {
+    expect(regionalPgmqQueueName("scw_invoices")).toBe("scw_invoices");
+    expect(regionalPgmqQueueName("scw_invoices", "local")).toBe("scw_invoices");
+    expect(regionalPgmqQueueName("scw_invoices", "AP-Southeast-1")).toBe(
+      "scw_invoices__r_ap_southeast_1",
+    );
+    expect(() => regionalPgmqQueueName("scw_invoices", "bad/region")).toThrow(
+      "WORKER_REGION_INVALID",
+    );
+
+    const harness = createInProcessSupervisorHarness();
+    const wakeup = createNativePgmqWakeup(
+      {
+        async notify() {},
+        async wait() {},
+      },
+      "scw_invoices",
+      harness.config,
+      { projectRef: "tenant-geo", preferredRegion: "AP-Southeast-1" },
+    );
+    const sig = await wakeup.signal("inv:42");
+    expect(sig?.preferredRegion).toBe("ap-southeast-1");
+    expect(sig?.meshPeersWoken).toBe(1);
+
+    // Remote worker in eu-central-1 defers empty polls on queue targeting ap-southeast-1
+    const remotePoller = createNativeAdaptivePoller(
+      harness.config,
+      {
+        projectRef: "tenant-geo",
+        queueName: "scw_invoices_eu_mirror",
+        preferredRegion: "ap-southeast-1",
+        workerRegion: "eu-central-1",
+      },
+      {
+        minIntervalMs: 25,
+        maxIntervalMs: 1000,
+        idleBackoffFactor: 1.5,
+        regionAffinityDeferMs: 350,
+        fallbackOnError: true,
+      },
+    );
+    const deferred = await remotePoller.next(0);
+    expect(deferred.regionAffinityDeferred).toBe(true);
+    expect(deferred.recommendedSleepMs).toBe(350);
+
+    // Fallback mode preserves cross-region deferral deterministically
+    harness.setOffline(true);
+    const fallbackDeferred = await remotePoller.next(0);
+    expect(fallbackDeferred.regionAffinityDeferred).toBe(true);
+    expect(fallbackDeferred.recommendedSleepMs).toBe(350);
   });
 });

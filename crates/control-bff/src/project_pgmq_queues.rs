@@ -895,7 +895,7 @@ pub async fn queue_dlq_replay_handler(
     let mut mem = state.mem.lock();
     let q = mem
         .pgmq_queues
-        .entry((project_ref, queue_name.clone()))
+        .entry((project_ref.clone(), queue_name.clone()))
         .or_insert_with(|| InMemoryPgmqQueue::new(queue_name.clone(), false));
     let mut replayed = Vec::new();
     for item in items {
@@ -947,7 +947,8 @@ pub async fn queue_dlq_replay_handler(
             "deleted_from_archive": delete_archive,
         }));
     }
-
+    drop(mem);
+    crate::project_tasks_queues::notify_pgmq_mesh_wake(&state, &project_ref, &queue_name, None);
     Json(json!({
         "ok": true,
         "queue_name": queue_name,
@@ -1304,15 +1305,26 @@ pub async fn queue_messages_handler(
                     })
                 })
                 .collect();
+            crate::project_tasks_queues::notify_pgmq_mesh_wake(
+                &state,
+                &project_ref,
+                &queue_name,
+                headers
+                    .get("x-supacloud-preferred-region")
+                    .and_then(|v| v.to_str().ok()),
+            );
             return Json(receipts).into_response();
         }
 
         let now_ms = system_time_to_ms(std::time::SystemTime::now());
         let vt_ms = now_ms.saturating_add((sleep_sec.max(0) as u64) * 1_000);
+        let pref_hdr = headers
+            .get("x-supacloud-preferred-region")
+            .and_then(|v| v.to_str().ok());
         let mut mem = state.mem.lock();
         let q = mem
             .pgmq_queues
-            .entry((project_ref, queue_name.clone()))
+            .entry((project_ref.clone(), queue_name.clone()))
             .or_insert_with(|| InMemoryPgmqQueue::new(queue_name.clone(), false));
         let mut receipts = Vec::with_capacity(messages.len());
         for payload in messages {
@@ -1336,6 +1348,13 @@ pub async fn queue_messages_handler(
                 "payload": payload,
             }));
         }
+        drop(mem);
+        crate::project_tasks_queues::notify_pgmq_mesh_wake(
+            &state,
+            &project_ref,
+            &queue_name,
+            pref_hdr,
+        );
         return Json(receipts).into_response();
     }
 
@@ -1367,6 +1386,14 @@ pub async fn queue_messages_handler(
             }
         };
         let msg_id: String = row.get(0);
+        crate::project_tasks_queues::notify_pgmq_mesh_wake(
+            &state,
+            &project_ref,
+            &queue_name,
+            headers
+                .get("x-supacloud-preferred-region")
+                .and_then(|v| v.to_str().ok()),
+        );
         return Json(json!({
             "ok": true,
             "id": msg_id,
@@ -1381,10 +1408,13 @@ pub async fn queue_messages_handler(
 
     let now_ms = system_time_to_ms(std::time::SystemTime::now());
     let vt_ms = now_ms.saturating_add((sleep_sec.max(0) as u64) * 1_000);
+    let pref_hdr = headers
+        .get("x-supacloud-preferred-region")
+        .and_then(|v| v.to_str().ok());
     let mut mem = state.mem.lock();
     let q = mem
         .pgmq_queues
-        .entry((project_ref, queue_name.clone()))
+        .entry((project_ref.clone(), queue_name.clone()))
         .or_insert_with(|| InMemoryPgmqQueue::new(queue_name.clone(), false));
     let id = q.next_msg_id;
     q.next_msg_id += 1;
@@ -1398,6 +1428,8 @@ pub async fn queue_messages_handler(
         dead_letter: false,
     });
     let id_str = id.to_string();
+    drop(mem);
+    crate::project_tasks_queues::notify_pgmq_mesh_wake(&state, &project_ref, &queue_name, pref_hdr);
     Json(json!({
         "ok": true,
         "id": id_str,

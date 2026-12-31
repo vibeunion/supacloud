@@ -223,6 +223,50 @@ pub async fn webhook_delivery_replay_handler(
     .into_response()
 }
 
+pub fn notify_pgmq_mesh_wake(
+    state: &ControlBffState,
+    project_ref: &str,
+    queue_name: &str,
+    preferred_region_override: Option<&str>,
+) -> usize {
+    use supacloud_runtime_core::cluster_mesh::{normalize_region_tag, MeshChannel};
+
+    let Some(ref mesh) = state.cluster_mesh else {
+        return 0;
+    };
+    if mesh.peer_count() == 0 {
+        return 0;
+    }
+    let preferred_region = preferred_region_override
+        .and_then(normalize_region_tag)
+        .or_else(|| {
+            state
+                .mem
+                .lock()
+                .projects
+                .get(project_ref)
+                .and_then(|p| normalize_region_tag(&p.region))
+        })
+        .or_else(|| mesh.region().map(str::to_owned))
+        .filter(|r| r != "local");
+
+    let Ok(bytes) = serde_json::to_vec(&json!({
+        "projectRef": project_ref,
+        "queueName": queue_name,
+        "preferredRegion": preferred_region,
+    })) else {
+        return 0;
+    };
+    mesh.broadcast_to_role_prefer_region(
+        "worker-supervisor",
+        preferred_region.as_deref(),
+        MeshChannel::PgmqWake,
+        Some(project_ref),
+        queue_name,
+        bytes,
+    )
+}
+
 pub async fn task_action_handler(
     State(state): State<Arc<ControlBffState>>,
     Path((project_ref, task_id)): Path<(String, String)>,
@@ -230,21 +274,108 @@ pub async fn task_action_handler(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    use supacloud_runtime_core::cluster_mesh::{normalize_region_tag, MeshChannel};
+
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
     }
-    let action = if uri.path().ends_with("/cancel") {
-        "cancelled"
+    let is_cancel = uri.path().ends_with("/cancel");
+    let action = if is_cancel { "cancelled" } else { "queued" };
+    let mut preferred_region = headers
+        .get("x-supacloud-preferred-region")
+        .and_then(|v| v.to_str().ok())
+        .and_then(normalize_region_tag)
+        .or_else(|| {
+            state
+                .mem
+                .lock()
+                .projects
+                .get(&project_ref)
+                .and_then(|p| normalize_region_tag(&p.region))
+        });
+
+    if let Some(pool) = state.meta_pool.as_ref() {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(uid) = Uuid::parse_str(&task_id) {
+                if is_cancel {
+                    let _ = client
+                        .execute(
+                            "UPDATE public.project_tasks
+                             SET status = CASE WHEN status IN ('pending', 'retry_scheduled') THEN 'cancelled' ELSE status END,
+                                 cancel_requested_at = COALESCE(cancel_requested_at, clock_timestamp()),
+                                 cancellation_reason = COALESCE(cancellation_reason, 'Cancelled by user'),
+                                 updated_at = clock_timestamp()
+                             WHERE project_ref = $1 AND id = $2",
+                            &[&project_ref, &uid],
+                        )
+                        .await;
+                } else {
+                    if let Ok(Some(row)) = client
+                        .query_opt(
+                            "UPDATE public.project_tasks
+                             SET status = 'pending',
+                                 scheduled_for = clock_timestamp(),
+                                 lease_until = NULL,
+                                 cancel_requested_at = NULL,
+                                 updated_at = clock_timestamp()
+                             WHERE project_ref = $1 AND id = $2
+                             RETURNING preferred_region",
+                            &[&project_ref, &uid],
+                        )
+                        .await
+                    {
+                        if let Some(db_reg) = row
+                            .get::<_, Option<String>>(0)
+                            .as_deref()
+                            .and_then(normalize_region_tag)
+                        {
+                            preferred_region = Some(db_reg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mesh_peers_notified = if let Some(ref mesh) = state.cluster_mesh {
+        if is_cancel {
+            let wire = json!({ "task_id": task_id });
+            serde_json::to_vec(&wire).map_or(0, |bytes| {
+                mesh.broadcast(MeshChannel::TaskCancel, Some(&project_ref), &task_id, bytes)
+            })
+        } else {
+            let pref = preferred_region
+                .clone()
+                .or_else(|| mesh.region().map(str::to_owned))
+                .filter(|r| r != "local");
+            let wire = json!({
+                "id": task_id,
+                "project_ref": project_ref,
+                "preferred_region": pref,
+            });
+            serde_json::to_vec(&wire).map_or(0, |bytes| {
+                mesh.broadcast_to_role_prefer_region(
+                    "worker-supervisor",
+                    pref.as_deref(),
+                    MeshChannel::TaskWake,
+                    Some(&project_ref),
+                    &task_id,
+                    bytes,
+                )
+            })
+        }
     } else {
-        "queued"
+        0
     };
+
     Json(json!({
         "ok": true,
         "project_ref": project_ref,
         "id": task_id,
         "task_id": task_id,
         "status": action,
+        "mesh_peers_notified": mesh_peers_notified,
     }))
     .into_response()
 }
@@ -307,4 +438,110 @@ pub async fn tasks_collection_sub_handler(
         "stats": { "pending": 0, "running": 0, "completed": 0, "failed": 0, "dlq": 0 },
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use supacloud_meta_db::{
+        ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+    use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode};
+
+    #[tokio::test]
+    async fn task_actions_and_pgmq_enqueue_relay_role_scoped_regional_mesh_frames() {
+        let secret = b"wave15-control-bff-mesh-secret32";
+        let bff_mesh = PeerMeshNode::new_with_region(
+            "bff-sg-1",
+            "control-bff",
+            "10.0.0.1:9440",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let wk_sg = PeerMeshNode::new_with_region(
+            "wk-sg-1",
+            "worker-supervisor",
+            "10.0.0.2:9443",
+            Some("ap-southeast-1"),
+            secret,
+        );
+        let wk_eu = PeerMeshNode::new_with_region(
+            "wk-eu-1",
+            "worker-supervisor",
+            "10.0.1.2:9443",
+            Some("eu-central-1"),
+            secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&bff_mesh, &wk_sg);
+        PeerMeshNode::connect_duplex_pair(&bff_mesh, &wk_eu);
+
+        let mut sg_rx = wk_sg.subscribe();
+        let mut eu_rx = wk_eu.subscribe();
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "secret-pw",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            Some("master-tok-wave15".into()),
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(
+            ControlBffState::new(
+                auth,
+                None,
+                Arc::new(MemoryAuditSink::default()),
+                "0123456789abcdef0123456789abcdef",
+                "supacloud-edge-supervisor",
+                format!("{}://127.0.0.1:8080", "http"),
+                format!("{}://127.0.0.1:8081", "http"),
+            )
+            .with_master_token(Some("master-tok-wave15".into()))
+            .with_cluster_mesh(Some(bff_mesh)),
+        );
+
+        // 1. PGMQ wake targeting eu-central-1 wakes ONLY wk_eu
+        let notified =
+            notify_pgmq_mesh_wake(&state, "proj_eu", "scw_eu_orders", Some("EU-Central-1"));
+        assert_eq!(notified, 1);
+        let pgmq_env = tokio::time::timeout(Duration::from_millis(500), eu_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pgmq_env.channel, MeshChannel::PgmqWake);
+        assert_eq!(pgmq_env.topic, "scw_eu_orders");
+        assert!(sg_rx.try_recv().is_err());
+
+        // 2. Task cancel broadcasts cluster-wide to BOTH worker-supervisors
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer master-tok-wave15".parse().unwrap());
+        let cancel_resp = task_action_handler(
+            State(Arc::clone(&state)),
+            Path((
+                "proj_eu".to_owned(),
+                "11111111-2222-3333-4444-555555555555".to_owned(),
+            )),
+            Method::POST,
+            "/v1/projects/proj_eu/tasks/11111111-2222-3333-4444-555555555555/cancel"
+                .parse()
+                .unwrap(),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(cancel_resp.status(), StatusCode::OK);
+        let sg_cancel = tokio::time::timeout(Duration::from_millis(500), sg_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let eu_cancel = tokio::time::timeout(Duration::from_millis(500), eu_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sg_cancel.channel, MeshChannel::TaskCancel);
+        assert_eq!(eu_cancel.channel, MeshChannel::TaskCancel);
+    }
 }

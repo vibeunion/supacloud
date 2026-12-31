@@ -13,6 +13,7 @@ use axum::{
 };
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use supacloud_runtime_core::cluster_cas::{
@@ -96,6 +97,18 @@ pub struct ClusterCasSummary {
     pub latest_snapshot_generation: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskQueueAffinitySummary {
+    pub pending_tasks: u64,
+    pub running_tasks: u64,
+    pub regional_pending_by_region: BTreeMap<String, u64>,
+    pub worker_regions: Vec<String>,
+    pub unserved_strict_regions: Vec<String>,
+    pub completed_same_region_24h: u64,
+    pub completed_cross_region_24h: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformClusterTopologyResponse {
@@ -110,6 +123,7 @@ pub struct PlatformClusterTopologyResponse {
     pub nodes: Vec<ClusterNodeSummary>,
     pub slot_leases: Vec<RealtimeSlotLeaseSummary>,
     pub cas: ClusterCasSummary,
+    pub task_affinity: TaskQueueAffinitySummary,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -183,6 +197,20 @@ pub async fn get_platform_cluster_topology(
     let mut nodes = Vec::new();
     let mut slot_leases = Vec::new();
     let mut cas = ClusterCasSummary::default();
+    let mut task_affinity = TaskQueueAffinitySummary::default();
+    let mut worker_region_set: BTreeSet<String> = BTreeSet::new();
+    if let Some(ref mesh) = state.cluster_mesh {
+        if mesh.role() == "worker-supervisor" {
+            if let Some(r) = mesh.region().filter(|r| *r != "local") {
+                worker_region_set.insert(r.to_owned());
+            }
+        }
+        for r in mesh.active_regions_for_role("worker-supervisor") {
+            if r != "local" {
+                worker_region_set.insert(r);
+            }
+        }
+    }
 
     if let Some(ref materializer) = state.cluster_cas {
         if let Ok(Some(ptr)) = materializer
@@ -250,19 +278,162 @@ pub async fn get_platform_cluster_topology(
                         let upd_i64: i64 = row.get(5);
                         let upd_ms = u64::try_from(upd_i64.max(0)).unwrap_or(0);
                         let age_ms = now_ms.saturating_sub(upd_ms);
+                        let norm_reg = raw_reg
+                            .as_deref()
+                            .and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag);
+                        let healthy = age_ms <= NODE_HEALTHY_TTL_MS;
+                        let role_str: String = row.get(1);
+                        if healthy && role_str == "worker-supervisor" {
+                            if let Some(ref r) = norm_reg {
+                                if r != "local" {
+                                    worker_region_set.insert(r.clone());
+                                }
+                            }
+                        }
                         nodes.push(ClusterNodeSummary {
                             node_id: row.get(0),
-                            role: row.get(1),
+                            role: role_str,
                             mesh_addr: row.get(2),
-                            region: raw_reg.as_deref().and_then(
-                                supacloud_runtime_core::cluster_mesh::normalize_region_tag,
-                            ),
+                            region: norm_reg,
                             generation: u64::try_from(gen_i64.max(0)).unwrap_or(0),
                             updated_at_ms: upd_ms,
                             age_ms,
-                            healthy: age_ms <= NODE_HEALTHY_TTL_MS,
+                            healthy,
                         });
                     }
+                }
+            }
+
+            if client
+                .query_one(
+                    "SELECT to_regclass('public.project_tasks') IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map(|r| r.get::<_, bool>(0))
+                .unwrap_or(false)
+            {
+                let has_affinity_cols = client
+                    .query_one(
+                        "SELECT EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'project_tasks'
+                              AND column_name = 'preferred_region'
+                        ) AND EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'project_tasks'
+                              AND column_name = 'claimed_region'
+                        )",
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, bool>(0))
+                    .unwrap_or(false);
+                if has_affinity_cols {
+                    if let Ok(row) = client
+                        .query_one(
+                            "SELECT count(*) FILTER (WHERE status IN ('pending', 'retry_scheduled'))::bigint,
+                                    count(*) FILTER (WHERE status IN ('leased', 'running'))::bigint,
+                                    count(*) FILTER (
+                                      WHERE status = 'succeeded'
+                                        AND completed_at >= NOW() - INTERVAL '24 hours'
+                                        AND preferred_region IS NOT NULL
+                                        AND claimed_region = preferred_region
+                                    )::bigint,
+                                    count(*) FILTER (
+                                      WHERE status = 'succeeded'
+                                        AND completed_at >= NOW() - INTERVAL '24 hours'
+                                        AND preferred_region IS NOT NULL
+                                        AND claimed_region IS NOT NULL
+                                        AND claimed_region <> preferred_region
+                                    )::bigint
+                             FROM public.project_tasks",
+                            &[],
+                        )
+                        .await
+                    {
+                        task_affinity.pending_tasks =
+                            u64::try_from(row.get::<_, i64>(0).max(0)).unwrap_or(0);
+                        task_affinity.running_tasks =
+                            u64::try_from(row.get::<_, i64>(1).max(0)).unwrap_or(0);
+                        task_affinity.completed_same_region_24h =
+                            u64::try_from(row.get::<_, i64>(2).max(0)).unwrap_or(0);
+                        task_affinity.completed_cross_region_24h =
+                            u64::try_from(row.get::<_, i64>(3).max(0)).unwrap_or(0);
+                    }
+                    if let Ok(reg_rows) = client
+                        .query(
+                            "SELECT LOWER(BTRIM(preferred_region)), count(*)::bigint
+                             FROM public.project_tasks
+                             WHERE status IN ('pending', 'retry_scheduled')
+                               AND preferred_region IS NOT NULL
+                               AND BTRIM(preferred_region) <> ''
+                             GROUP BY 1",
+                            &[],
+                        )
+                        .await
+                    {
+                        for r in reg_rows {
+                            let reg_raw: String = r.get(0);
+                            let cnt: i64 = r.get(1);
+                            if let Some(norm) =
+                                supacloud_runtime_core::cluster_mesh::normalize_region_tag(&reg_raw)
+                                    .filter(|x| x != "local")
+                            {
+                                task_affinity.regional_pending_by_region.insert(
+                                    norm,
+                                    u64::try_from(cnt.max(0)).unwrap_or(0),
+                                );
+                            }
+                        }
+                    }
+                } else if let Ok(row) = client
+                    .query_one(
+                        "SELECT count(*) FILTER (WHERE status IN ('pending', 'retry_scheduled'))::bigint,
+                                count(*) FILTER (WHERE status IN ('leased', 'running'))::bigint
+                         FROM public.project_tasks",
+                        &[],
+                    )
+                    .await
+                {
+                    task_affinity.pending_tasks =
+                        u64::try_from(row.get::<_, i64>(0).max(0)).unwrap_or(0);
+                    task_affinity.running_tasks =
+                        u64::try_from(row.get::<_, i64>(1).max(0)).unwrap_or(0);
+                }
+            }
+
+            if client
+                .query_one("SELECT to_regclass('public.projects') IS NOT NULL", &[])
+                .await
+                .map(|r| r.get::<_, bool>(0))
+                .unwrap_or(false)
+            {
+                if let Ok(strict_rows) = client
+                    .query(
+                        "SELECT DISTINCT LOWER(BTRIM(region))
+                         FROM public.projects
+                         WHERE region IS NOT NULL
+                           AND BTRIM(region) <> ''
+                           AND LOWER(BTRIM(COALESCE(config->'background_tasks'->>'region_pinning', 'soft'))) = 'strict'",
+                        &[],
+                    )
+                    .await
+                {
+                    for r in strict_rows {
+                        let raw: String = r.get(0);
+                        if let Some(norm) =
+                            supacloud_runtime_core::cluster_mesh::normalize_region_tag(&raw)
+                                .filter(|x| x != "local")
+                        {
+                            if !worker_region_set.contains(&norm) {
+                                task_affinity.unserved_strict_regions.push(norm);
+                            }
+                        }
+                    }
+                    task_affinity.unserved_strict_regions.sort();
                 }
             }
 
@@ -449,6 +620,7 @@ pub async fn get_platform_cluster_topology(
         }
     }
 
+    task_affinity.worker_regions = worker_region_set.into_iter().collect();
     let is_distributed = local_node.is_some()
         || state.cluster_cas.is_some()
         || !nodes.is_empty()
@@ -470,6 +642,7 @@ pub async fn get_platform_cluster_topology(
         nodes,
         slot_leases,
         cas,
+        task_affinity,
     };
     (StatusCode::OK, Json(resp)).into_response()
 }
@@ -770,6 +943,8 @@ mod tests {
         assert_eq!(topo_json["localNode"]["sameRegionPeers"], 1);
         assert_eq!(topo_json["localNode"]["region"], "ap-northeast-1");
         assert!(topo_json["regionalReplicas"].is_array());
+        assert!(topo_json["taskAffinity"]["workerRegions"].is_array());
+        assert_eq!(topo_json["taskAffinity"]["pendingTasks"], 0);
 
         let gc_resp = post_platform_cluster_gc(
             State(Arc::clone(&dist_state)),

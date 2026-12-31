@@ -539,6 +539,8 @@ pub struct BackgroundQueueItem {
     pub path: String,
     pub role: String,
     pub enqueued_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_region: Option<String>,
 }
 
 pub trait BackgroundQueuePort: Send + Sync {
@@ -609,12 +611,29 @@ impl BackgroundQueuePort for InMemoryBackgroundQueue {
 
 pub struct PostgresPgmqQueue {
     pool: deadpool_postgres::Pool,
+    mesh: RwLock<Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>>,
+    local_region: RwLock<Option<String>>,
 }
 
 impl PostgresPgmqQueue {
     pub fn from_dsn(dsn: &str, max_size: usize) -> Result<Self, String> {
         let pool = supacloud_runtime_core::pg_pool::build_pg_pool(dsn, max_size)?;
-        Ok(Self { pool })
+        let initial_region = supacloud_runtime_core::cluster_mesh::resolve_local_region_from_env();
+        Ok(Self {
+            pool,
+            mesh: RwLock::new(None),
+            local_region: RwLock::new(initial_region),
+        })
+    }
+
+    pub fn attach_cluster_mesh(
+        &self,
+        mesh: Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>,
+    ) {
+        if let Some(reg) = mesh.region() {
+            *self.local_region.write() = Some(reg.to_owned());
+        }
+        *self.mesh.write() = Some(mesh);
     }
 }
 
@@ -625,6 +644,8 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
         payload_utf8: String,
     ) -> BoxFuture<'_, Result<String, DataGatewayError>> {
         Box::pin(async move {
+            use supacloud_runtime_core::cluster_mesh::{normalize_region_tag, MeshChannel};
+
             let task_uuid = Uuid::parse_str(&item.task_id).unwrap_or_else(|_| Uuid::new_v4());
             let task_id = task_uuid.to_string();
             let (clean_path, query_part) = match item.path.split_once('?') {
@@ -644,6 +665,7 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
             let mut correlation_id: Option<String> = None;
             let mut business_task_id: Option<String> = None;
             let mut invoker_user_uuid: Option<Uuid> = None;
+            let mut env_preferred_region: Option<String> = None;
             let mut metadata_val = json!({});
 
             let (headers_val, auth_val, body_str, trace_id) = if let Some(env) = parsed_env {
@@ -676,6 +698,10 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                     .get("invoker_user_id")
                     .and_then(Value::as_str)
                     .and_then(|s| Uuid::parse_str(s.trim()).ok());
+                env_preferred_region = env
+                    .get("preferred_region")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_region_tag);
                 if let Some(meta) = env.get("metadata").filter(|m| m.is_object()) {
                     metadata_val = meta.clone();
                 }
@@ -731,28 +757,47 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 }
             }
 
-            // Read project-level background_tasks timeout_sec / max_attempts when available
-            let (max_attempts, timeout_sec): (i32, i32) = match db
-                .query_opt(
-                    "SELECT
-                       COALESCE(NULLIF((config->'background_tasks'->>'max_attempts'), '')::int, 3),
-                       LEAST(
-                         COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_max'), '')::int, 900),
-                         COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_default'), '')::int, 300)
-                       )
-                     FROM public.projects
-                     WHERE ref = $1 AND deleted_at IS NULL
-                     LIMIT 1",
-                    &[&item.project_ref],
-                )
-                .await
-            {
-                Ok(Some(row)) => (
-                    row.get::<_, i32>(0).clamp(1, 10),
-                    row.get::<_, i32>(1).clamp(5, 900),
-                ),
-                _ => (3, 300),
-            };
+            // Read project-level background_tasks timeout_sec / max_attempts / home region in 1 round-trip
+            let (max_attempts, timeout_sec, project_home_region): (i32, i32, Option<String>) =
+                match db
+                    .query_opt(
+                        "SELECT
+                           COALESCE(NULLIF((config->'background_tasks'->>'max_attempts'), '')::int, 3),
+                           LEAST(
+                             COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_max'), '')::int, 900),
+                             COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_default'), '')::int, 300)
+                           ),
+                           NULLIF(LOWER(BTRIM(COALESCE(region, ''))), 'local')
+                         FROM public.projects
+                         WHERE ref = $1 AND deleted_at IS NULL
+                         LIMIT 1",
+                        &[&item.project_ref],
+                    )
+                    .await
+                {
+                    Ok(Some(row)) => (
+                        row.get::<_, i32>(0).clamp(1, 10),
+                        row.get::<_, i32>(1).clamp(5, 900),
+                        row.get::<_, Option<String>>(2)
+                            .and_then(|r| normalize_region_tag(&r))
+                            .filter(|r| r != "local"),
+                    ),
+                    _ => (3, 300, None),
+                };
+
+            let preferred_region = item
+                .preferred_region
+                .as_deref()
+                .and_then(normalize_region_tag)
+                .or(env_preferred_region)
+                .or_else(|| {
+                    metadata_val
+                        .get("preferred_region")
+                        .and_then(Value::as_str)
+                        .and_then(normalize_region_tag)
+                })
+                .or_else(|| self.local_region.read().clone())
+                .or(project_home_region);
 
             let task_payload = json!({
                 "method": item.method,
@@ -766,56 +811,119 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 "enqueued_at_ms": item.enqueued_at_ms,
             });
 
-            let stmt = db
+            let regional_insert = match db
                 .prepare_cached(
                     "INSERT INTO public.project_tasks (
                         id, project_ref, task_type, function_slug, function_version,
                         status, payload, attempt, max_attempts, timeout_sec,
                         idempotency_key, trace_id, correlation_id, business_task_id,
-                        invoker_user_id, metadata, next_run_at, created_at, updated_at
+                        invoker_user_id, preferred_region, metadata, next_run_at, created_at, updated_at
                      ) VALUES (
                         $1, $2, 'edge_function', $3, $4,
                         'pending', $5::jsonb, 0, $6, $7,
                         $8, $9, $10, $11,
-                        $12, $13::jsonb, NOW(), NOW(), NOW()
+                        $12, $13, $14::jsonb, NOW(), NOW(), NOW()
                      )",
                 )
                 .await
-                .map_err(|e| {
-                    DataGatewayError::Upstream(format!("background task prepare failed: {e}"))
-                })?;
-            db.execute(
-                &stmt,
-                &[
-                    &task_uuid,
-                    &item.project_ref,
-                    &item.function_slug,
-                    &function_version,
-                    &task_payload,
-                    &max_attempts,
-                    &timeout_sec,
-                    &idempotency_key,
-                    &trace_id,
-                    &correlation_id,
-                    &business_task_id,
-                    &invoker_user_uuid,
-                    &metadata_val,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                DataGatewayError::Upstream(format!("background task enqueue failed: {e}"))
-            })?;
+            {
+                Ok(stmt) => db
+                    .execute(
+                        &stmt,
+                        &[
+                            &task_uuid,
+                            &item.project_ref,
+                            &item.function_slug,
+                            &function_version,
+                            &task_payload,
+                            &max_attempts,
+                            &timeout_sec,
+                            &idempotency_key,
+                            &trace_id,
+                            &correlation_id,
+                            &business_task_id,
+                            &invoker_user_uuid,
+                            &preferred_region,
+                            &metadata_val,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+
+            if let Err(err_msg) = regional_insert {
+                if err_msg.contains("preferred_region") {
+                    let stmt = db
+                        .prepare_cached(
+                            "INSERT INTO public.project_tasks (
+                                id, project_ref, task_type, function_slug, function_version,
+                                status, payload, attempt, max_attempts, timeout_sec,
+                                idempotency_key, trace_id, correlation_id, business_task_id,
+                                invoker_user_id, metadata, next_run_at, created_at, updated_at
+                             ) VALUES (
+                                $1, $2, 'edge_function', $3, $4,
+                                'pending', $5::jsonb, 0, $6, $7,
+                                $8, $9, $10, $11,
+                                $12, $13::jsonb, NOW(), NOW(), NOW()
+                             )",
+                        )
+                        .await
+                        .map_err(|e| {
+                            DataGatewayError::Upstream(format!(
+                                "background task prepare failed: {e}"
+                            ))
+                        })?;
+                    db.execute(
+                        &stmt,
+                        &[
+                            &task_uuid,
+                            &item.project_ref,
+                            &item.function_slug,
+                            &function_version,
+                            &task_payload,
+                            &max_attempts,
+                            &timeout_sec,
+                            &idempotency_key,
+                            &trace_id,
+                            &correlation_id,
+                            &business_task_id,
+                            &invoker_user_uuid,
+                            &metadata_val,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| {
+                        DataGatewayError::Upstream(format!("background task enqueue failed: {e}"))
+                    })?;
+                } else {
+                    return Err(DataGatewayError::Upstream(format!(
+                        "background task enqueue failed: {err_msg}"
+                    )));
+                }
+            }
 
             let notify_payload = json!({
                 "task_type": "edge_function",
                 "project_ref": item.project_ref,
                 "task_id": task_id,
+                "preferred_region": preferred_region,
             })
             .to_string();
             let _ = db
                 .execute("SELECT pg_notify('task_pending', $1)", &[&notify_payload])
                 .await;
+            let maybe_mesh = self.mesh.read().clone();
+            if let Some(mesh) = maybe_mesh {
+                let _ = mesh.broadcast_to_role_prefer_region(
+                    "worker-supervisor",
+                    preferred_region.as_deref(),
+                    MeshChannel::TaskWake,
+                    Some(&item.project_ref),
+                    &task_id,
+                    notify_payload.into_bytes(),
+                );
+            }
             Ok(task_id)
         })
     }

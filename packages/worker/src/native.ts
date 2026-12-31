@@ -51,6 +51,7 @@ export interface NativeAdaptivePollingPolicyWire {
   readonly minIntervalMs: number;
   readonly maxIntervalMs: number;
   readonly idleBackoffFactor: number;
+  readonly regionAffinityDeferMs?: number;
 }
 
 export interface NativePollEvaluateRequest {
@@ -58,6 +59,8 @@ export interface NativePollEvaluateRequest {
   readonly queueName: string;
   readonly policy: NativeAdaptivePollingPolicyWire;
   readonly messageCount?: number;
+  readonly preferredRegion?: string;
+  readonly workerRegion?: string;
 }
 
 export interface NativePollEvaluateResponse {
@@ -70,6 +73,9 @@ export interface NativePollEvaluateResponse {
   readonly coalescedWakeupsDrained: number;
   readonly consecutiveEmptyPolls: number;
   readonly lastWakeupJobKey: string | null;
+  readonly preferredRegion?: string | null;
+  readonly workerRegion?: string | null;
+  readonly regionAffinityDeferred?: boolean;
 }
 
 export interface NativeWakeupChannelResponse {
@@ -81,6 +87,7 @@ export interface NativeWakeupSignalRequest {
   readonly projectRef: string;
   readonly queueName: string;
   readonly jobKey?: string;
+  readonly preferredRegion?: string;
 }
 
 export interface NativeWakeupSignalResponse {
@@ -89,6 +96,8 @@ export interface NativeWakeupSignalResponse {
   readonly channel: string;
   readonly payload: string;
   readonly pendingWakeups: number;
+  readonly preferredRegion?: string | null;
+  readonly meshPeersWoken?: number;
 }
 
 export interface NativeBoundedAdmissionEvaluateRequest {
@@ -674,7 +683,10 @@ export async function evaluateNativePollInterval(
     typeof value["immediateRewake"] !== "boolean" ||
     !isNonNegativeInt(value["coalescedWakeupsDrained"]) ||
     !isNonNegativeInt(value["consecutiveEmptyPolls"]) ||
-    !(value["lastWakeupJobKey"] === null || typeof value["lastWakeupJobKey"] === "string")
+    !(value["lastWakeupJobKey"] === null || typeof value["lastWakeupJobKey"] === "string") ||
+    !(value["preferredRegion"] === undefined || value["preferredRegion"] === null || typeof value["preferredRegion"] === "string") ||
+    !(value["workerRegion"] === undefined || value["workerRegion"] === null || typeof value["workerRegion"] === "string") ||
+    !(value["regionAffinityDeferred"] === undefined || typeof value["regionAffinityDeferred"] === "boolean")
   ) {
     throw new Error("NATIVE_EXECUTION_FAILED");
   }
@@ -688,6 +700,11 @@ export async function evaluateNativePollInterval(
     coalescedWakeupsDrained: value["coalescedWakeupsDrained"],
     consecutiveEmptyPolls: value["consecutiveEmptyPolls"],
     lastWakeupJobKey: value["lastWakeupJobKey"],
+    ...(value["preferredRegion"] !== undefined ? { preferredRegion: value["preferredRegion"] } : {}),
+    ...(value["workerRegion"] !== undefined ? { workerRegion: value["workerRegion"] } : {}),
+    ...(value["regionAffinityDeferred"] !== undefined
+      ? { regionAffinityDeferred: value["regionAffinityDeferred"] }
+      : {}),
   };
 }
 
@@ -721,7 +738,9 @@ export async function signalNativeWakeup(
     value["queueName"] !== input.queueName ||
     typeof value["channel"] !== "string" ||
     typeof value["payload"] !== "string" ||
-    !isNonNegativeInt(value["pendingWakeups"])
+    !isNonNegativeInt(value["pendingWakeups"]) ||
+    !(value["preferredRegion"] === undefined || value["preferredRegion"] === null || typeof value["preferredRegion"] === "string") ||
+    !(value["meshPeersWoken"] === undefined || isNonNegativeInt(value["meshPeersWoken"]))
   ) {
     throw new Error("NATIVE_EXECUTION_FAILED");
   }
@@ -731,6 +750,8 @@ export async function signalNativeWakeup(
     channel: value["channel"],
     payload: value["payload"],
     pendingWakeups: value["pendingWakeups"],
+    ...(value["preferredRegion"] !== undefined ? { preferredRegion: value["preferredRegion"] } : {}),
+    ...(value["meshPeersWoken"] !== undefined ? { meshPeersWoken: value["meshPeersWoken"] } : {}),
   };
 }
 

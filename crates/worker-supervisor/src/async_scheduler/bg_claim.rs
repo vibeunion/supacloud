@@ -74,7 +74,28 @@ impl AsyncSchedulerRuntime {
                                     {
                                         continue;
                                     }
-                                    if note.channel() == "task_retry_scheduled" {
+                                    let pref_reg = parsed
+                                        .get("preferred_region")
+                                        .and_then(Value::as_str)
+                                        .and_then(supacloud_runtime_core::cluster_mesh::normalize_region_tag)
+                                        .filter(|r| r != "local");
+                                    let cross_region_defer = match (&pref_reg, self.local_region())
+                                    {
+                                        (Some(pref), Some(local)) if pref != &local => {
+                                            self.has_live_worker_in_region(pref)
+                                        }
+                                        _ => false,
+                                    };
+                                    if cross_region_defer {
+                                        let delay_ms =
+                                            self.cfg.bg_region_affinity_grace_ms.max(250);
+                                        let wake = self.bg_wake.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(Duration::from_millis(delay_ms))
+                                                .await;
+                                            wake.notify_one();
+                                        });
+                                    } else if note.channel() == "task_retry_scheduled" {
                                         let wake = self.bg_wake.clone();
                                         tokio::spawn(async move {
                                             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -136,6 +157,7 @@ impl AsyncSchedulerRuntime {
             self.metrics
                 .bg_tasks_claimed
                 .fetch_add(1, Ordering::Relaxed);
+            self.metrics.record_claim_locality(task.claim_locality);
             let rt = self.clone();
             tokio::spawn(async move {
                 rt.execute_claimed_bg_task(task).await;
@@ -204,16 +226,52 @@ impl AsyncSchedulerRuntime {
     ) -> Result<Option<ClaimedBgTask>, String> {
         let default_concurrency = self.cfg.bg_concurrency_per_project;
         let lease_seconds: i32 = 900;
-        let rows = client
+        let local_region = self.local_region();
+        let active_regions = self.active_worker_regions();
+        let grace_ms = i64::try_from(self.cfg.bg_region_affinity_grace_ms).unwrap_or(1_500);
+        let worker_id = &self.cfg.worker_id;
+
+        let regional_res = client
             .query(
                 "WITH candidate AS (
-                   SELECT pt.id, COALESCE(pt.next_run_at, pt.created_at, NOW()) AS due_at
+                   SELECT pt.id,
+                          COALESCE(pt.next_run_at, pt.created_at, NOW()) AS due_at,
+                          eff.pref_region,
+                          CASE
+                            WHEN eff.pref_region IS NULL THEN 'unpinned'
+                            WHEN $3::text IS NOT NULL AND eff.pref_region = $3::text THEN 'same_region'
+                            WHEN $3::text IS NULL THEN 'unpinned'
+                            WHEN NOT (eff.pref_region = ANY($4::text[])) THEN 'failover_no_peer'
+                            ELSE 'cross_region_steal'
+                          END AS claim_locality
                    FROM public.project_tasks pt
                    JOIN public.projects p ON p.ref = pt.project_ref
+                   CROSS JOIN LATERAL (
+                     SELECT
+                       NULLIF(NULLIF(LOWER(BTRIM(COALESCE(pt.preferred_region, p.region, ''))), ''), 'local') AS pref_region,
+                       LOWER(BTRIM(COALESCE(
+                         pt.metadata->>'region_pinning',
+                         p.config->'background_tasks'->>'region_pinning',
+                         'soft'
+                       ))) AS pinning_mode
+                   ) eff
                    WHERE pt.task_type = 'edge_function'
                      AND pt.status IN ('pending', 'retry_scheduled')
                      AND COALESCE(pt.next_run_at, pt.created_at, NOW()) <= NOW()
                      AND pt.cancel_requested_at IS NULL
+                     AND (
+                       eff.pref_region IS NULL
+                       OR ($3::text IS NOT NULL AND eff.pref_region = $3::text)
+                       OR (
+                         eff.pinning_mode <> 'strict'
+                         AND (
+                           $3::text IS NULL
+                           OR NOT (eff.pref_region = ANY($4::text[]))
+                           OR COALESCE(pt.next_run_at, pt.created_at, NOW())
+                                <= NOW() - ($5::bigint * INTERVAL '1 millisecond')
+                         )
+                       )
+                     )
                      AND (
                        SELECT COUNT(*)::int
                        FROM public.project_tasks active
@@ -232,7 +290,14 @@ impl AsyncSchedulerRuntime {
                          )
                        )
                      )
-                   ORDER BY COALESCE(pt.next_run_at, pt.created_at, NOW()) ASC, pt.created_at ASC
+                   ORDER BY
+                     CASE
+                       WHEN $3::text IS NOT NULL AND eff.pref_region = $3::text THEN 0
+                       WHEN eff.pref_region IS NULL THEN 1
+                       ELSE 2
+                     END ASC,
+                     COALESCE(pt.next_run_at, pt.created_at, NOW()) ASC,
+                     pt.created_at ASC
                    FOR UPDATE OF pt SKIP LOCKED
                    LIMIT 1
                  )
@@ -241,6 +306,8 @@ impl AsyncSchedulerRuntime {
                      attempt = COALESCE(pt.attempt, 0) + 1,
                      retries = GREATEST(COALESCE(pt.attempt, 0), COALESCE(pt.retries, 0)) + 1,
                      lease_until = NOW() + ($2::int * INTERVAL '1 second'),
+                     claimed_by = $6::text,
+                     claimed_region = $3::text,
                      started_at = COALESCE(pt.started_at, NOW()),
                      updated_at = NOW()
                  FROM candidate
@@ -249,11 +316,79 @@ impl AsyncSchedulerRuntime {
                            COALESCE(pt.payload, '{}'::jsonb), COALESCE(pt.attempt, 1),
                            COALESCE(pt.max_attempts, 3), pt.timeout_sec, pt.trace_id,
                            pt.invoker_user_id, pt.auth_authority_ref,
-                           GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - candidate.due_at)))::float8",
-                &[&default_concurrency, &lease_seconds],
+                           GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - candidate.due_at)))::float8,
+                           candidate.pref_region, candidate.claim_locality",
+                &[
+                    &default_concurrency,
+                    &lease_seconds,
+                    &local_region,
+                    &active_regions,
+                    &grace_ms,
+                    worker_id,
+                ],
             )
-            .await
-            .map_err(|e| e.to_string())?;
+            .await;
+
+        let rows = match regional_res {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e.to_string();
+                if !msg.contains("preferred_region") && !msg.contains("claimed_region") {
+                    return Err(msg);
+                }
+                client
+                    .query(
+                        "WITH candidate AS (
+                           SELECT pt.id, COALESCE(pt.next_run_at, pt.created_at, NOW()) AS due_at
+                           FROM public.project_tasks pt
+                           JOIN public.projects p ON p.ref = pt.project_ref
+                           WHERE pt.task_type = 'edge_function'
+                             AND pt.status IN ('pending', 'retry_scheduled')
+                             AND COALESCE(pt.next_run_at, pt.created_at, NOW()) <= NOW()
+                             AND pt.cancel_requested_at IS NULL
+                             AND (
+                               SELECT COUNT(*)::int
+                               FROM public.project_tasks active
+                               WHERE active.project_ref = pt.project_ref
+                                 AND active.task_type = 'edge_function'
+                                 AND active.status IN ('leased', 'running')
+                                 AND active.lease_until IS NOT NULL
+                                 AND active.lease_until > NOW()
+                             ) < LEAST(
+                               $1::int,
+                               GREATEST(
+                                 1,
+                                 COALESCE(
+                                   NULLIF((p.config->'background_tasks'->>'concurrency'), '')::int,
+                                   $1::int
+                                 )
+                               )
+                             )
+                           ORDER BY COALESCE(pt.next_run_at, pt.created_at, NOW()) ASC, pt.created_at ASC
+                           FOR UPDATE OF pt SKIP LOCKED
+                           LIMIT 1
+                         )
+                         UPDATE public.project_tasks pt
+                         SET status = 'leased',
+                             attempt = COALESCE(pt.attempt, 0) + 1,
+                             retries = GREATEST(COALESCE(pt.attempt, 0), COALESCE(pt.retries, 0)) + 1,
+                             lease_until = NOW() + ($2::int * INTERVAL '1 second'),
+                             started_at = COALESCE(pt.started_at, NOW()),
+                             updated_at = NOW()
+                         FROM candidate
+                         WHERE pt.id = candidate.id
+                         RETURNING pt.id, pt.project_ref, pt.function_slug, pt.function_version,
+                                   COALESCE(pt.payload, '{}'::jsonb), COALESCE(pt.attempt, 1),
+                                   COALESCE(pt.max_attempts, 3), pt.timeout_sec, pt.trace_id,
+                                   pt.invoker_user_id, pt.auth_authority_ref,
+                                   GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - candidate.due_at)))::float8,
+                                   NULL::text, 'unpinned'::text",
+                        &[&default_concurrency, &lease_seconds],
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?
+            }
+        };
 
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -261,6 +396,8 @@ impl AsyncSchedulerRuntime {
         let wait_secs: f64 = row.get(11);
         self.metrics.record_queue_wait_seconds(wait_secs);
         let id: Uuid = row.get(0);
+        let pref_region: Option<String> = row.get(12);
+        let locality_raw: String = row.get(13);
         Ok(Some(ClaimedBgTask {
             id,
             id_str: id.to_string(),
@@ -274,6 +411,8 @@ impl AsyncSchedulerRuntime {
             trace_id: row.get(8),
             invoker_user_id: row.get(9),
             auth_authority_ref: row.get(10),
+            preferred_region: pref_region,
+            claim_locality: TaskClaimLocality::from_wire(&locality_raw),
         }))
     }
 
@@ -571,15 +710,34 @@ impl AsyncSchedulerRuntime {
         if !live {
             return Ok(false);
         }
-        let inserted = tx
+        let local_reg = self.local_region();
+        let inserted = match tx
             .execute(
-                "INSERT INTO public.project_task_attempts (task_id, project_ref, attempt_no, status, started_at)
-                 VALUES ($1, $2, $3, 'running', clock_timestamp())
+                "INSERT INTO public.project_task_attempts (task_id, project_ref, attempt_no, status, worker_id, executed_region, started_at)
+                 VALUES ($1, $2, $3, 'running', $4, $5, clock_timestamp())
                  ON CONFLICT (task_id, attempt_no) DO NOTHING",
-                &[&task.id, &task.project_ref, &task.attempt],
+                &[
+                    &task.id,
+                    &task.project_ref,
+                    &task.attempt,
+                    &self.cfg.worker_id,
+                    &local_reg,
+                ],
             )
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(n) => n,
+            Err(e) if e.to_string().contains("executed_region") || e.to_string().contains("worker_id") => tx
+                .execute(
+                    "INSERT INTO public.project_task_attempts (task_id, project_ref, attempt_no, status, started_at)
+                     VALUES ($1, $2, $3, 'running', clock_timestamp())
+                     ON CONFLICT (task_id, attempt_no) DO NOTHING",
+                    &[&task.id, &task.project_ref, &task.attempt],
+                )
+                .await
+                .map_err(|err| err.to_string())?,
+            Err(e) => return Err(e.to_string()),
+        };
         if inserted != 1 {
             return Err("Background attempt already started".to_owned());
         }

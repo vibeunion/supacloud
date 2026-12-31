@@ -2626,7 +2626,12 @@
     "cluster_col_region": "Region",
     "cluster_region_unlabelled": "Default",
     "cluster_same_region_peers": "{region} · {count} in-region",
-    "cluster_regional_replicas_heading": "Multi-Region Causal Read-Replica LSN Watermarks"
+    "cluster_regional_replicas_heading": "Multi-Region Causal Read-Replica LSN Watermarks",
+    "cluster_task_affinity_heading": "Regional Background Task & PGMQ Worker Affinity",
+    "cluster_task_affinity_queue": "Queued {pending} · Running {running}",
+    "cluster_task_affinity_24h": "24h Same-Region {same} · Cross-Region {cross}",
+    "cluster_task_worker_regions": "Worker Regions: {regions}",
+    "cluster_task_strict_unserved": "Strict Unserved: {regions}"
   },
   "PlatformOperations": {
     "reload_configuration": "Reload configuration",

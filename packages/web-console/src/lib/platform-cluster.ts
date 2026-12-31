@@ -63,6 +63,16 @@ export interface ClusterCasSummary {
   latestSnapshotGeneration: number | null;
 }
 
+export interface TaskQueueAffinitySummary {
+  pendingTasks: number;
+  runningTasks: number;
+  regionalPendingByRegion: Record<string, number>;
+  workerRegions: string[];
+  unservedStrictRegions: string[];
+  completedSameRegion24h: number;
+  completedCrossRegion24h: number;
+}
+
 export interface PlatformClusterTopology {
   schema: "supacloud.platform-cluster-topology.v1";
   generatedAt: string;
@@ -75,6 +85,7 @@ export interface PlatformClusterTopology {
   nodes: ClusterNodeSummary[];
   slotLeases: RealtimeSlotLeaseSummary[];
   cas: ClusterCasSummary;
+  taskAffinity: TaskQueueAffinitySummary;
 }
 
 export interface PlatformClusterGcReceipt {
@@ -241,6 +252,51 @@ export function parsePlatformClusterTopology(value: unknown): PlatformClusterTop
         "cas.latestSnapshotGeneration",
       ),
     },
+    taskAffinity: parseTaskQueueAffinitySummary(value.taskAffinity),
+  };
+}
+
+function parseTaskQueueAffinitySummary(raw: unknown): TaskQueueAffinitySummary {
+  if (!isRecord(raw)) {
+    return {
+      pendingTasks: 0,
+      runningTasks: 0,
+      regionalPendingByRegion: {},
+      workerRegions: [],
+      unservedStrictRegions: [],
+      completedSameRegion24h: 0,
+      completedCrossRegion24h: 0,
+    };
+  }
+  const regionalPendingByRegion: Record<string, number> = {};
+  if (isRecord(raw.regionalPendingByRegion)) {
+    for (const [reg, cnt] of Object.entries(raw.regionalPendingByRegion)) {
+      regionalPendingByRegion[reg] = asNonNegativeInt(
+        cnt,
+        `taskAffinity.regionalPendingByRegion.${reg}`,
+      );
+    }
+  }
+  return {
+    pendingTasks: asNonNegativeInt(raw.pendingTasks ?? 0, "taskAffinity.pendingTasks"),
+    runningTasks: asNonNegativeInt(raw.runningTasks ?? 0, "taskAffinity.runningTasks"),
+    regionalPendingByRegion,
+    workerRegions: Array.isArray(raw.workerRegions)
+      ? raw.workerRegions.map((r, i) => asString(r, `taskAffinity.workerRegions[${i}]`))
+      : [],
+    unservedStrictRegions: Array.isArray(raw.unservedStrictRegions)
+      ? raw.unservedStrictRegions.map((r, i) =>
+          asString(r, `taskAffinity.unservedStrictRegions[${i}]`),
+        )
+      : [],
+    completedSameRegion24h: asNonNegativeInt(
+      raw.completedSameRegion24h ?? 0,
+      "taskAffinity.completedSameRegion24h",
+    ),
+    completedCrossRegion24h: asNonNegativeInt(
+      raw.completedCrossRegion24h ?? 0,
+      "taskAffinity.completedCrossRegion24h",
+    ),
   };
 }
 
@@ -315,6 +371,16 @@ export function evaluateRegionalReplicaTone(
   if (replica.lagBytes <= 1024 * 1024) return "positive";
   if (replica.lagBytes <= 64 * 1024 * 1024) return "warning";
   return "negative";
+}
+
+export function evaluateTaskAffinityTone(
+  affinity: TaskQueueAffinitySummary,
+): "positive" | "warning" | "negative" {
+  if (affinity.unservedStrictRegions.length === 0) return "positive";
+  const strandedInStrict = affinity.unservedStrictRegions.some(
+    (reg) => (affinity.regionalPendingByRegion[reg] ?? 0) > 0,
+  );
+  return strandedInStrict ? "negative" : "warning";
 }
 
 export async function loadPlatformClusterTopology(

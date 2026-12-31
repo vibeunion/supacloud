@@ -73,6 +73,62 @@ pub struct SupervisorHttpState {
     pub internal_token: Option<String>,
 }
 
+impl SupervisorHttpState {
+    /// Attaches a `PeerMeshNode` to `poller_coordinator`, `scheduler_runtime` (when active),
+    /// or a standalone `MeshChannel::TaskCancel` listener on `task_aborts`.
+    pub fn attach_cluster_mesh(
+        &self,
+        mesh: Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>,
+    ) {
+        self.poller_coordinator
+            .attach_cluster_mesh(Arc::clone(&mesh));
+        if let Some(ref rt) = self.scheduler_runtime {
+            rt.attach_cluster_mesh(mesh);
+        } else {
+            let aborts = Arc::clone(&self.task_aborts);
+            let metrics = Arc::clone(&self.scheduler_metrics);
+            mesh.on_receive(move |env| {
+                if env.channel != supacloud_runtime_core::cluster_mesh::MeshChannel::TaskCancel {
+                    return;
+                }
+                metrics
+                    .mesh_task_cancels_received
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let parsed = serde_json::from_slice::<crate::async_scheduler::TaskCancelMeshWire>(
+                    &env.payload,
+                )
+                .ok();
+                let task_id = parsed
+                    .as_ref()
+                    .map(|p| p.task_id.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(env.topic.as_str());
+                let attempt = parsed.as_ref().and_then(|p| p.attempt);
+                let _ = aborts.abort(task_id, attempt);
+            });
+        }
+    }
+
+    pub fn broadcast_task_cancel(&self, task_id: &str, attempt: Option<i32>) -> usize {
+        let Some(mesh) = self.poller_coordinator.mesh() else {
+            return 0;
+        };
+        let wire = crate::async_scheduler::TaskCancelMeshWire {
+            task_id: task_id.to_owned(),
+            attempt,
+        };
+        let Ok(bytes) = serde_json::to_vec(&wire) else {
+            return 0;
+        };
+        mesh.broadcast(
+            supacloud_runtime_core::cluster_mesh::MeshChannel::TaskCancel,
+            None,
+            task_id,
+            bytes,
+        )
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PreheatMemberInput {
     pub slug: String,
@@ -192,6 +248,7 @@ async fn manifest() -> impl IntoResponse {
         "outbound-webhook-hmac-dispatcher".to_owned(),
         "victorialogs-and-log-drain-pipeline".to_owned(),
         "adaptive-pgmq-poller-and-wakeup-coalescer-v1".to_owned(),
+        "regional-pgmq-and-background-task-affinity-v1".to_owned(),
         "bounded-admission-and-fnv1a-shard-router-v1".to_owned(),
         "outbox-relay-planner-and-approval-sla-sweeper-v1".to_owned(),
     ]);
@@ -243,8 +300,20 @@ async fn scheduler_metrics(
     }
     let mut val =
         serde_json::to_value(state.scheduler_metrics.snapshot()).unwrap_or_else(|_| json!({}));
-    if let (Some(obj), Some(lp)) = (val.as_object_mut(), state.log_pipeline_metrics.as_ref()) {
-        obj.insert("log_pipeline".to_owned(), lp.snapshot());
+    if let Some(obj) = val.as_object_mut() {
+        if obj.get("region").is_none_or(Value::is_null) {
+            if let Some(reg) = state.poller_coordinator.local_region() {
+                obj.insert("region".to_owned(), Value::String(reg));
+            }
+        }
+        obj.insert(
+            "pgmq_affinity".to_owned(),
+            serde_json::to_value(state.poller_coordinator.affinity_stats())
+                .unwrap_or_else(|_| json!({})),
+        );
+        if let Some(lp) = state.log_pipeline_metrics.as_ref() {
+            obj.insert("log_pipeline".to_owned(), lp.snapshot());
+        }
     }
     (StatusCode::OK, Json(val)).into_response()
 }
@@ -367,6 +436,69 @@ async fn prometheus_metrics(
         "supacloud_log_drain_errors_total {drain_errors}\n"
     ));
 
+    let same_reg = state
+        .scheduler_metrics
+        .bg_claimed_same_region
+        .load(Ordering::Relaxed);
+    let unpinned = state
+        .scheduler_metrics
+        .bg_claimed_unpinned
+        .load(Ordering::Relaxed);
+    let failover_no_peer = state
+        .scheduler_metrics
+        .bg_claimed_failover_no_peer
+        .load(Ordering::Relaxed);
+    let cross_region_steal = state
+        .scheduler_metrics
+        .bg_claimed_cross_region_steal
+        .load(Ordering::Relaxed);
+    let mesh_wakes = state
+        .scheduler_metrics
+        .mesh_task_wakes_received
+        .load(Ordering::Relaxed);
+    let mesh_cancels = state
+        .scheduler_metrics
+        .mesh_task_cancels_received
+        .load(Ordering::Relaxed);
+    let pgmq_stats = state.poller_coordinator.affinity_stats();
+
+    out.push_str("# HELP supacloud_background_claims_by_locality_total Claimed background tasks partitioned by regional affinity locality.\n");
+    out.push_str("# TYPE supacloud_background_claims_by_locality_total counter\n");
+    out.push_str(&format!(
+        "supacloud_background_claims_by_locality_total{{locality=\"same_region\"}} {same_reg}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_background_claims_by_locality_total{{locality=\"unpinned\"}} {unpinned}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_background_claims_by_locality_total{{locality=\"failover_no_peer\"}} {failover_no_peer}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_background_claims_by_locality_total{{locality=\"cross_region_steal\"}} {cross_region_steal}\n"
+    ));
+    out.push_str("# HELP supacloud_worker_mesh_events_total PeerMeshNode task/PGMQ coordination frames handled by this worker-supervisor.\n");
+    out.push_str("# TYPE supacloud_worker_mesh_events_total counter\n");
+    out.push_str(&format!(
+        "supacloud_worker_mesh_events_total{{kind=\"task_wake\"}} {mesh_wakes}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_mesh_events_total{{kind=\"task_cancel\"}} {mesh_cancels}\n"
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_mesh_events_total{{kind=\"pgmq_wake_relayed\"}} {}\n",
+        pgmq_stats.wakeups_relayed
+    ));
+    out.push_str(&format!(
+        "supacloud_worker_mesh_events_total{{kind=\"pgmq_wake_received\"}} {}\n",
+        pgmq_stats.wakeups_received
+    ));
+    out.push_str("# HELP supacloud_pgmq_cross_region_polls_deferred_total Remote-region empty PGMQ polls deferred by affinity pacing.\n");
+    out.push_str("# TYPE supacloud_pgmq_cross_region_polls_deferred_total counter\n");
+    out.push_str(&format!(
+        "supacloud_pgmq_cross_region_polls_deferred_total {}\n",
+        pgmq_stats.cross_region_polls_deferred
+    ));
+
     (
         StatusCode::OK,
         [(
@@ -405,12 +537,21 @@ async fn cancel_active_task(
     } else {
         false
     };
+    let mesh_peers_notified = if db_cancelled {
+        state
+            .poller_coordinator
+            .mesh()
+            .map_or(0, |m| m.peer_count())
+    } else {
+        state.broadcast_task_cancel(&task_id, expected_attempt)
+    };
     (
         StatusCode::OK,
         Json(json!({
-            "cancelled": aborted_local || db_cancelled,
+            "cancelled": aborted_local || db_cancelled || mesh_peers_notified > 0,
             "aborted_in_flight": aborted_local,
             "persisted": db_cancelled,
+            "mesh_peers_notified": mesh_peers_notified,
         })),
     )
         .into_response()
@@ -704,7 +845,7 @@ fn req_method_for(method: &Method) -> reqwest::Method {
 async fn forward_to_bun_worker_tcp(
     state: &SupervisorHttpState,
     headers: &HeaderMap,
-    project_ref: &str,
+    (project_ref, worker_region): (&str, Option<&str>),
     target: &str,
     req_method: reqwest::Method,
     body: Vec<u8>,
@@ -720,6 +861,7 @@ async fn forward_to_bun_worker_tcp(
                 | "connection"
                 | "x-project-ref"
                 | "x-supacloud-project-ref"
+                | "x-supacloud-worker-region"
                 | "x-supacloud-internal-auth"
         ) {
             continue;
@@ -730,6 +872,9 @@ async fn forward_to_bun_worker_tcp(
         ) {
             outbound = outbound.header(n, v);
         }
+    }
+    if let Some(reg) = worker_region {
+        outbound = outbound.header("x-supacloud-worker-region", reg);
     }
     outbound = outbound
         .header("x-supacloud-project-ref", project_ref)
@@ -808,6 +953,11 @@ async fn forward_to_bun_worker(
     if !supacloud_runtime_core::edge_guard::is_dispatch_slug(&slug) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let worker_region = cluster_sync
+        .as_ref()
+        .and_then(|cs| cs.mesh())
+        .and_then(|m| m.region().map(str::to_owned))
+        .or_else(|| state.poller_coordinator.local_region());
     if let Some(ref cs) = cluster_sync {
         if let Err(err) = cs.ensure_function_materialized(&project_ref, &slug).await {
             tracing::warn!(
@@ -835,6 +985,7 @@ async fn forward_to_bun_worker(
                         | "connection"
                         | "x-project-ref"
                         | "x-supacloud-project-ref"
+                        | "x-supacloud-worker-region"
                         | "x-supacloud-internal-auth"
                 ) {
                     continue;
@@ -842,6 +993,9 @@ async fn forward_to_bun_worker(
                 if let Ok(value) = value.to_str() {
                     forwarded.push((name.as_str(), value));
                 }
+            }
+            if let Some(ref reg) = worker_region {
+                forwarded.push(("x-supacloud-worker-region", reg.as_str()));
             }
             forwarded.push(("x-supacloud-project-ref", &project_ref));
             let body_bytes = match axum::body::to_bytes(body, 30 * 1024 * 1024).await {
@@ -905,7 +1059,7 @@ async fn forward_to_bun_worker(
                         return forward_to_bun_worker_tcp(
                             &state,
                             &headers,
-                            &project_ref,
+                            (&project_ref, worker_region.as_deref()),
                             &target,
                             req_method_for(&method),
                             body_bytes.to_vec(),
@@ -949,6 +1103,7 @@ async fn forward_to_bun_worker(
                 | "upgrade"
                 | "x-project-ref"
                 | "x-supacloud-project-ref"
+                | "x-supacloud-worker-region"
                 | "x-supacloud-internal-auth"
         ) {
             continue;
@@ -959,6 +1114,9 @@ async fn forward_to_bun_worker(
         ) {
             outbound = outbound.header(n, v);
         }
+    }
+    if let Some(ref reg) = worker_region {
+        outbound = outbound.header("x-supacloud-worker-region", reg.as_str());
     }
     outbound = outbound
         .header("x-supacloud-project-ref", &project_ref)

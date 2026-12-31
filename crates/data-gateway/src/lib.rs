@@ -106,13 +106,13 @@ pub async fn run_data_gateway_from_env() {
         .ok()
         .filter(|s| !s.trim().is_empty());
 
-    let queue: Arc<dyn gateway::BackgroundQueuePort> = if let Some(ref dsn) = control_db_dsn {
-        match gateway::PostgresPgmqQueue::from_dsn(dsn, 8) {
-            Ok(q) => Arc::new(q),
-            Err(_) => Arc::new(gateway::InMemoryBackgroundQueue::default()),
-        }
-    } else {
-        Arc::new(gateway::InMemoryBackgroundQueue::default())
+    let pg_queue_handle = control_db_dsn
+        .as_deref()
+        .and_then(|dsn| gateway::PostgresPgmqQueue::from_dsn(dsn, 8).ok())
+        .map(Arc::new);
+    let queue: Arc<dyn gateway::BackgroundQueuePort> = match pg_queue_handle.as_ref() {
+        Some(q) => Arc::clone(q) as Arc<dyn gateway::BackgroundQueuePort>,
+        None => Arc::new(gateway::InMemoryBackgroundQueue::default()),
     };
 
     let internal_token = std::env::var("DATA_GATEWAY_INTERNAL_TOKEN")
@@ -263,6 +263,9 @@ pub async fn run_data_gateway_from_env() {
     if let Some((mesh, mesh_bind_addr)) =
         supacloud_runtime_core::cluster_mesh::PeerMeshNode::from_env_optional("data-gateway")
     {
+        if let Some(ref pg_q) = pg_queue_handle {
+            pg_q.attach_cluster_mesh(Arc::clone(&mesh));
+        }
         let cluster_write_pool = std::env::var("SUPACLOUD_CLUSTER_DATABASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -546,6 +549,7 @@ mod tests {
                     path: "/kick".to_owned(),
                     role: "anon".to_owned(),
                     enqueued_at_ms: 1_500_000,
+                    preferred_region: None,
                 },
                 r#"{"job":"sync"}"#.to_owned(),
             )

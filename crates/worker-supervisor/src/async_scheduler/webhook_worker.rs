@@ -41,6 +41,9 @@ impl AsyncSchedulerRuntime {
     pub(super) async fn process_one_webhook_delivery(&self) -> Result<bool, String> {
         let mut tx_client = self.control_db.get().await?;
         let tx = tx_client.transaction().await.map_err(|e| e.to_string())?;
+        let local_region = self.local_region();
+        let active_regions = self.active_worker_regions();
+        let grace_ms = i64::try_from(self.cfg.webhook_region_affinity_grace_ms).unwrap_or(2_000);
         let row = tx
             .query_opt(
                 "SELECT o.id, o.event_id, o.event_type, COALESCE(o.payload, '{}'::jsonb),
@@ -50,14 +53,43 @@ impl AsyncSchedulerRuntime {
                         w.id, w.project_ref, w.url, COALESCE(w.secret_version, 1), w.secret_encrypted
                  FROM public.webhook_outbox o
                  JOIN public.project_webhooks w ON w.id = o.webhook_id
+                 LEFT JOIN public.projects p ON p.ref = w.project_ref
+                 CROSS JOIN LATERAL (
+                   SELECT
+                     NULLIF(NULLIF(LOWER(BTRIM(COALESCE(p.region, ''))), ''), 'local') AS pref_region,
+                     LOWER(BTRIM(COALESCE(
+                       p.config->'background_tasks'->>'region_pinning',
+                       'soft'
+                     ))) AS pinning_mode
+                 ) eff
                  WHERE (
                    (o.status IN ('pending', 'retry_scheduled') AND o.next_attempt_at <= NOW())
                    OR (o.status = 'delivering' AND o.locked_at < NOW() - INTERVAL '5 minutes')
-                 ) AND w.deleted_at IS NULL
-                 ORDER BY o.next_attempt_at ASC, o.created_at ASC
+                 )
+                   AND w.deleted_at IS NULL
+                   AND (
+                     eff.pref_region IS NULL
+                     OR ($1::text IS NOT NULL AND eff.pref_region = $1::text)
+                     OR (
+                       eff.pinning_mode <> 'strict'
+                       AND (
+                         $1::text IS NULL
+                         OR NOT (eff.pref_region = ANY($2::text[]))
+                         OR o.next_attempt_at <= NOW() - ($3::bigint * INTERVAL '1 millisecond')
+                       )
+                     )
+                   )
+                 ORDER BY
+                   CASE
+                     WHEN $1::text IS NOT NULL AND eff.pref_region = $1::text THEN 0
+                     WHEN eff.pref_region IS NULL THEN 1
+                     ELSE 2
+                   END ASC,
+                   o.next_attempt_at ASC,
+                   o.created_at ASC
                  LIMIT 1
                  FOR UPDATE OF o SKIP LOCKED",
-                &[],
+                &[&local_region, &active_regions, &grace_ms],
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -272,6 +304,9 @@ impl AsyncSchedulerRuntime {
             .header("X-SupaCloud-Key-Id", format!("v{secret_version}"))
             .header("X-SupaCloud-Signature", signature)
             .body(body_str.to_owned());
+        if let Some(local_reg) = self.local_region() {
+            req = req.header("X-SupaCloud-Worker-Region", local_reg);
+        }
 
         if let Some(orig) = replay_of {
             req = req.header("X-SupaCloud-Replay-Of", orig.to_string());
@@ -380,6 +415,7 @@ impl AsyncSchedulerRuntime {
         .map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
         let _ = self.aborts.abort(task_id, Some(attempt));
+        let _ = self.broadcast_task_cancel(task_id, Some(attempt));
         warn!(task_id = %task_id, attempt, "Accepted cancellation for background edge_function task");
         Ok(true)
     }
