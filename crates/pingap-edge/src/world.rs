@@ -136,6 +136,8 @@ pub struct GatewayEnvironmentSpec {
     pub rust_data_gateway_internal: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_rust_data_gateway_dials: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_realtime_gateway_dials: Vec<String>,
     pub edge_runtime_internal: String,
     pub storage_data_plane_internal: String,
     pub edge_functions_cors_mode: String,
@@ -201,6 +203,7 @@ impl Default for GatewayEnvironmentSpec {
             rust_data_gateway_enabled: true,
             rust_data_gateway_internal: "127.0.0.1:9112".to_owned(),
             extra_rust_data_gateway_dials: Vec::new(),
+            extra_realtime_gateway_dials: Vec::new(),
             edge_runtime_internal: "127.0.0.1:9005".to_owned(),
             storage_data_plane_internal: "127.0.0.1:9108".to_owned(),
             edge_functions_cors_mode: "auto".to_owned(),
@@ -376,6 +379,8 @@ pub struct ApplicationActivationSpec {
     pub targets: Vec<ApplicationTargetRouteSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub target_ports: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_extra_dials: BTreeMap<String, Vec<String>>,
 }
 
 impl ApplicationActivationSpec {
@@ -390,6 +395,22 @@ impl ApplicationActivationSpec {
                     .map(|t| t.port)
             })
             .filter(|&p| p > 0)
+    }
+
+    pub fn resolve_target_dials(&self, target_name: &str) -> Vec<String> {
+        let mut dials = Vec::new();
+        if let Some(port) = self.resolve_target_port(target_name) {
+            dials.push(format!("127.0.0.1:{port}"));
+        }
+        if let Some(extras) = self.target_extra_dials.get(target_name) {
+            for extra in extras {
+                let trimmed = extra.trim();
+                if !trimmed.is_empty() && !dials.iter().any(|d| d == trimmed) {
+                    dials.push(trimmed.to_owned());
+                }
+            }
+        }
+        dials
     }
 }
 

@@ -297,8 +297,8 @@ pub fn verify_application_activation(
             .upstreams
             .get(up_name)
             .ok_or_else(|| format!("APPLICATION_GATEWAY_UPSTREAM_NOT_FOUND: {up_name}"))?;
-        let expected_dial = format!("127.0.0.1:{}", target.port);
-        if up.addrs != vec![expected_dial] {
+        let expected_dials = app.resolve_target_dials(&target.target);
+        if up.addrs != expected_dials {
             return Err(format!("APPLICATION_GATEWAY_DIAL_MISMATCH: {child_id}"));
         }
         for srv_name in ["supacloud_http", "supacloud_https"] {
