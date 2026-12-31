@@ -88,7 +88,6 @@ CONFIG_DIR="$(prefix_path /etc/supacloud)"
 STATE_DIR="$(prefix_path /var/lib/supacloud)"
 QUADLET_DIR="$(prefix_path /etc/containers/systemd)"
 ENV_FILE="${CONFIG_DIR}/supacloud.env"
-REALTIME_ENV_FILE="${CONFIG_DIR}/realtime.env"
 LEGACY_MIGRATION_FILE="${CONFIG_DIR}/.legacy-secrets-migration.env"
 SYSTEMD_DIR="$(prefix_path /etc/systemd/system)"
 
