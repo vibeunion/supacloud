@@ -1442,6 +1442,7 @@ mod tests {
             applications_dir: dir.path().join("applications"),
             tenants_dir: dir.path().join("tenants"),
             database_url: None,
+            cluster_sync: crate::cluster_sync::EdgeClusterSync::from_env(None),
         };
         let world = crate::world::GatewayWorldState {
             env: crate::world::GatewayEnvironmentSpec::default(),
