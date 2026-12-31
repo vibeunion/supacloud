@@ -97,6 +97,7 @@ fn extract_principal(headers: &HeaderMap) -> MutationPrincipal {
 pub struct OpsdClusterSnapshotPublisher {
     pub mesh: Option<Arc<supacloud_runtime_core::cluster_mesh::PeerMeshNode>>,
     pub cas: Arc<supacloud_runtime_core::cluster_cas::LocalCasMaterializer>,
+    pub lease_manager: Arc<supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager>,
 }
 
 impl OpsdClusterSnapshotPublisher {
@@ -153,6 +154,248 @@ impl OpsdClusterSnapshotPublisher {
                 "opsd failed to publish frontend deployment bundle to cluster CAS"
             );
         }
+    }
+
+    fn advertise_host(&self) -> Option<String> {
+        let raw = self
+            .mesh
+            .as_ref()
+            .map(|m| m.advertise_addr().to_owned())
+            .or_else(|| std::env::var("SUPACLOUD_CLUSTER_ADVERTISE_ADDR").ok())?;
+        let clean = raw
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let host_port = clean.split('/').next().unwrap_or(clean).trim();
+        let host = if host_port.starts_with('[') {
+            let end = host_port.find(']')?;
+            &host_port[..=end]
+        } else if let Some((h, _)) = host_port.rsplit_once(':') {
+            h
+        } else {
+            host_port
+        };
+        (!host.is_empty() && !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "0.0.0.0"))
+            .then(|| host.to_owned())
+    }
+
+    pub async fn publish_application_activation(
+        &self,
+        app_storage: &crate::application_release::ApplicationReleaseStorage,
+        record: &serde_json::Value,
+    ) {
+        let project_ref = record
+            .get("projectRef")
+            .or_else(|| record.get("project_ref"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let application_id = record
+            .get("applicationId")
+            .or_else(|| record.get("application_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let environment_id = record
+            .get("environmentId")
+            .or_else(|| record.get("environment_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let release_id = record
+            .get("releaseId")
+            .or_else(|| record.get("release_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let activation_id = record
+            .get("activationId")
+            .or_else(|| record.get("activation_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if project_ref.is_empty()
+            || application_id.is_empty()
+            || environment_id.is_empty()
+            || release_id.is_empty()
+            || activation_id.is_empty()
+        {
+            return;
+        }
+        let _ = self.cas.store().ensure_schema().await;
+        let storage_clone = app_storage.clone();
+        let pref = project_ref.to_owned();
+        let app = application_id.to_owned();
+        let rel = release_id.to_owned();
+        let archive_bytes = tokio::task::spawn_blocking(move || {
+            crate::application_tar_zst::export_application_tar_zst(
+                &storage_clone,
+                &pref,
+                &app,
+                &rel,
+            )
+            .ok()
+            .map(|(_, bytes, _)| bytes)
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| serde_json::to_vec(record).unwrap_or_default());
+
+        let ptr_key = supacloud_runtime_core::cluster_bundle::application_release_pointer_key(
+            project_ref,
+            application_id,
+            environment_id,
+        );
+        let generation =
+            supacloud_runtime_core::security::system_time_to_ms(std::time::SystemTime::now())
+                .max(1);
+        let meta = serde_json::json!({
+            "project_ref": project_ref,
+            "application_id": application_id,
+            "environment_id": environment_id,
+            "release_id": release_id,
+            "activation_id": activation_id,
+            "advertise_host": self.advertise_host(),
+            "targets": record.get("targets").cloned().unwrap_or_else(|| serde_json::json!([])),
+            "target_ports": record
+                .get("targetPorts")
+                .or_else(|| record.get("target_ports"))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+            "retired": false,
+        });
+        if let Err(err) = self
+            .cas
+            .publish_and_broadcast(
+                supacloud_runtime_core::cluster_cas::CasArtifactKind::ApplicationBundle,
+                Some(project_ref),
+                &ptr_key,
+                generation,
+                Bytes::from(archive_bytes),
+                meta,
+                self.mesh.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(
+                project_ref,
+                application_id,
+                environment_id,
+                %err,
+                "opsd failed to publish application release bundle to cluster CAS"
+            );
+        }
+    }
+
+    pub async fn publish_application_retirement(
+        &self,
+        project_ref: &str,
+        application_id: &str,
+        environment_id: &str,
+        activation_id: &str,
+    ) {
+        let _ = self.cas.store().ensure_schema().await;
+        let ptr_key = supacloud_runtime_core::cluster_bundle::application_release_pointer_key(
+            project_ref,
+            application_id,
+            environment_id,
+        );
+        let generation =
+            supacloud_runtime_core::security::system_time_to_ms(std::time::SystemTime::now())
+                .max(1);
+        let retired_doc = serde_json::json!({
+            "project_ref": project_ref,
+            "application_id": application_id,
+            "environment_id": environment_id,
+            "activation_id": activation_id,
+            "retired": true,
+        });
+        let _ = self
+            .cas
+            .publish_and_broadcast(
+                supacloud_runtime_core::cluster_cas::CasArtifactKind::ApplicationBundle,
+                Some(project_ref),
+                &ptr_key,
+                generation,
+                Bytes::from(serde_json::to_vec(&retired_doc).unwrap_or_default()),
+                retired_doc,
+                self.mesh.as_deref(),
+            )
+            .await;
+    }
+
+    pub async fn materialize_application_release_if_missing(
+        &self,
+        app_storage: &crate::application_release::ApplicationReleaseStorage,
+        project_ref: &str,
+        application_id: &str,
+        environment_id: Option<&str>,
+        release_id: &str,
+    ) -> Result<bool, String> {
+        if app_storage
+            .read_release(project_ref, application_id, release_id)
+            .is_ok()
+        {
+            return Ok(false);
+        }
+        let candidates = if let Some(env_id) = environment_id.filter(|s| !s.is_empty()) {
+            let key = supacloud_runtime_core::cluster_bundle::application_release_pointer_key(
+                project_ref,
+                application_id,
+                env_id,
+            );
+            self.cas
+                .store()
+                .get_pointer(&key, None)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            let pfx = format!(
+                "{}{project_ref}/{application_id}/",
+                supacloud_runtime_core::cluster_bundle::APPLICATION_RELEASE_POINTER_PREFIX
+            );
+            self.cas
+                .store()
+                .list_pointers_by_prefix(&pfx)
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        for ptr in candidates {
+            let ptr_rel = ptr
+                .metadata
+                .get("release_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if !ptr_rel.is_empty() && ptr_rel != release_id {
+                continue;
+            }
+            let Some(raw) = self
+                .cas
+                .store()
+                .get_verified_artifact(&ptr.artifact_sha256)
+                .await
+                .map_err(|e| e.to_string())?
+            else {
+                continue;
+            };
+            let st = app_storage.clone();
+            let pref = project_ref.to_owned();
+            let app = application_id.to_owned();
+            let imported = tokio::task::spawn_blocking(move || {
+                crate::application_tar_zst::import_application_tar_zst(
+                    &st,
+                    &pref,
+                    &app,
+                    raw.as_ref(),
+                    None,
+                    None,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if imported.is_ok_and(|rec| rec.release_id == release_id) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -722,5 +965,178 @@ async fn cutover_execute(
             Json(json!({ "ok": false, "message": err.to_string() })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application_release::{
+        delivery_object_digest, ApplicationReleaseStorage, VerifiedExecutableObject,
+    };
+    use crate::application_tar_zst::{build_application_tar_zst, import_application_tar_zst};
+    use crate::frontend_release::{canonical_json, sha256_hex};
+    use std::collections::BTreeMap;
+    use supacloud_runtime_core::cluster_bundle::application_release_pointer_key;
+    use supacloud_runtime_core::cluster_cas::{
+        ClusterCasStore, InMemoryClusterCasStore, LocalCasMaterializer,
+    };
+    use supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager;
+    use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode};
+
+    #[tokio::test]
+    async fn cluster_publisher_syncs_and_lazily_materializes_application_tar_zst_across_nodes() {
+        let dir_a = tempfile::tempdir().expect("dir_a");
+        let dir_b = tempfile::tempdir().expect("dir_b");
+        let storage_a = ApplicationReleaseStorage::new(dir_a.path());
+        let storage_b = ApplicationReleaseStorage::new(dir_b.path());
+
+        let planned_target = json!({
+            "entrypoint": "bundle/index.js",
+            "kind": "http",
+            "name": "ssr"
+        });
+        let target_meta = canonical_json(&json!({
+            "deploymentReady": false,
+            "entryKind": "bun-http-application",
+            "target": planned_target,
+        }))
+        .into_bytes();
+        let index_js = b"export default { fetch() { return new Response('ssr-ok'); } };\n".to_vec();
+        let files_meta = json!([
+            { "bytes": index_js.len(), "path": "bundle/index.js", "sha256": sha256_hex(&index_js) },
+            { "bytes": target_meta.len(), "path": "bundle/target.json", "sha256": sha256_hex(&target_meta) }
+        ]);
+        let input_digest = "b".repeat(64);
+        let object_id = delivery_object_digest(&input_digest, "bun-http-application", &files_meta);
+        let manifest = json!({
+            "deploymentReady": false,
+            "objects": [{
+                "entryKind": "bun-http-application",
+                "entrypoint": "bundle/index.js",
+                "files": files_meta,
+                "inputDigest": input_digest,
+                "name": "ssr",
+                "objectId": object_id,
+            }],
+            "plan": { "targets": [planned_target] },
+            "producer": "@supacloud/compiler/delivery-build-v1",
+            "schemaVersion": 1
+        });
+        let mut files = BTreeMap::new();
+        files.insert("bundle/index.js".to_owned(), index_js);
+        files.insert("bundle/target.json".to_owned(), target_meta);
+        let objects = vec![VerifiedExecutableObject {
+            name: "ssr".to_owned(),
+            object_id,
+            entry_kind: "bun-http-application".to_owned(),
+            entrypoint: "bundle/index.js".to_owned(),
+            files,
+        }];
+        let (tar_zst, manifest_sha, _) = build_application_tar_zst(&manifest, &objects).unwrap();
+        let rec_a = import_application_tar_zst(
+            &storage_a,
+            "proj_wave17",
+            "portal-web",
+            tar_zst.as_slice(),
+            None,
+            Some(&manifest_sha),
+        )
+        .unwrap();
+
+        let secret = b"opsd-wave17-app-bundle-secret32!";
+        let mesh_a = PeerMeshNode::new_with_region(
+            "opsd-1",
+            "opsd",
+            "10.0.2.11:9444",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let mesh_edge = PeerMeshNode::new_with_region(
+            "edge-1",
+            "pingap-edge",
+            "10.0.2.12:9445",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_edge);
+        let mut edge_rx = mesh_edge.subscribe();
+
+        let cas_store: Arc<dyn ClusterCasStore> = Arc::new(InMemoryClusterCasStore::new());
+        let cas = LocalCasMaterializer::new(cas_store);
+        let publisher = OpsdClusterSnapshotPublisher {
+            mesh: Some(mesh_a),
+            cas: Arc::clone(&cas),
+            lease_manager: ClusterSingletonLeaseManager::disabled("opsd"),
+        };
+
+        let activation = json!({
+            "projectRef": "proj_wave17",
+            "applicationId": "portal-web",
+            "environmentId": "production",
+            "releaseId": rec_a.release_id,
+            "activationId": "act_wave17_1",
+            "targets": ["ssr"],
+            "targetPorts": { "ssr": 14501 }
+        });
+        publisher
+            .publish_application_activation(&storage_a, &activation)
+            .await;
+
+        let wake = tokio::time::timeout(std::time::Duration::from_secs(1), edge_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wake.channel, MeshChannel::EdgeReload);
+
+        let ptr = cas
+            .store()
+            .get_pointer(
+                &application_release_pointer_key("proj_wave17", "portal-web", "production"),
+                None,
+            )
+            .await
+            .unwrap()
+            .expect("CAS pointer exists");
+        assert_eq!(ptr.metadata["advertise_host"], "10.0.2.11");
+        assert_eq!(ptr.metadata["retired"], false);
+
+        assert!(storage_b
+            .read_release("proj_wave17", "portal-web", &rec_a.release_id)
+            .is_err());
+        let materialized = publisher
+            .materialize_application_release_if_missing(
+                &storage_b,
+                "proj_wave17",
+                "portal-web",
+                Some("production"),
+                &rec_a.release_id,
+            )
+            .await
+            .unwrap();
+        assert!(materialized);
+        let rec_b = storage_b
+            .read_release("proj_wave17", "portal-web", &rec_a.release_id)
+            .unwrap();
+        assert_eq!(rec_b.manifest_sha256, rec_a.manifest_sha256);
+
+        publisher
+            .publish_application_retirement(
+                "proj_wave17",
+                "portal-web",
+                "production",
+                "act_wave17_1",
+            )
+            .await;
+        let retired_ptr = cas
+            .store()
+            .get_pointer(
+                &application_release_pointer_key("proj_wave17", "portal-web", "production"),
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retired_ptr.metadata["retired"], true);
     }
 }

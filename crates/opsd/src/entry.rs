@@ -885,18 +885,49 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
                 }
             }
         }
-        cluster_write_pool.map(|wp| crate::server::OpsdClusterSnapshotPublisher {
-            mesh: mesh_opt,
-            cas: supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(Arc::new(
-                supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
-                    wp,
-                    cluster_read_pool,
-                ),
-            )),
+        cluster_write_pool.map(|wp| {
+            let node_id = mesh_opt
+                .as_ref()
+                .map(|m| m.node_id().to_owned())
+                .or_else(|| std::env::var("SUPACLOUD_NODE_ID").ok())
+                .unwrap_or_else(|| "opsd".to_owned());
+            let region = mesh_opt
+                .as_ref()
+                .and_then(|m| m.region().map(str::to_owned))
+                .or_else(supacloud_runtime_core::cluster_mesh::resolve_local_region_from_env);
+            let lease_manager =
+                supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager::new(
+                    node_id,
+                    "opsd",
+                    region.as_deref(),
+                    Arc::new(
+                        supacloud_runtime_core::cluster_lease::PostgresSingletonLeaseStore::new(
+                            wp.clone(),
+                            cluster_read_pool.clone(),
+                        ),
+                    ),
+                    mesh_opt.clone(),
+                );
+            crate::server::OpsdClusterSnapshotPublisher {
+                mesh: mesh_opt,
+                cas: supacloud_runtime_core::cluster_cas::LocalCasMaterializer::new(Arc::new(
+                    supacloud_runtime_core::cluster_cas::PostgresClusterCasStore::new(
+                        wp,
+                        cluster_read_pool,
+                    ),
+                )),
+                lease_manager,
+            }
         })
     } else {
         None
     };
+    let opsd_lease_manager = cluster_publisher
+        .as_ref()
+        .map(|cp| Arc::clone(&cp.lease_manager))
+        .unwrap_or_else(|| {
+            supacloud_runtime_core::cluster_lease::ClusterSingletonLeaseManager::disabled("opsd")
+        });
 
     let frontend_release = Arc::new(
         crate::frontend_activation::FrontendReleaseHostEngine::new(
@@ -920,12 +951,17 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         cluster_publisher,
     );
 
-    let _reconciler_telemetry = crate::control_reconcilers::spawn_control_reconcilers(
+    let _reconciler_telemetry = crate::control_reconcilers::spawn_control_reconcilers_with_lease(
         pg_pool,
         Duration::from_secs(30),
+        Arc::clone(&opsd_lease_manager),
         uds_cancel.clone(),
     );
-    crate::platform_maintenance::spawn_platform_maintenance(maintenance_config, uds_cancel.clone());
+    crate::platform_maintenance::spawn_platform_maintenance_with_lease(
+        maintenance_config,
+        Arc::clone(&opsd_lease_manager),
+        uds_cancel.clone(),
+    );
     #[cfg(unix)]
     let uds_task = std::env::var("OPSD_UDS_PATH")
         .ok()
@@ -946,6 +982,7 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
+    let _ = opsd_lease_manager.drain_and_handoff_all().await;
     uds_cancel.cancel();
     #[cfg(unix)]
     if let Some(t) = uds_task {

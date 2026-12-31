@@ -25,7 +25,7 @@ use crate::application_tar_zst::{
 use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
 use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
 use crate::pre_cutover_hook::{run_pre_cutover_hook, PreCutoverHookError, PreCutoverHookRequest};
-use crate::server::{authorized, OpsdAppState};
+use crate::server::{authorized, OpsdAppState, OpsdClusterSnapshotPublisher};
 use crate::tar_zst::FrontendManifestFileEntry;
 use axum::{
     extract::{Path, State},
@@ -142,7 +142,16 @@ pub async fn dispatch_release_rpc(
     action: &str,
     payload: Value,
 ) -> (u16, Value) {
-    match dispatch_inner(frontend_engine, action, payload).await {
+    dispatch_release_rpc_with_cluster(frontend_engine, None, action, payload).await
+}
+
+pub async fn dispatch_release_rpc_with_cluster(
+    frontend_engine: &FrontendReleaseHostEngine,
+    cluster_pub: Option<&OpsdClusterSnapshotPublisher>,
+    action: &str,
+    payload: Value,
+) -> (u16, Value) {
+    match dispatch_inner(frontend_engine, cluster_pub, action, payload).await {
         Ok(val) => (200, json!({ "ok": true, "result": val })),
         Err(pair) => pair,
     }
@@ -150,6 +159,7 @@ pub async fn dispatch_release_rpc(
 
 async fn dispatch_inner(
     frontend_engine: &FrontendReleaseHostEngine,
+    cluster_pub: Option<&OpsdClusterSnapshotPublisher>,
     action: &str,
     payload: Value,
 ) -> Result<Value, (u16, Value)> {
@@ -523,6 +533,12 @@ async fn dispatch_inner(
             let p = str_field(&payload, "projectRef")?;
             let a = str_field(&payload, "applicationId")?;
             let r = str_field(&payload, "releaseId")?;
+            if let Some(cp) = cluster_pub {
+                let env_hint = payload.get("environmentId").and_then(Value::as_str);
+                let _ = cp
+                    .materialize_application_release_if_missing(&storage, p, a, env_hint, r)
+                    .await;
+            }
             let rec = storage
                 .read_release(p, a, r)
                 .map_err(|e| app_err(e.code, e.status_code))?;
@@ -650,6 +666,17 @@ async fn dispatch_inner(
             let input: ApplicationRuntimeInput =
                 serde_json::from_value(payload.get("input").cloned().unwrap_or_else(|| json!({})))
                     .map_err(|e| app_err(e.to_string(), 400))?;
+            if let Some(cp) = cluster_pub {
+                let _ = cp
+                    .materialize_application_release_if_missing(
+                        &storage,
+                        &input.release.project_ref,
+                        &input.release.application_id,
+                        Some(&input.environment_id),
+                        &input.release.release_id,
+                    )
+                    .await;
+            }
             let env: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_value(
                 payload
                     .get("environment")
@@ -793,12 +820,16 @@ async fn dispatch_inner(
         }
         "application.active_confirm" => {
             let state_store = app_state_storage(&payload);
+            let storage = app_storage(&payload);
             let rec = payload
                 .get("record")
                 .ok_or_else(|| app_err("APPLICATION_ACTIVE_INVALID", 400))?;
             state_store
                 .confirm_active(rec)
                 .map_err(|err| app_err(err, 409))?;
+            if let Some(cp) = cluster_pub {
+                cp.publish_application_activation(&storage, rec).await;
+            }
             Ok(json!({ "confirmed": true }))
         }
         "application.active_clear" => {
@@ -810,6 +841,9 @@ async fn dispatch_inner(
             state_store
                 .clear_active(p, a, e, exp)
                 .map_err(|err| app_err(err, 409))?;
+            if let Some(cp) = cluster_pub {
+                cp.publish_application_retirement(p, a, e, exp).await;
+            }
             Ok(json!({ "cleared": true }))
         }
         "application.evidence_read" => {
@@ -1036,6 +1070,7 @@ async fn dispatch_inner(
 
 pub async fn http_release_rpc(
     State(state): State<Arc<OpsdAppState>>,
+    cluster_pub: Option<axum::Extension<Option<OpsdClusterSnapshotPublisher>>>,
     headers: HeaderMap,
     Path(action): Path<String>,
     Json(payload): Json<Value>,
@@ -1047,7 +1082,9 @@ pub async fn http_release_rpc(
         )
             .into_response();
     }
-    let (status_u16, body) = dispatch_release_rpc(&state.frontend_release, &action, payload).await;
+    let cp_ref = cluster_pub.as_ref().and_then(|ext| ext.0.as_ref());
+    let (status_u16, body) =
+        dispatch_release_rpc_with_cluster(&state.frontend_release, cp_ref, &action, payload).await;
     let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(body)).into_response()
 }
