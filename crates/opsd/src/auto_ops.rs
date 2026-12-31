@@ -59,7 +59,10 @@ pub trait PreviewCleanupPort: Send + Sync {
 pub struct NoopPreviewCleanup;
 
 impl PreviewCleanupPort for NoopPreviewCleanup {
-    fn list_expired_previews(&self, _now_ms: u64) -> Vec<PreviewEnvironmentLease>;
+    fn list_expired_previews(&self, _now_ms: u64) -> Vec<PreviewEnvironmentLease> {
+        Vec::new()
+    }
+
     fn execute_ordered_reap(&self, _preview: &PreviewEnvironmentLease) -> Result<(), String> {
         Ok(())
     }

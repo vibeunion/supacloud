@@ -12,6 +12,7 @@ use hmac::{Hmac, Mac};
 use regex::Regex;
 use serde::Serialize;
 use sha2::Sha256;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supacloud_opsd::tokio_postgres::{self, NoTls};
@@ -594,6 +595,7 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
             "supabase_realtime_replication_slot_{}",
             project_ref.replace('-', "_")
         );
+        let domains = collect_realtime_tenant_domains(&config, &tenant_env);
         let body = serde_json::json!({
             "tenant": {
                 "name": project_ref,
@@ -604,6 +606,7 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
                 "anon_key_hash": anon_key_hash,
                 "service_role_key_hash": service_role_key_hash,
                 "legacy_api_keys_enabled": legacy_enabled,
+                "domains": domains,
                 "extensions": [{
                     "type": "postgres_cdc_rls",
                     "settings": {
@@ -637,9 +640,108 @@ pub async fn run_reconcile_realtime_tenants_cli() -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_realtime_tenant_domain(raw: &str) -> Option<String> {
+    let first = raw.split(',').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let without_scheme = first
+        .strip_prefix("https://")
+        .or_else(|| first.strip_prefix("http://"))
+        .unwrap_or(first);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
+fn collect_realtime_tenant_domains(
+    config: &serde_json::Value,
+    tenant_env: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut domains = Vec::new();
+    let mut push = |raw: &str| {
+        for item in raw.split(',') {
+            if let Some(host) = normalize_realtime_tenant_domain(item) {
+                if !domains.contains(&host) {
+                    domains.push(host);
+                }
+            }
+        }
+    };
+    for key in [
+        "custom_hostname",
+        "custom_domain",
+        "api_domain",
+        "auth_domain",
+        "studio_domain",
+    ] {
+        if let Some(value) = config.get(key).and_then(serde_json::Value::as_str) {
+            push(value);
+        }
+    }
+    for key in ["api_domains", "additional_api_domains"] {
+        if let Some(items) = config.get(key).and_then(serde_json::Value::as_array) {
+            for value in items.iter().filter_map(serde_json::Value::as_str) {
+                push(value);
+            }
+        }
+    }
+    for key in [
+        "SUPABASE_URL",
+        "SUPACLOUD_PROJECT_API_HOST",
+        "API_EXTERNAL_URL",
+    ] {
+        if let Some(value) = tenant_env.get(key) {
+            push(value);
+        }
+    }
+    domains
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collects_realtime_tenant_domains_from_config_and_env() {
+        let config = serde_json::json!({
+            "custom_hostname": "https://SAPI.Example.Top/",
+            "api_domain": "api.example.top",
+            "api_domains": ["extra.example.top", "sapi.example.top"]
+        });
+        let mut tenant_env = BTreeMap::new();
+        tenant_env.insert(
+            "SUPABASE_URL".to_owned(),
+            "https://nocr-api.xai.xigu.team".to_owned(),
+        );
+        tenant_env.insert(
+            "SUPACLOUD_PROJECT_API_HOST".to_owned(),
+            "host.example.top:443".to_owned(),
+        );
+        assert_eq!(
+            collect_realtime_tenant_domains(&config, &tenant_env),
+            vec![
+                "sapi.example.top",
+                "api.example.top",
+                "extra.example.top",
+                "nocr-api.xai.xigu.team",
+                "host.example.top",
+            ]
+        );
+    }
 
     #[test]
     fn parses_retention_options_and_signs_hs256_admin_jwt() {

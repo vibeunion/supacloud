@@ -203,8 +203,17 @@ struct WrappedTenantExtension {
 
 impl TenantConfig {
     pub fn from_registration(value: Value) -> Result<Self, String> {
-        if let Ok(tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
+        if let Ok(mut tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
             if !tenant.id.trim().is_empty() && !tenant.jwt_secret.is_empty() {
+                let mut domains = Vec::new();
+                for domain in tenant.domains.drain(..) {
+                    if let Some(normalized) = normalize_tenant_domain(&domain) {
+                        if !domains.contains(&normalized) {
+                            domains.push(normalized);
+                        }
+                    }
+                }
+                tenant.domains = domains;
                 return Ok(tenant);
             }
         }
@@ -287,11 +296,17 @@ impl TenantConfig {
                 .and_then(|value| i32::try_from(value).ok())
                 .filter(|value| *value > 0)
                 .unwrap_or_else(default_poll_max_record_bytes),
-            domains: wrapped
-                .domains
-                .into_iter()
-                .filter_map(|d| normalize_tenant_domain(&d))
-                .collect(),
+            domains: {
+                let mut domains = Vec::new();
+                for domain in wrapped.domains {
+                    if let Some(normalized) = normalize_tenant_domain(&domain) {
+                        if !domains.contains(&normalized) {
+                            domains.push(normalized);
+                        }
+                    }
+                }
+                domains
+            },
         })
     }
 

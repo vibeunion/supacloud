@@ -6,7 +6,8 @@
 
 use crate::sdk_proxy::read_tenant_jwt_for_role;
 use crate::server::{
-    map_gateway_err, resolve_project_ref_header, storage_principal, DataGatewayState,
+    map_gateway_err, resolve_project_ref_header, resolve_project_ref_with_snapshots,
+    storage_principal, DataGatewayState,
 };
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -304,7 +305,8 @@ fn authenticate_storage_compat_request(
     ),
     Response,
 > {
-    let project_ref = resolve_project_ref_header(headers).map_err(map_gateway_err)?;
+    let project_ref =
+        resolve_project_ref_with_snapshots(&state.snapshots, headers).map_err(map_gateway_err)?;
     let tenant = state
         .snapshots
         .resolve_active_tenant(&project_ref)
@@ -954,7 +956,7 @@ pub async fn put_signed_upload(
     let Some(token) = query.get("token").cloned().filter(|t| !t.is_empty()) else {
         return storage_error(StatusCode::UNAUTHORIZED, "Missing signed URL token");
     };
-    let req_project_ref = resolve_project_ref_header(&headers).ok();
+    let req_project_ref = resolve_project_ref_with_snapshots(&state.snapshots, &headers).ok();
 
     let (project_ref, upsert) =
         if let Some(claims) = state.storage_compat.verify_stateless_token(&token) {

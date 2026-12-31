@@ -533,7 +533,7 @@ pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
     if let Some(ref explicit) = mat.api_url {
         return normalize_origin_or_domain(explicit);
     }
-    for key in ["api_url", "custom_domain", "api_domain"] {
+    for key in ["api_url", "custom_hostname", "custom_domain", "api_domain"] {
         if let Some(val) = read_nonempty_str(mat.config.get(key)) {
             return normalize_origin_or_domain(&val);
         }
@@ -1205,4 +1205,44 @@ pub async fn get_internal_runtime_env(
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn material_with_config(config: Value) -> LoadedProjectMaterial {
+        LoadedProjectMaterial {
+            project_ref: "dglewlzugrtygzysqrce".to_owned(),
+            status: "active".to_owned(),
+            jwt_secret: "jwt-secret".to_owned(),
+            anon_key: "anon-key".to_owned(),
+            anon_key_hash: None,
+            service_role_key: "service-role-key".to_owned(),
+            service_role_key_hash: None,
+            publishable_key: String::new(),
+            secret_key: String::new(),
+            secret_key_hash: None,
+            gotrue_url: None,
+            postrust_port: None,
+            gotrue_port: None,
+            site_url: None,
+            uri_allow_list: None,
+            api_url: None,
+            config,
+            from_meta_db: false,
+            legacy_api_keys_enabled: true,
+            tenant_env: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_project_api_url_prefers_custom_hostname_over_derived_host() {
+        let mat = material_with_config(json!({
+            "custom_domain": "app.example.top",
+            "custom_hostname": "sapi.example.top",
+            "api_domain": "api.example.top"
+        }));
+        assert_eq!(resolve_project_api_url(&mat), "https://sapi.example.top");
+    }
 }
