@@ -5,8 +5,7 @@ use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use supacloud_runtime_core::cluster_mesh::{MeshChannel, PeerMeshNode, PeerMeshStats};
@@ -20,15 +19,6 @@ pub fn next_connection_id() -> String {
     format!("conn_{}", CONN_COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PostgresChangeSubscription {
-    pub id: Option<String>,
-    pub db_id: Option<String>,
-    pub event: String,
-    pub schema: String,
-    pub table: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct TopicSubscriptionConfig {
     pub join_ref: Option<String>,
@@ -40,7 +30,6 @@ pub struct TopicSubscriptionConfig {
     pub crdt_lease: Option<Arc<crate::crdt::CrdtSubscriberLease>>,
     pub private: bool,
     pub can_broadcast: bool,
-    pub postgres_changes: Vec<PostgresChangeSubscription>,
 }
 
 impl std::fmt::Debug for TopicSubscriptionConfig {
@@ -55,7 +44,6 @@ impl std::fmt::Debug for TopicSubscriptionConfig {
             .field("has_crdt_lease", &self.crdt_lease.is_some())
             .field("private", &self.private)
             .field("can_broadcast", &self.can_broadcast)
-            .field("postgres_changes", &self.postgres_changes)
             .finish()
     }
 }
@@ -74,20 +62,15 @@ fn topic_key(tenant_id: &str, topic: &str) -> String {
     format!("{tenant_id}\u{1f}{topic}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PostgresChangeEvent {
+/// Lightweight, row-free WAL commit notification broadcast to table invalidation
+/// topics so clients refetch read-only `/graphql/v1` or `/rest/v1` with causal `lsn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableInvalidationTick {
     pub schema: String,
     pub table: String,
-    #[serde(rename = "type")]
-    pub change_type: String,
-    #[serde(default)]
-    pub record: Value,
-    #[serde(default)]
-    pub old_record: Option<Value>,
-    #[serde(default)]
-    pub columns: Option<Value>,
-    #[serde(default)]
-    pub commit_timestamp: Option<String>,
+    pub op: String,
+    pub lsn: String,
+    pub commit_ts_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,14 +102,10 @@ enum RealtimeMeshPresencePayload {
 }
 
 type WakeTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
-/// Inverted index entry: `(connection_id, topic, echoed_client_sub_id)`
-type InvertedSubTargets = SmallVec<[(String, String, String); 4]>;
 
 pub struct ChannelHub {
     connections: DashMap<String, ConnectionState>,
     topic_subscribers: DashMap<String, HashSet<String>>,
-    /// O(1) inverted CDC dispatch index: `db_subscription_id -> SmallVec<[(conn_id, topic, client_id); 4]>`
-    db_sub_index: DashMap<String, InvertedSubTargets>,
     tenant_conn_counts: DashMap<String, usize>,
     presence: RwLock<PresenceManager>,
     wake_hook: RwLock<Option<WakeTenantFn>>,
@@ -139,7 +118,6 @@ impl ChannelHub {
         Arc::new(Self {
             connections: DashMap::new(),
             topic_subscribers: DashMap::new(),
-            db_sub_index: DashMap::new(),
             tenant_conn_counts: DashMap::new(),
             presence: RwLock::new(PresenceManager::new()),
             wake_hook: RwLock::new(None),
@@ -468,27 +446,6 @@ impl ChannelHub {
         }
     }
 
-    fn unindex_topic_db_subs(
-        &self,
-        connection_id: &str,
-        topic: &str,
-        sub: &TopicSubscriptionConfig,
-    ) {
-        for change in &sub.postgres_changes {
-            let Some(db_id) = change.db_id.as_deref() else {
-                continue;
-            };
-            let mut empty = false;
-            if let Some(mut slot) = self.db_sub_index.get_mut(db_id) {
-                slot.retain(|(cid, top, _)| !(cid == connection_id && top == topic));
-                empty = slot.is_empty();
-            }
-            if empty {
-                self.db_sub_index.remove_if(db_id, |_, v| v.is_empty());
-            }
-        }
-    }
-
     pub fn subscribe(
         &self,
         connection_id: &str,
@@ -497,18 +454,6 @@ impl ChannelHub {
         config: TopicSubscriptionConfig,
     ) {
         if let Some(mut conn) = self.connections.get_mut(connection_id) {
-            if let Some(prev) = conn.subscriptions.remove(topic) {
-                self.unindex_topic_db_subs(connection_id, topic, &prev);
-            }
-            for change in &config.postgres_changes {
-                if let Some(db_id) = change.db_id.as_deref() {
-                    let client_id = change.id.clone().unwrap_or_else(|| db_id.to_owned());
-                    self.db_sub_index
-                        .entry(db_id.to_owned())
-                        .or_default()
-                        .push((connection_id.to_owned(), topic.to_owned(), client_id));
-                }
-            }
             conn.subscriptions.insert(topic.to_string(), config);
         }
 
@@ -526,9 +471,7 @@ impl ChannelHub {
         topic: &str,
     ) -> Option<PresenceDiff> {
         if let Some(mut conn) = self.connections.get_mut(connection_id) {
-            if let Some(removed) = conn.subscriptions.remove(topic) {
-                self.unindex_topic_db_subs(connection_id, topic, &removed);
-            }
+            conn.subscriptions.remove(topic);
         }
 
         let key = topic_key(tenant_id, topic);
@@ -557,26 +500,6 @@ impl ChannelHub {
         diff
     }
 
-    pub fn subscription_db_ids(&self, connection_id: &str) -> Vec<String> {
-        self.subscription_db_ids_for_topic(connection_id, None)
-    }
-
-    pub fn subscription_db_ids_for_topic(
-        &self,
-        connection_id: &str,
-        topic: Option<&str>,
-    ) -> Vec<String> {
-        let Some(conn) = self.connections.get(connection_id) else {
-            return Vec::new();
-        };
-        conn.subscriptions
-            .iter()
-            .filter(|(name, _)| topic.is_none_or(|wanted| wanted == name.as_str()))
-            .flat_map(|(_, sub)| sub.postgres_changes.iter())
-            .filter_map(|change| change.db_id.clone())
-            .collect()
-    }
-
     pub fn remove_connection(&self, connection_id: &str) -> Vec<(String, PresenceDiff)> {
         let Some((_, conn)) = self.connections.remove(connection_id) else {
             return Vec::new();
@@ -596,8 +519,7 @@ impl ChannelHub {
         }
 
         let mut joined_topics = Vec::with_capacity(conn.subscriptions.len());
-        for (topic, sub) in &conn.subscriptions {
-            self.unindex_topic_db_subs(connection_id, topic, sub);
+        for topic in conn.subscriptions.keys() {
             let key = topic_key(&tenant_id, topic);
             let mut remove_topic = false;
             if let Some(mut subs) = self.topic_subscribers.get_mut(&key) {
@@ -769,46 +691,49 @@ impl ChannelHub {
         self.presence.read().get_state(tenant_id, topic)
     }
 
-    /// O(K_matched) inverted-index CDC fanout: touches ONLY connections registered
-    /// for `subscription_ids` rather than scanning all sockets in the process.
-    pub fn dispatch_applied(
-        &self,
-        tenant_id: &str,
-        wal: &Value,
-        errors: &[String],
-        subscription_ids: &[String],
-    ) {
-        if subscription_ids.is_empty() {
-            return;
-        }
-        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-        for db_id in subscription_ids {
-            if let Some(targets) = self.db_sub_index.get(db_id) {
-                for (conn_id, topic, client_id) in targets.value().iter() {
-                    let list = grouped.entry((conn_id.clone(), topic.clone())).or_default();
-                    if !list.contains(client_id) {
-                        list.push(client_id.clone());
-                    }
-                }
-            }
-        }
-        if grouped.is_empty() {
-            return;
-        }
+    pub fn has_topic_subscribers(&self, tenant_id: &str, topic: &str) -> bool {
+        self.topic_subscribers
+            .get(&topic_key(tenant_id, topic))
+            .is_some_and(|subs| !subs.is_empty())
+    }
 
-        let mut data = wal.as_object().cloned().unwrap_or_default();
-        data.insert("errors".to_owned(), json!(errors));
-
-        for ((conn_id, topic), matched_ids) in grouped {
-            if let Some(conn) = self.connections.get(&conn_id) {
-                if conn.tenant_id != tenant_id {
-                    continue;
-                }
-                let payload = json!({
-                    "data": data,
-                    "ids": matched_ids,
-                });
-                self.enqueue_bounded(&conn, PhoenixV2Message::postgres_changes(topic, payload));
+    /// Fans out a row-free `table_invalidated` broadcast tick in O(1) topic lookups to:
+    /// 1. `realtime:invalidation:{schema}:{table}`
+    /// 2. `realtime:supacloud-query-invalidation`
+    /// 3. `realtime:live-{table}` (for `public` schema, powering `@svadmin/supabase`)
+    pub fn dispatch_table_invalidation(&self, tenant_id: &str, tick: &TableInvalidationTick) {
+        let payload = json!({
+            "type": "broadcast",
+            "event": "table_invalidated",
+            "payload": tick,
+        });
+        let scoped_topic = format!("realtime:invalidation:{}:{}", tick.schema, tick.table);
+        if self.has_topic_subscribers(tenant_id, &scoped_topic) {
+            self.send_to_topic(
+                tenant_id,
+                &scoped_topic,
+                None,
+                PhoenixV2Message::broadcast(scoped_topic.clone(), payload.clone()),
+            );
+        }
+        const SHARED_QUERY_TOPIC: &str = "realtime:supacloud-query-invalidation";
+        if self.has_topic_subscribers(tenant_id, SHARED_QUERY_TOPIC) {
+            self.send_to_topic(
+                tenant_id,
+                SHARED_QUERY_TOPIC,
+                None,
+                PhoenixV2Message::broadcast(SHARED_QUERY_TOPIC, payload.clone()),
+            );
+        }
+        if tick.schema == "public" {
+            let live_topic = format!("realtime:live-{}", tick.table);
+            if self.has_topic_subscribers(tenant_id, &live_topic) {
+                self.send_to_topic(
+                    tenant_id,
+                    &live_topic,
+                    None,
+                    PhoenixV2Message::broadcast(live_topic.clone(), payload),
+                );
             }
         }
     }
@@ -837,7 +762,6 @@ mod tests {
             crdt_lease: None,
             private: false,
             can_broadcast: true,
-            postgres_changes: vec![],
         }
     }
 
@@ -908,54 +832,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cdc_dispatch_with_inverted_index_and_slow_consumer_backpressure() {
+    async fn test_table_invalidation_fanout_and_slow_consumer_backpressure() {
         let hub = ChannelHub::new();
         let (tx, mut rx) = mpsc::channel(2);
+        let (tx_live, mut rx_live) = mpsc::channel(4);
+        let (tx_shared, mut rx_shared) = mpsc::channel(4);
         let lagged = hub.add_connection("c1".into(), "tenant_a".into(), "service_role".into(), tx);
+        hub.add_connection(
+            "c2".into(),
+            "tenant_a".into(),
+            "authenticated".into(),
+            tx_live,
+        );
+        hub.add_connection(
+            "c3".into(),
+            "tenant_a".into(),
+            "authenticated".into(),
+            tx_shared,
+        );
 
-        let mut cfg = default_sub_config();
-        cfg.postgres_changes = vec![PostgresChangeSubscription {
-            id: Some("sub_1".into()),
-            db_id: Some("11111111-1111-1111-1111-111111111111".into()),
-            event: "INSERT".into(),
+        hub.subscribe(
+            "c1",
+            "tenant_a",
+            "realtime:invalidation:public:orders",
+            default_sub_config(),
+        );
+        hub.subscribe(
+            "c2",
+            "tenant_a",
+            "realtime:live-orders",
+            default_sub_config(),
+        );
+        hub.subscribe(
+            "c3",
+            "tenant_a",
+            "realtime:supacloud-query-invalidation",
+            default_sub_config(),
+        );
+
+        let tick = TableInvalidationTick {
             schema: "public".into(),
-            table: Some("messages".into()),
-        }];
-        hub.subscribe("c1", "tenant_a", "realtime:public:messages", cfg);
-
-        let row = json!({
-            "schema": "public",
-            "table": "messages",
-            "type": "INSERT",
-            "record": {"id": 42, "text": "match!"},
-            "commit_timestamp": "2026-01-01T00:00:00.000Z"
-        });
-        hub.dispatch_applied(
-            "tenant_a",
-            &row,
-            &[],
-            &["22222222-2222-2222-2222-222222222222".into()],
-        );
-        assert!(rx.try_recv().is_err());
-
-        hub.dispatch_applied(
-            "tenant_a",
-            &row,
-            &[],
-            &["11111111-1111-1111-1111-111111111111".into()],
-        );
+            table: "orders".into(),
+            op: "INSERT".into(),
+            lsn: "0/16B3748".into(),
+            commit_ts_ms: 1_767_139_200_000,
+        };
+        hub.dispatch_table_invalidation("tenant_a", &tick);
         let event = rx.try_recv().unwrap();
-        assert_eq!(event.event, "postgres_changes");
-        assert_eq!(event.payload["data"]["record"]["id"], 42);
-        assert_eq!(event.payload["ids"], json!(["sub_1"]));
+        assert_eq!(event.event, "broadcast");
+        assert_eq!(event.payload["event"], "table_invalidated");
+        assert_eq!(event.payload["payload"]["table"], "orders");
+        assert_eq!(event.payload["payload"]["lsn"], "0/16B3748");
+        assert!(event.payload["payload"].get("record").is_none());
+
+        assert_eq!(
+            rx_live.try_recv().unwrap().payload["event"],
+            "table_invalidated"
+        );
+        assert_eq!(
+            rx_shared.try_recv().unwrap().payload["event"],
+            "table_invalidated"
+        );
 
         for _ in 0..3 {
-            hub.dispatch_applied(
-                "tenant_a",
-                &row,
-                &[],
-                &["11111111-1111-1111-1111-111111111111".into()],
-            );
+            hub.dispatch_table_invalidation("tenant_a", &tick);
         }
         assert_eq!(hub.lagging_drops_total(), 1);
         tokio::time::timeout(std::time::Duration::from_millis(50), lagged.notified())
@@ -963,8 +903,7 @@ mod tests {
             .expect("slow consumer eviction signal must fire");
 
         hub.remove_connection("c1");
-        assert_eq!(hub.tenant_connection_count("tenant_a"), 0);
-        assert!(hub.db_sub_index.is_empty());
+        assert!(!hub.has_topic_subscribers("tenant_a", "realtime:invalidation:public:orders"));
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@
 SupaCloud's public `/graphql/v1` endpoint across both the Full Platform (Postrust Hasura GraphQL dialect) and SupaCloud Standalone (`crates/standalone`) is **read-only by default** (`GRAPHQL_SURFACE_POLICY.readOnly = true`):
 
 1. **Queries**: `/graphql/v1` serves relationship-aware Hasura read queries, aggregates (`_aggregate`), and Relay connections (`_connection`) under PostgreSQL `GRANT`, RLS policies, and request governance budgets (`maxDepth`, `maxFields`, `maxComplexity`, `maxPageSize`).
-2. **Subscriptions**: Real-time changefeeds, presence, and broadcasts run exclusively over `/realtime/v1/websocket` (`GRAPHQL_SUBSCRIPTION_USE_REALTIME`).
+2. **Subscriptions**: Real-time invalidations (`table_invalidated` Broadcast ticks paired with `x-supacloud-min-lsn` read-only GraphQL/REST refetch), Shapes, presence, and broadcasts run exclusively over `/realtime/v1/*`. Both `data-gateway` and `standalone` block `Upgrade: websocket` requests on `/graphql/v1*` with HTTP `400` (`GRAPHQL_SUBSCRIPTION_USE_REALTIME`).
 3. **Mutations**: Application writes belong to:
    - **`@supacloud/commands`** (the compiler application lane) for transactional domain mutations with idempotency receipts (`supacloud_commands.execution_receipts`) and audit trails (`supacloud_commands.execution_audit`);
    - **Postrust `/rest/v1`** (and `@supabase/supabase-js`) for standard role-scoped CRUD protected by PostgreSQL RLS.

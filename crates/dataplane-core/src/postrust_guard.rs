@@ -253,6 +253,14 @@ fn inspect_single_graphql_document(
     Ok(())
 }
 
+/// Returns `true` when an HTTP `Upgrade` header requests a WebSocket handshake.
+pub fn is_websocket_upgrade_header(upgrade_value: Option<&str>) -> bool {
+    upgrade_value.is_some_and(|raw| {
+        raw.split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("websocket"))
+    })
+}
+
 /// Governs GraphQL requests across `GET ?query=...`, `POST` JSON (`{"query": ...}` or batched
 /// `[{"query": ...}]`), and `POST` `Content-Type: application/graphql`.
 pub fn govern_graphql_request(
@@ -351,6 +359,16 @@ mod tests {
             5
         )
         .is_ok());
+    }
+
+    #[test]
+    fn detects_websocket_upgrade_header_case_insensitively() {
+        assert!(is_websocket_upgrade_header(Some("websocket")));
+        assert!(is_websocket_upgrade_header(Some("WebSocket")));
+        assert!(is_websocket_upgrade_header(Some("h2c, WebSocket")));
+        assert!(!is_websocket_upgrade_header(Some("h2c")));
+        assert!(!is_websocket_upgrade_header(Some("")));
+        assert!(!is_websocket_upgrade_header(None));
     }
 
     #[test]

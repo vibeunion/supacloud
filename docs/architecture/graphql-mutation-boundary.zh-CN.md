@@ -10,7 +10,7 @@
 SupaCloud 完整平台（Postrust Hasura GraphQL 方言）与单文件版（`crates/standalone`）对外暴露的 `/graphql/v1` 端点**默认严格只读**（`GRAPHQL_SURFACE_POLICY.readOnly = true`）：
 
 1. **查询（Queries）**：`/graphql/v1` 在 PostgreSQL `GRANT`、RLS 策略与请求治理配额（`maxDepth`、`maxFields`、`maxComplexity`、`maxPageSize`）保护下提供关联读取、聚合（`_aggregate`）与 Relay 分页连接（`_connection`）。
-2. **订阅（Subscriptions）**：实时数据变更流、在线状态与广播统一走 `/realtime/v1/websocket`（`GRAPHQL_SUBSCRIPTION_USE_REALTIME`）。
+2. **订阅（Subscriptions）**：实时失效通知（`table_invalidated` 广播配合 `x-supacloud-min-lsn` 只读 GraphQL/REST 回源）、Shapes、在线状态与广播统一走 `/realtime/v1/*`。`data-gateway` 与 `standalone` 网关层直接以 HTTP `400`（`GRAPHQL_SUBSCRIPTION_USE_REALTIME`）拦截发往 `/graphql/v1*` 的 `Upgrade: websocket` 升级请求。
 3. **变更写入（Mutations）**：业务写操作归属两条受治理通道：
    - **`@supacloud/commands`**（编译器应用车道）：承载需要幂等回执（`supacloud_commands.execution_receipts`）、事务一致性与审计轨迹（`supacloud_commands.execution_audit`）的领域状态变更；
    - **Postrust `/rest/v1`**（及 `@supabase/supabase-js`）：承载受角色契约与 PostgreSQL RLS 保护的常规低风险 CRUD。

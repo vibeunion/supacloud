@@ -2441,7 +2441,7 @@
     {
       "name": "GraphqlContractSummary",
       "kind": "type",
-      "signature": "export interface GraphqlContractSummary {\n    schema: string;\n    schemaHash?: string;\n    schemaNormalizedHash?: string;\n    mode?: \"query-only\" | \"query-mutation\";\n    documents: string[];\n    operations: Array<{\n        name: string;\n        file: string;\n        line: number;\n    }>;\n}"
+      "signature": "export interface GraphqlContractSummary {\n    schema: string;\n    schemaHash?: string;\n    schemaNormalizedHash?: string;\n    mode?: \"query-only\" | \"query-mutation\";\n    documents: string[];\n    operations: Array<{\n        name: string;\n        file: string;\n        line: number;\n        tables?: readonly string[];\n    }>;\n}"
     },
     {
       "name": "graphqlFeatureMatrix",

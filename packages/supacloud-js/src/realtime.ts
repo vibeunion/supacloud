@@ -1,9 +1,10 @@
 /**
  * Realtime Adapter for SupaCloud.
  *
- * Provides a pluggable, 100% Supabase-compatible RealtimeChannel facade.
- * Allows switching the underlying transport (WebSocket, Centrifugo, SSE, in-memory)
- * while preserving the standard supabase-js channel syntax (.on('postgres_changes' | 'broadcast' | 'presence')).
+ * Provides a pluggable RealtimeChannel facade aligned with SupaCloud's native
+ * `pgoutput` engine: row-free `table_invalidated` Broadcast ticks, `broadcast`,
+ * and `presence`. Legacy `postgres_changes` subscriptions are retired and fail
+ * closed at runtime.
  */
 
 export type RealtimeChannelStatus =
@@ -14,23 +15,18 @@ export type RealtimeChannelStatus =
 
 export type PostgresChangeEvent = "INSERT" | "UPDATE" | "DELETE" | "*";
 
-export interface PostgresChangesFilter {
-  event: PostgresChangeEvent;
-  schema: string;
-  table?: string;
-  filter?: string;
-}
-
-export interface RealtimePostgresChangesPayload<
-  T extends Record<string, unknown> = Record<string, unknown>,
-> {
+export interface TableInvalidationTick {
   schema: string;
   table: string;
-  commit_timestamp: string;
-  eventType: "INSERT" | "UPDATE" | "DELETE";
-  new: T;
-  old: Partial<T>;
-  errors: string[];
+  op: "INSERT" | "UPDATE" | "DELETE";
+  lsn?: string;
+  commit_ts_ms?: number;
+}
+
+export interface TableInvalidationFilter {
+  schema?: string;
+  table?: string;
+  op?: PostgresChangeEvent;
 }
 
 export interface RealtimeBroadcastPayload<T = unknown> {
@@ -84,64 +80,6 @@ export interface RealtimeTransport {
     onMessage: (message: RealtimeTransportMessage) => void,
   ): () => void;
   isConnected?(): boolean;
-}
-
-/**
- * Evaluates standard Supabase realtime change filter expressions.
- * E.g. "id=eq.123", "status=neq.deleted", "score=gte.10", "role=in.(admin,editor)"
- */
-export function matchesPostgresFilter(
-  filterStr: string | undefined,
-  record: Record<string, unknown>,
-): boolean {
-  if (!filterStr || !filterStr.trim()) return true;
-  const eqIdx = filterStr.indexOf("=");
-  if (eqIdx === -1) return true;
-
-  const col = filterStr.substring(0, eqIdx).trim();
-  const rest = filterStr.substring(eqIdx + 1).trim();
-  const dotIdx = rest.indexOf(".");
-  if (dotIdx === -1) return true;
-
-  const op = rest.substring(0, dotIdx).trim().toLowerCase();
-  const rawVal = rest.substring(dotIdx + 1).trim();
-
-  const val = record[col];
-  const strVal = val === null || val === undefined ? "" : String(val);
-
-  switch (op) {
-    case "eq":
-      return strVal === rawVal;
-    case "neq":
-      return strVal !== rawVal;
-    case "gt": {
-      const nVal = Number(val);
-      const nTarget = Number(rawVal);
-      return !isNaN(nVal) && !isNaN(nTarget) ? nVal > nTarget : strVal > rawVal;
-    }
-    case "gte": {
-      const nVal = Number(val);
-      const nTarget = Number(rawVal);
-      return !isNaN(nVal) && !isNaN(nTarget) ? nVal >= nTarget : strVal >= rawVal;
-    }
-    case "lt": {
-      const nVal = Number(val);
-      const nTarget = Number(rawVal);
-      return !isNaN(nVal) && !isNaN(nTarget) ? nVal < nTarget : strVal < rawVal;
-    }
-    case "lte": {
-      const nVal = Number(val);
-      const nTarget = Number(rawVal);
-      return !isNaN(nVal) && !isNaN(nTarget) ? nVal <= nTarget : strVal <= rawVal;
-    }
-    case "in": {
-      const inner = rawVal.replace(/^\(|\)$/g, "");
-      const items = inner.split(",").map((s) => s.trim());
-      return items.includes(strVal);
-    }
-    default:
-      return true;
-  }
 }
 
 /**
@@ -204,8 +142,7 @@ export class MemoryRealtimeTransport implements RealtimeTransport {
 }
 
 /**
- * A standard-compliant RealtimeChannel adapter.
- * Mirroring Supabase RealtimeChannel semantics.
+ * A standard-compliant RealtimeChannel adapter aligned with native `pgoutput`.
  */
 export class SupaCloudRealtimeChannel {
   readonly topic: string;
@@ -214,10 +151,6 @@ export class SupaCloudRealtimeChannel {
   private channelStatus: RealtimeChannelStatus = "CLOSED";
 
   private statusCallbacks: Array<(status: RealtimeChannelStatus, err?: Error) => void> = [];
-  private postgresCallbacks: Array<{
-    filter: PostgresChangesFilter;
-    callback: (payload: RealtimePostgresChangesPayload) => void;
-  }> = [];
   private broadcastCallbacks: Array<{
     event: string;
     callback: (payload: RealtimeBroadcastPayload) => void;
@@ -257,13 +190,45 @@ export class SupaCloudRealtimeChannel {
   }
 
   /**
-   * Register an event listener for postgres_changes, broadcast, or presence.
+   * Register a filtered listener for row-free `table_invalidated` Broadcast ticks.
    */
-  on(
-    type: "postgres_changes",
-    filter: PostgresChangesFilter,
-    callback: (payload: RealtimePostgresChangesPayload) => void,
-  ): this;
+  onTableInvalidated(
+    filter: TableInvalidationFilter,
+    callback: (tick: TableInvalidationTick) => void,
+  ): this {
+    return this.on("broadcast", { event: "table_invalidated" }, (envelope) => {
+      const candidate = envelope.payload;
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return;
+      const raw = candidate as Record<string, unknown>;
+      const schema = raw.schema;
+      const table = raw.table;
+      const op = raw.op;
+      if (typeof schema !== "string" || typeof table !== "string" || typeof op !== "string") return;
+      const upperOp = op.toUpperCase();
+      if (upperOp !== "INSERT" && upperOp !== "UPDATE" && upperOp !== "DELETE") return;
+      if (filter.schema && filter.schema !== "*" && filter.schema.toLowerCase() !== schema.toLowerCase()) {
+        return;
+      }
+      if (filter.table && filter.table !== "*" && filter.table.toLowerCase() !== table.toLowerCase()) {
+        return;
+      }
+      if (filter.op && filter.op !== "*" && filter.op.toUpperCase() !== upperOp) {
+        return;
+      }
+      callback({
+        schema,
+        table,
+        op: upperOp,
+        ...(typeof raw.lsn === "string" ? { lsn: raw.lsn } : {}),
+        ...(typeof raw.commit_ts_ms === "number" ? { commit_ts_ms: raw.commit_ts_ms } : {}),
+      });
+    });
+  }
+
+  /**
+   * Register an event listener for broadcast or presence.
+   * Calling with `"postgres_changes"` fails closed because `postgres_changes` is retired.
+   */
   on(
     type: "broadcast",
     filter: { event: string },
@@ -276,14 +241,13 @@ export class SupaCloudRealtimeChannel {
   ): this;
   on(
     type: string,
-    filter: PostgresChangesFilter | { event?: string },
+    filter: { event?: string },
     callback: (payload: never) => void,
   ): this {
     if (type === "postgres_changes") {
-      this.postgresCallbacks.push({
-        filter: filter as unknown as PostgresChangesFilter,
-        callback: callback as (payload: RealtimePostgresChangesPayload) => void,
-      });
+      throw new Error(
+        "postgres_changes has been retired in SupaCloud Realtime; subscribe to broadcast event 'table_invalidated' or Shapes (/realtime/v1/shapes) instead.",
+      );
     } else if (type === "broadcast") {
       const evt = String(filter.event ?? "*");
       this.broadcastCallbacks.push({
@@ -504,9 +468,7 @@ export class SupaCloudRealtimeChannel {
   private handleIncomingMessage(message: RealtimeTransportMessage): void {
     const { event, payload } = message;
 
-    if (event === "postgres_changes") {
-      this.dispatchPostgresChange(payload as unknown as RealtimePostgresChangesPayload);
-    } else if (event === "broadcast") {
+    if (event === "broadcast") {
       const sender = payload.__sender;
       if (sender === this.localPresenceRef && !this.config.broadcast?.self) {
         return; // skip self broadcast if self is disabled
@@ -548,44 +510,6 @@ export class SupaCloudRealtimeChannel {
         leftPresences: left,
       });
       this.dispatchPresence("sync", this.presences);
-    }
-  }
-
-  private dispatchPostgresChange(payload: RealtimePostgresChangesPayload): void {
-    if (!payload || !payload.schema || !payload.table || !payload.eventType) return;
-
-    for (const { filter, callback } of this.postgresCallbacks) {
-      // 1. Schema check
-      if (filter.schema !== "*" && filter.schema.toLowerCase() !== payload.schema.toLowerCase()) {
-        continue;
-      }
-      // 2. Table check
-      if (
-        filter.table &&
-        filter.table !== "*" &&
-        filter.table.toLowerCase() !== payload.table.toLowerCase()
-      ) {
-        continue;
-      }
-      // 3. Event check ('INSERT' | 'UPDATE' | 'DELETE' | '*')
-      if (
-        filter.event !== "*" &&
-        filter.event.toUpperCase() !== payload.eventType.toUpperCase()
-      ) {
-        continue;
-      }
-      // 4. Record filter expression check
-      const recordToMatch =
-        payload.eventType === "DELETE" ? payload.old : payload.new;
-      if (recordToMatch && !matchesPostgresFilter(filter.filter, recordToMatch)) {
-        continue;
-      }
-
-      try {
-        callback(payload);
-      } catch {
-        // preserve other listeners
-      }
     }
   }
 

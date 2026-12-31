@@ -1,47 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
   createRealtimeAdapter,
-  matchesPostgresFilter,
   MemoryRealtimeTransport,
   SupaCloudRealtimeChannel,
-  type RealtimePostgresChangesPayload,
+  type TableInvalidationTick,
 } from "./realtime.js";
-
-describe("Realtime Adapter — Postgres Filter Matching", () => {
-  it("matches empty or whitespace filter", () => {
-    expect(matchesPostgresFilter(undefined, { id: 1 })).toBe(true);
-    expect(matchesPostgresFilter("", { id: 1 })).toBe(true);
-    expect(matchesPostgresFilter("   ", { id: 1 })).toBe(true);
-  });
-
-  it("matches eq and neq operators", () => {
-    expect(matchesPostgresFilter("status=eq.active", { status: "active" })).toBe(true);
-    expect(matchesPostgresFilter("status=eq.active", { status: "inactive" })).toBe(false);
-
-    expect(matchesPostgresFilter("status=neq.deleted", { status: "active" })).toBe(true);
-    expect(matchesPostgresFilter("status=neq.deleted", { status: "deleted" })).toBe(false);
-  });
-
-  it("matches numerical comparison operators (gt, gte, lt, lte)", () => {
-    expect(matchesPostgresFilter("score=gt.10", { score: 15 })).toBe(true);
-    expect(matchesPostgresFilter("score=gt.10", { score: 10 })).toBe(false);
-
-    expect(matchesPostgresFilter("score=gte.10", { score: 10 })).toBe(true);
-    expect(matchesPostgresFilter("score=gte.10", { score: 9 })).toBe(false);
-
-    expect(matchesPostgresFilter("score=lt.20", { score: 15 })).toBe(true);
-    expect(matchesPostgresFilter("score=lt.20", { score: 20 })).toBe(false);
-
-    expect(matchesPostgresFilter("score=lte.20", { score: 20 })).toBe(true);
-    expect(matchesPostgresFilter("score=lte.20", { score: 25 })).toBe(false);
-  });
-
-  it("matches in list operator", () => {
-    expect(matchesPostgresFilter("role=in.(admin,editor)", { role: "admin" })).toBe(true);
-    expect(matchesPostgresFilter("role=in.(admin,editor)", { role: "editor" })).toBe(true);
-    expect(matchesPostgresFilter("role=in.(admin,editor)", { role: "viewer" })).toBe(false);
-  });
-});
 
 describe("Realtime Adapter — Channel Lifecycle & Subscriptions", () => {
   it("subscribes and receives SUBSCRIBED status", () => {
@@ -74,111 +37,121 @@ describe("Realtime Adapter — Channel Lifecycle & Subscriptions", () => {
   });
 });
 
-describe("Realtime Adapter — Postgres Changes Event Dispatch", () => {
-  it("dispatches postgres_changes matching table, schema, and filter", () => {
+describe("Realtime Adapter — Table Invalidation & Retired postgres_changes", () => {
+  it("fails closed when registering a retired postgres_changes listener", () => {
     const transport = new MemoryRealtimeTransport();
-    const channel = new SupaCloudRealtimeChannel("public:messages", transport);
+    const channel = new SupaCloudRealtimeChannel("invalidation:public:messages", transport);
 
-    const received: RealtimePostgresChangesPayload[] = [];
-    channel.on(
-      "postgres_changes",
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "messages",
-        filter: "status=eq.published",
-      },
-      (payload) => {
-        received.push(payload);
-      },
-    );
-
-    channel.subscribe();
-
-    // 1. Send matching message
-    transport.send({
-      topic: "public:messages",
-      event: "postgres_changes",
-      payload: {
-        schema: "public",
-        table: "messages",
-        commit_timestamp: "2026-11-03T08:00:00Z",
-        eventType: "INSERT",
-        new: { id: "msg_1", status: "published", text: "hello" },
-        old: {},
-        errors: [],
-      },
-    });
-
-    expect(received.length).toBe(1);
-    expect(received[0].new.id).toBe("msg_1");
-
-    // 2. Send non-matching filter message
-    transport.send({
-      topic: "public:messages",
-      event: "postgres_changes",
-      payload: {
-        schema: "public",
-        table: "messages",
-        commit_timestamp: "2026-11-03T08:00:01Z",
-        eventType: "INSERT",
-        new: { id: "msg_2", status: "draft", text: "draft message" },
-        old: {},
-        errors: [],
-      },
-    });
-
-    expect(received.length).toBe(1);
-
-    // 3. Send non-matching event type
-    transport.send({
-      topic: "public:messages",
-      event: "postgres_changes",
-      payload: {
-        schema: "public",
-        table: "messages",
-        commit_timestamp: "2026-11-03T08:00:02Z",
-        eventType: "DELETE",
-        new: {},
-        old: { id: "msg_1", status: "published" },
-        errors: [],
-      },
-    });
-
-    expect(received.length).toBe(1);
+    expect(() =>
+      Reflect.apply(channel.on, channel, [
+        "postgres_changes",
+        { event: "*", schema: "public", table: "messages" },
+        () => {},
+      ]),
+    ).toThrow("postgres_changes has been retired");
   });
 
-  it("supports wildcard '*' for event and schema", () => {
+  it("dispatches filtered table_invalidated broadcast ticks", () => {
     const transport = new MemoryRealtimeTransport();
-    const channel = new SupaCloudRealtimeChannel("all-changes", transport);
+    const channel = new SupaCloudRealtimeChannel("invalidation:public:messages", transport);
 
-    const received: RealtimePostgresChangesPayload[] = [];
-    channel.on(
-      "postgres_changes",
-      { event: "*", schema: "*" },
-      (payload) => {
-        received.push(payload);
+    const received: TableInvalidationTick[] = [];
+    channel.onTableInvalidated(
+      { schema: "public", table: "messages", op: "INSERT" },
+      (tick) => {
+        received.push(tick);
       },
     );
 
     channel.subscribe();
 
+    // 1. Matching tick
     transport.send({
-      topic: "all-changes",
-      event: "postgres_changes",
+      topic: "invalidation:public:messages",
+      event: "broadcast",
       payload: {
-        schema: "custom_schema",
-        table: "any_table",
-        commit_timestamp: "2026-11-03T08:00:00Z",
-        eventType: "UPDATE",
-        new: { id: "1" },
-        old: { id: "1" },
-        errors: [],
+        type: "broadcast",
+        event: "table_invalidated",
+        payload: {
+          schema: "public",
+          table: "messages",
+          op: "INSERT",
+          lsn: "0/120",
+          commit_ts_ms: 1700,
+        },
+      },
+    });
+    // 2. Non-matching op
+    transport.send({
+      topic: "invalidation:public:messages",
+      event: "broadcast",
+      payload: {
+        type: "broadcast",
+        event: "table_invalidated",
+        payload: {
+          schema: "public",
+          table: "messages",
+          op: "DELETE",
+          lsn: "0/130",
+        },
+      },
+    });
+    // 3. Non-matching table
+    transport.send({
+      topic: "invalidation:public:messages",
+      event: "broadcast",
+      payload: {
+        type: "broadcast",
+        event: "table_invalidated",
+        payload: {
+          schema: "public",
+          table: "orders",
+          op: "INSERT",
+          lsn: "0/140",
+        },
       },
     });
 
-    expect(received.length).toBe(1);
-    expect(received[0].eventType).toBe("UPDATE");
+    expect(received).toEqual([
+      {
+        schema: "public",
+        table: "messages",
+        op: "INSERT",
+        lsn: "0/120",
+        commit_ts_ms: 1700,
+      },
+    ]);
+  });
+
+  it("supports wildcard '*' for table invalidation filter", () => {
+    const transport = new MemoryRealtimeTransport();
+    const channel = new SupaCloudRealtimeChannel("supacloud-query-invalidation", transport);
+
+    const received: TableInvalidationTick[] = [];
+    channel.onTableInvalidated({ schema: "*", table: "*", op: "*" }, (tick) => {
+      received.push(tick);
+    });
+
+    channel.subscribe();
+
+    transport.send({
+      topic: "supacloud-query-invalidation",
+      event: "broadcast",
+      payload: {
+        type: "broadcast",
+        event: "table_invalidated",
+        payload: {
+          schema: "custom_schema",
+          table: "any_table",
+          op: "UPDATE",
+          lsn: "0/200",
+        },
+      },
+    });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.op).toBe("UPDATE");
+    expect(received[0]!.lsn).toBe("0/200");
   });
 });
 

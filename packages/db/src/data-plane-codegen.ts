@@ -597,7 +597,7 @@ export function emitRealtimeProjection(zmodelSource: string): EmittedRealtimePro
     const replicaMeta = model.metas.get("supacloud:replicaIdentity") ?? [];
     const rtMode = rtValues[0]?.trim().toLowerCase();
 
-    if (rtMode === "true" || rtMode === "postgres_changes" || rtMode === "full") {
+    if (rtMode === "true" || rtMode === "invalidation" || rtMode === "shapes" || rtMode === "full") {
       publicationTables.push(qualified);
       const pubStmt = [
         `DO $supacloud_rt$`,

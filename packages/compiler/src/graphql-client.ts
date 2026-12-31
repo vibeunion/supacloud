@@ -7,6 +7,8 @@ export interface GraphqlClientOptions {
   publishableKey?: string;
   /** Resolved on every request so session refresh and logout are observed. */
   getAccessToken?: () => string | null | undefined | Promise<string | null | undefined>;
+  /** Optional causal WAL LSN provider (e.g. RealtimeInvalidationBridge.latestLsn) forwarded as x-supacloud-min-lsn. */
+  getMinLsn?: () => string | null | undefined;
   /** Send the persisted-operation SHA with the full document. Public /graphql/v1 is Postrust Hasura; the extension is not a second runtime. */
   persistedOperations?: boolean;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -14,6 +16,8 @@ export interface GraphqlClientOptions {
 
 export interface GraphqlRequestOptions {
   signal?: AbortSignal;
+  /** Overrides getMinLsn for this request to enforce causal read-replica freshness. */
+  minLsn?: string | null;
 }
 
 export interface GraphqlOperationMetadata {
@@ -54,6 +58,8 @@ export function createGraphqlClient(options: GraphqlClientOptions) {
     if (options.publishableKey) headers.set("apikey", options.publishableKey);
     const token = await options.getAccessToken?.();
     if (token) headers.set("Authorization", "Bearer " + token);
+    const minLsn = (request?.minLsn ?? options.getMinLsn?.())?.trim();
+    if (minLsn) headers.set("x-supacloud-min-lsn", minLsn);
     const response = await fetcher(endpoint.toString(), {
       method: "POST",
       headers,

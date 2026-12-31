@@ -15,9 +15,10 @@
 //! - **Single-Node Zero Tax**: When no `RealtimeClusterCoordinator` is attached (or
 //!   `mesh.is_single_node()`), zero extra serialization or network traffic occurs.
 
-use crate::broadcast::ChannelHub;
+use crate::broadcast::{ChannelHub, TableInvalidationTick};
 use crate::crdt::CrdtRoomHub;
 use crate::protocol::PhoenixV2Message;
+use crate::shape_cdc::WalTableMutation;
 use crate::shape_stream::ShapeStreamHub;
 use bytes::Bytes;
 use dashmap::DashMap;
@@ -317,10 +318,11 @@ impl SlotLeaseStore for InMemorySlotLeaseStore {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RealtimeCdcMeshPayload {
-    AppliedWal {
-        wal: Value,
-        errors: Vec<String>,
-        subscription_ids: Vec<String>,
+    TableInvalidation {
+        tick: TableInvalidationTick,
+    },
+    ShapeMutation {
+        mutation: WalTableMutation,
     },
     ShapeWal {
         wal: Value,
@@ -460,12 +462,17 @@ impl RealtimeClusterCoordinator {
                         return;
                     };
                     match decoded {
-                        RealtimeCdcMeshPayload::AppliedWal {
-                            wal,
-                            errors,
-                            subscription_ids,
-                        } => {
-                            hub_rx.dispatch_applied(tenant_id, &wal, &errors, &subscription_ids);
+                        RealtimeCdcMeshPayload::TableInvalidation { tick } => {
+                            hub_rx.dispatch_table_invalidation(tenant_id, &tick);
+                        }
+                        RealtimeCdcMeshPayload::ShapeMutation { mutation } => {
+                            if let Some(ref sh) = shape_rx {
+                                let sh_clone = Arc::clone(sh);
+                                let tid = tenant_id.to_owned();
+                                tokio::spawn(async move {
+                                    let _ = sh_clone.ingest_remote_mutation(&tid, &mutation).await;
+                                });
+                            }
                         }
                         RealtimeCdcMeshPayload::ShapeWal { wal } => {
                             if let Some(ref sh) = shape_rx {
@@ -600,22 +607,22 @@ impl RealtimeClusterCoordinator {
         released
     }
 
-    pub fn relay_applied_wal(
-        &self,
-        tenant_id: &str,
-        wal: &Value,
-        errors: &[String],
-        subscription_ids: &[String],
-    ) -> usize {
-        if self.mesh.is_single_node() || subscription_ids.is_empty() {
+    pub fn relay_table_invalidation(&self, tenant_id: &str, tick: &TableInvalidationTick) -> usize {
+        if self.mesh.is_single_node() {
             return 0;
         }
-        let payload = RealtimeCdcMeshPayload::AppliedWal {
-            wal: wal.clone(),
-            errors: errors.to_vec(),
-            subscription_ids: subscription_ids.to_vec(),
+        let payload = RealtimeCdcMeshPayload::TableInvalidation { tick: tick.clone() };
+        self.broadcast_cdc_payload(tenant_id, "cdc:table_invalidation", &payload)
+    }
+
+    pub fn relay_shape_mutation(&self, tenant_id: &str, mutation: &WalTableMutation) -> usize {
+        if self.mesh.is_single_node() {
+            return 0;
+        }
+        let payload = RealtimeCdcMeshPayload::ShapeMutation {
+            mutation: mutation.clone(),
         };
-        self.broadcast_cdc_payload(tenant_id, "cdc:applied_wal", &payload)
+        self.broadcast_cdc_payload(tenant_id, "cdc:shape_mutation", &payload)
     }
 
     pub fn relay_shape_wal(&self, tenant_id: &str, wal: &Value) -> usize {
@@ -708,9 +715,7 @@ impl RealtimeClusterCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broadcast::{
-        PostgresChangeSubscription, TopicSubscriptionConfig, CONN_OUTBOX_CAPACITY,
-    };
+    use crate::broadcast::{TopicSubscriptionConfig, CONN_OUTBOX_CAPACITY};
     use crate::crdt::CrdtPersistenceConfig;
     use crate::crdt_store::MemoryCrdtSnapshotStore;
     use crate::shape_store::MemoryShapeStreamStore;
@@ -719,7 +724,7 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::mpsc;
 
-    fn sub_cfg_with_pg_change(client_id: &str, db_id: &str) -> TopicSubscriptionConfig {
+    fn default_sub_cfg() -> TopicSubscriptionConfig {
         TopicSubscriptionConfig {
             join_ref: Some("1".into()),
             broadcast_self: false,
@@ -730,13 +735,6 @@ mod tests {
             crdt_lease: None,
             private: false,
             can_broadcast: true,
-            postgres_changes: vec![PostgresChangeSubscription {
-                id: Some(client_id.into()),
-                db_id: Some(db_id.into()),
-                event: "*".into(),
-                schema: "public".into(),
-                table: Some("orders".into()),
-            }],
         }
     }
 
@@ -813,7 +811,7 @@ mod tests {
         }
         assert!(coord_a.has_remote_demand("proj_1"));
 
-        // 3. 1-hop `postgres_changes` CDC fanout: Leader Node A polls WAL -> subscriber on Node B receives event!
+        // 3. 1-hop `table_invalidated` broadcast fanout: Leader Node A streams WAL -> subscriber on Node B receives tick!
         let (tx_b, mut rx_b) = mpsc::channel(CONN_OUTBOX_CAPACITY);
         hub_b.add_connection(
             "conn_b1".into(),
@@ -821,34 +819,33 @@ mod tests {
             "authenticated".into(),
             tx_b,
         );
-        let db_sub_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
         hub_b.subscribe(
             "conn_b1",
             "proj_1",
-            "realtime:public:orders",
-            sub_cfg_with_pg_change("client_sub_9", db_sub_uuid),
+            "realtime:invalidation:public:orders",
+            default_sub_cfg(),
         );
 
-        let wal_event = json!({
-            "schema": "public",
-            "table": "orders",
-            "type": "INSERT",
-            "record": { "id": 88, "total": 1990 },
-            "commit_timestamp": "2026-12-30T12:00:00Z"
-        });
-        let sub_ids = vec![db_sub_uuid.to_owned()];
-        hub_a.dispatch_applied("proj_1", &wal_event, &[], &sub_ids);
-        coord_a.relay_applied_wal("proj_1", &wal_event, &[], &sub_ids);
+        let tick = TableInvalidationTick {
+            schema: "public".into(),
+            table: "orders".into(),
+            op: "INSERT".into(),
+            lsn: "0/1234".into(),
+            commit_ts_ms: 1_767_139_200_000,
+        };
+        hub_a.dispatch_table_invalidation("proj_1", &tick);
+        coord_a.relay_table_invalidation("proj_1", &tick);
 
-        let delivered_pg = tokio::time::timeout(Duration::from_secs(1), rx_b.recv())
+        let delivered_tick = tokio::time::timeout(Duration::from_secs(1), rx_b.recv())
             .await
-            .expect("node B CDC timeout")
-            .expect("node B CDC msg");
-        assert_eq!(delivered_pg.event, "postgres_changes");
-        assert_eq!(delivered_pg.payload["data"]["record"]["id"], 88);
-        assert_eq!(delivered_pg.payload["ids"], json!(["client_sub_9"]));
+            .expect("node B invalidation timeout")
+            .expect("node B invalidation msg");
+        assert_eq!(delivered_tick.event, "broadcast");
+        assert_eq!(delivered_tick.payload["event"], "table_invalidated");
+        assert_eq!(delivered_tick.payload["payload"]["table"], "orders");
+        assert_eq!(delivered_tick.payload["payload"]["lsn"], "0/1234");
 
-        // 4. 1-hop `ShapeStreamHub` WAL fanout: shape registered on Node A, WS subscriber on Node B!
+        // 4. 1-hop `ShapeStreamHub` mutation fanout: shape registered on Node A, WS subscriber on Node B!
         shape_a
             .register_shape_persisted(ShapeDefinition {
                 tenant_id: "proj_1".into(),
@@ -865,19 +862,19 @@ mod tests {
             .subscribe_persisted("proj_1", "live-orders", 0)
             .await;
 
-        let raw_w2j = json!({
-            "action": "I",
-            "schema": "public",
-            "table": "orders",
-            "columns": [
-                {"name": "id", "type": "integer", "value": 88},
-                {"name": "total", "type": "integer", "value": 1990},
-                {"name": "internal_note", "type": "text", "value": "strip-me"}
-            ],
-            "pk": [{"name": "id", "type": "integer"}]
-        });
-        shape_a.ingest_wal_change("proj_1", &raw_w2j).await.unwrap();
-        coord_a.relay_shape_wal("proj_1", &raw_w2j);
+        let mutation = WalTableMutation {
+            schema: "public".into(),
+            table: "orders".into(),
+            kind: crate::shape_cdc::WalMutationKind::Insert,
+            key: "88".into(),
+            new_record: json!({"id": 88, "total": 1990, "internal_note": "strip-me"}),
+            old_record: json!({}),
+            pk_columns: vec!["id".into()],
+            ts_ms: 1_767_139_200_000,
+            lsn_u64: Some(0x1234),
+        };
+        shape_a.ingest_mutation("proj_1", &mutation).await.unwrap();
+        coord_a.relay_shape_mutation("proj_1", &mutation);
 
         let shape_ev_b = tokio::time::timeout(Duration::from_secs(1), shape_rx_b.recv())
             .await

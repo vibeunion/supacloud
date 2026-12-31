@@ -908,22 +908,6 @@ impl TenantRuntimeHostEngine {
         }
     }
 
-    async fn check_container_service(&self, container_name: &str) -> &'static str {
-        for runtime in ["docker", "podman"] {
-            if let Ok(out) = tokio::process::Command::new(runtime)
-                .args(["inspect", "-f", "{{.State.Status}}", container_name])
-                .output()
-                .await
-            {
-                if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "running"
-                {
-                    return "ACTIVE_HEALTHY";
-                }
-            }
-        }
-        "INACTIVE"
-    }
-
     async fn check_db_health(&self) -> &'static str {
         if self.check_system_service("patroni").await == "ACTIVE_HEALTHY" {
             return "ACTIVE_HEALTHY";
@@ -938,13 +922,12 @@ impl TenantRuntimeHostEngine {
         "INACTIVE"
     }
 
-    async fn check_realtime_health(&self, realtime_engine: &str, admin_url: &str) -> &'static str {
-        let unit = if realtime_engine == "container" {
-            "supacloud-realtime"
-        } else {
-            "supacloud-realtime-gateway"
-        };
-        if self.check_system_service(unit).await == "ACTIVE_HEALTHY" {
+    async fn check_realtime_health(&self, admin_url: &str) -> &'static str {
+        if self
+            .check_system_service("supacloud-realtime-gateway")
+            .await
+            == "ACTIVE_HEALTHY"
+        {
             return "ACTIVE_HEALTHY";
         }
         let probe_url = format!("{}/healthcheck", admin_url.trim_end_matches('/'));
@@ -958,9 +941,6 @@ impl TenantRuntimeHostEngine {
         {
             return "ACTIVE_HEALTHY";
         }
-        if realtime_engine == "container" {
-            return self.check_container_service("supacloud-realtime").await;
-        }
         "INACTIVE"
     }
 
@@ -973,8 +953,6 @@ impl TenantRuntimeHostEngine {
         authority_ref: &str,
         storage_healthy: bool,
     ) -> Result<Vec<ProjectServiceStatus>, String> {
-        let realtime_engine =
-            std::env::var("REALTIME_ENGINE").unwrap_or_else(|_| "rust".to_owned());
         let realtime_admin = std::env::var("REALTIME_ADMIN_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:4000".to_owned());
 
@@ -989,9 +967,7 @@ impl TenantRuntimeHostEngine {
         };
         let auth_unit = format!("supacloud-gotrue@{authority_ref}");
         let auth_sys = self.check_system_service(&auth_unit).await;
-        let rt_status = self
-            .check_realtime_health(&realtime_engine, &realtime_admin)
-            .await;
+        let rt_status = self.check_realtime_health(&realtime_admin).await;
 
         let include_dp = self.dataplane.is_enabled()
             || resolve_data_plane_port(project_config).is_some()

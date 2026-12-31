@@ -1909,14 +1909,14 @@ describe("@supacloud/js", () => {
     expect(channelSpy).not.toHaveBeenCalled();
     const subscription = client.tasks.subscribe(taskId.toUpperCase(), options);
     try {
-      expect(onSpy.mock.calls[0]?.[1]).toMatchObject({
-        schema: "public", table: "task_updates", filter: `id=eq.${taskId}`,
-      });
+      expect(channelSpy).toHaveBeenCalledWith("invalidation:public:task_updates");
+      expect(onSpy.mock.calls[0]?.[0]).toBe("broadcast");
+      expect(onSpy.mock.calls[0]?.[1]).toEqual({ event: "table_invalidated" });
       const valid = {
         id: taskId, status: "running", progress: 10, project_ref: "fixture",
         metadata: { label: "original" },
       };
-      for (const next of [
+      const queue: unknown[] = [
         { ...valid, id: "another-task", status: "completed" },
         { ...valid, id: 1 }, { ...valid, status: {} }, { ...valid, progress: "10" },
         { ...valid, latest_logs: [{}] }, { ...valid, updatedAt: 1 },
@@ -1924,25 +1924,29 @@ describe("@supacloud/js", () => {
         ...["other-project", "FIXTURE", "", null, 42, {}, ["fixture"]].map(project_ref => ({
           ...valid, project_ref, status: "completed",
         })),
-      ]) {
-        deliver({ new: next, old: {} });
+        valid,
+      ];
+      let fetchIndex = 0;
+      globalThis.fetch = Object.assign(async () => {
+        const next = queue[fetchIndex++];
+        return new Response(JSON.stringify(next), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }, { preconnect: originalFetch.preconnect });
+      for (let i = 0; i < queue.length; i++) {
+        deliver({ type: "broadcast", event: "table_invalidated", payload: { schema: "public", table: "task_updates", op: "UPDATE", lsn: `0/${100 + i}` } });
+        await new Promise((resolve) => setTimeout(resolve, 2));
       }
-      let reads = 0;
-      const accessor = Object.defineProperty({ ...valid }, "status", {
-        enumerable: true, get() { reads++; return "completed"; },
-      });
-      deliver({ new: accessor, old: {} });
-      expect(reads).toBe(0);
-      expect(updates).toHaveLength(0);
-      expect(errors).toHaveLength(15);
+      expect(updates).toMatchObject([{ id: taskId, status: "running", progress: 10, raw: { metadata: { label: "original" } } }]);
+      expect(errors).toHaveLength(14);
       for (const error of errors) expect(error).toMatchObject({ code: "TASK_READ_INVALID", mutationMayHaveApplied: false });
       expect(remove).not.toHaveBeenCalled();
-      deliver({ new: valid, old: {} });
-      valid.metadata.label = "changed";
-      expect(updates).toMatchObject([{ id: taskId, status: "running", progress: 10, raw: { metadata: { label: "original" } } }]);
+      const countBeforeUnsub = fetchIndex;
       subscription.unsubscribe();
-      deliver({ new: { id: taskId, status: "completed" }, old: {} });
-      expect(updates).toHaveLength(1);
+      deliver({ type: "broadcast", event: "table_invalidated", payload: { schema: "public", table: "task_updates", op: "UPDATE" } });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(fetchIndex).toBe(countBeforeUnsub);
       expect(remove).toHaveBeenCalledTimes(1);
     } finally {
       subscription.unsubscribe();

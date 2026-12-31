@@ -285,17 +285,7 @@ const realtimeBridgeClient: RealtimeClientLike = {
     const ch = supabase.channel(topic);
     const wrapped: RealtimeChannelLike = {
       on(type, filter, callback) {
-        ch.on(
-          type,
-          filter,
-          (payload) => callback({
-            schema: payload.schema,
-            table: payload.table,
-            eventType: payload.eventType,
-            new: payload.new,
-            old: payload.old,
-          }),
-        );
+        ch.on(type, filter, (payload) => callback(payload));
         return wrapped;
       },
       subscribe(callback) {

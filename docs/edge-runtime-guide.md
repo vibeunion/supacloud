@@ -89,8 +89,8 @@ export function verifySupaCloudWebhook(rawBody: string, timestamp: string, signa
 ## 4. Published Realtime Gateway Model (`crates/realtime-gateway`)
 
 - `@supabase/supabase-js` connects to `wss://<project-api-host>/realtime/v1/websocket`.
-- The default engine on `:4000` is the pure-Rust **`supacloud-realtime-gateway`** (`crates/realtime-gateway` + `crates/realtime-core`), implementing the pinned `v2.150.0` tenant `realtime` schema: logical replication CDC (`wal2json`), private-channel RLS, Broadcast, and Presence.
-- `SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir OTP rollback path and is never started otherwise; upstream socket close terminates the client socket cleanly with zero fallback to Bun `LISTEN/NOTIFY`.
+- The sole Realtime engine on `:4000` is the pure-Rust **`supacloud-realtime-gateway`** (`crates/realtime-gateway` + `crates/realtime-core`), using built-in PostgreSQL `pgoutput` (`CopyBoth`) streaming logical replication (0 idle SQL QPS, no `wal2json` C plugin) to emit row-free `table_invalidated` Broadcast ticks (paired with `x-supacloud-min-lsn` causal GraphQL/REST refetch), Local-First Shapes (`/realtime/v1/shapes`), `yrs` CRDT rooms (`/realtime/v1/crdt`), private-channel RLS, Broadcast, and Presence.
+- Legacy `SUPACLOUD_REALTIME_ENGINE=container` (Elixir OTP rollback) and `postgres_changes` (`realtime.subscription` / `realtime.apply_rls`) are retired; upstream socket close terminates the client socket cleanly with zero fallback to Bun `LISTEN/NOTIFY`.
 - Private Broadcast and Presence topics authorize against `realtime.messages` RLS policies in `supa_<ref>`:
 
 ```sql

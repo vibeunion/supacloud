@@ -41,7 +41,8 @@ describe("schema-codegen", () => {
 
     const sdk = generateTypedSdkSnippet(orders, "https://demo.supacloud.dev");
     expect(sdk).toContain('createClient("https://demo.supacloud.dev"');
-    expect(sdk).toContain('table: "orders"');
+    expect(sdk).toContain('.channel("invalidation:public:orders")');
+    expect(sdk).toContain('.on("broadcast", { event: "table_invalidated" }');
     expect(sdk).toContain("subscribeOrders");
 
     const py = generatePythonClientSnippet(orders, "https://demo.supacloud.dev");

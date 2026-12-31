@@ -353,8 +353,14 @@ describe("generated GraphQL client", () => {
         url: string;
         publishableKey?: string;
         getAccessToken?: () => string | undefined | Promise<string | undefined>;
+        getMinLsn?: () => string | null | undefined;
         fetch?: (url: string, init: RequestInit) => Promise<Response>;
-      }): { OrderDetail(variables: { id: string }, options?: { signal: AbortSignal }): Promise<unknown> };
+      }): {
+        OrderDetail(
+          variables: { id: string },
+          options?: { signal?: AbortSignal; minLsn?: string | null },
+        ): Promise<unknown>;
+      };
     }>;
   }
 
@@ -420,6 +426,67 @@ describe("generated GraphQL client", () => {
       expect(() => createGraphqlClient({ url })).toThrow();
     }
     expect(() => createGraphqlClient({ url: "http://127.0.0.1:54321" })).not.toThrow();
+  });
+
+  test("extracts table dependencies statically and forwards x-supacloud-min-lsn", async () => {
+    const hasuraSchema = buildSchema(`
+      type customer { id: ID!, name: String! }
+      type order_item { id: ID!, sku: String! }
+      type order { id: ID!, title: String!, customer: customer, items: [order_item!]! }
+      type order_aggregate_fields { count: Int! }
+      type order_aggregate { aggregate: order_aggregate_fields }
+      type Query {
+        order(id: ID!): order
+        order_by_pk(id: ID!): order
+        order_aggregate: order_aggregate
+        customer: [customer!]!
+        order_item: [order_item!]!
+      }
+    `);
+    const { extractGraphqlOperationTables } = await import("./graphql");
+    const { parse } = await import("graphql");
+    const doc = parse(`
+      fragment CustomerBrief on customer { id name }
+      query OrderSummary($id: ID!) {
+        order_by_pk(id: $id) {
+          id
+          customer { ...CustomerBrief }
+          items { sku }
+        }
+        order_aggregate {
+          aggregate { count }
+        }
+      }
+    `);
+    expect(extractGraphqlOperationTables(hasuraSchema, doc)).toEqual([
+      "customer",
+      "order",
+      "order_item",
+    ]);
+
+    const options = await fixture();
+    const { files, diagnostics } = await renderGraphql(options);
+    expect(diagnostics).toEqual([]);
+    expect(files["graphql.ts"]).toContain('export const GRAPHQL_OPERATION_TABLES');
+    expect(files["graphql.ts"]).toContain('"OrderDetail": ["Order"]');
+    expect(JSON.parse(files["graphql.manifest.json"]!).operations[0].tables).toEqual(["Order"]);
+
+    const { createGraphqlClient } = await clientModule();
+    const seenHeaders: Array<string | null> = [];
+    let currentLsn: string | null = "0/120";
+    const queries = createGraphqlClient({
+      url: "https://project.example.test",
+      getMinLsn: () => currentLsn,
+      fetch: async (_url, init) => {
+        seenHeaders.push(new Headers(init.headers).get("x-supacloud-min-lsn"));
+        return Response.json({ data: { order: { id: "42", title: "Order", total: null } } });
+      },
+    });
+    await queries.OrderDetail({ id: "42" });
+    await queries.OrderDetail({ id: "42" }, { minLsn: "0/240" });
+    currentLsn = null;
+    await queries.OrderDetail({ id: "42" });
+    expect(seenHeaders).toEqual(["0/120", "0/240", null]);
   });
 });
 

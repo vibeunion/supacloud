@@ -193,7 +193,7 @@ fn build_service_control_state_value(state: &ControlBffState, project_ref: &str)
             "id": "realtime",
             "status": "ACTIVE_HEALTHY",
             "healthy": true,
-            "control_unit": "supacloud-realtime",
+            "control_unit": "supacloud-realtime-gateway",
             "service_host_ids": [format!("{project_ref}-realtime")],
         },
         {

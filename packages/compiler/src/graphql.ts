@@ -5,7 +5,9 @@ import {
   buildClientSchema,
   buildSchema,
   concatAST,
+  getNamedType,
   GraphQLError,
+  isObjectType,
   Kind,
   parse,
   print,
@@ -17,8 +19,11 @@ import {
   validate,
   validateSchema,
   type DocumentNode,
+  type FragmentDefinitionNode,
+  type GraphQLObjectType,
   type GraphQLSchema,
   type IntrospectionQuery,
+  type SelectionSetNode,
 } from "graphql";
 import { codegen } from "@graphql-codegen/core";
 import * as operations from "@graphql-codegen/typescript-operations";
@@ -41,6 +46,138 @@ function persistedOperationHash(document: DocumentNode): string {
 
 function sdkMethodName(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
+}
+
+function stripHasuraRootSuffix(name: string): string {
+  for (const suffix of ["_by_pk", "_aggregate", "_connection"]) {
+    if (name.length > suffix.length && name.endsWith(suffix)) {
+      return name.slice(0, -suffix.length);
+    }
+  }
+  return name;
+}
+
+function collectKnownTableTypes(schema: GraphQLSchema): ReadonlySet<string> {
+  const tables = new Set<string>();
+  const queryFields = schema.getQueryType()?.getFields();
+  if (!queryFields) return tables;
+  for (const [fieldName, fieldDef] of Object.entries(queryFields)) {
+    const namedType = getNamedType(fieldDef.type);
+    if (!isObjectType(namedType)) continue;
+    const typeName = namedType.name;
+    if (
+      typeName.endsWith("_aggregate")
+      || typeName.endsWith("_connection")
+      || typeName.endsWith("_edge")
+      || typeName === "PageInfo"
+    ) {
+      continue;
+    }
+    const baseField = stripHasuraRootSuffix(fieldName);
+    if (baseField === typeName || fieldName === typeName || fieldName.endsWith("_by_pk")) {
+      tables.add(typeName);
+    } else {
+      tables.add(typeName);
+    }
+  }
+  return tables;
+}
+
+function resolveTableFromNameAndType(
+  rawName: string,
+  namedTypeName: string | undefined,
+  knownTables: ReadonlySet<string>,
+): string | null {
+  if (namedTypeName) {
+    if (knownTables.has(namedTypeName)) return namedTypeName;
+    const strippedType = stripHasuraRootSuffix(namedTypeName);
+    if (knownTables.has(strippedType)) return strippedType;
+  }
+  const strippedField = stripHasuraRootSuffix(rawName);
+  if (knownTables.has(strippedField)) return strippedField;
+  return null;
+}
+
+/**
+ * Statically extracts sorted, deduplicated PostgreSQL table dependencies from a
+ * validated GraphQL operation document (expanding named fragments and traversing
+ * nested relationship selections as well as `_by_pk`/`_aggregate`/`_connection` roots).
+ */
+export function extractGraphqlOperationTables(
+  schema: GraphQLSchema,
+  document: DocumentNode,
+): readonly string[] {
+  const knownTables = collectKnownTableTypes(schema);
+  const fragments = new Map<string, FragmentDefinitionNode>();
+  for (const def of document.definitions) {
+    if (def.kind === Kind.FRAGMENT_DEFINITION) {
+      fragments.set(def.name.value, def);
+    }
+  }
+  const found = new Set<string>();
+  const queryType = schema.getQueryType() ?? undefined;
+  const mutationType = schema.getMutationType() ?? undefined;
+
+  const walk = (
+    parentType: GraphQLObjectType | undefined,
+    selectionSet: SelectionSetNode | undefined,
+    isRoot: boolean,
+    visitedFragments: Set<string>,
+  ): void => {
+    if (!selectionSet || !parentType) return;
+    const fields = parentType.getFields();
+    for (const sel of selectionSet.selections) {
+      if (sel.kind === Kind.FIELD) {
+        const fieldName = sel.name.value;
+        if (fieldName.startsWith("__")) continue;
+        const fieldDef = fields[fieldName];
+        if (!fieldDef) continue;
+        const namedType = getNamedType(fieldDef.type);
+        const typeName = isObjectType(namedType) ? namedType.name : undefined;
+        if (isRoot) {
+          const table = resolveTableFromNameAndType(fieldName, typeName, knownTables);
+          if (table) {
+            found.add(table);
+          } else {
+            const fallback = stripHasuraRootSuffix(fieldName);
+            if (fallback) found.add(fallback);
+          }
+        } else if (typeName) {
+          const table = resolveTableFromNameAndType(fieldName, typeName, knownTables);
+          if (table) found.add(table);
+        }
+        if (isObjectType(namedType) && sel.selectionSet) {
+          walk(namedType, sel.selectionSet, false, visitedFragments);
+        }
+      } else if (sel.kind === Kind.INLINE_FRAGMENT) {
+        const target = sel.typeCondition
+          ? schema.getType(sel.typeCondition.name.value)
+          : parentType;
+        if (isObjectType(target)) {
+          walk(target, sel.selectionSet, isRoot, visitedFragments);
+        }
+      } else if (sel.kind === Kind.FRAGMENT_SPREAD) {
+        const fragName = sel.name.value;
+        if (visitedFragments.has(fragName)) continue;
+        const frag = fragments.get(fragName);
+        if (!frag) continue;
+        visitedFragments.add(fragName);
+        const target = schema.getType(frag.typeCondition.name.value);
+        if (isObjectType(target)) {
+          walk(target, frag.selectionSet, isRoot, visitedFragments);
+        }
+      }
+    }
+  };
+
+  for (const def of document.definitions) {
+    if (def.kind !== Kind.OPERATION_DEFINITION) continue;
+    const rootType = def.operation === "mutation" ? mutationType : queryType;
+    if (rootType && def.operation !== "subscription") {
+      walk(rootType, def.selectionSet, true, new Set<string>());
+    }
+  }
+  return [...found].sort((a, b) => a.localeCompare(b));
 }
 
 /** Offline only: schema authority and role selection belong to the explicit snapshot workflow. */
@@ -181,6 +318,14 @@ export async function renderGraphql(options: CompileOptions): Promise<GraphqlArt
       pluginMap: { operations },
     });
     const separated = separateOperations(combined);
+    const operationTables = new Map<string, readonly string[]>();
+    for (const [name, document] of Object.entries(separated)) {
+      operationTables.set(name, extractGraphqlOperationTables(schema, document));
+    }
+    for (const entry of queryEntries) {
+      const tables = operationTables.get(entry.name);
+      if (tables) entry.tables = tables;
+    }
     const methods = Object.entries(separated).sort(([a], [b]) => a.localeCompare(b)).map(([name, document]) => {
       const operation = document.definitions.find((node) => node.kind === Kind.OPERATION_DEFINITION);
       if (!operation || operation.kind !== Kind.OPERATION_DEFINITION) throw new Error("Missing query operation");
@@ -193,6 +338,14 @@ export async function renderGraphql(options: CompileOptions): Promise<GraphqlArt
       }));
     }`;
     });
+    const tableMapEntries = [...operationTables.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, tables]) => `  ${JSON.stringify(name)}: ${JSON.stringify(tables)}`);
+    const tablesConst = `
+export const GRAPHQL_OPERATION_TABLES: Readonly<Record<string, readonly string[]>> = {
+${tableMapEntries.join(",\n")}
+};
+`;
     const facade = `
 export type Requester<C> = (
   query: string, variables?: unknown, options?: C, operation?: GraphqlOperationMetadata,
@@ -205,7 +358,7 @@ ${methods.join(",\n")}
 `;
     const validators = (await renderGraphqlValidators(generated, queryEntries.map((entry) => entry.name), operationKinds));
     result.files["graphql.ts"] = "// GENERATED BY @supacloud/compiler. DO NOT EDIT.\n"
-      + generated + validators + facade + GRAPHQL_CLIENT_SOURCE;
+      + generated + validators + tablesConst + facade + GRAPHQL_CLIENT_SOURCE;
     if (options.graphql.typedDocuments) {
       const typedDocuments = await import("@graphql-codegen/typed-document-node");
       result.files["graphql.documents.ts"] = "// GENERATED BY @supacloud/compiler. DO NOT EDIT.\n" + await codegen({
@@ -228,6 +381,7 @@ ${methods.join(",\n")}
         .map(([name, document]) => ({
           name,
           sha256: persistedOperationHash(document),
+          tables: operationTables.get(name) ?? [],
           query: print(document),
         })),
     }, null, 2) + "\n";

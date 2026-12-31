@@ -1,13 +1,22 @@
 /**
- * Explicit declarative bridge between Realtime postgres_changes CDC events
- * and `@supacloud/query` cache invalidation, plus optimistic mutation helpers
- * for Durable Command procedures.
+ * Explicit declarative bridge between Realtime row-free `table_invalidated`
+ * Broadcast ticks (emitted from native PostgreSQL `pgoutput` streaming) and
+ * `@supacloud/query` cache invalidation, plus pure cache row-patch and
+ * optimistic mutation helpers for Durable Command procedures.
  */
 import type { MutateProcedureAdapter, ProcedureMutateLike } from "./adapter.js";
 import { invalidateByTags } from "./invalidation.js";
 import type { QueryClientLike, QueryKey } from "./types.js";
 
 export type RealtimePostgresEvent = "INSERT" | "UPDATE" | "DELETE" | "*";
+
+export interface RealtimeTableInvalidationTick {
+  readonly schema: string;
+  readonly table: string;
+  readonly op: "INSERT" | "UPDATE" | "DELETE" | string;
+  readonly lsn?: string;
+  readonly commit_ts_ms?: number;
+}
 
 export interface RealtimeChangePayloadLike<
   TRecord extends Record<string, unknown> = Record<string, unknown>,
@@ -22,14 +31,9 @@ export interface RealtimeChangePayloadLike<
 
 export interface RealtimeChannelLike {
   on(
-    type: "postgres_changes",
-    filter: {
-      event: RealtimePostgresEvent;
-      schema: string;
-      table?: string;
-      filter?: string;
-    },
-    callback: (payload: RealtimeChangePayloadLike) => void,
+    type: "broadcast",
+    filter: { event: string },
+    callback: (envelope: unknown) => void,
   ): RealtimeChannelLike;
   subscribe(callback?: (status: string, err?: Error) => void): RealtimeChannelLike;
   unsubscribe(): Promise<unknown> | unknown;
@@ -52,13 +56,10 @@ export interface RealtimeTableInvalidationBinding {
   readonly schema?: string;
   readonly table: string;
   readonly event?: RealtimePostgresEvent;
-  readonly filter?: string;
-  /** Static query tags to invalidate whenever a matching CDC event arrives. */
+  /** Static query tags to invalidate whenever a matching invalidation tick arrives. */
   readonly tags?: readonly string[];
-  /** Optional record-scoped tag extractor (e.g. `orders:${payload.new.id}`). */
-  readonly resolveTags?: (payload: RealtimeChangePayloadLike) => readonly string[];
-  /** Fine-grained in-place row patch targets updated directly in QueryClient cache without refetching. */
-  readonly patchQueries?: readonly RealtimeQueryPatchTarget[];
+  /** Optional dynamic tag extractor scoped by the invalidation tick. */
+  readonly resolveTags?: (tick: RealtimeTableInvalidationTick) => readonly string[];
 }
 
 export interface BindRealtimeInvalidationOptions {
@@ -67,19 +68,70 @@ export interface BindRealtimeInvalidationOptions {
   readonly keyPrefix?: QueryKey;
   readonly bindings: readonly RealtimeTableInvalidationBinding[];
   readonly channelName?: string;
-  /** Debounce window in milliseconds to coalesce burst CDC notifications. Default: 25ms. */
+  /** Debounce window in milliseconds to coalesce burst invalidation ticks. Default: 25ms. */
   readonly debounceMs?: number;
-  readonly onInvalidated?: (tags: readonly string[]) => void;
+  readonly onInvalidated?: (
+    tags: readonly string[],
+    meta: { readonly lsn: string | null },
+  ) => void;
 }
 
 export interface RealtimeInvalidationBridge {
   unsubscribe(): Promise<void>;
   flush(): Promise<void>;
+  latestLsn(): string | null;
   stats(): {
     readonly eventsReceived: number;
     readonly invalidationsTriggered: number;
-    readonly patchesApplied: number;
+    readonly latestLsn: string | null;
     readonly pendingTags: readonly string[];
+  };
+}
+
+function parsePgLsn(raw: string): bigint | null {
+  const trimmed = raw.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) return null;
+  const hiHex = trimmed.slice(0, slash);
+  const loHex = trimmed.slice(slash + 1);
+  if (!/^[0-9a-fA-F]{1,8}$/.test(hiHex) || !/^[0-9a-fA-F]{1,8}$/.test(loHex)) {
+    return null;
+  }
+  return (BigInt("0x" + hiHex) << 32n) | BigInt("0x" + loHex);
+}
+
+/** Compares two PostgreSQL WAL LSN strings (`HI/LO` hex). Returns 0 if either is invalid. */
+export function comparePgLsn(a: string, b: string): number {
+  const pa = parsePgLsn(a);
+  const pb = parsePgLsn(b);
+  if (pa === null || pb === null) return 0;
+  return pa < pb ? -1 : pa > pb ? 1 : 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseInvalidationTick(raw: unknown): RealtimeTableInvalidationTick | null {
+  if (!isRecord(raw)) return null;
+  const candidate = isRecord(raw.payload) ? raw.payload : raw;
+  const schema = candidate.schema;
+  const table = candidate.table;
+  const op = candidate.op;
+  if (typeof schema !== "string" || !schema || typeof table !== "string" || !table) {
+    return null;
+  }
+  if (typeof op !== "string" || !op) return null;
+  const lsn = typeof candidate.lsn === "string" && candidate.lsn.trim() ? candidate.lsn.trim() : undefined;
+  const commitTsMs = typeof candidate.commit_ts_ms === "number" && Number.isFinite(candidate.commit_ts_ms)
+    ? candidate.commit_ts_ms
+    : undefined;
+  return {
+    schema,
+    table,
+    op: op.toUpperCase(),
+    ...(lsn !== undefined ? { lsn } : {}),
+    ...(commitTsMs !== undefined ? { commit_ts_ms: commitTsMs } : {}),
   };
 }
 
@@ -88,9 +140,9 @@ function resolvePrimaryKeyValue(row: Record<string, unknown> | undefined, pk: st
 }
 
 /**
- * Applies a single PostgreSQL Realtime CDC event directly into an existing
- * TanStack Query cache entry (`collection` array or `single` record) to prevent
- * full-query refetch storms on high-frequency updates. Returns `true` when applied.
+ * Pure cache helper that applies a row-level delta (for example from a Shape
+ * stream or Command response) directly into an existing TanStack Query cache
+ * entry (`collection` array or `single` record). Returns `true` when applied.
  */
 export function applyRealtimeRowPatch(
   queryClient: QueryClientLike,
@@ -171,8 +223,9 @@ export function applyRealtimeRowPatch(
 }
 
 /**
- * Subscribes a declared list of `(table, event, filter) -> tags` bindings onto
- * a Realtime channel and invalidates matching `@supacloud/query` entries.
+ * Subscribes a declared list of `(schema, table, op) -> tags` bindings onto
+ * a single `table_invalidated` Broadcast channel, invalidates matching
+ * `@supacloud/query` entries, and tracks the highest causal WAL LSN.
  */
 export function bindRealtimeInvalidation(
   options: BindRealtimeInvalidationOptions,
@@ -187,13 +240,20 @@ export function bindRealtimeInvalidation(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let eventsReceived = 0;
   let invalidationsTriggered = 0;
-  let patchesApplied = 0;
+  let highestLsn: string | null = null;
   let closed = false;
 
   function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
     if (handle !== null && typeof handle === "object" && "unref" in handle) {
       const fn = (handle as { unref?: () => void }).unref;
       if (typeof fn === "function") fn.call(handle);
+    }
+  }
+
+  function advanceLsn(lsn: string | undefined): void {
+    if (!lsn || parsePgLsn(lsn) === null) return;
+    if (highestLsn === null || comparePgLsn(lsn, highestLsn) > 0) {
+      highestLsn = lsn;
     }
   }
 
@@ -207,7 +267,7 @@ export function bindRealtimeInvalidation(
     pendingTags.clear();
     invalidationsTriggered += 1;
     await invalidateByTags(options.queryClient, tags, options.keyPrefix);
-    options.onInvalidated?.(tags);
+    options.onInvalidated?.(tags, { lsn: highestLsn });
   }
 
   function enqueueTags(tags: readonly string[]): void {
@@ -227,37 +287,27 @@ export function bindRealtimeInvalidation(
     unrefTimer(timer);
   }
 
-  for (const binding of options.bindings) {
-    channel.on(
-      "postgres_changes",
-      {
-        event: binding.event ?? "*",
-        schema: binding.schema ?? "public",
-        table: binding.table,
-        ...(binding.filter !== undefined ? { filter: binding.filter } : {}),
-      },
-      (payload) => {
-        if (closed) return;
-        eventsReceived += 1;
-        let patchedAllTargets = Boolean(binding.patchQueries && binding.patchQueries.length > 0);
-        if (binding.patchQueries && binding.patchQueries.length > 0) {
-          for (const target of binding.patchQueries) {
-            const patched = applyRealtimeRowPatch(options.queryClient, target, payload);
-            if (patched) {
-              patchesApplied += 1;
-            } else if (target.fallbackToInvalidate !== false) {
-              patchedAllTargets = false;
-            }
-          }
-        }
-        const dynamicTags = binding.resolveTags ? binding.resolveTags(payload) : [];
-        const declaredTags = [...(binding.tags ?? []), ...dynamicTags];
-        if (!patchedAllTargets) {
-          enqueueTags(declaredTags);
-        }
-      },
-    );
-  }
+  channel.on("broadcast", { event: "table_invalidated" }, (raw) => {
+    if (closed) return;
+    const tick = parseInvalidationTick(raw);
+    if (!tick) return;
+    advanceLsn(tick.lsn);
+    const matchedTags: string[] = [];
+    let matchedAny = false;
+    for (const binding of options.bindings) {
+      const expectedSchema = binding.schema ?? "public";
+      const expectedEvent = binding.event ?? "*";
+      if (expectedSchema !== "*" && expectedSchema !== tick.schema) continue;
+      if (binding.table !== "*" && binding.table !== tick.table) continue;
+      if (expectedEvent !== "*" && expectedEvent !== tick.op) continue;
+      matchedAny = true;
+      if (binding.tags) matchedTags.push(...binding.tags);
+      if (binding.resolveTags) matchedTags.push(...binding.resolveTags(tick));
+    }
+    if (!matchedAny) return;
+    eventsReceived += 1;
+    enqueueTags(matchedTags);
+  });
 
   channel.subscribe();
 
@@ -272,11 +322,14 @@ export function bindRealtimeInvalidation(
       await channel.unsubscribe();
     },
     flush,
+    latestLsn() {
+      return highestLsn;
+    },
     stats() {
       return {
         eventsReceived,
         invalidationsTriggered,
-        patchesApplied,
+        latestLsn: highestLsn,
         pendingTags: [...pendingTags],
       };
     },

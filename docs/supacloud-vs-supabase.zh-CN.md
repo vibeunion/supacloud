@@ -27,7 +27,7 @@ SupaCloud 对标准 `@supabase/supabase-js` 核心工作流保持实测兼容：
 - **只读 GraphQL**：通过 Postrust GraphQL 暴露强类型只读查询面（`GRAPHQL_SURFACE_POLICY`）；写变更统一走 Postrust REST、受治理 RPC 或持久化 `@Command` 接口。
 - **身份认证（Auth）**：GoTrue `v2.200.0` 支持 Local 独立认证模式与 SupAuth 非对称 JWKS 共享认证模式，并扩展项目级 OAuth 2.1 / OIDC 服务端及国内 OAuth/短信能力。
 - **对象存储（Storage）**：兼容 Supabase 存储桶与对象接口、一次性原子签名上传、TUS 断点续传、向量桶以及项目级独立外部 S3 绑定（严格失败关闭，绝不静默回退全局存储）。
-- **实时订阅（Realtime）**：默认运行纯 Rust `supacloud-realtime-gateway`（`:4000`，锁定 `v2.150.0` 租户 Schema 契约，支持逻辑复制 CDC、私有频道 RLS、广播与在线状态），并保留 `SUPACLOUD_REALTIME_ENGINE=container` 作为显式 Elixir 容器回退通道。
+- **实时订阅（Realtime）**：纯 Rust `supacloud-realtime-gateway`（`:4000`，基于内置 PostgreSQL `pgoutput` `CopyBoth` 流式逻辑复制、零 `wal2json` 依赖，提供无行级数据的 `table_invalidated` 失效广播 + `x-supacloud-min-lsn` 因果回源、Local-First Shapes、`yrs` CRDT、私有频道 RLS、广播与在线状态；`SUPACLOUD_REALTIME_ENGINE=container` Elixir 回退与 `postgres_changes` 已退役）。
 - **边缘云函数（Edge Functions）**：基于 Bun Worker 线程池（`@supacloud/edge-runtime`）与 `/proc/self/fd` inode 摘要绑定激活，支持 Web 标准 `fetch` 入口、`@supacloud/host` 原生 `Bun.serve` 应用及 `globalThis.Deno` 兼容垫片。
 
 SupaCloud **明确不承诺**复刻 Supabase Cloud 专有商业云特性，包括托管计费与组织市场、跨洲多区域托管只读副本、Logflare/BigQuery 云端分析流水线或 S3 Iceberg 分析桶。

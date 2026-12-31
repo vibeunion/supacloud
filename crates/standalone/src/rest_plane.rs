@@ -908,6 +908,22 @@ async fn proxy_to_postrust(
     };
 
     if is_graphql {
+        let upgrade_hdr = parts
+            .headers
+            .get(axum::http::header::UPGRADE)
+            .and_then(|v| v.to_str().ok());
+        if supacloud_dataplane_core::postrust_guard::is_websocket_upgrade_header(upgrade_hdr) {
+            return with_cors(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "code": "GRAPHQL_SUBSCRIPTION_USE_REALTIME",
+                        "error": "GraphQL WebSocket subscriptions are disabled; use /realtime/v1/websocket or /realtime/v1/shapes"
+                    })),
+                )
+                    .into_response(),
+            );
+        }
         if let Err(resp) =
             govern_graphql_http(&parts.method, &parts.headers, parts.uri.query(), &bytes)
         {

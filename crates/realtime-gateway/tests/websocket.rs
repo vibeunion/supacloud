@@ -428,14 +428,29 @@ fn postgres_changes_without_a_stored_subscription_is_refused() {
         .expect("the join should be answered");
     assert_eq!(
         reply[4]["status"], "error",
-        "a postgres_changes join without a stored subscription must be refused: {reply}"
+        "a postgres_changes join must be refused after retirement: {reply}"
     );
     let reason = reply[4]["response"]["reason"]
         .as_str()
         .unwrap_or_else(|| panic!("the refusal should carry a reason: {reply}"));
     assert!(
-        reason.contains("postgres_changes subscription was not stored"),
+        reason.contains("postgres_changes has been retired"),
         "unexpected refusal reason: {reason}"
+    );
+
+    socket.send_text(
+        r#"[null,"2","realtime:invalidation:public:todos","phx_join",{"config":{"postgres_changes":[]}}]"#,
+    );
+    let inv_reply = socket
+        .read_frame(|frame| frame[3] == "phx_reply" && frame[1] == "2")
+        .expect("the invalidation join should be answered");
+    assert_eq!(
+        inv_reply[4]["status"], "ok",
+        "joining invalidation topic with empty postgres_changes should succeed: {inv_reply}"
+    );
+    assert_eq!(
+        inv_reply[4]["response"]["postgres_changes"],
+        serde_json::json!([])
     );
 }
 

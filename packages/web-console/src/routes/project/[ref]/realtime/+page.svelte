@@ -16,20 +16,20 @@
     channel: string;
     event: string;
     payload: string;
-    type: "broadcast" | "presence" | "postgres_changes" | "system";
+    type: "broadcast" | "presence" | "invalidation" | "system";
   }
 
   type DatabaseTable = { table_name: string };
 
   let messages = $state<RealtimeMessage[]>([]);
   let isConnected = $state(false);
-  let channelName = $state("*");
+  let channelName = $state("supacloud-query-invalidation");
   let filterEvent = $state("");
   let ws: WebSocket | null = null;
   let msgId = 0;
 
   // Subscription mode
-  let subMode = $state<"all" | "broadcast" | "postgres_changes" | "presence">("all");
+  let subMode = $state<"all" | "broadcast" | "invalidation" | "presence">("all");
   let pgTable = $state("*");
   let pgEvent = $state<"*" | "INSERT" | "UPDATE" | "DELETE">("*");
   let broadcastEvent = $state("test");
@@ -98,16 +98,15 @@
         isConnected = true;
         addSystemMessage($t("Realtime.connected"));
 
-        // Join channel based on mode
-        const joinPayload: Record<string, unknown> = {};
-        if (subMode === "postgres_changes" || subMode === "all") {
-          joinPayload.config = {
-            postgres_changes: [{ event: pgEvent, schema: "public", table: pgTable === "*" ? undefined : pgTable }]
-          };
-        }
+        const targetTopic = subMode === "invalidation"
+          ? (pgTable && pgTable !== "*" ? `realtime:invalidation:public:${pgTable}` : "realtime:supacloud-query-invalidation")
+          : `realtime:${channelName}`;
+        const joinPayload: Record<string, unknown> = {
+          config: { broadcast: { self: true } },
+        };
 
         ws?.send(JSON.stringify({
-          topic: `realtime:${channelName}`,
+          topic: targetTopic,
           event: "phx_join",
           payload: joinPayload,
           ref: String(++msgId)
@@ -170,9 +169,10 @@
   function inferType(data: unknown): RealtimeMessage["type"] {
     const d = data as Record<string, unknown>;
     if (d.event === "phx_reply" || d.event === "phx_close" || d.event === "heartbeat") return "system";
-    if (d.event === "broadcast") return "broadcast";
+    if (d.event === "broadcast") {
+      return (d.payload as Record<string, unknown>)?.event === "table_invalidated" ? "invalidation" : "broadcast";
+    }
     if (d.event === "presence_diff" || d.event === "presence_state") return "presence";
-    if ((d.payload as Record<string, unknown>)?.type === "INSERT" || (d.payload as Record<string, unknown>)?.type === "UPDATE" || (d.payload as Record<string, unknown>)?.type === "DELETE") return "postgres_changes";
     return "system";
   }
 
@@ -197,14 +197,14 @@
   function getTypeColor(type: string): string {
     if (type === "broadcast") return "text-blue-600 bg-blue-500/10";
     if (type === "presence") return "text-violet-600 bg-violet-500/10";
-    if (type === "postgres_changes") return "text-green-600 bg-green-500/10";
+    if (type === "invalidation") return "text-green-600 bg-green-500/10";
     return "text-muted-foreground bg-muted/30";
   }
 
   function getTypeIcon(type: string) {
     if (type === "broadcast") return Megaphone;
     if (type === "presence") return Users;
-    if (type === "postgres_changes") return Database;
+    if (type === "invalidation") return Database;
     return Radio;
   }
 
@@ -212,7 +212,7 @@
     const labels: Record<RealtimeMessage["type"], string> = {
       broadcast: "Realtime.type_broadcast",
       presence: "Realtime.type_presence",
-      postgres_changes: "Realtime.type_postgres_changes",
+      invalidation: "Realtime.type_invalidation",
       system: "Realtime.type_system",
     };
     return $t(labels[type]);
@@ -250,14 +250,14 @@
           onchange={(next) => { subMode = next as typeof subMode; }}
           options={[
             { value: "all", label: $t("Realtime.mode_all") },
-            { value: "postgres_changes", label: $t("Realtime.mode_postgres_changes") },
+            { value: "invalidation", label: $t("Realtime.mode_invalidation") },
             { value: "broadcast", label: $t("Realtime.mode_broadcast") },
             { value: "presence", label: $t("Realtime.mode_presence") },
           ]}
           class="mt-1 w-full text-xs"
         />
       </div>
-      {#if subMode === "postgres_changes" || subMode === "all"}
+      {#if subMode === "invalidation" || subMode === "all"}
         <div>
           <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Realtime.listen_table")}</span>
           <input type="text" bind:value={pgTable} list="realtime-table-options" placeholder={$t("Realtime.all_tables_placeholder")}
