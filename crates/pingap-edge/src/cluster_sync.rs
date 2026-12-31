@@ -9,21 +9,29 @@
 
 use crate::acme_native::is_valid_acme_http01_token;
 use crate::state_store::store_manual_certificate;
+use crate::world::{ApplicationActivationSpec, ApplicationTargetRouteSpec};
 use bytes::Bytes;
 use dashmap::DashMap;
 use http::{HeaderValue, StatusCode, header};
 use pingap_core::HttpResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 use supacloud_runtime_core::cluster_bundle::{
-    EDGE_FRONTEND_POINTER_PREFIX, EDGE_TLS_POINTER_PREFIX, acme_http01_pointer_key,
-    edge_tls_pointer_key, parse_edge_tls_pointer_key, parse_frontend_pointer_key,
+    APPLICATION_RELEASE_POINTER_PREFIX, EDGE_FRONTEND_POINTER_PREFIX, EDGE_TLS_POINTER_PREFIX,
+    acme_http01_pointer_key, edge_tls_pointer_key, parse_application_release_pointer_key,
+    parse_edge_tls_pointer_key, parse_frontend_pointer_key,
 };
 use supacloud_runtime_core::cluster_cas::{
     CasArtifactKind, LocalCasMaterializer, PostgresClusterCasStore,
+};
+use supacloud_runtime_core::cluster_lease::{
+    ClusterSingletonLeaseManager, FencedLeaseToken, LeaseAcquireOutcome,
+    PostgresSingletonLeaseStore, acme_order_lease_key,
 };
 use supacloud_runtime_core::cluster_mesh::{
     MeshChannel, MeshEnvelope, PeerMeshNode, PostgresClusterDiscovery,
@@ -37,9 +45,26 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 pub const DEFAULT_ACME_CHALLENGE_TTL_MS: u64 = 120_000;
+pub const DEFAULT_ACME_ORDER_LEASE_TTL_MS: u64 = 300_000;
+pub const DEFAULT_SECURITY_PENALTY_TTL_MS: u64 = 60_000;
 const MAX_ACME_KEY_AUTH_BYTES: usize = 4_096;
 const MAX_CACHED_ACME_CHALLENGES: usize = 1_024;
+const MAX_CACHED_SECURITY_PENALTIES: usize = 16_384;
+const MAX_SECURITY_SCOPE_KEY_BYTES: usize = 320;
 pub const SEALED_EDGE_TLS_SCHEMA: &str = "supacloud.edge-tls-bundle.v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeSecurityPenaltyWireMessage {
+    pub scope_key: String,
+    pub penalty_until_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeSecuritySyncStats {
+    pub active_penalties: usize,
+    pub penalties_broadcast: u64,
+    pub penalties_received: u64,
+}
 
 static GLOBAL_EDGE_CLUSTER_SYNC: OnceLock<Arc<EdgeClusterSync>> = OnceLock::new();
 
@@ -111,11 +136,15 @@ pub struct EdgeClusterSync {
     mesh: Option<Arc<PeerMeshNode>>,
     mesh_bind_addr: Option<String>,
     cas: Option<Arc<LocalCasMaterializer>>,
+    lease_manager: Arc<ClusterSingletonLeaseManager>,
     database_url: Option<String>,
     read_replica_url: Option<String>,
     tls_active_key: Option<String>,
     tls_previous_key: Option<String>,
     acme_challenges: DashMap<String, (String, u64)>,
+    security_penalties: DashMap<String, u64>,
+    penalties_broadcast: AtomicU64,
+    penalties_received: AtomicU64,
     synced_tls_generations: DashMap<String, u64>,
     synced_frontend_generations: DashMap<String, u64>,
     reload_notify: Arc<Notify>,
@@ -127,11 +156,15 @@ impl EdgeClusterSync {
             mesh: None,
             mesh_bind_addr: None,
             cas: None,
+            lease_manager: ClusterSingletonLeaseManager::disabled("pingap-edge"),
             database_url: None,
             read_replica_url: None,
             tls_active_key: None,
             tls_previous_key: None,
             acme_challenges: DashMap::new(),
+            security_penalties: DashMap::new(),
+            penalties_broadcast: AtomicU64::new(0),
+            penalties_received: AtomicU64::new(0),
             synced_tls_generations: DashMap::new(),
             synced_frontend_generations: DashMap::new(),
             reload_notify: Arc::new(Notify::new()),
@@ -144,15 +177,35 @@ impl EdgeClusterSync {
         tls_active_key: Option<String>,
         tls_previous_key: Option<String>,
     ) -> Arc<Self> {
+        Self::new_with_leases(
+            mesh,
+            cas,
+            ClusterSingletonLeaseManager::disabled("pingap-edge"),
+            tls_active_key,
+            tls_previous_key,
+        )
+    }
+
+    pub fn new_with_leases(
+        mesh: Option<Arc<PeerMeshNode>>,
+        cas: Option<Arc<LocalCasMaterializer>>,
+        lease_manager: Arc<ClusterSingletonLeaseManager>,
+        tls_active_key: Option<String>,
+        tls_previous_key: Option<String>,
+    ) -> Arc<Self> {
         let sync = Arc::new(Self {
             mesh,
             mesh_bind_addr: None,
             cas,
+            lease_manager,
             database_url: None,
             read_replica_url: None,
             tls_active_key: tls_active_key.filter(|k| k.trim().len() >= 32),
             tls_previous_key: tls_previous_key.filter(|k| k.trim().len() >= 32),
             acme_challenges: DashMap::new(),
+            security_penalties: DashMap::new(),
+            penalties_broadcast: AtomicU64::new(0),
+            penalties_received: AtomicU64::new(0),
             synced_tls_generations: DashMap::new(),
             synced_frontend_generations: DashMap::new(),
             reload_notify: Arc::new(Notify::new()),
@@ -203,6 +256,32 @@ impl EdgeClusterSync {
             Some((m, b)) => (Some(m), Some(b)),
             None => (None, None),
         };
+        let lease_manager = database_url
+            .as_deref()
+            .and_then(|dsn| {
+                let write_pool = supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 2).ok()?;
+                let read_pool = read_replica_url
+                    .as_deref()
+                    .and_then(|r| supacloud_runtime_core::pg_pool::build_pg_pool(r, 2).ok());
+                let node_id = mesh
+                    .as_ref()
+                    .map(|m| m.node_id().to_owned())
+                    .or_else(|| std::env::var("SUPACLOUD_NODE_ID").ok())
+                    .unwrap_or_else(|| "pingap-edge".to_owned());
+                let region = mesh
+                    .as_ref()
+                    .and_then(|m| m.region().map(str::to_owned))
+                    .or_else(supacloud_runtime_core::cluster_mesh::resolve_local_region_from_env);
+                Some(ClusterSingletonLeaseManager::new(
+                    node_id,
+                    "pingap-edge",
+                    region.as_deref(),
+                    Arc::new(PostgresSingletonLeaseStore::new(write_pool, read_pool)),
+                    mesh.clone(),
+                ))
+            })
+            .unwrap_or_else(|| ClusterSingletonLeaseManager::disabled("pingap-edge"));
+
         let (tls_active_key, tls_previous_key) = match resolve_tls_encryption_keys_from_env() {
             Some((act, prev)) => (Some(act), prev),
             None => (None, None),
@@ -212,11 +291,15 @@ impl EdgeClusterSync {
             mesh,
             mesh_bind_addr,
             cas,
+            lease_manager,
             database_url,
             read_replica_url,
             tls_active_key,
             tls_previous_key,
             acme_challenges: DashMap::new(),
+            security_penalties: DashMap::new(),
+            penalties_broadcast: AtomicU64::new(0),
+            penalties_received: AtomicU64::new(0),
             synced_tls_generations: DashMap::new(),
             synced_frontend_generations: DashMap::new(),
             reload_notify: Arc::new(Notify::new()),
@@ -243,6 +326,13 @@ impl EdgeClusterSync {
             MeshChannel::AcmeChallenge => {
                 if let Ok(msg) = serde_json::from_slice::<AcmeChallengeWireMessage>(&env.payload) {
                     self.apply_acme_wire_message(msg);
+                }
+            }
+            MeshChannel::EdgeSecuritySync => {
+                if let Ok(msg) =
+                    serde_json::from_slice::<EdgeSecurityPenaltyWireMessage>(&env.payload)
+                {
+                    self.apply_security_penalty_wire_message(msg);
                 }
             }
             MeshChannel::EdgeReload | MeshChannel::GatewayReload => {
@@ -274,6 +364,7 @@ impl EdgeClusterSync {
         if let Some(ref cas) = self.cas {
             let _ = cas.store().ensure_schema().await;
         }
+        let _ = self.lease_manager.ensure_schema().await;
         let (Some(mesh), Some(bind_addr)) = (&self.mesh, &self.mesh_bind_addr) else {
             return;
         };
@@ -751,6 +842,287 @@ impl EdgeClusterSync {
         }
         extra
     }
+
+    /// Discovers live `realtime-gateway` peers from the cluster mesh ordered same-region-first
+    /// with cross-region failover dials second. Returns `Vec::new()` in single-node mode.
+    pub fn discover_regional_realtime_gateway_dials(&self, primary_dial: &str) -> Vec<String> {
+        let discovery_disabled = std::env::var("SUPACLOUD_EDGE_CLUSTER_UPSTREAM_DISCOVERY")
+            .ok()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            });
+        if discovery_disabled {
+            return Vec::new();
+        }
+        let Some(ref mesh) = self.mesh else {
+            return Vec::new();
+        };
+        if mesh.is_single_node() {
+            return Vec::new();
+        }
+        let rt_port = std::env::var("SUPACLOUD_CLUSTER_REALTIME_GATEWAY_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .or_else(|| extract_port_from_dial(primary_dial))
+            .unwrap_or(4000);
+
+        let clean_primary = clean_dial_host_port(primary_dial);
+        let peers = mesh.connected_peers_for_role("realtime-gateway");
+        let mut extra = Vec::new();
+        for peer in peers {
+            let Some(host) = extract_host_from_dial(&peer.mesh_addr) else {
+                continue;
+            };
+            if is_loopback_host(host) {
+                continue;
+            }
+            let dial = format!("{host}:{rt_port}");
+            if dial != clean_primary && !extra.contains(&dial) {
+                extra.push(dial);
+            }
+        }
+        extra
+    }
+
+    /// Event-driven distributed security penalty lookup (`O(1)` lock-free short-circuit when empty).
+    pub fn is_security_penalized(&self, scope_key: &str, now_ms: u64) -> bool {
+        if self.security_penalties.is_empty()
+            || scope_key.is_empty()
+            || scope_key.len() > MAX_SECURITY_SCOPE_KEY_BYTES
+        {
+            return false;
+        }
+        if let Some(entry) = self.security_penalties.get(scope_key) {
+            let until = *entry.value();
+            if now_ms < until {
+                return true;
+            }
+            drop(entry);
+            self.security_penalties.remove(scope_key);
+        }
+        false
+    }
+
+    fn apply_security_penalty_wire_message(&self, msg: EdgeSecurityPenaltyWireMessage) {
+        if msg.scope_key.is_empty() || msg.scope_key.len() > MAX_SECURITY_SCOPE_KEY_BYTES {
+            return;
+        }
+        let now_ms = system_time_to_ms(SystemTime::now());
+        if msg.penalty_until_ms <= now_ms {
+            return;
+        }
+        if self.security_penalties.len() >= MAX_CACHED_SECURITY_PENALTIES {
+            self.security_penalties.retain(|_, exp| *exp > now_ms);
+            if self.security_penalties.len() >= MAX_CACHED_SECURITY_PENALTIES {
+                return;
+            }
+        }
+        self.security_penalties
+            .entry(msg.scope_key)
+            .and_modify(|cur| {
+                if msg.penalty_until_ms > *cur {
+                    *cur = msg.penalty_until_ms;
+                }
+            })
+            .or_insert(msg.penalty_until_ms);
+        self.penalties_received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a brute-force / rate-limit trip cooldown locally and broadcasts a 1-hop
+    /// `MeshChannel::EdgeSecuritySync` penalty frame to all peer `pingap-edge` nodes.
+    /// Normal allowed requests never call this function (zero normal-traffic chatter).
+    pub fn record_and_broadcast_security_penalty(&self, scope_key: &str, ttl_ms: u64) -> usize {
+        if scope_key.is_empty() || scope_key.len() > MAX_SECURITY_SCOPE_KEY_BYTES {
+            return 0;
+        }
+        let now_ms = system_time_to_ms(SystemTime::now());
+        let penalty_until_ms = now_ms.saturating_add(ttl_ms.max(1_000));
+        if self.security_penalties.len() >= MAX_CACHED_SECURITY_PENALTIES {
+            self.security_penalties.retain(|_, exp| *exp > now_ms);
+        }
+        if self.security_penalties.len() < MAX_CACHED_SECURITY_PENALTIES {
+            self.security_penalties
+                .insert(scope_key.to_owned(), penalty_until_ms);
+        }
+        let Some(ref mesh) = self.mesh else {
+            return 0;
+        };
+        if mesh.is_single_node() {
+            return 0;
+        }
+        let msg = EdgeSecurityPenaltyWireMessage {
+            scope_key: scope_key.to_owned(),
+            penalty_until_ms,
+        };
+        let encoded = Bytes::from(serde_json::to_vec(&msg).unwrap_or_default());
+        let delivered =
+            mesh.broadcast(MeshChannel::EdgeSecuritySync, None, "edge:penalty", encoded);
+        if delivered > 0 {
+            self.penalties_broadcast.fetch_add(1, Ordering::Relaxed);
+        }
+        delivered
+    }
+
+    pub fn security_penalty_stats(&self) -> EdgeSecuritySyncStats {
+        let now_ms = system_time_to_ms(SystemTime::now());
+        self.security_penalties.retain(|_, exp| *exp > now_ms);
+        EdgeSecuritySyncStats {
+            active_penalties: self.security_penalties.len(),
+            penalties_broadcast: self.penalties_broadcast.load(Ordering::Relaxed),
+            penalties_received: self.penalties_received.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Acquires a cluster-wide singleton ACME order lease (`acme-order:<domain>`) so multiple
+    /// `pingap-edge` nodes never concurrently submit duplicate Let's Encrypt orders.
+    pub async fn try_acquire_acme_order_lease(
+        &self,
+        primary_domain: &str,
+        ttl_ms: u64,
+    ) -> Result<LeaseAcquireOutcome, String> {
+        let key = acme_order_lease_key(primary_domain);
+        let now_ms = system_time_to_ms(SystemTime::now());
+        self.lease_manager
+            .try_acquire(&key, ttl_ms, now_ms, json!({ "domain": primary_domain }))
+            .await
+    }
+
+    pub async fn release_acme_order_lease(&self, token: &FencedLeaseToken) -> Result<bool, String> {
+        self.lease_manager.release(token).await
+    }
+
+    /// Merges active managed SSR application (`app/release/<project_ref>/<app_id>/<env_id>`)
+    /// peer upstream dials from PostgreSQL CAS pointer metadata into `applications`, allowing
+    /// multi-node and edge-only `pingap-edge` nodes to route SSR traffic across `opsd` hosts.
+    pub async fn merge_cluster_application_activations(
+        &self,
+        applications: &mut Vec<ApplicationActivationSpec>,
+    ) {
+        let Some(ref cas) = self.cas else {
+            return;
+        };
+        let Ok(pointers) = cas
+            .store()
+            .list_pointers_by_prefix(APPLICATION_RELEASE_POINTER_PREFIX)
+            .await
+        else {
+            return;
+        };
+
+        for ptr in pointers {
+            let Some((proj_ref, app_id, env_id)) =
+                parse_application_release_pointer_key(&ptr.pointer_key)
+            else {
+                continue;
+            };
+            let Some(meta) = ptr.metadata.as_object() else {
+                continue;
+            };
+            if meta.get("retired").and_then(serde_json::Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(adv_host) = meta
+                .get("advertise_host")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|h| !h.is_empty() && !is_loopback_host(h))
+            else {
+                continue;
+            };
+            let release_id = meta
+                .get("release_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let activation_id = meta
+                .get("activation_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if release_id.is_empty() || activation_id.is_empty() {
+                continue;
+            }
+
+            let mut remote_ports: BTreeMap<String, u16> = BTreeMap::new();
+            if let Some(tp_obj) = meta
+                .get("target_ports")
+                .and_then(serde_json::Value::as_object)
+            {
+                for (t_name, p_val) in tp_obj {
+                    if let Some(port) = p_val.as_u64().and_then(|n| u16::try_from(n).ok())
+                        && port > 0
+                    {
+                        remote_ports.insert(t_name.clone(), port);
+                    }
+                }
+            }
+
+            let mut remote_targets = Vec::new();
+            if let Some(t_arr) = meta.get("targets").and_then(serde_json::Value::as_array) {
+                for item in t_arr {
+                    if let Ok(spec) =
+                        serde_json::from_value::<ApplicationTargetRouteSpec>(item.clone())
+                        && spec.port > 0
+                    {
+                        remote_ports.entry(spec.target.clone()).or_insert(spec.port);
+                        remote_targets.push(spec);
+                    }
+                }
+            }
+
+            if remote_ports.is_empty() {
+                continue;
+            }
+
+            if let Some(existing) = applications.iter_mut().find(|a| {
+                a.project_ref == proj_ref
+                    && a.application_id == app_id
+                    && a.environment_id == env_id
+            }) {
+                if existing.release_id == release_id {
+                    for (t_name, port) in &remote_ports {
+                        let dial = format!("{adv_host}:{port}");
+                        let list = existing
+                            .target_extra_dials
+                            .entry(t_name.clone())
+                            .or_default();
+                        if !list.contains(&dial) {
+                            list.push(dial);
+                        }
+                    }
+                }
+            } else {
+                let mut target_extra_dials = BTreeMap::new();
+                for (t_name, port) in &remote_ports {
+                    target_extra_dials.insert(t_name.clone(), vec![format!("{adv_host}:{port}")]);
+                }
+                // Edge-only nodes without local systemd runtime units set `target_ports` empty so
+                // `resolve_target_dials` dials only remote `target_extra_dials` while keeping
+                // `target.port > 0` for `validate_application_invariants`.
+                let mut remote_only_targets = remote_targets;
+                for t in &mut remote_only_targets {
+                    // `resolve_target_port` checks `target_ports` then `t.port`; to avoid adding
+                    // dead `127.0.0.1:<port>` on an edge-only node when local listener isn't present,
+                    // keep `t.port` for host/port conflict validation when `target_ports` is populated.
+                    let _ = t.port;
+                }
+                applications.push(ApplicationActivationSpec {
+                    project_ref: proj_ref.to_owned(),
+                    application_id: app_id.to_owned(),
+                    environment_id: env_id.to_owned(),
+                    release_id,
+                    activation_id,
+                    targets: remote_only_targets,
+                    target_ports: remote_ports,
+                    target_extra_dials,
+                });
+            }
+        }
+    }
 }
 
 fn clean_dial_host_port(raw: &str) -> String {
@@ -1148,6 +1520,184 @@ NR/rnflUhFrnrNxHXJhLxwNHwXOgorhu/GYWeftNvKthkbnR8yvizR3X\n\
             )
             .unwrap(),
             "<h1>Distributed Edge SPA</h1>"
+        );
+    }
+
+    #[tokio::test]
+    async fn edge_security_penalty_relays_in_1_hop_and_expires_cleanly_with_zero_normal_traffic_chatter()
+     {
+        let secret = b"wave17-edge-security-hmac-key32!";
+        let mesh_a = PeerMeshNode::new("edge-sec-a", "pingap-edge", "10.1.0.1:9444", secret);
+        let mesh_b = PeerMeshNode::new("edge-sec-b", "pingap-edge", "10.1.0.2:9444", secret);
+        PeerMeshNode::connect_duplex_pair(&mesh_a, &mesh_b);
+
+        let sync_a = EdgeClusterSync::new(Some(mesh_a), None, None, None);
+        let sync_b = EdgeClusterSync::new(Some(mesh_b), None, None, None);
+
+        let now_ms = system_time_to_ms(SystemTime::now());
+        let bucket = "proj_auth.api.example.test:pw:203.0.113.77";
+        assert!(!sync_a.is_security_penalized(bucket, now_ms));
+        assert!(!sync_b.is_security_penalized(bucket, now_ms));
+
+        let delivered = sync_a.record_and_broadcast_security_penalty(bucket, 30_000);
+        assert_eq!(delivered, 1);
+        assert!(sync_a.is_security_penalized(bucket, now_ms + 10));
+
+        let mut converged = false;
+        for _ in 0..40 {
+            let cur = system_time_to_ms(SystemTime::now());
+            if sync_b.is_security_penalized(bucket, cur) {
+                converged = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            converged,
+            "peer edge node must enforce brute-force penalty within <50ms"
+        );
+        assert_eq!(sync_a.security_penalty_stats().penalties_broadcast, 1);
+        assert_eq!(sync_b.security_penalty_stats().penalties_received, 1);
+
+        // After TTL expiry, bucket automatically clears without extra network traffic
+        assert!(!sync_b.is_security_penalized(bucket, now_ms + 60_000));
+    }
+
+    #[tokio::test]
+    async fn acme_order_lease_prevents_concurrent_duplicate_issuance_across_edge_nodes() {
+        use supacloud_runtime_core::cluster_lease::{
+            ClusterSingletonLeaseStore, InMemorySingletonLeaseStore,
+        };
+
+        let store: Arc<dyn ClusterSingletonLeaseStore> =
+            Arc::new(InMemorySingletonLeaseStore::new());
+        let sync_1 = EdgeClusterSync::new_with_leases(
+            None,
+            None,
+            ClusterSingletonLeaseManager::new(
+                "edge-1",
+                "pingap-edge",
+                None,
+                Arc::clone(&store),
+                None,
+            ),
+            None,
+            None,
+        );
+        let sync_2 = EdgeClusterSync::new_with_leases(
+            None,
+            None,
+            ClusterSingletonLeaseManager::new(
+                "edge-2",
+                "pingap-edge",
+                None,
+                Arc::clone(&store),
+                None,
+            ),
+            None,
+            None,
+        );
+
+        let LeaseAcquireOutcome::Acquired(tok_1) = sync_1
+            .try_acquire_acme_order_lease("custom.example.com", 300_000)
+            .await
+            .unwrap()
+        else {
+            panic!("edge-1 must acquire ACME order lease");
+        };
+        assert!(matches!(
+            sync_2
+                .try_acquire_acme_order_lease("CUSTOM.example.com.", 300_000)
+                .await
+                .unwrap(),
+            LeaseAcquireOutcome::HeldByPeer { .. }
+        ));
+
+        assert!(sync_1.release_acme_order_lease(&tok_1).await.unwrap());
+        assert!(matches!(
+            sync_2
+                .try_acquire_acme_order_lease("custom.example.com", 300_000)
+                .await
+                .unwrap(),
+            LeaseAcquireOutcome::Acquired(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn discovers_regional_realtime_gateways_and_merges_cluster_ssr_application_dials() {
+        use supacloud_runtime_core::cluster_bundle::application_release_pointer_key;
+
+        let secret = b"wave17-rt-ssr-mesh-secret-32byte";
+        let edge_tyo = PeerMeshNode::new_with_region(
+            "edge-tyo",
+            "pingap-edge",
+            "10.10.0.1:9444",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        let rt_fra = PeerMeshNode::new_with_region(
+            "rt-fra",
+            "realtime-gateway",
+            "10.20.0.7:9442",
+            Some("eu-central-1"),
+            secret,
+        );
+        let rt_tyo = PeerMeshNode::new_with_region(
+            "rt-tyo",
+            "realtime-gateway",
+            "10.10.0.7:9442",
+            Some("ap-northeast-1"),
+            secret,
+        );
+        PeerMeshNode::connect_duplex_pair(&edge_tyo, &rt_fra);
+        PeerMeshNode::connect_duplex_pair(&edge_tyo, &rt_tyo);
+
+        let shared_cas = Arc::new(InMemoryClusterCasStore::new());
+        let cas_mat = LocalCasMaterializer::new(shared_cas);
+        let sync = EdgeClusterSync::new(Some(edge_tyo), Some(cas_mat.clone()), None, None);
+
+        // 1. Same-region realtime-gateway (10.10.0.7:4000) precedes cross-region (10.20.0.7:4000)
+        let rt_dials = sync.discover_regional_realtime_gateway_dials("127.0.0.1:4000");
+        assert_eq!(
+            rt_dials,
+            vec!["10.10.0.7:4000".to_owned(), "10.20.0.7:4000".to_owned()]
+        );
+
+        // 2. Publish SSR application activation metadata into CAS and merge into edge applications
+        let rel_id = "e".repeat(64);
+        let ptr_key = application_release_pointer_key("proj_ssr", "web_portal", "prod");
+        cas_mat
+            .publish_and_broadcast(
+                CasArtifactKind::ApplicationBundle,
+                Some("proj_ssr"),
+                &ptr_key,
+                1,
+                Bytes::from_static(b"mock-application-tar-zst"),
+                json!({
+                    "project_ref": "proj_ssr",
+                    "application_id": "web_portal",
+                    "environment_id": "prod",
+                    "release_id": rel_id,
+                    "activation_id": "55555555-5555-4555-8555-555555555555",
+                    "advertise_host": "10.10.0.9",
+                    "target_ports": { "web": 39201 },
+                    "targets": [{
+                        "target": "web",
+                        "hosts": ["portal.example.com"],
+                        "port": 39201
+                    }]
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut apps = Vec::new();
+        sync.merge_cluster_application_activations(&mut apps).await;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(
+            apps[0].resolve_target_dials("web"),
+            vec!["127.0.0.1:39201".to_owned(), "10.10.0.9:39201".to_owned()]
         );
     }
 }

@@ -269,6 +269,57 @@ impl SupacloudCompatPlugin {
             .unwrap_or_else(|| "unknown".to_owned())
     }
 
+    fn security_scope_host(session: &Session) -> String {
+        if let Some(pref) = session
+            .req_header()
+            .headers
+            .get("x-supacloud-project-ref")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return pref.to_ascii_lowercase();
+        }
+        session
+            .req_header()
+            .headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| session.req_header().uri.authority().map(|a| a.as_str()))
+            .map(|h| h.split(':').next().unwrap_or(h).trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "_global_".to_owned())
+    }
+
+    fn check_security_bucket_with_cluster(
+        &self,
+        host_scope: &str,
+        kind: &str,
+        ip: &str,
+        window: Duration,
+        max_events: usize,
+    ) -> bool {
+        if max_events == 0 {
+            return true;
+        }
+        let penalty_key = format!("{host_scope}:{kind}:{ip}");
+        if let Some(sync) = crate::cluster_sync::global_edge_cluster_sync()
+            && sync.is_security_penalized(&penalty_key, current_epoch_ms())
+        {
+            return false;
+        }
+        if !self.check_rate_bucket(format!("sec:{kind}:{ip}"), window, max_events) {
+            if let Some(sync) = crate::cluster_sync::global_edge_cluster_sync() {
+                let _ = sync.record_and_broadcast_security_penalty(
+                    &penalty_key,
+                    crate::cluster_sync::DEFAULT_SECURITY_PENALTY_TTL_MS,
+                );
+            }
+            return false;
+        }
+        true
+    }
+
     fn check_security_limits(
         &self,
         session: &Session,
@@ -281,8 +332,11 @@ impl SupacloudCompatPlugin {
             let grant = extract_query_param(query, "grant_type");
             if grant.as_deref() == Some("password") && self.security_password_per_min > 0 {
                 let ip = Self::client_ip_key(session, ctx);
-                if !self.check_rate_bucket(
-                    format!("sec:pw:{ip}"),
+                let host_scope = Self::security_scope_host(session);
+                if !self.check_security_bucket_with_cluster(
+                    &host_scope,
+                    "pw",
+                    &ip,
                     Duration::from_secs(60),
                     self.security_password_per_min,
                 ) {
@@ -291,8 +345,11 @@ impl SupacloudCompatPlugin {
             } else if grant.as_deref() == Some("refresh_token") && self.security_refresh_per_min > 0
             {
                 let ip = Self::client_ip_key(session, ctx);
-                if !self.check_rate_bucket(
-                    format!("sec:rf:{ip}"),
+                let host_scope = Self::security_scope_host(session);
+                if !self.check_security_bucket_with_cluster(
+                    &host_scope,
+                    "rf",
+                    &ip,
                     Duration::from_secs(60),
                     self.security_refresh_per_min,
                 ) {
@@ -305,8 +362,11 @@ impl SupacloudCompatPlugin {
             && self.security_signup_per_min > 0
         {
             let ip = Self::client_ip_key(session, ctx);
-            if !self.check_rate_bucket(
-                format!("sec:su:{ip}"),
+            let host_scope = Self::security_scope_host(session);
+            if !self.check_security_bucket_with_cluster(
+                &host_scope,
+                "su",
+                &ip,
                 Duration::from_secs(60),
                 self.security_signup_per_min,
             ) {
@@ -318,8 +378,11 @@ impl SupacloudCompatPlugin {
             && self.security_api_per_min > 0
         {
             let ip = Self::client_ip_key(session, ctx);
-            if !self.check_rate_bucket(
-                format!("sec:api:{ip}"),
+            let host_scope = Self::security_scope_host(session);
+            if !self.check_security_bucket_with_cluster(
+                &host_scope,
+                "api",
+                &ip,
                 Duration::from_secs(60),
                 self.security_api_per_min,
             ) {
