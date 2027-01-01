@@ -137,7 +137,7 @@
     "typescript": "7.1.2",
     "@tanstack/query-core": "5.109.0",
     "@tanstack/svelte-query": "6.4.15",
-    "typebox": "1.4.11",
+    "typebox": "1.4.13",
     "svelte": "5.63.0"
   },
   "engines": {

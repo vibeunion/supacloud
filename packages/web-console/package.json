@@ -38,7 +38,7 @@
   "dependencies": {
     "@embedpdf/engine": "3.8.0",
     "@embedpdf/svelte": "3.8.0",
-    "@embedpdf/viewer-svelte": "3.8.0",
+    "@embedpdf/viewer-svelte": "3.10.0",
     "@supacloud/delivery": "file:../delivery",
     "@svadmin/ai-elements": "0.32.0",
     "@svadmin/core": "^0.94.0",
