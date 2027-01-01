@@ -2,7 +2,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 37 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
+本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 38 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
 
 ## 1. 产品总览与边界定位
 
@@ -11,6 +11,7 @@
 - [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版与 Supabase（Cloud / Docker 自托管）、Appwrite、PocketBase、Convex / Firebase 在多租户隔离、零外部中间件、原子发布与离线政企能力上的对比 ([English](./supacloud-vs-supabase.md))
 - [SupaCloud 与 NestJS / AdonisJS / Elysia / Fastify 架构对比与选型指南](./framework-comparison.zh-CN.md) — 静态零容器 DI、8 层 Metalama Fabric、零 `eval` Native AOT、`.linq`/`.logdef` 语言拓展、`SC4255` 复合索引与 `EXPLAIN` 门禁的十维机制对比与客观选型边界 ([English](./framework-comparison.md))
 - [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md) — 两阶段标准迁移操作单：第一阶段原样导入 `JWT_SECRET` 与跨 `ref` 旧密钥（`legacy_jwt_ref`）、完整保留 `auth.users` UUID、`/rest/v1/rpc/*` 及 `1883` 现场硬件 MQTT；第二阶段双轨平滑升级至纯 Rust `/auth/v1/wechat/*` 与 `sb_publishable_*` ([English](./supabase-migration.md))
+- [旧版 PHP 用户迁移到 SupaCloud Auth（FerrisKey OIDC）](./legacy-php-auth-migration.zh-CN.md) — 面向 FerrisKey OIDC 的离线 bcrypt 用户导出规划脚本：UUIDv5 旧 ID 映射、`migrate-ferriskey` 请求 / `ferris-ctl` CSV 产物、需重置密码分类，以及不另建 PHP 认证的 BFF/OIDC 边界规范 ([English](./legacy-php-auth-migration.md))
 
 ## 2. 平台架构与编译期规范
 
