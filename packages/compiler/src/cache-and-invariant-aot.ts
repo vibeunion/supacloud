@@ -296,7 +296,8 @@ function collectCatalogPiiFieldNames(catalog: DataCatalogDocument | undefined, z
   if (zmodelSource) {
     for (const line of zmodelSource.split(/\r?\n/)) {
       const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+[A-Za-z_][A-Za-z0-9_?\[\]]*.*(?:@pii\b|supacloud:pii)/.exec(line);
-      if (m) out.add(m[1].toLowerCase());
+      const modelName = m?.[1];
+      if (modelName) out.add(modelName.toLowerCase());
     }
   }
   return out;
