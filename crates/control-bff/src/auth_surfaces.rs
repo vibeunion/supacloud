@@ -59,18 +59,28 @@ pub async fn get_auth_runtime(
         Some(owner) if owner == project_ref => ("owner", project_ref.clone()),
         Some(owner) => ("shared", owner.to_owned()),
     };
-    let shared = mode == "shared";
+    let is_shared = mode == "shared";
     Json(json!({
         "project_ref": project_ref,
+        "realm": authority_ref,
         "mode": mode,
         "authority_project_ref": authority_ref,
-        "owner_project_ref": owner_ref,
-        "local_gotrue_enabled": !shared,
-        "public_auth_route": if shared { "owner_proxy" } else { "local_gotrue" },
-        "engine": "gotrue",
+        "owner_project_ref": if mode == "local" { Value::Null } else { json!(authority_ref) },
+        "local_gotrue_enabled": false,
+        "public_auth_route": if is_shared { "owner_proxy" } else { "ferriskey_multi_realm" },
+        "user_management": if is_shared { "owner_only" } else { "local" },
+        "configuration_management": if is_shared { "owner_only" } else { "local" },
+        "local_membership_source": "project_database",
+        "realtime_auth_supported": true,
+        "owner_management_path": if is_shared {
+            Value::String(format!("/project/{authority_ref}/auth"))
+        } else {
+            Value::Null
+        },
+        "engine": "ferriskey",
         "status": "ACTIVE_HEALTHY",
         "jwt_aud": "authenticated",
-        "issuer": "/auth/v1",
+        "issuer": format!("/realms/{authority_ref}"),
         "active_deletion_fences": fence_count,
     }))
     .into_response()
@@ -1096,6 +1106,18 @@ pub async fn scim_not_implemented(
 // 4. Auth MFA & 5. Auth Hooks
 // ---------------------------------------------------------------------------
 
+fn default_mfa_policy_json(project_ref: &str) -> Value {
+    json!({
+        "engine": "ferriskey",
+        "realm": project_ref,
+        "require_mfa": false,
+        "passkey_enabled": true,
+        "totp": { "enroll_enabled": true, "verify_enabled": true },
+        "phone": { "enroll_enabled": false, "verify_enabled": false },
+        "max_enrolled_factors": 10
+    })
+}
+
 pub async fn get_auth_mfa(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -1107,20 +1129,19 @@ pub async fn get_auth_mfa(
     {
         return resp;
     }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_mfa_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "totp": { "enroll_enabled": true, "verify_enabled": true },
-                "phone": { "enroll_enabled": false, "verify_enabled": false },
-                "max_enrolled_factors": 10
-            })
-        });
-    Json(cfg).into_response()
+    let (_, authority_ref) =
+        crate::runtime_material::resolve_auth_runtime_mode(&state, &project_ref);
+    let mut base = default_mfa_policy_json(&authority_ref);
+    if let Some(stored) = state.mem.lock().auth_mfa_configs.get(&project_ref).cloned() {
+        if let (Some(dst), Some(src)) = (base.as_object_mut(), stored.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+            dst.insert("engine".to_owned(), Value::String("ferriskey".to_owned()));
+            dst.insert("realm".to_owned(), Value::String(authority_ref));
+        }
+    }
+    Json(base).into_response()
 }
 
 pub async fn patch_auth_mfa(
@@ -1135,19 +1156,65 @@ pub async fn patch_auth_mfa(
     {
         return resp;
     }
-    if !patch.is_object() {
+    let Value::Object(patch_map) = patch else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",
             "MFA config must be a JSON object",
         );
+    };
+    let (_, authority_ref) =
+        crate::runtime_material::resolve_auth_runtime_mode(&state, &project_ref);
+    let merged = {
+        let mut guard = state.mem.lock();
+        let entry = guard
+            .auth_mfa_configs
+            .entry(project_ref.clone())
+            .or_insert_with(|| default_mfa_policy_json(&authority_ref));
+        if let Value::Object(ref mut cur) = entry {
+            for (k, v) in &patch_map {
+                cur.insert(k.clone(), v.clone());
+            }
+            cur.insert("engine".to_owned(), Value::String("ferriskey".to_owned()));
+            cur.insert("realm".to_owned(), Value::String(authority_ref.clone()));
+        }
+        let snapshot = entry.clone();
+        if let Some(cap) = snapshot.get("max_enrolled_factors").and_then(Value::as_i64) {
+            let auth_cfg = guard
+                .auth_configs
+                .entry(project_ref.clone())
+                .or_insert_with(|| json!({}));
+            if let Value::Object(ref mut cfg_map) = auth_cfg {
+                cfg_map.insert("mfa_max_enrolled_factors".to_owned(), json!(cap));
+            }
+        }
+        snapshot
+    };
+    if let Some(project) = crate::runtime_material::load_project_material(&state, &project_ref).await {
+        if let Some(fk) = crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project) {
+            let require_mfa = merged
+                .get("require_mfa")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let passkey_enabled = merged
+                .get("passkey_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
+            let _ = state
+                .http
+                .put(&url)
+                .bearer_auth(&fk.admin_token)
+                .json(&json!({
+                    "default_signing_algorithm": "ES256",
+                    "require_mfa": require_mfa,
+                    "passkey_enabled": passkey_enabled,
+                }))
+                .send()
+                .await;
+        }
     }
-    state
-        .mem
-        .lock()
-        .auth_mfa_configs
-        .insert(project_ref, patch.clone());
-    Json(patch).into_response()
+    Json(merged).into_response()
 }
 
 pub async fn list_auth_hooks(

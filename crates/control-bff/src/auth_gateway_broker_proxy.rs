@@ -53,6 +53,7 @@ pub async fn proxy_auth_v1(
         }
     };
 
+    let is_oidc_bridge = supacloud_auth_broker::ferriskey::is_oidc_bridge_subpath(&subpath);
     let is_wechat_subpath = supacloud_auth_broker::wechat::is_wechat_auth_subpath(&subpath);
     let raw_apikey = first_header_token(&headers, "apikey").or_else(|| {
         if is_wechat_subpath && method == Method::GET {
@@ -137,6 +138,29 @@ pub async fn proxy_auth_v1(
         );
     }
 
+    if is_oidc_bridge {
+        let body_bytes = match axum::body::to_bytes(body, 256 * 1024).await {
+            Ok(b) => b,
+            Err(_) => {
+                return json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "413",
+                    "OIDC bridge payload too large",
+                )
+            }
+        };
+        return crate::ferriskey_routes::dispatch_oidc_bridge_subpath(
+            &state,
+            &project,
+            method,
+            &subpath,
+            uri.query(),
+            &headers,
+            body_bytes,
+        )
+        .await;
+    }
+
     let apikey_role = match raw_apikey.as_deref() {
         Some(k) => match classify_project_credential(k, &project) {
             Ok(CredentialRole::UserBearer) | Err(()) => return invalid_api_key_response(),
@@ -176,21 +200,33 @@ pub async fn proxy_auth_v1(
         project.clone()
     };
 
-    let Some(gotrue_base) = resolve_gotrue_base_url(&authority) else {
-        return json_error(
-            StatusCode::BAD_GATEWAY,
-            "TENANT_BACKEND_NOT_ACTIVE",
-            "Tenant backend not active",
-        );
-    };
+    let ferriskey_cfg = crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &authority);
 
     if is_wechat_subpath {
-        let Some(admin_token) = resolve_gotrue_admin_token(&state, &authority) else {
-            return json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "GOTRUE_ADMIN_CREDENTIAL_UNAVAILABLE",
-                "GoTrue authority admin credential is unavailable",
-            );
+        let (base_url, admin_token, fk_realm, fk_cid, fk_sec) = if let Some(ref fk) = ferriskey_cfg {
+            (
+                fk.base_url.clone(),
+                fk.admin_token.clone(),
+                Some(fk.realm.clone()),
+                Some(fk.broker_client_id.clone()),
+                Some(fk.broker_client_secret.clone()),
+            )
+        } else {
+            let Some(gb) = resolve_gotrue_base_url(&authority) else {
+                return json_error(
+                    StatusCode::BAD_GATEWAY,
+                    "TENANT_BACKEND_NOT_ACTIVE",
+                    "Tenant backend not active",
+                );
+            };
+            let Some(at) = resolve_gotrue_admin_token(&state, &authority) else {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "GOTRUE_ADMIN_CREDENTIAL_UNAVAILABLE",
+                    "Authority admin credential is unavailable",
+                );
+            };
+            (gb, at, None, None, None)
         };
         let body_bytes = match axum::body::to_bytes(body, 512 * 1024).await {
             Ok(b) => b,
@@ -206,7 +242,7 @@ pub async fn proxy_auth_v1(
             project_ref: project_ref.clone(),
             authority_project_ref: authority.project_ref.clone(),
             shared_auth_mode: auth_mode == AuthRuntimeMode::Shared,
-            gotrue_base_url: gotrue_base,
+            gotrue_base_url: base_url,
             gotrue_admin_token: admin_token,
             gotrue_anon_token: authority.anon_key.clone(),
             project_api_url: resolve_project_api_url(&project),
@@ -214,6 +250,9 @@ pub async fn proxy_auth_v1(
             uri_allow_list: project.uri_allow_list.clone(),
             client_ip,
             forwarded_proto: forwarded_proto.map(str::to_owned),
+            ferriskey_realm: fk_realm,
+            ferriskey_broker_client_id: fk_cid,
+            ferriskey_broker_client_secret: fk_sec,
         };
         return supacloud_auth_broker::wechat::handle_data_plane_wechat_request(
             &*state,
@@ -226,6 +265,63 @@ pub async fn proxy_auth_v1(
         )
         .await;
     }
+
+    if let Some(ref fk) = ferriskey_cfg {
+        if supacloud_auth_broker::ferriskey::is_native_sms_otp_subpath(&method, &subpath) {
+            let body_bytes = match axum::body::to_bytes(body, 256 * 1024).await {
+                Ok(b) => b,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "413",
+                        "SMS OTP payload too large",
+                    )
+                }
+            };
+            return crate::ferriskey_routes::dispatch_native_ferriskey_sms_otp(
+                &state,
+                &project,
+                fk,
+                &subpath,
+                body_bytes,
+            )
+            .await;
+        }
+        let mapped_path =
+            crate::ferriskey_routes::map_auth_v1_subpath_to_ferriskey_realm(&fk.realm, &subpath);
+        let target_url = match uri.query().filter(|q| !q.is_empty()) {
+            Some(q) => format!("{}{mapped_path}?{q}", fk.base_url),
+            None => format!("{}{mapped_path}", fk.base_url),
+        };
+        let public_host = host_from_url_str(&resolve_project_api_url(&project));
+        let upstream_bearer = if admin_route || has_service_role {
+            Some(fk.admin_token.as_str())
+        } else {
+            raw_bearer.as_deref()
+        };
+        return forward_raw_gotrue_http(
+            &state,
+            method,
+            &target_url,
+            &headers,
+            None,
+            upstream_bearer,
+            &fk.realm,
+            &public_host,
+            &client_ip,
+            forwarded_proto,
+            body,
+        )
+        .await;
+    }
+
+    let Some(gotrue_base) = resolve_gotrue_base_url(&authority) else {
+        return json_error(
+            StatusCode::BAD_GATEWAY,
+            "TENANT_BACKEND_NOT_ACTIVE",
+            "Tenant backend not active",
+        );
+    };
 
     if admin_route {
         let Some(admin_token) = resolve_gotrue_admin_token(&state, &authority) else {
@@ -441,6 +537,178 @@ pub(crate) async fn proxy_gotrue_oauth_clients_request(
         let _ = ensure_aligned_project_keys(state, &mut project).await;
         project
     };
+
+    if let Some(fk) = crate::ferriskey_routes::resolve_ferriskey_project_config(state, &authority) {
+        let target_url = match (client_id, action_suffix) {
+            (None, None) => format!("{}/realms/{}/clients", fk.base_url, fk.realm),
+            (Some(cid), None) => format!("{}/realms/{}/clients/{cid}", fk.base_url, fk.realm),
+            (Some(cid), Some(suffix)) => {
+                format!("{}/realms/{}/clients/{cid}/{suffix}", fk.base_url, fk.realm)
+            }
+            (None, Some(suffix)) => format!("{}/realms/{}/clients/{suffix}", fk.base_url, fk.realm),
+        };
+        let requested_auth_method = body
+            .as_ref()
+            .and_then(|b| b.get("token_endpoint_auth_method"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let outbound_body = match (method.clone(), client_id, body) {
+            (Method::POST, None, Some(Value::Object(mut obj))) => {
+                if obj.contains_key("client_name") && !obj.contains_key("name") {
+                    if let Some(cn) = obj.get("client_name").cloned() {
+                        obj.insert("name".to_owned(), cn);
+                    }
+                }
+                let is_pub = obj.get("client_type").and_then(Value::as_str) == Some("public")
+                    || obj
+                        .get("token_endpoint_auth_method")
+                        .and_then(Value::as_str)
+                        == Some("none");
+                let gen_id = Uuid::new_v4().to_string();
+                obj.entry("client_id".to_owned())
+                    .or_insert_with(|| Value::String(gen_id));
+                obj.insert("public_client".to_owned(), Value::Bool(is_pub));
+                obj.entry("service_accounts_enabled".to_owned())
+                    .or_insert_with(|| Value::Bool(!is_pub));
+                Some(Value::Object(obj))
+            }
+            (_, _, other) => other,
+        };
+        let req_method =
+            reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
+        let mut req = state
+            .proxy_http
+            .request(req_method, &target_url)
+            .bearer_auth(&fk.admin_token)
+            .header("accept", "application/json")
+            .header("x-supacloud-project-ref", &fk.realm);
+        if let Some(payload) = outbound_body {
+            req = req.json(&payload);
+        }
+        let upstream = match req.send().await {
+            Ok(resp) => resp,
+            Err(_) => {
+                if !fk.explicit_url && state.meta_pool.is_none() {
+                    return None;
+                }
+                return Some(json_error(
+                    StatusCode::BAD_GATEWAY,
+                    "FERRISKEY_CLIENTS_ADMIN_UNAVAILABLE",
+                    "FerrisKey OAuth/OIDC clients admin endpoint unavailable",
+                ));
+            }
+        };
+        let status =
+            StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        if status == StatusCode::NO_CONTENT || (method == Method::DELETE && status.is_success()) {
+            return Some(StatusCode::NO_CONTENT.into_response());
+        }
+        let bytes = upstream.bytes().await.unwrap_or_default();
+        if bytes.is_empty() {
+            return Some(status.into_response());
+        }
+        let include_secret = method == Method::POST;
+        let normalize_fk_client = |raw: Value| -> Option<Value> {
+            let obj = raw.as_object()?;
+            let raw_uuid = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| Uuid::parse_str(s).is_ok())
+                .or_else(|| {
+                    obj.get("client_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| Uuid::parse_str(s).is_ok())
+                })?;
+            let is_pub = obj
+                .get("client_type")
+                .and_then(Value::as_str)
+                .map(|t| t == "public")
+                .or_else(|| obj.get("public_client").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let mut mapped = serde_json::Map::new();
+            mapped.insert("client_id".to_owned(), Value::String(raw_uuid.to_owned()));
+            if let Some(name) = obj
+                .get("client_name")
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+            {
+                mapped.insert("client_name".to_owned(), Value::String(name.to_owned()));
+            }
+            mapped.insert(
+                "client_type".to_owned(),
+                Value::String(if is_pub { "public" } else { "confidential" }.to_owned()),
+            );
+            mapped.insert(
+                "registration_type".to_owned(),
+                Value::String("manual".to_owned()),
+            );
+            let auth_m = obj
+                .get("token_endpoint_auth_method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| requested_auth_method.clone())
+                .unwrap_or_else(|| {
+                    if is_pub {
+                        "none".to_owned()
+                    } else {
+                        "client_secret_basic".to_owned()
+                    }
+                });
+            mapped.insert("token_endpoint_auth_method".to_owned(), Value::String(auth_m));
+            if let Some(uris) = obj.get("redirect_uris").and_then(Value::as_array) {
+                let valid_uris: Vec<Value> = uris
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                    .map(|u| Value::String(u.to_owned()))
+                    .collect();
+                if !valid_uris.is_empty() {
+                    mapped.insert("redirect_uris".to_owned(), Value::Array(valid_uris));
+                }
+            }
+            if include_secret && !is_pub {
+                if let Some(sec) = obj
+                    .get("client_secret")
+                    .or_else(|| obj.get("secret"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    mapped.insert("client_secret".to_owned(), Value::String(sec.to_owned()));
+                }
+            }
+            Some(Value::Object(mapped))
+        };
+        return match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Array(arr)) if method == Method::GET && client_id.is_none() => {
+                let clients: Vec<Value> = arr.into_iter().filter_map(normalize_fk_client).collect();
+                Some((status, Json(json!({ "clients": clients }))).into_response())
+            }
+            Ok(Value::Object(ref map))
+                if method == Method::GET && client_id.is_none() && map.contains_key("data") =>
+            {
+                let clients: Vec<Value> = map
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(normalize_fk_client)
+                    .collect();
+                Some((status, Json(json!({ "clients": clients }))).into_response())
+            }
+            Ok(parsed) if status.is_success() => {
+                let out = normalize_fk_client(parsed.clone()).unwrap_or(parsed);
+                let out_status = if method == Method::POST && action_suffix.is_none() {
+                    StatusCode::CREATED
+                } else {
+                    status
+                };
+                Some((out_status, Json(out)).into_response())
+            }
+            Ok(parsed) => Some((status, Json(parsed)).into_response()),
+            Err(_) => Some(status.into_response()),
+        };
+    }
 
     let Some(gotrue_base) = resolve_gotrue_base_url(&authority) else {
         state.meta_pool.as_ref()?;

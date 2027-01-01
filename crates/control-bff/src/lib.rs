@@ -10,6 +10,7 @@ pub mod auth_surfaces;
 mod auth_template_store;
 pub mod compat_routes;
 pub mod database_sql;
+pub mod ferriskey_routes;
 pub mod legacy_api_governance;
 pub mod orgs_and_projects;
 pub mod platform_cluster;
@@ -37,7 +38,7 @@ pub mod state;
 pub mod supabase_auth_migration;
 pub mod system_and_platform;
 pub mod system_upgrade;
-pub use supacloud_auth_broker::{tencent_sms, wechat};
+pub use supacloud_auth_broker::{ferriskey, tencent_sms, wechat};
 pub mod vertical_domains;
 pub mod wechat_auth;
 
@@ -180,6 +181,30 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/auth/import-supabase",
         tag: "auth",
         summary: "Import external Supabase Auth JWT material and cross-ref legacy key alias",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/webhooks/ferriskey",
+        tag: "auth",
+        summary: "Receive signed FerrisKey HMAC-SHA256 webhooks and project into read-only auth.users",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/migrate-ferriskey",
+        tag: "auth",
+        summary: "Plan or execute zero-password-reset GoTrue bcrypt migration to FerrisKey preserving UUID sub",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/auth/ferriskey/status",
+        tag: "auth",
+        summary: "Inspect project FerrisKey multi-realm blueprint, read-only auth.users sync, and domestic Abyss IdP status",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/ferriskey/provision",
+        tag: "auth",
+        summary: "Generate or apply Zero-Fork FerrisKey multi-realm OIDC, Aegis, Abyss, and webhook blueprint",
     },
     DocumentedBffRoute {
         method: "get",
@@ -576,6 +601,22 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/auth/import-supabase",
             post(supabase_auth_migration::import_supabase_auth_material),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/webhooks/ferriskey",
+            post(ferriskey_routes::receive_ferriskey_webhook),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/migrate-ferriskey",
+            post(ferriskey_routes::migrate_project_to_ferriskey),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/ferriskey/status",
+            get(ferriskey_routes::get_project_ferriskey_status),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/ferriskey/provision",
+            post(ferriskey_routes::provision_project_ferriskey_realm),
         )
         .route(
             "/v1/projects/{project_ref}/internal/runtime-env",

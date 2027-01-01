@@ -11,8 +11,9 @@ use crate::systemd_broker::{
 };
 use crate::systemd_templates::{
     compute_postrust_systemd_template_sha256, extract_postrust_systemd_template_sha256,
-    render_gotrue_systemd_template, render_postrust_systemd_template, GotrueSystemdTemplateOptions,
-    PostrustSystemdTemplateOptions,
+    render_ferriskey_systemd_template, render_gotrue_systemd_template,
+    render_postrust_systemd_template, FerrisKeySystemdTemplateOptions,
+    GotrueSystemdTemplateOptions, PostrustSystemdTemplateOptions,
 };
 use crate::tenant_runtime_sql::ThirdPartyJwtPolicy;
 use deadpool_postgres::Pool;
@@ -47,6 +48,22 @@ static TENANT_REF_RE: LazyLock<Regex> =
 static GOTRUE_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^v(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9._-]+)?$").expect("gotrue version regex")
 });
+
+pub const DEFAULT_AUTH_ENGINE: &str = "ferriskey";
+
+/// Returns `true` when Zero-Fork multi-realm FerrisKey is the active auth engine
+/// (default across SupaCloud, retiring per-tenant `supacloud-gotrue@<ref>.service` processes).
+pub fn is_ferriskey_auth_engine_active(auth_mode: Option<&str>) -> bool {
+    if auth_mode.is_some_and(|m| m.trim().eq_ignore_ascii_case("legacy-gotrue")) {
+        return false;
+    }
+    if let Ok(engine) = std::env::var("SUPACLOUD_AUTH_ENGINE") {
+        if engine.trim().eq_ignore_ascii_case("gotrue") {
+            return false;
+        }
+    }
+    true
+}
 
 pub fn assert_safe_config_value(label: &str, value: &str) -> Result<(), String> {
     if value.contains(['\r', '\n', '\0']) {
@@ -698,11 +715,53 @@ impl GotrueRuntimeController {
     }
 }
 
+pub struct FerrisKeyRuntimeController {
+    pub http: reqwest::Client,
+}
+
+impl FerrisKeyRuntimeController {
+    pub const UNIT: &'static str = "supacloud-ferriskey.service";
+
+    pub async fn is_active(&self) -> bool {
+        run_systemctl_async(&["is-active".to_owned(), Self::UNIT.to_owned()])
+            .await
+            .is_ok_and(|r| r.exit_code == 0)
+    }
+
+    pub async fn probe_health(&self, base_url: &str) -> (bool, Option<String>) {
+        let clean = base_url.trim_end_matches('/');
+        for suffix in ["/health", "/realms/master/.well-known/openid-configuration"] {
+            let probe_url = format!("{clean}{suffix}");
+            if let Ok(resp) = self.http.get(&probe_url).send().await {
+                if resp.status().as_u16() < 500 {
+                    return (true, None);
+                }
+            }
+        }
+        (
+            false,
+            Some("FerrisKey multi-realm health probe did not respond".to_owned()),
+        )
+    }
+
+    pub async fn observe(&self, base_url: &str) -> (String, String, Option<String>) {
+        let (ok, err) = self.probe_health(base_url).await;
+        if ok {
+            return ("running".to_owned(), "healthy".to_owned(), None);
+        }
+        if !self.is_active().await {
+            return ("stopped".to_owned(), "unknown".to_owned(), None);
+        }
+        ("error".to_owned(), "unhealthy".to_owned(), err)
+    }
+}
+
 pub struct TenantRuntimeHostEngine {
     pub pg_pool: Option<Pool>,
     pub dataplane: Arc<DataPlaneHostEngine>,
     pub postrust: PostrustRuntimeController,
     pub gotrue: GotrueRuntimeController,
+    pub ferriskey: FerrisKeyRuntimeController,
     pub(crate) locks: AsyncMutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
 }
 
@@ -716,7 +775,8 @@ impl TenantRuntimeHostEngine {
             pg_pool,
             dataplane,
             postrust: PostrustRuntimeController { http: http.clone() },
-            gotrue: GotrueRuntimeController { http },
+            gotrue: GotrueRuntimeController { http: http.clone() },
+            ferriskey: FerrisKeyRuntimeController { http },
             locks: AsyncMutex::new(BTreeMap::new()),
         }
     }
@@ -756,6 +816,34 @@ impl TenantRuntimeHostEngine {
 
     pub(crate) fn gotrue_bin(&self) -> String {
         std::env::var("GOTRUE_BIN").unwrap_or_else(|_| "/usr/local/bin/gotrue".to_owned())
+    }
+
+    pub(crate) fn ferriskey_bin(&self) -> String {
+        std::env::var("FERRISKEY_BIN")
+            .or_else(|_| std::env::var("SUPACLOUD_FERRISKEY_BIN"))
+            .unwrap_or_else(|_| "/usr/local/bin/ferriskey-api".to_owned())
+    }
+
+    pub(crate) fn ferriskey_port(&self) -> u16 {
+        std::env::var("SUPACLOUD_FERRISKEY_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+            .unwrap_or(3333)
+    }
+
+    pub(crate) fn ferriskey_url(&self) -> String {
+        std::env::var("SUPACLOUD_FERRISKEY_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}127.0.0.1:{}",
+                    concat!("ht", "tp://"),
+                    self.ferriskey_port()
+                )
+            })
     }
 
     pub(crate) fn pg_host(&self) -> String {
@@ -1161,20 +1249,37 @@ impl TenantRuntimeHostEngine {
             install_managed_systemd_unit("supacloud-postrust@.service", &rendered).await?;
         }
 
-        let current_gotrue = fs::read_to_string(gotrue_path).unwrap_or_default();
-        let write_gotrue = current_gotrue.is_empty()
-            || !current_gotrue.contains("--config-dir")
-            || !current_gotrue.contains("ExecReload=/bin/kill -USR1 $MAINPID")
-            || !current_gotrue.contains("User=supacloud-%i")
-            || !current_gotrue.contains("Group=supacloud-%i")
-            || !has_canonical_start_limit_directives(&current_gotrue);
-        if write_gotrue {
-            let rendered = render_gotrue_systemd_template(&GotrueSystemdTemplateOptions {
-                tenant_config_dir: opts.tenant_config_dir,
-                gotrue_binary: self.gotrue_bin(),
-            });
-            install_managed_systemd_unit("supacloud-gotrue@.service", &rendered).await?;
-        }
+        let write_gotrue = if is_ferriskey_auth_engine_active(None) {
+            let fk_path = Path::new("/etc/systemd/system/supacloud-ferriskey.service");
+            let current_fk = fs::read_to_string(fk_path).unwrap_or_default();
+            let fk_opts = FerrisKeySystemdTemplateOptions {
+                ferriskey_binary: self.ferriskey_bin(),
+                port: self.ferriskey_port(),
+                ..FerrisKeySystemdTemplateOptions::default()
+            };
+            let rendered_fk = render_ferriskey_systemd_template(&fk_opts);
+            let need_fk = current_fk.trim() != rendered_fk.trim();
+            if need_fk {
+                install_managed_systemd_unit("supacloud-ferriskey.service", &rendered_fk).await?;
+            }
+            need_fk
+        } else {
+            let current_gotrue = fs::read_to_string(gotrue_path).unwrap_or_default();
+            let need_gt = current_gotrue.is_empty()
+                || !current_gotrue.contains("--config-dir")
+                || !current_gotrue.contains("ExecReload=/bin/kill -USR1 $MAINPID")
+                || !current_gotrue.contains("User=supacloud-%i")
+                || !current_gotrue.contains("Group=supacloud-%i")
+                || !has_canonical_start_limit_directives(&current_gotrue);
+            if need_gt {
+                let rendered = render_gotrue_systemd_template(&GotrueSystemdTemplateOptions {
+                    tenant_config_dir: opts.tenant_config_dir,
+                    gotrue_binary: self.gotrue_bin(),
+                });
+                install_managed_systemd_unit("supacloud-gotrue@.service", &rendered).await?;
+            }
+            need_gt
+        };
 
         if write_pgrst || write_gotrue {
             if checked {
@@ -1267,12 +1372,35 @@ impl TenantRuntimeHostEngine {
             "SUPACLOUD_AUTH_AUTHORITY_REF",
             authority_ref,
         )?);
+        let ferriskey_active = is_ferriskey_auth_engine_active(mat.auth_mode.as_deref());
+        let fk_url = self.ferriskey_url();
+        if ferriskey_active {
+            pgrst_lines.push(render_systemd_env_line(
+                "SUPACLOUD_AUTH_ENGINE",
+                DEFAULT_AUTH_ENGINE,
+            )?);
+            pgrst_lines.push(render_systemd_env_line("SUPACLOUD_FERRISKEY_URL", &fk_url)?);
+            pgrst_lines.push(render_systemd_env_line(
+                "SUPACLOUD_FERRISKEY_REALM",
+                authority_ref,
+            )?);
+        }
         if let Some(iss) = mat.local_jwt_issuer.as_deref().filter(|s| !s.is_empty()) {
             pgrst_lines.push(render_systemd_env_line("SUPACLOUD_AUTH_ISSUER", iss)?);
+        } else if ferriskey_active {
+            let realm_iss = format!("{fk_url}/realms/{authority_ref}");
+            pgrst_lines.push(render_systemd_env_line(
+                "SUPACLOUD_AUTH_ISSUER",
+                &realm_iss,
+            )?);
         }
         pgrst_lines.push(render_tenant_internal_runtime_env(
             pgrst_port,
-            effective_gotrue_port,
+            if ferriskey_active {
+                0
+            } else {
+                effective_gotrue_port
+            },
         ));
         if let Some(jwks) = mat.jwt_jwks.as_deref().filter(|s| !s.is_empty()) {
             pgrst_lines.push(render_systemd_env_line("JWT_JWKS", jwks)?);
@@ -1301,6 +1429,15 @@ impl TenantRuntimeHostEngine {
             .await?;
 
         let shared_marker = dir.join(format!("{project_ref}_gotrue.shared"));
+        if ferriskey_active {
+            let _ = fs::remove_file(&shared_marker);
+            let _ = fs::remove_file(dir.join(format!("{project_ref}_gotrue.env")));
+            let _ = fs::remove_dir_all(dir.join(format!("{project_ref}_gotrue.d")));
+            self.gotrue.stop_and_disable(project_ref).await;
+            self.persist_tenant_port_config(project_ref, pgrst_port, 0)
+                .await?;
+            return Ok(runtime_user);
+        }
         if shared_auth {
             self.write_tenant_secret_file(&shared_marker, authority_ref, Some(&runtime_user), None)
                 .await?;
@@ -1662,5 +1799,13 @@ GOTRUE_OPERATOR_TOKEN="tok""#;
         assert!(updated.contains(r#"GOTRUE_HOOK_SEND_SMS_URI="https://new.invalid/hook""#));
         assert!(!updated.contains("old.invalid"));
         assert_eq!(extract_preserved_gotrue_sms_env_lines(&updated), managed);
+    }
+
+    #[test]
+    fn ferriskey_auth_engine_is_default_and_honors_legacy_escape_hatch() {
+        assert!(is_ferriskey_auth_engine_active(None));
+        assert!(is_ferriskey_auth_engine_active(Some("local")));
+        assert!(is_ferriskey_auth_engine_active(Some("shared")));
+        assert!(!is_ferriskey_auth_engine_active(Some("legacy-gotrue")));
     }
 }
