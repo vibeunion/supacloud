@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/vibeunion/supacloud/compare/testing-v0.16.0...testing-v0.17.0) (2027-01-01)
+
+
+### Features
+
+* **compiler,app,cli:** complete Metalama/Roslyn Waves 3-6, includeDerivedTypes, and offline MCP diagnostics ([#3723](https://github.com/vibeunion/supacloud/issues/3723)) ([e90ca76](https://github.com/vibeunion/supacloud/commit/e90ca761987ce508a21ac9436211d4c45464e144))
+
 ## [0.16.0](https://github.com/vibeunion/supacloud/compare/testing-v0.15.1...testing-v0.16.0) (2026-12-26)
 
 
