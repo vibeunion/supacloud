@@ -230,7 +230,7 @@ test("PostgreSQL host never falls back to demo identity or unbound business stor
 `;
 
 export const STARTER_REVIEW_DELIVERY_HOST = `
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { createBunCommandDatabase, createBunSqlHost } from "@supacloud/db/bun";
 import { createApplication, type CompiledModule } from "@supacloud/host";
 import { createReviewPostgresAdapters } from "./host/review-postgres";

@@ -187,14 +187,14 @@ console.log('SDK synchronous require/import compatibility passed: ${order}');
 /** @param {boolean} commonjs */
 export function sdkTypeConsumer(commonjs) {
   const imports = commonjs
-    ? `import sdk = require('@supacloud/js');\nimport events = require('@supacloud/js/task-events');\nimport contracts = require('@supacloud/js/contracts');\nimport upstream = require('@supabase/supabase-js');\nimport reactive = require('@supacloud/js/reactive');\nimport miniprogram = require('@supacloud/js/miniprogram');`
-    : `import * as sdk from '@supacloud/js';\nimport * as events from '@supacloud/js/task-events';\nimport * as contracts from '@supacloud/js/contracts';\nimport * as upstream from '@supabase/supabase-js';\nimport * as reactive from '@supacloud/js/reactive';\nimport * as miniprogram from '@supacloud/js/miniprogram';`;
+    ? `import sdk = require('@supacloud/js');\nimport events = require('@supacloud/js/task-events');\nimport contracts = require('@supacloud/js/contracts');\nimport reactive = require('@supacloud/js/reactive');\nimport miniprogram = require('@supacloud/js/miniprogram');`
+    : `import * as sdk from '@supacloud/js';\nimport * as events from '@supacloud/js/task-events';\nimport * as contracts from '@supacloud/js/contracts';\nimport * as reactive from '@supacloud/js/reactive';\nimport * as miniprogram from '@supacloud/js/miniprogram';`;
   const oppositeImport = `
-import type { SupabaseClient as OppositeClient } from '@supabase/supabase-js' with { "resolution-mode": "${commonjs ? 'import' : 'require'}" };
+import type { SupabaseClient as OppositeClient } from '@supacloud/js' with { "resolution-mode": "${commonjs ? 'import' : 'require'}" };
 `;
   return imports + oppositeImport + `
 // The normal integration must type-check too, not just reject invalid calls.
-const upstreamClient = upstream.createClient('https://sdk-compat.example.invalid', 'test-anon-key', {
+const upstreamClient = sdk.createClient('https://sdk-compat.example.invalid', 'test-anon-key', {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
 });
 export const integratedClient = sdk.createSupaCloudClient({
@@ -213,7 +213,7 @@ type Database = { public: {
     Update: { title?: string }; Relationships: [] } };
   Views: {}; Functions: {}; Enums: {}; CompositeTypes: {};
 } };
-const typedUpstream = upstream.createClient<Database>('https://sdk-compat.example.invalid', 'test-anon-key');
+const typedUpstream = sdk.createClient<Database>('https://sdk-compat.example.invalid', 'test-anon-key');
 const typedSdk = sdk.createSupaCloudClient({ supabase: typedUpstream,
   projectRef: 'abcd1234', managementApiUrl: 'https://management.example.invalid' });
 export const sameDatabaseType: typeof typedUpstream = typedSdk.supabase;

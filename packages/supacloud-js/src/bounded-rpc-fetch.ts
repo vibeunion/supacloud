@@ -80,6 +80,7 @@ export function createBoundedRpcFetch(
       const bytes = await readBoundedResponseBytes(response, {
         maxBytes,
         signal: controller.signal,
+        validateUtf8: true,
         onTooLarge: failure,
         onInvalid: failure,
       });
@@ -111,7 +112,9 @@ export function createBoundedRpcFetch(
     };
 
     try {
-      return await Promise.race([read(), aborted]);
+      const reading = read();
+      void reading.catch(() => {});
+      return await Promise.race([reading, aborted]);
     } catch {
       throw failure();
     } finally {

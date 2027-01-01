@@ -40,7 +40,7 @@ ZenStack 运行期策略仅保护经由模型适配器的调用，不能替代�
 | 访问通道 | 适用场景 | 安全与治理约束 |
 | --- | --- | --- |
 | `model-command` | 编译器应用车道的业务写入、状态流转、四态幂等、审计与跨表事务 | 必须经由 `@Command` 持久化执行器，在单连接事务内使用 `transaction.db` |
-| `postrust-read`（`postrust-data-api`） | 常规查询、低风险表级 CRUD、`@supabase/supabase-js` 客户端直连 | 受最小权限数据库角色、列级 ACL 与 PostgreSQL RLS 强制保护 |
+| `postrust-read`（`postrust-data-api`） | 常规查询、低风险表级 CRUD、`@supacloud/js` 客户端直连 | 受最小权限数据库角色、列级 ACL 与 PostgreSQL RLS 强制保护 |
 | `governed-sql`（`governed-sql-rpc`） | 复杂多表聚合投影、向量混合检索（RRF）或不可拆分的存储过程 | 必须纳入 `db/modules.ts` 与 RPC registry/catalog 对账，声明明确角色授权与返回契约，禁止拼接裸 SQL（`SC6007`/`SC6008`） |
 | `legacy-rpc` | 存量项目迁移过渡期保留的历史 RPC | 必须显式登记退出边界（`SC9008` 已推动向 `registry`/`catalog` 收敛），新增函数禁止落入无主 `legacy-rpc` |
 

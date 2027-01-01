@@ -36,7 +36,7 @@ export interface MiniProgramStorageAdapter
 }
 
 /**
- * Storage adapter compatible with `@supabase/supabase-js` (`auth.storage`),
+ * Storage adapter compatible with `@supacloud/js` (`auth.storage`),
  * `@supacloud/contracts` (`CommandLockStorage`), `StorageShapePersistenceAdapter`,
  * and `@supacloud/query` (`createStorageOutboxStorage`).
  */

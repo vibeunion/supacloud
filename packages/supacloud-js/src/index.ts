@@ -1,6 +1,5 @@
-import type { RealtimeChannel } from "@supabase/supabase-js";
-import type { SupabaseClient } from "./supabase-types.js";
-import { FunctionsHttpError } from "@supabase/supabase-js";
+import type { RealtimeChannelLike, SupabaseClient } from "./supabase-types.js";
+import { FunctionsHttpError } from "./functions-client.js";
 import { SupaCloudWorkflowsClient } from "./workflows.js";
 import { SupaCloudCommandsClient } from "./commands.js";
 import { SupaCloudArtifactsClient } from "./artifacts.js";
@@ -111,6 +110,73 @@ export {
 } from "./queue-rpc.js";
 export * from "./oauth-clients.js";
 export * from "./oauth-server.js";
+export {
+  createClient,
+  SupaCloudDataClient,
+  type SupaCloudDataClientOptions,
+} from "./data-client.js";
+export type {
+  SupabaseClient,
+  SupabaseClientLike,
+  SupabaseClientOptions,
+} from "./supabase-types.js";
+export {
+  createPostrustClient,
+  SupaCloudPostrustClient,
+  PostrustError,
+  PostrustQueryBuilder,
+  PostrustFilterBuilder,
+  PostrustTransformBuilder,
+  type CreatePostrustClientOptions,
+  type GenericDatabase,
+  type GenericFunction,
+  type GenericSchema,
+  type GenericTable,
+  type GenericView,
+  type PostrustCountOption,
+  type PostrustInsertOptions,
+  type PostrustMaybeSingleResponse,
+  type PostrustMutationOptions,
+  type PostrustResponse,
+  type PostrustRpcOptions,
+  type PostrustSelectOptions,
+  type PostrustSingleResponse,
+  type PostrustUpsertOptions,
+  type QueryData,
+  type QueryError,
+  type QueryResult,
+} from "./postrust-client.js";
+export {
+  AuthError,
+  SupaCloudSessionAuthClient,
+  type AuthChangeEvent,
+  type AuthStateChangeSubscription,
+  type Session,
+  type SupaCloudAuthLockFunc,
+  type SupaCloudAuthStorage,
+  type SupaCloudSessionAuthOptions,
+  type User,
+} from "./session-auth.js";
+export {
+  FunctionsError,
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+  SupaCloudFunctionsInvokeClient,
+  type FunctionInvokeMethod,
+  type FunctionInvokeOptions,
+  type FunctionsResponse,
+} from "./functions-client.js";
+export {
+  StorageError,
+  SupaCloudStorageBucketApi,
+  SupaCloudStorageClient,
+  type StorageBucket,
+  type StorageFileObject,
+  type StorageFileUploadOptions,
+  type StorageListOptions,
+  type StorageResult,
+} from "./storage-client.js";
 
 export {
   createSupaCloudOAuthFetch,
@@ -1296,7 +1362,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
     const realtime = captureTaskRealtimeSource(options.realtime);
     const projectRef = this.options.projectRef;
     let closed: boolean = false;
-    let channel: RealtimeChannel | null = null;
+    let channel: RealtimeChannelLike | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let realtimeTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let realtimeRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1376,7 +1442,7 @@ class SupaCloudTasksClient<TClient extends SupabaseClient = SupabaseClient> exte
       if (channel) {
         const current = channel;
         channel = null;
-        try { await this.options.supabase.removeChannel(current); }
+        try { await this.options.supabase.removeChannel(current as unknown as SupaCloudRealtimeChannel); }
         catch (error) { reportError(error); }
       }
     };

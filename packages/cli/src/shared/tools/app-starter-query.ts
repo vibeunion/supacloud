@@ -1,4 +1,4 @@
-export const STARTER_REVIEW_QUERY = `import type { SupabaseClient } from "@supabase/supabase-js";
+export const STARTER_REVIEW_QUERY = `import type { SupabaseClient } from "@supacloud/js";
 import type { ReviewRow } from "../../db/schema";
 
 // This read projection uses SQL column names shared with the model source.

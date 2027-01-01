@@ -130,7 +130,7 @@ model Note {
 });
 
 test("model-command migration contains the emitted authenticated projection", () => {
-  const files = modelCommandTemplateFiles("orders", { "@supacloud/js": "0.0.0", "@supabase/supabase-js": "0.0.0" });
+  const files = modelCommandTemplateFiles("orders", { "@supacloud/js": "0.0.0" });
   const emitted = emitPolicyRls(files["zenstack/schema.zmodel"] ?? "");
   const migration = files["migrations/002-model-orders.sql"] ?? "";
   expect(policyRlsDivergence(emitted, [migration])).toEqual([]);

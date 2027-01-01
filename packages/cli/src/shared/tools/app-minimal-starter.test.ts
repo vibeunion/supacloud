@@ -31,7 +31,7 @@ test("operator checklist matches the current default app init", async () => {
     expect(row).toContain("@supacloud/compiler");
     expect(row).toContain("@supacloud/host");
     expect(row).toContain("Effect");
-    expect(row).toContain("@supabase/supabase-js");
+    expect(row).toContain("@supacloud/js");
     expect(row).toContain("--template client");
     expect(row).toContain("command");
     expect(row).toContain("model-command");
@@ -41,8 +41,8 @@ test("operator checklist matches the current default app init", async () => {
   }
   expect(enRow).not.toContain("`app` is an alias of `minimal`");
   expect(zhRow).not.toContain("`app` 是 `minimal` 的别名");
-  expect(enRow).toContain("supabase-js-only");
-  expect(zhRow).toContain("仅含 supabase-js");
+  expect(enRow).toContain("`@supacloud/js`-only");
+  expect(zhRow).toContain("仅含 `@supacloud/js`");
 });
 
 test("resolveStarterTemplate defaults to minimal and rejects removed app alias", () => {
@@ -63,8 +63,8 @@ test("default initialization is the compiler/Effect stack with supabase-js as th
   expect(manifest.dependencies.effect).toBeDefined();
   expect(manifest.dependencies.elysia).toBeUndefined();
         expect(manifest.dependencies.typebox).toBeDefined();
-  expect(manifest.dependencies["@supabase/supabase-js"]).toBeDefined();
   expect(manifest.dependencies["@supacloud/js"]).toBeDefined();
+  expect(manifest.dependencies["@supabase/supabase-js"]).toBeUndefined();
   expect(manifest.devDependencies["@supacloud/compiler"]).toBeDefined();
   expect(manifest.scripts.compile).toContain("@supacloud/compiler");
   expect(await readFile(join(root, "src/app.module.ts"), "utf8")).toContain("HealthModule");
@@ -86,24 +86,25 @@ test("default initialization is the compiler/Effect stack with supabase-js as th
 test("explicit client template is supabase-js only without the compiler stack", async () => {
   const root = await fixture("client");
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  expect(manifest.dependencies["@supabase/supabase-js"]).toBeDefined();
+  expect(manifest.dependencies["@supacloud/js"]).toBeDefined();
   for (const name of [
-    "rxjs", "effect", "typebox", "@supacloud/js", "@supacloud/app", "@supacloud/host",
+    "rxjs", "effect", "typebox", "@supabase/supabase-js", "@supacloud/app", "@supacloud/host",
     "@supacloud/commands", "@supacloud/db", "@supacloud/worker", "@supacloud/approval",
   ]) {
     expect(manifest.dependencies[name]).toBeUndefined();
   }
   expect(manifest.devDependencies["@supacloud/compiler"]).toBeUndefined();
   expect(manifest.scripts.compile).toBeUndefined();
-  expect(await readFile(join(root, "src/client.ts"), "utf8")).toContain('from "@supabase/supabase-js"');
+  expect(await readFile(join(root, "src/client.ts"), "utf8")).toContain('from "@supacloud/js"');
   expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain("minimal");
   await expect(readFile(join(root, "src/app.module.ts"), "utf8")).rejects.toThrow();
 });
 
-test("client template test runs against the workspace supabase-js package", async () => {
+test("client template test runs against the workspace @supacloud/js package", async () => {
   const root = await fixture("client");
   const repo = resolve(import.meta.dir, "../../../../..");
-  await symlink(join(repo, "packages/cli/node_modules"), join(root, "node_modules"), "dir");
+  await mkdir(join(root, "node_modules/@supacloud"), { recursive: true });
+  await symlink(join(repo, "packages/supacloud-js"), join(root, "node_modules/@supacloud/js"), "dir");
   const child = Bun.spawn([process.execPath, "--no-env-file", "test", "tests/client.test.ts"], {
     cwd: root, stdout: "pipe", stderr: "pipe",
   });
@@ -206,8 +207,7 @@ test("initializeAppProject persists progressive governance tiers (starter, stand
     for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
       await symlink(join(repo, "packages", pkg), join(nm, "@supacloud", pkg));
     }
-    await symlink(join(repo, "node_modules/@supabase"), join(nm, "@supabase"));
-    await symlink(join(repo, "packages/sdk"), join(nm, "@supacloud/js"));
+    await symlink(join(repo, "packages/supacloud-js"), join(nm, "@supacloud/js"));
     for (const pkg of ["typebox", "effect", "@types"]) {
       await symlink(join(repo, "packages/cli/node_modules", pkg), join(nm, pkg));
     }

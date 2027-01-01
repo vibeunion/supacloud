@@ -125,7 +125,7 @@ export interface InstalledMiniProgramPolyfills {
 /**
  * Non-destructively installs missing Web standard primitives (`Headers`,
  * `AbortController`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`) required by
- * `@supabase/supabase-js` (`@supabase/postgrest-js`, `@supabase/auth-js`,
+ * `@supacloud/js` (`@supabase/postgrest-js`, `@supabase/auth-js`,
  * `@supabase/storage-js`, `@supabase/realtime-js`) in Mini-Program JSCore runtimes.
  *
  * Existing runtime globals are never overwritten.

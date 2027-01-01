@@ -55,7 +55,7 @@ export interface MiniProgramWebSocketConstructor {
 
 /**
  * Builds a W3C `WebSocket`-compatible constructor backed by `wx.connectSocket` (`SocketTask`)
- * with WeChat's 5-connection concurrency guard. Ready for `@supabase/supabase-js`
+ * with WeChat's 5-connection concurrency guard. Ready for `@supacloud/js`
  * (`realtime: { transport: MiniProgramWebSocket }`) and `SupaCloudSyncClient`.
  */
 export function createMiniProgramWebSocketConstructor(

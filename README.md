@@ -133,7 +133,7 @@ bun run check
 
 Default `app init` (`minimal`) scaffolds `@supacloud/app`,
 `@supacloud/compiler`, `@supacloud/host` (zero-Elysia native `Bun.serve` host)
-and Effect, with `@supabase/supabase-js` as the data-plane client. Use
+and Effect, with `@supacloud/js` as the data-plane client. Use
 `supacloud app init --template client` for a `supabase-js`-only directory.
 Control-plane project provisioning never compiles or imports application code.
 
@@ -153,7 +153,7 @@ In another terminal, from the same directory:
 ./dist/supacloud keys --project-dir .
 ```
 
-Pass the anonymous key to `@supabase/supabase-js`; keep the service-role key
+Pass the anonymous key to `@supacloud/js`; keep the service-role key
 out of browser bundles. Default state lives in `.supacloud/`. Native PostgreSQL
 runs over a private `0700` Unix Domain Socket (`listen_addresses=''`),
 Realtime runs in-process in Rust with zero FFI, `/_studio` provides a local
@@ -181,7 +181,7 @@ individually. Connection precedence and MCP server modes are documented in the
 
 ![The application path moves from TypeScript declarations through static compilation to generated AOT contracts and the zero-Elysia native Bun.serve host (@supacloud/host), while business services remain application-owned.](docs/assets/readme/build-runtime.en.svg)
 
-Ordinary data reads and low-risk CRUD use `@supabase/supabase-js` against
+Ordinary data reads and low-risk CRUD use `@supacloud/js` against
 Postrust and PostgreSQL RLS. On the compiler application lane, `@supacloud/app`
 declares modules, controllers, durable commands, jobs and static aspects;
 `@supacloud/compiler` enforces 8-tier Metalama architecture fabrics across `260` active diagnostics (`SC1xxx`–`SC8xxx`) and

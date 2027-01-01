@@ -99,7 +99,7 @@ export interface MiniProgramAuthOptions {
   storage?: MiniProgramStorageAdapter;
   /** Key under `storage` where FerrisKey OIDC session state is persisted. Defaults to `"ferriskey.oidc.session"`. */
   storageKey?: string;
-  /** Optional `@supabase/supabase-js` auth bridge when Postrust / Storage / Functions share the session. */
+  /** Optional `@supacloud/js` auth bridge when Postrust / Storage / Functions share the session. */
   supabaseAuth?: MinimalSupabaseAuthBridge;
 }
 
@@ -189,7 +189,7 @@ function decodeJwtFallbackUser(jwt: string): Record<string, unknown> | null {
 
 /**
  * High-level Mini-Program authentication orchestrator over Zero-Fork FerrisKey (`v0.10.x`)
- * RFC 8693 WeChat Mini-Program & SMS OTP endpoints. Works standalone without `@supabase/supabase-js`
+ * RFC 8693 WeChat Mini-Program & SMS OTP endpoints. Works standalone without `@supacloud/js`
  * and optionally synchronizes tokens into `supabase.auth` when Postrust is co-mounted.
  */
 export function createMiniProgramAuth(options: MiniProgramAuthOptions): MiniProgramAuthClient {

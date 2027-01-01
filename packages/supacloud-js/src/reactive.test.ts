@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { firstValueFrom } from "rxjs";
 import { createSupaCloudClient, type SupaCloudTaskSubscribeOptions, type SupaCloudTaskSnapshot } from "./index";
 import { observeQuery, observeTask } from "./reactive";
@@ -172,7 +172,7 @@ test("SDK reactive entry is browser-safe; ordinary SDK entry does not import RxJ
   for (const reactive of [true, false]) {
     const build = await Bun.build({
       entrypoints: [fileURLToPath(new URL(reactive ? "./reactive.ts" : "./index.ts", import.meta.url))],
-      target: "browser", metafile: true, external: ["@supabase/supabase-js", "@supacloud/contracts"],
+      target: "browser", metafile: true, external: ["./index", "@supacloud/contracts"],
     });
     expect(build.success).toBe(true);
     if (!build.metafile) throw new Error("Missing dependency graph");

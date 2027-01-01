@@ -1,5 +1,5 @@
-import { FunctionsFetchError, FunctionsHttpError, FunctionsRelayError } from "@supabase/supabase-js";
-import type { SupabaseClient } from "./supabase-types.js";
+import { FunctionsFetchError, FunctionsHttpError, FunctionsRelayError } from "./functions-client.js";
+import type { SupabaseClient, SupabaseClientLike } from "./supabase-types.js";
 import {
   createSupaCloudApiFetch,
   getSupaCloudApiFetchError,
@@ -51,8 +51,8 @@ export type SupaCloudGeneratedClientOptions<
 };
 
 export interface SupaCloudProcedureClientOptions<
-  TClient extends SupabaseClient,
-  TFactory extends SupaCloudGeneratedClientFactory,
+  TClient extends SupabaseClientLike = SupabaseClient,
+  TFactory extends SupaCloudGeneratedClientFactory = SupaCloudGeneratedClientFactory,
 > {
   /** The existing user-scoped Supabase client; it owns auth and session refresh. */
   supabase: TClient;

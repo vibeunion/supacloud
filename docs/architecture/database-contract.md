@@ -40,7 +40,7 @@ Runtime ORM policy filters protect only calls routed through the model adapter a
 | Access Lane | Target Workload | Security & Governance Contract |
 | --- | --- | --- |
 | `model-command` | Stateful business writes, state-machine transitions, 4-state idempotency, audit logging, and multi-table transactions on the compiler lane | Executed exclusively through the `@Command` durable runner using `transaction.db` on a single pinned connection |
-| `postrust-read` (`postrust-data-api`) | Standard queries, low-risk table CRUD, and direct `@supabase/supabase-js` client access | Enforced by least-privilege DB roles, column-level ACLs, and PostgreSQL `FORCE ROW LEVEL SECURITY` |
+| `postrust-read` (`postrust-data-api`) | Standard queries, low-risk table CRUD, and direct `@supacloud/js` client access | Enforced by least-privilege DB roles, column-level ACLs, and PostgreSQL `FORCE ROW LEVEL SECURITY` |
 | `governed-sql` (`governed-sql-rpc`) | Complex multi-table projections, hybrid vector search (RRF), or atomic SQL functions | Declared in `db/modules.ts` and reconciled against the RPC registry/catalog with explicit role grants and return schemas; raw string SQL interpolation is blocked (`SC6007`/`SC6008`) |
 | `legacy-rpc` | Transitional stored procedures retained during legacy project migration | Must declare an explicit retirement boundary (converging onto `registry`/`catalog` per retired `SC9008`); new functions cannot enter unowned `legacy-rpc` |
 

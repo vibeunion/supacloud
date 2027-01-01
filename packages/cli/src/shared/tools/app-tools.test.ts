@@ -297,7 +297,7 @@ describe("app tools", () => {
             const result = await app({ action: "init", root: initRoot, name: "orders" });
             expect(result.isError).toBe(false);
             const manifest = readFileSync(join(initRoot, "package.json"), "utf8");
-            expect(manifest).toContain('"@supabase/supabase-js"');
+            expect(manifest).toContain('"@supacloud/js"');
             expect(manifest).toContain('"@supacloud/app"');
             expect(manifest).toContain('"effect"');
             expect(manifest).toContain('"@supacloud/compiler"');
@@ -314,10 +314,10 @@ describe("app tools", () => {
             const result = await app({ action: "init", root: initRoot, name: "orders-client", template: "client" });
             expect(result.isError).toBe(false);
             const manifest = readFileSync(join(initRoot, "package.json"), "utf8");
-            expect(manifest).toContain('"@supabase/supabase-js"');
+            expect(manifest).toContain('"@supacloud/js"');
             expect(manifest).not.toContain('"@supacloud/app"');
             expect(manifest).not.toContain('"effect"');
-            expect(readFileSync(join(initRoot, "src/client.ts"), "utf8")).toContain('from "@supabase/supabase-js"');
+            expect(readFileSync(join(initRoot, "src/client.ts"), "utf8")).toContain('from "@supacloud/js"');
             expect(readFileSync(join(initRoot, ".env.example"), "utf8")).toContain("SUPABASE_URL=");
         } finally {
             rmSync(initRoot, { recursive: true, force: true });
@@ -1328,7 +1328,7 @@ export const NOTES_HELPER = true;
             for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
                 symlinkSync(join(repoRoot, "packages", pkg), join(nm, "@supacloud", pkg));
             }
-            symlinkSync(join(repoRoot, "packages/sdk"), join(nm, "@supacloud/js"));
+            symlinkSync(join(repoRoot, "packages/supacloud-js"), join(nm, "@supacloud/js"));
             for (const pkg of ["typebox", "effect", "@types"]) {
                 symlinkSync(join(cliNm, pkg), join(nm, pkg));
             }

@@ -105,7 +105,7 @@ export async function createReviewAttachmentWorker(options: ReviewAttachmentWork
 `;
 
 export const STARTER_ATTACHMENT_DELIVERY_WORKER = `
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { SupaCloudWorkflowsClient } from "@supacloud/js";
 import { createBunCommandDatabase, createBunSqlHost } from "@supacloud/db/bun";
 import type { CompiledModule } from "@supacloud/host";

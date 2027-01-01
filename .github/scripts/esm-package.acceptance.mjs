@@ -89,7 +89,7 @@ try {
   }));
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
     '--prefer-offline', '--fetch-retries=5', '--fetch-retry-mintimeout=20000', '--fetch-retry-maxtimeout=120000',
-    ...(sdkOnly ? ['--engine-strict', '@supabase/supabase-js@2.118.0'] : ['@angular/core@22.2.4']), ...tarballs], consumer);
+    ...(sdkOnly ? ['--engine-strict'] : ['@angular/core@22.2.4']), ...tarballs], consumer);
   if (sdkOnly) {
     for (const name of ['@angular/core', '@supacloud/app', '@supacloud/compiler', '@supacloud/delivery']) {
       await assert.rejects(lstat(join(consumer, 'node_modules', name)), { code: 'ENOENT' },
@@ -145,8 +145,7 @@ console.log('Installed ESM entrypoints and shared identities passed: ' + specifi
 
   await writeFile(join(consumer, 'sdk-supabase.cjs'), `
 const assert = require('node:assert/strict');
-const { createClient, FunctionsHttpError } = require('@supabase/supabase-js');
-const { createSupaCloudClient } = require('@supacloud/js');
+const { createClient, createSupaCloudClient, FunctionsHttpError } = require('@supacloud/js');
 (async () => {
   let calls = 0;
   const response = new Response(JSON.stringify({ error: 'invalid input' }), {

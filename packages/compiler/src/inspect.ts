@@ -117,7 +117,7 @@ export interface ContextPack {
     readTransport: "postrust-supabase-js";
     /**
      * Write paths on the one PostgreSQL database.
-     * ordinaryCrud is Postrust and @supabase/supabase-js for low-risk CRUD.
+     * ordinaryCrud is Postrust and @supacloud/js for low-risk CRUD.
      * compilerLane is the compiler-application Command boundary.
      */
     writeTransport: {

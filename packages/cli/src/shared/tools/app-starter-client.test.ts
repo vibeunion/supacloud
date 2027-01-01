@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, symlink, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,10 +60,13 @@ test("the emitted client reference executes its behavior tests without a UI fram
     await copyFile(new URL("../../../../../scripts/fixtures/starter-browser-session.fixture", import.meta.url),
       join(root, "tests/starter-browser-session.ts"));
     await writeFile(join(root, "tests/sdk-types.ts"), [
-      'import type { SupabaseClient } from "@supabase/supabase-js";',
+      'import type { SupabaseClient } from "@supacloud/js";',
       'import type { ReviewSupabaseClient } from "../src/client/review-transport";',
       "export function acceptExistingClient(client: SupabaseClient): ReviewSupabaseClient { return client; }",
     ].join("\n"));
+    await mkdir(join(root, "node_modules/@supacloud"), { recursive: true });
+    await symlink(join(cli, "../supacloud-js"), join(root, "node_modules/@supacloud/js"), "dir");
+    await symlink(join(cli, "../host"), join(root, "node_modules/@supacloud/host"), "dir");
     await writeFile(join(root, "tsconfig.json"), JSON.stringify({
       compilerOptions: {
         target: "ES2022", module: "ESNext", moduleResolution: "bundler", strict: true,
@@ -72,9 +75,7 @@ test("the emitted client reference executes its behavior tests without a UI fram
         allowJs: true, checkJs: true,
         types: ["bun"], typeRoots: [join(cli, "node_modules/@types")],
         paths: {
-          "@supabase/supabase-js": [join(cli, "node_modules/@supabase/supabase-js")],
           "@supacloud/js/contracts": [join(cli, "../contracts/src/authenticated_fetch.ts")],
-          "@supacloud/host": [join(cli, "node_modules/@supacloud/host")],
           "typebox": [join(cli, "node_modules/typebox")],
           "typebox/*": [join(cli, "node_modules/typebox/*")],
         },

@@ -2,14 +2,13 @@
 
 [English](supacloud-js.md) | [简体中文](supacloud-js.zh-CN.md)
 
-SupaCloud 官方客户端库以无侵入分层方式构建在 `@supabase/supabase-js` 之上，使 Web、移动端与 Svelte 5 管理后台能够在**单一已认证会话**下同时调用 Postrust/Auth/Storage/Realtime、平台异步能力与编译器生成的强类型业务接口客户端，无需在前端引入重型依赖注入框架。
+SupaCloud 官方客户端库 `@supacloud/js` 内置零 `@supabase/supabase-js` 依赖的原生 Postrust、Zero-Fork FerrisKey OIDC、Storage、Edge Functions 与多路复用 Realtime 客户端，使 Web、小程序、移动端与 Svelte 5 管理后台能够在**单一已认证会话**下同时调用强类型数据面、平台异步能力与编译器生成的业务接口客户端，无需安装任何第三方 `@supabase/*` 包。
 
 ## 1. 子路径导出与职责边界
 
 | 包名 / 子路径 | 核心职责 |
 | --- | --- |
-| `@supabase/supabase-js` | Supabase / FerrisKey OIDC 会话、Postrust REST、Storage 上传与 Realtime WebSocket 标准客户端 |
-| `@supacloud/js`（根入口） | `createSupaCloudClient({ supabase })` 与 `SupaCloudFerrisKeyOidcClient`：多 Realm FerrisKey OIDC PKCE/RFC 8693 客户端、后台异步任务（`tasks`）、PGMQ 队列（`queues`）、生命周期 Webhook、国内 OAuth 辅助方法、`pgvector` 编解码器以及带签名的图片/PDF 渲染 URL 构造器（`storage.pdf`） |
+| `@supacloud/js`（根入口） | `createClient<Database>`（原生强类型 Postrust REST/RPC、Zero-Fork FerrisKey OIDC `auth`、`storage`、`functions` 与 `realtime`）、`createSupaCloudClient({ supabase })`、`SupaCloudFerrisKeyOidcClient`、后台异步任务（`tasks`）、PGMQ 队列（`queues`）、`pgvector` 编解码器以及带签名的图片/PDF 渲染 URL 构造器（`storage.pdf`） |
 | `@supacloud/js/miniprogram` | 零 `rxjs`、零 `node:*`、零 `@tanstack/query-core` 的小程序开箱即用独立子路径套件，支持微信（`wx`）、Mpx、UniApp（`uni`）、Taro（`Taro`）、支付宝（`my`）与抖音（`tt`）小程序（无需单独安装独立 npm 包） |
 | `@supacloud/js/task-events` | WebSocket `/ws/tasks` 任务进度流客户端（内置有界自动重连） |
 | `@supacloud/js/contracts` & `./query` | 生成客户端共享响应信封、`Idempotency-Key` 辅助类型与缓存标签描述符 |
@@ -21,8 +20,7 @@ SupaCloud 官方客户端库以无侵入分层方式构建在 `@supabase/supabas
 ## 2. 单会话初始化（`withApp`）
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudClient } from "@supacloud/js";
+import { createClient, createSupaCloudClient } from "@supacloud/js";
 import { createOrdersApiClient } from "./generated/client";
 
 const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
@@ -103,20 +101,21 @@ const vector = parsePgVectorFloat32(data[0].embedding, 3);
 微信小程序（`wx`）、Mpx、UniApp（`uni`）、Taro（`Taro`）、支付宝（`my`）与抖音（`tt`）**无需单独拆发独立 npm 包**。直接从 `@supacloud/js/miniprogram` 导入即可加载独立构建产物（`"sideEffects": false`，零 `rxjs`、零 `@tanstack/query-core`、零 `node:*` 依赖），自动按需非侵入补齐小程序 JSCore 缺失的 Web 标准原语（`Headers`、`AbortController`、`TextEncoder`、`TextDecoder`、`atob`、`btoa`），内置 5 WebSocket 并发池管控与单连接多频道复用、读写因果一致性 `x-supacloud-min-lsn` 追踪，以及纯 Zero-Fork FerrisKey OIDC 会话自动续期：
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
 import { createMiniProgramSupaCloudClient } from "@supacloud/js/miniprogram";
 import { createCanteenApiClient } from "./generated/client";
+import type { Database } from "./generated/database";
 
-export const mp = createMiniProgramSupaCloudClient({
+export const mp = createMiniProgramSupaCloudClient<Database>({
   projectUrl: import.meta.env.VITE_SUPABASE_URL,
   projectRef: import.meta.env.VITE_SUPACLOUD_PROJECT_REF,
   publishableKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-  // 标准挂载：注入 createClient<Database> 使 Postrust 表/RPC 强类型查询与 FerrisKey OIDC 共享唯一会话
-  createSupabaseClient: createClient,
   apiClient: createCanteenApiClient({
     baseUrl: `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/canteen-api`,
   }),
 });
+
+// 内置强类型 Postrust 查询自动复用唯一 FerrisKey OIDC 会话与因果一致性 LSN：
+// const { data } = await mp.from("orders").select("id,status,total_cents");
 
 // 1. 单飞防并发 wx.login() -> FerrisKey RFC 8693 ES256 会话落盘与自动 OIDC 续期
 await mp.miniAuth.ensureSession();

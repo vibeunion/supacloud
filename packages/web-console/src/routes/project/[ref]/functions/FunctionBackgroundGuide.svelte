@@ -12,7 +12,7 @@
     onCopy: (content: string, label: string) => void;
   } = $props();
 
-  const invokeAsyncHelperCode = `import type { SupabaseClient } from "@supabase/supabase-js";
+  const invokeAsyncHelperCode = `import type { SupabaseClient } from "@supacloud/js";
 
 type InvokeAsyncOptions = {
   body?: unknown;

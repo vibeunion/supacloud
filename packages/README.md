@@ -34,7 +34,7 @@ All 22 packages enforce strict TypeScript (`strict: true`, `noUncheckedIndexedAc
 | `packages/cli` | `@supacloud/cli` (`supacloud`) | — | Rust-by-default project developer & AI agent CLI launcher delegating `app *` & Edge bundling to project `@supacloud/compiler` |
 | `packages/admin` | `@supacloud/admin` (`supacloud-admin`) | — | Rust-by-default platform operator CLI launcher for tenant bootstrap, Pingap gateway routes, encrypted hot settings, backups, upgrades, and break-glass SSH |
 | `packages/supacloud` | `supacloud` (`supacloudctl`) | — | Unified Rust-by-default workstation CLI dispatcher forwarding `supacloudctl cli ...` and `supacloudctl admin ...` |
-| `packages/supacloud-js` | `@supacloud/js` | — | Platform SDK over `@supabase/supabase-js` for async tasks (`/ws/tasks`), private cache/locks, signed PDF/media URLs, and OpenXML helpers |
+| `packages/supacloud-js` | `@supacloud/js` | — | Platform SDK over `@supacloud/js` for async tasks (`/ws/tasks`), private cache/locks, signed PDF/media URLs, and OpenXML helpers |
 | `packages/query` | `@supacloud/query` | — | TanStack Query v5 cache-tag & Realtime invalidation bindings for generated SupaCloud procedure clients |
 | `packages/app-svelte` | `@supacloud/app-svelte` | — | Svelte 5 runes, reactive query/command stores, and SVAdmin zero-`any` data-provider adapters |
 | `packages/web-console` | `web-console` | — | Self-hosted multi-project control-plane UI built on Svelte 5, Tailwind CSS v4, and `@svadmin/*` |

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { createClient, FunctionsHttpError } from "@supabase/supabase-js";
+import { createClient, FunctionsHttpError } from "./index";
 import { createSupaCloudClient, createSupaCloudTaskFetch, SupaCloudApiError, SupaCloudTaskSubmitError } from "./index";
 
 function createFakeSupabase() {

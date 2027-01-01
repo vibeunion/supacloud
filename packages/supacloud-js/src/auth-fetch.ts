@@ -17,7 +17,7 @@ export type SupaCloudOAuthFetchOptions = {
    * Optional Zero-Fork FerrisKey realm name (`projectRef`). When provided and
    * `tokenEndpoint` is omitted, rewrites refresh calls directly to
    * `/realms/{realm}/protocol/openid-connect/token` and normalizes OIDC `/token`
-   * and `/userinfo` (`sub` -> `id`) responses for `@supabase/supabase-js`.
+   * and `/userinfo` (`sub` -> `id`) responses for `@supacloud/js`.
    */
   realm?: string | null;
   /**
@@ -304,7 +304,7 @@ async function normalizeFerrisKeyTokenRefreshResponse(response: Response): Promi
 }
 
 /**
- * Adapts `@supabase/supabase-js` session refresh & user-profile lookups to
+ * Adapts `@supacloud/js` session refresh & user-profile lookups to
  * SupaCloud's Zero-Fork FerrisKey OIDC 2.1 endpoints while leaving Postrust,
  * Storage, Realtime, and Edge Function requests untouched.
  *

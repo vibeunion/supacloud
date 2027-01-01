@@ -11,7 +11,7 @@ shared-session recipe and the browser/server capability boundary. For a
 request-scoped SvelteKit example covering SSR snapshots, server actions and an
 SPA task center, see [SvelteKit Integration](../../docs/supacloud-js.md).
 
-It does **not** replace [`@supabase/supabase-js`](https://www.npmjs.com/package/@supabase/supabase-js). Instead, it wraps a normal Supabase client and adds SupaCloud-specific capabilities such as:
+It includes a built-in, zero-`@supabase/supabase-js` typed data-plane client (`createClient<Database>` for Postrust REST/RPC, Zero-Fork FerrisKey OIDC `auth`, `storage`, `functions`, and multiplexed `realtime`) alongside SupaCloud platform capabilities:
 
 - background task submission
 - task detail and list APIs
@@ -27,7 +27,7 @@ It does **not** replace [`@supabase/supabase-js`](https://www.npmjs.com/package/
 ## Install
 
 ```bash
-npm install @supacloud/js @supabase/supabase-js
+npm install @supacloud/js
 ```
 
 ## Mini-Program Out-of-the-Box (`@supacloud/js/miniprogram`)
@@ -40,15 +40,13 @@ zero `node:*`), Mini-Program bundlers tree-shake server management clients out
 automatically.
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
 import { createMiniProgramSupaCloudClient } from "@supacloud/js/miniprogram";
+import type { Database } from "./generated/database";
 
-export const mp = createMiniProgramSupaCloudClient({
+export const mp = createMiniProgramSupaCloudClient<Database>({
   projectUrl: "https://project.example.com",
   projectRef: "proj_ref",
   publishableKey: "sb_publishable_key",
-  // Inject createClient<Database> so Postrust queries preserve full table/RPC types
-  createSupabaseClient: createClient,
 });
 
 // Singleflight wx.login() -> Zero-Fork FerrisKey RFC 8693 ES256 session persisted in wx storage
@@ -114,8 +112,7 @@ Use the existing Svelte/React Query binding and Supabase session; no additional
 framework-specific SupaCloud query package is required.
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudClient, createSupaCloudTaskFetch } from "@supacloud/js";
+import { createClient, createSupaCloudClient, createSupaCloudTaskFetch } from "@supacloud/js";
 
 const supabase = createClient("https://api.example.com", "anon-key", {
   global: {
@@ -146,15 +143,14 @@ const finalState = await task.wait();
 console.log(finalState.status);
 ```
 
-## SupAuth OAuth refresh with `supabase-js`
+## FerrisKey OIDC refresh with `createClient`
 
 SupAuth OAuth public clients can require `client_id` on refresh-token requests.
-Keep using `@supabase/supabase-js` for session storage, locking, and automatic
+Use `createClient` from `@supacloud/js` for session storage, locking, and automatic
 refresh, and provide the SupaCloud transport adapter when creating the client:
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudOAuthFetch } from "@supacloud/js";
+import { createClient, createSupaCloudOAuthFetch } from "@supacloud/js";
 
 const supabase = createClient("https://auth.example.com", "anon-key", {
   global: {
@@ -197,7 +193,7 @@ configuration, not verified runtime health, and is not a replacement for the
 removed SupAuth verification helper. `createSupaCloudOAuthFetch` continues to
 adapt SupAuth refresh requests without adding a Management orchestration API.
 Normal application sessions, database, storage, realtime and edge-function
-calls remain on `@supabase/supabase-js`.
+calls remain on the data-plane `createClient` instance.
 
 Do not expose SupaCloud Management API credentials in browser code.
 
@@ -205,7 +201,7 @@ Do not expose SupaCloud Management API credentials in browser code.
 
 This SDK is intentionally thin:
 
-- `supabase-js` still owns auth, storage, database, Realtime transport, and plain function invokes
+- `createClient` owns FerrisKey OIDC auth, storage, Postrust database queries, Realtime transport, and plain function invokes
 - `@supacloud/js` owns SupaCloud platform semantics layered on top of that transport
 
 `tasks.submit()` expects the target function path to be configured in `background_routes`.
@@ -631,8 +627,7 @@ Management extension conflicts are surfaced as `SupaCloudApiError` with `status`
 Install the response guard when creating the Supabase client:
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudClient, createSupaCloudWorkflowFetch } from "@supacloud/js";
+import { createClient, createSupaCloudClient, createSupaCloudWorkflowFetch } from "@supacloud/js";
 
 const supabase = createClient("https://api.example.com", "service-role-key", {
   global: { fetch: createSupaCloudWorkflowFetch() },

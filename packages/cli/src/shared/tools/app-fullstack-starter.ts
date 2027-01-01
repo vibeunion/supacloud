@@ -62,7 +62,7 @@ createRoot(rootEl).render(
 );
 `,
             "src/components/AuthShell.tsx": `import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import { supabase } from "../lib/supabase";
 
 interface AuthShellProps {
@@ -388,7 +388,7 @@ createApp(App).mount("#root");
 `,
                 "src/components/AuthShell.vue": `<script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import { supabase } from "../lib/supabase";
 
 const session = ref<Session | null>(null);
@@ -524,7 +524,7 @@ mount(App, { target });
 `,
                 "src/components/AuthShell.svelte": `<script lang="ts">
 import { onMount, type Snippet } from "svelte";
-import type { Session } from "@supabase/supabase-js";
+import type { Session } from "@supacloud/js";
 import { supabase } from "../lib/supabase";
 
 let { children }: { children: Snippet<[Session]> } = $props();
@@ -672,7 +672,7 @@ async function deleteTask(id: string) {
                 check: "bun run typecheck && bun run test && bun run db:check",
             },
             dependencies: {
-                "@supabase/supabase-js": sdkDependencies["@supabase/supabase-js"],
+                "@supacloud/js": sdkDependencies["@supacloud/js"],
                 ...frameworkDeps,
             },
             devDependencies: {
@@ -804,7 +804,7 @@ CREATE POLICY "tasks_delete_own" ON public.tasks
         "supabase/seed.sql": `-- Optional idempotent local development seed statements.
 -- Keep user-owned rows scoped to real auth.users records or seed via API signup.
 `,
-        "supabase/functions/task-summary/index.ts": `import { createClient } from "@supabase/supabase-js";
+        "supabase/functions/task-summary/index.ts": `import { createClient } from "@supacloud/js";
 
 const corsHeaders = {
   "access-control-allow-origin": "*",
@@ -888,7 +888,7 @@ export type Database = {
   };
 };
 `,
-        "src/lib/supabase.ts": `import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+        "src/lib/supabase.ts": `import { createClient, type SupabaseClient } from "@supacloud/js";
 import type { Database } from "./database.types";
 
 function readPublicEnv(key: "VITE_SUPABASE_URL" | "VITE_SUPABASE_ANON_KEY"): string {
@@ -997,7 +997,7 @@ VITE_SUPABASE_ANON_KEY=replace-with-local-or-hosted-anon-key
         ].join("\n"),
         "AGENTS.md": `# ${name} — AI Coding Agent Guide
 
-This is a full-stack SupaCloud application (React + Vite + Tailwind + \`@supabase/supabase-js\` + PostgreSQL RLS + Edge Functions).
+This is a full-stack SupaCloud application (React + Vite + Tailwind + \`@supacloud/js\` + PostgreSQL RLS + Edge Functions).
 
 ## Local Development & MCP
 
@@ -1027,7 +1027,7 @@ This is a full-stack SupaCloud application (React + Vite + Tailwind + \`@supabas
 `,
         "README.md": `# ${name}
 
-Full-stack SupaCloud starter (\`supacloud app init --template fullstack\`) with React, Vite, Tailwind CSS, \`@supabase/supabase-js\`, Auth UI, owner-scoped PostgreSQL RLS, Edge Functions, and \`supacloud.apphost.json\`.
+Full-stack SupaCloud starter (\`supacloud app init --template fullstack\`) with React, Vite, Tailwind CSS, \`@supacloud/js\`, Auth UI, owner-scoped PostgreSQL RLS, Edge Functions, and \`supacloud.apphost.json\`.
 
 ## Quick Start
 

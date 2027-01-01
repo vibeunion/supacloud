@@ -15,14 +15,12 @@ use public package specifiers instead of internal `dist` paths.
 
 ```js
 // ESM
-import { createClient } from '@supabase/supabase-js';
-import { createSupaCloudClient } from '@supacloud/js';
+import { createClient, createSupaCloudClient } from '@supacloud/js';
 ```
 
 ```js
 // CommonJS: synchronous, without an ESM loader bridge.
-const { createClient } = require('@supabase/supabase-js');
-const { createSupaCloudClient } = require('@supacloud/js');
+const { createClient, createSupaCloudClient } = require('@supacloud/js');
 const { TaskEventError } = require('@supacloud/js/task-events');
 const { createCommandScope } = require('@supacloud/js/contracts');
 ```

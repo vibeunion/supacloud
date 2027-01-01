@@ -27,7 +27,7 @@ export const FUNCTION_TEMPLATES: readonly FunctionTemplate[] = [
     titleKey: "Functions.template_rls_title",
     descKey: "Functions.template_rls_desc",
     category: "data",
-    code: `import { createClient } from "@supabase/supabase-js";
+    code: `import { createClient } from "@supacloud/js";
 
 export default async function handler(req: Request): Promise<Response> {
   const supabase = createClient(
@@ -116,7 +116,7 @@ export default async function handler(req: Request): Promise<Response> {
     titleKey: "Functions.template_rag_title",
     descKey: "Functions.template_rag_desc",
     category: "ai",
-    code: `import { createClient } from "@supabase/supabase-js";
+    code: `import { createClient } from "@supacloud/js";
 
 export default async function handler(req: Request): Promise<Response> {
   const { query = "", matchCount = 5 } = await req.json().catch(() => ({}));

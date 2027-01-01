@@ -1,7 +1,7 @@
 /**
- * Lightweight, zero-RxJS, zero-Node out-of-the-box Mini-Program SDK entrypoint
- * (`@supacloud/js/miniprogram`) for WeChat Mini-Programs (`wx`), Mpx, UniApp (`uni`),
- * Taro (`Taro`), QQ, Douyin (`tt`), Alipay (`my`), and Baidu (`swan`).
+ * Lightweight, zero-dependency, zero-RxJS, zero-Node out-of-the-box Mini-Program SDK
+ * entrypoint (`@supacloud/js/miniprogram`) for WeChat Mini-Programs (`wx`), Mpx,
+ * UniApp (`uni`), Taro (`Taro`), QQ, Douyin (`tt`), Alipay (`my`), and Baidu (`swan`).
  */
 
 import {
@@ -31,6 +31,18 @@ import { SupaCloudApiError } from "./api-error.js";
 import { createSupaCloudApiFetch, type SupaCloudApiFetchOptions } from "./api-fetch.js";
 import { createSupaCloudOAuthFetch, type SupaCloudOAuthFetchOptions } from "./auth-fetch.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
+import {
+  createClient,
+  SupaCloudDataClient,
+  type SupaCloudDataClientOptions,
+} from "./data-client.js";
+import {
+  FunctionsError,
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+  SupaCloudFunctionsInvokeClient,
+} from "./functions-client.js";
 import { SupaCloudImagesClient, buildImageTransformQuery } from "./images.js";
 import {
   createMiniProgramAuth,
@@ -81,6 +93,17 @@ import {
 } from "./oidc-client.js";
 import { SupaCloudPdfClient, buildPdfRenderQuery } from "./pdf.js";
 import {
+  createPostrustClient,
+  PostrustError,
+  SupaCloudPostrustClient,
+  type GenericDatabase,
+  type PostrustResponse,
+  type PostrustSingleResponse,
+  type QueryData,
+  type QueryError,
+  type QueryResult,
+} from "./postrust-client.js";
+import {
   createSupaCloudProcedureClient,
   isSupaCloudProcedureError,
   isSupaCloudProcedureErrorCode,
@@ -95,11 +118,23 @@ import {
   type SupaCloudRealtimeChannel,
 } from "./realtime.js";
 import {
+  AuthError,
+  SupaCloudSessionAuthClient,
+  type AuthChangeEvent,
+  type Session,
+  type User,
+} from "./session-auth.js";
+import {
   StorageShapePersistenceAdapter,
   type StorageShapePersistenceOptions,
 } from "./shape-persistence.js";
+import { StorageError, SupaCloudStorageClient } from "./storage-client.js";
 import type { SupabaseClient } from "./supabase-types.js";
-import { SupaCloudShapeStore, SupaCloudSyncClient } from "./sync.js";
+import {
+  SupaCloudShapeStore,
+  SupaCloudSyncClient,
+  type MinimalShapeWebSocket,
+} from "./sync.js";
 import {
   formatPgVector,
   parsePgVector,
@@ -118,6 +153,20 @@ export * from "./miniprogram/storage-transfer.js";
 export * from "./miniprogram/auth.js";
 
 export {
+  createClient,
+  SupaCloudDataClient,
+  createPostrustClient,
+  SupaCloudPostrustClient,
+  PostrustError,
+  SupaCloudSessionAuthClient,
+  AuthError,
+  SupaCloudFunctionsInvokeClient,
+  FunctionsError,
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+  SupaCloudStorageClient,
+  StorageError,
   SupaCloudApiError,
   createSupaCloudOAuthFetch,
   createSupaCloudApiFetch,
@@ -155,6 +204,17 @@ export {
   defineOptimisticUpdate,
   createOfflineCommandOutbox,
   createStorageOutboxStorage,
+  type SupabaseClient,
+  type SupaCloudDataClientOptions,
+  type GenericDatabase,
+  type PostrustResponse,
+  type PostrustSingleResponse,
+  type QueryData,
+  type QueryError,
+  type QueryResult,
+  type Session,
+  type User,
+  type AuthChangeEvent,
   type FetchTransport,
   type PgVectorInput,
   type SupaCloudOAuthFetchOptions,
@@ -171,10 +231,6 @@ export {
   type QueryAdapterOptions,
 };
 
-/**
- * Configuration passed into `createSupabaseClient(url, key, options)` when
- * `createMiniProgramSupaCloudClient` wires `@supabase/supabase-js` automatically.
- */
 export interface MiniProgramSupabaseAutoConfig {
   auth: {
     storage: MiniProgramStorageAdapter;
@@ -199,14 +255,15 @@ export type MiniProgramSupabaseFactory<TClient = SupabaseClient> = (
 ) => TClient;
 
 export interface CreateMiniProgramSupaCloudOptions<
-  TClient = undefined,
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
   TApiClient extends ProcedureSource | undefined = undefined,
 > {
-  /** Base SupaCloud project API URL (`https://api.your-domain.cn`). */
+  /** Base SupaCloud project API URL (`https://api.example.com`). */
   projectUrl: string;
   /** SupaCloud `projectRef` (1:1 with Zero-Fork FerrisKey realm name). */
   projectRef: string;
-  /** Project publishable key (`sb_publishable_*`) or legacy anon key. */
+  /** Project publishable key (`sb_publishable_*`) or anon key. */
   publishableKey: string;
   /** Optional Management API URL (defaults to `projectUrl`). */
   managementApiUrl?: string;
@@ -227,21 +284,17 @@ export interface CreateMiniProgramSupaCloudOptions<
   /** Automatically bind `onAppShow` / `onAppHide` / `onNetworkStatusChange`. Defaults to `true`. */
   autoBindLifecycle?: boolean;
   /**
-   * Non-destructively install missing Web globals (`Headers`, `AbortController`,
-   * `TextEncoder`, `TextDecoder`, `atob`, `btoa`) required by `@supabase/supabase-js`.
-   * Defaults to `true`.
+   * Optional non-destructive Web global polyfill installer (`Headers`, `AbortController`,
+   * `TextEncoder`, `TextDecoder`, `atob`, `btoa`). Defaults to `true` for third-party compatibility.
    */
   installPolyfills?: boolean;
-  /**
-   * Explicitly inject `auth.lock` into `createSupabaseClient`. Defaults to `false`
-   * because `@supabase/auth-js@2.120+` coordinates refreshes without an explicit lock.
-   */
+  /** Explicitly inject `auth.lock` when using a custom client factory. Defaults to `false`. */
   useAuthLock?: boolean;
   /** Explicit Mini-Program host (`wx` / `uni` / `Taro`); auto-detected from `globalThis` when omitted. */
   host?: MiniProgramHostLike;
-  /** Pass `createClient` from `@supabase/supabase-js` for zero-config session, storage, fetch, and socket wiring. */
+  /** Optional custom data client factory; when omitted, uses built-in zero-dependency `SupaCloudDataClient<TDatabase>`. */
   createSupabaseClient?: MiniProgramSupabaseFactory<TClient>;
-  /** Or pass a pre-created `@supabase/supabase-js` client instance. */
+  /** Optional pre-created data client instance. */
   supabase?: TClient;
   /** Optional compiler-generated application procedure client (`generated/client.ts`). */
   apiClient?: TApiClient;
@@ -254,7 +307,10 @@ export interface MiniProgramApplicationSurface<TApiClient extends ProcedureSourc
   queryAdapter(options: QueryAdapterOptions): QueryAdapter<TApiClient>;
 }
 
-export interface MiniProgramSupaCloudClientBase<TClient = undefined> {
+export interface MiniProgramSupaCloudClientBase<
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
+> {
   readonly projectUrl: string;
   readonly projectRef: string;
   readonly publishableKey: string;
@@ -265,7 +321,13 @@ export interface MiniProgramSupaCloudClientBase<TClient = undefined> {
   readonly lsnTracker: CausalLsnTracker;
   readonly fetch: MiniProgramFetchTransport;
   readonly WebSocket: MiniProgramWebSocketConstructor;
+  /** Built-in zero-dependency Postrust + FerrisKey + Storage + Functions + Realtime data client. */
+  readonly db: SupaCloudDataClient<TDatabase>;
+  /** Alias of `db` (or custom client when `createSupabaseClient` / `supabase` was explicitly supplied). */
   readonly supabase: TClient;
+  readonly from: SupaCloudDataClient<TDatabase>["from"];
+  readonly schema: SupaCloudDataClient<TDatabase>["schema"];
+  readonly rpc: SupaCloudDataClient<TDatabase>["rpc"];
   readonly oidc: SupaCloudFerrisKeyOidcClient;
   readonly miniAuth: MiniProgramAuthClient;
   readonly miniStorage: MiniProgramStorageHelper;
@@ -287,30 +349,34 @@ export interface MiniProgramSupaCloudClientBase<TClient = undefined> {
   dispose(): void;
   withApp<TNextApi extends ProcedureSource>(
     apiClient: TNextApi,
-  ): MiniProgramSupaCloudClientWithApp<TClient, TNextApi>;
+  ): MiniProgramSupaCloudClientWithApp<TDatabase, TClient, TNextApi>;
 }
 
 export type MiniProgramSupaCloudClientWithApp<
+  TDatabase,
   TClient,
   TApiClient extends ProcedureSource,
-> = MiniProgramSupaCloudClientBase<TClient> & {
+> = MiniProgramSupaCloudClientBase<TDatabase, TClient> & {
   readonly app: MiniProgramApplicationSurface<TApiClient>;
   readonly procedures: ProceduresOf<TApiClient>;
   queryAdapter(options: QueryAdapterOptions): QueryAdapter<TApiClient>;
 };
 
-export type MiniProgramSupaCloudClientUnbound<TClient = undefined> =
-  MiniProgramSupaCloudClientBase<TClient> & {
-    readonly app: undefined;
-    readonly procedures: undefined;
-  };
+export type MiniProgramSupaCloudClientUnbound<
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
+> = MiniProgramSupaCloudClientBase<TDatabase, TClient> & {
+  readonly app: undefined;
+  readonly procedures: undefined;
+};
 
 export type MiniProgramSupaCloudClient<
-  TClient = undefined,
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
   TApiClient extends ProcedureSource | undefined = undefined,
 > = [TApiClient] extends [ProcedureSource]
-  ? MiniProgramSupaCloudClientWithApp<TClient, TApiClient>
-  : MiniProgramSupaCloudClientUnbound<TClient>;
+  ? MiniProgramSupaCloudClientWithApp<TDatabase, TClient, TApiClient>
+  : MiniProgramSupaCloudClientUnbound<TDatabase, TClient>;
 
 function extractSupabaseAuthBridge(supabase: unknown): MinimalSupabaseAuthBridge | undefined {
   if (!supabase || typeof supabase !== "object") return undefined;
@@ -328,22 +394,32 @@ function extractSupabaseAuthBridge(supabase: unknown): MinimalSupabaseAuthBridge
 
 /**
  * One-call out-of-the-box SupaCloud SDK initializer for WeChat, Mpx, UniApp, Taro,
- * Alipay, and Douyin Mini-Programs.
+ * Alipay, and Douyin Mini-Programs — with built-in zero-dependency Postrust (`mp.db` / `mp.from`),
+ * Zero-Fork FerrisKey OIDC (`mp.miniAuth`), Storage (`mp.miniStorage`), and single-socket Realtime.
  */
 export function createMiniProgramSupaCloudClient<
-  TClient = undefined,
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
   TApiClient extends ProcedureSource = ProcedureSource,
 >(
-  options: CreateMiniProgramSupaCloudOptions<TClient, TApiClient> & { apiClient: TApiClient },
-): MiniProgramSupaCloudClientWithApp<TClient, TApiClient>;
-export function createMiniProgramSupaCloudClient<TClient = undefined>(
-  options: CreateMiniProgramSupaCloudOptions<TClient, undefined> & { apiClient?: undefined },
-): MiniProgramSupaCloudClientUnbound<TClient>;
+  options: CreateMiniProgramSupaCloudOptions<TDatabase, TClient, TApiClient> & {
+    apiClient: TApiClient;
+  },
+): MiniProgramSupaCloudClientWithApp<TDatabase, TClient, TApiClient>;
 export function createMiniProgramSupaCloudClient<
-  TClient = undefined,
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
+>(
+  options: CreateMiniProgramSupaCloudOptions<TDatabase, TClient, undefined> & {
+    apiClient?: undefined;
+  },
+): MiniProgramSupaCloudClientUnbound<TDatabase, TClient>;
+export function createMiniProgramSupaCloudClient<
+  TDatabase = GenericDatabase,
+  TClient = SupaCloudDataClient<TDatabase>,
   TApiClient extends ProcedureSource | undefined = undefined,
 >(
-  options: CreateMiniProgramSupaCloudOptions<TClient, TApiClient>,
+  options: CreateMiniProgramSupaCloudOptions<TDatabase, TClient, TApiClient>,
 ): unknown {
   const projectUrl = options.projectUrl.trim().replace(/\/+$/, "");
   const projectRef = options.projectRef.trim();
@@ -391,10 +467,62 @@ export function createMiniProgramSupaCloudClient<
     headers: { "x-supacloud-project-ref": projectRef },
   });
 
+  const oidc = new SupaCloudFerrisKeyOidcClient({
+    baseUrl: projectUrl,
+    realm: projectRef,
+    clientId: oidcClientId,
+    routeStyle: options.oidcRouteStyle ?? "realm",
+    apikey: publishableKey,
+    fetch: mpFetch,
+  });
+
+  // Lazily referenced by realtimeTransport & built-in Postrust data client
+  let miniAuthRef: MiniProgramAuthClient | undefined;
+  const resolveFerrisKeyToken = async (): Promise<string | null> => {
+    if (miniAuthRef) {
+      const tok = await miniAuthRef.getAccessToken();
+      if (tok) return tok;
+    }
+    return null;
+  };
+
+  const realtimeTransport = new MiniProgramRealtimeTransport({
+    projectUrl,
+    apikey: publishableKey,
+    projectRef,
+    getAccessToken: resolveFerrisKeyToken,
+    host,
+    webSocketCtor: WebSocketCtor,
+  });
+
   const globalHeaders: Record<string, string> = {
     "x-supacloud-project-ref": projectRef,
     ...(options.preferRegion ? { "x-supacloud-prefer-region": options.preferRegion } : {}),
   };
+
+  const builtInDb = createClient<TDatabase>(projectUrl, publishableKey, {
+    auth: {
+      storage,
+      autoRefreshToken: true,
+      persistSession: true,
+      detectSessionInUrl: false,
+      realm: projectRef,
+      clientId: oidcClientId,
+      oidcRouteStyle: options.oidcRouteStyle ?? "realm",
+    },
+    global: {
+      fetch: mpFetch,
+      headers: globalHeaders,
+    },
+    realtime: {
+      transport: WebSocketCtor,
+      realtimeTransport,
+    },
+    accessToken: resolveFerrisKeyToken,
+    projectRef,
+    lsnTracker,
+    trackCausalLsn: options.trackCausalLsn !== false,
+  });
 
   const supabase = (
     options.supabase !== undefined
@@ -416,19 +544,10 @@ export function createMiniProgramSupaCloudClient<
               transport: WebSocketCtor,
             },
           })
-        : undefined
+        : builtInDb
   ) as TClient;
 
   const supabaseAuth = extractSupabaseAuthBridge(supabase);
-
-  const oidc = new SupaCloudFerrisKeyOidcClient({
-    baseUrl: projectUrl,
-    realm: projectRef,
-    clientId: oidcClientId,
-    routeStyle: options.oidcRouteStyle ?? "realm",
-    apikey: publishableKey,
-    fetch: mpFetch,
-  });
 
   const miniAuth = createMiniProgramAuth({
     oidc,
@@ -436,6 +555,7 @@ export function createMiniProgramSupaCloudClient<
     storage,
     ...(supabaseAuth ? { supabaseAuth } : {}),
   });
+  miniAuthRef = miniAuth;
 
   const getAccessToken = async (): Promise<string | null> => {
     const ferriskeyToken = await miniAuth.getAccessToken();
@@ -455,15 +575,6 @@ export function createMiniProgramSupaCloudClient<
     host,
   });
 
-  const realtimeTransport = new MiniProgramRealtimeTransport({
-    projectUrl,
-    apikey: publishableKey,
-    projectRef,
-    getAccessToken,
-    host,
-    webSocketCtor: WebSocketCtor,
-  });
-
   const realtime = createRealtimeAdapter({
     transport: realtimeTransport,
     projectRef,
@@ -476,8 +587,7 @@ export function createMiniProgramSupaCloudClient<
     getAccessToken,
     getSubscriberJwt: getAccessToken,
     transport: mpFetch,
-    webSocketFactory: (url: string) =>
-      new WebSocketCtor(url) as unknown as import("./sync.js").MinimalShapeWebSocket,
+    webSocketFactory: (url: string) => new WebSocketCtor(url) as unknown as MinimalShapeWebSocket,
   });
 
   const mediaOpts = {
@@ -514,7 +624,7 @@ export function createMiniProgramSupaCloudClient<
           },
         });
 
-  const buildBase = (): MiniProgramSupaCloudClientBase<TClient> => ({
+  const buildBase = (): MiniProgramSupaCloudClientBase<TDatabase, TClient> => ({
     projectUrl,
     projectRef,
     publishableKey,
@@ -525,7 +635,11 @@ export function createMiniProgramSupaCloudClient<
     lsnTracker,
     fetch: mpFetch,
     WebSocket: WebSocketCtor,
+    db: builtInDb,
     supabase,
+    from: builtInDb.from.bind(builtInDb),
+    schema: builtInDb.schema.bind(builtInDb),
+    rpc: builtInDb.rpc.bind(builtInDb),
     oidc,
     miniAuth,
     miniStorage,
@@ -560,7 +674,7 @@ export function createMiniProgramSupaCloudClient<
     },
     withApp: <TBound extends ProcedureSource>(
       nextApi: TBound,
-    ): MiniProgramSupaCloudClientWithApp<TClient, TBound> => {
+    ): MiniProgramSupaCloudClientWithApp<TDatabase, TClient, TBound> => {
       const appSurface: MiniProgramApplicationSurface<TBound> = {
         procedures: createProcedureClient(nextApi),
         queryAdapter: (adapterOpts: QueryAdapterOptions) =>

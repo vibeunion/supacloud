@@ -80,7 +80,7 @@ The facade does not create a cache or import a framework runtime.
 - `cause`: the original Supabase `FunctionsHttpError`, fetch error or client error
 
 ```ts
-import { FunctionsHttpError } from "@supabase/supabase-js";
+import { FunctionsHttpError } from "@supacloud/js";
 import { isSupaCloudProcedureError } from "@supacloud/js";
 
 try {

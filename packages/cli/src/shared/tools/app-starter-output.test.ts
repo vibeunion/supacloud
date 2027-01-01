@@ -26,7 +26,7 @@ test.each(["minimal", "command"] satisfies StarterTemplate[])(
     async (template) => {
         const files = template === "command" ? appStarterFiles("isolated-build")
             : appTemplateFiles("isolated-build", "minimal", {
-                "@supacloud/js": "^0.0.0", "@supabase/supabase-js": "^0.0.0",
+                "@supacloud/js": "^0.0.0",
             });
         const manifest = JSON.parse(requireValue(files["package.json"])) as {
             scripts: Record<string, string>;

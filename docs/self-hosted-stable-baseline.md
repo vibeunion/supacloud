@@ -12,7 +12,7 @@ This document defines the primary SupaCloud product boundary and its four releas
 
 Teams operate multiple isolated Supabase-compatible projects on their own infrastructure through a pure-Rust control and data plane (`platformd`, `opsd`, `data-gateway`, `worker-supervisor`), Web Console, operator CLI (`supacloud-admin`), project CLI (`supacloud`), atomic Release Saga delivery, VictoriaLogs/Prometheus observability, upgrade transactions, and disaster-recovery procedures.
 
-The TypeScript application framework (`@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`), ZModel/ZenStack governance, and AI Vibecoding tools are optional development layers. Standard `@supabase/supabase-js` applications run on the platform without adopting `@supacloud/app`.
+The TypeScript application framework (`@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`), ZModel/ZenStack governance, and AI Vibecoding tools are optional development layers. Standard `@supacloud/js` applications run on the platform without adopting `@supacloud/app`.
 
 ## Product hierarchy
 
@@ -87,7 +87,7 @@ Pingap enables negotiated `zstd`/`gzip` encoding where route contracts allow it 
 ## Four acceptance gates
 
 1. **Gate 1 — Product and support boundary**: Published root README and documentation index clearly distinguish Full Platform, Standalone, and optional application engineering, with explicit OS/arch/Pigsty pins and HA limits.
-2. **Gate 2 — Clean installation and two-project isolation**: Fresh Ubuntu 24.04 `amd64` host running published artifacts hosts both a plain `@supabase/supabase-js` project and an `@supacloud/app` project, proving strict cross-tenant DB/Auth/REST/Storage/Functions denial, immutable release read-back, and clean reboot convergence.
+2. **Gate 2 — Clean installation and two-project isolation**: Fresh Ubuntu 24.04 `amd64` host running published artifacts hosts both a plain `@supacloud/js` project and an `@supacloud/app` project, proving strict cross-tenant DB/Auth/REST/Storage/Functions denial, immutable release read-back, and clean reboot convergence.
 3. **Gate 3 — Stateful platform upgrade**: Upgrade from the previous release with live tenant state, recording source/target manifests, artifact digests, migration checks, component health read-back, observation-timeout handling, and rollback targets.
 4. **Gate 4 — Independent full-project recovery**: Restore from an off-host snapshot into a clean environment and verify DB state, objects, encrypted secrets, Auth boundaries, active routes, functions, queues, cross-project isolation, and measured RPO/RTO.
 
@@ -112,7 +112,7 @@ Merging a pull request is not a production deploy (合码≠上线). `docker/sel
 | CONNECT | Provisioned project and branch databases `REVOKE CONNECT` from `PUBLIC` and `supabase_realtime_admin`. `role_<ref>` and `authenticator_<ref>` receive `CONNECT` only on `supa_<ref>`. |
 | HBA pairing | Pigsty `pg_hba.conf` admits loopback `authenticator_<ref>` and `role_<ref>` on `127.0.0.1/32` only when they belong to the `NOLOGIN` role named identically to the database (`db: samerole`), followed by an explicit reject rule for unpaired logins. |
 | Cluster LOGIN audit | `supabase_auth_admin` (Auth projection/migration compatibility) and `supabase_admin` (`pgoutput` Realtime CDC) retain cluster-wide names required upstream. `GET /v1/system/cluster-login-audit` reports active sessions without exposing passwords or SQL text. A leaked cluster password still opens tenant databases as those roles; audit is not isolation. |
-| Default app init | Bare `supacloud app init` is template `minimal`. It installs `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, and Effect. The data-plane client remains `@supabase/supabase-js`. `--template client` is the supabase-js-only scaffold. `command`, `model-command`, `fullstack`, and `enterprise-vibecoding` remain explicit recipes. |
+| Default app init | Bare `supacloud app init` is template `minimal`. It installs `@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, and Effect. The data-plane client remains `@supacloud/js`. `--template client` is the `@supacloud/js`-only scaffold. `command`, `model-command`, `fullstack`, and `enterprise-vibecoding` remain explicit recipes. |
 | ZenStack & DB split | ZenStack and Kysely live in `@supacloud/db-zenstack`. `@supacloud/db` splits zero-eval runtime primitives from offline governance (lazy `libpg-query`) and does not depend on ZenStack; the Rust control plane never imports ZenStack. |
 | Angular boundary | The optional Angular `inject()` adapter and `HttpClient` live exclusively in `@supacloud/app/runtime`. `@supacloud/app`, `@supacloud/app/core`, `@supacloud/app/http`, and `@supacloud/app/pending-work` remain Angular-free. |
 | Compose vs Pigsty | A `docker/self-host` boot is never recorded as a Gate 2 two-project Pigsty pass. |

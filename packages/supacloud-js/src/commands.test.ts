@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import assert from "node:assert/strict";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import { createSupaCloudClient } from "./index";
 
 const commandId = "11111111-1111-4111-8111-111111111111";

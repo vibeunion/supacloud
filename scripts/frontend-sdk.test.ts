@@ -4,13 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "../packages/compiler/src/typescript";
-import { createClient } from "../packages/supacloud-js/node_modules/@supabase/supabase-js";
 import {
   CommandAuthenticationError,
   createAuthenticatedFetch,
   type SingleAttemptFetch,
 } from "../packages/supacloud-js/dist/contracts.mjs";
-import { createSupaCloudClient } from "../packages/supacloud-js/dist/index.mjs";
+import { createClient, createSupaCloudClient } from "../packages/supacloud-js/dist/index.mjs";
 import { renderClient } from "../packages/compiler/src/generate";
 import type { ApplicationGraph } from "../packages/compiler/src/types";
 import { writeFixtureProject } from "../packages/compiler/src/fixtures/helpers";

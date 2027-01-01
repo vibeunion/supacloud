@@ -1,24 +1,33 @@
-/**
- * Supabase ships separate ESM and CommonJS class declarations. Their protected
- * members are nominally distinct even when the runtime APIs are identical.
- * Preserve the caller's exact client type while accepting either declaration
- * graph. Type-only imports add no CommonJS runtime or duplicated state.
- */
-import type { SupabaseClient as EsmSupabaseClient } from "@supabase/supabase-js" with { "resolution-mode": "import" };
-import type { SupabaseClient as CommonJsSupabaseClient } from "@supabase/supabase-js"
-  with { "resolution-mode": "require" };
+import type {
+  SupaCloudDataClient,
+  SupaCloudDataClientOptions,
+} from "./data-client.js";
+import type { FunctionInvokeOptions, FunctionsResponse } from "./functions-client.js";
+import type { GenericDatabase, GenericSchema } from "./postrust-client.js";
+import type { RealtimeChannelConfig } from "./realtime.js";
 
-export type SupabaseClient = EsmSupabaseClient | CommonJsSupabaseClient;
+type DefaultSchemaName<TDatabase> = "public" extends string &
+  keyof Omit<TDatabase, "__InternalSupabase">
+  ? "public"
+  : string & keyof Omit<TDatabase, "__InternalSupabase">;
+
+type ResolveSchema<TDatabase, TSchemaName extends string> = TSchemaName extends keyof TDatabase
+  ? TDatabase[TSchemaName] extends GenericSchema
+    ? TDatabase[TSchemaName]
+    : GenericSchema
+  : GenericSchema;
+
+export type SupabaseClient<
+  TDatabase = GenericDatabase,
+  TSchemaName extends string & keyof Omit<TDatabase, "__InternalSupabase"> = DefaultSchemaName<TDatabase>,
+  TSchema extends GenericSchema = ResolveSchema<TDatabase, TSchemaName>,
+> = SupaCloudDataClient<TDatabase, TSchemaName, TSchema>;
+
+export type SupabaseClientOptions<TSchemaName extends string = "public"> =
+  SupaCloudDataClientOptions<TSchemaName>;
 
 export type SupabaseRpcResult = { data: unknown; error: unknown; status: number };
 
-/**
- * PostgREST request chains are deeply generic and the union above doubles every
- * instantiation. TypeScript 7.1 RC rejects those instantiations as excessively
- * deep (TS2589), so the SDK talks to REST through this structural contract.
- * Both declaration graphs satisfy it, and no caller-facing type is widened or
- * asserted: a `SupabaseClient` value is assignable to it as-is.
- */
 export interface SupabaseRpcBuilder extends PromiseLike<SupabaseRpcResult> {
   retry(enabled?: boolean): SupabaseRpcBuilder;
   abortSignal(signal: AbortSignal): SupabaseRpcBuilder;
@@ -28,6 +37,46 @@ export interface SupabaseRpcClient {
   rpc(fn: string, args?: Record<string, unknown>): SupabaseRpcBuilder;
 }
 
-export interface SupabaseScopedRpcClient extends SupabaseRpcClient {
+export interface SupabaseScopedRpcClient {
+  rpc?(fn: string, args?: Record<string, unknown>): SupabaseRpcBuilder;
   schema(name: string): SupabaseRpcClient;
+}
+
+export interface RealtimeChannelLike {
+  on(
+    type: "broadcast",
+    filter: { event: string },
+    callback: (payload: unknown) => void,
+  ): RealtimeChannelLike;
+  subscribe(
+    callback?: (status: string, err?: Error) => void,
+    timeout?: number,
+  ): RealtimeChannelLike;
+  unsubscribe?(): Promise<unknown>;
+}
+
+/**
+ * Structural client contract satisfied by `SupaCloudDataClient<TDatabase>` (`createClient`)
+ * as well as lightweight unit-test doubles.
+ */
+export interface SupabaseClientLike {
+  readonly auth?: {
+    getSession(): Promise<{
+      data: { session: { access_token: string } | null };
+      error: unknown;
+    }>;
+  };
+  readonly functions?: {
+    invoke<T = unknown>(
+      functionName: string,
+      options?: FunctionInvokeOptions,
+    ): Promise<FunctionsResponse<T>>;
+  };
+  schema?(name: string): SupabaseRpcClient;
+  rpc?(fn: string, args?: Record<string, unknown>): SupabaseRpcBuilder;
+  channel?(
+    name: string,
+    opts?: RealtimeChannelConfig | { config?: RealtimeChannelConfig },
+  ): RealtimeChannelLike;
+  removeChannel?(channel: RealtimeChannelLike): Promise<unknown>;
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "./index";
 import {
   createSupaCloudClient, SupaCloudQueueError,
   type SupaCloudQueueJson, type SupaCloudQueueReceiveOptions,

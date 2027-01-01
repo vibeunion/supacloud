@@ -58,7 +58,7 @@
 - [身份认证、零分叉 FerrisKey OIDC、国内登录与 ReBAC v1.2 授权边界](./authorization-boundary.zh-CN.md) — 共享多 Realm FerrisKey `v0.10.x`（`:3333`，支持存量 GoTrue 零改密平迁）、Passkey/TOTP/DCR/RFC 8693、Abyss 联邦桥（微信/支付宝/钉钉/企微/飞书）、小程序与腾讯云短信 OTP、可选外部 SupAuth JWKS、协作者 RBAC 及编译期 ReBAC v1.2（`SC4040`–`SC4043`） ([English](./authorization-boundary.md))
 - [私有缓存与限流数据面（`pgredis`）](./pgredis-runtime.zh-CN.md) — 内聚于 `supacloud-data-gateway` 的零拷贝 L1 缓存、PostgreSQL `LISTEN/NOTIFY` 事务一致性失效、命名 `CachingProfile` 二级 `L1+L2` 容错缓存、`clusterHashTag` 同槽标签内聚与四类限流器 ([English](./pgredis-runtime.md))
 - [对象存储、项目级 S3 与纯 Rust Candle 媒体服务](./image-service-imgproxy-compatibility.zh-CN.md) — 项目级外部 S3 绑定、TUS 断点续传、向量桶、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型及可选 `pdfium` / Office 文档转换 ([English](./image-service-imgproxy-compatibility.md))
-- [客户端与前端 SDK 集成手册](./supacloud-js.zh-CN.md) — 基于 `@supabase/supabase-js` 的 `@supacloud/js`、强类型生成客户端、`@supacloud/query` 标签与 Realtime 自动失效、`@supacloud/app-svelte` 及 SVAdmin 零 `any` 数据源对接 ([English](./supacloud-js.md))
+- [客户端与前端 SDK 集成手册](./supacloud-js.zh-CN.md) — 基于 `@supacloud/js` 的 `@supacloud/js`、强类型生成客户端、`@supacloud/query` 标签与 Realtime 自动失效、`@supacloud/app-svelte` 及 SVAdmin 零 `any` 数据源对接 ([English](./supacloud-js.md))
 
 ## 7. 性能基准与文档维护
 

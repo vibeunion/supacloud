@@ -476,31 +476,136 @@ export async function sha256Bytes(data: Uint8Array): Promise<Uint8Array> {
   return sha256PureJs(data);
 }
 
+function createFatalUtf8StreamValidator(): {
+  push(chunk: Uint8Array): void;
+  finish(): void;
+} {
+  if (typeof TextDecoder === "function") {
+    try {
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      return {
+        push(chunk: Uint8Array) {
+          decoder.decode(chunk, { stream: true });
+        },
+        finish() {
+          decoder.decode();
+        },
+      };
+    } catch {
+      // Mini-Program JSCore TextDecoder polyfills may reject `{ fatal: true }`; fall back to pure-JS RFC 3629 stream check.
+    }
+  }
+  let carry = new Uint8Array(0);
+  return {
+    push(chunk: Uint8Array) {
+      if (chunk.byteLength === 0) return;
+      let buf: Uint8Array;
+      if (carry.byteLength === 0) {
+        buf = chunk;
+      } else {
+        buf = new Uint8Array(carry.byteLength + chunk.byteLength);
+        buf.set(carry, 0);
+        buf.set(chunk, carry.byteLength);
+      }
+      let completeEnd = buf.byteLength;
+      for (let back = 1; back <= 3 && back <= buf.byteLength; back += 1) {
+        const b = buf[buf.byteLength - back]!;
+        if ((b & 0xc0) === 0x80) continue;
+        if (b < 0x80) {
+          completeEnd = buf.byteLength;
+          break;
+        }
+        const needed =
+          b >= 0xc2 && b <= 0xdf ? 2
+          : b >= 0xe0 && b <= 0xef ? 3
+          : b >= 0xf0 && b <= 0xf4 ? 4
+          : 0;
+        if (needed === 0) {
+          completeEnd = buf.byteLength;
+          break;
+        }
+        if (back < needed) {
+          if (back >= 2) {
+            const b1 = buf[buf.byteLength - back + 1]!;
+            const validSecond =
+              b === 0xe0 ? b1 >= 0xa0 && b1 <= 0xbf
+              : b === 0xed ? b1 >= 0x80 && b1 <= 0x9f
+              : b === 0xf0 ? b1 >= 0x90 && b1 <= 0xbf
+              : b === 0xf4 ? b1 >= 0x80 && b1 <= 0x8f
+              : (b1 & 0xc0) === 0x80;
+            if (!validSecond || (back === 3 && (buf[buf.byteLength - back + 2]! & 0xc0) !== 0x80)) {
+              throw new TypeError("Invalid UTF-8 byte sequence");
+            }
+          }
+          completeEnd = buf.byteLength - back;
+        }
+        break;
+      }
+      if (completeEnd > 0) {
+        decodeUtf8PureJs(buf.subarray(0, completeEnd), true);
+      }
+      carry = completeEnd < buf.byteLength ? buf.slice(completeEnd) : new Uint8Array(0);
+    },
+    finish() {
+      if (carry.byteLength > 0) {
+        decodeUtf8PureJs(carry, true);
+      }
+    },
+  };
+}
+
 export async function readBoundedResponseBytes(
   response: Response,
   options: {
     maxBytes: number;
     maxChunks?: number;
     signal?: AbortSignal;
+    validateUtf8?: boolean;
     onTooLarge: () => Error;
     onInvalid: () => Error;
   },
 ): Promise<Uint8Array> {
-  const { maxBytes, maxChunks = 32768, signal, onTooLarge, onInvalid } = options;
+  const { maxBytes, maxChunks = 32768, signal, validateUtf8 = false, onTooLarge, onInvalid } = options;
   const body = (response as { body?: ReadableStream<Uint8Array> | null }).body;
   if (body && typeof body.getReader === "function") {
     const reader = body.getReader();
     const chunks: Uint8Array[] = [];
     let length = 0;
+    let streamDone = false;
+    const utf8Validator = validateUtf8 ? createFatalUtf8StreamValidator() : null;
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+    }
     try {
       for (;;) {
         throwIfAborted(signal);
         const chunk = await reader.read();
         throwIfAborted(signal);
-        if (chunk.done) break;
+        if (chunk.done) {
+          streamDone = true;
+          if (utf8Validator) {
+            try {
+              utf8Validator.finish();
+            } catch {
+              throw onInvalid();
+            }
+          }
+          break;
+        }
         length += chunk.value.byteLength;
         if (length > maxBytes || chunks.length >= maxChunks) {
           throw onTooLarge();
+        }
+        if (utf8Validator) {
+          try {
+            utf8Validator.push(chunk.value);
+          } catch {
+            throw onInvalid();
+          }
         }
         chunks.push(chunk.value);
       }
@@ -512,8 +617,15 @@ export async function readBoundedResponseBytes(
       }
       return out;
     } finally {
-      void reader.cancel().catch(() => {});
-      reader.releaseLock();
+      signal?.removeEventListener("abort", onAbort);
+      if (!streamDone) {
+        await reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if lock was already released after cancellation
+      }
     }
   }
 
@@ -533,7 +645,15 @@ export async function readBoundedResponseBytes(
     if (buffer.byteLength > maxBytes) {
       throw onTooLarge();
     }
-    return new Uint8Array(buffer);
+    const bytes = new Uint8Array(buffer);
+    if (validateUtf8) {
+      try {
+        decodeUtf8Bytes(bytes, { fatal: true });
+      } catch {
+        throw onInvalid();
+      }
+    }
+    return bytes;
   }
   if (typeof response.text === "function") {
     throwIfAborted(signal);

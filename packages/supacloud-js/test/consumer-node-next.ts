@@ -33,7 +33,7 @@ import {
   type SupaCloudQueueMessage,
   type SupaCloudQueueMutationResult,
 } from "@supacloud/js";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import type { CommandWorkflowStatus } from "@supacloud/contracts";
 
 const options = {

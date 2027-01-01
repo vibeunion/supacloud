@@ -134,6 +134,7 @@ async function fixture(work) {
       reactive: 'function observeQuery() {}',
       realtime: 'function createRealtimeAdapter() {}',
       query: 'function createSupaCloudQueryAdapter() {}',
+      miniprogram: 'function createMiniProgramSupaCloudClient() { return {}; }',
       office: 'function createOpenXmlTemplateProcessor() { return { enabled: false }; }',
     };
     for (const [file, source] of Object.entries(implementations)) {
@@ -202,14 +203,14 @@ test('declaration copying rewrites re-exports, imports and nested import types',
     await writeFile(join(directory, 'nested', 'entry.d.ts'), `export * from '../other.js';
 import type { A } from "../other.js";
 export type B = import('../other.js').A;
-import type { SupabaseClient } from '@supabase/supabase-js' with { "resolution-mode": "import" };
+import type { AuthoritativeCommandClient } from '@supacloud/contracts/client' with { "resolution-mode": "import" };
 `);
     execFileSync(process.execPath, [fileURLToPath(new URL('../../scripts/copy-dual-declarations.mjs', import.meta.url)), directory]);
     for (const extension of ['m', 'c']) {
       const content = await readFile(join(directory, 'nested', `entry.d.${extension}ts`), 'utf8');
       assert.equal(content.match(new RegExp(`other\\.${extension}js`, 'g')).length, 3);
       assert.match(content, /resolution-mode": "import"/);
-      assert.match(content, /@supabase\/supabase-js/);
+      assert.match(content, /@supacloud\/contracts\/client/);
     }
     await assert.rejects(readFile(join(directory, 'nested', 'entry.d.ts')), { code: 'ENOENT' });
   } finally {

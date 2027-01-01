@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createClient, FunctionsHttpError, FunctionsFetchError, FunctionsRelayError } from "@supabase/supabase-js";
+import { createClient, FunctionsHttpError, FunctionsFetchError, FunctionsRelayError } from "./index";
 import { MutationObserver, QueryClient, QueryObserver, hashKey } from "@tanstack/query-core";
 import * as ts from "../../compiler/src/typescript";
 import { createCommandScope } from "@supacloud/contracts/client";
@@ -850,8 +850,8 @@ import {
   isSupaCloudProcedureTransportError, type SupaCloudProcedureErrorCode,
 } from ${JSON.stringify(join(import.meta.dir, "procedure-error"))};
 import type { SupabaseClient } from ${JSON.stringify(join(import.meta.dir, "supabase-types"))};
-import type { SupabaseClient as CjsClient } from "@supabase/supabase-js" with { "resolution-mode": "require" };
-import type { SupabaseClient as EsmClient } from "@supabase/supabase-js" with { "resolution-mode": "import" };
+import type { SupabaseClient as CjsClient } from ${JSON.stringify(join(import.meta.dir, "supabase-types"))} with { "resolution-mode": "require" };
+import type { SupabaseClient as EsmClient } from ${JSON.stringify(join(import.meta.dir, "supabase-types"))} with { "resolution-mode": "import" };
 import { QueryClient, MutationObserver } from "@tanstack/query-core";
 import { createQuery, createMutation } from "@tanstack/svelte-query";
 const api = createApiClient();
@@ -1021,7 +1021,7 @@ test("facade emits portable declarations and root browser/CommonJS exports witho
   for (const format of ["esm", "cjs"] as const) {
     const built = await Bun.build({
       entrypoints: [join(import.meta.dir, "index.ts")], target: "browser", format,
-      external: ["@supabase/supabase-js", "@supacloud/contracts"],
+      external: ["@supacloud/contracts"],
     });
     expect(built.success).toBe(true);
     const text = await built.outputs[0]!.text();

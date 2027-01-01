@@ -8,7 +8,7 @@ No Svelte-specific SDK entrypoint is needed.
 ## Installation And Migration
 
 ```sh
-npm install @supacloud/js @supabase/supabase-js @tanstack/query-core
+npm install @supacloud/js @supacloud/js @tanstack/query-core
 # Svelte applications also use their normal framework binding:
 npm install @tanstack/svelte-query svelte
 ```

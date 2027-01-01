@@ -50,7 +50,6 @@ try {
     dependencies: {
       ...overrides,
       rxjs: sdk.dependencies.rxjs,
-      "@supabase/supabase-js": sdk.peerDependencies["@supabase/supabase-js"],
     },
     devDependencies: {
       typescript: sdk.devDependencies.typescript,
@@ -73,7 +72,7 @@ try {
   ]) {
     await writeFile(join(project, name!), JSON.stringify({ compilerOptions, include: [file] }, null, 2));
   }
-  await writeFile(join(project, "native.ts"), 'import { createClient } from "@supabase/supabase-js";\nvoid createClient;\n');
+  await writeFile(join(project, "native.ts"), 'import { createClient } from "@supacloud/js";\nvoid createClient;\n');
   await writeFile(join(project, "framework.ts"), `import { of } from "rxjs";
 import { takeUntilAborted, toReadableStream } from "@supacloud/app/reactive";
 const stream: ReadableStream<number> = toReadableStream(of(1).pipe(takeUntilAborted(new AbortController().signal)));
@@ -124,29 +123,15 @@ assert.equal(framework.code, 0, framework.diagnostics);
 console.log("Packed framework reactive declarations pass strict full-library checking");
 const native = await compile("tsconfig.native.json");
 const consumer = await compile("tsconfig.json");
-if (native.code === 0) {
-  assert.equal(consumer.code, 0, consumer.diagnostics);
-  console.log("Packed SDK consumer declarations pass strict full-library checking");
-} else {
-  // Only this independently reproduced peer diagnostic is recognized. Do not
-  // accept arbitrary native failures, additional errors, or patched declarations.
-  const headers = native.diagnostics.match(/^.+\(\d+,\d+\): error TS\d+:.*$/gm) ?? [];
-  assert.equal(headers.length, 1, native.diagnostics);
-  assert.match(headers[0], /^node_modules\/@supabase\/auth-js\/dist\/module\/lib\/webauthn\.dom\.d\.ts\(\d+,\d+\): error TS2430: Interface 'PublicKeyCredentialFuture<T>' incorrectly extends interface 'PublicKeyCredential'\.$/);
-  assert.match(native.diagnostics, /toJSON/);
-  assert.match(native.diagnostics, /ArrayBuffer/);
-  assert.equal(consumer.code, native.code, consumer.diagnostics);
-  assert.equal(consumer.diagnostics, native.diagnostics, "Packed adapters introduced additional/different diagnostics:\n" + consumer.diagnostics);
-  console.log("::warning::Native Supabase SDK independently reproduces its WebAuthn/DOM TS2430 defect. Full SDK strict declaration acceptance remains blocked upstream; packed adapters add no diagnostics. No skipLibCheck or declaration patch was used.");
-  console.log(native.diagnostics);
-}
+assert.equal(native.code, 0, native.diagnostics);
+assert.equal(consumer.code, 0, consumer.diagnostics);
+console.log("Packed SDK consumer declarations pass strict full-library checking");
 `;
 }
 
 function consumerSource(): string {
   return `import { strict as assert } from "node:assert";
-import { createClient } from "@supabase/supabase-js";
-import { createSupaCloudClient, SupaCloudTaskDecoderError } from "@supacloud/js";
+import { createClient, createSupaCloudClient, SupaCloudTaskDecoderError } from "@supacloud/js";
 import { observeQuery, observeTask } from "@supacloud/js/reactive";
 import { takeUntilAborted, toReadableStream } from "@supacloud/app/reactive";
 import { Observable, firstValueFrom, lastValueFrom, of } from "rxjs";

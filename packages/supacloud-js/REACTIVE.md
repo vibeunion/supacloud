@@ -5,7 +5,7 @@ RxJS is installed as a direct SDK dependency. Import the official adapters from
 There is no replacement client, proxy or new authentication path.
 
 ```ts
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supacloud/js";
 import { createSupaCloudClient } from "@supacloud/js";
 import { observeQuery, observeTask } from "@supacloud/js/reactive";
 

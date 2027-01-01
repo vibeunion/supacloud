@@ -178,10 +178,6 @@ async function linkAppDeps(root: string): Promise<void> {
       await symlink(join(REPO_ROOT, "packages", pkg), linkPath);
     }
   }
-  const supabaseLink = join(nm, "@supabase");
-  if (!existsSync(supabaseLink)) {
-    await symlink(join(REPO_ROOT, "packages/cli/node_modules/@supabase"), supabaseLink);
-  }
   const jsLink = join(nm, "@supacloud/js");
   if (!existsSync(jsLink)) {
     await symlink(join(REPO_ROOT, "packages/supacloud-js"), jsLink);

@@ -35,7 +35,6 @@ export async function prepareStarterSourceFixture(root: string): Promise<void> {
     "@supacloud/contracts/browser": [join(repo, "packages/contracts/src/browser.ts")],
     "@supacloud/js": [join(repo, "packages/supacloud-js/src/index.ts")],
     "@supacloud/js/contracts": [join(repo, "packages/supacloud-js/src/contracts.ts")],
-    "@supabase/supabase-js": [join(repo, "packages/cli/node_modules/@supabase/supabase-js")],
     "#starter-postgres": [join(repo, "scripts/lib/starter-postgres.ts")],
     "#starter-lite": [join(repo, "scripts/lib/starter-lite.ts")],
     "#starter-svadmin": [join(repo, "scripts/lib/starter-svadmin.ts")],
