@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/postcss";
 import postcss from "postcss";
@@ -72,12 +73,12 @@ describe("SVAdmin stylesheet migration", () => {
       tailwindcss({ base: fileURLToPath(new URL("../", import.meta.url)), optimize: false }),
     ]).process(appSource, { from: appPath });
     const css = result.css;
-    const tableSource = readFileSync(
-      fileURLToPath(import.meta.resolve("@svadmin/ui/components/AutoTable.svelte")),
-      "utf8",
-    );
+    const tablePath = fileURLToPath(import.meta.resolve("@svadmin/ui/components/AutoTable.svelte"));
+    const tableSource = readFileSync(tablePath, "utf8");
+    const desktopSource = readFileSync(join(dirname(tablePath), "AutoTableDesktopView.svelte"), "utf8");
     expect(tableSource).not.toMatch(/\bsvadmin-u-[a-f0-9]+\b/);
-    expect(tableSource).toContain("svadmin-auto-table__desktop");
+    expect(desktopSource).not.toMatch(/\bsvadmin-u-[a-f0-9]+\b/);
+    expect(`${tableSource}\n${desktopSource}`).toContain("svadmin-auto-table__desktop");
     expect(css).not.toMatch(/\.svadmin-u-[a-f0-9]+\b/);
     expect(css).toContain(".svadmin-button");
     expect(css).toContain(".svadmin-table");
