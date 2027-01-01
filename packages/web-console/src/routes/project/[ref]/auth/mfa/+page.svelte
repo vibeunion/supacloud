@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { onMount } from "svelte";
   import { page } from "$app/state";
@@ -11,6 +12,7 @@
     KeyRound,
     Loader2,
     RefreshCw,
+    Save,
     ShieldCheck,
     Trash2,
     Users,
@@ -22,7 +24,7 @@
     user_id: string;
     user_email: string | null;
     friendly_name: string | null;
-    factor_type: "totp";
+    factor_type: "totp" | "webauthn" | "phone";
     status: "unverified" | "verified";
     created_at: string;
     updated_at: string;
@@ -42,11 +44,22 @@
   let total = $state(0);
   let currentPage = $state(1);
   let loading = $state(true);
+  let savingPolicy = $state(false);
   let deletingFactorId = $state<string | null>(null);
   let loadError = $state<PageError | null>(null);
   let factorCapacity = $state<number | null>(null);
   let capacityError = $state<string | null>(null);
 
+  let authEngine = $state<"ferriskey" | "gotrue">("gotrue");
+  let realmName = $state("");
+  let policyLoaded = $state(false);
+  let requireMfa = $state(false);
+  let passkeyEnabled = $state(true);
+  let totpEnrollEnabled = $state(true);
+  let maxFactorsDraft = $state("10");
+
+  const isFerrisKey = $derived(authEngine === "ferriskey");
+  const effectiveRealm = $derived(realmName || projectRef);
   const totalPages = $derived(Math.max(1, Math.ceil(total / limit)));
   const verifiedTotal = $derived(factors.filter((factor) => factor.status === "verified").length);
 
@@ -90,8 +103,23 @@
   }
 
   function configuredCapacity(payload: Record<string, unknown>): number | null {
-    const parsed = Number(payload.mfa_max_enrolled_factors);
+    const parsed = Number(payload.mfa_max_enrolled_factors ?? payload.max_enrolled_factors);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  function applyMfaPolicyPayload(payload: Record<string, unknown>): void {
+    if (payload.engine === "ferriskey") authEngine = "ferriskey";
+    if (typeof payload.realm === "string" && payload.realm.trim()) realmName = payload.realm.trim();
+    if (typeof payload.require_mfa === "boolean") requireMfa = payload.require_mfa;
+    if (typeof payload.passkey_enabled === "boolean") passkeyEnabled = payload.passkey_enabled;
+    const totpObj = recordPayload(payload.totp);
+    if (typeof totpObj.enroll_enabled === "boolean") totpEnrollEnabled = totpObj.enroll_enabled;
+    const cap = configuredCapacity(payload);
+    if (cap !== null) {
+      factorCapacity = cap;
+      maxFactorsDraft = String(cap);
+    }
+    policyLoaded = true;
   }
 
   async function loadMfaPage(): Promise<void> {
@@ -105,13 +133,15 @@
     }
     try {
       const encodedRef = encodeURIComponent(projectRef);
-      const [factorResponse, configResponse] = await Promise.all([
+      const [factorResponse, configResponse, policyResponse] = await Promise.all([
         apiClient(`/v1/projects/${encodedRef}/auth/factors?page=${currentPage}&limit=${limit}`),
         apiClient(`/v1/projects/${encodedRef}/auth/config`),
+        apiClient(`/v1/projects/${encodedRef}/auth/mfa`).catch(() => null),
       ]);
-      const [factorPayload, configPayload] = await Promise.all([
+      const [factorPayload, configPayload, policyPayload] = await Promise.all([
         readPayload(factorResponse),
         readPayload(configResponse),
+        policyResponse ? readPayload(policyResponse) : Promise.resolve({}),
       ]);
 
       if (!factorResponse.ok) {
@@ -131,10 +161,15 @@
       factors = factorPayload.items as TotpFactor[];
       total = parsedTotal;
       if (configResponse.ok) {
+        if (configPayload.auth_engine === "ferriskey") authEngine = "ferriskey";
         factorCapacity = configuredCapacity(configPayload);
+        if (factorCapacity !== null) maxFactorsDraft = String(factorCapacity);
       } else {
         factorCapacity = null;
         capacityError = pageError(configResponse, configPayload).message;
+      }
+      if (policyResponse?.ok) {
+        applyMfaPolicyPayload(policyPayload);
       }
     } catch (error) {
       loadError = {
@@ -143,6 +178,34 @@
       };
     } finally {
       loading = false;
+    }
+  }
+
+  async function saveMfaPolicy(): Promise<void> {
+    if (!projectRef || savingPolicy) return;
+    const parsedCap = Number(maxFactorsDraft.trim());
+    const safeCap = Number.isSafeInteger(parsedCap) && parsedCap >= 1 && parsedCap <= 50 ? parsedCap : 10;
+    savingPolicy = true;
+    try {
+      const encodedRef = encodeURIComponent(projectRef);
+      const response = await apiClient(`/v1/projects/${encodedRef}/auth/mfa`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          require_mfa: requireMfa,
+          passkey_enabled: passkeyEnabled,
+          totp: { enroll_enabled: totpEnrollEnabled, verify_enabled: true },
+          max_enrolled_factors: safeCap,
+        }),
+      });
+      const payload = await readPayload(response);
+      if (!response.ok) throw new Error(payloadMessage(payload, $t("AuthMfa.policy_save_failed")));
+      applyMfaPolicyPayload(payload);
+      toast.success($t("AuthMfa.policy_saved"));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : $t("AuthMfa.policy_save_failed"));
+    } finally {
+      savingPolicy = false;
     }
   }
 
@@ -187,10 +250,12 @@
   <div class="flex items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-bold">{$t("AuthMfa.title")}</h1>
-      <p class="mt-1 text-sm text-muted-foreground">{$t("AuthMfa.subtitle")}</p>
+      <p class="mt-1 text-sm text-muted-foreground">
+        {isFerrisKey ? $t("AuthMfa.subtitle_ferriskey") : $t("AuthMfa.subtitle")}
+      </p>
     </div>
     <Button variant="outline" type="button" onclick={loadMfaPage}
-      disabled={loading || deletingFactorId !== null}>
+      disabled={loading || savingPolicy || deletingFactorId !== null}>
       <RefreshCw size={14} class={loading ? "animate-spin" : ""} />
       {$t("Common.refresh")}
     </Button>
@@ -199,8 +264,14 @@
   <div class="grid gap-3 md:grid-cols-3">
     <div class="rounded-xl border bg-card p-4">
       <div class="flex items-center gap-2 text-xs text-muted-foreground"><ShieldCheck size={14} /> {$t("AuthMfa.supported_method")}</div>
-      <div class="mt-2 text-lg font-semibold">GoTrue TOTP</div>
-      <p class="mt-1 text-xs text-emerald-600">{$t("AuthMfa.supported_method_description")}</p>
+      <div class="mt-2 text-lg font-semibold">
+        {isFerrisKey ? $t("AuthMfa.method_ferriskey_totp_passkey") : $t("AuthMfa.method_gotrue_totp")}
+      </div>
+      <p class="mt-1 text-xs text-emerald-600">
+        {isFerrisKey
+          ? $t("AuthMfa.supported_method_description_ferriskey", { values: { realm: effectiveRealm } })
+          : $t("AuthMfa.supported_method_description")}
+      </p>
     </div>
     <div class="rounded-xl border bg-card p-4">
       <div class="flex items-center gap-2 text-xs text-muted-foreground"><Users size={14} /> {$t("AuthMfa.current_page_factors")}</div>
@@ -209,7 +280,9 @@
     </div>
     <div class="rounded-xl border bg-card p-4">
       <div class="flex items-center gap-2 text-xs text-muted-foreground"><KeyRound size={14} /> {$t("AuthMfa.factor_capacity")}</div>
-      <div class="mt-2 text-lg font-semibold">{factorCapacity ?? $t("AuthMfa.gotrue_default")}</div>
+      <div class="mt-2 text-lg font-semibold">
+        {factorCapacity ?? (isFerrisKey ? $t("AuthMfa.ferriskey_default") : $t("AuthMfa.gotrue_default"))}
+      </div>
       {#if capacityError}
         <p class="mt-1 text-xs text-amber-600">{$t("AuthMfa.capacity_readback_unavailable", { values: { error: capacityError } })}</p>
       {:else if factorCapacity === null}
@@ -220,9 +293,54 @@
     </div>
   </div>
 
+  {#if policyLoaded || isFerrisKey}
+    <section class="rounded-xl border bg-card p-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold">{$t("AuthMfa.policy_card_title")}</h2>
+          <p class="mt-0.5 text-xs text-muted-foreground">{$t("AuthMfa.policy_card_subtitle")}</p>
+        </div>
+        <Button type="button" size="sm" onclick={saveMfaPolicy} disabled={loading || savingPolicy}>
+          {#if savingPolicy}
+            <Loader2 size={13} class="animate-spin" />
+          {:else}
+            <Save size={13} />
+          {/if}
+          {$t("AuthMfa.save_policy")}
+        </Button>
+      </div>
+      <div class="mt-4 grid gap-4 md:grid-cols-4">
+        <label class="flex items-center gap-2 text-xs font-medium">
+          <input type="checkbox" bind:checked={requireMfa} disabled={savingPolicy} />
+          <span>{$t("AuthMfa.require_mfa_label")}</span>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-medium">
+          <input type="checkbox" bind:checked={passkeyEnabled} disabled={savingPolicy} />
+          <span>{$t("AuthMfa.passkey_enabled_label")}</span>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-medium">
+          <input type="checkbox" bind:checked={totpEnrollEnabled} disabled={savingPolicy} />
+          <span>{$t("AuthMfa.totp_enroll_label")}</span>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-medium">
+          <span class="shrink-0">{$t("AuthMfa.max_factors_label")}</span>
+          <Input
+            type="text"
+            inputmode="numeric"
+            class="h-8 w-20 font-mono text-xs"
+            bind:value={maxFactorsDraft}
+            disabled={savingPolicy}
+          />
+        </label>
+      </div>
+    </section>
+  {/if}
+
   <div class="flex items-start gap-2 rounded-lg border border-blue-500/20 bg-blue-500/5 p-3">
     <ShieldCheck size={14} class="mt-0.5 shrink-0 text-blue-600" />
-    <p class="text-xs text-blue-700">{$t("AuthMfa.ceremony_note")}</p>
+    <p class="text-xs text-blue-700">
+      {isFerrisKey ? $t("AuthMfa.ceremony_note_ferriskey") : $t("AuthMfa.ceremony_note")}
+    </p>
   </div>
 
   {#if loading}

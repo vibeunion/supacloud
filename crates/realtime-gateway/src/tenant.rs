@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use supacloud_runtime_core::jwt::{
-    claims_match_project_ref_or_alias, UnifiedJwtVerifier, VerifiedJwtClaims,
+    claims_match_project_ref_or_alias, extract_claim_project_or_realm,
+    normalize_verified_jwt_payload_for_rls, resolve_effective_postgres_role, UnifiedJwtVerifier,
+    VerifiedJwtClaims,
 };
 use supacloud_runtime_core::security::constant_time_str_eq;
 
@@ -172,6 +174,7 @@ struct WrappedTenant {
     external_id: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     jwt_secret: String,
     #[serde(default)]
     jwt_jwks: Option<JwkSet>,
@@ -204,7 +207,9 @@ struct WrappedTenantExtension {
 impl TenantConfig {
     pub fn from_registration(value: Value) -> Result<Self, String> {
         if let Ok(mut tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
-            if !tenant.id.trim().is_empty() && !tenant.jwt_secret.is_empty() {
+            if !tenant.id.trim().is_empty()
+                && (!tenant.jwt_secret.trim().is_empty() || tenant.jwt_jwks.is_some())
+            {
                 let mut domains = Vec::new();
                 for domain in tenant.domains.drain(..) {
                     if let Some(normalized) = normalize_tenant_domain(&domain) {
@@ -227,8 +232,8 @@ impl TenantConfig {
             .or_else(|| wrapped.name.clone())
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "tenant payload is missing external_id".to_string())?;
-        if wrapped.jwt_secret.is_empty() {
-            return Err("tenant payload is missing jwt_secret".to_string());
+        if wrapped.jwt_secret.trim().is_empty() && wrapped.jwt_jwks.is_none() {
+            return Err("tenant payload requires jwt_secret or jwt_jwks".to_string());
         }
 
         let postgres = wrapped
@@ -456,9 +461,20 @@ impl TenantRegistry {
         }
         if trimmed.starts_with("eyJ") && trimmed.split('.').count() == 3 {
             if let Some(claims) = self.decode_jwt_unverified(trimmed) {
-                if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
+                if let Some(ref_val) = extract_claim_project_or_realm(&claims) {
                     if let Some(tenant) = self.tenants.get(ref_val) {
                         return Some(tenant.value().clone());
+                    }
+                    let mut seen = HashSet::new();
+                    for entry in self.tenants.iter() {
+                        let cfg = entry.value();
+                        if !seen.insert(cfg.id.clone()) {
+                            continue;
+                        }
+                        let live = read_live_tenant_env_material(canonical_tenant_ref(cfg));
+                        if live.legacy_jwt_ref.as_deref() == Some(ref_val) {
+                            return Some(cfg.clone());
+                        }
                     }
                 }
             }
@@ -472,7 +488,7 @@ impl TenantRegistry {
             return None;
         }
         if let Some(claims) = self.decode_jwt_unverified(trimmed) {
-            if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
+            if let Some(ref_val) = extract_claim_project_or_realm(&claims) {
                 if let Some(tenant) = self.tenants.get(ref_val) {
                     return Some(tenant.value().clone());
                 }
@@ -514,45 +530,61 @@ impl TenantRegistry {
             let role = verify_opaque_key_role(trimmed, tenant)?;
             return Some(build_opaque_verified_claims(tenant, role));
         }
-        if let Some(claims) = self
-            .verifier
-            .verify_hs256(trimmed, Some(&tenant.jwt_secret))
-        {
-            let tenant_ref = canonical_tenant_ref(tenant);
-            let live = read_live_tenant_env_material(tenant_ref);
-            if !claims_match_project_ref_or_alias(
-                &claims,
-                tenant_ref,
-                live.legacy_jwt_ref.as_deref(),
-                false,
-            ) {
-                return None;
-            }
-            if let Some(role) = classify_legacy_static_project_role(&claims) {
-                let effective_legacy_enabled = live
-                    .legacy_api_keys_enabled
-                    .unwrap_or(tenant.legacy_api_keys_enabled);
-                if !effective_legacy_enabled {
+        let tenant_ref = canonical_tenant_ref(tenant);
+        let live = read_live_tenant_env_material(tenant_ref);
+        if !tenant.jwt_secret.trim().is_empty() {
+            if let Some(mut claims) = self
+                .verifier
+                .verify_hs256(trimmed, Some(&tenant.jwt_secret))
+            {
+                if !claims_match_project_ref_or_alias(
+                    &claims,
+                    tenant_ref,
+                    live.legacy_jwt_ref.as_deref(),
+                    false,
+                ) {
                     return None;
                 }
-                if !matches_optional_registered_legacy_key(trimmed, role, tenant, &live) {
-                    return None;
+                if let Some(role) = classify_legacy_static_project_role(&claims) {
+                    let effective_legacy_enabled = live
+                        .legacy_api_keys_enabled
+                        .unwrap_or(tenant.legacy_api_keys_enabled);
+                    if !effective_legacy_enabled {
+                        return None;
+                    }
+                    if !matches_optional_registered_legacy_key(trimmed, role, tenant, &live) {
+                        return None;
+                    }
+                    record_realtime_legacy_api_key_use(tenant_ref, role);
+                    metrics::counter!(
+                        "supacloud_legacy_api_key_uses_total",
+                        "project_ref" => tenant_ref.to_owned(),
+                        "role" => role,
+                        "surface" => "realtime_gateway"
+                    )
+                    .increment(1);
+                } else if claims.role.is_none() {
+                    claims.role = resolve_effective_postgres_role(&claims).map(str::to_owned);
                 }
-                record_realtime_legacy_api_key_use(tenant_ref, role);
-                metrics::counter!(
-                    "supacloud_legacy_api_key_uses_total",
-                    "project_ref" => tenant_ref.to_owned(),
-                    "role" => role,
-                    "surface" => "realtime_gateway"
-                )
-                .increment(1);
+                return Some(claims);
             }
-            return Some(claims);
         }
-        tenant
+        let mut claims = tenant
             .jwt_jwks
             .as_ref()
-            .and_then(|jwks| self.verifier.verify_jwk_set(trimmed, jwks))
+            .and_then(|jwks| self.verifier.verify_jwk_set(trimmed, jwks))?;
+        if !claims_match_project_ref_or_alias(
+            &claims,
+            tenant_ref,
+            live.legacy_jwt_ref.as_deref(),
+            false,
+        ) {
+            return None;
+        }
+        if claims.role.is_none() {
+            claims.role = resolve_effective_postgres_role(&claims).map(str::to_owned);
+        }
+        Some(claims)
     }
 
     pub fn verify_jwt_payload_for_tenant(
@@ -562,16 +594,20 @@ impl TenantRegistry {
     ) -> Option<Value> {
         let trimmed = token.trim();
         let claims = self.verify_jwt_for_tenant(trimmed, tenant)?;
+        let tenant_ref = canonical_tenant_ref(tenant);
         if trimmed.starts_with("sb_") {
             let role = claims.role.as_deref().unwrap_or("anon");
             return Some(json!({
                 "role": role,
                 "iss": "supabase",
-                "ref": canonical_tenant_ref(tenant),
+                "ref": tenant_ref,
                 "exp": claims.exp.unwrap_or(0),
             }));
         }
-        UnifiedJwtVerifier::extract_raw_payload_json(trimmed)
+        let raw = UnifiedJwtVerifier::extract_raw_payload_json(trimmed)?;
+        Some(normalize_verified_jwt_payload_for_rls(
+            raw, &claims, tenant_ref,
+        ))
     }
 }
 
@@ -1112,5 +1148,87 @@ mod tests {
             .verify_jwt_for_tenant(&user_jwt, &tenant)
             .expect("authenticated user session JWT remains valid");
         assert_eq!(verified_user.role.as_deref(), Some("authenticated"));
+    }
+
+    #[test]
+    fn jwks_only_ferriskey_tenant_normalizes_oidc_claims_and_blocks_cross_realm_tokens() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
+
+        let secret = p256::SecretKey::from_slice(&[9; 32]).unwrap();
+        let public = secret.public_key().to_sec1_point(false);
+        let x = URL_SAFE_NO_PAD.encode(public.x().unwrap());
+        let y = URL_SAFE_NO_PAD.encode(public.y().unwrap());
+        let der = secret.to_pkcs8_der().unwrap();
+
+        let reg_payload = serde_json::json!({
+            "tenant": {
+                "external_id": "proj_fk_rt",
+                "jwt_jwks": {
+                    "keys": [{
+                        "kty": "EC",
+                        "kid": "fk-es256-1",
+                        "alg": "ES256",
+                        "crv": "P-256",
+                        "x": x,
+                        "y": y,
+                        "key_ops": ["verify"]
+                    }]
+                },
+                "extensions": [{
+                    "type": "postgres_cdc_rls",
+                    "settings": { "db_name": "supa_proj_fk_rt", "db_password": "pw" }
+                }]
+            }
+        });
+        let tenant = TenantConfig::from_registration(reg_payload).expect("jwks-only registration");
+        assert!(tenant.jwt_secret.is_empty());
+
+        let registry = TenantRegistry::new(None);
+        registry.register(tenant.clone());
+
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some("fk-es256-1".to_owned());
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let fk_tok = jsonwebtoken::encode(
+            &header,
+            &serde_json::json!({
+                "iss": concat!("ht", "tps://iam.internal/realms/proj_fk_rt"),
+                "sub": "00000000-0000-4000-8000-000000000077",
+                "aud": "proj_fk_rt-web",
+                "amr": ["pwd", "totp"],
+                "exp": exp
+            }),
+            &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
+        )
+        .unwrap();
+
+        assert_eq!(registry.resolve_tenant(&fk_tok).unwrap().id, "proj_fk_rt");
+        let verified = registry.verify_jwt_for_tenant(&fk_tok, &tenant).unwrap();
+        assert_eq!(verified.role.as_deref(), Some("authenticated"));
+        let rls_payload = registry
+            .verify_jwt_payload_for_tenant(&fk_tok, &tenant)
+            .unwrap();
+        assert_eq!(rls_payload["role"], "authenticated");
+        assert_eq!(rls_payload["ref"], "proj_fk_rt");
+        assert_eq!(rls_payload["aal"], "aal2");
+
+        let other_realm_tok = jsonwebtoken::encode(
+            &header,
+            &serde_json::json!({
+                "iss": concat!("ht", "tps://iam.internal/realms/proj_other"),
+                "sub": "00000000-0000-4000-8000-000000000077",
+                "exp": exp
+            }),
+            &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
+        )
+        .unwrap();
+        assert!(registry
+            .verify_jwt_for_tenant(&other_realm_tok, &tenant)
+            .is_none());
     }
 }

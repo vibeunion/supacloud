@@ -1547,6 +1547,16 @@ pub(crate) async fn build_project_runtime_env_map(
             port.to_string(),
         );
     }
+    if let Some(fk) = crate::ferriskey_routes::resolve_ferriskey_project_config(
+        state,
+        owner_material.as_ref().unwrap_or(&project),
+    ) {
+        env.insert("SUPACLOUD_AUTH_ENGINE".to_owned(), "ferriskey".to_owned());
+        env.insert("SUPACLOUD_FERRISKEY_URL".to_owned(), fk.base_url.clone());
+        env.insert("SUPACLOUD_FERRISKEY_REALM".to_owned(), fk.realm.clone());
+        env.entry("SUPACLOUD_AUTH_ISSUER".to_owned())
+            .or_insert_with(|| format!("{}/realms/{}", fk.base_url, fk.realm));
+    }
     env.insert("SUPACLOUD_PROJECT_REF".to_owned(), project_ref.clone());
     if !api_host.is_empty() {
         env.insert("SUPACLOUD_PROJECT_API_HOST".to_owned(), api_host);

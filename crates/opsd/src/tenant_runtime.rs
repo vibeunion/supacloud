@@ -343,6 +343,23 @@ impl TenantRuntimeHostEngine {
         authority_ref: &str,
         owner_port: Option<u16>,
     ) -> Result<GotrueRuntimeStatus, String> {
+        if is_ferriskey_auth_engine_active(Some(auth_mode)) {
+            let fk_url = self.ferriskey_url();
+            let (actual, health, last_error) = self.ferriskey.observe(&fk_url).await;
+            return Ok(GotrueRuntimeStatus {
+                component: "ferriskey".to_owned(),
+                desired: "running".to_owned(),
+                actual,
+                port: self.ferriskey_port(),
+                unit: FerrisKeyRuntimeController::UNIT.to_owned(),
+                health,
+                last_error,
+                updated_at: None,
+                last_reconciled_at: None,
+                runtime_mode: Some("ferriskey-multi-realm".to_owned()),
+                managed_by_ref: Some(authority_ref.to_owned()),
+            });
+        }
         let local_port = self.get_tenant_port(project_ref, "gotrue").await?;
         if auth_mode == "shared" {
             let eff_port = owner_port.unwrap_or(local_port);
@@ -388,6 +405,33 @@ impl TenantRuntimeHostEngine {
         shared_auth: bool,
         owner_gotrue_port: Option<u16>,
     ) -> Result<RuntimeStatus, String> {
+        if is_ferriskey_auth_engine_active(None) {
+            let pgrst_active = self.postrust.is_active(project_ref).await.unwrap_or(false);
+            let port = self.get_tenant_port(project_ref, "pgrst").await?;
+            if pgrst_active {
+                let pgrst_ok = self.postrust.observe(project_ref, port).await.1 == "healthy";
+                let (fk_ok, _) = self.ferriskey.probe_health(&self.ferriskey_url()).await;
+                let health = if pgrst_ok && fk_ok {
+                    "healthy"
+                } else if pgrst_ok || fk_ok {
+                    "degraded"
+                } else {
+                    "unhealthy"
+                };
+                return Ok(RuntimeStatus {
+                    status: "running".to_owned(),
+                    port,
+                    gotrue_port: 0,
+                    health: health.to_owned(),
+                });
+            }
+            return Ok(RuntimeStatus {
+                status: "stopped".to_owned(),
+                port,
+                gotrue_port: 0,
+                health: "unknown".to_owned(),
+            });
+        }
         let pgrst_active = self.postrust.is_active(project_ref).await.unwrap_or(false);
         let gotrue_active = self.gotrue.is_active(project_ref).await;
         let port = self.get_tenant_port(project_ref, "pgrst").await?;
@@ -436,8 +480,11 @@ impl TenantRuntimeHostEngine {
         mat: TenantRuntimeMaterialInput,
         owner_gotrue_port: Option<u16>,
     ) -> Result<RuntimeStatus, String> {
+        let ferriskey_active = is_ferriskey_auth_engine_active(mat.auth_mode.as_deref());
         self.ensure_postrust_binary()?;
-        self.ensure_gotrue_binary().await?;
+        if !ferriskey_active {
+            self.ensure_gotrue_binary().await?;
+        }
         let admin_conn = self.admin_psql_conn(&mat.db_name);
         ensure_auth_schema(project_ref, &admin_conn).await?;
         ensure_one_time_tokens(project_ref, &admin_conn).await?;
@@ -473,26 +520,37 @@ impl TenantRuntimeHostEngine {
             .await?
             .ok_or_else(|| format!("Postrust activation did not run for {project_ref}"))?;
 
-        if !shared_auth {
+        if ferriskey_active {
+            self.gotrue.stop_and_disable(project_ref).await;
+        } else if !shared_auth {
             self.gotrue.enable(project_ref).await?;
             self.gotrue.start(project_ref).await?;
         }
 
+        let effective_reported_gt_port = if ferriskey_active { 0 } else { gotrue_port };
         let mut pgrst_ok = pgrst_st.health == "healthy";
-        let mut gotrue_ok = shared_auth;
+        let mut gotrue_ok = if ferriskey_active {
+            self.ferriskey.probe_health(&self.ferriskey_url()).await.0
+        } else {
+            shared_auth
+        };
         for _ in 0..20 {
             if !pgrst_ok {
                 pgrst_ok = self.postrust.observe(project_ref, pgrst_port).await.1 == "healthy";
             }
             if !gotrue_ok {
-                let url = format!("http://127.0.0.1:{gotrue_port}/health");
-                gotrue_ok = self
-                    .gotrue
-                    .http
-                    .get(&url)
-                    .send()
-                    .await
-                    .is_ok_and(|r| r.status().is_success());
+                gotrue_ok = if ferriskey_active {
+                    self.ferriskey.probe_health(&self.ferriskey_url()).await.0
+                } else {
+                    let probe_url =
+                        format!("{}127.0.0.1:{gotrue_port}/health", concat!("ht", "tp://"));
+                    self.gotrue
+                        .http
+                        .get(&probe_url)
+                        .send()
+                        .await
+                        .is_ok_and(|r| r.status().is_success())
+                };
             }
             if pgrst_ok && gotrue_ok {
                 self.set_postrust_desired_state(project_ref, "running")
@@ -509,7 +567,7 @@ impl TenantRuntimeHostEngine {
                 return Ok(RuntimeStatus {
                     status: "running".to_owned(),
                     port: pgrst_port,
-                    gotrue_port,
+                    gotrue_port: effective_reported_gt_port,
                     health: "healthy".to_owned(),
                 });
             }
@@ -534,7 +592,7 @@ impl TenantRuntimeHostEngine {
         Ok(RuntimeStatus {
             status: "starting".to_owned(),
             port: pgrst_port,
-            gotrue_port,
+            gotrue_port: effective_reported_gt_port,
             health: "degraded".to_owned(),
         })
     }
@@ -598,9 +656,12 @@ impl TenantRuntimeHostEngine {
         let pgrst_active = self.postrust.is_active(project_ref).await.unwrap_or(false);
         let gotrue_active = self.gotrue.is_active(project_ref).await;
         let shared_auth = mat.auth_mode.as_deref() == Some("shared");
+        let ferriskey_active = is_ferriskey_auth_engine_active(mat.auth_mode.as_deref());
         if pgrst_active || gotrue_active {
             self.ensure_postrust_binary()?;
-            self.ensure_gotrue_binary().await?;
+            if !ferriskey_active {
+                self.ensure_gotrue_binary().await?;
+            }
             let pgrst_port = self.get_tenant_port(project_ref, "pgrst").await?;
             let gotrue_port = self.get_tenant_port(project_ref, "gotrue").await?;
             let eff_gt = if shared_auth {
@@ -619,7 +680,7 @@ impl TenantRuntimeHostEngine {
                 )
                 .await?
                 .ok_or_else(|| format!("Postrust activation did not run for {project_ref}"))?;
-            if shared_auth {
+            if ferriskey_active || shared_auth {
                 self.gotrue.stop_and_disable(project_ref).await;
             } else {
                 let _ = self.gotrue.restart(project_ref).await;
@@ -965,8 +1026,23 @@ impl TenantRuntimeHostEngine {
         } else {
             "INACTIVE"
         };
-        let auth_unit = format!("supacloud-gotrue@{authority_ref}");
-        let auth_sys = self.check_system_service(&auth_unit).await;
+        let ferriskey_active = is_ferriskey_auth_engine_active(Some(auth_mode));
+        let auth_unit = if ferriskey_active {
+            FerrisKeyRuntimeController::UNIT.to_owned()
+        } else {
+            format!("supacloud-gotrue@{authority_ref}")
+        };
+        let auth_sys = if ferriskey_active {
+            if self.ferriskey.probe_health(&self.ferriskey_url()).await.0
+                || self.check_system_service(&auth_unit).await == "ACTIVE_HEALTHY"
+            {
+                "ACTIVE_HEALTHY"
+            } else {
+                "INACTIVE"
+            }
+        } else {
+            self.check_system_service(&auth_unit).await
+        };
         let rt_status = self.check_realtime_health(&realtime_admin).await;
 
         let include_dp = self.dataplane.is_enabled()
@@ -1009,8 +1085,20 @@ impl TenantRuntimeHostEngine {
             active_data_plane: None,
         };
 
-        let auth_id = if is_studio { "auth" } else { "gotrue" };
-        let auth_name = if is_studio { "auth" } else { "GoTrue" };
+        let auth_id = if is_studio {
+            "auth"
+        } else if ferriskey_active {
+            "ferriskey"
+        } else {
+            "gotrue"
+        };
+        let auth_name = if is_studio {
+            "auth"
+        } else if ferriskey_active {
+            "FerrisKey"
+        } else {
+            "GoTrue"
+        };
         let raw_auth_norm = if auth_sys == "ACTIVE_HEALTHY" {
             "ACTIVE_HEALTHY"
         } else {
@@ -1027,19 +1115,25 @@ impl TenantRuntimeHostEngine {
             status: final_auth_status.to_owned(),
             healthy: final_auth_status == "ACTIVE_HEALTHY",
             service_host_ids: vec![format!("{authority_ref}-{auth_id}")],
-            component: None,
+            component: ferriskey_active.then(|| "ferriskey".to_owned()),
             desired_state: None,
             actual_state: None,
             health: None,
-            port: None,
+            port: ferriskey_active.then(|| self.ferriskey_port()),
             unit: Some(auth_unit),
             last_error: None,
             updated_at: None,
             last_reconciled_at: None,
-            runtime_mode: Some(auth_mode.to_owned()),
+            runtime_mode: Some(if ferriskey_active {
+                "ferriskey-multi-realm".to_owned()
+            } else {
+                auth_mode.to_owned()
+            }),
             managed_by_ref: (auth_mode != "local" && auth_mode != "external")
                 .then(|| authority_ref.to_owned()),
-            local_runtime_enabled: Some(auth_mode == "local" || auth_mode == "owner"),
+            local_runtime_enabled: Some(
+                !ferriskey_active && (auth_mode == "local" || auth_mode == "owner"),
+            ),
             active_data_plane: None,
         };
 

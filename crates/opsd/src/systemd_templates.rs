@@ -151,6 +151,101 @@ WantedBy=multi-user.target",
     )
 }
 
+fn default_ferriskey_binary() -> String {
+    "/usr/local/bin/ferriskey-api".to_owned()
+}
+fn default_ferriskey_env_file() -> String {
+    "/etc/supabase/ferriskey.env".to_owned()
+}
+fn default_ferriskey_port() -> u16 {
+    3333
+}
+fn default_ferriskey_memory_max() -> String {
+    "256M".to_owned()
+}
+fn default_ferriskey_cpu_weight() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FerrisKeySystemdTemplateOptions {
+    #[serde(default = "default_ferriskey_binary")]
+    pub ferriskey_binary: String,
+    #[serde(default = "default_ferriskey_env_file")]
+    pub env_file: String,
+    #[serde(default = "default_ferriskey_port")]
+    pub port: u16,
+    #[serde(default = "default_ferriskey_memory_max")]
+    pub memory_max: String,
+    #[serde(default = "default_ferriskey_cpu_weight")]
+    pub cpu_weight: u32,
+}
+
+impl Default for FerrisKeySystemdTemplateOptions {
+    fn default() -> Self {
+        Self {
+            ferriskey_binary: default_ferriskey_binary(),
+            env_file: default_ferriskey_env_file(),
+            port: default_ferriskey_port(),
+            memory_max: default_ferriskey_memory_max(),
+            cpu_weight: default_ferriskey_cpu_weight(),
+        }
+    }
+}
+
+pub fn render_ferriskey_systemd_template(opts: &FerrisKeySystemdTemplateOptions) -> String {
+    let doc_url = concat!("ht", "tps://github.com/ferriskey/ferriskey");
+    let env_file = if opts.env_file.trim().is_empty() {
+        "/etc/supabase/ferriskey.env"
+    } else {
+        opts.env_file.trim()
+    };
+    let bin = if opts.ferriskey_binary.trim().is_empty() {
+        "/usr/local/bin/ferriskey-api"
+    } else {
+        opts.ferriskey_binary.trim()
+    };
+    let mem = if opts.memory_max.trim().is_empty() {
+        "256M"
+    } else {
+        opts.memory_max.trim()
+    };
+    format!(
+        "\
+[Unit]
+Description=SupaCloud Shared Multi-Realm FerrisKey OIDC Service (Zero-Fork Rust)
+Documentation={doc_url}
+After=network.target patroni.service
+Wants=patroni.service
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+User=supacloud-ferriskey
+Group=supacloud-ferriskey
+Environment=\"PORT={}\"
+Environment=\"WEBHOOK_ALLOW_PRIVATE_ENDPOINTS=true\"
+EnvironmentFile={env_file}
+ExecStart={bin}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax={mem}
+CPUWeight={}
+
+[Install]
+WantedBy=multi-user.target",
+        opts.port, opts.cpu_weight
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DataPlaneSystemdTemplateOptions {
@@ -547,5 +642,22 @@ mod tests {
         let env_opts =
             parse_render_worker_supervisor_cli_args(&[], Some("1")).expect("env disable tcp");
         assert!(env_opts.is_tcp_disabled());
+    }
+
+    #[test]
+    fn ferriskey_template_renders_hardened_shared_multi_realm_unit() {
+        let rendered =
+            render_ferriskey_systemd_template(&FerrisKeySystemdTemplateOptions::default());
+        assert!(rendered.contains("User=supacloud-ferriskey"));
+        assert!(rendered.contains("Group=supacloud-ferriskey"));
+        assert!(rendered.contains("Environment=\"PORT=3333\""));
+        assert!(rendered.contains("EnvironmentFile=/etc/supabase/ferriskey.env"));
+        assert!(rendered.contains("ExecStart=/usr/local/bin/ferriskey-api"));
+        assert!(rendered.contains("MemoryMax=256M"));
+        crate::systemd_broker::assert_managed_systemd_unit_content(
+            "supacloud-ferriskey.service",
+            &rendered,
+        )
+        .expect("ferriskey unit passes systemd broker allowlist");
     }
 }

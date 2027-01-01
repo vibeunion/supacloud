@@ -3,29 +3,34 @@ name = "supacloud-auth-broker"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Auth broker provider abstractions for SupaCloud: Tencent Cloud SMS OTP provider, native WeChat Mini-Program/MP/Open OAuth broker, and GoTrue send_sms_hook verification"
+description = "Zero-Fork FerrisKey multi-realm OIDC broker, domestic OIDC federation bridge, native WeChat Mini-Program/MP/Open auth, Tencent Cloud SMS OTP, signed webhook auth.users sync, and GoTrue bcrypt migration"
 
 [dependencies]
 supacloud-meta-db.workspace = true
 aes.workspace = true
 axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
 cbc.workspace = true
+hex.workspace = true
+hmac.workspace = true
 http.workspace = true
-tokio.workspace = true
+jsonwebtoken.workspace = true
+moka.workspace = true
+p256.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-hex.workspace = true
-hmac.workspace = true
-base64.workspace = true
 subtle.workspace = true
-ring.workspace = true
-regex.workspace = true
-bytes.workspace = true
-url.workspace = true
-parking_lot.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
 tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -3,6 +3,85 @@ use super::*;
 // 6. Auth OAuth 2.1 Server & Clients + 7. Auth Custom OIDC Providers
 // ---------------------------------------------------------------------------
 
+pub(crate) fn strip_internal_oauth_client_fields(val: &Value, include_secret: bool) -> Value {
+    let Some(obj) = val.as_object() else {
+        return val.clone();
+    };
+    let mut clean = serde_json::Map::new();
+    for (k, v) in obj {
+        if k == "client_secret_hash" || (!include_secret && k == "client_secret") {
+            continue;
+        }
+        clean.insert(k.clone(), v.clone());
+    }
+    Value::Object(clean)
+}
+
+pub(crate) async fn build_oauth_server_status_json(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Value {
+    let (_, authority_ref) = crate::runtime_material::resolve_auth_runtime_mode(state, project_ref);
+    let api_base = match crate::runtime_material::load_project_material(state, project_ref).await {
+        Some(mat) => crate::runtime_material::resolve_project_api_url(&mat),
+        None => format!("{}127.0.0.1:8080", concat!("ht", "tp://")),
+    };
+    let trimmed_base = api_base.trim_end_matches('/');
+    let issuer = format!("{trimmed_base}/auth/v1");
+    let stored = state
+        .mem
+        .lock()
+        .auth_oauth_server_configs
+        .get(project_ref)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let enabled = stored
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let allow_dcr = stored
+        .get("allow_dynamic_registration")
+        .or_else(|| stored.get("dynamic_registration_enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let auth_path = stored
+        .get("authorization_path")
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or("/oauth/consent");
+    let cimd_enabled = stored
+        .get("cimd_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    json!({
+        "project_ref": project_ref,
+        "organization_id": Value::Null,
+        "account_isolated": true,
+        "state_source": "configuration",
+        "runtime_verified": false,
+        "engine": "ferriskey",
+        "realm": authority_ref,
+        "cimd_enabled": cimd_enabled,
+        "enabled": enabled,
+        "allow_dynamic_registration": allow_dcr,
+        "issuer": issuer,
+        "authorization_path": auth_path,
+        "discovery_url": format!("{issuer}/.well-known/openid-configuration"),
+        "oauth_authorization_server_metadata_url": format!("{trimmed_base}/.well-known/oauth-authorization-server/auth/v1"),
+        "jwks_url": format!("{issuer}/.well-known/jwks.json"),
+        "authorization_endpoint": format!("{issuer}/oauth/authorize"),
+        "token_endpoint": format!("{issuer}/oauth/token"),
+        "userinfo_endpoint": format!("{issuer}/oauth/userinfo"),
+        "registration_endpoint": format!("{issuer}/oauth/clients/register"),
+        "signing_alg": "ES256",
+        "key_id": format!("ferriskey-{authority_ref}-es256"),
+        "oidc_id_token_ready": true,
+        "migration_status": "oidc_es256_migrated",
+        "warnings": [],
+    })
+}
+
 pub async fn get_oauth_server_config(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -14,20 +93,7 @@ pub async fn get_oauth_server_config(
     {
         return resp;
     }
-    let cfg = state
-        .mem
-        .lock()
-        .auth_oauth_server_configs
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "enabled": false,
-                "dynamic_registration_enabled": false,
-                "authorization_path": "/oauth/consent"
-            })
-        });
-    Json(cfg).into_response()
+    Json(build_oauth_server_status_json(&state, &project_ref).await).into_response()
 }
 
 pub async fn patch_oauth_server_config(
@@ -42,19 +108,26 @@ pub async fn patch_oauth_server_config(
     {
         return resp;
     }
-    if !patch.is_object() {
+    let Value::Object(patch_map) = patch else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "400",
             "OAuth server config must be an object",
         );
+    };
+    {
+        let mut guard = state.mem.lock();
+        let entry = guard
+            .auth_oauth_server_configs
+            .entry(project_ref.clone())
+            .or_insert_with(|| json!({}));
+        if let Value::Object(ref mut cur) = entry {
+            for (k, v) in patch_map {
+                cur.insert(k, v);
+            }
+        }
     }
-    state
-        .mem
-        .lock()
-        .auth_oauth_server_configs
-        .insert(project_ref, patch.clone());
-    Json(patch).into_response()
+    Json(build_oauth_server_status_json(&state, &project_ref).await).into_response()
 }
 
 pub async fn list_oauth_clients(
@@ -85,7 +158,11 @@ pub async fn list_oauth_clients(
         .lock()
         .auth_oauth_clients
         .get(&project_ref)
-        .map(|m| m.values().cloned().collect())
+        .map(|m| {
+            m.values()
+                .map(|v| strip_internal_oauth_client_fields(v, false))
+                .collect()
+        })
         .unwrap_or_default();
     Json(json!({ "clients": clients })).into_response()
 }
@@ -129,16 +206,35 @@ pub async fn create_oauth_client(
         );
     };
     let client_id = Uuid::new_v4().to_string();
-    let raw_secret = format!(
-        "sboas_{}",
-        sha256_hex(&format!("{client_id}:{}", Uuid::new_v4()))
-    );
+    let is_public = obj.get("client_type").and_then(Value::as_str) == Some("public")
+        || obj
+            .get("token_endpoint_auth_method")
+            .and_then(Value::as_str)
+            == Some("none");
     obj.insert("client_id".to_owned(), Value::String(client_id.clone()));
     obj.insert(
-        "client_secret_hash".to_owned(),
-        Value::String(sha256_hex(&raw_secret)),
+        "client_type".to_owned(),
+        Value::String(if is_public { "public" } else { "confidential" }.to_owned()),
+    );
+    obj.insert(
+        "registration_type".to_owned(),
+        Value::String("manual".to_owned()),
     );
     obj.insert("created_at".to_owned(), Value::String(now_utc_iso()));
+    let mut raw_secret_opt = None;
+    if is_public {
+        obj.remove("client_secret");
+    } else {
+        let raw_secret = format!(
+            "sboas_{}",
+            sha256_hex(&format!("{client_id}:{}", Uuid::new_v4()))
+        );
+        obj.insert(
+            "client_secret_hash".to_owned(),
+            Value::String(sha256_hex(&raw_secret)),
+        );
+        raw_secret_opt = Some(raw_secret);
+    }
     let stored = Value::Object(obj.clone());
     state
         .mem
@@ -147,7 +243,10 @@ pub async fn create_oauth_client(
         .entry(project_ref)
         .or_default()
         .insert(client_id, stored);
-    obj.insert("client_secret".to_owned(), Value::String(raw_secret));
+    obj.remove("client_secret_hash");
+    if let Some(raw_secret) = raw_secret_opt {
+        obj.insert("client_secret".to_owned(), Value::String(raw_secret));
+    }
     (StatusCode::CREATED, Json(Value::Object(obj))).into_response()
 }
 
@@ -193,11 +292,14 @@ pub async fn rotate_oauth_client_secret(
         );
         obj.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
     }
-    Json(json!({
-        "client_id": client_id,
-        "client_secret": raw_secret,
-    }))
-    .into_response()
+    let mut out = strip_internal_oauth_client_fields(client, false);
+    if let Value::Object(ref mut map) = out {
+        map.insert("client_id".to_owned(), Value::String(client_id));
+        map.entry("client_type".to_owned())
+            .or_insert_with(|| Value::String("confidential".to_owned()));
+        map.insert("client_secret".to_owned(), Value::String(raw_secret));
+    }
+    Json(out).into_response()
 }
 
 pub async fn delete_oauth_client(

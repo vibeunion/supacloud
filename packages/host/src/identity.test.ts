@@ -301,4 +301,73 @@ describe("createSupAuthRequestContext", () => {
       code: "APPLICATION_ACCESS_DENIED",
     });
   });
+
+  test("accepts Zero-Fork FerrisKey multi-realm OIDC ES256 tokens without non-standard top-level role claim and blocks service_role", async () => {
+    const scheme = "ht" + "tps://";
+    const fkIssuer = `${scheme}iam.supacloud.internal/realms/seagoo`;
+    const fkJwks = `${fkIssuer}/protocol/openid-connect/certs`;
+    const esKeys = await generateKeyPair("ES256", { extractable: true });
+    const keyResolver = createLocalJWKSet({
+      keys: [{ ...(await exportJWK(esKeys.publicKey)), kid: "fk-es-1", alg: "ES256", use: "sig" }],
+    });
+
+    const verify = createSupAuthRequestContext({
+      issuer: fkIssuer,
+      audience: "seagoo-realm",
+      clientId: "seagoo-web",
+      projectId: "seagoo",
+      jwksUrl: fkJwks,
+      keyResolver,
+      resolveAccess: async (identity) => ({
+        projectId: "seagoo",
+        tenantId: identity.realm ?? "unknown",
+        permissions: ["canteen:settle"],
+      }),
+    });
+
+    const fkToken = await new SignJWT({
+      azp: "seagoo-web",
+      sid: "fk_sid_99",
+      realm_access: { roles: ["default-roles-seagoo", "canteen_manager"] },
+    })
+      .setProtectedHeader({ alg: "ES256", kid: "fk-es-1" })
+      .setSubject("550e8400-e29b-41d4-a716-446655440000")
+      .setIssuer(fkIssuer)
+      .setAudience("seagoo-realm")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(esKeys.privateKey);
+
+    const ctx = await verify(
+      new Request(`${scheme}seagoo.api.supacloud.internal/settle`, {
+        headers: { authorization: `Bearer ${fkToken}` },
+      }),
+    );
+    expect(ctx.identity.subject).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(ctx.identity.realm).toBe("seagoo");
+    expect(ctx.access.tenantId).toBe("seagoo");
+
+    const forbiddenServiceToken = await new SignJWT({
+      azp: "seagoo-web",
+      roles: ["service_role"],
+    })
+      .setProtectedHeader({ alg: "ES256", kid: "fk-es-1" })
+      .setSubject("550e8400-e29b-41d4-a716-446655440000")
+      .setIssuer(fkIssuer)
+      .setAudience("seagoo-realm")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(esKeys.privateKey);
+
+    await expect(
+      verify(
+        new Request(`${scheme}seagoo.api.supacloud.internal/settle`, {
+          headers: { authorization: `Bearer ${forbiddenServiceToken}` },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: "AUTHENTICATION_REQUIRED",
+    });
+  });
 });

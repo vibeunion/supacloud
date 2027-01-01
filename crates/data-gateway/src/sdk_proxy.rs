@@ -53,9 +53,45 @@ fn read_tenant_env_map(
     supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, project_ref).ok()
 }
 
-fn read_tenant_gotrue_port(env: Option<&BTreeMap<String, String>>) -> Option<u16> {
+fn read_tenant_ferriskey_target(
+    env: Option<&BTreeMap<String, String>>,
+    project_ref: &str,
+) -> Option<(String, String)> {
     let map = env?;
-    for key in ["SUPACLOUD_INTERNAL_GOTRUE_PORT", "GOTRUE_PORT"] {
+    let base = crate::auth_admin::resolve_tenant_ferriskey_base_url(map)?;
+    let realm = crate::auth_admin::resolve_tenant_ferriskey_realm(map, project_ref).to_owned();
+    Some((base, realm))
+}
+
+fn build_ferriskey_public_target(base: &str, realm: &str, suffix: &str) -> String {
+    let b = base.trim_end_matches('/');
+    let s = suffix.trim_start_matches('/');
+    match s {
+        ".well-known/openid-configuration" => {
+            format!("{b}/realms/{realm}/.well-known/openid-configuration")
+        }
+        ".well-known/jwks.json" | "certs" => {
+            format!("{b}/realms/{realm}/protocol/openid-connect/certs")
+        }
+        "token" => format!("{b}/realms/{realm}/protocol/openid-connect/token"),
+        "authorize" => format!("{b}/realms/{realm}/protocol/openid-connect/auth"),
+        "userinfo" | "user" => format!("{b}/realms/{realm}/protocol/openid-connect/userinfo"),
+        "logout" => format!("{b}/realms/{realm}/protocol/openid-connect/logout"),
+        "introspect" => format!("{b}/realms/{realm}/protocol/openid-connect/token/introspect"),
+        "settings" | "login-settings" => format!("{b}/realms/{realm}/login-settings"),
+        other if other.starts_with("realms/") => format!("{b}/{other}"),
+        "" => format!("{b}/realms/{realm}"),
+        other => format!("{b}/realms/{realm}/{other}"),
+    }
+}
+
+fn read_tenant_local_auth_port(env: Option<&BTreeMap<String, String>>) -> Option<u16> {
+    let map = env?;
+    for key in [
+        "SUPACLOUD_INTERNAL_AUTH_PORT",
+        "SUPACLOUD_INTERNAL_GOTRUE_PORT",
+        "GOTRUE_PORT",
+    ] {
         if let Some(port) = map
             .get(key)
             .and_then(|v| v.trim().parse::<u16>().ok())
@@ -779,12 +815,12 @@ async fn forward_upstream(
     let mut deletion_fence_ctx: Option<(String, uuid::Uuid, bool, uuid::Uuid)> = None;
 
     let (client, target_path) = if admin {
-        let port = match state
+        let admin_upstream = match state
             .auth_admin
             .prepare(&state.snapshots, &mut headers, peer_addr)
             .await
         {
-            Ok(port) => port,
+            Ok(upstream) => upstream,
             Err(status) => return status.into_response(),
         };
         let canonical_admin_suffix = normalize_admin_suffix(suffix);
@@ -836,12 +872,7 @@ async fn forward_upstream(
                 }
             }
         }
-        let path = build_target_for_base(
-            &format!("http://127.0.0.1:{port}"),
-            "auth",
-            &canonical_admin_suffix,
-            true,
-        );
+        let path = admin_upstream.build_admin_url(&canonical_admin_suffix);
         (&state.auth_admin.http, path)
     } else if matches!(kind, "rest" | "graphql") {
         let resolved = match resolve_sdk_tenant(state, &headers, peer_addr, now_ms) {
@@ -1070,11 +1101,16 @@ async fn forward_upstream(
             )
         }
     } else if kind == "auth" {
-        let is_wechat_broker = suffix
+        let is_native_broker = suffix
             .trim_start_matches('/')
             .split('/')
             .next()
-            .is_some_and(|seg| seg.eq_ignore_ascii_case("wechat"));
+            .is_some_and(|seg| {
+                seg.eq_ignore_ascii_case("wechat")
+                    || seg.eq_ignore_ascii_case("bridge")
+                    || seg.eq_ignore_ascii_case("otp")
+                    || seg.eq_ignore_ascii_case("verify")
+            });
         let resolved = match resolve_sdk_tenant(state, &headers, peer_addr, now_ms) {
             Ok(r) => r,
             Err(err) => return map_gateway_err(err),
@@ -1082,7 +1118,7 @@ async fn forward_upstream(
         if let Some((tenant, _)) = resolved {
             let tenants_dir = state.auth_admin.tenants_dir();
             let env = read_tenant_env_map(tenants_dir, &tenant.project_ref);
-            if !is_wechat_broker
+            if !is_native_broker
                 && is_shared_auth_subordinate(tenants_dir, &tenant.project_ref, env.as_ref())
             {
                 return (
@@ -1096,12 +1132,12 @@ async fn forward_upstream(
             }
             let has_explicit_cred = headers.contains_key("apikey")
                 || headers.contains_key(axum::http::header::AUTHORIZATION);
-            if !is_wechat_broker || has_explicit_cred || method != Method::GET {
+            if !is_native_broker || has_explicit_cred || method != Method::GET {
                 if let Err(resp) = validate_auth_v1_credentials(&tenant, &headers, now_ms) {
                     return resp;
                 }
             }
-            if !is_wechat_broker {
+            if !is_native_broker {
                 translate_opaque_headers(
                     tenants_dir,
                     &mut headers,
@@ -1116,15 +1152,20 @@ async fn forward_upstream(
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
                 headers.insert(HeaderName::from_static("x-supacloud-project-ref"), hv);
             }
-            if is_wechat_broker {
+            if is_native_broker {
                 let base = upstream_for(state, kind).trim_end_matches('/');
                 (
                     &state.http,
                     build_target_for_base(base, kind, suffix, false),
                 )
-            } else if let Some(gotrue_port) = read_tenant_gotrue_port(env.as_ref()) {
+            } else if let Some((fk_base, fk_realm)) =
+                read_tenant_ferriskey_target(env.as_ref(), &tenant.project_ref)
+            {
+                let path = build_ferriskey_public_target(&fk_base, &fk_realm, suffix);
+                (&state.http, path)
+            } else if let Some(local_auth_port) = read_tenant_local_auth_port(env.as_ref()) {
                 let path = build_target_for_base(
-                    &format!("http://127.0.0.1:{gotrue_port}"),
+                    &format!("{}://127.0.0.1:{local_auth_port}", "http"),
                     "auth",
                     suffix,
                     true,

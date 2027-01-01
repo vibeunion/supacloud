@@ -362,12 +362,66 @@ pub async fn post_auth_oauth_migrate(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
     }
-    Json(json!({ "ok": true, "project_ref": project_ref, "migrated": true })).into_response()
+    let parsed: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) | Err(_) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "400",
+                    "OAuth migrate payload must be a JSON object",
+                );
+            }
+        }
+    };
+    let requested_dcr = parsed
+        .get("allow_dynamic_registration")
+        .and_then(Value::as_bool);
+    {
+        let mut guard = state.mem.lock();
+        let entry = guard
+            .auth_oauth_server_configs
+            .entry(project_ref.clone())
+            .or_insert_with(|| json!({}));
+        if let Value::Object(ref mut cur) = entry {
+            cur.insert("enabled".to_owned(), Value::Bool(true));
+            if let Some(allow) = requested_dcr {
+                cur.insert("allow_dynamic_registration".to_owned(), Value::Bool(allow));
+            }
+        }
+    }
+    if let Some(allow) = requested_dcr {
+        if let Some(project) =
+            crate::runtime_material::load_project_material(&state, &project_ref).await
+        {
+            if let Some(fk) =
+                crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
+            {
+                let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
+                let _ = state
+                    .http
+                    .put(&url)
+                    .bearer_auth(&fk.admin_token)
+                    .json(&json!({
+                        "default_signing_algorithm": "ES256",
+                        "dcr_enabled": allow,
+                        "cimd_enabled": true,
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+    }
+    Json(crate::auth_surfaces::build_oauth_server_status_json(&state, &project_ref).await)
+        .into_response()
 }
 
 pub async fn post_auth_wechat_variant(
@@ -464,8 +518,7 @@ pub async fn oauth_client_item_handler(
             .entry(project_ref.clone())
             .or_default()
             .remove(&client_id);
-        return Json(json!({ "ok": true, "client_id": client_id, "deleted": true }))
-            .into_response();
+        return StatusCode::NO_CONTENT.into_response();
     }
     if matches!(method, Method::PUT | Method::PATCH) {
         let parsed: Value = match serde_json::from_slice::<Value>(&body) {
@@ -490,14 +543,30 @@ pub async fn oauth_client_item_handler(
         {
             return resp;
         }
-        state
-            .mem
-            .lock()
-            .auth_oauth_clients
-            .entry(project_ref.clone())
-            .or_default()
-            .insert(client_id.clone(), parsed.clone());
-        return Json(parsed).into_response();
+        let updated = {
+            let mut guard = state.mem.lock();
+            let map = guard
+                .auth_oauth_clients
+                .entry(project_ref.clone())
+                .or_default();
+            let entry = map.entry(client_id.clone()).or_insert_with(|| {
+                json!({
+                    "client_id": client_id,
+                    "client_type": "confidential",
+                    "registration_type": "manual",
+                })
+            });
+            if let (Some(dst), Some(src)) = (entry.as_object_mut(), parsed.as_object()) {
+                for (k, v) in src {
+                    if k != "client_id" && k != "client_secret_hash" {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                dst.insert("updated_at".to_owned(), Value::String(now_utc_iso()));
+            }
+            crate::auth_surfaces::strip_internal_oauth_client_fields(entry, false)
+        };
+        return Json(updated).into_response();
     }
     if let Some(resp) = crate::auth_gateway_broker::proxy_gotrue_oauth_clients_request(
         &state,
@@ -517,7 +586,7 @@ pub async fn oauth_client_item_handler(
         .auth_oauth_clients
         .get(&project_ref)
         .and_then(|m| m.get(&client_id))
-        .cloned();
+        .map(|v| crate::auth_surfaces::strip_internal_oauth_client_fields(v, false));
     match found {
         Some(item) => Json(item).into_response(),
         None => json_error(StatusCode::NOT_FOUND, "404", "OAuth client not found"),

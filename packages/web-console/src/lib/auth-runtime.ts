@@ -14,6 +14,19 @@ export type AuthRuntimeDescriptor = RuntimeIdentity & (
     user_management: "local";
     configuration_management: "local";
     owner_management_path: null;
+    engine?: "gotrue";
+  }
+  | {
+    mode: "local" | "owner";
+    owner_project_ref: string | null;
+    local_gotrue_enabled: false;
+    public_auth_route: "ferriskey_multi_realm";
+    user_management: "local";
+    configuration_management: "local";
+    owner_management_path: null;
+    engine: "ferriskey";
+    realm: string;
+    issuer?: string;
   }
   | {
     mode: "shared";
@@ -23,6 +36,9 @@ export type AuthRuntimeDescriptor = RuntimeIdentity & (
     user_management: "owner_only";
     configuration_management: "owner_only";
     owner_management_path: string;
+    engine?: "ferriskey" | "gotrue";
+    realm?: string;
+    issuer?: string;
   }
 );
 
@@ -34,48 +50,88 @@ function isProjectRef(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
+function optionalEngine(value: unknown): "ferriskey" | "gotrue" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "ferriskey" || value === "gotrue") return value;
+  throw new InvalidAuthRuntimeResponse();
+}
+
+function optionalIssuer(value: unknown, realm: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value !== `/realms/${realm}`) {
+    throw new InvalidAuthRuntimeResponse();
+  }
+  return value;
+}
+
 export function parseAuthRuntimeDescriptor(value: unknown, projectRef: string): AuthRuntimeDescriptor {
   if (!isProjectRef(projectRef) || value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new InvalidAuthRuntimeResponse();
   }
   const fields: Record<string, unknown> = Object.fromEntries(Object.entries(value));
-  if (fields.project_ref !== projectRef || !isProjectRef(fields.authority_project_ref)
-    || fields.local_membership_source !== "project_database" || typeof fields.realtime_auth_supported !== "boolean") {
+  if (fields["project_ref"] !== projectRef || !isProjectRef(fields["authority_project_ref"])
+    || fields["local_membership_source"] !== "project_database" || typeof fields["realtime_auth_supported"] !== "boolean") {
     throw new InvalidAuthRuntimeResponse();
   }
   const identity: RuntimeIdentity = {
     project_ref: projectRef,
-    authority_project_ref: fields.authority_project_ref,
-    local_membership_source: fields.local_membership_source,
-    realtime_auth_supported: fields.realtime_auth_supported,
+    authority_project_ref: fields["authority_project_ref"],
+    local_membership_source: fields["local_membership_source"],
+    realtime_auth_supported: fields["realtime_auth_supported"],
   };
-  if (fields.mode === "shared") {
-    if (fields.authority_project_ref === projectRef || fields.owner_project_ref !== fields.authority_project_ref
-      || fields.local_gotrue_enabled !== false || fields.public_auth_route !== "owner_proxy"
-      || fields.user_management !== "owner_only" || fields.configuration_management !== "owner_only"
-      || fields.owner_management_path !== `/project/${fields.owner_project_ref}/auth`) {
+  const engine = optionalEngine(fields["engine"]);
+  if (fields["mode"] === "shared") {
+    if (fields["authority_project_ref"] === projectRef || fields["owner_project_ref"] !== fields["authority_project_ref"]
+      || fields["local_gotrue_enabled"] !== false || fields["public_auth_route"] !== "owner_proxy"
+      || fields["user_management"] !== "owner_only" || fields["configuration_management"] !== "owner_only"
+      || fields["owner_management_path"] !== `/project/${fields["owner_project_ref"]}/auth`) {
       throw new InvalidAuthRuntimeResponse();
     }
+    const realm = fields["realm"] === undefined ? undefined : fields["realm"];
+    if (realm !== undefined && realm !== fields["authority_project_ref"]) {
+      throw new InvalidAuthRuntimeResponse();
+    }
+    const issuer = optionalIssuer(fields["issuer"], fields["authority_project_ref"]);
     return {
-      ...identity, mode: fields.mode, owner_project_ref: fields.owner_project_ref,
-      local_gotrue_enabled: fields.local_gotrue_enabled, public_auth_route: fields.public_auth_route,
-      user_management: fields.user_management, configuration_management: fields.configuration_management,
-      owner_management_path: fields.owner_management_path,
+      ...identity, mode: fields["mode"], owner_project_ref: fields["owner_project_ref"],
+      local_gotrue_enabled: fields["local_gotrue_enabled"], public_auth_route: fields["public_auth_route"],
+      user_management: fields["user_management"], configuration_management: fields["configuration_management"],
+      owner_management_path: fields["owner_management_path"],
+      ...(engine === undefined ? {} : { engine }),
+      ...(typeof realm === "string" ? { realm } : {}),
+      ...(issuer === undefined ? {} : { issuer }),
     };
   }
-  if ((fields.mode !== "local" && fields.mode !== "owner") || fields.authority_project_ref !== projectRef
-    || (fields.owner_project_ref !== null && typeof fields.owner_project_ref !== "string")
-    || fields.owner_project_ref !== (fields.mode === "local" ? null : projectRef)
-    || fields.local_gotrue_enabled !== true || fields.public_auth_route !== "local_gotrue"
-    || fields.user_management !== "local" || fields.configuration_management !== "local"
-    || fields.owner_management_path !== null) {
+  if ((fields["mode"] !== "local" && fields["mode"] !== "owner") || fields["authority_project_ref"] !== projectRef
+    || (fields["owner_project_ref"] !== null && typeof fields["owner_project_ref"] !== "string")
+    || fields["owner_project_ref"] !== (fields["mode"] === "local" ? null : projectRef)
+    || fields["user_management"] !== "local" || fields["configuration_management"] !== "local"
+    || fields["owner_management_path"] !== null) {
+    throw new InvalidAuthRuntimeResponse();
+  }
+  if (engine === "ferriskey") {
+    if (fields["local_gotrue_enabled"] !== false || fields["public_auth_route"] !== "ferriskey_multi_realm"
+      || fields["realm"] !== projectRef) {
+      throw new InvalidAuthRuntimeResponse();
+    }
+    const issuer = optionalIssuer(fields["issuer"], projectRef);
+    return {
+      ...identity, mode: fields["mode"], owner_project_ref: fields["owner_project_ref"],
+      local_gotrue_enabled: false, public_auth_route: "ferriskey_multi_realm",
+      user_management: "local", configuration_management: "local",
+      owner_management_path: null, engine: "ferriskey", realm: projectRef,
+      ...(issuer === undefined ? {} : { issuer }),
+    };
+  }
+  if (fields["local_gotrue_enabled"] !== true || fields["public_auth_route"] !== "local_gotrue") {
     throw new InvalidAuthRuntimeResponse();
   }
   return {
-    ...identity, mode: fields.mode, owner_project_ref: fields.owner_project_ref,
-    local_gotrue_enabled: fields.local_gotrue_enabled, public_auth_route: fields.public_auth_route,
-    user_management: fields.user_management, configuration_management: fields.configuration_management,
-    owner_management_path: fields.owner_management_path,
+    ...identity, mode: fields["mode"], owner_project_ref: fields["owner_project_ref"],
+    local_gotrue_enabled: fields["local_gotrue_enabled"], public_auth_route: fields["public_auth_route"],
+    user_management: fields["user_management"], configuration_management: fields["configuration_management"],
+    owner_management_path: fields["owner_management_path"],
+    ...(engine === undefined ? {} : { engine }),
   };
 }
 

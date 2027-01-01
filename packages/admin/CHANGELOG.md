@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.0](https://github.com/vibeunion/supacloud/compare/admin-v0.47.0...admin-v0.48.0) (2027-01-01)
+
+
+### Features
+
+* **compiler,db,docs:** add Rust Oxc AST engine, .linq/.logdef mappers, SC4255 EXPLAIN gate, and competitor comparisons ([#3694](https://github.com/vibeunion/supacloud/issues/3694)) ([0a9ce77](https://github.com/vibeunion/supacloud/commit/0a9ce77f803d4f538821d86fc0a4288b4c9cdbbd))
+
 ## [0.47.0](https://github.com/vibeunion/supacloud/compare/admin-v0.46.1...admin-v0.47.0) (2026-12-30)
 
 

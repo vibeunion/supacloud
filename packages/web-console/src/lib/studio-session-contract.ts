@@ -40,12 +40,14 @@ export function parseStudioSession(
     return { authenticated: false };
   }
   const data = receipt(value, key, true);
-  if (typeof data.username !== "string" || !data.username.trim() || data.username.length > 320
-    || typeof data.expires_at !== "string") throw new InvalidStudioSessionResponse();
-  const expiry = new Date(data.expires_at);
-  if (!Number.isFinite(expiry.getTime()) || expiry.toISOString() !== data.expires_at
+  const username = data["username"];
+  const expiresAt = data["expires_at"];
+  if (typeof username !== "string" || !username.trim() || username.length > 320
+    || typeof expiresAt !== "string") throw new InvalidStudioSessionResponse();
+  const expiry = new Date(expiresAt);
+  if (!Number.isFinite(expiry.getTime()) || expiry.toISOString() !== expiresAt
     || expiry.getTime() <= Date.now()) throw new InvalidStudioSessionResponse();
-  return { authenticated: true, username: data.username, expiresAt: data.expires_at };
+  return { authenticated: true, username, expiresAt };
 }
 
 export function parseStudioLogout(value: unknown, status: number): StudioLogoutResult {

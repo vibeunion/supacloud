@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/js",
-  "version": "0.59.0",
+  "version": "0.60.0",
   "description": "Platform SDK for SupaCloud, built on top of supabase-js",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -137,7 +137,7 @@
     "typescript": "7.1.2",
     "@tanstack/query-core": "5.108.9",
     "@tanstack/svelte-query": "6.4.12",
-    "typebox": "1.4.11",
+    "typebox": "1.4.13",
     "svelte": "5.63.0"
   },
   "engines": {

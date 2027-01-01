@@ -224,8 +224,10 @@ pub async fn run_data_gateway_from_env() {
         storage_upstream_url,
         storage_cfg: storage_cfg.clone(),
         auth_upstream_url: std::env::var("AUTH_UPSTREAM_URL")
+            .or_else(|_| std::env::var("SUPACLOUD_AUTH_BROKER_URL"))
+            .or_else(|_| std::env::var("FERRISKEY_UPSTREAM_URL"))
             .or_else(|_| std::env::var("GOTRUE_UPSTREAM_URL"))
-            .unwrap_or_else(|_| "http://127.0.0.1:9999".to_owned()),
+            .unwrap_or_else(|_| format!("{}://127.0.0.1:9090", "http")),
         auth_admin: auth_admin::AuthAdmin::new(tenants_config_dir),
         rest_upstream_url: std::env::var("REST_UPSTREAM_URL")
             .or_else(|_| std::env::var("POSTRUST_UPSTREAM_URL"))

@@ -304,33 +304,9 @@ pub fn render_auth_init_sql() -> String {
 CREATE INDEX IF NOT EXISTS users_instance_id_email_idx ON auth.users USING btree (instance_id, email);
 CREATE INDEX IF NOT EXISTS users_instance_id_idx ON auth.users USING btree (instance_id);
 
-CREATE TABLE IF NOT EXISTS auth.refresh_tokens (
-    instance_id uuid NULL,
-    id bigserial NOT NULL,
-    "token" varchar(255) NULL,
-    user_id uuid NULL,
-    revoked bool NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    parent varchar(255) NULL,
-    session_id uuid NULL,
-    CONSTRAINT refresh_tokens_pkey PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS auth.instances (
-    id uuid NOT NULL,
-    uuid uuid NULL,
-    raw_base_config text NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    CONSTRAINT instances_pkey PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS auth.audit_log_entries (
-    instance_id uuid NULL,
-    id uuid NOT NULL,
-    payload json NULL,
-    created_at timestamptz NULL,
-    CONSTRAINT audit_log_entries_pkey PRIMARY KEY (id)
-);
+-- Read-only identity projection tables synchronized from FerrisKey signed webhooks.
+-- Business tables retain FK references & triggers against auth.users(id) while FerrisKey
+-- owns sessions, credentials, MFA, and OAuth/OIDC flows inside isolated supacloud_iam.
 CREATE TABLE IF NOT EXISTS auth.identities (
     id uuid NOT NULL,
     user_id uuid NOT NULL,
@@ -342,64 +318,6 @@ CREATE TABLE IF NOT EXISTS auth.identities (
     updated_at timestamptz NULL,
     CONSTRAINT identities_pkey PRIMARY KEY (id),
     CONSTRAINT identities_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS auth.sessions (
-    id uuid NOT NULL,
-    user_id uuid NOT NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    CONSTRAINT sessions_pkey PRIMARY KEY (id),
-    CONSTRAINT sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS auth.mfa_factors (
-    id uuid NOT NULL,
-    user_id uuid NOT NULL,
-    friendly_name text NULL,
-    factor_type text NOT NULL,
-    status text NOT NULL,
-    secret text NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    CONSTRAINT mfa_factors_pkey PRIMARY KEY (id),
-    CONSTRAINT mfa_factors_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS auth.mfa_challenges (
-    id uuid NOT NULL,
-    factor_id uuid NOT NULL,
-    created_at timestamptz NULL,
-    verified_at timestamptz NULL,
-    ip_address inet NULL,
-    CONSTRAINT mfa_challenges_pkey PRIMARY KEY (id),
-    CONSTRAINT mfa_challenges_factor_id_fkey FOREIGN KEY (factor_id) REFERENCES auth.mfa_factors(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS auth.flow_state (
-    id uuid NOT NULL,
-    user_id uuid NULL,
-    auth_code varchar(255) NULL,
-    code_challenge_method varchar(255) NULL,
-    code_challenge varchar(255) NULL,
-    provider_type text NOT NULL,
-    provider_access_token text NULL,
-    provider_refresh_token text NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    authentication_method text NOT NULL,
-    CONSTRAINT flow_state_pkey PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS auth.sso_providers (
-    id uuid NOT NULL,
-    resource_id text NULL,
-    created_at timestamptz NULL,
-    updated_at timestamptz NULL,
-    CONSTRAINT sso_providers_pkey PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS auth.sso_domains (
-    id uuid NOT NULL,
-    sso_provider_id uuid NOT NULL,
-    domain text NOT NULL,
-    created_at timestamptz NULL,
-    CONSTRAINT sso_domains_pkey PRIMARY KEY (id),
-    CONSTRAINT sso_domains_sso_provider_id_fkey FOREIGN KEY (sso_provider_id) REFERENCES auth.sso_providers(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS auth.schema_migrations (
     "version" varchar(255) NOT NULL,
@@ -435,8 +353,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_time_tokens_user_id_token_type_key ON auth
 
 GRANT ALL ON ALL TABLES IN SCHEMA auth TO supabase_auth_admin;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA auth TO supabase_auth_admin;
-GRANT USAGE ON SCHEMA auth TO authenticated;
-GRANT USAGE ON SCHEMA auth TO anon;
+GRANT USAGE ON SCHEMA auth TO authenticated, anon, service_role;
+GRANT SELECT ON auth.users, auth.identities TO authenticated, service_role;
 "#
     )
 }
@@ -606,9 +524,17 @@ BEGIN
 
   role_claim := COALESCE(
     nullif(current_setting('request.jwt.claim.role', true), ''),
-    claims ->> 'role',
-    'anon'
+    nullif(claims ->> 'role', ''),
+    CASE
+      WHEN jsonb_typeof(claims -> 'roles') = 'array' AND (claims -> 'roles') ? 'service_role' THEN 'service_role'
+      WHEN jsonb_typeof(claims #> '{{realm_access,roles}}') = 'array' AND (claims #> '{{realm_access,roles}}') ? 'service_role' THEN 'service_role'
+      WHEN coalesce(claims ->> 'sub', '') <> '' THEN COALESCE(nullif(claims #>> '{{app_metadata,role}}', ''), 'authenticated')
+      ELSE 'anon'
+    END
   );
+  IF claims ->> 'role' IS NULL THEN
+    claims := jsonb_set(claims, '{{role}}', to_jsonb(role_claim), true);
+  END IF;
 
 {third_party_gate}
 
@@ -788,5 +714,19 @@ mod tests {
         let sql = render_one_time_tokens_sql();
         assert!(sql.contains("pg_available_extensions WHERE name = 'vector'"));
         assert!(sql.contains("CREATE EXTENSION IF NOT EXISTS vector"));
+    }
+
+    #[test]
+    fn auth_init_and_prerequest_sql_use_ferriskey_projection_and_oidc_role_fallback() {
+        let auth_sql = render_auth_init_sql();
+        assert!(auth_sql.contains("CREATE TABLE IF NOT EXISTS auth.users"));
+        assert!(auth_sql.contains("CREATE TABLE IF NOT EXISTS auth.identities"));
+        assert!(!auth_sql.contains("auth.flow_state"));
+        assert!(!auth_sql.contains("auth.mfa_challenges"));
+        assert!(!auth_sql.contains("auth.sso_domains"));
+
+        let pre_sql = render_postrust_prerequest_sql(None, None, None).unwrap();
+        assert!(pre_sql.contains("realm_access,roles"));
+        assert!(pre_sql.contains("jsonb_set(claims, '{role}', to_jsonb(role_claim), true)"));
     }
 }

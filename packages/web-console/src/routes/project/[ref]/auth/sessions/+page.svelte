@@ -15,6 +15,7 @@
     buildSessionPolicyPatch,
     cloneSessionDraft,
     emptySessionDraft,
+    extractSessionEngineMeta,
     formatSessionSeconds,
     parseAuthManagedBoundary,
     parseSessionConfigResponse,
@@ -25,6 +26,7 @@
     type DependentStatus,
     type JsonObject,
     type SessionDraft,
+    type SessionEngineMeta,
   } from "./session-policy";
   import {
     AlertTriangle,
@@ -38,7 +40,7 @@
   } from "lucide-svelte";
 
   type ConfigFetchResult =
-    | { ok: true; nextDraft: SessionDraft }
+    | { ok: true; nextDraft: SessionDraft; engineMeta: SessionEngineMeta }
     | { ok: false; message: string; managedBoundary: AuthManagedBoundary | null };
 
   const projectRef = $derived(page.params.ref ?? "");
@@ -53,10 +55,14 @@
   let successMessage = $state<string | null>(null);
   let applyWarning = $state<AuthApplyWarning | null>(null);
   let managedBoundary = $state<AuthManagedBoundary | null>(null);
+  let sessionEngine = $state<"ferriskey" | "gotrue">("gotrue");
+  let sessionRealm = $state<string | null>(null);
   let activeLoadToken: ProjectLoadToken | null = null;
   let stateProjectRef: string | null = null;
   let loadRevision = 0;
 
+  const isFerrisKey = $derived(sessionEngine === "ferriskey");
+  const effectiveRealm = $derived(sessionRealm || projectRef);
   const hasChanges = $derived(JSON.stringify(draft) !== JSON.stringify(initialDraft));
   const saveDisabled = $derived(loading || saving || !loaded || !hasChanges);
 
@@ -83,7 +89,13 @@
     try {
       const response = await apiClient(`/v1/projects/${encodeURIComponent(ref)}/auth/config`);
       const payload = await readAuthApiPayload(response);
-      if (response.ok) return { ok: true, nextDraft: parseSessionConfigResponse(payload) };
+      if (response.ok) {
+        return {
+          ok: true,
+          nextDraft: parseSessionConfigResponse(payload),
+          engineMeta: extractSessionEngineMeta(payload),
+        };
+      }
       return {
         ok: false,
         message: authApiResponseMessage(payload, $t("AuthSessions.load_failed", { values: { status: response.status } })),
@@ -98,9 +110,11 @@
     }
   }
 
-  function applyLoadedDraft(nextDraft: SessionDraft): void {
+  function applyLoadedDraft(nextDraft: SessionDraft, engineMeta: SessionEngineMeta): void {
     draft = nextDraft;
     initialDraft = cloneSessionDraft(nextDraft);
+    sessionEngine = engineMeta.engine;
+    sessionRealm = engineMeta.realm;
     loaded = true;
     managedBoundary = null;
   }
@@ -125,7 +139,7 @@
     }
     const configResult = await fetchSessionConfig(ref);
     if (!isCurrentLoad(loadToken)) return;
-    if (configResult.ok) applyLoadedDraft(configResult.nextDraft);
+    if (configResult.ok) applyLoadedDraft(configResult.nextDraft, configResult.engineMeta);
     else {
       managedBoundary = configResult.managedBoundary;
       errorMessage = configResult.managedBoundary ? null : configResult.message;
@@ -135,7 +149,7 @@
 
   function applyConfigReadBack(configResult: ConfigFetchResult): void {
     if (configResult.ok) {
-      applyLoadedDraft(configResult.nextDraft);
+      applyLoadedDraft(configResult.nextDraft, configResult.engineMeta);
       return;
     }
     if (configResult.managedBoundary) {
@@ -172,7 +186,11 @@
     if (saveDirective.kind === "applied") {
       applyWarning = null;
       if (readBackError) errorMessage = $t("AuthSessions.save_applied_readback_failed", { values: { error: readBackError } });
-      else successMessage = $t("AuthSessions.save_applied");
+      else {
+        successMessage = isFerrisKey
+          ? $t("AuthSessions.save_applied_ferriskey", { values: { realm: effectiveRealm } })
+          : $t("AuthSessions.save_applied");
+      }
       return;
     }
     applyWarning = readBackError
@@ -309,6 +327,15 @@
       {/if}
     </div>
   {:else}
+    {#if isFerrisKey}
+      <div class="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs">
+        <div class="font-semibold text-emerald-700">
+          {$t("AuthSessions.ferriskey_banner_title", { values: { realm: effectiveRealm } })}
+        </div>
+        <p class="mt-0.5 text-muted-foreground">{$t("AuthSessions.ferriskey_banner_description")}</p>
+      </div>
+    {/if}
+
     <div class="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-800">
       {$t("AuthSessions.policy_warning")}
     </div>
@@ -317,7 +344,14 @@
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
           <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Clock size={16} /></div>
-          <div><h2 class="text-sm font-semibold">{$t("AuthSessions.access_token")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.access_token_description")}</p></div>
+          <div>
+            <h2 class="text-sm font-semibold">{$t("AuthSessions.access_token")}</h2>
+            <p class="text-[10px] text-muted-foreground">
+              {isFerrisKey
+                ? $t("AuthSessions.access_token_description_ferriskey", { values: { realm: effectiveRealm } })
+                : $t("AuthSessions.access_token_description")}
+            </p>
+          </div>
         </div>
         <label class="block text-xs font-medium">{$t("AuthSessions.jwt_expiry")}
           <Input

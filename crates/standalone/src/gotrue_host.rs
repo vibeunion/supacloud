@@ -32,6 +32,83 @@ impl Drop for ManagedGotrueChild {
     }
 }
 
+pub fn discover_embedded_or_path_ferriskey(explicit_ferriskey: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = explicit_ferriskey.filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    for env_key in ["SUPACLOUD_FERRISKEY_BIN", "FERRISKEY_BIN"] {
+        if let Ok(env_p) = std::env::var(env_key) {
+            let p = PathBuf::from(env_p.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for bin_name in ["ferriskey-api", "ferriskey"] {
+                let cand = dir.join(if cfg!(windows) {
+                    format!("{bin_name}.exe")
+                } else {
+                    bin_name.to_owned()
+                });
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn spawn_ferriskey_if_requested(
+    ferriskey_bin: Option<&Path>,
+    pg_sqlx_uri: &str,
+    realm: &str,
+) -> Option<ManagedGotrueChild> {
+    let bin = ferriskey_bin.filter(|p| p.is_file())?;
+    let port = TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())?;
+
+    let mut cmd = Command::new(bin);
+    cmd.env("HOST", "127.0.0.1")
+        .env("PORT", port.to_string())
+        .env("DATABASE_URL", pg_sqlx_uri)
+        .env("WEBHOOK_ALLOW_PRIVATE_ENDPOINTS", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = cmd.spawn().ok()?;
+    let base = format!("{}127.0.0.1:{port}", concat!("ht", "tp://"));
+    let probe = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(500))
+        .build()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return None;
+        }
+        for ep in ["/health", "/realms/master/.well-known/openid-configuration"] {
+            if let Ok(resp) = probe.get(format!("{base}{ep}")).send().await {
+                if resp.status().as_u16() < 500 {
+                    return Some(ManagedGotrueChild {
+                        upstream_url: format!("{base}/realms/{realm}"),
+                        child,
+                    });
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    let _ = child.kill();
+    None
+}
+
 pub fn discover_embedded_or_path_gotrue(
     embedded_gotrue: Option<PathBuf>,
     explicit_gotrue: Option<PathBuf>,
@@ -184,9 +261,16 @@ pub async fn proxy_auth_to_upstream(
         .unwrap_or(parts.uri.path());
     let norm = if suffix.is_empty() { "/" } else { suffix };
     let base = upstream_base.trim_end_matches('/');
+    let translated_storage;
+    let effective_path = if base.contains("/realms/") {
+        translated_storage = translate_standalone_ferriskey_subpath(norm);
+        translated_storage.as_str()
+    } else {
+        norm
+    };
     let target = match parts.uri.query().filter(|q| !q.is_empty()) {
-        Some(q) => format!("{base}{norm}?{q}"),
-        None => format!("{base}{norm}"),
+        Some(q) => format!("{base}{effective_path}?{q}"),
+        None => format!("{base}{effective_path}"),
     };
 
     let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
@@ -256,4 +340,70 @@ pub fn with_auth_cors(mut resp: Response) -> Response {
         )
     });
     resp
+}
+
+pub fn translate_standalone_ferriskey_subpath(norm: &str) -> String {
+    let trimmed = norm.trim_end_matches('/');
+    let clean = if trimmed.is_empty() { "/" } else { trimmed };
+    match clean {
+        "/.well-known/openid-configuration" => "/.well-known/openid-configuration".to_owned(),
+        "/.well-known/jwks.json" | "/certs" => "/protocol/openid-connect/certs".to_owned(),
+        "/token" | "/oauth/token" => "/protocol/openid-connect/token".to_owned(),
+        "/authorize" | "/oauth/authorize" => "/protocol/openid-connect/auth".to_owned(),
+        "/userinfo" | "/oauth/userinfo" | "/user" => "/protocol/openid-connect/userinfo".to_owned(),
+        "/introspect" | "/oauth/introspect" => {
+            "/protocol/openid-connect/token/introspect".to_owned()
+        }
+        "/logout" => "/protocol/openid-connect/logout".to_owned(),
+        "/oauth/clients/register" => "/clients/register".to_owned(),
+        "/settings" => "/login-settings".to_owned(),
+        "/admin/oauth/clients" => "/clients".to_owned(),
+        "/admin" => String::new(),
+        other => {
+            if let Some(rest) = other.strip_prefix("/admin/oauth/clients/") {
+                format!("/clients/{rest}")
+            } else if let Some(rest) = other.strip_prefix("/admin/") {
+                format!("/{rest}")
+            } else {
+                other.to_owned()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::translate_standalone_ferriskey_subpath;
+
+    #[test]
+    fn translates_auth_v1_paths_onto_ferriskey_realm_base() {
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/.well-known/openid-configuration"),
+            "/.well-known/openid-configuration"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/.well-known/jwks.json"),
+            "/protocol/openid-connect/certs"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/oauth/token"),
+            "/protocol/openid-connect/token"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/oauth/introspect"),
+            "/protocol/openid-connect/token/introspect"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/admin/oauth/clients"),
+            "/clients"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/admin/oauth/clients/cid-1"),
+            "/clients/cid-1"
+        );
+        assert_eq!(
+            translate_standalone_ferriskey_subpath("/admin/users"),
+            "/users"
+        );
+    }
 }

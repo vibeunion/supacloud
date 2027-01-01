@@ -75,6 +75,12 @@ fn canonical_auth_config_response(auth: &serde_json::Value) -> serde_json::Value
     normalized
         .entry("EXTERNAL_EMAIL_ENABLED".to_owned())
         .or_insert_with(|| serde_json::json!(true));
+    normalized
+        .entry("auth_engine".to_owned())
+        .or_insert_with(|| serde_json::json!("ferriskey"));
+    normalized
+        .entry("mfa_max_enrolled_factors".to_owned())
+        .or_insert_with(|| serde_json::json!(10));
     serde_json::Value::Object(normalized)
 }
 
@@ -334,6 +340,34 @@ pub async fn patch_auth_config(
             .lock()
             .auth_configs
             .insert(project_ref.clone(), merged_value.clone());
+    }
+    if let Some(jwt_exp) = merged_value
+        .get("jwt_expiry")
+        .or_else(|| merged_value.get("jwt_exp"))
+        .and_then(serde_json::Value::as_i64)
+        .filter(|v| (60..=604_800).contains(v))
+    {
+        if let Some(project) =
+            crate::runtime_material::load_project_material(&state, &project_ref).await
+        {
+            if let Some(fk) =
+                crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
+            {
+                if fk.explicit_url || state.meta_pool.is_some() {
+                    let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
+                    let _ = state
+                        .http
+                        .put(&url)
+                        .bearer_auth(&fk.admin_token)
+                        .json(&serde_json::json!({
+                            "default_signing_algorithm": "ES256",
+                            "access_token_lifetime": jwt_exp,
+                        }))
+                        .send()
+                        .await;
+                }
+            }
+        }
     }
     crate::auth_surfaces::sync_gotrue_sms_via_opsd(&state, &project_ref).await;
     Json(canonical_auth_config_response(&merged_value)).into_response()

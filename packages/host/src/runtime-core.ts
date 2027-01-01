@@ -38,7 +38,9 @@ export class ApplicationError extends Error implements PublicApplicationError {
     this.status = options.status ?? 500;
     this.code = options.code ?? "INTERNAL_ERROR";
     this.details = options.details;
-    this.metadata = options.metadata;
+    if (options.metadata !== undefined) {
+      this.metadata = options.metadata;
+    }
   }
 }
 
@@ -69,7 +71,7 @@ export interface SupaCloudRequestContext {
   requestId: string;
   request: Request;
   identity: TrustedRequestIdentity;
-  idempotencyKey?: string;
+  idempotencyKey?: string | undefined;
 }
 
 export interface HttpTraceContext {
@@ -780,7 +782,7 @@ function selectCommandBranch(command: CompiledCommand, input: CommandInvocation[
         ...command,
         rpc: branch.rpc,
         transaction: branch.transaction ?? "none",
-        audit: branch.audit,
+        ...(branch.audit === undefined ? {} : { audit: branch.audit }),
         idempotency: branch.idempotency ?? "none",
       };
     }
