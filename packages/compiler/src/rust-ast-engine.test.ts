@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  type LegacyAotImportAutofixKind,
   scanLegacyAotPackageAndCjsViolations,
   scanMonomorphicShapeViolations,
 } from "./aot-compat-registry";
@@ -19,6 +20,7 @@ import {
   RUST_AST_BATCH_SCHEMA,
   runRustAstBatchAsync,
   runRustAstBatchSync,
+  type RustArchImportRef,
 } from "./rust-ast-engine";
 import { searchSyntaxPatternInSource } from "./syntax-pattern-search";
 import type { ApplicationGraph } from "./types";
@@ -36,12 +38,7 @@ interface GoldenVectorsContract {
     readonly code: string;
     readonly expect: {
       readonly parsedOk: boolean;
-      readonly imports?: ReadonlyArray<{
-        readonly specifier: string;
-        readonly line: number;
-        readonly kind: string;
-        readonly typeOnly: boolean;
-      }>;
+      readonly imports?: ReadonlyArray<RustArchImportRef>;
       readonly nonExemptServiceRoleLines?: readonly number[];
       readonly envReads?: ReadonlyArray<{ readonly name: string; readonly line: number }>;
       readonly exportedModuleClassName?: string;
@@ -53,14 +50,14 @@ interface GoldenVectorsContract {
     readonly name: string;
     readonly file: string;
     readonly code: string;
-    readonly expectedKinds: readonly string[];
+    readonly expectedKinds: readonly ("delete-property" | "divergent-return-shape")[];
   }>;
   readonly legacyAotCases: ReadonlyArray<{
     readonly name: string;
     readonly file: string;
     readonly code: string;
     readonly expectedCount: number;
-    readonly expectedFirstAutofixKind?: string;
+    readonly expectedFirstAutofixKind?: LegacyAotImportAutofixKind;
   }>;
   readonly testAssertionCases: ReadonlyArray<{
     readonly name: string;
@@ -264,16 +261,20 @@ describe("Rust Oxc multi-threaded AST data-plane engine (`supacloud-app-compiler
                 name: "orders",
                 className: "OrdersModule",
                 file: c.file,
+                line: 1,
                 imports: [],
                 exports: [],
                 providers: [],
                 commands: [],
+                queries: [],
                 jobs: [],
                 controllers: [
                   {
                     className: "OrdersController",
                     file: c.file,
                     path: "/orders",
+                    scope: "application",
+                    importPath: "./orders.controller",
                     deps: [],
                     aspects: [],
                     routes: [
@@ -288,6 +289,7 @@ describe("Rust Oxc multi-threaded AST data-plane engine (`supacloud-app-compiler
                 ],
               },
             ],
+            externalTokens: [],
             diagnostics: [],
           };
           const report = await computeApplicationCodeMetrics({
@@ -365,7 +367,7 @@ describe("Rust Oxc multi-threaded AST data-plane engine (`supacloud-app-compiler
         ],
       });
 
-      const emptyGraph: ApplicationGraph = { modules: [], diagnostics: [] };
+      const emptyGraph: ApplicationGraph = { modules: [], externalTokens: [], diagnostics: [] };
       const archDiags = lintArchitectureRules({
         graph: emptyGraph,
         rules: [

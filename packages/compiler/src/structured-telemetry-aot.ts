@@ -680,7 +680,7 @@ export async function compileLinqMappedModule(input: {
   };
 
   interface JsTrOpts {
-    readonly gIdent?: string;
+    readonly gIdent?: string | undefined;
     readonly enforceGrouped?: boolean;
     readonly allowAgg?: boolean;
     insideAgg?: boolean;

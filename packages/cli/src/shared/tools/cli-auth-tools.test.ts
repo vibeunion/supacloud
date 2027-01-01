@@ -73,7 +73,7 @@ describe("cli auth tools (login, logout, whoami, link)", () => {
                         username: "admin",
                         scope: entry.scope,
                         project_ref: entry.projectRef,
-                        expires_at: "2027-01-01T00:00:00.000Z",
+                        expires_at: "2099-01-01T00:00:00.000Z",
                     });
                 }
                 if (url.pathname === "/auth/cli/session") {
@@ -88,7 +88,7 @@ describe("cli auth tools (login, logout, whoami, link)", () => {
                         scope: "project",
                         project_ref: "proj_demo",
                         label: "devbox",
-                        expires_at: "2027-01-01T00:00:00.000Z",
+                        expires_at: "2099-01-01T00:00:00.000Z",
                     });
                 }
                 if (url.pathname === "/v1/projects/proj_demo/health") {
@@ -276,7 +276,7 @@ describe("cli auth tools (login, logout, whoami, link)", () => {
                         username: "alice",
                         scope: "project",
                         project_ref: "proj_dev",
-                        expires_at: "2027-01-01T00:00:00.000Z",
+                        expires_at: "2099-01-01T00:00:00.000Z",
                     });
                 }
                 if (url.pathname === "/auth/cli/logout" && request.method === "POST") {
