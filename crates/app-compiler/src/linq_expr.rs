@@ -218,7 +218,9 @@ pub(crate) fn extract_arrow_params_and_types<'a>(
                                 let base_ty = prop
                                     .type_annotation
                                     .as_ref()
-                                    .map(|ta| ts_type_annotation_to_str(&ta.type_annotation, source))
+                                    .map(|ta| {
+                                        ts_type_annotation_to_str(&ta.type_annotation, source)
+                                    })
                                     .unwrap_or_else(|| "unknown".to_owned());
                                 let full_ty = if prop.optional && !base_ty.contains("null") {
                                     format!("{base_ty} | null")
@@ -341,9 +343,9 @@ impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
                     (ty.clone(), true, *d_start)
                 } else {
                     (
-                        inferred_ts.clone().unwrap_or_else(|| {
-                            "string | number | boolean | null".to_owned()
-                        }),
+                        inferred_ts
+                            .clone()
+                            .unwrap_or_else(|| "string | number | boolean | null".to_owned()),
                         false,
                         orig_start,
                     )
@@ -359,8 +361,7 @@ impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
             );
         } else if let Some(inferred) = inferred_ts {
             if let Some(existing) = self.params.get_mut(name) {
-                if !existing.explicit_type
-                    && existing.ts_type == "string | number | boolean | null"
+                if !existing.explicit_type && existing.ts_type == "string | number | boolean | null"
                 {
                     existing.ts_type = inferred;
                 }
@@ -510,10 +511,7 @@ impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
         }
     }
 
-    fn match_aggregate_call(
-        &self,
-        call: &'a oxc_ast::ast::CallExpression<'a>,
-    ) -> Option<&'a str> {
+    fn match_aggregate_call(&self, call: &'a oxc_ast::ast::CallExpression<'a>) -> Option<&'a str> {
         match unwrap_expr(&call.callee) {
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
@@ -692,7 +690,11 @@ impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
                         let is_big = arg0
                             .and_then(|a| self.resolve_table_field_peek(a))
                             .is_some_and(|f| matches!(f.type_name.as_str(), "BigInt" | "Decimal"));
-                        Some(if is_big { "string".to_owned() } else { "number".to_owned() })
+                        Some(if is_big {
+                            "string".to_owned()
+                        } else {
+                            "number".to_owned()
+                        })
                     }
                     "min" | "max" => call
                         .arguments
@@ -922,7 +924,10 @@ impl<'a, 'b> SqlTranslateCtx<'a, 'b> {
         }
     }
 
-    pub fn resolve_table_field_peek(&self, expr: &'a Expression<'a>) -> Option<&'a CatalogFieldDto> {
+    pub fn resolve_table_field_peek(
+        &self,
+        expr: &'a Expression<'a>,
+    ) -> Option<&'a CatalogFieldDto> {
         let Expression::StaticMemberExpression(mem) = unwrap_expr(expr) else {
             return None;
         };
@@ -1462,7 +1467,10 @@ pub(crate) fn synthesize_keyset_cursor_predicate<'a>(
         .collect();
 
     if concrete_keys.len() == 1 {
-        return Some(format!("({} {} {})", concrete_keys[0].2, ops[0], slot_exprs[0]));
+        return Some(format!(
+            "({} {} {})",
+            concrete_keys[0].2, ops[0], slot_exprs[0]
+        ));
     }
 
     let first_op = ops[0];
@@ -1483,7 +1491,10 @@ pub(crate) fn synthesize_keyset_cursor_predicate<'a>(
         for j in 0..i {
             conjuncts.push(format!("({} = {})", concrete_keys[j].2, slot_exprs[j]));
         }
-        conjuncts.push(format!("({} {} {})", concrete_keys[i].2, ops[i], slot_exprs[i]));
+        conjuncts.push(format!(
+            "({} {} {})",
+            concrete_keys[i].2, ops[i], slot_exprs[i]
+        ));
         if conjuncts.len() == 1 {
             disjuncts.push(conjuncts.remove(0));
         } else {

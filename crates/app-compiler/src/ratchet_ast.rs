@@ -55,7 +55,9 @@ fn extract_define_supacloud_config_arg<'a>(expr: &'a Expression<'a>) -> Option<&
     let callee = unwrap_expr(&call.callee);
     let is_define = match callee {
         Expression::Identifier(id) => id.name.as_str() == "defineSupacloudConfig",
-        Expression::StaticMemberExpression(m) => m.property.name.as_str() == "defineSupacloudConfig",
+        Expression::StaticMemberExpression(m) => {
+            m.property.name.as_str() == "defineSupacloudConfig"
+        }
         _ => false,
     };
     if !is_define {
@@ -96,9 +98,8 @@ fn convert_expr_to_config_node(expr_raw: &Expression<'_>, lines: &LineIndex<'_>)
             let mut items = Vec::with_capacity(arr.elements.len());
             for elem in &arr.elements {
                 match elem {
-                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_) => {
-                        continue
-                    }
+                    ArrayExpressionElement::SpreadElement(_)
+                    | ArrayExpressionElement::Elision(_) => continue,
                     other => {
                         if let Some(e) = other.as_expression() {
                             items.push(convert_expr_to_config_node(e, lines));
@@ -314,7 +315,10 @@ impl<'a> Visit<'a> for TestAssertionVisitor {
             }
             Expression::ComputedMemberExpression(m) => {
                 if matches!(unwrap_expr(&m.object), Expression::Identifier(id) if matches!(id.name.as_str(), "test" | "it" | "describe"))
-                    && matches!(static_string_value(&m.expression), Some("skip" | "todo" | "only"))
+                    && matches!(
+                        static_string_value(&m.expression),
+                        Some("skip" | "todo" | "only")
+                    )
                 {
                     self.metrics.skips += 1;
                 }

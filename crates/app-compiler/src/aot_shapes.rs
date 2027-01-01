@@ -3,9 +3,7 @@
 //! - `SC4253`: legacy non-AOT package & CommonJS syntax scanner (`scan_legacy_aot_and_cjs_ast`)
 //! - `SC4254`: JSC Hidden-Class / Structure-ID monomorphic shape scanner (`scan_monomorphic_shapes_ast`)
 
-use crate::span_utils::{
-    source_type_for_file, static_string_value, unwrap_expr, LineIndex,
-};
+use crate::span_utils::{source_type_for_file, static_string_value, unwrap_expr, LineIndex};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, CallExpression, ChainElement,
@@ -240,8 +238,7 @@ const BUILTIN_LEGACY_AOT_PACKAGES: &[BuiltinLegacySpec] = &[
 
 fn match_package_root(specifier: &str, pkg: &str) -> bool {
     specifier == pkg
-        || (specifier.starts_with(pkg)
-            && specifier.as_bytes().get(pkg.len()) == Some(&b'/'))
+        || (specifier.starts_with(pkg) && specifier.as_bytes().get(pkg.len()) == Some(&b'/'))
 }
 
 // --- SC4108 Value-Import Extractor ---
@@ -414,10 +411,7 @@ impl<'src> LegacyAotVisitor<'src> {
                 })
             }
             "fetch-polyfill-to-globalthis" => {
-                if !matches!(
-                    specifier,
-                    "node-fetch" | "cross-fetch" | "isomorphic-fetch"
-                ) {
+                if !matches!(specifier, "node-fetch" | "cross-fetch" | "isomorphic-fetch") {
                     return None;
                 }
                 let specs = decl.specifiers.as_ref()?;
@@ -450,8 +444,7 @@ impl<'a> Visit<'a> for LegacyAotVisitor<'_> {
         match &decl.specifiers {
             None => {
                 if let Some(spec) = self.find_spec(specifier).cloned() {
-                    let autofix =
-                        Self::derive_import_autofix(decl, specifier, spec.autofix_kind);
+                    let autofix = Self::derive_import_autofix(decl, specifier, spec.autofix_kind);
                     self.violations.push(LegacyAotViolation {
                         file: self.file.to_owned(),
                         line,
@@ -469,19 +462,17 @@ impl<'a> Visit<'a> for LegacyAotVisitor<'_> {
                 }
             }
             Some(specs) => {
-                let all_type_only = !specs.is_empty()
-                    && specs.iter().all(|s| {
-                        matches!(
-                            s,
-                            ImportDeclarationSpecifier::ImportSpecifier(is) if is.import_kind.is_type()
-                        )
-                    });
+                let all_type_only = !specs.is_empty() && specs.iter().all(|s| {
+                    matches!(
+                        s,
+                        ImportDeclarationSpecifier::ImportSpecifier(is) if is.import_kind.is_type()
+                    )
+                });
                 if all_type_only {
                     return;
                 }
                 if let Some(spec) = self.find_spec(specifier).cloned() {
-                    let autofix =
-                        Self::derive_import_autofix(decl, specifier, spec.autofix_kind);
+                    let autofix = Self::derive_import_autofix(decl, specifier, spec.autofix_kind);
                     self.violations.push(LegacyAotViolation {
                         file: self.file.to_owned(),
                         line,

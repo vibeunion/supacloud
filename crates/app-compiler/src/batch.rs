@@ -10,7 +10,9 @@ use crate::aot_shapes::{
     scan_monomorphic_shapes_from_program, LegacyAotScanOptions, LegacyAotViolation,
     MonomorphicShapeScanOptions, MonomorphicShapeViolation, ValueImportRef,
 };
-use crate::arch_summary::{analyze_arch_source_file, analyze_arch_source_from_program, ArchSourceSummary};
+use crate::arch_summary::{
+    analyze_arch_source_file, analyze_arch_source_from_program, ArchSourceSummary,
+};
 use crate::linq_sql::{compile_linq_content_map, CompiledContentMapDto, LinqCompileRequest};
 use crate::metrics::{
     compute_class_metrics_from_program, search_syntax_pattern_in_source, FileClassMetrics,
@@ -153,14 +155,8 @@ fn process_single_file(item: &BatchSourceFile, ops: &BatchRequestedOps) -> Batch
 
     let tsx_alloc = Allocator::default();
     let use_tsx = (!primary.diagnostics.is_empty() || primary.fatal_error) && !preferred.is_jsx();
-    let tsx_fallback = use_tsx.then(|| {
-        Parser::new(
-            &tsx_alloc,
-            &prepared,
-            SourceType::tsx().with_module(true),
-        )
-        .parse()
-    });
+    let tsx_fallback = use_tsx
+        .then(|| Parser::new(&tsx_alloc, &prepared, SourceType::tsx().with_module(true)).parse());
 
     let active_parsed = match &tsx_fallback {
         Some(tsx)
@@ -449,10 +445,7 @@ pub fn run_app_compiler_cli(args: &[String]) -> i32 {
                 }
             };
             let outcome = evaluate_zero_eval_dto(&src, &ZeroEvalVerifyOptions::default());
-            println!(
-                "{}",
-                serde_json::to_string(&outcome).unwrap_or_default()
-            );
+            println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
             if outcome.ok {
                 0
             } else {

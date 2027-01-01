@@ -7,7 +7,6 @@
 //! - `packages/compiler` (`zero-eval-bundle.ts`)
 
 use crate::span_utils::{static_folded_string, static_property_key_name, unwrap_expr};
-use std::borrow::Cow;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     BindingPattern, CallExpression, ChainElement, ComputedMemberExpression, ExportAllDeclaration,
@@ -20,6 +19,7 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -229,7 +229,9 @@ impl ZeroEvalVisitor {
         )
     }
 
-    fn member_prop_name<'a>(expr: &'a Expression<'a>) -> Option<(&'a Expression<'a>, Cow<'a, str>)> {
+    fn member_prop_name<'a>(
+        expr: &'a Expression<'a>,
+    ) -> Option<(&'a Expression<'a>, Cow<'a, str>)> {
         match unwrap_expr(expr) {
             Expression::StaticMemberExpression(m) => {
                 Some((&m.object, Cow::Borrowed(m.property.name.as_str())))
@@ -310,7 +312,11 @@ impl ZeroEvalVisitor {
         })
     }
 
-    fn is_timer_string_eval_call(&self, callee: &Expression<'_>, call: &CallExpression<'_>) -> bool {
+    fn is_timer_string_eval_call(
+        &self,
+        callee: &Expression<'_>,
+        call: &CallExpression<'_>,
+    ) -> bool {
         let is_timer = match unwrap_expr(callee) {
             Expression::Identifier(id) => {
                 matches!(id.name.as_str(), "setTimeout" | "setInterval")
@@ -415,8 +421,8 @@ impl<'a> Visit<'a> for ZeroEvalVisitor {
     }
 
     fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
-        let all_specs_type_only = !decl.specifiers.is_empty()
-            && decl.specifiers.iter().all(|s| s.export_kind.is_type());
+        let all_specs_type_only =
+            !decl.specifiers.is_empty() && decl.specifiers.iter().all(|s| s.export_kind.is_type());
         if !decl.export_kind.is_type() && !all_specs_type_only {
             if let Some(s) = decl.source.value.as_str() {
                 self.inspect_specifier(s);
@@ -520,7 +526,9 @@ impl<'a> Visit<'a> for ZeroEvalVisitor {
         if self.opts.disallow_native_addons {
             let is_dlopen = match callee {
                 Expression::Identifier(id) => id.name.as_str() == "dlopen",
-                other => Self::member_prop_name(other).is_some_and(|(_, prop)| prop.as_ref() == "dlopen"),
+                other => {
+                    Self::member_prop_name(other).is_some_and(|(_, prop)| prop.as_ref() == "dlopen")
+                }
             };
             if is_dlopen {
                 self.record_violation(ZeroEvalViolationCode::NativeAddonLoad);
