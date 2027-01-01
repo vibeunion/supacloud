@@ -528,11 +528,219 @@ fn extract_hashed_token_from_generate_link(payload: &Value) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+async fn resolve_or_create_ferriskey_wechat_session(
+    http: &reqwest::Client,
+    ctx: &WechatTenantAuthContext,
+    realm: &str,
+    profile: &IdentityProfile<'_>,
+) -> Result<(Value, bool), Response> {
+    use crate::ferriskey::{
+        FerrisKeyBrokerClient, FerrisKeyRealmEndpoints, FerrisKeyTokenExchangeRequest,
+        FerrisKeyUserUpsertInput,
+    };
+
+    let candidates = candidate_pseudo_emails(
+        profile.openid,
+        profile.pseudo_email_domain,
+        profile.legacy_email_domains,
+    );
+    let endpoints = FerrisKeyRealmEndpoints::new(&ctx.gotrue_base_url, realm);
+    let fk = FerrisKeyBrokerClient::new(http.clone(), endpoints, &ctx.gotrue_admin_token);
+    let local_filter = sanitize_openid_local_part(profile.openid);
+
+    let mut pool = fk
+        .list_users_filtered(&local_filter)
+        .await
+        .map_err(|e| json_error(e.status, e.code, e.message))?;
+    if let Some(phone) = profile.verified_phone {
+        if let Ok(phone_list) = fk.list_users_filtered(phone.trim_start_matches('+')).await {
+            for u in phone_list {
+                let uid = u.get("id").and_then(Value::as_str).unwrap_or("");
+                if !uid.is_empty()
+                    && !pool
+                        .iter()
+                        .any(|e| e.get("id").and_then(Value::as_str) == Some(uid))
+                {
+                    pool.push(u);
+                }
+            }
+        }
+    }
+    if profile.unionid.is_some() && pool.is_empty() {
+        if let Ok(all_first) = fk.list_users_filtered("").await {
+            pool = all_first;
+        }
+    }
+
+    let mut matched_user: Option<Value> = None;
+    let mut saw_collision = false;
+    if let Some(unionid) = profile.unionid {
+        matched_user = pool
+            .iter()
+            .find(|u| user_stored_unionid(u) == Some(unionid))
+            .cloned();
+    }
+    if matched_user.is_none() {
+        matched_user = pool
+            .iter()
+            .find(|u| user_stored_openid(u) == Some(profile.openid))
+            .cloned();
+    }
+    if matched_user.is_none() {
+        'email_scan: for email_candidate in &candidates {
+            for u in &pool {
+                if let Some(ue) = u.get("email").and_then(Value::as_str) {
+                    if ue.trim().eq_ignore_ascii_case(email_candidate) {
+                        if let Some(stored_oid) = user_stored_openid(u) {
+                            if stored_oid != profile.openid {
+                                saw_collision = true;
+                                continue;
+                            }
+                        }
+                        matched_user = Some(u.clone());
+                        break 'email_scan;
+                    }
+                }
+            }
+        }
+    }
+    if matched_user.is_none() {
+        if let Some(phone) = profile.verified_phone {
+            let digits = phone.trim_start_matches('+');
+            matched_user = pool
+                .iter()
+                .find(|u| {
+                    u.get("phone")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| p.trim().trim_start_matches('+') == digits)
+                })
+                .cloned();
+        }
+    }
+
+    let matched_existing = matched_user.is_some();
+    let existing_id = matched_user
+        .as_ref()
+        .and_then(|u| u.get("id").and_then(Value::as_str))
+        .map(str::to_owned);
+    let target_email = matched_user
+        .as_ref()
+        .and_then(|u| u.get("email").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if saw_collision {
+                collision_safe_pseudo_email(profile.openid, profile.pseudo_email_domain)
+            } else {
+                candidates[0].clone()
+            }
+        });
+    let effective_phone = profile
+        .verified_phone
+        .map(str::to_owned)
+        .or_else(|| {
+            matched_user
+                .as_ref()
+                .and_then(|u| u.get("phone").and_then(Value::as_str))
+                .map(str::to_owned)
+        });
+
+    let upserted = fk
+        .create_or_update_user(
+            existing_id.as_deref(),
+            &FerrisKeyUserUpsertInput {
+                preserved_id: None,
+                username: target_email.clone(),
+                email: Some(target_email),
+                email_verified: true,
+                phone: effective_phone.clone(),
+                phone_verified: effective_phone.is_some(),
+                firstname: profile.nickname.map(str::to_owned),
+                lastname: None,
+                enabled: true,
+                user_metadata: build_merged_user_metadata(
+                    matched_user.as_ref().and_then(|u| u.get("user_metadata")),
+                    profile,
+                ),
+                app_metadata: build_merged_app_metadata(
+                    matched_user.as_ref().and_then(|u| u.get("app_metadata")),
+                    profile,
+                    ctx,
+                ),
+            },
+        )
+        .await
+        .map_err(|e| json_error(e.status, e.code, e.message))?;
+
+    let Some(user_id) = upserted
+        .get("id")
+        .and_then(Value::as_str)
+        .or(existing_id.as_deref())
+    else {
+        return Err(json_error(
+            StatusCode::BAD_GATEWAY,
+            "FERRISKEY_INVALID_USER",
+            "FerrisKey user upsert response did not include an id",
+        ));
+    };
+
+    let broker_client_id = ctx
+        .ferriskey_broker_client_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{realm}-supacloud-broker"));
+    let broker_client_secret = ctx
+        .ferriskey_broker_client_secret
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ctx.gotrue_admin_token.clone());
+
+    let mut session_json = fk
+        .exchange_token_rfc8693(&FerrisKeyTokenExchangeRequest {
+            client_id: broker_client_id,
+            client_secret: broker_client_secret,
+            subject_user_id: user_id.to_owned(),
+            scope: "openid profile email offline_access".to_owned(),
+            amr: vec![profile.provider_key.to_owned()],
+            aal: "aal1".to_owned(),
+        })
+        .await
+        .map_err(|e| json_error(e.status, e.code, e.message))?;
+
+    if let Some(obj) = session_json.as_object_mut() {
+        obj.remove("session_key");
+        obj.entry("token_type".to_owned())
+            .or_insert_with(|| Value::String("bearer".to_owned()));
+        obj.insert("user".to_owned(), upserted);
+        obj.insert(
+            "wechat".to_owned(),
+            json!({
+                "provider": profile.provider_key,
+                "openid": profile.openid,
+                "unionid": profile.unionid,
+                "phone_bound": profile.verified_phone.is_some(),
+                "legacy_user_matched": matched_existing,
+                "engine": "ferriskey",
+            }),
+        );
+    }
+    Ok((session_json, matched_existing))
+}
+
 async fn resolve_or_create_user_and_mint_session(
     http: &reqwest::Client,
     ctx: &WechatTenantAuthContext,
     profile: &IdentityProfile<'_>,
 ) -> Result<(Value, bool), Response> {
+    if let Some(realm) = ctx
+        .ferriskey_realm
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return resolve_or_create_ferriskey_wechat_session(http, ctx, realm, profile).await;
+    }
     let candidates = candidate_pseudo_emails(
         profile.openid,
         profile.pseudo_email_domain,
