@@ -25,6 +25,7 @@ export const SOURCE_SEMANTIC_DIAGNOSTIC_CODES = {
   "metrics-unbounded-cardinality-tag": { errorCode: "SC6025", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6025` },
   "source-suspicious-self-operation": { errorCode: "SC6026", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6026` },
   "source-dynamic-regex-redos": { errorCode: "SC6027", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6027` },
+  "source-static-regex-redos": { errorCode: "SC6028", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6028` },
 } as const;
 
 const DEFAULT_ALTERNATIVE_LIBRARIES = [

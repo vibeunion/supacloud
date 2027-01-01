@@ -1148,6 +1148,7 @@ export {
 } from "./syntax-pattern-governance";
 export {
   applyCompileTimeCacheProfiles,
+  expandCompileTimeCacheTags,
   validateCacheGovernanceConfig,
   type CacheLockTimeoutMode,
   type CacheProfileContractSpec,
@@ -1185,3 +1186,30 @@ export {
   renderAspectHtmlReport,
   type RenderAspectHtmlReportOptions,
 } from "./aspect-html-report";
+export {
+  analyzeStaticRegexReDoS,
+  type StaticRegexReDoSFinding,
+} from "./static-regex-redos";
+export {
+  lintDerivedNamingConventionRule,
+  validateClosedAndInternalImplementContracts,
+  type ClosedImplementationContract,
+  type DerivedNamingConventionArchitectureRule,
+  type InternalOnlyImplementArchitectureRule,
+} from "./internal-only-implement";
+export {
+  COMPILER_MCP_TOOL_DEFINITIONS,
+  SUPACLOUD_COMPILER_VERSION,
+  aggregateWorkspaceAspectIntrospection,
+  executeCompilerMcpTool,
+  formatWorkspaceAspectIntrospectionText,
+  validatePlatformRequirements,
+  validatePlatformRequirementsConfig,
+  verifyVcsCleanSourceTree,
+  type CompilerMcpToolDefinition,
+  type PlatformRequirementsConfig,
+  type PlatformRuntimeActuals,
+  type VcsCleanCheckResult,
+  type WorkspaceApplicationAspectEntry,
+  type WorkspaceAspectIntrospectionReport,
+} from "./workspace-and-platform";

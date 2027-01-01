@@ -7,6 +7,7 @@ import type { DataCatalogDocument } from "./data-catalog";
 import { checkDiagnosticSuppressionRatchet } from "./diagnostic-suppressions";
 import { expandNonRecursiveJsonRefs, inspectAotCoverage, routeSchemaGraphKey, type AotCoverageReport } from "./route-schema-aot";
 import { countTestAssertionsWithRustSync, parseSupacloudConfigTreeWithRustSync, primeRustRatchetBatchSync } from "./rust-ast-engine";
+import { checkWave6ArchitectureRuleRatchet, checkWave6ConfigRatchet } from "./governance-ratchet-wave6";
 import { hasSyntaxPatternsWeakened } from "./syntax-pattern-governance";
 import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
@@ -1632,6 +1633,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               });
             }
           }
+          checkWave6ArchitectureRuleRatchet(obj, currObj, id, diagnostics);
           if (astStringOf(obj.get("kind")) === "layer-architecture") {
             if (astBooleanOf(obj.get("allowSameLayer")) === false && astBooleanOf(currObj.get("allowSameLayer")) !== false) {
               diagnostics.push({
@@ -2431,6 +2433,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           }
         }
       }
+      checkWave6ConfigRatchet(baseTree, currTree, diagnostics);
     }
   }
 

@@ -13,6 +13,10 @@ import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catal
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
 import { validateInfraDeepGovernance } from "./infra-governance";
+import {
+  validateClosedAndInternalImplementContracts,
+  type InternalOnlyImplementArchitectureRule,
+} from "./internal-only-implement";
 import { validateInternalReferenceKindsFromSources } from "./internal-visibility";
 import { validateRebacZModelCatalog } from "./rebac-governance";
 import { lintLinqQueryIndexes, lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
@@ -124,6 +128,16 @@ export async function runDeepGovernanceChecks(input: {
     ...loweredModuleFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
     ...loweredControllerFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
   ];
+  const internalOnlyImplementRules = effectiveArchRules.filter(
+    (r): r is InternalOnlyImplementArchitectureRule => r.kind === "internal-only-implement",
+  );
+  diagnostics.push(
+    ...(await validateClosedAndInternalImplementContracts({
+      graph,
+      sourceFiles: serverFiles,
+      rules: internalOnlyImplementRules,
+    })),
+  );
   if (effectiveArchRules.length > 0) {
     const codeMetricsReport = effectiveArchRules.some((r) => r.kind === "code-metrics")
       ? await computeApplicationCodeMetrics({ graph, sourceFiles: serverFiles })

@@ -17,6 +17,12 @@ import {
   queryAspectIntrospectionManifest,
 } from "./aspect-introspection";
 import { createSarifReportWithFixes, serializeSarifReport } from "./sarif-report";
+import {
+  aggregateWorkspaceAspectIntrospection,
+  executeCompilerMcpTool,
+  formatWorkspaceAspectIntrospectionText,
+  verifyVcsCleanSourceTree,
+} from "./workspace-and-platform";
 import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
@@ -670,6 +676,37 @@ async function run(): Promise<void> {
     }
     return;
   }
+  if (command === "mcp-tool") {
+    const toolName = args[1]?.trim() ?? "";
+    if (!toolName) {
+      throw new Error("mcp-tool requires a tool name (e.g. app_aspect_introspect)");
+    }
+    let mcpProjectDir = process.cwd();
+    let mcpArgsJson: Record<string, unknown> = {};
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const val = args[idx + 1];
+      if ((flag === "--cwd" || flag === "--project") && val) {
+        mcpProjectDir = resolve(process.cwd(), val);
+        idx += 1;
+      } else if (flag === "--args" && val !== undefined) {
+        const parsed = JSON.parse(val) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          mcpArgsJson = parsed as Record<string, unknown>;
+        }
+        idx += 1;
+      } else if (flag && !flag.startsWith("-")) {
+        mcpProjectDir = resolve(process.cwd(), flag);
+      }
+    }
+    const mcpResult = await executeCompilerMcpTool({
+      projectDir: mcpProjectDir,
+      toolName,
+      arguments: mcpArgsJson,
+    });
+    process.stdout.write(`${JSON.stringify(mcpResult)}\n`);
+    return;
+  }
   if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "aspects", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
@@ -705,9 +742,11 @@ async function run(): Promise<void> {
   let aspectDiff = false;
   let aspectAde = false;
   let aspectIntrospect = false;
+  let aspectWorkspace = false;
   let aspectMaterialize = false;
   let aspectHtmlOutPath: string | undefined;
   let sarifOutPath: string | undefined;
+  let vcsClean = false;
   let stripConfig = false;
   let fromVersion: string | undefined;
   let toVersion: string | undefined;
@@ -857,6 +896,15 @@ async function run(): Promise<void> {
     } else if (arg === "--introspect") {
       if (command !== "aspects") throw new Error("--introspect is only supported by aspects");
       aspectIntrospect = true;
+    } else if (arg === "--workspace") {
+      if (command !== "aspects") throw new Error("--workspace is only supported by aspects");
+      aspectWorkspace = true;
+      aspectIntrospect = true;
+    } else if (arg === "--vcs-clean") {
+      if (command !== "check" && command !== "compile") {
+        throw new Error("--vcs-clean is only supported by check and compile");
+      }
+      vcsClean = true;
     } else if (arg === "--html") {
       if (command !== "aspects") throw new Error("--html is only supported by aspects");
       const value = args[++i];
@@ -1227,6 +1275,18 @@ async function run(): Promise<void> {
       actions: await createEditorCodeActions(result.diagnostics, { rootDir: resolvedRoot }),
     }, null, 2));
   } else if (command === "compile") {
+    if (vcsClean) {
+      const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
+      const vcsCheck = verifyVcsCleanSourceTree(projectDir);
+      if (!vcsCheck.ok) {
+        if (json) {
+          console.log(JSON.stringify({ ok: false, vcsClean: false, modifiedTrackedFiles: vcsCheck.modifiedTrackedFiles }, null, 2));
+        } else {
+          console.error(`Hermetic VCS check failed (--vcs-clean / FailOnChange): ${vcsCheck.modifiedTrackedFiles.length} tracked file(s) modified:\n${vcsCheck.modifiedTrackedFiles.map((f) => `  - ${f}`).join("\n")}`);
+        }
+        process.exit(1);
+      }
+    }
     const result = await compileProject(compileDefaults);
     if (sarifOutPath) {
       const sarifText = serializeSarifReport(await createSarifReportWithFixes(result.diagnostics, { rootDir: resolvedRoot }));
@@ -1257,6 +1317,18 @@ async function run(): Promise<void> {
       console.log(`\nCompilation succeeded. Generated artifacts:\n${result.written.map((f) => `  - ${f}`).join("\n")}`);
     }
   } else if (command === "check") {
+    if (vcsClean) {
+      const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
+      const vcsCheck = verifyVcsCleanSourceTree(projectDir);
+      if (!vcsCheck.ok) {
+        if (json) {
+          console.log(JSON.stringify({ ok: false, vcsClean: false, modifiedTrackedFiles: vcsCheck.modifiedTrackedFiles }, null, 2));
+        } else {
+          console.error(`Hermetic VCS check failed (--vcs-clean / FailOnChange): ${vcsCheck.modifiedTrackedFiles.length} tracked file(s) modified:\n${vcsCheck.modifiedTrackedFiles.map((f) => `  - ${f}`).join("\n")}`);
+        }
+        process.exit(1);
+      }
+    }
     const result = await checkProject(compileDefaults);
     if (sarifOutPath) {
       const sarifText = serializeSarifReport(await createSarifReportWithFixes(result.diagnostics, { rootDir: resolvedRoot }));
@@ -1457,7 +1529,22 @@ async function run(): Promise<void> {
         throw new Error("aspects --write requires --materialize or --introspect");
       }
       const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
-      if (aspectIntrospect) {
+      if (aspectWorkspace) {
+        const wsReport = await aggregateWorkspaceAspectIntrospection({
+          workspaceDir: projectDir,
+          ...(query !== undefined ? { filter: { target: query } } : {}),
+        });
+        if (!dryRun) {
+          const aiDir = resolve(projectDir, ".supacloud");
+          await mkdir(aiDir, { recursive: true });
+          await writeFile(resolve(aiDir, "workspace.aspects.introspection.json"), `${JSON.stringify(wsReport, null, 2)}\n`, "utf8");
+        }
+        if (json) {
+          console.log(JSON.stringify(wsReport, null, 2));
+        } else {
+          console.log(formatWorkspaceAspectIntrospectionText(wsReport));
+        }
+      } else if (aspectIntrospect) {
         const graph = await analyzeWovenCliGraph();
         const manifest = buildAspectIntrospectionManifest(
           graph,

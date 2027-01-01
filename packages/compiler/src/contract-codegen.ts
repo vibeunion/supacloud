@@ -4,6 +4,7 @@ import {
   findGraphSchemaBySymbol,
 } from "./cache-and-invariant-aot";
 import { expandNonRecursiveJsonRefs, routeSchemaGraphKey } from "./route-schema-aot";
+import { checkContractPatternReDoS } from "./static-regex-redos";
 import type { ApplicationGraph, AspectRefNode, Diagnostic } from "./types";
 import { joinRoutePaths } from "./util";
 
@@ -650,6 +651,8 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
       });
       continue;
     }
+    const redosDiag = checkContractPatternReDoS(rule.pattern, rule.path, CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"].docsUrl.replace("SC6015", "SC6028"), locFields);
+    if (redosDiag) { diagnostics.push(redosDiag); continue; }
     if (knownSet && !knownSet.has(rule.path)) {
       diagnostics.push({
         severity: "error",

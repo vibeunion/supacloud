@@ -9,10 +9,11 @@ import {
   type ArchitectureReferenceKind,
   type InternalBoundaryRole,
 } from "./architecture-reference-predicates";
-import { collectModuleWovenAspects, dependencyFlags, resolveDependency } from "./di-resolution";
+import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, resolveDependency } from "./di-resolution";
 import type {
   ApplicationGraph,
   Diagnostic,
+  DiagnosticFix,
   InternalVisibilityContract,
   ModuleNode,
   Scope,
@@ -568,5 +569,191 @@ export function validateInternalReferenceKindsFromSources(
       }
     }
   }
+  return diagnostics;
+}
+
+export function validateExperimentalDependencies(graph: ApplicationGraph, docsPrefix: string): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const error = (code: string, message: string, file: string, line?: number, suggestion?: string, fix?: DiagnosticFix): void => {
+    diagnostics.push({
+      severity: "error",
+      code,
+      errorCode: "SC4039",
+      docsUrl: `${docsPrefix}SC4039`,
+      message,
+      file,
+      ...(line !== undefined ? { line } : {}),
+      ...(suggestion !== undefined ? { suggestion } : {}),
+      ...(fix !== undefined ? { fix } : {}),
+    });
+  };
+  const consumerAllowsExperimental = (
+    consumer: ModuleNode,
+    identifiers: readonly (string | undefined)[],
+  ): boolean => {
+    const allow = consumer.allowExperimental;
+    if (!allow || allow.length === 0) return false;
+    if (allow.includes("*")) return true;
+    return identifiers.some((id) => Boolean(id && allow.includes(id)));
+  };
+
+  const isAspectConsumedOnlyByExperimentalTargets = (consumer: ModuleNode, aspectName: string): boolean => {
+    if (consumer.experimental) return true;
+    if ((consumer.aspects ?? []).some((a) => a.name === aspectName)) return false;
+    for (const ctrl of consumer.controllers) {
+      if ((ctrl.aspects ?? []).some((a) => a.name === aspectName)) return false;
+      for (const r of ctrl.routes) {
+        if ((r.aspects ?? []).some((a) => a.name === aspectName)) return false;
+      }
+    }
+    let matchedAny = false;
+    for (const cmd of consumer.commands) {
+      if ((cmd.aspects ?? []).some((a) => a.name === aspectName)) {
+        matchedAny = true;
+        if (!cmd.experimental) return false;
+      }
+    }
+    for (const job of consumer.jobs ?? []) {
+      if ((job.aspects ?? []).some((a) => a.name === aspectName)) {
+        matchedAny = true;
+        if (!job.experimental) return false;
+      }
+    }
+    return matchedAny;
+  };
+
+  const reportedExperimentalPairs = new Set<string>();
+  for (const targetModule of graph.modules) {
+    if (!targetModule.experimental) continue;
+    for (const edge of collectModuleConsumers(graph, targetModule)) {
+      const consumer = edge.consumer;
+      if (consumer.className === "SupaCloudRootProviders") continue;
+      // Viral @Experimental (Metalama [Experimental]): experimental modules may depend on experimental modules.
+      if (consumer.experimental) continue;
+      if (consumerAllowsExperimental(consumer, [targetModule.name, targetModule.className])) continue;
+      const pairKey = `mod:${consumer.name}->${targetModule.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" depends on experimental module "${targetModule.name}" (${targetModule.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(targetModule.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetModule.name,
+        },
+      );
+    }
+  }
+
+  for (const consumer of graph.modules) {
+    if (consumer.className === "SupaCloudRootProviders") continue;
+    const experimentalCommandClasses = new Map<string, string>();
+    for (const cmd of consumer.commands) {
+      if (cmd.experimental) experimentalCommandClasses.set(cmd.className, cmd.experimental);
+    }
+    const experimentalJobClasses = new Map<string, string>();
+    for (const job of consumer.jobs ?? []) {
+      if (job.experimental) experimentalJobClasses.set(job.className, job.experimental);
+    }
+    const checkExperimentalDep = (
+      token: string,
+      scope: Scope,
+      flags: { self?: boolean; skipSelf?: boolean },
+      ownerFile: string,
+      ownerLine?: number,
+      ownerExperimental?: string,
+    ): void => {
+      // Viral @Experimental: an experimental module, provider, command, job, or aspect can consume experimental deps.
+      if (consumer.experimental || ownerExperimental) return;
+      const res = resolveDependency(graph, consumer, token, scope, flags);
+      if (res.kind !== "provider") return;
+      const targetProv = res.target.provider;
+      const targetMod = res.target.module;
+      if (!targetProv.experimental) return;
+      if (targetMod.name === consumer.name) return;
+      if (targetMod.className === "SupaCloudRootProviders" && isSameFeatureDirectory(consumer.file, targetProv.file)) {
+        return;
+      }
+      if (consumerAllowsExperimental(consumer, [targetProv.token, targetProv.useClass, targetMod.name, targetMod.className])) {
+        return;
+      }
+      const pairKey = `prov:${consumer.name}->${targetProv.token}`;
+      if (reportedExperimentalPairs.has(pairKey)) return;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" injects experimental provider "${targetProv.token}" (${targetProv.experimental}) from "${targetMod.name}" without opting in via allowExperimental.`,
+        ownerFile,
+        ownerLine,
+        `Add allowExperimental: [${JSON.stringify(targetProv.token)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetProv.token,
+        },
+      );
+    };
+
+    for (const owner of [...consumer.providers, ...consumer.controllers]) {
+      const ownerLine = "line" in owner ? owner.line : undefined;
+      const ownerExperimental =
+        "token" in owner
+          ? owner.experimental
+            ?? experimentalCommandClasses.get(owner.token)
+            ?? (owner.useClass ? experimentalCommandClasses.get(owner.useClass) : undefined)
+            ?? experimentalJobClasses.get(owner.token)
+            ?? (owner.useClass ? experimentalJobClasses.get(owner.useClass) : undefined)
+          : undefined;
+      for (const [idx, dep] of owner.deps.entries()) {
+        checkExperimentalDep(dep, owner.scope, dependencyFlags(owner, dep, idx), owner.file, ownerLine, ownerExperimental);
+      }
+      if ("useExisting" in owner && owner.useExisting) {
+        checkExperimentalDep(owner.useExisting, owner.scope, {}, owner.file, ownerLine, ownerExperimental);
+      }
+    }
+
+    for (const aspect of collectModuleWovenAspects(consumer)) {
+      const aspectScope = aspect.diScope ?? "application";
+      for (const [idx, dep] of (aspect.deps ?? []).entries()) {
+        checkExperimentalDep(
+          dep,
+          aspectScope,
+          dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, idx),
+          consumer.file,
+          consumer.line,
+          aspect.experimental,
+        );
+      }
+      if (!aspect.experimental) continue;
+      if (isAspectConsumedOnlyByExperimentalTargets(consumer, aspect.name)) continue;
+      const aspectLocalFile = aspect.file ?? (aspect.importPath ? `${aspect.importPath}.ts` : undefined);
+      const isSameModuleAspect = aspect.importModule === undefined && isSameFeatureDirectory(consumer.file, aspectLocalFile);
+      if (isSameModuleAspect) continue;
+      if (consumerAllowsExperimental(consumer, [aspect.name, aspect.importModule])) continue;
+      const pairKey = `asp:${consumer.name}->${aspect.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" weaves experimental aspect "${aspect.name}" (${aspect.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(aspect.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: aspect.name,
+        },
+      );
+    }
+  }
+
   return diagnostics;
 }

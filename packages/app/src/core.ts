@@ -4,13 +4,13 @@
  * Metadata and tokens in this entry do not import `@angular/core`.
  */
 export {
-  Body, Command, Controller, Cookie, Delete, Get, Head, Headers, Inject,
+  Body, Closed, CLOSED_METADATA, Command, Controller, Cookie, Delete, Get, Head, Headers, Inject,
   Injectable, Internal, InfraResource, Job, Module, Ndjson, Optional, Options, Param, Patch,
-  Post, Put, Query, Schedule, Sse, UseGuards, getInternalMeta, INTERNAL_METADATA,
+  Post, Put, Query, Schedule, Sse, UseGuards, getClosedMeta, getInternalMeta, INTERNAL_METADATA,
 } from "./decorators";
 export type {
   ArchitectureReferenceKind, AspectSkipDeclaration,
-  CanActivateFn, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
+  CanActivateFn, ClosedMeta, ClosedOptions, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
   EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, InternalBoundaryRole, InternalMeta, InternalOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
@@ -211,9 +211,11 @@ export {
   compressLongCacheKey,
   createCachingProfileRegistry,
   createInMemoryCacheLockManager,
+  createLayeredReadCacheStore,
   createRequestMemoizeAspect,
   createRequestScopedMemoizer,
   deepFreezeCacheSnapshot,
+  expandTransitiveCacheTags,
   extractCacheScopeIdentity,
   isCancellationError,
   isImmutableType,
@@ -227,11 +229,15 @@ export type {
   CacheLockHandle,
   CacheLockManager,
   CacheLockTimeoutStrategy,
+  CacheTagDependencyMap,
   CachingProfileRegistry,
   CachingProfileSpec,
   ContractWhenConditionSpec,
   ImmutableValue,
   InMemoryReadCacheStoreOptions,
+  LayeredCacheReadPreference,
+  LayeredReadCacheStore,
+  LayeredReadCacheStoreOptions,
   ModuleFabricSyntaxPatternRule,
   RateLimitStaticAspectConfig,
   ReadCacheErrorHandler,

@@ -850,6 +850,20 @@ export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisCon
 // AST Utilities
 // ---------------------------------------------------------------------------
 
+export function extractJsDocExperimentalTag(node: ts.Node): string | undefined {
+  for (const tag of ts.getJSDocTags(node)) {
+    if (tag.tagName.text.toLowerCase() === "experimental") {
+      const comment = typeof tag.comment === "string"
+        ? tag.comment.trim()
+        : Array.isArray(tag.comment)
+          ? tag.comment.map((part) => part.text).join("").trim()
+          : "";
+      return comment.length > 0 ? comment : "Marked @experimental";
+    }
+  }
+  return undefined;
+}
+
 export async function parseInjectableOptions(
   cls: ClassDeclaration,
   ctx?: AnalysisContext,
@@ -858,11 +872,17 @@ export async function parseInjectableOptions(
   if (!dec) return undefined;
   const { extractInternalVisibilityFromClass } = await import("./internal-visibility");
   const internal = extractInternalVisibilityFromClass(cls);
+  const jsDocExperimental = extractJsDocExperimentalTag(cls);
   const obj = decoratorObjectArg(dec);
-  if (!obj) return internal ? { internal } : {};
+  if (!obj) {
+    return {
+      ...(jsDocExperimental ? { experimental: jsDocExperimental } : {}),
+      ...(internal ? { internal } : {}),
+    };
+  }
   const scope = stringLiteralProp(obj, "scope");
   const providedIn = stringLiteralProp(obj, "providedIn");
-  const experimental = stringLiteralProp(obj, "experimental")?.trim();
+  const experimental = stringLiteralProp(obj, "experimental")?.trim() || jsDocExperimental;
   const depsExpr = getProp(obj, "deps");
   return {
     ...(scope && isScope(scope) ? { scope } : {}),

@@ -14,6 +14,7 @@
  */
 import * as ts from "@supacloud/db/typescript";
 import { loadProjectZModelTaxonomy, type ZModelDataTaxonomy } from "./roslyn-compliance-analyzers";
+import { analyzeStaticRegexReDoS } from "./static-regex-redos";
 import { isHighCardinalityMetricTagKey } from "./structured-metrics-aot";
 import type { Diagnostic } from "./types";
 
@@ -310,6 +311,73 @@ async function isCompileTimeStaticRegexPattern(
   return false;
 }
 
+async function extractCompileTimeStaticRegexSource(
+  expr: ts.Expression,
+  checker: ts.TypeChecker,
+  depth = 0,
+): Promise<{ readonly pattern: string; readonly flags: string } | null> {
+  if (depth > 8) return null;
+  const cur = unwrapParenAndType(expr);
+  if (ts.isStringLiteral(cur) || ts.isNoSubstitutionTemplateLiteral(cur)) {
+    return { pattern: cur.text, flags: "" };
+  }
+  if (ts.isRegularExpressionLiteral(cur)) {
+    const lastSlash = cur.text.lastIndexOf("/");
+    if (lastSlash <= 0) return null;
+    return {
+      pattern: cur.text.slice(1, lastSlash),
+      flags: cur.text.slice(lastSlash + 1),
+    };
+  }
+  if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = await extractCompileTimeStaticRegexSource(cur.left, checker, depth + 1);
+    const right = await extractCompileTimeStaticRegexSource(cur.right, checker, depth + 1);
+    if (left && right) {
+      return { pattern: `${left.pattern}${right.pattern}`, flags: "" };
+    }
+    return null;
+  }
+  if (ts.isIdentifier(cur)) {
+    const sym = await checker.getSymbolAtLocation(cur);
+    const decl = sym ? await ts.valueDeclarationOf(sym) : undefined;
+    if (
+      decl
+      && ts.isVariableDeclaration(decl)
+      && decl.initializer
+      && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0
+    ) {
+      return await extractCompileTimeStaticRegexSource(decl.initializer, checker, depth + 1);
+    }
+  }
+  return null;
+}
+
+function sourceHasGovernedBoundary(source: ts.SourceFile): boolean {
+  let found = false;
+  const walk = (n: ts.Node): void => {
+    if (found) return;
+    if ((ts.isClassDeclaration(n) || ts.isClassExpression(n)) && hasGovernedClassDecorator(n)) {
+      found = true;
+      return;
+    }
+    if (ts.isCallExpression(n)) {
+      const callee = unwrapParenAndType(n.expression);
+      const name = ts.isIdentifier(callee)
+        ? callee.text
+        : ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : undefined;
+      if (name && ASPECT_BUILDER_CALLS.has(name)) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(source);
+  return found;
+}
+
 function checkMetricDimensionObjectLiteral(
   obj: ts.ObjectLiteralExpression,
   taxonomy: ZModelDataTaxonomy,
@@ -398,6 +466,7 @@ export async function scanRoslynCorrectnessAndSecuritySemantics(
     return lazyTaxonomy;
   };
   const visitedIfChainNodes = new WeakSet<ts.IfStatement>();
+  const hasGovernedBoundaryInFile = sourceHasGovernedBoundary(source);
 
   const visit = async (node: ts.Node): Promise<void> => {
     // 1. SC6025: Metrics unbounded cardinality & ZModel @pii tag check
@@ -521,7 +590,33 @@ export async function scanRoslynCorrectnessAndSecuritySemantics(
       }
     }
 
-    // 3. SC6027: Roslyn CA3012 dynamic RegExp constructor ReDoS / regex injection gate
+    // 3. SC6027 + SC6028: Dynamic & Static RegExp ReDoS gates
+    if (ts.isRegularExpressionLiteral(node) && (isInsideGovernedExecutionScope(node) || hasGovernedBoundaryInFile)) {
+      const parent = node.parent;
+      const isDirectRegExpCtorArg =
+        parent !== undefined
+        && (ts.isNewExpression(parent) || ts.isCallExpression(parent))
+        && parent.arguments?.[0] === node;
+      if (!isDirectRegExpCtorArg) {
+        const lastSlash = node.text.lastIndexOf("/");
+        const pat = lastSlash > 0 ? node.text.slice(1, lastSlash) : "";
+        const flags = lastSlash > 0 ? node.text.slice(lastSlash + 1) : "";
+        const finding = analyzeStaticRegexReDoS(pat, flags);
+        if (finding) {
+          diagnostics.push({
+            severity: "error",
+            code: "source-static-regex-redos",
+            errorCode: "SC6028",
+            docsUrl: `${docsPrefix}SC6028`,
+            file,
+            line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+            message: `Compile-time regex literal ${node.text} exhibits catastrophic backtracking risk (${finding.detail}).`,
+            suggestion: "Rewrite the regular expression with atomic/non-overlapping tokens and mandatory delimiters (star-height 1), or enforce a bounded maxLength check first.",
+          });
+        }
+      }
+    }
+
     if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
       const callee = unwrapParenAndType(node.expression);
       const isRegExpCtor =
@@ -530,19 +625,40 @@ export async function scanRoslynCorrectnessAndSecuritySemantics(
           && ts.isIdentifier(callee.expression)
           && callee.expression.text === "globalThis"
           && callee.name.text === "RegExp");
-      if (isRegExpCtor && isInsideGovernedExecutionScope(node)) {
+      if (isRegExpCtor && (isInsideGovernedExecutionScope(node) || hasGovernedBoundaryInFile)) {
         const patternArg = node.arguments?.[0];
         if (!patternArg || !(await isCompileTimeStaticRegexPattern(patternArg, checker))) {
-          diagnostics.push({
-            severity: "error",
-            code: "source-dynamic-regex-redos",
-            errorCode: "SC6027",
-            docsUrl: `${docsPrefix}SC6027`,
-            file,
-            line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-            message: "Dynamic RegExp construction from non-constant runtime input inside a governed boundary risks catastrophic backtracking (ReDoS) and regex injection (Roslyn CA3012).",
-            suggestion: "Use a compile-time static regex literal (/.../), exact string matching (.includes / .startsWith), or declarative ContractFieldRule patterns.",
-          });
+          if (isInsideGovernedExecutionScope(node)) {
+            diagnostics.push({
+              severity: "error",
+              code: "source-dynamic-regex-redos",
+              errorCode: "SC6027",
+              docsUrl: `${docsPrefix}SC6027`,
+              file,
+              line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+              message: "Dynamic RegExp construction from non-constant runtime input inside a governed boundary risks catastrophic backtracking (ReDoS) and regex injection (Roslyn CA3012).",
+              suggestion: "Use a compile-time static regex literal (/.../), exact string matching (.includes / .startsWith), or declarative ContractFieldRule patterns.",
+            });
+          }
+        } else {
+          const extracted = await extractCompileTimeStaticRegexSource(patternArg, checker);
+          const flagsArg = node.arguments?.[1];
+          const flags = flagsArg && ts.isStringLiteral(flagsArg) ? flagsArg.text : (extracted?.flags ?? "");
+          if (extracted) {
+            const finding = analyzeStaticRegexReDoS(extracted.pattern, flags);
+            if (finding) {
+              diagnostics.push({
+                severity: "error",
+                code: "source-static-regex-redos",
+                errorCode: "SC6028",
+                docsUrl: `${docsPrefix}SC6028`,
+                file,
+                line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+                message: `Static RegExp(${JSON.stringify(extracted.pattern)}) exhibits catastrophic backtracking risk (${finding.detail}).`,
+                suggestion: "Eliminate nested quantifiers and overlapping alternations so the pattern executes in linear O(n) time.",
+              });
+            }
+          }
         }
       }
     }

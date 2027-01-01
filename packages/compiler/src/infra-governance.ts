@@ -86,6 +86,12 @@ export interface CacheGovernanceOptions {
   readonly allowedTags?: readonly string[];
   /** Named `CachingProfile` contracts verified by `SC4056` and statically merged into matching `profile` aspect options. */
   readonly profiles?: Readonly<Record<string, CacheProfileContractSpec>>;
+  /**
+   * Directed acyclic cache tag dependency graph (`parentTag -> dependentTags`) (`Metalama.Patterns.Caching`
+   * `CacheItem.Dependencies` equivalent). Validated for DAG acyclicity (`SC4057`) and statically expanded
+   * across `invalidateTags` / `cacheInvalidationAspect` before AOT codegen.
+   */
+  readonly tagDependencies?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface QueueGovernanceOptions {
@@ -177,9 +183,81 @@ function validateCacheTagToken(
   }
 }
 
+export function expandCompileTimeCacheTags(
+  rootTags: readonly string[],
+  tagDependencies: Readonly<Record<string, readonly string[]>> | undefined,
+): string[] {
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  for (const raw of rootTags) {
+    const tag = raw.trim();
+    if (tag.length > 0 && !visited.has(tag)) {
+      visited.add(tag);
+      queue.push(tag);
+    }
+  }
+  if (!tagDependencies) return queue;
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++]!;
+    const children = Object.hasOwn(tagDependencies, current) ? tagDependencies[current] : undefined;
+    if (!children) continue;
+    for (const rawChild of children) {
+      const child = rawChild.trim();
+      if (child.length > 0 && !visited.has(child)) {
+        visited.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return queue;
+}
+
+function detectCacheTagDependencyCycles(
+  tagDependencies: Readonly<Record<string, readonly string[]>>,
+): string[][] {
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+  const seenCycleKeys = new Set<string>();
+
+  const visit = (node: string): void => {
+    state.set(node, 1);
+    stack.push(node);
+    const children = Object.hasOwn(tagDependencies, node) ? (tagDependencies[node] ?? []) : [];
+    for (const rawChild of children) {
+      const child = rawChild.trim();
+      if (!child) continue;
+      const childState = state.get(child) ?? 0;
+      if (childState === 1) {
+        const idx = stack.indexOf(child);
+        const cyclePath = [...stack.slice(idx >= 0 ? idx : 0), child];
+        const canonical = cyclePath.join("->");
+        if (!seenCycleKeys.has(canonical)) {
+          seenCycleKeys.add(canonical);
+          cycles.push(cyclePath);
+        }
+      } else if (childState === 0 && Object.hasOwn(tagDependencies, child)) {
+        visit(child);
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+  };
+
+  for (const key of Object.keys(tagDependencies).sort()) {
+    const trimmed = key.trim();
+    if (!trimmed) continue;
+    if ((state.get(trimmed) ?? 0) === 0) {
+      visit(trimmed);
+    }
+  }
+  return cycles;
+}
+
 /**
  * Compile-time infrastructure contract validation executed inside `validateGraph`
- * (`SC4044`, `SC4045` syntax pass, `SC4046`, `SC4047`, `SC4050`).
+ * (`SC4044`, `SC4045` syntax pass, `SC4046`, `SC4047`, `SC4050`, `SC4057`).
  */
 export function validateInfraOperationContracts(
   graph: ApplicationGraph,
@@ -189,6 +267,43 @@ export function validateInfraOperationContracts(
   const resourceKindByName = new Map(
     (graph.resources ?? []).map((r) => [r.name, r.kind] as const),
   );
+  const declaredTagDependencies = options?.cacheGovernance?.tagDependencies;
+  if (declaredTagDependencies !== undefined) {
+    for (const [parentTag, dependents] of Object.entries(declaredTagDependencies)) {
+      if (parentTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(parentTag) || parentTag.includes("*")) {
+        pushDiag(
+          diagnostics,
+          "cache-tag-dependency-cycle",
+          "SC4057",
+          `cacheGovernance.tagDependencies declares invalid parent cache tag ${JSON.stringify(parentTag)}.`,
+          "Use non-empty literal cache tags without wildcards (\"*\") or control characters.",
+          "supacloud.config.ts",
+        );
+      }
+      for (const childTag of dependents) {
+        if (childTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(childTag) || childTag.includes("*")) {
+          pushDiag(
+            diagnostics,
+            "cache-tag-dependency-cycle",
+            "SC4057",
+            `cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] declares invalid dependent cache tag ${JSON.stringify(childTag)}.`,
+            "Use non-empty literal cache tags without wildcards (\"*\") or control characters.",
+            "supacloud.config.ts",
+          );
+        }
+      }
+    }
+    for (const cycle of detectCacheTagDependencyCycles(declaredTagDependencies)) {
+      pushDiag(
+        diagnostics,
+        "cache-tag-dependency-cycle",
+        "SC4057",
+        `cacheGovernance.tagDependencies contains a dependency cycle: ${cycle.join(" -> ")}.`,
+        "Break the cycle so cacheGovernance.tagDependencies forms a strict directed acyclic graph (DAG).",
+        "supacloud.config.ts",
+      );
+    }
+  }
   const declaredCacheProfiles = options?.cacheGovernance?.profiles;
   const declaredProfileNames = declaredCacheProfiles ? Object.keys(declaredCacheProfiles) : [];
   if (declaredCacheProfiles !== undefined) {
@@ -753,6 +868,44 @@ export function validateInfraDeepGovernance(input: {
               }
             }
           }
+        }
+      }
+    }
+
+    const tagDeps = options?.cacheGovernance?.tagDependencies;
+    if (tagDeps !== undefined) {
+      for (const [parentTag, dependents] of Object.entries(tagDeps)) {
+        const trimmedParent = parentTag.trim();
+        const nonEmptyChildren = dependents.map((d) => d.trim()).filter((d) => d.length > 0);
+        if (
+          trimmedParent.length > 0
+          && nonEmptyChildren.length === 0
+          && !tagMatchesKnownReadTags(trimmedParent, readTags, catalogTableNames)
+        ) {
+          pushDiag(
+            diagnostics,
+            "cache-tag-dependency-cycle",
+            "SC4057",
+            `cacheGovernance.tagDependencies declares orphan parent tag "${trimmedParent}" with no dependent tags and no matching read tag, allowedTags entry, or catalog table/model.`,
+            `Bind "${trimmedParent}" to valid read cache tags, add it to cacheGovernance.allowedTags, or remove the empty entry.`,
+            "supacloud.config.ts",
+          );
+        }
+        for (const child of nonEmptyChildren) {
+          const isIntermediateParent = Object.hasOwn(tagDeps, child) && (tagDeps[child]?.length ?? 0) > 0;
+          if (!isIntermediateParent && !tagMatchesKnownReadTags(child, readTags, catalogTableNames)) {
+            pushDiag(
+              diagnostics,
+              "cache-tag-dependency-cycle",
+              "SC4057",
+              `cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] references orphan dependent tag "${child}", which matches no declared read tag, allowedTags entry, or catalog table/model.`,
+              `Attach "${child}" to a read route / readCacheAspect, register it in cacheGovernance.allowedTags, or fix the typo.`,
+              "supacloud.config.ts",
+            );
+          }
+        }
+        if (trimmedParent.length > 0 && nonEmptyChildren.length > 0) {
+          readTags.add(trimmedParent);
         }
       }
     }
@@ -1324,73 +1477,138 @@ export function validateCacheGovernanceConfig(raw: unknown): void {
     throw new Error("cacheGovernance must be a plain object.");
   }
   const profiles = raw["profiles"];
-  if (profiles === undefined) return;
-  if (!isPlainRecord(profiles)) {
-    throw new Error("cacheGovernance.profiles must be a record mapping profile names to CacheProfileContractSpec.");
-  }
-  for (const [name, spec] of Object.entries(profiles)) {
-    if (!CACHE_PROFILE_NAME_RE.test(name)) {
-      throw new Error(`Invalid cacheGovernance.profiles key ${JSON.stringify(name)}.`);
+  if (profiles !== undefined) {
+    if (!isPlainRecord(profiles)) {
+      throw new Error("cacheGovernance.profiles must be a record mapping profile names to CacheProfileContractSpec.");
     }
-    if (!isPlainRecord(spec)) {
-      throw new Error(`cacheGovernance.profiles[${JSON.stringify(name)}] must be an object.`);
+    for (const [name, spec] of Object.entries(profiles)) {
+      if (!CACHE_PROFILE_NAME_RE.test(name)) {
+        throw new Error(`Invalid cacheGovernance.profiles key ${JSON.stringify(name)}.`);
+      }
+      if (!isPlainRecord(spec)) {
+        throw new Error(`cacheGovernance.profiles[${JSON.stringify(name)}] must be an object.`);
+      }
+    }
+  }
+  const tagDependencies = raw["tagDependencies"];
+  if (tagDependencies !== undefined) {
+    if (!isPlainRecord(tagDependencies)) {
+      throw new Error("cacheGovernance.tagDependencies must be a plain object mapping parent tags to string[] dependent tags.");
+    }
+    for (const [parentTag, children] of Object.entries(tagDependencies)) {
+      if (parentTag.trim().length === 0 || CACHE_TAG_CONTROL_RE.test(parentTag) || parentTag.includes("*")) {
+        throw new Error(`Invalid parent cache tag ${JSON.stringify(parentTag)} in cacheGovernance.tagDependencies.`);
+      }
+      if (!Array.isArray(children) || !children.every((c) => typeof c === "string" && c.trim().length > 0 && !CACHE_TAG_CONTROL_RE.test(c) && !c.includes("*"))) {
+        throw new Error(`cacheGovernance.tagDependencies[${JSON.stringify(parentTag)}] must be an array of valid non-wildcard tag strings.`);
+      }
     }
   }
 }
 
 function mergeProfileIntoAspectRef(
   asp: AspectRefNode,
-  profiles: Readonly<Record<string, CacheProfileContractSpec>>,
+  profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined,
+  tagDependencies: Readonly<Record<string, readonly string[]>> | undefined,
 ): AspectRefNode {
-  if (!READ_CACHE_ASPECT_NAMES.has(asp.name)) return asp;
-  const cfg = readAspectConfigRecord(asp);
-  const rawProfile = cfg?.["profile"];
-  if (typeof rawProfile !== "string") return asp;
-  const profileName = rawProfile.trim();
-  if (!Object.hasOwn(profiles, profileName)) return asp;
-  const profileSpec = profiles[profileName];
-  if (!profileSpec) return asp;
-  const mergedRecord: Record<string, StaticAspectJsonValue> = {};
-  for (const [k, v] of Object.entries(profileSpec)) {
-    if (v !== undefined) {
-      mergedRecord[k] = Array.isArray(v) ? [...v] : (v as StaticAspectJsonValue);
+  let next = asp;
+  if (profiles && READ_CACHE_ASPECT_NAMES.has(next.name)) {
+    const cfg = readAspectConfigRecord(next);
+    const rawProfile = cfg?.["profile"];
+    if (typeof rawProfile === "string") {
+      const profileName = rawProfile.trim();
+      if (Object.hasOwn(profiles, profileName)) {
+        const profileSpec = profiles[profileName];
+        if (profileSpec) {
+          const mergedRecord: Record<string, StaticAspectJsonValue> = {};
+          for (const [k, v] of Object.entries(profileSpec)) {
+            if (v !== undefined) {
+              mergedRecord[k] = Array.isArray(v) ? [...v] : (v as StaticAspectJsonValue);
+            }
+          }
+          for (const [k, v] of Object.entries(cfg ?? {})) {
+            if (v !== undefined) {
+              mergedRecord[k] = v as StaticAspectJsonValue;
+            }
+          }
+          const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(next.factoryArgs?.slice(1) ?? [])];
+          next = {
+            ...next,
+            factoryArgs: nextArgs,
+            expression: `${next.name}(${JSON.stringify(mergedRecord)})`,
+          };
+        }
+      }
     }
   }
-  for (const [k, v] of Object.entries(cfg ?? {})) {
-    if (v !== undefined) {
-      mergedRecord[k] = v as StaticAspectJsonValue;
+  if (tagDependencies && Object.keys(tagDependencies).length > 0 && CACHE_INVALIDATION_ASPECT_NAMES.has(next.name)) {
+    const cfg = readAspectConfigRecord(next);
+    const staticTags = readStaticTags(cfg);
+    if (cfg && staticTags.length > 0) {
+      const expanded = expandCompileTimeCacheTags(staticTags, tagDependencies);
+      if (expanded.length !== staticTags.length || expanded.some((t, idx) => t !== staticTags[idx])) {
+        const mergedRecord: Record<string, StaticAspectJsonValue> = {};
+        for (const [k, v] of Object.entries(cfg)) {
+          if (v !== undefined) {
+            mergedRecord[k] = v as StaticAspectJsonValue;
+          }
+        }
+        mergedRecord["tags"] = expanded;
+        const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(next.factoryArgs?.slice(1) ?? [])];
+        next = {
+          ...next,
+          factoryArgs: nextArgs,
+          expression: `${next.name}(${JSON.stringify(mergedRecord)})`,
+        };
+      }
     }
   }
-  const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(asp.factoryArgs?.slice(1) ?? [])];
-  return {
-    ...asp,
-    factoryArgs: nextArgs,
-    expression: `${asp.name}(${JSON.stringify(mergedRecord)})`,
-  };
+  return next;
 }
 
 /**
- * Statically folds `cacheGovernance.profiles[profile]` defaults under explicit
- * `factoryArgs` before AOT codegen so `readCacheAspect({ profile })` and
- * `profileReadCacheAspect({ profile })` emit resolved static configuration.
+ * Statically folds `cacheGovernance.profiles[profile]` defaults and transitively
+ * expands `cacheGovernance.tagDependencies` across `route.invalidateTags` and
+ * `cacheInvalidationAspect({ tags })` before AOT codegen.
  */
 export function applyCompileTimeCacheProfiles(
   graph: ApplicationGraph,
   profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined,
+  tagDependencies?: Readonly<Record<string, readonly string[]>>,
 ): ApplicationGraph {
-  if (!profiles || Object.keys(profiles).length === 0) return graph;
+  const hasProfiles = Boolean(profiles && Object.keys(profiles).length > 0);
+  const hasTagDeps = Boolean(tagDependencies && Object.keys(tagDependencies).length > 0);
+  if (!hasProfiles && !hasTagDeps) return graph;
+  const transformAspects = (aspects: readonly AspectRefNode[] | undefined) =>
+    aspects ? aspects.map((a) => mergeProfileIntoAspectRef(a, profiles, tagDependencies)) : undefined;
   return {
     ...graph,
     modules: graph.modules.map((mod) => ({
       ...mod,
-      ...(mod.aspects ? { aspects: mod.aspects.map((a) => mergeProfileIntoAspectRef(a, profiles)) } : {}),
+      ...(mod.aspects ? { aspects: transformAspects(mod.aspects)! } : {}),
       controllers: mod.controllers.map((ctrl) => ({
         ...ctrl,
+        ...(ctrl.aspects ? { aspects: transformAspects(ctrl.aspects)! } : {}),
         routes: ctrl.routes.map((route) => ({
           ...route,
-          ...(route.aspects ? { aspects: route.aspects.map((a) => mergeProfileIntoAspectRef(a, profiles)) } : {}),
+          ...(hasTagDeps && route.invalidateTags && route.invalidateTags.length > 0
+            ? { invalidateTags: expandCompileTimeCacheTags(route.invalidateTags, tagDependencies) }
+            : {}),
+          ...(route.aspects ? { aspects: transformAspects(route.aspects)! } : {}),
         })),
       })),
+      commands: mod.commands.map((cmd) => ({
+        ...cmd,
+        ...(cmd.aspects ? { aspects: transformAspects(cmd.aspects)! } : {}),
+      })),
+      ...(mod.jobs
+        ? {
+            jobs: mod.jobs.map((job) => ({
+              ...job,
+              ...(job.aspects ? { aspects: transformAspects(job.aspects)! } : {}),
+            })),
+          }
+        : {}),
     })),
   };
 }

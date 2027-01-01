@@ -43,26 +43,35 @@ import {
   type ReadCacheErrorOperation, type ReadCacheStoreErrorStrategy,
   type RequestMemoizeAspectOptions, type RequestMemoizeStaticAspectConfig,
 } from "./memoization";
+import {
+  createLayeredReadCacheStore,
+  expandTransitiveCacheTags,
+  type CacheTagDependencyMap,
+  type LayeredCacheReadPreference,
+  type LayeredReadCacheStore,
+  type LayeredReadCacheStoreOptions,
+} from "./layered-cache";
 import { InjectionToken } from "./token";
 
 export {
   applyCacheSchemaVersion, CACHE_LOCK_MANAGER, CACHE_LOCK_MANAGER_PORT, CACHING_PROFILES,
   CACHING_PROFILES_PORT, checkLuhnChecksum, compressLongCacheKey, createCachingProfileRegistry,
-  createInMemoryCacheLockManager, createRequestMemoizeAspect,
+  createInMemoryCacheLockManager, createLayeredReadCacheStore, createRequestMemoizeAspect,
   createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
   defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
   defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect,
-  defineStaticAspectFactory, defineTransitiveModuleFabric, getInjectableAspectMeta,
+  defineStaticAspectFactory, defineTransitiveModuleFabric, expandTransitiveCacheTags, getInjectableAspectMeta,
   getStaticAspectMeta, IMMUTABLE_TYPE_METADATA, Immutable, INJECTABLE_ASPECT_META,
   isImmutableType, isStaticAspectFactory, isStrictIsoDateTime, requestMemoizeAspect,
   STATIC_ASPECT_FACTORY_META, STATIC_ASPECT_META,
   type AnyAspect, type BoundaryAdviceOptions, type CacheLockHandle, type CacheLockManager,
-  type CacheLockTimeoutStrategy, type CachingProfileRegistry, type CachingProfileSpec,
+  type CacheLockTimeoutStrategy, type CacheTagDependencyMap, type CachingProfileRegistry, type CachingProfileSpec,
   type CodeMetricsThresholdsSpec,
   type ContractWhenConditionSpec, type ControllerFabricSpec, type ControllerFabricVerifyRule,
   type ControllerFabricWeaveRule, type ImmutableValue, type InferAspectDepValue,
   type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
   type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type InMemoryReadCacheStoreOptions,
+  type LayeredCacheReadPreference, type LayeredReadCacheStore, type LayeredReadCacheStoreOptions,
   type ModuleFabricAspectRefSpec, type ModuleFabricImplementContractRule, type ModuleFabricImporterRule,
   type ModuleFabricNamingConventions, type ModuleFabricScope, type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule, type ModuleFabricSyntaxPatternRule,

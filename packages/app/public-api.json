@@ -259,6 +259,11 @@
       "signature": "export type CacheLockTimeoutStrategy = \"throw\" | \"bypass\" | \"serve-stale\";"
     },
     {
+      "name": "CacheTagDependencyMap",
+      "kind": "type",
+      "signature": "export type CacheTagDependencyMap = Readonly<Record<string, readonly string[]>>;"
+    },
+    {
       "name": "CACHING_PROFILES",
       "kind": "value",
       "signature": "export declare const CACHING_PROFILES: any;"
@@ -312,6 +317,26 @@
       "name": "ClassProvider",
       "kind": "type",
       "signature": "export interface ClassProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useClass: Type<T> | ForwardRefFn<Type<T>>;\n    deps?: ProviderDep[];\n}"
+    },
+    {
+      "name": "Closed",
+      "kind": "value",
+      "signature": "export declare function Closed(options?: string | ClosedOptions): ClassDecorator;"
+    },
+    {
+      "name": "CLOSED_METADATA",
+      "kind": "value",
+      "signature": "export declare const CLOSED_METADATA = \"supacloud:closed\";"
+    },
+    {
+      "name": "ClosedMeta",
+      "kind": "type",
+      "signature": "export type ClosedMeta = Readonly<ClosedOptions>;"
+    },
+    {
+      "name": "ClosedOptions",
+      "kind": "type",
+      "signature": "export interface ClosedOptions {\n    readonly reason?: string;\n    readonly allowModules?: readonly string[];\n    readonly allowTags?: readonly string[];\n}"
     },
     {
       "name": "CodeMetricsThresholdsSpec",
@@ -527,6 +552,11 @@
       "name": "createInMemoryCacheLockManager",
       "kind": "value",
       "signature": "export declare function createInMemoryCacheLockManager(): CacheLockManager;"
+    },
+    {
+      "name": "createLayeredReadCacheStore",
+      "kind": "value",
+      "signature": "export declare function createLayeredReadCacheStore(options: LayeredReadCacheStoreOptions): LayeredReadCacheStore;"
     },
     {
       "name": "createRebacGuardAspect",
@@ -829,6 +859,11 @@
       "signature": "export interface ExistingProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useExisting: Token<T>;\n}"
     },
     {
+      "name": "expandTransitiveCacheTags",
+      "kind": "value",
+      "signature": "export declare function expandTransitiveCacheTags(rootTags: readonly string[], tagDependencies?: CacheTagDependencyMap): string[];"
+    },
+    {
       "name": "extractCacheScopeIdentity",
       "kind": "value",
       "signature": "export declare function extractCacheScopeIdentity(context: AspectContext, varyBy: ReadCacheVaryBy): string;"
@@ -987,6 +1022,11 @@
       "name": "Get",
       "kind": "value",
       "signature": "export declare const Get: any;"
+    },
+    {
+      "name": "getClosedMeta",
+      "kind": "value",
+      "signature": "export declare function getClosedMeta(target: object): ClosedMeta | undefined;"
     },
     {
       "name": "getCommandMeta",
@@ -1487,6 +1527,21 @@
       "name": "JsonPipe",
       "kind": "both",
       "signature": "export declare class JsonPipe implements PipeTransform<unknown, string> {\n    transform(value: unknown, space?: number): string;\n}"
+    },
+    {
+      "name": "LayeredCacheReadPreference",
+      "kind": "type",
+      "signature": "export type LayeredCacheReadPreference = \"prefer-primary\" | \"prefer-replica\";"
+    },
+    {
+      "name": "LayeredReadCacheStore",
+      "kind": "type",
+      "signature": "export interface LayeredReadCacheStore extends ReadCacheStore {\n    readonly l1MaxTtlSeconds: number;\n    readonly readPreference: LayeredCacheReadPreference;\n    readonly invalidationMaxConcurrency: number;\n    readonly tagDependencies: Readonly<Record<string, readonly string[]>>;\n}"
+    },
+    {
+      "name": "LayeredReadCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface LayeredReadCacheStoreOptions {\n    readonly l1: ReadCacheStore;\n    readonly l2: ReadCacheStore;\n    readonly l1MaxTtlSeconds?: number;\n    readonly readPreference?: LayeredCacheReadPreference;\n    readonly populateL1OnL2Hit?: boolean;\n    readonly tagDependencies?: CacheTagDependencyMap;\n    readonly invalidationMaxConcurrency?: number;\n    readonly onL2Read?: (key: string, readPreference: LayeredCacheReadPreference) => void;\n}"
     },
     {
       "name": "LifecycleHooks",

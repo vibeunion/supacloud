@@ -34,6 +34,7 @@ declare global {
  */
 export const INJECTABLE_METADATA = "supacloud:injectable";
 export const INTERNAL_METADATA = "supacloud:internal";
+export const CLOSED_METADATA = "supacloud:closed";
 export const MODULE_METADATA = "supacloud:module";
 export const COMMAND_METADATA = "supacloud:command";
 export const JOB_METADATA = "supacloud:job";
@@ -96,6 +97,22 @@ export interface InternalOptions {
 }
 
 export type InternalMeta = Readonly<InternalOptions>;
+
+/**
+ * Seals a base class or port contract against unauthorized cross-module `extends` / `implements`
+ * while allowing normal cross-module type imports and DI token injection (`Metalama 2027.0`
+ * `IsClosed` / `InternalOnlyImplementAttribute` equivalent -> enforced by `SC4258`).
+ */
+export interface ClosedOptions {
+  /** Optional architectural rationale surfaced in `SC4258` diagnostics. */
+  readonly reason?: string;
+  /** Explicit consuming `@Module` names permitted to extend or implement this class (`SC4258`). */
+  readonly allowModules?: readonly string[];
+  /** Consuming `@Module` tags permitted to extend or implement this class (`SC4258`). */
+  readonly allowTags?: readonly string[];
+}
+
+export type ClosedMeta = Readonly<ClosedOptions>;
 
 export interface InjectableOptions {
   scope?: Scope;
@@ -572,6 +589,39 @@ export function Internal(options?: string | InternalOptions): ClassDecorator {
 
 export function getInternalMeta(target: object): InternalMeta | undefined {
   return readOwnOrInherited(target, INTERNAL_METADATA);
+}
+
+function normalizeClosedOptions(options?: string | ClosedOptions): ClosedMeta {
+  if (typeof options === "string") {
+    const trimmed = options.trim();
+    return Object.freeze(trimmed.length > 0 ? { reason: trimmed } : {});
+  }
+  if (options && typeof options === "object") {
+    const reason = typeof options.reason === "string" && options.reason.trim().length > 0
+      ? options.reason.trim()
+      : undefined;
+    return Object.freeze({
+      ...(reason !== undefined ? { reason } : {}),
+      ...(options.allowModules !== undefined ? { allowModules: Object.freeze([...options.allowModules]) } : {}),
+      ...(options.allowTags !== undefined ? { allowTags: Object.freeze([...options.allowTags]) } : {}),
+    });
+  }
+  return Object.freeze({});
+}
+
+/**
+ * Seals a base class against cross-module subclassing (`extends` / `implements`)
+ * while keeping it publicly importable and DI-injectable (`SC4258`).
+ */
+export function Closed(options?: string | ClosedOptions): ClassDecorator {
+  const frozen = normalizeClosedOptions(options);
+  return (target) => {
+    defineMetadata(target, CLOSED_METADATA, frozen);
+  };
+}
+
+export function getClosedMeta(target: object): ClosedMeta | undefined {
+  return readOwnOrInherited(target, CLOSED_METADATA);
 }
 
 export function getInjectableMeta(target: object): InjectableMeta | undefined {

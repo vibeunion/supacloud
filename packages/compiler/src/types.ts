@@ -16,6 +16,7 @@ import type {
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
 import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
+import type { PlatformRequirementsConfig, PlatformRuntimeActuals } from "./platform-requirements";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
@@ -1442,6 +1443,10 @@ export interface CompileOptions {
   queueGovernance?: QueueGovernanceOptions;
   /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`, `generated/image-presets.ts`). */
   imagePresets?: readonly ImagePresetSpec[];
+  /** Platform toolchain compatibility matrix requirements (`SC4058`). */
+  platformRequirements?: PlatformRequirementsConfig;
+  /** Optional override of detected runtime toolchain versions for deterministic matrix checks (`SC4058`). */
+  platformActuals?: PlatformRuntimeActuals;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */
@@ -1734,6 +1739,10 @@ export interface ValidateOptions {
   queueGovernance?: QueueGovernanceOptions;
   /** Declarative Rust `image-gateway` transform & watermark presets (`SC4050`). */
   imagePresets?: readonly ImagePresetSpec[];
+  /** Platform toolchain compatibility matrix requirements (`SC4058`). */
+  platformRequirements?: PlatformRequirementsConfig;
+  /** Optional override of detected runtime toolchain versions for deterministic matrix checks (`SC4058`). */
+  platformActuals?: PlatformRuntimeActuals;
   effect?: EffectCompilerOptions;
 }
 

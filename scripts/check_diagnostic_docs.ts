@@ -298,6 +298,22 @@ export class OrdersController {
   @Get("/", { aspects: [profileReadCacheAspect({ profile: "undeclaredProfile" })] })
   list() { return []; }
 }`,
+  SC4057: `defineSupacloudConfig({
+  cacheGovernance: {
+    requireTagClosure: true,
+    tagDependencies: {
+      cases: ["cases:summary"],
+      "cases:summary": ["cases"], // DAG cycle cases -> cases:summary -> cases
+    },
+  },
+});`,
+  SC4058: `defineSupacloudConfig({
+  platformRequirements: {
+    minBunVersion: "99.0.0",
+    postgresMajor: [19],
+  },
+});
+// Active toolchain runs Bun 1.x / PostgreSQL 18 outside the declared matrix.`,
   SC4256: `defineSupacloudConfig({
   architectureRules: [
     {
@@ -313,6 +329,11 @@ export class OrdersController {
 @Injectable()
 export class LedgerSettlementEngine {}
 // Module "orders" injects LedgerSettlementEngine without matching allowModules / allowTags.`,
+  SC4258: `@Closed({ reason: "Core payment gateway port sealed to billing adapters", allowModules: ["billing"] })
+export class PaymentGatewayBase {}
+
+// Module "orders" attempts cross-module subclassing instead of constructor DI:
+export class RogueOrdersGateway extends PaymentGatewayBase {}`,
   SC4250: `defineSupacloudConfig({
   architectureRules: [
     {
@@ -519,6 +540,13 @@ export class CatalogController {
   search(q: string) {
     const re = new RegExp(q, "i");
     return re.test("item");
+  }
+}`,
+  SC6028: `@Controller("/catalog")
+export class CatalogController {
+  @Get("/validate")
+  validateSlug(slug: string) {
+    return /^(a+)+$/.test(slug);
   }
 }`,
   SC4031: `@Controller("/orders")
@@ -1345,8 +1373,11 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
   if (entry.code === "SC4055") return "Reference only declared route params/query/headers schema paths in readCacheAspect keyFields, exclude credential/token fields and [NotCacheKey] ({ \"x-cache-key\": false }) properties from cache keys, and never include ZModel @pii fields in varyBy: \"public\" shared cache keys.";
   if (entry.code === "SC4056") return "Reference a valid CachingProfile declared in cacheGovernance.profiles with positive ttlSeconds/slidingExpirationSeconds, non-negative acquireLockTimeoutMs, valid onLockTimeout (\"throw\" | \"bypass\" | \"serve-stale\"), and tenant/principal isolation on non-public routes.";
+  if (entry.code === "SC4057") return "Break any cycles in cacheGovernance.tagDependencies so parent -> dependent cache tags form a strict directed acyclic graph (DAG), and ensure every dependent tag resolves to a declared read tag, allowedTags entry, or catalog table/model when requireTagClosure is enabled.";
+  if (entry.code === "SC4058") return "Upgrade the active Bun runtime, TypeScript peer, @supacloud/compiler package, or target PostgreSQL major version to satisfy platformRequirements in supacloud.config.ts.";
   if (entry.code === "SC4256") return "Refactor the matched AST expression to satisfy the configured Oxc syntax-pattern architecture/fabric rule (or apply the replace_syntax_pattern quickfix when replaceWith is declared).";
   if (entry.code === "SC4257") return "Consume the target module through its public non-@Internal facade or port, or explicitly authorize the consumer module/tag in @Internal({ allowModules, allowTags }).";
+  if (entry.code === "SC4258") return "Inject the @Closed() / @internalImplement port or base class via constructor DI instead of implementing or extending it across module boundaries, or authorize the implementing module/tag via allowModules / allowTags.";
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4251") return "Remove the forbidden module/token/import dependency from the excluded consumer module or tag (or apply the remove_module_import quickfix).";
   if (entry.code === "SC4252") return "Implement the required TypeScript interface(s) and/or extend the required base class on the matching @Controller, @Command, @Job, or @Injectable class.";
@@ -1413,6 +1444,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC6025") return "Remove unbounded identifier keys (userId, tenantId, requestId, traceId, orderId) and ZModel @pii/@deny fields from metric dimensions/tags; keep metric tags strictly to bounded low-cardinality enums.";
   if (entry.code === "SC6026") return "Fix redundant self-assignments (x = x), replace self-comparisons (x !== x) with explicit Number.isNaN(x) or the intended peer operand, and remove duplicate if / else if branch conditions.";
   if (entry.code === "SC6027") return "Replace dynamic new RegExp(runtimeInput) inside governed boundaries with a compile-time static regex literal (/.../), exact string matching (.includes / .startsWith), or declarative ContractFieldRule patterns.";
+  if (entry.code === "SC6028") return "Rewrite the compile-time regular expression or ContractFieldRule.pattern with star-height 1 atomic tokens, non-overlapping alternations, and mandatory delimiters so matching runs in linear O(n) time.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

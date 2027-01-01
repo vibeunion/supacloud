@@ -71,6 +71,7 @@ import {
   decoratorObjectArg,
   descendantsOfKind,
   extractClassHeritageContract,
+  extractJsDocExperimentalTag,
   findDecorator,
   getProp,
   hasDestroyHook,
@@ -648,7 +649,7 @@ async function analyzeProjectNow(
           const branches = checkedBranches(meta, ctx);
           const branchesFallback = checkedBranchesFallback(meta, ctx);
           const audit = stringLiteralProp(meta, "audit");
-          const experimental = stringLiteralProp(meta, "experimental")?.trim();
+          const experimental = stringLiteralProp(meta, "experimental")?.trim() || extractJsDocExperimentalTag(classInfo.decl);
           const standaloneName = stringLiteralProp(meta, "name") ?? classInfo.decl.name?.text ?? name;
           const standaloneUses = (await parseInfraResourceUseRefs(
             infraResourceProp(meta, "uses", ctx),
@@ -1090,7 +1091,7 @@ async function parseModule(
   const tags = arrayProp(options, "tags")
     .map((el) => (ts.isStringLiteral(el) ? el.text : nodeText(el).replace(/['"]/g, "")))
     .filter(Boolean);
-  const experimental = stringLiteralProp(options, "experimental")?.trim();
+  const experimental = stringLiteralProp(options, "experimental")?.trim() || extractJsDocExperimentalTag(candidate.node);
   const allowExperimental = (await ts.asyncMap(arrayProp(options, "allowExperimental"), async (el) => {
     if (ts.isStringLiteral(el)) return el.text.trim();
     const unwrapped = unwrapForwardRef(el);
@@ -1197,7 +1198,7 @@ async function parseModule(
       ...(deps.skipSelfDeps.length > 0 ? { skipSelfDeps: deps.skipSelfDeps } : {}),
       ...(deps.hostDeps.length > 0 ? { hostDeps: deps.hostDeps } : {}),
       ...(deps.functionalInjects.length > 0 ? { functionalInjects: deps.functionalInjects } : {}),
-      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
+      ...((injectable?.experimental ?? extractJsDocExperimentalTag(decl)) ? { experimental: injectable?.experimental ?? extractJsDocExperimentalTag(decl)! } : {}),
       ...(jobProvInternal ? { internal: jobProvInternal } : {}),
       ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
       ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
@@ -1278,7 +1279,7 @@ async function parseModule(
         const branches = checkedBranches(meta, ctx);
         const branchesFallback = checkedBranchesFallback(meta, ctx);
         const audit = stringLiteralProp(meta, "audit");
-        const cmdExperimental = stringLiteralProp(meta, "experimental")?.trim();
+        const cmdExperimental = stringLiteralProp(meta, "experimental")?.trim() || extractJsDocExperimentalTag(cls);
         const commandName = stringLiteralProp(meta, "name") ?? cls.name?.text ?? "<anonymous>";
         const cmdSchemas = await parseCommandSchemaOptions(meta, `command ${commandName}`, ctx);
         const uses = (await parseInfraResourceUseRefs(
@@ -1359,7 +1360,7 @@ async function parseModule(
           ctx,
           `job ${className}`,
         );
-        const jobExperimental = stringLiteralProp(meta, "experimental")?.trim();
+        const jobExperimental = stringLiteralProp(meta, "experimental")?.trim() || extractJsDocExperimentalTag(cls);
         const contract = (await parseJobOptions(meta, className, ctx));
         const jobUses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),

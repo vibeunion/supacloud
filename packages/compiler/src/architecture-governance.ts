@@ -18,6 +18,11 @@ import {
   type CannotBeUsedFromArchitectureRule,
   type InternalBoundaryRole,
 } from "./architecture-reference-predicates";
+import {
+  lintDerivedNamingConventionRule,
+  type DerivedNamingConventionArchitectureRule,
+  type InternalOnlyImplementArchitectureRule,
+} from "./internal-only-implement";
 import { lintSyntaxPatternArchitectureRule, type SyntaxPatternArchitectureRule } from "./syntax-pattern-governance";
 import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, CodeMetricsThresholdsConfig, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
@@ -842,7 +847,9 @@ export type ArchitectureRule =
       readonly severity?: "error" | "warn";
       readonly message?: string;
     }
-  | SyntaxPatternArchitectureRule;
+  | SyntaxPatternArchitectureRule
+  | InternalOnlyImplementArchitectureRule
+  | DerivedNamingConventionArchitectureRule;
 
 export interface EnvVarRule {
   readonly required?: boolean;
@@ -2619,6 +2626,20 @@ export function lintArchitectureRules(input: {
       }));
       continue;
     }
+
+    if (rule.kind === "derived-naming-convention") {
+      diagnostics.push(...lintDerivedNamingConventionRule({
+        graph: input.graph,
+        rule,
+        ...(input.sourceFiles ? { sourceFiles: input.sourceFiles } : {}),
+      }));
+      continue;
+    }
+
+    if (rule.kind === "internal-only-implement") {
+      // Evaluated asynchronously across full TypeScript AST & JSDoc in validateClosedAndInternalImplementContracts.
+      continue;
+    }
   }
 
   return diagnostics;
@@ -2771,4 +2792,12 @@ export function lintEnvContract(input: {
   return diagnostics;
 }
 
-export type { ArchitectureCallerPredicate, ArchitectureReferenceKind, CanOnlyBeUsedFromArchitectureRule, CannotBeUsedFromArchitectureRule, InternalBoundaryRole };
+export type {
+  ArchitectureCallerPredicate,
+  ArchitectureReferenceKind,
+  CanOnlyBeUsedFromArchitectureRule,
+  CannotBeUsedFromArchitectureRule,
+  DerivedNamingConventionArchitectureRule,
+  InternalBoundaryRole,
+  InternalOnlyImplementArchitectureRule,
+};

@@ -535,7 +535,11 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
   }));
-  const emitGraph = applyCompileTimeCacheProfiles(graph, options.cacheGovernance?.profiles);
+  const emitGraph = applyCompileTimeCacheProfiles(
+    graph,
+    options.cacheGovernance?.profiles,
+    options.cacheGovernance?.tagDependencies,
+  );
   const rendered = renderApplication(emitGraph, {
     ...options,
     ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),

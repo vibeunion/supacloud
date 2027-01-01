@@ -458,10 +458,16 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
         "resources/list" => json!({
             "resources": [
                 {
-                    "uri": "supacloud://project/ai-digest",
+                    "uri": concat!("supacloud", "://project/ai-digest"),
                     "name": "AI Project Digest",
                     "description": "Compact project context digest from .supacloud/ai-digest.md",
                     "mimeType": "text/markdown"
+                },
+                {
+                    "uri": concat!("supacloud", "://project/aspects-introspection"),
+                    "name": "Aspect Introspection Manifest (.mlsym)",
+                    "description": "O(1) woven aspect provenance, factoryArgs, executionMode, and reverse aspectUsageIndex",
+                    "mimeType": "application/json"
                 }
             ]
         }),
@@ -470,7 +476,7 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                 .pointer("/params/uri")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if uri == "supacloud://project/ai-digest" {
+            if uri == concat!("supacloud", "://project/ai-digest") {
                 let path = cwd.join(".supacloud").join("ai-digest.md");
                 match fs::read_to_string(&path) {
                     Ok(text) => json!({
@@ -486,6 +492,53 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                             "id": id_val,
                             "error": { "code": -32002, "message": format!("Resource unavailable: {e}") }
                         }));
+                    }
+                }
+            } else if uri == concat!("supacloud", "://project/aspects-introspection") {
+                let cached = cwd.join(".supacloud").join("aspects.introspection.json");
+                if let Ok(text) = fs::read_to_string(&cached) {
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    })
+                } else {
+                    match resolve_supacloud_compiler(cwd).and_then(|compiler| {
+                        Command::new(&compiler.program)
+                            .args(&compiler.prefix_args)
+                            .args(["aspects", ".", "--introspect", "--json"])
+                            .current_dir(cwd)
+                            .env("SUPACLOUD_FORCE_LEGACY", "true")
+                            .env("SUPACLOUD_PREFER_NATIVE_CLI", "false")
+                            .output()
+                            .map_err(|e| e.to_string())
+                    }) {
+                        Ok(out) if out.status.success() => json!({
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": "application/json",
+                                "text": String::from_utf8_lossy(&out.stdout).into_owned()
+                            }]
+                        }),
+                        Ok(out) => {
+                            return Some(json!({
+                                "jsonrpc": "2.0",
+                                "id": id_val,
+                                "error": {
+                                    "code": -32002,
+                                    "message": format!("Resource unavailable: {}", String::from_utf8_lossy(&out.stderr).trim())
+                                }
+                            }));
+                        }
+                        Err(e) => {
+                            return Some(json!({
+                                "jsonrpc": "2.0",
+                                "id": id_val,
+                                "error": { "code": -32002, "message": format!("Resource unavailable: {e}") }
+                            }));
+                        }
                     }
                 }
             } else {
@@ -537,6 +590,48 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                 {
                     "name": "app_compiler_check",
                     "description": "Run project-local @supacloud/compiler check --json against the workspace",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "app_aspect_introspect",
+                    "description": "Query .mlsym build-time aspect provenance, merged factoryArgs, AOT direct/pipeline executionMode, and O(1) reverse aspectUsageIndex (single app or multi-app workspace)",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "target": { "type": "string" },
+                            "module": { "type": "string" },
+                            "aspect": { "type": "string" },
+                            "kind": { "type": "string", "enum": ["route", "command", "job"] },
+                            "workspace": { "type": "boolean" }
+                        }
+                    }
+                },
+                {
+                    "name": "app_aspect_preview_diff",
+                    "description": "Preview Authored vs Woven aspect pipeline transformations without mutating files or running a full build (metalama preview parity)",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "target": { "type": "string" },
+                            "adeMarkdown": { "type": "boolean" }
+                        }
+                    }
+                },
+                {
+                    "name": "app_syntax_pattern_search",
+                    "description": "Search governed project TypeScript ASTs using $(var) metavariable syntax patterns and optional regex capture filters",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["pattern"],
+                        "properties": {
+                            "pattern": { "type": "string" },
+                            "where": { "type": "object", "additionalProperties": { "type": "string" } }
+                        }
+                    }
+                },
+                {
+                    "name": "app_compiler_diagnostics_sarif",
+                    "description": "Run read-only SupaCloud compiler & Roslyn semantic checks and emit OASIS SARIF 2.1.0 JSON with dry-run QuickFix patches",
                     "inputSchema": { "type": "object", "properties": {} }
                 }
             ]
@@ -634,6 +729,62 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         "content": [{ "type": "text", "text": e }]
                     }),
                 },
+                "app_aspect_introspect"
+                | "app_aspect_preview_diff"
+                | "app_syntax_pattern_search"
+                | "app_compiler_diagnostics_sarif" => {
+                    let args_obj = req
+                        .pointer("/params/arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let args_str = serde_json::to_string(&args_obj).unwrap_or_else(|_| "{}".to_owned());
+                    match resolve_supacloud_compiler(cwd) {
+                        Ok(compiler) => match Command::new(&compiler.program)
+                            .args(&compiler.prefix_args)
+                            .args(["mcp-tool", name, "--args", &args_str])
+                            .current_dir(cwd)
+                            .env("SUPACLOUD_FORCE_LEGACY", "true")
+                            .env("SUPACLOUD_PREFER_NATIVE_CLI", "false")
+                            .output()
+                        {
+                            Ok(out) => {
+                                let stdout_str = String::from_utf8_lossy(&out.stdout).into_owned();
+                                if let Ok(envelope) = serde_json::from_str::<Value>(stdout_str.trim()) {
+                                    let is_err = envelope
+                                        .get("isError")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(!out.status.success());
+                                    let payload_text = envelope
+                                        .get("payload")
+                                        .map(|p| serde_json::to_string(p).unwrap_or_default())
+                                        .unwrap_or(stdout_str);
+                                    json!({
+                                        "isError": is_err,
+                                        "content": [{ "type": "text", "text": payload_text }]
+                                    })
+                                } else {
+                                    let text = if stdout_str.trim().is_empty() {
+                                        String::from_utf8_lossy(&out.stderr).into_owned()
+                                    } else {
+                                        stdout_str
+                                    };
+                                    json!({
+                                        "isError": !out.status.success(),
+                                        "content": [{ "type": "text", "text": text }]
+                                    })
+                                }
+                            }
+                            Err(e) => json!({
+                                "isError": true,
+                                "content": [{ "type": "text", "text": e.to_string() }]
+                            }),
+                        },
+                        Err(e) => json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": e }]
+                        }),
+                    }
+                }
                 other => json!({
                     "isError": true,
                     "content": [{ "type": "text", "text": format!("unknown tool '{other}'") }]
@@ -736,20 +887,32 @@ mod tests {
             "# Digest\nDemo project context",
         )
         .unwrap();
+        fs::write(
+            tmp.path().join(".supacloud/aspects.introspection.json"),
+            "{\"schema\":\"supacloud.aspects.introspection.v2\",\"targets\":[]}",
+        )
+        .unwrap();
 
         let tools_list = handle_project_mcp_request(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
             tmp.path(),
         )
         .unwrap();
-        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 10);
+
+        let res_list = handle_project_mcp_request(
+            &json!({ "jsonrpc": "2.0", "id": 11, "method": "resources/list" }),
+            tmp.path(),
+        )
+        .unwrap();
+        assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 2);
 
         let digest_resp = handle_project_mcp_request(
             &json!({
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "resources/read",
-                "params": { "uri": "supacloud://project/ai-digest" }
+                "params": { "uri": concat!("supacloud", "://project/ai-digest") }
             }),
             tmp.path(),
         )
@@ -758,6 +921,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Demo project context"));
+
+        let aspects_resp = handle_project_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": { "uri": concat!("supacloud", "://project/aspects-introspection") }
+            }),
+            tmp.path(),
+        )
+        .unwrap();
+        assert!(aspects_resp["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("supacloud.aspects.introspection.v2"));
     }
 
     #[tokio::test]
@@ -1076,6 +1254,24 @@ mod tests {
         let calls_after = fs::read_to_string(&log_file).unwrap();
         assert!(calls_after.contains("bundle-edge"));
         assert!(calls_after.contains("--verify-zero-eval"));
+
+        // Verify Metalama.Mcp 2027.0 compiler MCP tool delegation (mcp-tool <name> --args <json>)
+        let mcp_call = handle_project_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "method": "tools/call",
+                "params": {
+                    "name": "app_aspect_introspect",
+                    "arguments": { "workspace": true }
+                }
+            }),
+            &proj,
+        )
+        .unwrap();
+        assert_eq!(mcp_call["result"]["isError"], false);
+        let calls_mcp = fs::read_to_string(&log_file).unwrap();
+        assert!(calls_mcp.contains("mcp-tool app_aspect_introspect --args"));
 
         // Zero-Node native minimal app init fallback
         let fresh_dir = tmp.path().join("fresh-app");

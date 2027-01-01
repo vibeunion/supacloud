@@ -21,6 +21,8 @@ import {
   type QueueGovernanceOptions,
   type StorageBucketContractSpec,
 } from "./infra-governance";
+import { validateWave6ArchitectureRule } from "./internal-only-implement";
+import { validatePlatformRequirementsConfig, type PlatformRequirementsConfig } from "./platform-requirements";
 export type { CacheLockTimeoutMode, CacheProfileContractSpec };
 import type {
   ApplicationGraph,
@@ -147,6 +149,7 @@ export interface SupaCloudConfig {
   cacheGovernance?: CacheGovernanceOptions;
   queueGovernance?: QueueGovernanceOptions;
   imagePresets?: readonly ImagePresetSpec[];
+  platformRequirements?: PlatformRequirementsConfig;
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -161,7 +164,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "publishAot" | "aotProfile" | "pureAot" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot" | "aotDependencies"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "strictExplicitAspectOrder" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "platformRequirements" | "permissions" | "strictDeprecations"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -1520,11 +1523,12 @@ function validateGovernanceConfig(config: {
         "forbid-unguarded-mutation-route", "module-dependency", "require-naming-convention", "can-only-be-used-from",
         "cannot-be-used-from", "require-operation-aspects", "experimental-api", "naming-convention", "forbid-sync-heavy-media",
         "forbid-legacy-aot-packages", "require-monomorphic-aot-shapes", "require-queue-governance", "code-metrics",
-        "layer-architecture", "implement-contract", "syntax-pattern",
+        "layer-architecture", "implement-contract", "syntax-pattern", "internal-only-implement", "derived-naming-convention",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
       if (rule["kind"] === "syntax-pattern") validateSyntaxPatternRuleObject(rule, `architectureRules "${rule["id"]}"`, true);
+      validateWave6ArchitectureRule(rule, isStrings);
       if (rule["kind"] === "forbid-legacy-aot-packages") {
         for (const listKey of ["allowModules", "allowPackages", "controllers"] as const) {
           if (rule[listKey] !== undefined && !isStrings(rule[listKey])) {
@@ -2335,6 +2339,7 @@ function validateGovernanceConfig(config: {
     }
   }
   if (config.cacheGovernance !== undefined) validateCacheGovernanceConfig(config.cacheGovernance);
+  if (config.platformRequirements !== undefined) validatePlatformRequirementsConfig(config.platformRequirements);
   if (config.envSchema !== undefined) {
     if (!isRecord(config.envSchema)) {
       throw new Error("envSchema must be a record of variable rules.");
@@ -2502,6 +2507,7 @@ export function resolveSupacloudConfig(
     ...(resolved.cacheGovernance !== undefined ? { cacheGovernance: resolved.cacheGovernance } : {}),
     ...(resolved.queueGovernance !== undefined ? { queueGovernance: resolved.queueGovernance } : {}),
     ...(resolved.imagePresets !== undefined ? { imagePresets: resolved.imagePresets } : {}),
+    ...(resolved.platformRequirements !== undefined ? { platformRequirements: resolved.platformRequirements } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),
