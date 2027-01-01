@@ -856,14 +856,14 @@ export function registerDatabaseTools(
 ): void {
     const { localOnly = false, readOnly = false, projectRef } = config;
 
-    const localActions = ["lint_migrations", "lint", "rebase_migrations"] as const;
+    const localActions = ["lint_migrations", "lint", "rebase_migrations", "migration_import"] as const;
     const readActions = [
         "query", "list_tables", "describe_columns", "export_svadmin_schema", "list_indexes", "list_constraints",
         "list_extensions", "extension_catalog", "rls_status", "rls_policies",
         "list_auth_users", "get_auth_user",
         "connections", "stats", "slow_queries",
         "list_migrations", "migration_inventory", "migration_diff", "delivery_migration_plan", "project_url", "generate_types",
-        "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "migration_import", "governance_check",
+        "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "governance_check",
         "role_check",
     ] as const;
     const writeActions = ["execute", "apply_migration", "push_migrations", "baseline_migrations", "repair_migration", "create_table_rls", "enable_extension", "disable_extension"] as const;
@@ -926,7 +926,7 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
         },
         async (args) => {
             const { action } = args;
-            if (localOnly && action !== "lint_migrations" && action !== "lint" && action !== "rebase_migrations") {
+            if (localOnly && !(localActions as readonly string[]).includes(action)) {
                 throw new Error(`Database action '${String(action)}' requires Management API context`);
             }
             const managementHttp = (): HttpTransport => {
@@ -1244,6 +1244,7 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                             type: "text" as const,
                             text: JSON.stringify({ ...plan, written_files: written, applied: false }, null, 2),
                         }],
+                        ...(plan.errors.length > 0 ? { isError: true } : {}),
                     };
                 }
                 case "project_url": {

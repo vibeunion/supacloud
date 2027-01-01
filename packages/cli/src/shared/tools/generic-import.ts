@@ -193,12 +193,19 @@ function sqlTypeFor(column: CsvColumnMapping): string {
   return column.type;
 }
 
-function parseCsv(text: string): { rows: string[][]; error?: string } {
+interface ParsedCsvRow {
+  cells: string[];
+  quoted: boolean;
+}
+
+function parseCsv(text: string): { rows: ParsedCsvRow[]; error?: string } {
   const input = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  const rows: string[][] = [];
+  const rows: ParsedCsvRow[] = [];
   let row: string[] = [];
   let field = "";
   let inQuotes = false;
+  let afterClosingQuote = false;
+  let rowQuoted = false;
   for (let index = 0; index < input.length; index += 1) {
     const char = input[index] ?? "";
     if (inQuotes) {
@@ -208,31 +215,38 @@ function parseCsv(text: string): { rows: string[][]; error?: string } {
           index += 1;
         } else {
           inQuotes = false;
+          afterClosingQuote = true;
         }
       } else {
         field += char;
       }
       continue;
     }
-    if (char === "\"" && field.length === 0) {
+    if (char === "\"" && field.length === 0 && !afterClosingQuote) {
       inQuotes = true;
+      rowQuoted = true;
     } else if (char === ",") {
       row.push(field);
       field = "";
+      afterClosingQuote = false;
     } else if (char === "\r" || char === "\n") {
       if (char === "\r" && input[index + 1] === "\n") index += 1;
       row.push(field);
       field = "";
-      rows.push(row);
+      rows.push({ cells: row, quoted: rowQuoted });
       row = [];
+      afterClosingQuote = false;
+      rowQuoted = false;
+    } else if (afterClosingQuote) {
+      return { rows: [], error: "CSV input has unexpected characters after a closing quote." };
     } else {
       field += char;
     }
   }
   if (inQuotes) return { rows: [], error: "CSV input has an unterminated quoted field." };
-  if (field.length > 0 || row.length > 0) {
+  if (field.length > 0 || row.length > 0 || rowQuoted) {
     row.push(field);
-    rows.push(row);
+    rows.push({ cells: row, quoted: rowQuoted });
   }
   return { rows };
 }
@@ -305,10 +319,24 @@ function parseCsvMapping(
     });
     return null;
   }
+  if (rawColumns === undefined) {
+    addIssue(issues, {
+      severity: "warning",
+      code: "inferred_mapping",
+      message: "No mapping columns supplied; inferred text columns from CSV headers.",
+    });
+    return {
+      schema: schemaRaw,
+      table: tableRaw,
+      nullValue,
+      columns: inferredColumns(),
+      inferred: true,
+    };
+  }
   const headerSet = new Set(headers);
   const usedTargets = new Set<string>();
   const columns: CsvColumnMapping[] = [];
-  const entries = Array.isArray(rawColumns) ? rawColumns : headers.map((header) => ({ source: header }));
+  const entries = rawColumns;
   for (const entry of entries) {
     const item = record(entry);
     if (!item) {
@@ -418,6 +446,22 @@ function isValidDate(value: string): boolean {
     && date.getUTCDate() === day;
 }
 
+function isValidTimestamp(value: string): boolean {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?$/.exec(value);
+  if (!match?.[1] || !match[2] || !match[3]) return false;
+  if (!isValidDate(match[1])) return false;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const second = match[4] !== undefined ? Number(match[4]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (match[6] !== undefined) {
+    const tzHour = Number(match[6]);
+    const tzMinute = match[7] !== undefined ? Number(match[7]) : 0;
+    if (tzHour > 23 || tzMinute > 59) return false;
+  }
+  return true;
+}
+
 function formatCellValue(
   column: CsvColumnMapping,
   rawValue: string,
@@ -487,7 +531,7 @@ function formatCellValue(
       const min = column.type === "smallint" ? -32768n : column.type === "integer" ? -2147483648n : -9223372036854775808n;
       const max = column.type === "smallint" ? 32767n : column.type === "integer" ? 2147483647n : 9223372036854775807n;
       if (number < min || number > max) return invalid("integer_out_of_range", `Value is outside the ${column.type} range.`);
-      return { literal: trimmed, failed: false };
+      return { literal: number.toString(), failed: false };
     }
     case "numeric":
       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
@@ -508,9 +552,7 @@ function formatCellValue(
       return { literal: quoteSqlString(trimmed), failed: false };
     case "timestamp":
     case "timestamptz": {
-      if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(trimmed)
-        || !isValidDate(trimmed.slice(0, 10))
-        || Number.isNaN(Date.parse(trimmed.replace(" ", "T")))) {
+      if (!isValidTimestamp(trimmed)) {
         return invalid("invalid_timestamp", "Value is not a valid ISO-8601 timestamp.");
       }
       return { literal: quoteSqlString(trimmed), failed: false };
@@ -544,13 +586,22 @@ function planCsvImport(
     addIssue(issues, { severity: "error", code: "empty_csv", message: "CSV input is empty." });
     return { files: [], counts: { tables: 0, rows_validated: 0, rows_valid: 0, rows_rejected: 0 } };
   }
-  const headers = parsed.rows[0] ?? [];
+  const headers = parsed.rows[0]?.cells ?? [];
   const seenHeaders = new Set<string>();
-  for (const header of headers) {
+  for (let headerIndex = 0; headerIndex < headers.length; headerIndex += 1) {
+    const header = headers[headerIndex] ?? "";
     if (!header.trim()) {
-      addIssue(issues, { severity: "error", code: "empty_header", message: "CSV header contains an empty column name." });
+      addIssue(issues, {
+        severity: "error",
+        code: "empty_header",
+        message: `CSV header at column ${headerIndex + 1} is empty.`,
+      });
     } else if (seenHeaders.has(header)) {
-      addIssue(issues, { severity: "error", code: "duplicate_header", message: `CSV header '${header}' is duplicated.`, column: header });
+      addIssue(issues, {
+        severity: "error",
+        code: "duplicate_header",
+        message: `CSV header at column ${headerIndex + 1} duplicates an earlier header.`,
+      });
     }
     seenHeaders.add(header);
   }
@@ -582,8 +633,10 @@ function planCsvImport(
   let rowsValid = 0;
   let rowsRejected = 0;
   for (let index = 1; index < parsed.rows.length; index += 1) {
-    const row = parsed.rows[index] ?? [];
-    if (row.length === 0 || (row.length === 1 && row[0] === "")) continue;
+    const parsedRow = parsed.rows[index];
+    if (!parsedRow) continue;
+    const row = parsedRow.cells;
+    if (!parsedRow.quoted && (row.length === 0 || (row.length === 1 && row[0] === ""))) continue;
     const rowNumber = index + 1;
     rowsValidated += 1;
     if (row.length !== headers.length) {
@@ -713,14 +766,15 @@ function stripSqlComments(sql: string): string {
 function parseIdentifierAt(sql: string, start: number): { name: string; end: number } | null {
   let index = start;
   while (index < sql.length && /\s/.test(sql[index] ?? "")) index += 1;
-  if (sql[index] === "`") {
+  const opener = sql[index];
+  if (opener === "`" || opener === "\"") {
     let name = "";
     index += 1;
     while (index < sql.length) {
       const char = sql[index] ?? "";
-      if (char === "`") {
-        if (sql[index + 1] === "`") {
-          name += "`";
+      if (char === opener) {
+        if (sql[index + 1] === opener) {
+          name += opener;
           index += 2;
           continue;
         }
@@ -734,6 +788,36 @@ function parseIdentifierAt(sql: string, start: number): { name: string; end: num
   }
   const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(index));
   return match ? { name: match[0], end: index + match[0].length } : null;
+}
+
+function extractBalancedParens(text: string, openIndex: number): { content: string; end: number } | null {
+  if (text[openIndex] !== "(") return null;
+  let depth = 1;
+  let quote: "'" | "\"" | "`" | null = null;
+  let cursor = openIndex + 1;
+  while (cursor < text.length && depth > 0) {
+    const char = text[cursor] ?? "";
+    if (quote) {
+      if (char === "\\" && quote !== "`") {
+        cursor += 1;
+      } else if (char === quote) {
+        if (text[cursor + 1] === quote) {
+          cursor += 1;
+        } else {
+          quote = null;
+        }
+      }
+    } else if (char === "'" || char === "\"" || char === "`") {
+      quote = char;
+    } else if (char === "(") {
+      depth += 1;
+    } else if (char === ")") {
+      depth -= 1;
+    }
+    cursor += 1;
+  }
+  if (depth !== 0) return null;
+  return { content: text.slice(openIndex + 1, cursor - 1), end: cursor };
 }
 
 function parseMysqlTableName(sql: string, start: number): { table?: string; end: number; qualified: boolean } {
@@ -766,7 +850,11 @@ function splitTopLevel(body: string): string[] {
       if (char === "\\" && quote !== "`") {
         index += 1;
       } else if (char === quote) {
-        quote = null;
+        if (body[index + 1] === quote) {
+          index += 1;
+        } else {
+          quote = null;
+        }
       }
       continue;
     }
@@ -789,8 +877,8 @@ function splitTopLevel(body: string): string[] {
 function parseMysqlColumnList(raw: string): { columns: string[]; prefixesIgnored: boolean } | null {
   const columns: string[] = [];
   let prefixesIgnored = false;
-  for (const segment of raw.split(",")) {
-    let value = segment.trim();
+  for (const segment of splitTopLevel(raw)) {
+    let value = segment.trim().replace(/\s+(?:ASC|DESC)$/i, "").trim();
     if (/\(\s*\d+\s*\)$/.test(value)) {
       prefixesIgnored = true;
       value = value.replace(/\(\s*\d+\s*\)$/, "").trim();
@@ -800,6 +888,21 @@ function parseMysqlColumnList(raw: string): { columns: string[]; prefixesIgnored
     columns.push(parsed.name);
   }
   return columns.length > 0 ? { columns, prefixesIgnored } : null;
+}
+
+function skipOptionalUsingClause(text: string, start: number): number {
+  const rest = text.slice(start);
+  const usingMatch = /^\s*USING\s+(?:BTREE|HASH|RTREE|[A-Za-z_][A-Za-z0-9_]*)\s*/i.exec(rest);
+  return usingMatch ? start + usingMatch[0].length : start;
+}
+
+function parseOptionalIndexName(text: string, start: number): { name?: string; end: number } {
+  let cursor = start;
+  while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor += 1;
+  if (text[cursor] === "(") return { end: cursor };
+  const parsed = parseIdentifierAt(text, cursor);
+  if (!parsed || parsed.name.toUpperCase() === "USING") return { end: cursor };
+  return { name: parsed.name, end: parsed.end };
 }
 
 function unescapeMysqlString(raw: string): string {
@@ -870,12 +973,16 @@ function mapMysqlType(
       return "boolean";
     case "tinyint":
       return integerArgs === "1" ? "boolean" : "smallint";
+    case "int1":
+    case "int2":
     case "smallint":
       return "smallint";
     case "mediumint":
     case "int":
+    case "int4":
     case "integer":
       return "integer";
+    case "int8":
     case "bigint":
       return "bigint";
     case "decimal":
@@ -884,12 +991,20 @@ function mapMysqlType(
       return "numeric";
     }
     case "float":
+    case "float4":
       return "real";
     case "double":
+    case "double precision":
+    case "float8":
     case "real":
       return "double precision";
     case "varchar":
-    case "char": {
+    case "character varying":
+    case "national varchar":
+    case "nvarchar":
+    case "char":
+    case "national char":
+    case "nchar": {
       if (args && !/^\d+$/.test(args)) {
         addIssue(issues, {
           severity: "error",
@@ -900,12 +1015,14 @@ function mapMysqlType(
         });
         return null;
       }
-      return `${type}${args ? `(${args})` : ""}`;
+      const pgType = type.includes("char") && !type.includes("var") ? "char" : "varchar";
+      return `${pgType}${args ? `(${args})` : ""}`;
     }
     case "tinytext":
     case "text":
     case "mediumtext":
     case "longtext":
+    case "long varchar":
       return "text";
     case "tinyblob":
     case "blob":
@@ -918,9 +1035,23 @@ function mapMysqlType(
       return "date";
     case "datetime":
     case "timestamp":
-      return "timestamp";
-    case "time":
-      return "time";
+    case "time": {
+      const pgType = type === "time" ? "time" : "timestamp";
+      if (args !== undefined && args !== "") {
+        if (!/^[0-6]$/.test(args)) {
+          addIssue(issues, {
+            severity: "error",
+            code: "invalid_mysql_type",
+            message: `MySQL ${rawType} has invalid fractional-seconds precision.`,
+            table,
+            column,
+          });
+          return null;
+        }
+        return `${pgType}(${args})`;
+      }
+      return pgType;
+    }
     case "year":
       return "smallint";
     case "json":
@@ -949,6 +1080,29 @@ function mapMysqlType(
   }
 }
 
+function parseMysqlForeignKeyActions(tail: string): { sql: string; hasUnexpected: boolean } {
+  let cursor = 0;
+  const actions: string[] = [];
+  while (cursor < tail.length) {
+    while (cursor < tail.length && /\s/.test(tail[cursor] ?? "")) cursor += 1;
+    if (cursor >= tail.length) break;
+    const matchMatch = /^MATCH\s+(?:FULL|PARTIAL|SIMPLE)\b/i.exec(tail.slice(cursor));
+    if (matchMatch) {
+      actions.push(matchMatch[0].replace(/\s+/g, " ").toUpperCase());
+      cursor += matchMatch[0].length;
+      continue;
+    }
+    const onMatch = /^ON\s+(DELETE|UPDATE)\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|CASCADE|RESTRICT)\b/i.exec(tail.slice(cursor));
+    if (onMatch?.[1] && onMatch[2]) {
+      actions.push(`ON ${onMatch[1].toUpperCase()} ${onMatch[2].replace(/\s+/g, " ").toUpperCase()}`);
+      cursor += onMatch[0].length;
+      continue;
+    }
+    return { sql: actions.length > 0 ? ` ${actions.join(" ")}` : "", hasUnexpected: true };
+  }
+  return { sql: actions.length > 0 ? ` ${actions.join(" ")}` : "", hasUnexpected: false };
+}
+
 function planMysqlImport(
   importFile: string,
   issues: MigrationImportIssue[],
@@ -960,6 +1114,33 @@ function planMysqlImport(
   }
   const sql = stripSqlComments(input.text);
   const insertCount = (sql.match(/\bINSERT\s+INTO\b/gi) ?? []).length;
+  const createScanPattern = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/gi;
+  const usedRelationNames = new Set<string>();
+  let scanMatch: RegExpExecArray | null;
+  while ((scanMatch = createScanPattern.exec(sql)) !== null) {
+    const scanned = parseMysqlTableName(sql, scanMatch.index + scanMatch[0].length);
+    if (scanned.table && IDENTIFIER.test(scanned.table)) {
+      usedRelationNames.add(scanned.table.toLowerCase());
+    }
+  }
+  const allocateIndexName = (table: string, rawName: string, cols: string[]): { name: string; renamed: boolean } => {
+    const hasValidRaw = IDENTIFIER.test(rawName);
+    if (hasValidRaw && !usedRelationNames.has(rawName.toLowerCase())) {
+      usedRelationNames.add(rawName.toLowerCase());
+      return { name: rawName, renamed: false };
+    }
+    const base = hasValidRaw
+      ? normalizeIdentifier(`${table}_${rawName}`, "idx")
+      : normalizeIdentifier(`${table}_${cols.join("_")}_idx`, "idx");
+    let candidate = base;
+    let suffix = 1;
+    while (usedRelationNames.has(candidate.toLowerCase())) {
+      suffix += 1;
+      candidate = `${base}_${suffix}`;
+    }
+    usedRelationNames.add(candidate.toLowerCase());
+    return { name: candidate, renamed: hasValidRaw };
+  };
   const createPattern = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/gi;
   const tablesSql: string[] = [];
   let tableCount = 0;
@@ -994,28 +1175,8 @@ function planMysqlImport(
       });
       break;
     }
-    const bodyStart = cursor + 1;
-    let depth = 1;
-    let quote: "'" | "\"" | "`" | null = null;
-    cursor += 1;
-    while (cursor < sql.length && depth > 0) {
-      const char = sql[cursor] ?? "";
-      if (quote) {
-        if (char === "\\" && quote !== "`") {
-          cursor += 1;
-        } else if (char === quote) {
-          quote = null;
-        }
-      } else if (char === "'" || char === "\"" || char === "`") {
-        quote = char;
-      } else if (char === "(") {
-        depth += 1;
-      } else if (char === ")") {
-        depth -= 1;
-      }
-      cursor += 1;
-    }
-    if (depth !== 0) {
+    const tableBody = extractBalancedParens(sql, cursor);
+    if (!tableBody) {
       addIssue(issues, {
         severity: "error",
         code: "invalid_create_table",
@@ -1024,7 +1185,8 @@ function planMysqlImport(
       });
       break;
     }
-    const body = sql.slice(bodyStart, cursor - 1);
+    const body = tableBody.content;
+    cursor = tableBody.end;
     let statementEnd = cursor;
     let optionsQuote: "'" | "\"" | "`" | null = null;
     while (statementEnd < sql.length) {
@@ -1058,9 +1220,30 @@ function planMysqlImport(
     const columns = new Set<string>();
     for (const item of splitTopLevel(body)) {
       if (!item) continue;
-      const itemUpper = item.toUpperCase();
-      if (/^(?:PRIMARY\s+KEY|UNIQUE|KEY|INDEX|FULLTEXT|SPATIAL|CONSTRAINT)\b/.test(itemUpper)) {
-        if (/^(?:FULLTEXT|SPATIAL)\b/.test(itemUpper)) {
+      if (/^(?:PRIMARY\s+KEY|UNIQUE|KEY|INDEX|FULLTEXT|SPATIAL|CONSTRAINT|FOREIGN\s+KEY|CHECK)\b/i.test(item)) {
+        let constraintName: string | undefined;
+        let rest = item;
+        const constraintKeyword = /^CONSTRAINT\b\s*/i.exec(rest);
+        if (constraintKeyword) {
+          const afterKeyword = rest.slice(constraintKeyword[0].length);
+          const maybeName = parseIdentifierAt(afterKeyword, 0);
+          if (maybeName && !/^(?:PRIMARY|UNIQUE|FOREIGN|CHECK)$/i.test(maybeName.name)) {
+            if (!IDENTIFIER.test(maybeName.name)) {
+              addIssue(issues, {
+                severity: "error",
+                code: "invalid_constraint",
+                message: "Constraint name cannot be mapped to a safe PostgreSQL identifier.",
+                table,
+              });
+              continue;
+            }
+            constraintName = maybeName.name;
+            rest = afterKeyword.slice(maybeName.end).trimStart();
+          } else {
+            rest = afterKeyword;
+          }
+        }
+        if (/^(?:FULLTEXT|SPATIAL)\b/i.test(rest)) {
           addIssue(issues, {
             severity: "warning",
             code: "mysql_index_skipped",
@@ -1069,36 +1252,58 @@ function planMysqlImport(
           });
           continue;
         }
-        const primaryMatch = /^PRIMARY\s+KEY\s*(?:USING\s+[A-Za-z0-9_]+\s*)?\(([^)]+)\)/i.exec(item);
-        if (primaryMatch?.[1]) {
-          const parsed = parseMysqlColumnList(primaryMatch[1]);
+        if (/^CHECK\b\s*\(/i.test(rest)) {
+          addIssue(issues, {
+            severity: "warning",
+            code: "mysql_check_constraint_skipped",
+            message: "CHECK constraint was skipped and requires manual PostgreSQL review.",
+            table,
+          });
+          continue;
+        }
+        const primaryKeyword = /^PRIMARY\s+KEY\b/i.exec(rest);
+        if (primaryKeyword) {
+          let pCursor = skipOptionalUsingClause(rest, primaryKeyword[0].length);
+          while (pCursor < rest.length && /\s/.test(rest[pCursor] ?? "")) pCursor += 1;
+          const parens = extractBalancedParens(rest, pCursor);
+          const parsed = parens ? parseMysqlColumnList(parens.content) : null;
           if (!parsed) {
             addIssue(issues, { severity: "error", code: "invalid_index", message: "Primary key columns could not be parsed.", table });
           } else {
             if (parsed.prefixesIgnored) {
               addIssue(issues, { severity: "warning", code: "mysql_index_prefix_ignored", message: "Index prefix lengths were ignored.", table });
             }
-            constraintDefs.push(`PRIMARY KEY (${parsed.columns.map(quoteIdent).join(", ")})`);
+            const prefix = constraintName ? `CONSTRAINT ${quoteIdent(constraintName)} ` : "";
+            constraintDefs.push(`${prefix}PRIMARY KEY (${parsed.columns.map(quoteIdent).join(", ")})`);
           }
           continue;
         }
-        const uniqueMatch = /^UNIQUE\s+(?:KEY|INDEX)?\s*(?:`?([A-Za-z0-9_]+)`?\s*)?\(([^)]+)\)/i.exec(item);
-        if (uniqueMatch?.[2]) {
-          const parsed = parseMysqlColumnList(uniqueMatch[2]);
+        const uniqueKeyword = /^UNIQUE\b(?:\s+(?:KEY|INDEX)\b)?/i.exec(rest);
+        if (uniqueKeyword) {
+          const optName = parseOptionalIndexName(rest, uniqueKeyword[0].length);
+          let uCursor = skipOptionalUsingClause(rest, optName.end);
+          while (uCursor < rest.length && /\s/.test(rest[uCursor] ?? "")) uCursor += 1;
+          const parens = extractBalancedParens(rest, uCursor);
+          const parsed = parens ? parseMysqlColumnList(parens.content) : null;
           if (!parsed) {
             addIssue(issues, { severity: "error", code: "invalid_index", message: "Unique index columns could not be parsed.", table });
           } else {
             if (parsed.prefixesIgnored) {
               addIssue(issues, { severity: "warning", code: "mysql_index_prefix_ignored", message: "Index prefix lengths were ignored.", table });
             }
-            const name = uniqueMatch[1] && IDENTIFIER.test(uniqueMatch[1]) ? `CONSTRAINT ${quoteIdent(uniqueMatch[1])} ` : "";
-            constraintDefs.push(`${name}UNIQUE (${parsed.columns.map(quoteIdent).join(", ")})`);
+            const effectiveName = constraintName ?? optName.name;
+            const prefix = effectiveName && IDENTIFIER.test(effectiveName) ? `CONSTRAINT ${quoteIdent(effectiveName)} ` : "";
+            constraintDefs.push(`${prefix}UNIQUE (${parsed.columns.map(quoteIdent).join(", ")})`);
           }
           continue;
         }
-        const indexMatch = /^(?:KEY|INDEX)\s+(?:`?([A-Za-z0-9_]+)`?\s*)?\(([^)]+)\)/i.exec(item);
-        if (indexMatch?.[2]) {
-          const parsed = parseMysqlColumnList(indexMatch[2]);
+        const indexKeyword = !constraintKeyword ? /^(?:KEY|INDEX)\b/i.exec(rest) : null;
+        if (indexKeyword) {
+          const optName = parseOptionalIndexName(rest, indexKeyword[0].length);
+          let iCursor = skipOptionalUsingClause(rest, optName.end);
+          while (iCursor < rest.length && /\s/.test(rest[iCursor] ?? "")) iCursor += 1;
+          const parens = extractBalancedParens(rest, iCursor);
+          const parsed = parens ? parseMysqlColumnList(parens.content) : null;
           if (!parsed) {
             addIssue(issues, { severity: "error", code: "invalid_index", message: "Index columns could not be parsed.", table });
             continue;
@@ -1106,37 +1311,87 @@ function planMysqlImport(
           if (parsed.prefixesIgnored) {
             addIssue(issues, { severity: "warning", code: "mysql_index_prefix_ignored", message: "Index prefix lengths were ignored.", table });
           }
-          const rawName = indexMatch[1] ?? "";
-          const indexName = IDENTIFIER.test(rawName) ? rawName : normalizeIdentifier(`${table}_${parsed.columns.join("_")}_idx`, "idx");
-          indexes.push(`CREATE INDEX ${quoteIdent(indexName)} ON ${quoteIdent("public")}.${quoteIdent(table)} (${parsed.columns.map(quoteIdent).join(", ")});`);
+          const allocated = allocateIndexName(table, optName.name ?? "", parsed.columns);
+          if (allocated.renamed) {
+            addIssue(issues, {
+              severity: "warning",
+              code: "mysql_index_renamed",
+              message: `Index '${optName.name}' collided in schema public and was renamed to '${allocated.name}'.`,
+              table,
+            });
+          }
+          indexes.push(`CREATE INDEX ${quoteIdent(allocated.name)} ON ${quoteIdent("public")}.${quoteIdent(table)} (${parsed.columns.map(quoteIdent).join(", ")});`);
           continue;
         }
-        if (/^CONSTRAINT\b/i.test(item) && /\bFOREIGN\s+KEY\b/i.test(item)) {
-          let converted = item.replace(/`([A-Za-z_][A-Za-z0-9_]*)`/g, (_match, name: string) => quoteIdent(name));
-          if (/`/.test(converted)) {
-            addIssue(issues, { severity: "error", code: "invalid_constraint", message: "Foreign key constraint contains an unsupported identifier.", table });
+        const fkKeyword = /^FOREIGN\s+KEY\b/i.exec(rest);
+        if (fkKeyword) {
+          const optFkName = parseOptionalIndexName(rest, fkKeyword[0].length);
+          let fkCursor = optFkName.end;
+          while (fkCursor < rest.length && /\s/.test(rest[fkCursor] ?? "")) fkCursor += 1;
+          const localParens = extractBalancedParens(rest, fkCursor);
+          const localCols = localParens ? parseMysqlColumnList(localParens.content) : null;
+          if (!localParens || !localCols) {
+            addIssue(issues, { severity: "error", code: "invalid_constraint", message: "Foreign key local columns could not be parsed.", table });
             continue;
           }
-          converted = converted.replace(/^CONSTRAINT\s+([A-Za-z_][A-Za-z0-9_]*)\s+/i, (_m, name: string) => `CONSTRAINT ${quoteIdent(name)} `);
-          constraintDefs.push(converted);
-          addIssue(issues, {
-            severity: "warning",
-            code: "mysql_foreign_key_review",
-            message: "Foreign key references were converted syntactically; verify referenced table/schema names and delete actions.",
-            table,
-          });
+          const refMatch = /^\s*REFERENCES\s+/i.exec(rest.slice(localParens.end));
+          if (!refMatch) {
+            addIssue(issues, { severity: "error", code: "invalid_constraint", message: "Foreign key constraint is missing REFERENCES clause.", table });
+            continue;
+          }
+          const refStart = localParens.end + refMatch[0].length;
+          const refTableParsed = parseMysqlTableName(rest, refStart);
+          if (!refTableParsed.table || !IDENTIFIER.test(refTableParsed.table)) {
+            addIssue(issues, { severity: "error", code: "invalid_constraint", message: "Foreign key references an unsupported table name.", table });
+            continue;
+          }
+          if (refTableParsed.qualified) {
+            addIssue(issues, {
+              severity: "warning",
+              code: "mysql_database_prefix_stripped",
+              message: "MySQL database qualifier on a foreign key reference was dropped.",
+              table,
+            });
+          }
+          let refCursor = refTableParsed.end;
+          while (refCursor < rest.length && /\s/.test(rest[refCursor] ?? "")) refCursor += 1;
+          const refParens = extractBalancedParens(rest, refCursor);
+          const refCols = refParens ? parseMysqlColumnList(refParens.content) : null;
+          if (!refParens || !refCols) {
+            addIssue(issues, { severity: "error", code: "invalid_constraint", message: "Foreign key referenced columns could not be parsed.", table });
+            continue;
+          }
+          const actions = parseMysqlForeignKeyActions(rest.slice(refParens.end));
+          if (actions.hasUnexpected) {
+            addIssue(issues, {
+              severity: "warning",
+              code: "mysql_foreign_key_review",
+              message: "Foreign key trailing clauses were omitted; verify referenced table/schema names and delete/update actions.",
+              table,
+            });
+          } else {
+            addIssue(issues, {
+              severity: "warning",
+              code: "mysql_foreign_key_review",
+              message: "Foreign key references were converted syntactically; verify referenced table/schema names and delete actions.",
+              table,
+            });
+          }
+          const prefix = constraintName ? `CONSTRAINT ${quoteIdent(constraintName)} ` : "";
+          constraintDefs.push(
+            `${prefix}FOREIGN KEY (${localCols.columns.map(quoteIdent).join(", ")}) REFERENCES ${quoteIdent(refTableParsed.table)} (${refCols.columns.map(quoteIdent).join(", ")})${actions.sql}`,
+          );
           continue;
         }
         addIssue(issues, { severity: "warning", code: "mysql_constraint_skipped", message: "Unsupported table constraint/index was skipped.", table });
         continue;
       }
-      const columnMatch = /^(`(?:[^`]|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z]+)\s*(?:\(([^)]*)\))?([\s\S]*)$/.exec(item);
-      if (!columnMatch?.[1] || !columnMatch[2]) {
+      const nameParsed = parseIdentifierAt(item, 0);
+      if (!nameParsed) {
         addIssue(issues, { severity: "error", code: "invalid_column_definition", message: "MySQL column definition could not be parsed.", table });
         continue;
       }
-      const nameParsed = parseIdentifierAt(columnMatch[1], 0);
-      const columnName = nameParsed?.name ?? "";
+      const columnName = nameParsed.name;
       if (!IDENTIFIER.test(columnName)) {
         addIssue(issues, {
           severity: "error",
@@ -1151,9 +1406,28 @@ function planMysqlImport(
         addIssue(issues, { severity: "error", code: "duplicate_column", message: "MySQL table defines the same column more than once.", table, column: columnName });
         continue;
       }
-      const mappedType = mapMysqlType(columnMatch[2], columnMatch[3], issues, table, columnName);
+      const afterName = item.slice(nameParsed.end).trimStart();
+      const typeMatch = /^(double\s+precision|character\s+varying|national\s+varchar|national\s+char|long\s+varchar|[A-Za-z][A-Za-z0-9_]*)/i.exec(afterName);
+      if (!typeMatch?.[1]) {
+        addIssue(issues, { severity: "error", code: "invalid_column_definition", message: "MySQL column definition could not be parsed.", table, column: columnName });
+        continue;
+      }
+      const rawType = typeMatch[1].replace(/\s+/g, " ");
+      let attrStart = typeMatch[0].length;
+      while (attrStart < afterName.length && /\s/.test(afterName[attrStart] ?? "")) attrStart += 1;
+      let rawArgs: string | undefined;
+      if (afterName[attrStart] === "(") {
+        const typeParens = extractBalancedParens(afterName, attrStart);
+        if (!typeParens) {
+          addIssue(issues, { severity: "error", code: "invalid_column_definition", message: "MySQL column type has unbalanced parentheses.", table, column: columnName });
+          continue;
+        }
+        rawArgs = typeParens.content;
+        attrStart = typeParens.end;
+      }
+      const mappedType = mapMysqlType(rawType, rawArgs, issues, table, columnName);
       if (!mappedType) continue;
-      let attrs = columnMatch[4] ?? "";
+      let attrs = afterName.slice(attrStart);
       attrs = attrs.replace(/COMMENT\s+'(?:\\.|''|[^'])*'/gi, " ");
       attrs = attrs.replace(/\b(?:CHARACTER\s+SET|CHARSET)\s+[A-Za-z0-9_]+/gi, " ");
       attrs = attrs.replace(/\bCOLLATE\s+[A-Za-z0-9_]+/gi, " ");
@@ -1187,7 +1461,7 @@ function planMysqlImport(
         attrs = attrs.replace(/\bNULL\b/gi, " ");
       }
       let defaultSql: string | undefined;
-      const defaultMatch = /\bDEFAULT\s+('(?:\\.|''|[^'])*'|"(?:\\.|""|[^"])*"|[A-Za-z0-9_+\-.()]+)/i.exec(attrs);
+      const defaultMatch = /\bDEFAULT\s+([bB]'[01]+'|[xX]'[0-9A-Fa-f]+'|'(?:\\.|''|[^'])*'|"(?:\\.|""|[^"])*"|[A-Za-z0-9_+\-.()]+)/i.exec(attrs);
       if (defaultMatch?.[1]) {
         defaultSql = convertMysqlDefault(defaultMatch[1], mappedType, issues, table, columnName);
         attrs = attrs.replace(defaultMatch[0], " ");
@@ -1204,7 +1478,7 @@ function planMysqlImport(
       columns.add(columnName);
       const parts = [quoteIdent(columnName), mappedType];
       if (notNull || inlinePrimary || autoIncrement) parts.push("NOT NULL");
-      if (defaultSql !== undefined) parts.push(`DEFAULT ${defaultSql}`);
+      if (!autoIncrement && defaultSql !== undefined) parts.push(`DEFAULT ${defaultSql}`);
       if (autoIncrement) parts.push("GENERATED BY DEFAULT AS IDENTITY");
       if (inlinePrimary) parts.push("PRIMARY KEY");
       if (inlineUnique) parts.push("UNIQUE");
@@ -1278,7 +1552,7 @@ function planSqlImport(
     message: "SQL input was copied verbatim into the migration plan; review it before applying.",
   });
   const base = basename(importFile).replace(/\.sql$/i, "");
-  const safeBase = /^[A-Za-z0-9_.-]+$/.test(base) && !base.includes("..") && base.length > 0
+  const safeBase = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(base) && !base.includes("..") && base.length > 0
     ? base
     : "imported_sql";
   const file = `${safeBase}.sql`;
