@@ -3,7 +3,7 @@
   "packages/edge-runtime": "0.56.0",
   "packages/query": "0.13.0",
   "packages/supacloud-js": "0.60.0",
-  "packages/cli": "0.169.1",
+  "packages/cli": "0.169.2",
   "packages/admin": "0.48.0",
   "packages/supacloud": "0.27.8",
   "packages/function-adapter": "0.13.0",
