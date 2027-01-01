@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.113.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.112.0...compiler-v0.113.0) (2027-01-01)
+
+
+### Features
+
+* **compiler,db,docs:** add Rust Oxc AST engine, .linq/.logdef mappers, SC4255 EXPLAIN gate, and competitor comparisons ([#3694](https://github.com/vibeunion/supacloud/issues/3694)) ([0a9ce77](https://github.com/vibeunion/supacloud/commit/0a9ce77f803d4f538821d86fc0a4288b4c9cdbbd))
+
 ## [0.112.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.111.1...compiler-v0.112.0) (2026-12-31)
 
 

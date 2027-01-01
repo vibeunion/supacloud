@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.167.0](https://github.com/vibeunion/supacloud/compare/cli-v0.166.1...cli-v0.167.0) (2027-01-01)
+
+
+### Features
+
+* **compiler,db,docs:** add Rust Oxc AST engine, .linq/.logdef mappers, SC4255 EXPLAIN gate, and competitor comparisons ([#3694](https://github.com/vibeunion/supacloud/issues/3694)) ([0a9ce77](https://github.com/vibeunion/supacloud/commit/0a9ce77f803d4f538821d86fc0a4288b4c9cdbbd))
+
 ## [0.166.1](https://github.com/vibeunion/supacloud/compare/cli-v0.166.0...cli-v0.166.1) (2026-12-31)
 
 
