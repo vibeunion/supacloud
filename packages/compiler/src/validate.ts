@@ -326,6 +326,7 @@ COMPILER_DIAGNOSTIC_CODES["aot-polymorphic-object-shape"] = { code: "SC4254", do
 COMPILER_DIAGNOSTIC_CODES["linq-missing-composite-index"] = { code: "SC4255", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4255` };
 COMPILER_DIAGNOSTIC_CODES["arch-syntax-pattern-violation"] = { code: "SC4256", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4256` };
 COMPILER_DIAGNOSTIC_CODES["cache-key-field-violation"] = { code: "SC4055", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4055` };
+COMPILER_DIAGNOSTIC_CODES["invalid-cache-profile"] = { code: "SC4056", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4056` };
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = { code: "SC6014", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014` };
 COMPILER_DIAGNOSTIC_CODES["contract-invalid-rule"] = { code: "SC6015", docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6015` };
 

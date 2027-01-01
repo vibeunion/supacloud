@@ -141,3 +141,7 @@ Metalama 是工业界成熟的 .NET 编译期 AOP 与架构验证标杆，SupaCl
 - **选择 Fastify**：工作在标准 Node.js LTS 生态中，需要极致轻量、成熟稳定的 HTTP 传输层与庞大的 `@fastify/*` 插件生态来构建 API 网关转发层或协议转换服务，且不需要框架接管领域层 DI、持久化命令状态机或数据库治理。
 - **选择 SupaCloud**：以 **PostgreSQL + Bun/TypeScript** 为核心底座构建中大型业务系统、SaaS 多租户平台、高合规政企内网/离线交付系统（Ed25519 签名包 / 单二进制 AOT），或推进高密度 **AI Vibecoding 工程化**——需要编译器在代码合入前替人和 AI 兜住模块边界、类型零逃逸、行级数据隔离、B-tree 复合索引覆盖与持久化事务一致性。
 - **选择 .NET 9/10 + Metalama**：团队主力技术栈为 C# / ASP.NET Core，依赖成熟的 .NET CLR 生态与重度面向对象的领域模型方法级插桩（如 WPF/MAUI `INotifyPropertyChanged` 属性重写或跨类 `[Introduce]` Mixin 注入），且无需与前端 TypeScript 全栈同构共享编译期契约。
+
+### Metalama / .NET Roslyn 生态 Wave-5 收官对齐补记
+
+截至 Wave-5 收官，SupaCloud 在严格维持零反射、零业务方法体改写、零 `eval` / `Proxy` 五项硬上限的前提下，已完整吸收 Metalama `2025.1`–`2027.0` 与 `.NET 9 / 10.2` Roslyn 生态的全部非侵入式工程能力：包括 `CachingProfile` 命名缓存契约与分布式防击穿锁超时治理（`SC4056`）、`.logdef` 强类型指标 AOT 生成器与高基数/PII 维度门禁（`4264` / `SC6025`）、OASIS `SARIF 2.1.0` CI 代码扫描导出（`--sarif`）、零脚本自包含静态 HTML 织入双栏对比报告（`aspects --html`），以及自操作死分支与动态正则 ReDoS 安全门禁（`SC6026` / `SC6027`，总计 **256** 项结构化编译诊断）。

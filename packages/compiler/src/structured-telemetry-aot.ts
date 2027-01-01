@@ -25,6 +25,27 @@ import {
   type RustLinqTableAccessPathDto,
 } from "./rust-ast-engine";
 import { hashSqlQuery, normalizeSqlForPrepareHash } from "./sql-prepare-verify";
+import {
+  emitStructuredMetricsJsFallback,
+  isHighCardinalityMetricTagKey,
+  type StructuredMetricEnumLiteral,
+  type StructuredMetricInstrumentSpec,
+  type StructuredMetricSample,
+  type StructuredMetricSink,
+  type StructuredMetricTagDetailSpec,
+  type StructuredMetricTagEntry,
+  type TelemetryMetricKind,
+} from "./structured-metrics-aot";
+export {
+  isHighCardinalityMetricTagKey,
+  type StructuredMetricEnumLiteral,
+  type StructuredMetricInstrumentSpec,
+  type StructuredMetricSample,
+  type StructuredMetricSink,
+  type StructuredMetricTagDetailSpec,
+  type StructuredMetricTagEntry,
+  type TelemetryMetricKind,
+};
 
 export type TelemetryLogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
 
@@ -69,7 +90,8 @@ export interface StructuredLogEventSpec {
 
 export interface StructuredLogManifest {
   readonly namespace?: string;
-  readonly events: readonly StructuredLogEventSpec[];
+  readonly events?: readonly StructuredLogEventSpec[];
+  readonly metrics?: readonly StructuredMetricInstrumentSpec[];
 }
 
 export interface StructuredTelemetryRecord<TFields> {
@@ -413,8 +435,12 @@ export function compileStructuredTelemetryModule(
   let manifest: StructuredLogManifest;
   try {
     manifest = (typeof input === "string" ? JSON.parse(rawSource) : input) as StructuredLogManifest;
-    if (!manifest || typeof manifest !== "object" || !Array.isArray(manifest.events)) {
-      throw new Error("Expected JSON object with an \"events\" array.");
+    if (
+      !manifest
+      || typeof manifest !== "object"
+      || (!Array.isArray(manifest.events) && !Array.isArray(manifest.metrics))
+    ) {
+      throw new Error('Expected JSON object with an "events" and/or "metrics" array.');
     }
   } catch (err) {
     diagnostics.push(
@@ -474,7 +500,7 @@ export function compileStructuredTelemetryModule(
   };
   const verbatimPairs: Array<{ vStart: number; oStart: number; len: number }> = [];
 
-  for (const ev of manifest.events) {
+  for (const ev of manifest.events ?? []) {
     if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(ev.name)) {
       diagnostics.push(makeDiag(rawSource, 0, 16, 4261, `Invalid telemetry event identifier "${ev.name}".`, positionEncoding));
       continue;
@@ -637,6 +663,18 @@ export function compileStructuredTelemetryModule(
       `}`,
     );
   }
+
+  emitStructuredMetricsJsFallback({
+    rawSource,
+    ns,
+    metrics: manifest.metrics ?? [],
+    seenNames,
+    positionEncoding,
+    appendTs,
+    jsLines,
+    verbatimPairs,
+    diagnostics,
+  });
 
   const virtualTypeScript = `${tsLines.join("\n")}\n`;
   const runtimeJavaScript = `${jsLines.join("\n")}\n`;

@@ -224,6 +224,16 @@
       "signature": "export interface BoundaryAdviceOptions<TResult = unknown> extends Omit<StaticAspectMeta, \"effectKind\"> {\n    readonly before?: (context: AspectContext) => void | Promise<void>;\n    readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;\n    readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;\n    readonly finally?: (context: AspectContext) => void | Promise<void>;\n}"
     },
     {
+      "name": "CACHE_LOCK_MANAGER",
+      "kind": "value",
+      "signature": "export declare const CACHE_LOCK_MANAGER: any;"
+    },
+    {
+      "name": "CACHE_LOCK_MANAGER_PORT",
+      "kind": "value",
+      "signature": "export declare const CACHE_LOCK_MANAGER_PORT: InjectionToken<CacheLockManager>;"
+    },
+    {
       "name": "cacheInvalidationAspect",
       "kind": "value",
       "signature": "export declare const cacheInvalidationAspect: InjectableAspectFactory<CacheInvalidationStaticAspectConfig, readonly [typeof READ_CACHE_STORE_PORT]>;"
@@ -232,6 +242,41 @@
       "name": "CacheInvalidationStaticAspectConfig",
       "kind": "type",
       "signature": "export interface CacheInvalidationStaticAspectConfig {\n    readonly tags?: readonly string[];\n    readonly prefixes?: readonly string[];\n    readonly useTargetInvalidateTags?: boolean;\n}"
+    },
+    {
+      "name": "CacheLockHandle",
+      "kind": "type",
+      "signature": "export interface CacheLockHandle {\n    release(): void | Promise<void>;\n}"
+    },
+    {
+      "name": "CacheLockManager",
+      "kind": "type",
+      "signature": "export interface CacheLockManager {\n    tryAcquire(key: string, timeoutMs: number): Promise<CacheLockHandle | null>;\n}"
+    },
+    {
+      "name": "CacheLockTimeoutStrategy",
+      "kind": "type",
+      "signature": "export type CacheLockTimeoutStrategy = \"throw\" | \"bypass\" | \"serve-stale\";"
+    },
+    {
+      "name": "CACHING_PROFILES",
+      "kind": "value",
+      "signature": "export declare const CACHING_PROFILES: any;"
+    },
+    {
+      "name": "CACHING_PROFILES_PORT",
+      "kind": "value",
+      "signature": "export declare const CACHING_PROFILES_PORT: InjectionToken<CachingProfileRegistry>;"
+    },
+    {
+      "name": "CachingProfileRegistry",
+      "kind": "type",
+      "signature": "export interface CachingProfileRegistry {\n    readonly profiles: Readonly<Record<string, Readonly<CachingProfileSpec>>>;\n    get(name: string): Readonly<CachingProfileSpec> | undefined;\n    has(name: string): boolean;\n}"
+    },
+    {
+      "name": "CachingProfileSpec",
+      "kind": "type",
+      "signature": "export interface CachingProfileSpec {\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryByMode;\n    readonly allowSharedPublicCache?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutStrategy;\n}"
     },
     {
       "name": "CAN_DEACTIVATE_METADATA",
@@ -454,6 +499,11 @@
       "signature": "export declare function createBearerAuthInterceptor(tokenOrGetter: string | (() => string | Promise<string>)): HttpInterceptorFn;"
     },
     {
+      "name": "createCachingProfileRegistry",
+      "kind": "value",
+      "signature": "export declare function createCachingProfileRegistry(profiles: Readonly<Record<string, CachingProfileSpec>>): CachingProfileRegistry;"
+    },
+    {
       "name": "createCommandAuthzAuthorizer",
       "kind": "value",
       "signature": "export declare function createCommandAuthzAuthorizer<TInvocation extends CommandRuntimeInvocation<CommandRuntimeDescriptor> = CommandRuntimeInvocation>(port: AuthzExplainPort, options: CommandAuthzAuthorizerOptions): CommandRuntimeAuthorizer<TInvocation>;"
@@ -472,6 +522,11 @@
       "name": "createHeaderInterceptor",
       "kind": "value",
       "signature": "export declare function createHeaderInterceptor(headers: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)): HttpInterceptorFn;"
+    },
+    {
+      "name": "createInMemoryCacheLockManager",
+      "kind": "value",
+      "signature": "export declare function createInMemoryCacheLockManager(): CacheLockManager;"
     },
     {
       "name": "createRebacGuardAspect",
@@ -1729,6 +1784,11 @@
       "signature": "export declare const Post: any;"
     },
     {
+      "name": "profileReadCacheAspect",
+      "kind": "value",
+      "signature": "export declare const profileReadCacheAspect: InjectableAspectFactory<ReadCacheStaticAspectConfig | void, readonly [\n    typeof READ_CACHE_STORE_PORT,\n    {\n        readonly token: typeof CACHING_PROFILES;\n        readonly optional: true;\n    },\n    {\n        readonly token: typeof CACHE_LOCK_MANAGER;\n        readonly optional: true;\n    }\n]>;"
+    },
+    {
       "name": "provideAppInitializer",
       "kind": "value",
       "signature": "export declare function provideAppInitializer(initializerFn: () => void | Promise<void>): EnvironmentProviders;"
@@ -1846,7 +1906,7 @@
     {
       "name": "ReadCacheStaticAspectConfig",
       "kind": "type",
-      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly ttlSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n}"
+      "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly profile?: string;\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutStrategy;\n}"
     },
     {
       "name": "ReadCacheStoreErrorStrategy",

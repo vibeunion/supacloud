@@ -292,6 +292,12 @@ export class OrdersController {
   @Get("/", { query: OrderQuery, aspects: [readCacheAspect({ keyFields: ["query.unknownField", "query.apiSecret"] })] })
   list() { return []; }
 }`,
+  SC4056: `// supacloud.config.ts: cacheGovernance: { profiles: { catalog: { ttlSeconds: 300, varyBy: "tenant" } } }
+@Controller("/orders")
+export class OrdersController {
+  @Get("/", { aspects: [profileReadCacheAspect({ profile: "undeclaredProfile" })] })
+  list() { return []; }
+}`,
   SC4256: `defineSupacloudConfig({
   architectureRules: [
     {
@@ -495,6 +501,24 @@ export class TokensController {
   @Get("/nonce")
   issueNonce() {
     return { nonce: Math.random().toString(36).slice(2, 10) };
+  }
+}`,
+  SC6025: `export const badMetricsAspect = injectableMetricsAspect({
+  extractDimensions: (ctx) => ({ userId: String((ctx.input as { userId?: string }).userId ?? "") }),
+});`,
+  SC6026: `@Injectable()
+export class PriceCalculator {
+  normalize(amount: number) {
+    if (amount !== amount) return 0;
+    return amount;
+  }
+}`,
+  SC6027: `@Controller("/catalog")
+export class CatalogController {
+  @Get("/search")
+  search(q: string) {
+    const re = new RegExp(q, "i");
+    return re.test("item");
   }
 }`,
   SC4031: `@Controller("/orders")
@@ -1320,6 +1344,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4053") return "Remove or skip one of the mutually exclusive aspects declared in conflictsWith (or apply the remove_explicit_aspect / remove_fabric_weave_rule / remove_aspect_policy quickfix), or narrow the conflicting policy/fabric selector.";
   if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
   if (entry.code === "SC4055") return "Reference only declared route params/query/headers schema paths in readCacheAspect keyFields, exclude credential/token fields and [NotCacheKey] ({ \"x-cache-key\": false }) properties from cache keys, and never include ZModel @pii fields in varyBy: \"public\" shared cache keys.";
+  if (entry.code === "SC4056") return "Reference a valid CachingProfile declared in cacheGovernance.profiles with positive ttlSeconds/slidingExpirationSeconds, non-negative acquireLockTimeoutMs, valid onLockTimeout (\"throw\" | \"bypass\" | \"serve-stale\"), and tenant/principal isolation on non-public routes.";
   if (entry.code === "SC4256") return "Refactor the matched AST expression to satisfy the configured Oxc syntax-pattern architecture/fabric rule (or apply the replace_syntax_pattern quickfix when replaceWith is declared).";
   if (entry.code === "SC4257") return "Consume the target module through its public non-@Internal facade or port, or explicitly authorize the consumer module/tag in @Internal({ allowModules, allowTags }).";
   if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
@@ -1385,6 +1410,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC6022") return "Mask or redact ZModel @pii / @deny fields and credential keys before passing them to structured loggers (via generated pii.ts redactors, .logdef logProperties compile-time flattening, or the redact_log_pii_field quickfix).";
   if (entry.code === "SC6023") return "Do not swallow exceptions in empty catch blocks or discard original error provenance when re-wrapping errors; propagate cancellation errors and pass { cause: err } (or apply the preserve_error_cause quickfix).";
   if (entry.code === "SC6024") return "Replace Math.random() inside governed @Controller, @Command, @Job, @Injectable, and static Aspect paths with WebCrypto CSPRNG crypto.randomUUID() or crypto.getRandomValues(...) (or apply the replace_insecure_random quickfix).";
+  if (entry.code === "SC6025") return "Remove unbounded identifier keys (userId, tenantId, requestId, traceId, orderId) and ZModel @pii/@deny fields from metric dimensions/tags; keep metric tags strictly to bounded low-cardinality enums.";
+  if (entry.code === "SC6026") return "Fix redundant self-assignments (x = x), replace self-comparisons (x !== x) with explicit Number.isNaN(x) or the intended peer operand, and remove duplicate if / else if branch conditions.";
+  if (entry.code === "SC6027") return "Replace dynamic new RegExp(runtimeInput) inside governed boundaries with a compile-time static regex literal (/.../), exact string matching (.includes / .startsWith), or declarative ContractFieldRule patterns.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

@@ -14,6 +14,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { renderAspectHtmlReport } from "./aspect-html-report";
 import {
   runAspectTestScenario,
   type AspectTestScenarioResult,
@@ -56,6 +57,10 @@ export interface DeclarativeAspectTestInput {
   readonly snapshotPath?: string;
   /** Optional explicit `.aspect-test.fixed.ts` golden file path override. */
   readonly fixedPath?: string;
+  /** Optional static HTML5 woven pipeline & side-by-side diff output path (`Metalama.Extensions.HtmlWriter`). */
+  readonly htmlReportPath?: string;
+  /** Render an in-memory static HTML5 report onto `result.htmlReport` even when `htmlReportPath` is omitted. */
+  readonly renderHtmlReport?: boolean;
   /** Write/update `.aspect-test.snap` and `.aspect-test.fixed.ts` golden files on disk (`false` by default). */
   readonly updateSnapshots?: boolean;
   /** Execute preview-ready `DiagnosticFix` repairs and capture `fixedFiles` (`true` by default). */
@@ -83,6 +88,8 @@ export interface DeclarativeAspectTestResult {
   readonly fixedMatches: boolean;
   readonly fixedUpdated: boolean;
   readonly expectedFixedBundle?: string;
+  readonly htmlReportPath?: string;
+  readonly htmlReport?: string;
   readonly failureReasons: readonly string[];
 }
 
@@ -524,6 +531,19 @@ export async function runDeclarativeAspectTest(
     }
   }
 
+  let htmlReport: string | undefined;
+  const resolvedHtmlPath = input.htmlReportPath ? resolve(input.htmlReportPath) : undefined;
+  if (resolvedHtmlPath || input.renderHtmlReport === true) {
+    htmlReport = renderAspectHtmlReport(scenario.graph, {
+      ...(parsed.targetFilter !== undefined ? { target: parsed.targetFilter } : {}),
+      ...(mergedConfig.contracts ? { contracts: mergedConfig.contracts } : {}),
+    });
+    if (resolvedHtmlPath) {
+      await mkdir(dirname(resolvedHtmlPath), { recursive: true });
+      await writeFile(resolvedHtmlPath, htmlReport, "utf8");
+    }
+  }
+
   return {
     passed: failureReasons.length === 0,
     ...(absFixturePath ? { fixturePath: absFixturePath } : {}),
@@ -543,6 +563,8 @@ export async function runDeclarativeAspectTest(
     fixedMatches,
     fixedUpdated,
     ...(expectedFixedBundle !== undefined ? { expectedFixedBundle } : {}),
+    ...(resolvedHtmlPath ? { htmlReportPath: resolvedHtmlPath } : {}),
+    ...(htmlReport !== undefined ? { htmlReport } : {}),
     failureReasons,
   };
 }

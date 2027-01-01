@@ -175,7 +175,7 @@ export function parseZModelDataTaxonomy(zmodelSource: string): ZModelDataTaxonom
   return { globalFields, fieldsByModel };
 }
 
-function loadProjectZModelTaxonomy(rootDir: string): ZModelDataTaxonomy {
+export function loadProjectZModelTaxonomy(rootDir: string): ZModelDataTaxonomy {
   const candidates = [
     resolve(rootDir, "schema.zmodel"),
     resolve(rootDir, "zenstack", "schema.zmodel"),

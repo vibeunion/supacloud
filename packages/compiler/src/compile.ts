@@ -17,6 +17,7 @@ import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
+import { applyCompileTimeCacheProfiles } from "./infra-governance";
 import { ensureCompilerEnvCache } from "./incremental";
 import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
@@ -534,7 +535,8 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
     compileOptions: options,
   }));
-  const rendered = renderApplication(graph, {
+  const emitGraph = applyCompileTimeCacheProfiles(graph, options.cacheGovernance?.profiles);
+  const rendered = renderApplication(emitGraph, {
     ...options,
     ...(effectiveContracts.length > 0 ? { contracts: effectiveContracts } : {}),
     ...(stageCache === undefined ? {} : { stageCache }),

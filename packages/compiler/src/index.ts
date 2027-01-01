@@ -1146,3 +1146,42 @@ export {
   type SyntaxPatternArchitectureRule,
   type SyntaxPatternRuleConfig,
 } from "./syntax-pattern-governance";
+export {
+  applyCompileTimeCacheProfiles,
+  validateCacheGovernanceConfig,
+  type CacheLockTimeoutMode,
+  type CacheProfileContractSpec,
+} from "./infra-governance";
+export {
+  isHighCardinalityMetricTagKey,
+  type StructuredMetricEnumLiteral,
+  type StructuredMetricInstrumentSpec,
+  type StructuredMetricSample,
+  type StructuredMetricSink,
+  type StructuredMetricTagDetailSpec,
+  type StructuredMetricTagEntry,
+  type TelemetryMetricKind,
+} from "./structured-metrics-aot";
+export {
+  createSarifReport,
+  createSarifReportWithFixes,
+  serializeSarifReport,
+  type CreateSarifReportOptions,
+  type SarifArtifactChange,
+  type SarifArtifactLocation,
+  type SarifFix,
+  type SarifLevel,
+  type SarifLocation,
+  type SarifLog,
+  type SarifMessage,
+  type SarifPhysicalLocation,
+  type SarifRegion,
+  type SarifReplacement,
+  type SarifResult,
+  type SarifRuleDescriptor,
+  type SarifRun,
+} from "./sarif-report";
+export {
+  renderAspectHtmlReport,
+  type RenderAspectHtmlReportOptions,
+} from "./aspect-html-report";

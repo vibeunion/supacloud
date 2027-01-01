@@ -289,6 +289,11 @@
       "signature": "export declare function applyAotCompatSourceTransforms(filePath: string, sourceText: string): {\n    readonly code: string;\n    readonly appliedRuleIds: readonly string[];\n};"
     },
     {
+      "name": "applyCompileTimeCacheProfiles",
+      "kind": "value",
+      "signature": "export declare function applyCompileTimeCacheProfiles(graph: ApplicationGraph, profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined): ApplicationGraph;"
+    },
+    {
       "name": "applyContractRuleAtRelativePath",
       "kind": "value",
       "signature": "export declare function applyContractRuleAtRelativePath(rootObjectSchema: Readonly<Record<string, unknown>>, relativePath: string, rule: ContractFieldRuleSpec): Record<string, unknown>;"
@@ -776,7 +781,17 @@
     {
       "name": "CacheGovernanceOptions",
       "kind": "type",
-      "signature": "export interface CacheGovernanceOptions {\n    readonly requireTagClosure?: boolean;\n    readonly allowedTags?: readonly string[];\n}"
+      "signature": "export interface CacheGovernanceOptions {\n    readonly requireTagClosure?: boolean;\n    readonly allowedTags?: readonly string[];\n    readonly profiles?: Readonly<Record<string, CacheProfileContractSpec>>;\n}"
+    },
+    {
+      "name": "CacheLockTimeoutMode",
+      "kind": "type",
+      "signature": "export type CacheLockTimeoutMode = \"throw\" | \"bypass\" | \"serve-stale\";"
+    },
+    {
+      "name": "CacheProfileContractSpec",
+      "kind": "type",
+      "signature": "export interface CacheProfileContractSpec {\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: \"tenant\" | \"principal\" | \"public\";\n    readonly allowSharedPublicCache?: boolean;\n    readonly tags?: readonly string[];\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: \"bypass\" | \"throw\";\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutMode;\n}"
     },
     {
       "name": "camelName",
@@ -1489,6 +1504,21 @@
       "signature": "export declare function createRoleSnapshotReport(roles: readonly {\n    role: string;\n    path: string;\n    source: string;\n}[]): GraphqlRoleSnapshotReport;"
     },
     {
+      "name": "createSarifReport",
+      "kind": "value",
+      "signature": "export declare function createSarifReport(diagnostics: readonly Diagnostic[], options?: CreateSarifReportOptions): SarifLog;"
+    },
+    {
+      "name": "CreateSarifReportOptions",
+      "kind": "type",
+      "signature": "export interface CreateSarifReportOptions {\n    readonly rootDir?: string;\n    readonly toolName?: string;\n    readonly toolVersion?: string;\n}"
+    },
+    {
+      "name": "createSarifReportWithFixes",
+      "kind": "value",
+      "signature": "export declare function createSarifReportWithFixes(diagnostics: readonly Diagnostic[], options?: CreateSarifReportOptions): Promise<SarifLog>;"
+    },
+    {
       "name": "createSemanticLens",
       "kind": "value",
       "signature": "export declare function createSemanticLens(graph: ApplicationGraph, subject?: string, options?: SemanticLensOptions): SemanticLens;"
@@ -1566,12 +1596,12 @@
     {
       "name": "DeclarativeAspectTestInput",
       "kind": "type",
-      "signature": "export interface DeclarativeAspectTestInput {\n    readonly fixturePath?: string;\n    readonly sourceText?: string;\n    readonly defaultFileName?: string;\n    readonly config?: SupaCloudConfig;\n    readonly snapshotPath?: string;\n    readonly fixedPath?: string;\n    readonly updateSnapshots?: boolean;\n    readonly applyFixes?: boolean;\n    readonly strictUnexpectedErrors?: boolean;\n}"
+      "signature": "export interface DeclarativeAspectTestInput {\n    readonly fixturePath?: string;\n    readonly sourceText?: string;\n    readonly defaultFileName?: string;\n    readonly config?: SupaCloudConfig;\n    readonly snapshotPath?: string;\n    readonly fixedPath?: string;\n    readonly htmlReportPath?: string;\n    readonly renderHtmlReport?: boolean;\n    readonly updateSnapshots?: boolean;\n    readonly applyFixes?: boolean;\n    readonly strictUnexpectedErrors?: boolean;\n}"
     },
     {
       "name": "DeclarativeAspectTestResult",
       "kind": "type",
-      "signature": "export interface DeclarativeAspectTestResult {\n    readonly passed: boolean;\n    readonly fixturePath?: string;\n    readonly parsed: ParsedDeclarativeAspectTest;\n    readonly scenario: AspectTestScenarioResult;\n    readonly matchedExpectations: readonly ExpectedInlineDiagnostic[];\n    readonly unmatchedExpectations: readonly ExpectedInlineDiagnostic[];\n    readonly unexpectedDiagnostics: readonly Diagnostic[];\n    readonly appliedFixCount: number;\n    readonly fixedFiles?: Readonly<Record<string, string>>;\n    readonly renderedFixedBundle?: string;\n    readonly snapshotPath?: string;\n    readonly snapshotMatches: boolean;\n    readonly snapshotUpdated: boolean;\n    readonly expectedSnapshot?: string;\n    readonly fixedPath?: string;\n    readonly fixedMatches: boolean;\n    readonly fixedUpdated: boolean;\n    readonly expectedFixedBundle?: string;\n    readonly failureReasons: readonly string[];\n}"
+      "signature": "export interface DeclarativeAspectTestResult {\n    readonly passed: boolean;\n    readonly fixturePath?: string;\n    readonly parsed: ParsedDeclarativeAspectTest;\n    readonly scenario: AspectTestScenarioResult;\n    readonly matchedExpectations: readonly ExpectedInlineDiagnostic[];\n    readonly unmatchedExpectations: readonly ExpectedInlineDiagnostic[];\n    readonly unexpectedDiagnostics: readonly Diagnostic[];\n    readonly appliedFixCount: number;\n    readonly fixedFiles?: Readonly<Record<string, string>>;\n    readonly renderedFixedBundle?: string;\n    readonly snapshotPath?: string;\n    readonly snapshotMatches: boolean;\n    readonly snapshotUpdated: boolean;\n    readonly expectedSnapshot?: string;\n    readonly fixedPath?: string;\n    readonly fixedMatches: boolean;\n    readonly fixedUpdated: boolean;\n    readonly expectedFixedBundle?: string;\n    readonly htmlReportPath?: string;\n    readonly htmlReport?: string;\n    readonly failureReasons: readonly string[];\n}"
     },
     {
       "name": "deepMergeJsonSchemaConstraints",
@@ -2854,6 +2884,11 @@
       "signature": "export declare function isHardAotRuntimeBlockerPackage(specifierOrPackageName: string): boolean;"
     },
     {
+      "name": "isHighCardinalityMetricTagKey",
+      "kind": "value",
+      "signature": "export declare function isHighCardinalityMetricTagKey(rawKey: string): boolean;"
+    },
+    {
       "name": "isPlaceholderEnvValue",
       "kind": "value",
       "signature": "export declare function isPlaceholderEnvValue(value: string): boolean;"
@@ -3769,6 +3804,16 @@
       "signature": "export declare function renderAspectDiffPreview(graph: ApplicationGraph, options?: {\n    readonly target?: string;\n}): AspectDiffReport;"
     },
     {
+      "name": "renderAspectHtmlReport",
+      "kind": "value",
+      "signature": "export declare function renderAspectHtmlReport(graph: ApplicationGraph, options?: RenderAspectHtmlReportOptions): string;"
+    },
+    {
+      "name": "RenderAspectHtmlReportOptions",
+      "kind": "type",
+      "signature": "export interface RenderAspectHtmlReportOptions {\n    readonly title?: string;\n    readonly target?: string;\n    readonly contracts?: readonly ContractValidatorSpec[];\n}"
+    },
+    {
       "name": "renderAspectIntrospectionJson",
       "kind": "value",
       "signature": "export declare function renderAspectIntrospectionJson(graph: ApplicationGraph, options?: {\n    readonly contracts?: readonly ContractValidatorSpec[];\n}): string;"
@@ -4154,6 +4199,71 @@
       "signature": "export declare function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): string;"
     },
     {
+      "name": "SarifArtifactChange",
+      "kind": "type",
+      "signature": "export interface SarifArtifactChange {\n    readonly artifactLocation: SarifArtifactLocation;\n    readonly replacements: readonly SarifReplacement[];\n}"
+    },
+    {
+      "name": "SarifArtifactLocation",
+      "kind": "type",
+      "signature": "export interface SarifArtifactLocation {\n    readonly uri: string;\n    readonly uriBaseId?: string;\n}"
+    },
+    {
+      "name": "SarifFix",
+      "kind": "type",
+      "signature": "export interface SarifFix {\n    readonly description: SarifMessage;\n    readonly artifactChanges: readonly SarifArtifactChange[];\n}"
+    },
+    {
+      "name": "SarifLevel",
+      "kind": "type",
+      "signature": "export type SarifLevel = \"error\" | \"warning\" | \"note\";"
+    },
+    {
+      "name": "SarifLocation",
+      "kind": "type",
+      "signature": "export interface SarifLocation {\n    readonly physicalLocation: SarifPhysicalLocation;\n}"
+    },
+    {
+      "name": "SarifLog",
+      "kind": "type",
+      "signature": "export interface SarifLog {\n    readonly version: \"2.1.0\";\n    readonly runs: readonly [SarifRun];\n}"
+    },
+    {
+      "name": "SarifMessage",
+      "kind": "type",
+      "signature": "export interface SarifMessage {\n    readonly text: string;\n}"
+    },
+    {
+      "name": "SarifPhysicalLocation",
+      "kind": "type",
+      "signature": "export interface SarifPhysicalLocation {\n    readonly artifactLocation: SarifArtifactLocation;\n    readonly region?: SarifRegion;\n}"
+    },
+    {
+      "name": "SarifRegion",
+      "kind": "type",
+      "signature": "export interface SarifRegion {\n    readonly startLine: number;\n    readonly startColumn?: number;\n    readonly endLine?: number;\n    readonly endColumn?: number;\n}"
+    },
+    {
+      "name": "SarifReplacement",
+      "kind": "type",
+      "signature": "export interface SarifReplacement {\n    readonly deletedRegion: SarifRegion;\n    readonly insertedContent: {\n        readonly text: string;\n    };\n}"
+    },
+    {
+      "name": "SarifResult",
+      "kind": "type",
+      "signature": "export interface SarifResult {\n    readonly ruleId: string;\n    readonly ruleIndex: number;\n    readonly level: SarifLevel;\n    readonly message: SarifMessage;\n    readonly locations?: readonly SarifLocation[];\n    readonly fixes?: readonly SarifFix[];\n    readonly properties?: Readonly<Record<string, string>>;\n}"
+    },
+    {
+      "name": "SarifRuleDescriptor",
+      "kind": "type",
+      "signature": "export interface SarifRuleDescriptor {\n    readonly id: string;\n    readonly name: string;\n    readonly shortDescription: SarifMessage;\n    readonly helpUri?: string;\n    readonly defaultConfiguration: {\n        readonly level: SarifLevel;\n    };\n    readonly properties?: {\n        readonly category: string;\n        readonly tags: readonly string[];\n    };\n}"
+    },
+    {
+      "name": "SarifRun",
+      "kind": "type",
+      "signature": "export interface SarifRun {\n    readonly tool: {\n        readonly driver: {\n            readonly name: string;\n            readonly semanticVersion: string;\n            readonly informationUri: string;\n            readonly rules: readonly SarifRuleDescriptor[];\n        };\n    };\n    readonly results: readonly SarifResult[];\n}"
+    },
+    {
       "name": "ScalarFieldTrustDescriptor",
       "kind": "type",
       "signature": "export interface ScalarFieldTrustDescriptor {\n    readonly kind: \"catalog-scalar\";\n    readonly model: string;\n    readonly field: string;\n    readonly dateEncoding?: \"date-time\" | \"date\";\n    readonly elideFormat?: \"uuid\" | \"date\" | \"date-time\";\n    readonly elideMinLength?: boolean;\n    readonly elideMaxLength?: boolean;\n    readonly guaranteedJsonSafeAscii?: boolean;\n    readonly elideEnumCheck?: boolean;\n    readonly elideMinBound?: boolean;\n    readonly elideMaxBound?: boolean;\n}"
@@ -4317,6 +4427,11 @@
       "name": "serializeOpenApiJson",
       "kind": "value",
       "signature": "export declare function serializeOpenApiJson(document: unknown, space?: number): string;"
+    },
+    {
+      "name": "serializeSarifReport",
+      "kind": "value",
+      "signature": "export declare function serializeSarifReport(log: SarifLog): string;"
     },
     {
       "name": "shrinkJsonCounterexample",
@@ -4576,7 +4691,7 @@
     {
       "name": "StructuredLogManifest",
       "kind": "type",
-      "signature": "export interface StructuredLogManifest {\n    readonly namespace?: string;\n    readonly events: readonly StructuredLogEventSpec[];\n}"
+      "signature": "export interface StructuredLogManifest {\n    readonly namespace?: string;\n    readonly events?: readonly StructuredLogEventSpec[];\n    readonly metrics?: readonly StructuredMetricInstrumentSpec[];\n}"
     },
     {
       "name": "StructuredLogPropertiesSpec",
@@ -4587,6 +4702,36 @@
       "name": "StructuredLogPropertyFieldSpec",
       "kind": "type",
       "signature": "export interface StructuredLogPropertyFieldSpec {\n    readonly type?: StructuredLogFieldTypeHint;\n    readonly pii?: \"email\" | \"phone\" | \"secret\" | boolean;\n    readonly deny?: boolean;\n    readonly optional?: boolean;\n    readonly fields?: Readonly<Record<string, StructuredLogFieldTypeHint | StructuredLogPropertyFieldSpec>>;\n}"
+    },
+    {
+      "name": "StructuredMetricEnumLiteral",
+      "kind": "type",
+      "signature": "export type StructuredMetricEnumLiteral = string | number | boolean;"
+    },
+    {
+      "name": "StructuredMetricInstrumentSpec",
+      "kind": "type",
+      "signature": "export interface StructuredMetricInstrumentSpec {\n    readonly name: string;\n    readonly kind: TelemetryMetricKind;\n    readonly metricName?: string;\n    readonly unit?: string;\n    readonly description?: string;\n    readonly buckets?: readonly number[];\n    readonly tags?: Readonly<Record<string, StructuredMetricTagEntry>>;\n}"
+    },
+    {
+      "name": "StructuredMetricSample",
+      "kind": "type",
+      "signature": "export interface StructuredMetricSample<TTags> {\n    readonly namespace: string;\n    readonly name: string;\n    readonly metricName: string;\n    readonly kind: TelemetryMetricKind;\n    readonly value: number;\n    readonly unit?: string;\n    readonly description?: string;\n    readonly buckets?: readonly number[];\n    readonly tags: TTags;\n}"
+    },
+    {
+      "name": "StructuredMetricSink",
+      "kind": "type",
+      "signature": "export interface StructuredMetricSink {\n    isMetricEnabled?(metricName: string, kind: TelemetryMetricKind): boolean;\n    recordMetric<TTags>(sample: StructuredMetricSample<TTags>): void;\n}"
+    },
+    {
+      "name": "StructuredMetricTagDetailSpec",
+      "kind": "type",
+      "signature": "export interface StructuredMetricTagDetailSpec {\n    readonly type?: StructuredLogFieldTypeHint;\n    readonly enum?: readonly StructuredMetricEnumLiteral[];\n    readonly optional?: boolean;\n    readonly tagName?: string;\n    readonly allowUnboundedCardinality?: boolean;\n}"
+    },
+    {
+      "name": "StructuredMetricTagEntry",
+      "kind": "type",
+      "signature": "export type StructuredMetricTagEntry = StructuredLogFieldTypeHint | StructuredMetricTagDetailSpec;"
     },
     {
       "name": "StructuredTelemetryRecord",
@@ -4699,6 +4844,11 @@
       "signature": "export type TelemetryLogLevel = \"trace\" | \"debug\" | \"info\" | \"warn\" | \"error\" | \"fatal\";"
     },
     {
+      "name": "TelemetryMetricKind",
+      "kind": "type",
+      "signature": "export type TelemetryMetricKind = \"counter\" | \"upDownCounter\" | \"histogram\" | \"gauge\";"
+    },
+    {
       "name": "TokenDiffSummary",
       "kind": "type",
       "signature": "export interface TokenDiffSummary {\n    readonly formattingOnly: boolean;\n    readonly addedTokens: number;\n    readonly removedTokens: number;\n    readonly unchangedTokens: number;\n    readonly compactDiff: string;\n}"
@@ -4787,6 +4937,11 @@
       "name": "validateAgentOrchestrationScript",
       "kind": "value",
       "signature": "export declare function validateAgentOrchestrationScript(sourceText: string, manifest: ModelContextManifest): Promise<AgentScriptValidationResult>;"
+    },
+    {
+      "name": "validateCacheGovernanceConfig",
+      "kind": "value",
+      "signature": "export declare function validateCacheGovernanceConfig(raw: unknown): void;"
     },
     {
       "name": "validateContractsAgainstGraph",

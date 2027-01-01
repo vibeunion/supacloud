@@ -152,6 +152,7 @@ const READ_CACHE_NAMES = new Set([
   "readCacheAspect",
   "createReadCacheAspect",
   "injectableReadCacheAspect",
+  "profileReadCacheAspect",
   "requestMemoizeAspect",
   "createRequestMemoizeAspect",
 ]);

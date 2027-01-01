@@ -8,12 +8,22 @@ import { validateReadCacheKeyContracts } from "./cache-and-invariant-aot";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
 import { routeSchemaGraphKey } from "./route-schema-aot";
-import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode } from "./types";
-import { joinRoutePaths } from "./util";
+import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode, StaticAspectJsonValue } from "./types";
+import { findClosestMatch, joinRoutePaths } from "./util";
 
-const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect", "injectableReadCacheAspect", "requestMemoizeAspect", "createRequestMemoizeAspect"]);
+const READ_CACHE_ASPECT_NAMES = new Set([
+  "readCacheAspect",
+  "createReadCacheAspect",
+  "injectableReadCacheAspect",
+  "profileReadCacheAspect",
+  "requestMemoizeAspect",
+  "createRequestMemoizeAspect",
+]);
 const CACHE_INVALIDATION_ASPECT_NAMES = new Set(["cacheInvalidationAspect", "createCacheInvalidationAspect", "injectableCacheInvalidationAspect"]);
 const IMAGE_PRESET_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const CACHE_PROFILE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const VALID_CACHE_LOCK_TIMEOUT_MODES = new Set(["throw", "bypass", "serve-stale"]);
+const VALID_CACHE_VARY_BY = new Set(["tenant", "principal", "public"]);
 const BUCKET_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 const CACHE_TAG_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const MIME_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/(?:[a-z0-9!#$&^_.+-]+|\*)$/i;
@@ -45,11 +55,37 @@ export interface ImagePresetSpec {
 
 export type StorageBucketContractSpec = DeclarativeStorageBucketSpec;
 
+export type CacheLockTimeoutMode = "throw" | "bypass" | "serve-stale";
+
+/**
+ * Compile-time `CachingProfile` contract (`Metalama.Patterns.Caching.CachingProfile` alignment)
+ * verified by `SC4056` (`invalid-cache-profile`) and `SC4230` governance ratchet.
+ */
+export interface CacheProfileContractSpec {
+  readonly isEnabled?: boolean;
+  readonly ttlSeconds?: number;
+  readonly slidingExpirationSeconds?: number;
+  readonly staleWhileRevalidateSeconds?: number;
+  readonly staleIfError?: boolean;
+  readonly singleflight?: boolean;
+  readonly varyBy?: "tenant" | "principal" | "public";
+  readonly allowSharedPublicCache?: boolean;
+  readonly tags?: readonly string[];
+  readonly maxKeyLength?: number;
+  readonly schemaVersion?: string | number;
+  readonly freezeSnapshots?: boolean;
+  readonly onStoreError?: "bypass" | "throw";
+  readonly acquireLockTimeoutMs?: number;
+  readonly onLockTimeout?: CacheLockTimeoutMode;
+}
+
 export interface CacheGovernanceOptions {
   /** Require invalidated cache tags to resolve to a read tag, allowed tag, or catalog model/table tag (`SC4045`). */
   readonly requireTagClosure?: boolean;
   /** Additional known cache tag names/prefixes recognized by `requireTagClosure`. */
   readonly allowedTags?: readonly string[];
+  /** Named `CachingProfile` contracts verified by `SC4056` and statically merged into matching `profile` aspect options. */
+  readonly profiles?: Readonly<Record<string, CacheProfileContractSpec>>;
 }
 
 export interface QueueGovernanceOptions {
@@ -153,6 +189,28 @@ export function validateInfraOperationContracts(
   const resourceKindByName = new Map(
     (graph.resources ?? []).map((r) => [r.name, r.kind] as const),
   );
+  const declaredCacheProfiles = options?.cacheGovernance?.profiles;
+  const declaredProfileNames = declaredCacheProfiles ? Object.keys(declaredCacheProfiles) : [];
+  if (declaredCacheProfiles !== undefined) {
+    for (const [profileName, spec] of Object.entries(declaredCacheProfiles)) {
+      if (!CACHE_PROFILE_NAME_RE.test(profileName)) {
+        pushDiag(
+          diagnostics,
+          "invalid-cache-profile",
+          "SC4056",
+          `cacheGovernance.profiles declares invalid profile name ${JSON.stringify(profileName)}.`,
+          "Use 1-64 characters matching [A-Za-z_][A-Za-z0-9_.-]* (e.g. \"catalog\" or \"shortLived\").",
+          "supacloud.config.ts",
+        );
+      }
+      validateCacheProfileSpecFields(
+        `cacheGovernance.profiles[${JSON.stringify(profileName)}]`,
+        spec as unknown as Record<string, unknown>,
+        "supacloud.config.ts",
+        diagnostics,
+      );
+    }
+  }
 
   for (const mod of graph.modules) {
     const modAspects = mod.aspects ?? [];
@@ -206,8 +264,50 @@ export function validateInfraOperationContracts(
                 asp.file ?? ctrl.file,
               );
             }
+            if (cfg) {
+              validateCacheProfileSpecFields(
+                `${opLabel} (${asp.name})`,
+                cfg,
+                asp.file ?? ctrl.file,
+                diagnostics,
+                true,
+              );
+            }
+            const rawProfile = cfg?.["profile"];
+            let matchedProfile: CacheProfileContractSpec | undefined;
+            if (rawProfile !== undefined) {
+              if (typeof rawProfile !== "string" || !CACHE_PROFILE_NAME_RE.test(rawProfile.trim())) {
+                pushDiag(
+                  diagnostics,
+                  "invalid-cache-profile",
+                  "SC4056",
+                  `${opLabel} (${asp.name}) configures invalid cache profile identifier ${JSON.stringify(rawProfile)}.`,
+                  "Specify a non-empty profile identifier matching [A-Za-z_][A-Za-z0-9_.-]* declared in cacheGovernance.profiles.",
+                  asp.file ?? ctrl.file,
+                );
+              } else {
+                const trimmedProfile = rawProfile.trim();
+                if (declaredCacheProfiles !== undefined) {
+                  if (!Object.hasOwn(declaredCacheProfiles, trimmedProfile)) {
+                    const closest = findClosestMatch(trimmedProfile, declaredProfileNames);
+                    const hint = closest ? ` Did you mean "${closest}"?` : "";
+                    pushDiag(
+                      diagnostics,
+                      "invalid-cache-profile",
+                      "SC4056",
+                      `${opLabel} (${asp.name}) references undeclared cache profile "${trimmedProfile}".${hint}`,
+                      `Register "${trimmedProfile}" in cacheGovernance.profiles in supacloud.config.ts or fix the profile name.`,
+                      asp.file ?? ctrl.file,
+                    );
+                  } else {
+                    matchedProfile = declaredCacheProfiles[trimmedProfile];
+                  }
+                }
+              }
+            }
             const varyBy = cfg?.["varyBy"];
-            const allowShared = cfg?.["allowSharedPublicCache"] === true;
+            const allowShared =
+              cfg?.["allowSharedPublicCache"] === true || matchedProfile?.allowSharedPublicCache === true;
             if (effectiveAuth !== "public" && varyBy === "public" && !allowShared) {
               pushDiag(
                 diagnostics,
@@ -215,6 +315,20 @@ export function validateInfraOperationContracts(
                 "SC4044",
                 `${opLabel} (auth="${effectiveAuth}") sets read-cache varyBy: "public" without allowSharedPublicCache: true, risking cross-tenant cache poisoning.`,
                 `Use varyBy: "tenant" or "principal", or explicitly opt in with allowSharedPublicCache: true only for strictly non-sensitive shared payloads.`,
+                asp.file ?? ctrl.file,
+              );
+            } else if (
+              effectiveAuth !== "public"
+              && varyBy === undefined
+              && matchedProfile?.varyBy === "public"
+              && !allowShared
+            ) {
+              pushDiag(
+                diagnostics,
+                "invalid-cache-profile",
+                "SC4056",
+                `${opLabel} (auth="${effectiveAuth}") inherits varyBy: "public" from cache profile "${String(rawProfile)}" without allowSharedPublicCache: true.`,
+                `Override varyBy: "tenant" / "principal" on ${asp.name}, use a tenant-scoped profile, or explicitly set allowSharedPublicCache: true.`,
                 asp.file ?? ctrl.file,
               );
             }
@@ -612,6 +726,11 @@ export function validateInfraDeepGovernance(input: {
   });
   if (options?.cacheGovernance?.requireTagClosure === true || moduleEnablesTagClosure) {
     const readTags = new Set<string>(options?.cacheGovernance?.allowedTags ?? []);
+    for (const profileSpec of Object.values(options?.cacheGovernance?.profiles ?? {})) {
+      for (const t of profileSpec.tags ?? []) {
+        if (t.trim().length > 0) readTags.add(t);
+      }
+    }
     const catalogTableNames = new Set<string>();
     for (const model of catalog?.models ?? []) {
       if (model.ignored) continue;
@@ -1115,4 +1234,163 @@ export function renderImagePresetsModule(presets: readonly ImagePresetSpec[]): s
     "}",
     "",
   ].join("\n");
+}
+
+function validateCacheProfileSpecFields(
+  ownerLabel: string,
+  spec: Record<string, unknown>,
+  file: string,
+  diagnostics: Diagnostic[],
+  skipLegacyTtlAndSwr = false,
+): void {
+  if (!skipLegacyTtlAndSwr) {
+    const ttl = spec["ttlSeconds"];
+    if (ttl !== undefined && (typeof ttl !== "number" || !Number.isFinite(ttl) || ttl <= 0)) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid ttlSeconds (${String(ttl)}).`,
+        "Set ttlSeconds to a finite positive number (e.g. 60).",
+        file,
+      );
+    }
+    const swr = spec["staleWhileRevalidateSeconds"];
+    if (swr !== undefined && (typeof swr !== "number" || !Number.isFinite(swr) || swr < 0)) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid staleWhileRevalidateSeconds (${String(swr)}).`,
+        "Set staleWhileRevalidateSeconds to a non-negative finite number.",
+        file,
+      );
+    }
+    const varyBy = spec["varyBy"];
+    if (varyBy !== undefined && (typeof varyBy !== "string" || !VALID_CACHE_VARY_BY.has(varyBy))) {
+      pushDiag(
+        diagnostics,
+        "invalid-cache-profile",
+        "SC4056",
+        `${ownerLabel} declares invalid varyBy (${JSON.stringify(varyBy)}).`,
+        'Use varyBy: "tenant" | "principal" | "public".',
+        file,
+      );
+    }
+    for (const tag of readStaticTags(spec)) {
+      validateCacheTagToken(tag, ownerLabel, file, undefined, diagnostics);
+    }
+  }
+  const sliding = spec["slidingExpirationSeconds"];
+  if (sliding !== undefined && (typeof sliding !== "number" || !Number.isFinite(sliding) || sliding <= 0)) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid slidingExpirationSeconds (${String(sliding)}).`,
+      "Set slidingExpirationSeconds to a finite positive number (e.g. 30).",
+      file,
+    );
+  }
+  const lockTimeout = spec["acquireLockTimeoutMs"];
+  if (lockTimeout !== undefined && (typeof lockTimeout !== "number" || !Number.isFinite(lockTimeout) || lockTimeout < 0)) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid acquireLockTimeoutMs (${String(lockTimeout)}).`,
+      "Set acquireLockTimeoutMs to a non-negative finite millisecond budget.",
+      file,
+    );
+  }
+  const onLockTimeout = spec["onLockTimeout"];
+  if (
+    onLockTimeout !== undefined
+    && (typeof onLockTimeout !== "string" || !VALID_CACHE_LOCK_TIMEOUT_MODES.has(onLockTimeout))
+  ) {
+    pushDiag(
+      diagnostics,
+      "invalid-cache-profile",
+      "SC4056",
+      `${ownerLabel} declares invalid onLockTimeout (${JSON.stringify(onLockTimeout)}).`,
+      'Use onLockTimeout: "throw" | "bypass" | "serve-stale".',
+      file,
+    );
+  }
+}
+
+export function validateCacheGovernanceConfig(raw: unknown): void {
+  if (!isPlainRecord(raw)) {
+    throw new Error("cacheGovernance must be a plain object.");
+  }
+  const profiles = raw["profiles"];
+  if (profiles === undefined) return;
+  if (!isPlainRecord(profiles)) {
+    throw new Error("cacheGovernance.profiles must be a record mapping profile names to CacheProfileContractSpec.");
+  }
+  for (const [name, spec] of Object.entries(profiles)) {
+    if (!CACHE_PROFILE_NAME_RE.test(name)) {
+      throw new Error(`Invalid cacheGovernance.profiles key ${JSON.stringify(name)}.`);
+    }
+    if (!isPlainRecord(spec)) {
+      throw new Error(`cacheGovernance.profiles[${JSON.stringify(name)}] must be an object.`);
+    }
+  }
+}
+
+function mergeProfileIntoAspectRef(
+  asp: AspectRefNode,
+  profiles: Readonly<Record<string, CacheProfileContractSpec>>,
+): AspectRefNode {
+  if (!READ_CACHE_ASPECT_NAMES.has(asp.name)) return asp;
+  const cfg = readAspectConfigRecord(asp);
+  const rawProfile = cfg?.["profile"];
+  if (typeof rawProfile !== "string") return asp;
+  const profileName = rawProfile.trim();
+  if (!Object.hasOwn(profiles, profileName)) return asp;
+  const profileSpec = profiles[profileName];
+  if (!profileSpec) return asp;
+  const mergedRecord: Record<string, StaticAspectJsonValue> = {};
+  for (const [k, v] of Object.entries(profileSpec)) {
+    if (v !== undefined) {
+      mergedRecord[k] = Array.isArray(v) ? [...v] : (v as StaticAspectJsonValue);
+    }
+  }
+  for (const [k, v] of Object.entries(cfg ?? {})) {
+    if (v !== undefined) {
+      mergedRecord[k] = v as StaticAspectJsonValue;
+    }
+  }
+  const nextArgs: StaticAspectJsonValue[] = [mergedRecord, ...(asp.factoryArgs?.slice(1) ?? [])];
+  return {
+    ...asp,
+    factoryArgs: nextArgs,
+    expression: `${asp.name}(${JSON.stringify(mergedRecord)})`,
+  };
+}
+
+/**
+ * Statically folds `cacheGovernance.profiles[profile]` defaults under explicit
+ * `factoryArgs` before AOT codegen so `readCacheAspect({ profile })` and
+ * `profileReadCacheAspect({ profile })` emit resolved static configuration.
+ */
+export function applyCompileTimeCacheProfiles(
+  graph: ApplicationGraph,
+  profiles: Readonly<Record<string, CacheProfileContractSpec>> | undefined,
+): ApplicationGraph {
+  if (!profiles || Object.keys(profiles).length === 0) return graph;
+  return {
+    ...graph,
+    modules: graph.modules.map((mod) => ({
+      ...mod,
+      ...(mod.aspects ? { aspects: mod.aspects.map((a) => mergeProfileIntoAspectRef(a, profiles)) } : {}),
+      controllers: mod.controllers.map((ctrl) => ({
+        ...ctrl,
+        routes: ctrl.routes.map((route) => ({
+          ...route,
+          ...(route.aspects ? { aspects: route.aspects.map((a) => mergeProfileIntoAspectRef(a, profiles)) } : {}),
+        })),
+      })),
+    })),
+  };
 }

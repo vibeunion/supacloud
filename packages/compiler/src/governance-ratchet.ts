@@ -2383,6 +2383,54 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           }
         }
       }
+
+      // SC4230: cacheGovernance & cacheGovernance.profiles ratchet
+      const baseCg = astObjectOf(baseTree.get("cacheGovernance"));
+      if (baseCg) {
+        const currCg = astObjectOf(currTree.get("cacheGovernance"));
+        if (astBooleanOf(baseCg.get("requireTagClosure")) === true && astBooleanOf(currCg?.get("requireTagClosure")) !== true) {
+          diagnostics.push({
+            severity: "error",
+            code: "ratchet-governance-downgrade",
+            errorCode: "SC4230",
+            file: "supacloud.config.ts",
+            message: "Governance ratchet rejected disabling cacheGovernance.requireTagClosure.",
+            suggestion: "Keep cacheGovernance.requireTagClosure: true intact in supacloud.config.ts.",
+          });
+        }
+        const baseProfiles = astObjectOf(baseCg.get("profiles"));
+        if (baseProfiles && baseProfiles.size > 0) {
+          const currProfiles = astObjectOf(currCg?.get("profiles"));
+          for (const [pName, bProfNode] of baseProfiles.entries()) {
+            const cProfNode = currProfiles?.get(pName);
+            if (!cProfNode) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removal of cacheGovernance.profiles["${pName}"].`,
+                suggestion: "Preserve declared CachingProfile contracts in cacheGovernance.profiles.",
+              });
+              continue;
+            }
+            const bProf = astObjectOf(bProfNode);
+            const cProf = astObjectOf(cProfNode);
+            const bVary = astStringOf(bProf?.get("varyBy"));
+            const cVary = astStringOf(cProf?.get("varyBy"));
+            if ((bVary === "tenant" || bVary === "principal") && cVary === "public") {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected widening cacheGovernance.profiles["${pName}"].varyBy from "${bVary}" to "public".`,
+                suggestion: "Keep tenant/principal isolation intact on existing cache profiles.",
+              });
+            }
+          }
+        }
+      }
     }
   }
 

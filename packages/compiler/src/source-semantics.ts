@@ -1,6 +1,7 @@
 import * as ts from "@supacloud/db/typescript";
 import { scanRoslynAsyncAndLoggingSemantics } from "./roslyn-async-log-analyzers";
 import { scanRoslynComplianceAndReliabilitySemantics } from "./roslyn-compliance-analyzers";
+import { scanRoslynCorrectnessAndSecuritySemantics } from "./roslyn-correctness-analyzers";
 import { scanRoslynFlowAndImmutabilitySemantics } from "./roslyn-semantic-analyzers";
 import type { Diagnostic } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
@@ -21,6 +22,9 @@ export const SOURCE_SEMANTIC_DIAGNOSTIC_CODES = {
   "source-unredacted-pii-in-log": { errorCode: "SC6022", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6022` },
   "source-swallowed-or-causeless-catch": { errorCode: "SC6023", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6023` },
   "source-insecure-randomness": { errorCode: "SC6024", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6024` },
+  "metrics-unbounded-cardinality-tag": { errorCode: "SC6025", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6025` },
+  "source-suspicious-self-operation": { errorCode: "SC6026", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6026` },
+  "source-dynamic-regex-redos": { errorCode: "SC6027", docsUrl: `${SEMANTIC_DOCS_PREFIX}SC6027` },
 } as const;
 
 const DEFAULT_ALTERNATIVE_LIBRARIES = [
@@ -155,6 +159,7 @@ export async function scanSourceSemantics(
   diagnostics.push(...(await scanRoslynFlowAndImmutabilitySemantics(source, checker, file, SEMANTIC_DOCS_PREFIX)));
   diagnostics.push(...(await scanRoslynAsyncAndLoggingSemantics(source, checker, file, SEMANTIC_DOCS_PREFIX)));
   diagnostics.push(...(await scanRoslynComplianceAndReliabilitySemantics(source, checker, file, rootDir, SEMANTIC_DOCS_PREFIX)));
+  diagnostics.push(...(await scanRoslynCorrectnessAndSecuritySemantics(source, checker, file, rootDir, SEMANTIC_DOCS_PREFIX)));
   return diagnostics;
 }
 

@@ -28,9 +28,15 @@ import {
   type StaticAspectTargetContractMeta, type StaticAspectTargetMeta,
 } from "./aspect";
 import {
+  buildReadCacheRunner, CACHE_LOCK_MANAGER, CACHE_LOCK_MANAGER_PORT, CACHING_PROFILES,
+  CACHING_PROFILES_PORT, createCachingProfileRegistry, createInMemoryCacheLockManager,
+  type CacheLockHandle, type CacheLockManager, type CacheLockTimeoutStrategy,
+  type CachingProfileRegistry, type CachingProfileSpec,
+} from "./caching-profiles";
+import {
   applyCacheSchemaVersion, checkLuhnChecksum, compressLongCacheKey, createRequestMemoizeAspect,
   createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
-  finalizeReadCacheKey, IMMUTABLE_TYPE_METADATA, Immutable, invokeResilientCacheStoreOp,
+  IMMUTABLE_TYPE_METADATA, Immutable,
   isImmutableType, isStrictIsoDateTime, matchesContractWhenCondition, requestMemoizeAspect,
   resolveInMemoryCacheStoreConfig,
   type ImmutableValue, type InMemoryReadCacheStoreOptions, type ReadCacheErrorHandler,
@@ -40,7 +46,9 @@ import {
 import { InjectionToken } from "./token";
 
 export {
-  applyCacheSchemaVersion, checkLuhnChecksum, compressLongCacheKey, createRequestMemoizeAspect,
+  applyCacheSchemaVersion, CACHE_LOCK_MANAGER, CACHE_LOCK_MANAGER_PORT, CACHING_PROFILES,
+  CACHING_PROFILES_PORT, checkLuhnChecksum, compressLongCacheKey, createCachingProfileRegistry,
+  createInMemoryCacheLockManager, createRequestMemoizeAspect,
   createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
   defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
   defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect,
@@ -48,7 +56,9 @@ export {
   getStaticAspectMeta, IMMUTABLE_TYPE_METADATA, Immutable, INJECTABLE_ASPECT_META,
   isImmutableType, isStaticAspectFactory, isStrictIsoDateTime, requestMemoizeAspect,
   STATIC_ASPECT_FACTORY_META, STATIC_ASPECT_META,
-  type AnyAspect, type BoundaryAdviceOptions, type CodeMetricsThresholdsSpec,
+  type AnyAspect, type BoundaryAdviceOptions, type CacheLockHandle, type CacheLockManager,
+  type CacheLockTimeoutStrategy, type CachingProfileRegistry, type CachingProfileSpec,
+  type CodeMetricsThresholdsSpec,
   type ContractWhenConditionSpec, type ControllerFabricSpec, type ControllerFabricVerifyRule,
   type ControllerFabricWeaveRule, type ImmutableValue, type InferAspectDepValue,
   type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
@@ -752,7 +762,24 @@ export function createInMemoryReadCacheStore(
 
 export interface ReadCacheAspectOptions {
   readonly store: ReadCacheStore;
-  readonly ttlSeconds: number;
+  /** Required unless `profile` resolves a named `CachingProfileSpec`. */
+  readonly ttlSeconds?: number | undefined;
+  /** Named `CachingProfile` resolved from `profiles` (`Metalama.Patterns.Caching.CachingProfile`). */
+  readonly profile?: string | undefined;
+  readonly profiles?: CachingProfileRegistry | Readonly<Record<string, CachingProfileSpec>> | null | undefined;
+  /** When `false`, bypasses cache lookup/writes/locks (`CachingProfile.IsEnabled`). */
+  readonly isEnabled?: boolean | undefined;
+  /** `SlidingExpiration` window in seconds refreshed upon every cache hit. */
+  readonly slidingExpirationSeconds?: number | undefined;
+  /** Stampede lock wait budget in ms (`AcquireLockTimeout`). */
+  readonly acquireLockTimeoutMs?: number | undefined;
+  /** Stampede lock timeout action (`OnLockTimeout`: `"throw" | "bypass" | "serve-stale"`). */
+  readonly onLockTimeout?: CacheLockTimeoutStrategy | undefined;
+  /** Distributed or in-process stampede `CacheLockManager` (`CACHE_LOCK_MANAGER`). */
+  readonly lockManager?: CacheLockManager | null | undefined;
+  /** Backpressure predicate (`Metalama 2026.1` `IsBackgroundTaskQueueOverloaded`) skipping background SWR refresh when `true`. */
+  readonly isOverloaded?: (() => boolean) | undefined;
+  readonly defaultVaryBy?: ReadCacheVaryBy | undefined;
   readonly keyFn?: (context: AspectContext) => string;
   /** Optional tenant/principal/public isolation prefix applied around the computed cache key. */
   readonly varyBy?: ReadCacheVaryBy;
@@ -761,63 +788,18 @@ export interface ReadCacheAspectOptions {
   readonly shouldCache?: (result: unknown) => boolean;
   /** Optional explicit cache tags; defaults to pre-frozen `context.target.cacheTags`. */
   readonly tags?: readonly string[] | ((context: AspectContext) => readonly string[]);
-  /**
-   * Coalesces concurrent cold misses or revalidations for the same `cacheKey`
-   * into a single in-flight execution (default: `true`).
-   */
   readonly singleflight?: boolean | undefined;
-  /**
-   * Optional stale-while-revalidate grace window (in seconds) beyond `ttlSeconds`.
-   */
   readonly staleWhileRevalidateSeconds?: number | undefined;
-  /**
-   * Return the stale cached snapshot instead of throwing when a leader refresh fails
-   * during the `staleWhileRevalidateSeconds` window (default: `true`).
-   */
   readonly staleIfError?: boolean | undefined;
-  /**
-   * Optional out-of-band refresh loader decoupled from request-scoped `next()`.
-   */
   readonly revalidate?: ((context: AspectContext) => Promise<unknown>) | undefined;
-  /** Optional Edge Runtime lifetime hook (e.g. `ctx.waitUntil`) for background `revalidate` tasks. */
   readonly waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
-  /** Optional clock override (ms) used for SWR freshness checks. */
   readonly now?: (() => number) | undefined;
-  /** Maximum cache-key length before deterministic 128-bit hash compression (`Metalama 2026.1`; default `128`; `0` or `Infinity` disables). */
   readonly maxKeyLength?: number | undefined;
-  /** Optional rolling-upgrade schema version prefix (`v<schemaVersion>:`) prepended to keys. */
   readonly schemaVersion?: string | number | undefined;
-  /** Deep-freeze cached snapshots before storing and returning (`Metalama 2026.1` L1 mutation guard). */
   readonly freezeSnapshots?: boolean | undefined;
-  /** Store failure handling (`"bypass"` fail-open fallback to `next()` by default, or `"throw"`). */
   readonly onStoreError?: ReadCacheStoreErrorStrategy | undefined;
-  /** Observer invoked when `store.get`, `store.set`, or `store.registerTags` throws. */
   readonly onCacheError?: ReadCacheErrorHandler | undefined;
-  /** Observer invoked when a background or stale-window refresh throws. */
-  readonly onRevalidateError?: (
-    error: unknown,
-    context: AspectContext,
-    cacheKey: string,
-  ) => void;
-}
-
-interface ReadCacheSwrEnvelope {
-  readonly __supacloudReadCacheSwr: 1;
-  readonly freshUntilMs: number;
-  readonly payload: unknown;
-}
-
-function isReadCacheSwrEnvelope(value: unknown): value is ReadCacheSwrEnvelope {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    record["__supacloudReadCacheSwr"] === 1
-    && typeof record["freshUntilMs"] === "number"
-    && Number.isFinite(record["freshUntilMs"])
-    && Object.hasOwn(record, "payload")
-  );
+  readonly onRevalidateError?: (error: unknown, context: AspectContext, cacheKey: string) => void;
 }
 
 /**
@@ -826,66 +808,10 @@ function isReadCacheSwrEnvelope(value: unknown): value is ReadCacheSwrEnvelope {
  * `httpMethods: ["GET", "HEAD"]`, `readOnlyOnly: true`) and runtime fail-closed checks.
  */
 export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
-  if (!Number.isFinite(options.ttlSeconds) || options.ttlSeconds <= 0) {
-    throw new RangeError("createReadCacheAspect: ttlSeconds must be > 0");
-  }
-  const swrSeconds = options.staleWhileRevalidateSeconds ?? 0;
-  if (!Number.isFinite(swrSeconds) || swrSeconds < 0) {
-    throw new RangeError("createReadCacheAspect: staleWhileRevalidateSeconds must be >= 0");
-  }
-  const shouldCache = options.shouldCache ?? ((value) => value !== undefined);
-  const useSingleflight = options.singleflight !== false;
-  const serveStaleOnError = options.staleIfError !== false;
-  const now = options.now ?? (() => Date.now());
-  const inFlight = new Map<string, Promise<unknown>>();
-
-  const writeSnapshot = async (cacheKey: string, fresh: unknown, context: AspectContext): Promise<void> => {
-    if (!shouldCache(fresh)) return;
-    const wrote = await invokeResilientCacheStoreOp("set", cacheKey, options.onStoreError, options.onCacheError, false, async () => {
-      if (swrSeconds > 0) {
-        const envelope: ReadCacheSwrEnvelope = { __supacloudReadCacheSwr: 1, freshUntilMs: now() + options.ttlSeconds * 1000, payload: fresh };
-        await options.store.set(cacheKey, envelope, options.ttlSeconds + swrSeconds);
-      } else {
-        await options.store.set(cacheKey, fresh, options.ttlSeconds);
-      }
-      return true;
-    });
-    if (wrote && typeof options.store.registerTags === "function") {
-      const resolvedTags = typeof options.tags === "function" ? options.tags(context) : (options.tags ?? context.target?.cacheTags ?? []);
-      const filteredTags = resolvedTags.filter((tag) => tag.trim().length > 0);
-      if (filteredTags.length > 0) {
-        await invokeResilientCacheStoreOp("registerTags", cacheKey, options.onStoreError, options.onCacheError, undefined, async () => {
-          await options.store.registerTags!(cacheKey, filteredTags);
-        });
-      }
-    }
-  };
-
-  const runFetch = (cacheKey: string, context: AspectContext, loader: () => Promise<unknown>): Promise<unknown> => {
-    if (useSingleflight) {
-      const pending = inFlight.get(cacheKey);
-      if (pending !== undefined) {
-        return pending;
-      }
-    }
-    const task = (async () => {
-      const rawFresh = await loader();
-      const fresh = options.freezeSnapshots ? deepFreezeCacheSnapshot(rawFresh) : rawFresh;
-      await writeSnapshot(cacheKey, fresh, context);
-      return fresh;
-    })();
-    if (!useSingleflight) {
-      return task;
-    }
-    const tracked = task.finally(() => {
-      if (inFlight.get(cacheKey) === tracked) {
-        inFlight.delete(cacheKey);
-      }
-    });
-    inFlight.set(cacheKey, tracked);
-    return tracked;
-  };
-
+  const runner = buildReadCacheRunner(options, {
+    createDefaultKey: (namespace, input) => createDeterministicCacheKey(namespace, input),
+    extractScopePrefix: extractCacheScopeIdentity,
+  });
   return defineStaticAspect(
     {
       effectKind: "interceptor",
@@ -897,54 +823,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         forbidStreaming: true,
       },
     },
-    async (context, next) => {
-      if (context.kind === "command") {
-        throw new AspectExecutionError("ASPECT_CACHE_FORBIDDEN_ON_COMMAND");
-      }
-      const method = (context.request?.method ?? context.target?.httpMethod)?.toUpperCase();
-      if (method && method !== "GET" && method !== "HEAD") {
-        throw new AspectExecutionError("ASPECT_CACHE_READ_ONLY_METHOD");
-      }
-
-      const baseKey = options.keyFn
-        ? options.keyFn(context)
-        : context.target?.compiledCacheKey !== undefined && options.namespace === undefined
-          ? context.target.compiledCacheKey(context.input)
-          : createDeterministicCacheKey(options.namespace ?? `${context.kind}:${context.name}`, context.input);
-      const scopePrefix = options.varyBy !== undefined ? extractCacheScopeIdentity(context, options.varyBy) : undefined;
-      const cacheKey = finalizeReadCacheKey(baseKey, scopePrefix, options.schemaVersion, options.maxKeyLength);
-      const cached = await invokeResilientCacheStoreOp("get", cacheKey, options.onStoreError, options.onCacheError, undefined, () => options.store.get(cacheKey));
-      if (cached !== undefined) {
-        if (isReadCacheSwrEnvelope(cached)) {
-          if (now() < cached.freshUntilMs) {
-            return cached.payload;
-          }
-          if (options.revalidate) {
-            const revalidateLoader = options.revalidate;
-            const bgTask = runFetch(cacheKey, context, () => revalidateLoader(context)).catch((error: unknown) => {
-              options.onRevalidateError?.(error, context, cacheKey);
-            });
-            options.waitUntil?.(bgTask);
-            return cached.payload;
-          }
-          if (useSingleflight && inFlight.has(cacheKey)) {
-            return cached.payload;
-          }
-          try {
-            return await runFetch(cacheKey, context, async () => await next());
-          } catch (error) {
-            options.onRevalidateError?.(error, context, cacheKey);
-            if (serveStaleOnError) {
-              return cached.payload;
-            }
-            throw error;
-          }
-        }
-        return cached;
-      }
-
-      return await runFetch(cacheKey, context, async () => await next());
-    },
+    runner,
   );
 }
 
@@ -2050,12 +1929,15 @@ export function extractCacheScopeIdentity(context: AspectContext, varyBy: ReadCa
 }
 
 export interface ReadCacheStaticAspectConfig {
+  readonly profile?: string;
+  readonly isEnabled?: boolean;
   readonly ttlSeconds?: number;
+  readonly slidingExpirationSeconds?: number;
   readonly staleWhileRevalidateSeconds?: number;
   readonly staleIfError?: boolean;
   readonly singleflight?: boolean;
   readonly varyBy?: ReadCacheVaryBy;
-  /** Required opt-in flag when explicitly using `varyBy: "public"` on a non-public route (`SC4044`). */
+  /** Required opt-in flag when explicitly using `varyBy: "public"` on a non-public route (`SC4044` / `SC4056`). */
   readonly allowSharedPublicCache?: boolean;
   readonly namespace?: string;
   readonly tags?: readonly string[];
@@ -2068,6 +1950,68 @@ export interface ReadCacheStaticAspectConfig {
   readonly schemaVersion?: string | number;
   readonly freezeSnapshots?: boolean;
   readonly onStoreError?: ReadCacheStoreErrorStrategy;
+  readonly acquireLockTimeoutMs?: number;
+  readonly onLockTimeout?: CacheLockTimeoutStrategy;
+}
+
+function buildStaticReadCacheOptions(
+  config: ReadCacheStaticAspectConfig,
+  store: ReadCacheStore,
+  profiles?: CachingProfileRegistry | null,
+  lockManager?: CacheLockManager | null,
+): ReadCacheAspectOptions {
+  const keyOptions: DeterministicCacheKeyOptions | undefined =
+    config.includeKeyFields !== undefined
+    || config.excludeKeyFields !== undefined
+    || config.ignoreUndefinedKeyFields !== undefined
+      ? {
+          ...(config.includeKeyFields !== undefined ? { includeFields: config.includeKeyFields } : {}),
+          ...(config.excludeKeyFields !== undefined ? { excludeFields: config.excludeKeyFields } : {}),
+          ...(config.ignoreUndefinedKeyFields !== undefined
+            ? { ignoreUndefined: config.ignoreUndefinedKeyFields }
+            : {}),
+        }
+      : undefined;
+  return {
+    store,
+    ...(config.profile !== undefined ? { profile: config.profile } : {}),
+    ...(profiles ? { profiles } : {}),
+    ...(lockManager ? { lockManager } : {}),
+    ...(config.isEnabled !== undefined ? { isEnabled: config.isEnabled } : {}),
+    ...(config.ttlSeconds !== undefined
+      ? { ttlSeconds: config.ttlSeconds }
+      : config.profile === undefined
+        ? { ttlSeconds: 60 }
+        : {}),
+    ...(config.slidingExpirationSeconds !== undefined
+      ? { slidingExpirationSeconds: config.slidingExpirationSeconds }
+      : {}),
+    ...(config.staleWhileRevalidateSeconds !== undefined
+      ? { staleWhileRevalidateSeconds: config.staleWhileRevalidateSeconds }
+      : {}),
+    ...(config.staleIfError !== undefined ? { staleIfError: config.staleIfError } : {}),
+    ...(config.singleflight !== undefined ? { singleflight: config.singleflight } : {}),
+    ...(config.varyBy !== undefined ? { varyBy: config.varyBy } : {}),
+    defaultVaryBy: "tenant",
+    ...(config.namespace !== undefined ? { namespace: config.namespace } : {}),
+    ...(config.tags !== undefined ? { tags: config.tags } : {}),
+    ...(config.maxKeyLength !== undefined ? { maxKeyLength: config.maxKeyLength } : {}),
+    ...(config.schemaVersion !== undefined ? { schemaVersion: config.schemaVersion } : {}),
+    ...(config.freezeSnapshots !== undefined ? { freezeSnapshots: config.freezeSnapshots } : {}),
+    ...(config.onStoreError !== undefined ? { onStoreError: config.onStoreError } : {}),
+    ...(config.acquireLockTimeoutMs !== undefined
+      ? { acquireLockTimeoutMs: config.acquireLockTimeoutMs }
+      : {}),
+    ...(config.onLockTimeout !== undefined ? { onLockTimeout: config.onLockTimeout } : {}),
+    ...(keyOptions !== undefined
+      ? {
+          keyFn: (ctx: AspectContext) =>
+            ctx.target?.compiledCacheKey !== undefined && config.namespace === undefined
+              ? ctx.target.compiledCacheKey(ctx.input)
+              : createDeterministicCacheKey(config.namespace ?? `${ctx.kind}:${ctx.name}`, ctx.input, keyOptions),
+        }
+      : {}),
+  };
 }
 
 /**
@@ -2092,42 +2036,46 @@ export const readCacheAspect: InjectableAspectFactory<
       forbidStreaming: true,
     },
   },
-  (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) => {
-    const keyOptions: DeterministicCacheKeyOptions | undefined =
-      config.includeKeyFields !== undefined
-      || config.excludeKeyFields !== undefined
-      || config.ignoreUndefinedKeyFields !== undefined
-        ? {
-            ...(config.includeKeyFields !== undefined ? { includeFields: config.includeKeyFields } : {}),
-            ...(config.excludeKeyFields !== undefined ? { excludeFields: config.excludeKeyFields } : {}),
-            ...(config.ignoreUndefinedKeyFields !== undefined
-              ? { ignoreUndefined: config.ignoreUndefinedKeyFields }
-              : {}),
-          }
-        : undefined;
-    return createReadCacheAspect({
-      store,
-      ttlSeconds: config.ttlSeconds ?? 60,
-      ...(config.staleWhileRevalidateSeconds !== undefined ? { staleWhileRevalidateSeconds: config.staleWhileRevalidateSeconds } : {}),
-      ...(config.staleIfError !== undefined ? { staleIfError: config.staleIfError } : {}),
-      ...(config.singleflight !== undefined ? { singleflight: config.singleflight } : {}),
-      varyBy: config.varyBy ?? "tenant",
-      ...(config.namespace !== undefined ? { namespace: config.namespace } : {}),
-      ...(config.tags !== undefined ? { tags: config.tags } : {}),
-      ...(config.maxKeyLength !== undefined ? { maxKeyLength: config.maxKeyLength } : {}),
-      ...(config.schemaVersion !== undefined ? { schemaVersion: config.schemaVersion } : {}),
-      ...(config.freezeSnapshots !== undefined ? { freezeSnapshots: config.freezeSnapshots } : {}),
-      ...(config.onStoreError !== undefined ? { onStoreError: config.onStoreError } : {}),
-      ...(keyOptions !== undefined
-        ? {
-            keyFn: (ctx: AspectContext) =>
-              ctx.target?.compiledCacheKey !== undefined && config.namespace === undefined
-                ? ctx.target.compiledCacheKey(ctx.input)
-                : createDeterministicCacheKey(config.namespace ?? `${ctx.kind}:${ctx.name}`, ctx.input, keyOptions),
-          }
-        : {}),
-    });
+  (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) =>
+    createReadCacheAspect(buildStaticReadCacheOptions(config, store)),
+);
+
+/**
+ * `Metalama.Patterns.Caching` `CachingProfile` + distributed `CACHE_LOCK_MANAGER` static DI aspect factory.
+ * Injects `[READ_CACHE_STORE_PORT, optional(CACHING_PROFILES), optional(CACHE_LOCK_MANAGER)]`.
+ */
+export const profileReadCacheAspect: InjectableAspectFactory<
+  ReadCacheStaticAspectConfig | void,
+  readonly [
+    typeof READ_CACHE_STORE_PORT,
+    { readonly token: typeof CACHING_PROFILES; readonly optional: true },
+    { readonly token: typeof CACHE_LOCK_MANAGER; readonly optional: true },
+  ]
+> = defineInjectableAspectFactory(
+  {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    deps: [
+      READ_CACHE_STORE_PORT,
+      { token: CACHING_PROFILES, optional: true },
+      { token: CACHE_LOCK_MANAGER, optional: true },
+    ],
+    scope: "application",
+    eligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+      forbidStreaming: true,
+    },
   },
+  (
+    rawConfig: ReadCacheStaticAspectConfig | void,
+    store: ReadCacheStore,
+    profiles: CachingProfileRegistry | null,
+    lockManager: CacheLockManager | null,
+  ) => createReadCacheAspect(buildStaticReadCacheOptions(rawConfig ?? {}, store, profiles, lockManager)),
 );
 
 export interface CacheInvalidationStaticAspectConfig {
@@ -2278,7 +2226,11 @@ export const injectableReadCacheAspect = defineInjectableAspectFactory<
     return createReadCacheAspect({
       ...cfg,
       store,
-      ttlSeconds: cfg.ttlSeconds ?? 60,
+      ...(cfg.ttlSeconds !== undefined
+        ? { ttlSeconds: cfg.ttlSeconds }
+        : cfg.profile === undefined
+          ? { ttlSeconds: 60 }
+          : {}),
       keyFn:
         cfg.keyFn
         ?? ((ctx) =>

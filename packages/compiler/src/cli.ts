@@ -10,11 +10,13 @@ import {
   materializeProjectAspects,
   renderAspectDiffPreview,
 } from "./aspect-diff";
+import { renderAspectHtmlReport } from "./aspect-html-report";
 import {
   buildAspectIntrospectionManifest,
   formatAspectIntrospectionText,
   queryAspectIntrospectionManifest,
 } from "./aspect-introspection";
+import { createSarifReportWithFixes, serializeSarifReport } from "./sarif-report";
 import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
@@ -704,6 +706,8 @@ async function run(): Promise<void> {
   let aspectAde = false;
   let aspectIntrospect = false;
   let aspectMaterialize = false;
+  let aspectHtmlOutPath: string | undefined;
+  let sarifOutPath: string | undefined;
   let stripConfig = false;
   let fromVersion: string | undefined;
   let toVersion: string | undefined;
@@ -853,6 +857,18 @@ async function run(): Promise<void> {
     } else if (arg === "--introspect") {
       if (command !== "aspects") throw new Error("--introspect is only supported by aspects");
       aspectIntrospect = true;
+    } else if (arg === "--html") {
+      if (command !== "aspects") throw new Error("--html is only supported by aspects");
+      const value = args[++i];
+      if (!value || (value !== "-" && value.startsWith("-"))) throw new Error("--html requires an output HTML file path");
+      aspectHtmlOutPath = value;
+    } else if (arg === "--sarif") {
+      if (command !== "check" && command !== "compile" && command !== "diagnostics") {
+        throw new Error("--sarif is only supported by check, compile, and diagnostics");
+      }
+      const value = args[++i];
+      if (!value || (value !== "-" && value.startsWith("-"))) throw new Error("--sarif requires an output .sarif file path");
+      sarifOutPath = value;
     } else if (arg === "--materialize") {
       if (command !== "aspects") throw new Error("--materialize is only supported by aspects");
       aspectMaterialize = true;
@@ -1195,6 +1211,16 @@ async function run(): Promise<void> {
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
   } else if (command === "diagnostics") {
     const result = await checkProject(compileDefaults);
+    if (sarifOutPath) {
+      const sarifText = serializeSarifReport(await createSarifReportWithFixes(result.diagnostics, { rootDir: resolvedRoot }));
+      if (sarifOutPath === "-") {
+        process.stdout.write(sarifText);
+        return;
+      }
+      const absSarif = resolve(process.cwd(), sarifOutPath);
+      await mkdir(dirname(absSarif), { recursive: true });
+      await writeFile(absSarif, sarifText, "utf8");
+    }
     console.log(JSON.stringify({
       report: createDiagnosticReport(result.diagnostics),
       diagnostics: toEditorDiagnostics(result.diagnostics),
@@ -1202,6 +1228,14 @@ async function run(): Promise<void> {
     }, null, 2));
   } else if (command === "compile") {
     const result = await compileProject(compileDefaults);
+    if (sarifOutPath) {
+      const sarifText = serializeSarifReport(await createSarifReportWithFixes(result.diagnostics, { rootDir: resolvedRoot }));
+      if (sarifOutPath !== "-") {
+        const absSarif = resolve(process.cwd(), sarifOutPath);
+        await mkdir(dirname(absSarif), { recursive: true });
+        await writeFile(absSarif, sarifText, "utf8");
+      }
+    }
 
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     if (json) {
@@ -1224,6 +1258,14 @@ async function run(): Promise<void> {
     }
   } else if (command === "check") {
     const result = await checkProject(compileDefaults);
+    if (sarifOutPath) {
+      const sarifText = serializeSarifReport(await createSarifReportWithFixes(result.diagnostics, { rootDir: resolvedRoot }));
+      if (sarifOutPath !== "-") {
+        const absSarif = resolve(process.cwd(), sarifOutPath);
+        await mkdir(dirname(absSarif), { recursive: true });
+        await writeFile(absSarif, sarifText, "utf8");
+      }
+    }
 
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     if (json) {
@@ -1460,6 +1502,24 @@ async function run(): Promise<void> {
         }
       } else {
         const graph = await analyzeWovenCliGraph();
+        if (aspectHtmlOutPath) {
+          const html = renderAspectHtmlReport(graph, {
+            ...(query === undefined ? {} : { target: query }),
+            ...(compileDefaults.contracts ? { contracts: compileDefaults.contracts } : {}),
+          });
+          if (aspectHtmlOutPath === "-") {
+            process.stdout.write(html);
+            return;
+          }
+          const absHtml = resolve(process.cwd(), aspectHtmlOutPath);
+          await mkdir(dirname(absHtml), { recursive: true });
+          await writeFile(absHtml, html, "utf8");
+          if (!aspectDiff) {
+            if (json) console.log(JSON.stringify({ ok: true, htmlPath: absHtml }, null, 2));
+            else console.log(`Static HTML aspect weaving report written: ${absHtml}`);
+            return;
+          }
+        }
         if (aspectDiff) {
           const report = renderAspectDiffPreview(graph, query === undefined ? {} : { target: query });
           if (json) console.log(JSON.stringify(report, null, 2));

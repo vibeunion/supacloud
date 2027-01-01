@@ -70,3 +70,13 @@ supacloud app generate --kind aspect --module <module> --name <aspect-name>
 3. **编译期图灵完备命令式模板执行或运行期多次重入 `next()` 循环**：破坏确定性封闭构建、单次 continuation 结构化并发（`EXECUTION_CONTINUATION_REUSED`）与单一 `@Command` 事务账本。
 4. **篡改或短路 `@Command` 返回值**：违反 `Object.is(result, value)` 数据完整性护栏，确保幂等回执与审计日志记录的始终是真实提交的业务对象。
 5. **运行期动态切点、`Proxy`、`reflect-metadata` 或 `eval` / `new Function`**：违反 `verifySelfContainedZeroEvalBundle` 零动态求值门禁与单态直接调用分发（详见 [tiered-aot-governance.zh-CN.md](tiered-aot-governance.zh-CN.md)）。
+
+## 5. Wave-5 非侵入式生态收官特性（Metalama 2025.1–2027.0 / .NET 9–10.2 / Roslyn NetAnalyzers）
+
+在不触碰上述五项硬架构上限的前提下，Wave-5 完成了最后五项编译期与纯静态 DI 特性闭环（错误码文档扩展至 **256** 项）：
+
+1. **`CachingProfile` 命名缓存配置中心、分布式防击穿锁超时与后台刷新过载退避（`SC4056` + `SC4230`）**：`@supacloud/app` 新增 `createCachingProfileRegistry`、`createInMemoryCacheLockManager`、`CACHING_PROFILES`、`CACHE_LOCK_MANAGER` 与三依赖静态 DI 工厂 `profileReadCacheAspect`，支持 `isEnabled` 动态旁路、`slidingExpirationSeconds` 滑动续期、`isOverloaded` SWR 后台刷新背压退避，以及 `acquireLockTimeoutMs` + `onLockTimeout: "throw" | "bypass" | "serve-stale"` 双重检查防击穿锁；`@supacloud/compiler` 在编译期折叠 `cacheGovernance.profiles` 默认参数，通过 `SC4056`（`invalid-cache-profile`）阻断未声明 Profile 与跨租户 `varyBy: "public"` 越权继承，并由 `SC4230` 棘轮禁止删除 Profile 或放宽租户隔离。
+2. **`.logdef` 强类型指标 Source Generator 与高基数维度门禁（`4264` + `SC6025`）**：Rust `supacloud-app-compiler`（`crates/app-compiler/src/telemetry_aot.rs`）与 TS 回退引擎同步支持 `.logdef` `metrics`（`counter` / `upDownCounter` / `histogram` / `gauge`），零反射生成单态 `add*` / `record*` 发射函数与枚举字面量 `*Tags` 接口；编译期通过 `.logdef` `4264` 与 TS 语义分析器 `SC6025`（`metrics-unbounded-cardinality-tag`）联动 ZModel `@pii` / `@deny` 分类，拦截 `userId`、`tenantId`、`requestId`、`email` 等无界高基数或敏感标签。
+3. **OASIS `SARIF 2.1.0` 静态分析与自动修复报告导出（`--sarif`）**：`createSarifReport` / `createSarifReportWithFixes` 及 CLI `supacloud-compiler check | compile | diagnostics --sarif <file>` 将 `SC1xxx`–`SC6xxx` 诊断目录、1-based 源码坐标与 `applyDiagnosticFix` dry-run 补丁导出为标准 SARIF 2.1.0 JSON，原生对接 GitHub Code Scanning 与 IDE SARIF 视图。
+4. **`Metalama.Extensions.HtmlWriter` 零脚本自包含静态 HTML 织入与双栏 Diff 报告（`aspects --html`）**：`renderAspectHtmlReport`、`supacloud-compiler aspects --html <file>` 与 `runDeclarativeAspectTest({ htmlReportPath })` 生成零 `<script>`、零外部 CDN、全量 XSS 转义的静态 HTML5 报告，集成 `.mlsym` 反向索引矩阵、8 层溯源链、Authored vs Woven 双栏代码对比与 `skipAspects` / `suppressDiagnostics` 审计台账。
+5. **Roslyn 正确性与安全终局分析器对（`SC6026` + `SC6027`）**：`SC6026`（`source-suspicious-self-operation`，对齐 Roslyn `CA2245` / `CA1508`）捕获无副作用自赋值、恒真/恒假自比较（提示 `Number.isNaN`）及重复 `if / else if` 死分支；`SC6027`（`source-dynamic-regex-redos`，对齐 Roslyn `CA3012`）在受治理边界内阻断由运行期非字面量输入动态构造 `new RegExp(...)`，从编译期消除 ReDoS 回溯与正则注入风险。

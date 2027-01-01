@@ -20,6 +20,7 @@ const CACHE_KEY_ASPECT_NAMES = new Set<string>([
   "readCacheAspect",
   "createReadCacheAspect",
   "injectableReadCacheAspect",
+  "profileReadCacheAspect",
   "requestMemoizeAspect",
   "createRequestMemoizeAspect",
 ]);

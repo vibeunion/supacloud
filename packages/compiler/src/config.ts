@@ -12,12 +12,16 @@ import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaC
 import type { ContractValidatorSpec } from "./contract-codegen";
 import { lowerFabricSyntaxPatterns, validateSyntaxPatternRuleObject, validateSyntaxPatternsArrayConfig } from "./syntax-pattern-governance";
 import { collectModuleConsumers } from "./di-resolution";
-import type {
-  CacheGovernanceOptions,
-  ImagePresetSpec,
-  QueueGovernanceOptions,
-  StorageBucketContractSpec,
+import {
+  validateCacheGovernanceConfig,
+  type CacheGovernanceOptions,
+  type CacheLockTimeoutMode,
+  type CacheProfileContractSpec,
+  type ImagePresetSpec,
+  type QueueGovernanceOptions,
+  type StorageBucketContractSpec,
 } from "./infra-governance";
+export type { CacheLockTimeoutMode, CacheProfileContractSpec };
 import type {
   ApplicationGraph,
   AspectEligibilityConfig,
@@ -2330,6 +2334,7 @@ function validateGovernanceConfig(config: {
       }
     }
   }
+  if (config.cacheGovernance !== undefined) validateCacheGovernanceConfig(config.cacheGovernance);
   if (config.envSchema !== undefined) {
     if (!isRecord(config.envSchema)) {
       throw new Error("envSchema must be a record of variable rules.");

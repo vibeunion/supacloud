@@ -71,9 +71,41 @@ pub struct StructuredLogEventSpec {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct StructuredMetricTagDetailSpec {
+    #[serde(rename = "type")]
+    pub field_type: Option<String>,
+    #[serde(rename = "enum", default)]
+    pub enum_values: Vec<serde_json::Value>,
+    pub optional: bool,
+    pub tag_name: Option<String>,
+    pub allow_unbounded_cardinality: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StructuredMetricTagEntry {
+    Shorthand(String),
+    Detailed(StructuredMetricTagDetailSpec),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StructuredMetricInstrumentSpec {
+    pub name: String,
+    pub kind: String,
+    pub metric_name: Option<String>,
+    pub unit: Option<String>,
+    pub description: Option<String>,
+    pub buckets: Option<Vec<f64>>,
+    pub tags: BTreeMap<String, StructuredMetricTagEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StructuredLogManifest {
     pub namespace: Option<String>,
     pub events: Vec<StructuredLogEventSpec>,
+    pub metrics: Vec<StructuredMetricInstrumentSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -777,6 +809,17 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
         ));
     }
 
+    emit_structured_metrics_rust(
+        source,
+        &ns,
+        &manifest.metrics,
+        &mut seen_names,
+        &mut append_ts,
+        &mut js_lines,
+        &mut verbatim_pairs,
+        &mut diagnostics,
+    );
+
     let virtual_type_script = format!("{}\n", ts_lines.join("\n"));
     let runtime_java_script = format!("{}\n", js_lines.join("\n"));
 
@@ -800,5 +843,484 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
         compiled_sql: None,
         sha256: None,
         query_access_plan: Vec::new(),
+    }
+}
+
+fn is_high_cardinality_metric_tag_key(raw_key: &str) -> bool {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized: String = trimmed
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == '.' || c == '-' { '_' } else { c })
+        .collect();
+    if matches!(
+        normalized.as_str(),
+        "id"
+            | "uuid"
+            | "email"
+            | "phone"
+            | "mobile"
+            | "ssn"
+            | "secret"
+            | "password"
+            | "token"
+            | "apikey"
+            | "api_key"
+            | "ip"
+            | "ipaddress"
+            | "ip_address"
+            | "clientip"
+            | "client_ip"
+            | "traceid"
+            | "trace_id"
+            | "spanid"
+            | "span_id"
+            | "requestid"
+            | "request_id"
+            | "sessionid"
+            | "session_id"
+            | "correlationid"
+            | "correlation_id"
+            | "userid"
+            | "user_id"
+            | "tenantid"
+            | "tenant_id"
+            | "customerid"
+            | "customer_id"
+            | "orderid"
+            | "order_id"
+            | "accountid"
+            | "account_id"
+            | "memberid"
+            | "member_id"
+            | "principalid"
+            | "principal_id"
+    ) {
+        return true;
+    }
+    if normalized.ends_with("_id")
+        || normalized.ends_with("_uuid")
+        || normalized.ends_with("_email")
+    {
+        return true;
+    }
+    if normalized.contains("email")
+        || normalized.contains("phone")
+        || normalized.contains("password")
+        || normalized.contains("secret")
+        || normalized.contains("token")
+        || normalized.contains("ssn")
+    {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && trimmed.ends_with("Id") {
+        let prev = bytes[bytes.len() - 3];
+        if prev.is_ascii_lowercase() || prev.is_ascii_digit() {
+            return true;
+        }
+    }
+    if bytes.len() >= 5 && trimmed.ends_with("Uuid") {
+        let prev = bytes[bytes.len() - 5];
+        if prev.is_ascii_lowercase() || prev.is_ascii_digit() {
+            return true;
+        }
+    }
+    false
+}
+
+struct CompiledRustMetricTag {
+    prop_name: String,
+    wire_tag_name: String,
+    ts_type: String,
+    optional: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_structured_metrics_rust<F: FnMut(String) -> usize>(
+    source: &str,
+    ns: &str,
+    metrics: &[StructuredMetricInstrumentSpec],
+    seen_names: &mut BTreeSet<String>,
+    append_ts: &mut F,
+    js_lines: &mut Vec<String>,
+    verbatim_pairs: &mut Vec<(usize, usize, usize)>,
+    diagnostics: &mut Vec<ContentMapDiagnosticDto>,
+) {
+    if metrics.is_empty() {
+        return;
+    }
+    let diag_len = source.len().min(16);
+    append_ts(
+        "export type TelemetryMetricKind = \"counter\" | \"upDownCounter\" | \"histogram\" | \"gauge\";"
+            .to_owned(),
+    );
+    append_ts("export interface StructuredMetricSample<TTags> {".to_owned());
+    append_ts("  readonly namespace: string;".to_owned());
+    append_ts("  readonly name: string;".to_owned());
+    append_ts("  readonly metricName: string;".to_owned());
+    append_ts("  readonly kind: TelemetryMetricKind;".to_owned());
+    append_ts("  readonly value: number;".to_owned());
+    append_ts("  readonly unit?: string;".to_owned());
+    append_ts("  readonly description?: string;".to_owned());
+    append_ts("  readonly buckets?: readonly number[];".to_owned());
+    append_ts("  readonly tags: TTags;".to_owned());
+    append_ts("}".to_owned());
+    append_ts("export interface StructuredMetricSink {".to_owned());
+    append_ts("  isMetricEnabled?(metricName: string, kind: TelemetryMetricKind): boolean;".to_owned());
+    append_ts("  recordMetric<TTags>(sample: StructuredMetricSample<TTags>): void;".to_owned());
+    append_ts("}".to_owned());
+
+    for m in metrics {
+        if !is_valid_ts_ident(&m.name) {
+            diagnostics.push(ContentMapDiagnosticDto {
+                message_text: format!("Invalid telemetry metric identifier \"{}\".", m.name),
+                start: 0,
+                length: diag_len,
+                code: 4261,
+            });
+            continue;
+        }
+        if !seen_names.insert(m.name.clone()) {
+            diagnostics.push(ContentMapDiagnosticDto {
+                message_text: format!("Duplicate telemetry symbol name \"{}\".", m.name),
+                start: 0,
+                length: diag_len,
+                code: 4260,
+            });
+            continue;
+        }
+        let kind = m.kind.as_str();
+        if !matches!(kind, "counter" | "upDownCounter" | "histogram" | "gauge") {
+            diagnostics.push(ContentMapDiagnosticDto {
+                message_text: format!(
+                    "Unsupported metric kind \"{kind}\" on \"{}\". Expected \"counter\" | \"upDownCounter\" | \"histogram\" | \"gauge\".",
+                    m.name
+                ),
+                start: 0,
+                length: diag_len,
+                code: 4261,
+            });
+            continue;
+        }
+        if let Some(buckets) = &m.buckets {
+            if kind != "histogram" {
+                diagnostics.push(ContentMapDiagnosticDto {
+                    message_text: format!(
+                        "Metric \"{}\" ({kind}) cannot declare histogram \"buckets\"; only \"histogram\" instruments support bucket boundaries.",
+                        m.name
+                    ),
+                    start: 0,
+                    length: diag_len,
+                    code: 4261,
+                });
+                continue;
+            }
+            let valid_buckets = !buckets.is_empty()
+                && buckets.iter().all(|b| b.is_finite())
+                && buckets.windows(2).all(|w| w[1] > w[0]);
+            if !valid_buckets {
+                diagnostics.push(ContentMapDiagnosticDto {
+                    message_text: format!(
+                        "Histogram metric \"{}\" requires non-empty strictly ascending finite numbers in \"buckets\".",
+                        m.name
+                    ),
+                    start: 0,
+                    length: diag_len,
+                    code: 4261,
+                });
+                continue;
+            }
+        }
+
+        let mut compiled_tags: Vec<CompiledRustMetricTag> = Vec::new();
+        let mut tag_failed = false;
+        for (prop_name, raw_entry) in &m.tags {
+            if !is_valid_ts_ident(prop_name) {
+                diagnostics.push(ContentMapDiagnosticDto {
+                    message_text: format!(
+                        "Invalid metric tag property identifier \"{prop_name}\" on \"{}\".",
+                        m.name
+                    ),
+                    start: 0,
+                    length: diag_len,
+                    code: 4261,
+                });
+                tag_failed = true;
+                break;
+            }
+            let detail = match raw_entry {
+                StructuredMetricTagEntry::Shorthand(t) => StructuredMetricTagDetailSpec {
+                    field_type: Some(t.clone()),
+                    ..Default::default()
+                },
+                StructuredMetricTagEntry::Detailed(d) => d.clone(),
+            };
+            let wire_tag_name = detail
+                .tag_name
+                .as_deref()
+                .unwrap_or(prop_name.as_str())
+                .trim()
+                .to_owned();
+            if wire_tag_name.is_empty() {
+                diagnostics.push(ContentMapDiagnosticDto {
+                    message_text: format!(
+                        "Metric \"{}\" tag \"{prop_name}\" has an empty tagName.",
+                        m.name
+                    ),
+                    start: 0,
+                    length: diag_len,
+                    code: 4261,
+                });
+                tag_failed = true;
+                break;
+            }
+            let has_bounded_enum = !detail.enum_values.is_empty();
+            let type_hint = detail.field_type.as_deref().unwrap_or("string");
+            if !detail.allow_unbounded_cardinality {
+                if matches!(type_hint, "uuid" | "email" | "phone" | "secret" | "pii" | "bigint") {
+                    diagnostics.push(ContentMapDiagnosticDto {
+                        message_text: format!(
+                            "Metric \"{}\" tag \"{prop_name}\" uses high-cardinality or PII type \"{type_hint}\"; metric dimensions must be bounded low-cardinality enums/categories (or set allowUnboundedCardinality: true only when intentionally budgeted).",
+                            m.name
+                        ),
+                        start: 0,
+                        length: diag_len,
+                        code: 4264,
+                    });
+                    tag_failed = true;
+                    break;
+                }
+                if !has_bounded_enum && matches!(type_hint, "int" | "float" | "number") {
+                    diagnostics.push(ContentMapDiagnosticDto {
+                        message_text: format!(
+                            "Metric \"{}\" tag \"{prop_name}\" uses unbounded numeric type \"{type_hint}\" without \"enum\" literals, risking time-series cardinality explosion.",
+                            m.name
+                        ),
+                        start: 0,
+                        length: diag_len,
+                        code: 4264,
+                    });
+                    tag_failed = true;
+                    break;
+                }
+                if !has_bounded_enum
+                    && (is_high_cardinality_metric_tag_key(prop_name)
+                        || is_high_cardinality_metric_tag_key(&wire_tag_name))
+                {
+                    diagnostics.push(ContentMapDiagnosticDto {
+                        message_text: format!(
+                            "Metric \"{}\" tag \"{prop_name}\" (\"{wire_tag_name}\") appears to carry unbounded identifier or PII cardinality; restrict it with \"enum\" literals or remove it from metric dimensions.",
+                            m.name
+                        ),
+                        start: 0,
+                        length: diag_len,
+                        code: 4264,
+                    });
+                    tag_failed = true;
+                    break;
+                }
+            }
+
+            let ts_type = if has_bounded_enum {
+                let mut parts = Vec::with_capacity(detail.enum_values.len());
+                let mut invalid_lit = false;
+                for v in &detail.enum_values {
+                    if !(v.is_string() || v.is_number() || v.is_boolean()) {
+                        invalid_lit = true;
+                        break;
+                    }
+                    parts.push(serde_json::to_string(v).unwrap_or_default());
+                }
+                if invalid_lit {
+                    diagnostics.push(ContentMapDiagnosticDto {
+                        message_text: format!(
+                            "Metric \"{}\" tag \"{prop_name}\" enum values must be string, number, or boolean literals.",
+                            m.name
+                        ),
+                        start: 0,
+                        length: diag_len,
+                        code: 4261,
+                    });
+                    tag_failed = true;
+                    break;
+                }
+                parts.join(" | ")
+            } else {
+                match hint_to_ts_type(Some(type_hint)) {
+                    Ok(mapped) => mapped.to_owned(),
+                    Err(_) => {
+                        diagnostics.push(ContentMapDiagnosticDto {
+                            message_text: format!(
+                                "Unsupported metric tag type \"{type_hint}\" on \"{}.{prop_name}\".",
+                                m.name
+                            ),
+                            start: 0,
+                            length: diag_len,
+                            code: 4261,
+                        });
+                        tag_failed = true;
+                        break;
+                    }
+                }
+            };
+
+            compiled_tags.push(CompiledRustMetricTag {
+                prop_name: prop_name.clone(),
+                wire_tag_name,
+                ts_type,
+                optional: detail.optional,
+            });
+        }
+        if tag_failed {
+            continue;
+        }
+
+        let pascal = pascal_case(&m.name);
+        let tags_iface = format!("{pascal}Tags");
+        let fn_prefix = if matches!(kind, "counter" | "upDownCounter") {
+            "add"
+        } else {
+            "record"
+        };
+        let fn_name = format!("{fn_prefix}{pascal}");
+        let meta_const = format!("{}_METRIC", m.name.to_ascii_uppercase());
+        let metric_name = match m.metric_name.as_deref().map(str::trim) {
+            Some(custom) if !custom.is_empty() => custom.to_owned(),
+            _ => format!("{ns}.{}", m.name),
+        };
+        let has_tags = !compiled_tags.is_empty();
+        let all_tags_optional = has_tags && compiled_tags.iter().all(|t| t.optional);
+
+        if !has_tags {
+            append_ts(format!(
+                "export type {tags_iface} = Readonly<Record<string, never>>;"
+            ));
+        } else {
+            append_ts(format!("export interface {tags_iface} {{"));
+            for t in &compiled_tags {
+                let opt_mark = if t.optional { "?" } else { "" };
+                append_ts(format!("  readonly {}{opt_mark}: {};", t.prop_name, t.ts_type));
+            }
+            append_ts("}".to_owned());
+        }
+
+        let const_prefix = "export declare const ";
+        let ns_lit = serde_json::to_string(ns).unwrap_or_default();
+        let name_lit = serde_json::to_string(&m.name).unwrap_or_default();
+        let metric_name_lit = serde_json::to_string(&metric_name).unwrap_or_default();
+        let kind_lit = serde_json::to_string(kind).unwrap_or_default();
+        let meta_ts_line = format!(
+            "{const_prefix}{}: {{ readonly namespace: {ns_lit}; readonly name: {name_lit}; readonly metricName: {metric_name_lit}; readonly kind: {kind_lit} }};",
+            m.name
+        );
+        let meta_start = append_ts(meta_ts_line);
+        if let Some(orig_pos) = find_json_string_key_offset(source, &m.name) {
+            verbatim_pairs.push((meta_start + const_prefix.len(), orig_pos, m.name.len()));
+        }
+
+        if !has_tags {
+            if kind == "counter" {
+                append_ts(format!(
+                    "export declare function {fn_name}(sink: StructuredMetricSink, value?: number): void;"
+                ));
+            } else {
+                append_ts(format!(
+                    "export declare function {fn_name}(sink: StructuredMetricSink, value: number): void;"
+                ));
+            }
+        } else if all_tags_optional {
+            append_ts(format!(
+                "export declare function {fn_name}(sink: StructuredMetricSink, value: number, tags?: {tags_iface}): void;"
+            ));
+        } else {
+            append_ts(format!(
+                "export declare function {fn_name}(sink: StructuredMetricSink, value: number, tags: {tags_iface}): void;"
+            ));
+        }
+
+        let mut extra_props = Vec::new();
+        if let Some(u) = &m.unit {
+            extra_props.push(format!("unit: {}", serde_json::to_string(u).unwrap_or_default()));
+        }
+        if let Some(desc) = &m.description {
+            extra_props.push(format!(
+                "description: {}",
+                serde_json::to_string(desc).unwrap_or_default()
+            ));
+        }
+        if let Some(buckets) = &m.buckets {
+            let b_str = buckets
+                .iter()
+                .map(|b| {
+                    if b.fract() == 0.0 {
+                        format!("{b:.0}")
+                    } else {
+                        b.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            extra_props.push(format!("buckets: Object.freeze([{b_str}])"));
+        }
+        let extra_suffix = if extra_props.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", extra_props.join(", "))
+        };
+
+        let tag_obj_expr = if !has_tags {
+            "Object.freeze({})".to_owned()
+        } else {
+            let entries = compiled_tags
+                .iter()
+                .map(|t| {
+                    let k_lit = serde_json::to_string(&t.wire_tag_name).unwrap_or_default();
+                    if t.optional {
+                        format!(
+                            "...(__tags.{} !== undefined ? {{ {k_lit}: __tags.{} }} : {{}})",
+                            t.prop_name, t.prop_name
+                        )
+                    } else {
+                        format!("{k_lit}: __tags.{}", t.prop_name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Object.freeze({{ {entries} }})")
+        };
+
+        let value_guard = if kind == "counter" {
+            "if (!Number.isFinite(v) || v < 0) throw new RangeError(\"Counter metric requires a finite non-negative delta\");"
+        } else {
+            "if (!Number.isFinite(v)) throw new RangeError(\"Metric value must be a finite number\");"
+        };
+        let js_params = if !has_tags {
+            if kind == "counter" {
+                "sink, value = 1"
+            } else {
+                "sink, value"
+            }
+        } else {
+            "sink, value, tags"
+        };
+        let tags_init = if !has_tags {
+            ""
+        } else if all_tags_optional {
+            "  const __tags = tags ?? {};\n"
+        } else {
+            "  const __tags = tags;\n"
+        };
+
+        js_lines.push(format!(
+            "export const {meta_const} = Object.freeze({{ namespace: {ns_lit}, name: {name_lit}, metricName: {metric_name_lit}, kind: {kind_lit}{extra_suffix} }});"
+        ));
+        js_lines.push(format!("export const {} = {meta_const};", m.name));
+        js_lines.push(format!(
+            "export function {fn_name}({js_params}) {{\n  const v = value;\n  {value_guard}\n  if (typeof sink.isMetricEnabled === \"function\" && !sink.isMetricEnabled({metric_name_lit}, {kind_lit})) return;\n{tags_init}  const safeTags = {tag_obj_expr};\n  sink.recordMetric(Object.freeze({{ namespace: {ns_lit}, name: {name_lit}, metricName: {metric_name_lit}, kind: {kind_lit}, value: v{extra_suffix}, tags: safeTags }}));\n}}"
+        ));
     }
 }
