@@ -7,7 +7,7 @@
       "dependencies": {
         "@embedpdf/engine": "3.8.0",
         "@embedpdf/svelte": "3.8.0",
-        "@embedpdf/viewer-svelte": "3.8.0",
+        "@embedpdf/viewer-svelte": "3.10.0",
         "@supacloud/delivery": "file:../delivery",
         "@svadmin/ai-elements": "0.32.0",
         "@svadmin/core": "^0.94.0",
@@ -174,15 +174,15 @@
 
     "@embedpdf/plugin-view-manager": ["@embedpdf/plugin-view-manager@3.8.0", "", { "dependencies": { "@embedpdf/core": "3.8.0" } }, "sha512-yKc9xSVZL/vzlEjRQicDAtxY3vWi+5athaNaLrLvq2KprommaUT/7n1BvRZ4G19+zEKcpu64Tg32O2IlAm3fIw=="],
 
-    "@embedpdf/react": ["@embedpdf/react@3.8.0", "", { "dependencies": { "@embedpdf/core": "3.8.0", "@embedpdf/core-annotation": "3.8.0", "@embedpdf/core-geometry": "3.8.0", "@embedpdf/core-signature": "3.8.0", "@embedpdf/core-stage": "3.8.0", "@embedpdf/core-ui": "3.8.0", "@embedpdf/plugin-actions": "3.8.0", "@embedpdf/plugin-annotation": "3.8.0", "@embedpdf/plugin-attachment": "3.8.0", "@embedpdf/plugin-commands": "3.8.0", "@embedpdf/plugin-fonts": "3.8.0", "@embedpdf/plugin-form": "3.8.0", "@embedpdf/plugin-history": "3.8.0", "@embedpdf/plugin-i18n": "3.8.0", "@embedpdf/plugin-interaction": "3.8.0", "@embedpdf/plugin-link": "3.8.0", "@embedpdf/plugin-measurement": "3.8.0", "@embedpdf/plugin-metadata": "3.8.0", "@embedpdf/plugin-outline": "3.8.0", "@embedpdf/plugin-page-edit": "3.8.0", "@embedpdf/plugin-redaction": "3.8.0", "@embedpdf/plugin-render": "3.8.0", "@embedpdf/plugin-search": "3.8.0", "@embedpdf/plugin-selection": "3.8.0", "@embedpdf/plugin-shell": "3.8.0", "@embedpdf/plugin-signature": "3.8.0", "@embedpdf/plugin-stage": "3.8.0", "@embedpdf/plugin-stamp": "3.8.0", "@embedpdf/plugin-view-manager": "3.8.0", "@embedpdf/web": "3.8.0" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "sha512-CeTznLZv+7LR4KMsb2+IzaO3P7byBtvlZmSA+4wREOyFpu47e1JSR6PEJYYjd4GujEOBpP42vd/tOmRUwszP4A=="],
+    "@embedpdf/react": ["@embedpdf/react@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-signature": "3.10.0", "@embedpdf/core-stage": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-attachment": "3.10.0", "@embedpdf/plugin-commands": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-history": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-measurement": "3.10.0", "@embedpdf/plugin-metadata": "3.10.0", "@embedpdf/plugin-outline": "3.10.0", "@embedpdf/plugin-page-edit": "3.10.0", "@embedpdf/plugin-redaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-signature": "3.10.0", "@embedpdf/plugin-stage": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0", "@embedpdf/plugin-view-manager": "3.10.0", "@embedpdf/web": "3.10.0" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "sha512-NziwlU/k+U8u41ycbLiOqSMTLGYIf0SdGQlSUU0pUwGWQWMYf5U2hFDyjzcJZ0Flci/70WICh4Oy9+6rprei2g=="],
 
     "@embedpdf/svelte": ["@embedpdf/svelte@3.8.0", "", { "dependencies": { "@embedpdf/core": "3.8.0", "@embedpdf/core-annotation": "3.8.0", "@embedpdf/core-geometry": "3.8.0", "@embedpdf/core-signature": "3.8.0", "@embedpdf/core-stage": "3.8.0", "@embedpdf/core-ui": "3.8.0", "@embedpdf/plugin-actions": "3.8.0", "@embedpdf/plugin-annotation": "3.8.0", "@embedpdf/plugin-attachment": "3.8.0", "@embedpdf/plugin-commands": "3.8.0", "@embedpdf/plugin-fonts": "3.8.0", "@embedpdf/plugin-form": "3.8.0", "@embedpdf/plugin-history": "3.8.0", "@embedpdf/plugin-i18n": "3.8.0", "@embedpdf/plugin-interaction": "3.8.0", "@embedpdf/plugin-link": "3.8.0", "@embedpdf/plugin-measurement": "3.8.0", "@embedpdf/plugin-metadata": "3.8.0", "@embedpdf/plugin-outline": "3.8.0", "@embedpdf/plugin-page-edit": "3.8.0", "@embedpdf/plugin-redaction": "3.8.0", "@embedpdf/plugin-render": "3.8.0", "@embedpdf/plugin-search": "3.8.0", "@embedpdf/plugin-selection": "3.8.0", "@embedpdf/plugin-shell": "3.8.0", "@embedpdf/plugin-signature": "3.8.0", "@embedpdf/plugin-stage": "3.8.0", "@embedpdf/plugin-stamp": "3.8.0", "@embedpdf/plugin-view-manager": "3.8.0", "@embedpdf/web": "3.8.0", "esm-env": "^1.2.2" }, "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-f9IMFaIP01pFibF0kHf9jmKX8q5W21oOFXBaq+xFa9VkIntRkWMT6LcQT2mAKwNi1TkHv/VTIRClMW7+UQ2YJw=="],
 
-    "@embedpdf/viewer": ["@embedpdf/viewer@3.8.0", "", { "dependencies": { "@embedpdf/core": "3.8.0", "@embedpdf/core-annotation": "3.8.0", "@embedpdf/core-fonts": "3.8.0", "@embedpdf/core-ui": "3.8.0", "@embedpdf/default-signature-fonts": "1.0.1", "@embedpdf/default-stamps": "1.0.0", "@embedpdf/engine": "3.8.0", "@embedpdf/engine-core": "3.8.0", "@embedpdf/plugin-actions": "3.8.0", "@embedpdf/plugin-annotation": "3.8.0", "@embedpdf/plugin-attachment": "3.8.0", "@embedpdf/plugin-commands": "3.8.0", "@embedpdf/plugin-fonts": "3.8.0", "@embedpdf/plugin-form": "3.8.0", "@embedpdf/plugin-history": "3.8.0", "@embedpdf/plugin-i18n": "3.8.0", "@embedpdf/plugin-interaction": "3.8.0", "@embedpdf/plugin-link": "3.8.0", "@embedpdf/plugin-measurement": "3.8.0", "@embedpdf/plugin-metadata": "3.8.0", "@embedpdf/plugin-outline": "3.8.0", "@embedpdf/plugin-page-edit": "3.8.0", "@embedpdf/plugin-redaction": "3.8.0", "@embedpdf/plugin-render": "3.8.0", "@embedpdf/plugin-search": "3.8.0", "@embedpdf/plugin-selection": "3.8.0", "@embedpdf/plugin-shell": "3.8.0", "@embedpdf/plugin-signature": "3.8.0", "@embedpdf/plugin-stage": "3.8.0", "@embedpdf/plugin-stamp": "3.8.0", "@embedpdf/viewer-chrome": "3.8.0", "@embedpdf/web": "3.8.0", "preact": "^10.25.0" } }, "sha512-RN/VCY9iSyAzD6/54F8U5gFnJ3XnDIET5PWcKsMEFPtD+3Au8co/uktV2Q569yCLOHNSEKpcCSXtTZxDQJ/xqQ=="],
+    "@embedpdf/viewer": ["@embedpdf/viewer@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/default-signature-fonts": "1.0.1", "@embedpdf/default-stamps": "1.0.0", "@embedpdf/engine": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-attachment": "3.10.0", "@embedpdf/plugin-commands": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-history": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-measurement": "3.10.0", "@embedpdf/plugin-metadata": "3.10.0", "@embedpdf/plugin-outline": "3.10.0", "@embedpdf/plugin-page-edit": "3.10.0", "@embedpdf/plugin-redaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-signature": "3.10.0", "@embedpdf/plugin-stage": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0", "@embedpdf/viewer-chrome": "3.10.0", "@embedpdf/web": "3.10.0", "preact": "^10.25.0" } }, "sha512-wFKqVXVu807dI/HAmerWDVNnMH4z40FNN5ElbkF0m/DkzV/1fj2F8ri6kDxxr56qNbb8h3sicNUXb6tiVCydow=="],
 
-    "@embedpdf/viewer-chrome": ["@embedpdf/viewer-chrome@3.8.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.8.0", "@embedpdf/core-ui": "3.8.0", "@embedpdf/default-signature-fonts": "1.0.1", "@embedpdf/default-stamps": "1.0.0", "@embedpdf/react": "3.8.0", "@embedpdf/web": "3.8.0" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "sha512-p+rYvffsNiyFXt4ITBqtTOZr1fISkwXQ7+Zu5+TRV/RYrDkLgQhIeX2fKHkHH7e100kxnwue6BksQYmv4eH8HA=="],
+    "@embedpdf/viewer-chrome": ["@embedpdf/viewer-chrome@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/default-signature-fonts": "1.0.1", "@embedpdf/default-stamps": "1.0.0", "@embedpdf/react": "3.10.0", "@embedpdf/web": "3.10.0" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "sha512-FMBrY4lnBYa+cdfjkipRLWtGXvIyHVrqod7bvdKjNlLsUjGvleTd+BGlBAmNAegtdMUtLTt9N0FdNs4dR0KL7w=="],
 
-    "@embedpdf/viewer-svelte": ["@embedpdf/viewer-svelte@3.8.0", "", { "dependencies": { "@embedpdf/svelte": "3.8.0", "@embedpdf/viewer": "3.8.0", "esm-env": "^1.2.2" }, "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-QGkE4VKrPvtipS71HjVbrNrEM1ADm9dZg6mBUzR4l1TwSkis9h/wJOxEIBjwhnd8FxXN4meALvJtNzO8SQq1FA=="],
+    "@embedpdf/viewer-svelte": ["@embedpdf/viewer-svelte@3.10.0", "", { "dependencies": { "@embedpdf/svelte": "3.10.0", "@embedpdf/viewer": "3.10.0", "esm-env": "^1.2.2" }, "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-Oi3YCeXrLLt9iZk6FeGlj7YrtXqC5HDnWYjrXvn5uXDhh9rY/Ya+0mnQ5dbxa8XIHH7qRHNvVgJVu5ljoGXWzg=="],
 
     "@embedpdf/web": ["@embedpdf/web@3.8.0", "", {}, "sha512-VpIqFs0z72Vm8rC3EHa6nHevjN5xkgNLPoWDQNfUSz9JPdtlnL6eSRDbg8SmmiSRuCKw+GD7Jk39BLuriAb8RA=="],
 
@@ -1360,6 +1360,132 @@
 
     "zwitch": ["zwitch@2.0.4", "", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
 
+    "@embedpdf/react/@embedpdf/core": ["@embedpdf/core@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-jKyjwd0c9tmLK04/MHIIn06QUvDBBdVq5fy8i12hRkgdn/7R2L46deieBNEl1++vM8/O9dEGZsrScoS5m/WFOg=="],
+
+    "@embedpdf/react/@embedpdf/core-annotation": ["@embedpdf/core-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-wywZdhXunGWz5vGTJb8DmCTkIqQ2njvUOrJbpCj5baqvW3kZU3rIFAQbky/1fAlTIhLUXYtBxNFUn0KQHI0bRg=="],
+
+    "@embedpdf/react/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/react/@embedpdf/core-signature": ["@embedpdf/core-signature@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0", "asn1js": "^4.0.0", "pkijs": "^4.0.1" } }, "sha512-KbsagATqUpUKj0+NE4brIvgC5VWxbbZQV+SmfyLMG/sNFBqpQRZVqSSK7g4VfjoKEaOnVQ8s8aid0wAqJu6nsw=="],
+
+    "@embedpdf/react/@embedpdf/core-stage": ["@embedpdf/core-stage@3.10.0", "", { "dependencies": { "@embedpdf/core-geometry": "3.10.0" } }, "sha512-ADfXkAFV6hzSXt67rXescO5B8B3i+3wGMm12HB9AUoMipjyq0h/9bzxhmS3zbIGZVlAPENO5j0qO7x4kBg1h9w=="],
+
+    "@embedpdf/react/@embedpdf/core-ui": ["@embedpdf/core-ui@3.10.0", "", {}, "sha512-Npcb5E9Dv2rshcocKigoyQN0my55XFmipyyZaQRdwCN+DlAqCZtifw4hT8M0dopAbysO8UmuDRwraFBB3ihbGg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-actions": ["@embedpdf/plugin-actions@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-A9WVk4uEAsMRTPN1eQRTMRXgZPsy5XVyQmkERK8/kHft306FPeejEHpc5L0qC6gYwRiLpzP/EhgJ7qkwlTRLAA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-annotation": ["@embedpdf/plugin-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-Be4X8bCYuk0IA1t5SnIGIkbsJuE8EmssJDeD7KsaEiFC41Nrj09hinX2z6G8vgCZ59BCsCG01L4z61edfF+75A=="],
+
+    "@embedpdf/react/@embedpdf/plugin-attachment": ["@embedpdf/plugin-attachment@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-LYz9K9I8Mth9fZUDFgiClu/kyCRQ1UWxZDyjcSCi93/tw8cLydcruBgqFaOwxH30Xx0NO7LLnVPFh86egxdLVw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-commands": ["@embedpdf/plugin-commands@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-iwqHkDGoaX+g3V0bQxhEB3pS/XNfGoIRAYT5HZWPCFI2oWZc28ZYF5qoibI2HASxsiPihIHmLyPXojmjEkWiFg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-fonts": ["@embedpdf/plugin-fonts@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-gIKJ7TxaQ/qB3WvO1pPSb3qSTDSdxTAb4sPZV/7I1TG3NPlpFjK8+GB1L8xM8nR5xC5njpb0w2Id3KskTGBEoQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form": ["@embedpdf/plugin-form@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-form": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-emwcrbQqX8Lb5cuoFHe379yVUawrIeIMv/A7A6cDLQKtVtF5/xBWkqS0kiD+lG8l44sWT3QrZLfMIvya/8Y+KA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-history": ["@embedpdf/plugin-history@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-tK3hgWVbibJE1qhxpYgijSiG77VYF3u2pSUxiq75u3gWTle3tsfBzNV5pqTWLHUMbtQtEBH9AGy0m1fQET5yNw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-i18n": ["@embedpdf/plugin-i18n@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-jIBe+tVQLp8QMtgZzRDsvBFnL6EP1qeH6sj9eA6BQRpij1H7t9QPkuapWAiBlURtQtUR6UUf/i8oAOzmYHDZ7A=="],
+
+    "@embedpdf/react/@embedpdf/plugin-interaction": ["@embedpdf/plugin-interaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0" } }, "sha512-PPDANb/lGwCfTNk+84jq1Hu1UvpvoQcwFwXf443mgXd00/xmrksztbZDTjS32yiHDnCeIlWqjC006RlShQbJPg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-link": ["@embedpdf/plugin-link@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-1uS05MlDzevar0LvQ7oKjnCFpmQD0iSCDWSB6i7PQwmF+078D339TU7+putuMg+IAZKRv5uLxqKfwk0eA1K56w=="],
+
+    "@embedpdf/react/@embedpdf/plugin-measurement": ["@embedpdf/plugin-measurement@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-JpXaC7uuYsiRU50MSdhX01D5PtJ1vAccgtWq9jlkl/jDuUSAdq/suZtpKhc3zslg+rJYngXCkbuPPeepRrTXNg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-metadata": ["@embedpdf/plugin-metadata@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-9VokP8ZF2IibrQtjuJnLla+p+eOVuIxGn584oVVwFa/uUfNgz8bq3OB1S6UkFlu9LtK6GUEkkIcPmGTsQdcLlA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-outline": ["@embedpdf/plugin-outline@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-EGbg28ufCgTo27p7ZnmSj8vJtXwX5OdIteliSUfA2Q+irsEWhQ919QBiy3urvVdZ8nS5Qzfo0tzMRb6a/g15Pg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-page-edit": ["@embedpdf/plugin-page-edit@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-B/b4hpMXsqaNMd8keU+XHEX7M+UasoepCAVOKGYONxcbPAcRMcY3cVC4HXqAtU9IicgJDnzm5lHDv6nmW15rAA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-redaction": ["@embedpdf/plugin-redaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-DBkWCISHJRCz7ARrVIHrqY5EZvqQQYbQxmPvy2k3QoZwPE86O6eBa/c2YrVRHHiRSIdEOG3KbqWVoVnrXS6/mA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-render": ["@embedpdf/plugin-render@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-bVJW00cJNaYm3KACJ3oLJhrtpgBJjtQm6R4h+6M+5pgbtYUgcbO1g+4rMdTzyz/aPcxPzb0igr73ss8eRieSvA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-search": ["@embedpdf/plugin-search@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-j9mSjFwd+gjq6KCraxwbVOJC8EnOQ7B98KlPQ4jA99hvPpyJmEfi5hL9Duns6xIh1sc4WjqnpIOPsBHZIqsmvw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-selection": ["@embedpdf/plugin-selection@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-wxDF/drztG89bHL0al1lbgvIB+mUBjgJil1HLQgGa5tuTNLKCFTmgaa6BfOKzKFtO49J2dEUC/q15jSxxqcEGw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-shell": ["@embedpdf/plugin-shell@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-xLjfgeDEIUPz4iHFHczlgXNBAs4X9VCLw+h3mqaQUoWHJJZKgzpwjFSESYrXClWWGsfT+MsPddkD64ZM81T+Yg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-signature": ["@embedpdf/plugin-signature@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-signature": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0" } }, "sha512-JpTAceJzdsG0SrBZfL8Tknf8/wgmNBwPdUWfMdzAXEgeCbpGU0qg2rFehF5RPOn61ndH/mfWyQ9LAfxO+Aiq8A=="],
+
+    "@embedpdf/react/@embedpdf/plugin-stage": ["@embedpdf/plugin-stage@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-stage": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-GjGYmJDbdydT41eSfwK4j0Y5tT+WzvHEHQfkVfgRU6mMQRhO8Ncu7SsxU9OO7S67dVzvnjkoLICUawYkUNMBXA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-stamp": ["@embedpdf/plugin-stamp@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0" } }, "sha512-UQmnj+IYtPmdOCViiyKmJ1EhQuwi1jYdxUEP4mzOFx+LufNVxMRfiFeud2OxSa6EoE9zDH8E4oVirWhw9MpKLg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-view-manager": ["@embedpdf/plugin-view-manager@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-chs1HysVerpnMuUNRS9NcvAsnhIzAkpYiDFqhz6qYsmtnq0hnJQC1+aBUYKamMOorbcoVG7ayBjPzlNMt4Ru/A=="],
+
+    "@embedpdf/react/@embedpdf/web": ["@embedpdf/web@3.10.0", "", {}, "sha512-b4Rg42JBLer+TUv2IDi3D8Xwk2Gw49ahfleyWVRumvh/sNplsUerC/BwItFf4SjyJs1Q7kRove8LCToaNSiC+A=="],
+
+    "@embedpdf/viewer/@embedpdf/core": ["@embedpdf/core@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-jKyjwd0c9tmLK04/MHIIn06QUvDBBdVq5fy8i12hRkgdn/7R2L46deieBNEl1++vM8/O9dEGZsrScoS5m/WFOg=="],
+
+    "@embedpdf/viewer/@embedpdf/core-annotation": ["@embedpdf/core-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-wywZdhXunGWz5vGTJb8DmCTkIqQ2njvUOrJbpCj5baqvW3kZU3rIFAQbky/1fAlTIhLUXYtBxNFUn0KQHI0bRg=="],
+
+    "@embedpdf/viewer/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer/@embedpdf/core-ui": ["@embedpdf/core-ui@3.10.0", "", {}, "sha512-Npcb5E9Dv2rshcocKigoyQN0my55XFmipyyZaQRdwCN+DlAqCZtifw4hT8M0dopAbysO8UmuDRwraFBB3ihbGg=="],
+
+    "@embedpdf/viewer/@embedpdf/engine": ["@embedpdf/engine@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/default-fallback-fonts": "1.0.1", "@embedpdf/engine-core": "3.10.0", "@embedpdf/engine-runtime": "3.10.0", "@embedpdf/engine-runtime-wasm32": "3.10.0", "@embedpdf/engine-services": "3.10.0" } }, "sha512-xfHVysBZpWM8VnXfs6tsZE1hr++lXrmz0bEQfKkEn5kT+ZCfbEKadGgqKo0mueDMouOKnfYyKQJBQisTipiDjw=="],
+
+    "@embedpdf/viewer/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-actions": ["@embedpdf/plugin-actions@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-A9WVk4uEAsMRTPN1eQRTMRXgZPsy5XVyQmkERK8/kHft306FPeejEHpc5L0qC6gYwRiLpzP/EhgJ7qkwlTRLAA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-annotation": ["@embedpdf/plugin-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-Be4X8bCYuk0IA1t5SnIGIkbsJuE8EmssJDeD7KsaEiFC41Nrj09hinX2z6G8vgCZ59BCsCG01L4z61edfF+75A=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-attachment": ["@embedpdf/plugin-attachment@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-LYz9K9I8Mth9fZUDFgiClu/kyCRQ1UWxZDyjcSCi93/tw8cLydcruBgqFaOwxH30Xx0NO7LLnVPFh86egxdLVw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-commands": ["@embedpdf/plugin-commands@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-iwqHkDGoaX+g3V0bQxhEB3pS/XNfGoIRAYT5HZWPCFI2oWZc28ZYF5qoibI2HASxsiPihIHmLyPXojmjEkWiFg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-fonts": ["@embedpdf/plugin-fonts@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-gIKJ7TxaQ/qB3WvO1pPSb3qSTDSdxTAb4sPZV/7I1TG3NPlpFjK8+GB1L8xM8nR5xC5njpb0w2Id3KskTGBEoQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form": ["@embedpdf/plugin-form@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-form": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-emwcrbQqX8Lb5cuoFHe379yVUawrIeIMv/A7A6cDLQKtVtF5/xBWkqS0kiD+lG8l44sWT3QrZLfMIvya/8Y+KA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-history": ["@embedpdf/plugin-history@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-tK3hgWVbibJE1qhxpYgijSiG77VYF3u2pSUxiq75u3gWTle3tsfBzNV5pqTWLHUMbtQtEBH9AGy0m1fQET5yNw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-i18n": ["@embedpdf/plugin-i18n@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-jIBe+tVQLp8QMtgZzRDsvBFnL6EP1qeH6sj9eA6BQRpij1H7t9QPkuapWAiBlURtQtUR6UUf/i8oAOzmYHDZ7A=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-interaction": ["@embedpdf/plugin-interaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0" } }, "sha512-PPDANb/lGwCfTNk+84jq1Hu1UvpvoQcwFwXf443mgXd00/xmrksztbZDTjS32yiHDnCeIlWqjC006RlShQbJPg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-link": ["@embedpdf/plugin-link@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-1uS05MlDzevar0LvQ7oKjnCFpmQD0iSCDWSB6i7PQwmF+078D339TU7+putuMg+IAZKRv5uLxqKfwk0eA1K56w=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-measurement": ["@embedpdf/plugin-measurement@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-JpXaC7uuYsiRU50MSdhX01D5PtJ1vAccgtWq9jlkl/jDuUSAdq/suZtpKhc3zslg+rJYngXCkbuPPeepRrTXNg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-metadata": ["@embedpdf/plugin-metadata@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-9VokP8ZF2IibrQtjuJnLla+p+eOVuIxGn584oVVwFa/uUfNgz8bq3OB1S6UkFlu9LtK6GUEkkIcPmGTsQdcLlA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-outline": ["@embedpdf/plugin-outline@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-EGbg28ufCgTo27p7ZnmSj8vJtXwX5OdIteliSUfA2Q+irsEWhQ919QBiy3urvVdZ8nS5Qzfo0tzMRb6a/g15Pg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-page-edit": ["@embedpdf/plugin-page-edit@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-B/b4hpMXsqaNMd8keU+XHEX7M+UasoepCAVOKGYONxcbPAcRMcY3cVC4HXqAtU9IicgJDnzm5lHDv6nmW15rAA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-redaction": ["@embedpdf/plugin-redaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-DBkWCISHJRCz7ARrVIHrqY5EZvqQQYbQxmPvy2k3QoZwPE86O6eBa/c2YrVRHHiRSIdEOG3KbqWVoVnrXS6/mA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-render": ["@embedpdf/plugin-render@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-bVJW00cJNaYm3KACJ3oLJhrtpgBJjtQm6R4h+6M+5pgbtYUgcbO1g+4rMdTzyz/aPcxPzb0igr73ss8eRieSvA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-search": ["@embedpdf/plugin-search@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-j9mSjFwd+gjq6KCraxwbVOJC8EnOQ7B98KlPQ4jA99hvPpyJmEfi5hL9Duns6xIh1sc4WjqnpIOPsBHZIqsmvw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-selection": ["@embedpdf/plugin-selection@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-wxDF/drztG89bHL0al1lbgvIB+mUBjgJil1HLQgGa5tuTNLKCFTmgaa6BfOKzKFtO49J2dEUC/q15jSxxqcEGw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-shell": ["@embedpdf/plugin-shell@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-xLjfgeDEIUPz4iHFHczlgXNBAs4X9VCLw+h3mqaQUoWHJJZKgzpwjFSESYrXClWWGsfT+MsPddkD64ZM81T+Yg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-signature": ["@embedpdf/plugin-signature@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-signature": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0" } }, "sha512-JpTAceJzdsG0SrBZfL8Tknf8/wgmNBwPdUWfMdzAXEgeCbpGU0qg2rFehF5RPOn61ndH/mfWyQ9LAfxO+Aiq8A=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stage": ["@embedpdf/plugin-stage@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-stage": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-GjGYmJDbdydT41eSfwK4j0Y5tT+WzvHEHQfkVfgRU6mMQRhO8Ncu7SsxU9OO7S67dVzvnjkoLICUawYkUNMBXA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stamp": ["@embedpdf/plugin-stamp@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0" } }, "sha512-UQmnj+IYtPmdOCViiyKmJ1EhQuwi1jYdxUEP4mzOFx+LufNVxMRfiFeud2OxSa6EoE9zDH8E4oVirWhw9MpKLg=="],
+
+    "@embedpdf/viewer/@embedpdf/web": ["@embedpdf/web@3.10.0", "", {}, "sha512-b4Rg42JBLer+TUv2IDi3D8Xwk2Gw49ahfleyWVRumvh/sNplsUerC/BwItFf4SjyJs1Q7kRove8LCToaNSiC+A=="],
+
+    "@embedpdf/viewer-chrome/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer-chrome/@embedpdf/core-ui": ["@embedpdf/core-ui@3.10.0", "", {}, "sha512-Npcb5E9Dv2rshcocKigoyQN0my55XFmipyyZaQRdwCN+DlAqCZtifw4hT8M0dopAbysO8UmuDRwraFBB3ihbGg=="],
+
+    "@embedpdf/viewer-chrome/@embedpdf/web": ["@embedpdf/web@3.10.0", "", {}, "sha512-b4Rg42JBLer+TUv2IDi3D8Xwk2Gw49ahfleyWVRumvh/sNplsUerC/BwItFf4SjyJs1Q7kRove8LCToaNSiC+A=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte": ["@embedpdf/svelte@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-signature": "3.10.0", "@embedpdf/core-stage": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-attachment": "3.10.0", "@embedpdf/plugin-commands": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-history": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-measurement": "3.10.0", "@embedpdf/plugin-metadata": "3.10.0", "@embedpdf/plugin-outline": "3.10.0", "@embedpdf/plugin-page-edit": "3.10.0", "@embedpdf/plugin-redaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-signature": "3.10.0", "@embedpdf/plugin-stage": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0", "@embedpdf/plugin-view-manager": "3.10.0", "@embedpdf/web": "3.10.0", "esm-env": "^1.2.2" }, "peerDependencies": { "svelte": "^5.29.0" } }, "sha512-kfSEzPGcztutmq1cxrkhEx+wmxB09IVjQOrX+WquGmBEwxrh+0+FKlBO/GoynCHJsTe5wPC/G08x532PL8TK5g=="],
+
     "@streamdown-svelte/plugin-core/@shikijs/langs": ["@shikijs/langs@3.23.0", "", { "dependencies": { "@shikijs/types": "3.23.0" } }, "sha512-2Ep4W3Re5aB1/62RSYQInK9mM3HsLeB91cHqznAJMuylqjzNVAVCMnNWRHFtcNHXsoNRayP9z1qj4Sq3nMqYXg=="],
 
     "@streamdown-svelte/plugin-core/@shikijs/themes": ["@shikijs/themes@3.23.0", "", { "dependencies": { "@shikijs/types": "3.23.0" } }, "sha512-5qySYa1ZgAT18HR/ypENL9cUSGOeI2x+4IvYJu4JgVJdizn6kG4ia5Q1jDEOi7gTbN4RbuYtmHh0W3eccOrjMA=="],
@@ -1414,6 +1540,180 @@
 
     "svelte-toolbelt/runed": ["runed@0.23.4", "", { "dependencies": { "esm-env": "^1.0.0" }, "peerDependencies": { "svelte": "^5.7.0" } }, "sha512-9q8oUiBYeXIDLWNK5DfCWlkL0EW3oGbk845VdKlPeia28l751VpfesaB/+7pI6rnbx1I6rqoZ2fZxptOJLxILA=="],
 
+    "@embedpdf/react/@embedpdf/core/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/core-annotation/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/react/@embedpdf/core-annotation/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/core-signature/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-actions/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-actions/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-actions/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-annotation/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-annotation/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-annotation/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-attachment/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-fonts/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-fonts/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-fonts/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/core-form": ["@embedpdf/core-form@3.10.0", "", { "dependencies": { "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-lfQtU+knmrSQxQtJgVUDn2Rm3ryw1s38hiXEFCXoan6N0z+KncjcWHL754WnJJl2z4s9IVhjMcd3p6Pme0q4Yg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-history/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-link/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-measurement/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-outline/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-redaction/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-search/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-selection/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-signature/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/react/@embedpdf/plugin-stamp/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/react/@embedpdf/plugin-stamp/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/react/@embedpdf/plugin-stamp/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-chrome/@embedpdf/core-fonts/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core": ["@embedpdf/core@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-jKyjwd0c9tmLK04/MHIIn06QUvDBBdVq5fy8i12hRkgdn/7R2L46deieBNEl1++vM8/O9dEGZsrScoS5m/WFOg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-annotation": ["@embedpdf/core-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-wywZdhXunGWz5vGTJb8DmCTkIqQ2njvUOrJbpCj5baqvW3kZU3rIFAQbky/1fAlTIhLUXYtBxNFUn0KQHI0bRg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-signature": ["@embedpdf/core-signature@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0", "asn1js": "^4.0.0", "pkijs": "^4.0.1" } }, "sha512-KbsagATqUpUKj0+NE4brIvgC5VWxbbZQV+SmfyLMG/sNFBqpQRZVqSSK7g4VfjoKEaOnVQ8s8aid0wAqJu6nsw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-stage": ["@embedpdf/core-stage@3.10.0", "", { "dependencies": { "@embedpdf/core-geometry": "3.10.0" } }, "sha512-ADfXkAFV6hzSXt67rXescO5B8B3i+3wGMm12HB9AUoMipjyq0h/9bzxhmS3zbIGZVlAPENO5j0qO7x4kBg1h9w=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-ui": ["@embedpdf/core-ui@3.10.0", "", {}, "sha512-Npcb5E9Dv2rshcocKigoyQN0my55XFmipyyZaQRdwCN+DlAqCZtifw4hT8M0dopAbysO8UmuDRwraFBB3ihbGg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-actions": ["@embedpdf/plugin-actions@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-A9WVk4uEAsMRTPN1eQRTMRXgZPsy5XVyQmkERK8/kHft306FPeejEHpc5L0qC6gYwRiLpzP/EhgJ7qkwlTRLAA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-annotation": ["@embedpdf/plugin-annotation@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-Be4X8bCYuk0IA1t5SnIGIkbsJuE8EmssJDeD7KsaEiFC41Nrj09hinX2z6G8vgCZ59BCsCG01L4z61edfF+75A=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-attachment": ["@embedpdf/plugin-attachment@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-LYz9K9I8Mth9fZUDFgiClu/kyCRQ1UWxZDyjcSCi93/tw8cLydcruBgqFaOwxH30Xx0NO7LLnVPFh86egxdLVw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-commands": ["@embedpdf/plugin-commands@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-ui": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-shell": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-iwqHkDGoaX+g3V0bQxhEB3pS/XNfGoIRAYT5HZWPCFI2oWZc28ZYF5qoibI2HASxsiPihIHmLyPXojmjEkWiFg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-fonts": ["@embedpdf/plugin-fonts@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-gIKJ7TxaQ/qB3WvO1pPSb3qSTDSdxTAb4sPZV/7I1TG3NPlpFjK8+GB1L8xM8nR5xC5njpb0w2Id3KskTGBEoQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form": ["@embedpdf/plugin-form@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-form": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-fonts": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-render": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-emwcrbQqX8Lb5cuoFHe379yVUawrIeIMv/A7A6cDLQKtVtF5/xBWkqS0kiD+lG8l44sWT3QrZLfMIvya/8Y+KA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-history": ["@embedpdf/plugin-history@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-tK3hgWVbibJE1qhxpYgijSiG77VYF3u2pSUxiq75u3gWTle3tsfBzNV5pqTWLHUMbtQtEBH9AGy0m1fQET5yNw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-i18n": ["@embedpdf/plugin-i18n@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-jIBe+tVQLp8QMtgZzRDsvBFnL6EP1qeH6sj9eA6BQRpij1H7t9QPkuapWAiBlURtQtUR6UUf/i8oAOzmYHDZ7A=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-interaction": ["@embedpdf/plugin-interaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0" } }, "sha512-PPDANb/lGwCfTNk+84jq1Hu1UvpvoQcwFwXf443mgXd00/xmrksztbZDTjS32yiHDnCeIlWqjC006RlShQbJPg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-link": ["@embedpdf/plugin-link@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-1uS05MlDzevar0LvQ7oKjnCFpmQD0iSCDWSB6i7PQwmF+078D339TU7+putuMg+IAZKRv5uLxqKfwk0eA1K56w=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-measurement": ["@embedpdf/plugin-measurement@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-JpXaC7uuYsiRU50MSdhX01D5PtJ1vAccgtWq9jlkl/jDuUSAdq/suZtpKhc3zslg+rJYngXCkbuPPeepRrTXNg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-metadata": ["@embedpdf/plugin-metadata@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-9VokP8ZF2IibrQtjuJnLla+p+eOVuIxGn584oVVwFa/uUfNgz8bq3OB1S6UkFlu9LtK6GUEkkIcPmGTsQdcLlA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-outline": ["@embedpdf/plugin-outline@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-i18n": "3.10.0", "@embedpdf/plugin-link": "3.10.0", "@embedpdf/plugin-selection": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-EGbg28ufCgTo27p7ZnmSj8vJtXwX5OdIteliSUfA2Q+irsEWhQ919QBiy3urvVdZ8nS5Qzfo0tzMRb6a/g15Pg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-page-edit": ["@embedpdf/plugin-page-edit@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-B/b4hpMXsqaNMd8keU+XHEX7M+UasoepCAVOKGYONxcbPAcRMcY3cVC4HXqAtU9IicgJDnzm5lHDv6nmW15rAA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-redaction": ["@embedpdf/plugin-redaction@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-search": "3.10.0", "@embedpdf/plugin-selection": "3.10.0" } }, "sha512-DBkWCISHJRCz7ARrVIHrqY5EZvqQQYbQxmPvy2k3QoZwPE86O6eBa/c2YrVRHHiRSIdEOG3KbqWVoVnrXS6/mA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-render": ["@embedpdf/plugin-render@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-bVJW00cJNaYm3KACJ3oLJhrtpgBJjtQm6R4h+6M+5pgbtYUgcbO1g+4rMdTzyz/aPcxPzb0igr73ss8eRieSvA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-search": ["@embedpdf/plugin-search@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-stage": "3.10.0" } }, "sha512-j9mSjFwd+gjq6KCraxwbVOJC8EnOQ7B98KlPQ4jA99hvPpyJmEfi5hL9Duns6xIh1sc4WjqnpIOPsBHZIqsmvw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-selection": ["@embedpdf/plugin-selection@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-wxDF/drztG89bHL0al1lbgvIB+mUBjgJil1HLQgGa5tuTNLKCFTmgaa6BfOKzKFtO49J2dEUC/q15jSxxqcEGw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-shell": ["@embedpdf/plugin-shell@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-xLjfgeDEIUPz4iHFHczlgXNBAs4X9VCLw+h3mqaQUoWHJJZKgzpwjFSESYrXClWWGsfT+MsPddkD64ZM81T+Yg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-signature": ["@embedpdf/plugin-signature@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-signature": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0", "@embedpdf/plugin-stamp": "3.10.0" } }, "sha512-JpTAceJzdsG0SrBZfL8Tknf8/wgmNBwPdUWfMdzAXEgeCbpGU0qg2rFehF5RPOn61ndH/mfWyQ9LAfxO+Aiq8A=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-stage": ["@embedpdf/plugin-stage@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-geometry": "3.10.0", "@embedpdf/core-stage": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-interaction": "3.10.0" } }, "sha512-GjGYmJDbdydT41eSfwK4j0Y5tT+WzvHEHQfkVfgRU6mMQRhO8Ncu7SsxU9OO7S67dVzvnjkoLICUawYkUNMBXA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-stamp": ["@embedpdf/plugin-stamp@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0", "@embedpdf/core-acrojs": "3.10.0", "@embedpdf/core-js-sandbox": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/plugin-actions": "3.10.0", "@embedpdf/plugin-annotation": "3.10.0", "@embedpdf/plugin-form": "3.10.0" } }, "sha512-UQmnj+IYtPmdOCViiyKmJ1EhQuwi1jYdxUEP4mzOFx+LufNVxMRfiFeud2OxSa6EoE9zDH8E4oVirWhw9MpKLg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-view-manager": ["@embedpdf/plugin-view-manager@3.10.0", "", { "dependencies": { "@embedpdf/core": "3.10.0" } }, "sha512-chs1HysVerpnMuUNRS9NcvAsnhIzAkpYiDFqhz6qYsmtnq0hnJQC1+aBUYKamMOorbcoVG7ayBjPzlNMt4Ru/A=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/web": ["@embedpdf/web@3.10.0", "", {}, "sha512-b4Rg42JBLer+TUv2IDi3D8Xwk2Gw49ahfleyWVRumvh/sNplsUerC/BwItFf4SjyJs1Q7kRove8LCToaNSiC+A=="],
+
+    "@embedpdf/viewer/@embedpdf/core-annotation/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/core-annotation/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime": ["@embedpdf/engine-runtime@3.10.0", "", { "dependencies": { "detect-libc": "^2.1.2" }, "optionalDependencies": { "@embedpdf/engine-runtime-darwin-arm64": "3.10.0", "@embedpdf/engine-runtime-darwin-x64": "3.10.0", "@embedpdf/engine-runtime-linux-arm64": "3.10.0", "@embedpdf/engine-runtime-linux-x64": "3.10.0", "@embedpdf/engine-runtime-linuxmusl-arm64": "3.10.0", "@embedpdf/engine-runtime-linuxmusl-x64": "3.10.0", "@embedpdf/engine-runtime-wasm32": "3.10.0", "@embedpdf/engine-runtime-win32-arm64": "3.10.0", "@embedpdf/engine-runtime-win32-x64": "3.10.0" } }, "sha512-MvgV67+K2CELtIYxqqLN9ZXRH/aCIYJSJPyeLEPzqpl1g/UkyzKmAO3L56032yh5LB65RgSzZ/O0pQWyeYaFMw=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime-wasm32": ["@embedpdf/engine-runtime-wasm32@3.10.0", "", {}, "sha512-4Ep3rJKU2Vsb+UoVwgxKIAUF/6KRWBY5vaxQB/Xfc5pPC+h4LEK80hICk0G0sZ8jjOJxgZ9elLz+VgoYur3pOQ=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-services": ["@embedpdf/engine-services@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "@embedpdf/engine-runtime": "3.10.0" } }, "sha512-VRcD4+tLc4KVHSsdzVAV3haNZfnigPtsD8fsgJ056MVr+BdK5XlV3JIJApC/WVzgORjcqi4SOWEY2o8Mtrk1fA=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-actions/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-actions/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-annotation/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-annotation/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-fonts/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form/@embedpdf/core-form": ["@embedpdf/core-form@3.10.0", "", { "dependencies": { "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-lfQtU+knmrSQxQtJgVUDn2Rm3ryw1s38hiXEFCXoan6N0z+KncjcWHL754WnJJl2z4s9IVhjMcd3p6Pme0q4Yg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-interaction/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-link/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-measurement/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-redaction/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-render/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-search/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-selection/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-signature/@embedpdf/core-signature": ["@embedpdf/core-signature@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0", "asn1js": "^4.0.0", "pkijs": "^4.0.1" } }, "sha512-KbsagATqUpUKj0+NE4brIvgC5VWxbbZQV+SmfyLMG/sNFBqpQRZVqSSK7g4VfjoKEaOnVQ8s8aid0wAqJu6nsw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stage/@embedpdf/core-geometry": ["@embedpdf/core-geometry@3.10.0", "", {}, "sha512-nQmz0uqVuR1yMA4YVHFE0HqPu0NxiK3typuUjMHsGdevZdZpZJ9o+ck7FHaMmMgo3S4/xz72FmXd+e8YgJtbJQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stage/@embedpdf/core-stage": ["@embedpdf/core-stage@3.10.0", "", { "dependencies": { "@embedpdf/core-geometry": "3.10.0" } }, "sha512-ADfXkAFV6hzSXt67rXescO5B8B3i+3wGMm12HB9AUoMipjyq0h/9bzxhmS3zbIGZVlAPENO5j0qO7x4kBg1h9w=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stamp/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-stamp/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
     "@streamdown-svelte/plugin-core/@shikijs/langs/@shikijs/types": ["@shikijs/types@3.23.0", "", { "dependencies": { "@shikijs/vscode-textmate": "^10.0.2", "@types/hast": "^3.0.4" } }, "sha512-3JZ5HXOZfYjsYSk0yPwBrkupyYSLpAE26Qc0HLghhZNGTZg/SKxXIIgoxOpmmeQP0RRSDJTk1/vPfw9tbw+jSQ=="],
 
     "@streamdown-svelte/plugin-core/@shikijs/themes/@shikijs/types": ["@shikijs/types@3.23.0", "", { "dependencies": { "@shikijs/vscode-textmate": "^10.0.2", "@types/hast": "^3.0.4" } }, "sha512-3JZ5HXOZfYjsYSk0yPwBrkupyYSLpAE26Qc0HLghhZNGTZg/SKxXIIgoxOpmmeQP0RRSDJTk1/vPfw9tbw+jSQ=="],
@@ -1440,8 +1740,94 @@
 
     "rehype-katex/katex/commander": ["commander@8.3.0", "", {}, "sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww=="],
 
+    "@embedpdf/react/@embedpdf/core-annotation/@embedpdf/core-text/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/react/@embedpdf/plugin-form/@embedpdf/core-form/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-annotation/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-annotation/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-signature/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-actions/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-actions/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-actions/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-annotation/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-annotation/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-annotation/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-attachment/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-fonts/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-fonts/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-fonts/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/core-form": ["@embedpdf/core-form@3.10.0", "", { "dependencies": { "@embedpdf/core-annotation": "3.10.0", "@embedpdf/core-fonts": "3.10.0", "@embedpdf/core-text": "3.10.0", "@embedpdf/engine-core": "3.10.0" } }, "sha512-lfQtU+knmrSQxQtJgVUDn2Rm3ryw1s38hiXEFCXoan6N0z+KncjcWHL754WnJJl2z4s9IVhjMcd3p6Pme0q4Yg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-history/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-link/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-measurement/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-outline/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-redaction/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-search/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-selection/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-signature/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-stamp/@embedpdf/core-acrojs": ["@embedpdf/core-acrojs@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-kW/8Ll6JuFly+QZVl/mkbGHxCktcGPmXbOACNiCa9vSfkdYiiGm/v38iwzPtATM/z2/NykA3jzANhJljCr1KSw=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-stamp/@embedpdf/core-js-sandbox": ["@embedpdf/core-js-sandbox@3.10.0", "", { "dependencies": { "@embedpdf/core-acrojs": "3.10.0", "@jitl/quickjs-singlefile-browser-release-sync": "0.31.0", "@jitl/quickjs-wasmfile-release-sync": "0.31.0", "quickjs-emscripten-core": "0.31.0" } }, "sha512-L5f9bUvip97U8zJ4tpds9+8brPt8C+duVFywKI8hElkYSsR5bfcSSOEraJO4fjJh9JmaX/YZRkFNp64m8hZAEg=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-stamp/@embedpdf/engine-core": ["@embedpdf/engine-core@3.10.0", "", { "dependencies": { "zod": "^4.6.6" } }, "sha512-zB6WE7zBVtvtTn9NirkUUff9YbbbT1LV1wvFFhBq2gh7dvDIKuU10zowU7lt5jdQyZFUp9VfBkYibG7aCmUcdQ=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-darwin-arm64": ["@embedpdf/engine-runtime-darwin-arm64@3.10.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-XBm+IJBOkO8vW6bkAolSDWHmfIIA8rDh3GAKbCJyNhnTQ3YGAec8J/5uFj4W3DYXCvWzObrew50XvEuH7i+AAQ=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-darwin-x64": ["@embedpdf/engine-runtime-darwin-x64@3.10.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-IzQeZz0ZyonbkwApaLLkHj2EJ8KICvDN3m98BwF7csuhGZWQg8489Ut8Cw8vJaQ2yk07ImxImwFQyYPQu23tBA=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-linux-arm64": ["@embedpdf/engine-runtime-linux-arm64@3.10.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-+yw3k0Be3lLL/LnyhUDDdSAUUvyNSWEIT8+CLrBM+g6gKU/rVSZuy3sqvpeSsfjwVRYRGt3C7S+SaTEw8ovDlw=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-linux-x64": ["@embedpdf/engine-runtime-linux-x64@3.10.0", "", { "os": "linux", "cpu": "x64" }, "sha512-4EN/QDzO2jCvaXxqkvE0LW8YMmAZ0Tvt0iBQOb/x89BmpraDUwHt67n9yZVITHfJ7VQTp3TWVsAP8v7DeUxe0g=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-linuxmusl-arm64": ["@embedpdf/engine-runtime-linuxmusl-arm64@3.10.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-MrkB0yvs/k5khwG3z/IEy1OE8a94xRT712VuvJUTeXg2yq1xPp5JTj4V99DOhQfLktJUG0xqAjBoOAeK+Eh75Q=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-linuxmusl-x64": ["@embedpdf/engine-runtime-linuxmusl-x64@3.10.0", "", { "os": "linux", "cpu": "x64" }, "sha512-ojbZgqBfJhCGQANT9tBvJTpN5RccFwiZwlJY+Uas8nkdibuJhEQWlEoLKFi/MhWQSAlp6NYws3e0XuDL48vYZA=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-win32-arm64": ["@embedpdf/engine-runtime-win32-arm64@3.10.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-c1hLEu6Dtbps9EiK4dDL33qnNy2MvKJxN7eyHwTwZCPx5mPs9sPAyzPfmWo3Y0+lj1KvJYNHRpPaH1F8ZXdmkQ=="],
+
+    "@embedpdf/viewer/@embedpdf/engine/@embedpdf/engine-runtime/@embedpdf/engine-runtime-win32-x64": ["@embedpdf/engine-runtime-win32-x64@3.10.0", "", { "os": "win32", "cpu": "x64" }, "sha512-CvVv1//6J0VZqrouxIe6WFpKeuETSJZxO9Bm/MAii3nRAYtqUrxZsGoDWeT2aTXneqeiQ5TYzSBj1kQJ6aZpYQ=="],
+
+    "@embedpdf/viewer/@embedpdf/plugin-form/@embedpdf/core-form/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
+
     "@streamdown-svelte/plugin-core/mermaid/@mermaid-js/parser/@chevrotain/types": ["@chevrotain/types@11.1.2", "", {}, "sha512-U+HFai5+zmJCkK86QsaJtoITlboZHBqrVketcO2ROv865xfCMSFpELQoz1GkX5GzME8pTa+3kbKrZHQtI0gdbw=="],
 
     "@streamdown-svelte/plugin-core/mermaid/katex/commander": ["commander@8.3.0", "", {}, "sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/core-annotation/@embedpdf/core-text/@embedpdf/core-fonts": ["@embedpdf/core-fonts@3.10.0", "", { "dependencies": { "@embedpdf/engine-core": "3.10.0" } }, "sha512-9Oqp6h8uDmvZkaEc1O+Zde0LLrSOViVkzmD81XlbpYgj36oacD/vHcrsGaaRA8OU9sC9jQXm83CsiIe7cVmbUA=="],
+
+    "@embedpdf/viewer-svelte/@embedpdf/svelte/@embedpdf/plugin-form/@embedpdf/core-form/@embedpdf/core-text": ["@embedpdf/core-text@3.10.0", "", { "dependencies": { "@embedpdf/core-fonts": "3.10.0", "@embedpdf/engine-core": "3.10.0", "bidi-js": "1.1.0" } }, "sha512-9D7QWlAQ91kjhHdLuDxNdsniEV3G9xOFwOcSA0EErKNYbxZ2bv2UKWU5hvpC2ojcTkacsAsO5MefQACsT48yzw=="],
   }
 }
