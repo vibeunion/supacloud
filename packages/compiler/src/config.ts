@@ -1282,6 +1282,7 @@ function validateGovernanceConfig(config: {
   cacheGovernance?: unknown;
   queueGovernance?: unknown;
   imagePresets?: unknown;
+  platformRequirements?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;

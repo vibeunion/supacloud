@@ -5,7 +5,7 @@
  * Kept as a zero-cycle leaf module so `validate.ts`, `config.ts`, and `workspace-and-platform.ts`
  * can all import it without ESM top-level initialization cycles.
  */
-import * as ts from "@supacloud/db/typescript";
+import { version as typescriptVersion } from "typescript";
 import type { Diagnostic } from "./types";
 
 export const SUPACLOUD_COMPILER_VERSION = "0.162.3";
@@ -106,7 +106,8 @@ export function validatePlatformRequirements(
     actuals.bunVersion
     ?? (typeof Bun !== "undefined" && typeof Bun.version === "string" ? Bun.version : undefined);
   const detectedCompiler = actuals.compilerVersion ?? SUPACLOUD_COMPILER_VERSION;
-  const detectedTs = actuals.typescriptVersion ?? (typeof ts.version === "string" ? ts.version : undefined);
+  const detectedTs = actuals.typescriptVersion
+    ?? (typeof typescriptVersion === "string" ? typescriptVersion : undefined);
 
   const pushMismatch = (dimension: string, actualLabel: string, requiredLabel: string, suggestion: string): void => {
     diagnostics.push({

@@ -853,10 +853,18 @@ export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisCon
 export function extractJsDocExperimentalTag(node: ts.Node): string | undefined {
   for (const tag of ts.getJSDocTags(node)) {
     if (tag.tagName.text.toLowerCase() === "experimental") {
-      const comment = typeof tag.comment === "string"
-        ? tag.comment.trim()
-        : Array.isArray(tag.comment)
-          ? tag.comment.map((part) => part.text).join("").trim()
+      const rawComment: unknown = tag.comment;
+      const comment = typeof rawComment === "string"
+        ? rawComment.trim()
+        : Array.isArray(rawComment)
+          ? rawComment.map((part: unknown) => {
+              if (typeof part === "string") return part;
+              if (part !== null && typeof part === "object" && "text" in part) {
+                const text = (part as { text?: unknown }).text;
+                return typeof text === "string" ? text : "";
+              }
+              return "";
+            }).join("").trim()
           : "";
       return comment.length > 0 ? comment : "Marked @experimental";
     }
