@@ -63,6 +63,60 @@ fn read_tenant_ferriskey_target(
     Some((base, realm))
 }
 
+/// Detects retired GoTrue-only JSON password/signup endpoints under Zero-Fork FerrisKey mode.
+/// Standard OIDC 2.1 endpoints (/authorize, /token with authorization_code/refresh_token/client_credentials/token-exchange,
+/// /userinfo, /user, /logout, /introspect, /certs, /.well-known/*, /settings) return None and pass through.
+pub fn is_retired_gotrue_endpoint_in_ferriskey_mode(
+    suffix: &str,
+    query: Option<&str>,
+) -> Option<&'static str> {
+    let clean = suffix.trim_matches('/');
+    if clean.eq_ignore_ascii_case("signup")
+        || clean.eq_ignore_ascii_case("recover")
+        || clean.eq_ignore_ascii_case("magiclink")
+        || clean.eq_ignore_ascii_case("invite")
+        || clean.eq_ignore_ascii_case("reauthenticate")
+        || clean.eq_ignore_ascii_case("sso")
+    {
+        return Some("retired_gotrue_json_endpoint");
+    }
+    if clean.eq_ignore_ascii_case("token") {
+        if let Some(q) = query {
+            let is_password_grant = url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| {
+                k.eq_ignore_ascii_case("grant_type") && v.trim().eq_ignore_ascii_case("password")
+            });
+            if is_password_grant {
+                return Some("retired_gotrue_ropc_password_grant");
+            }
+        }
+    }
+    None
+}
+
+fn build_ferriskey_410_upgrade_response(
+    realm: &str,
+    suffix: &str,
+    reason: &'static str,
+) -> Response {
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "code": "UPGRADE_TO_OIDC_PKCE",
+            "error": "deprecated_gotrue_endpoint",
+            "reason": reason,
+            "message": "Legacy GoTrue password/signup JSON endpoints are retired under Zero-Fork FerrisKey mode. Migrate to standard OIDC 2.1 Authorization Code + PKCE.",
+            "engine": "ferriskey",
+            "realm": realm,
+            "retired_endpoint": format!("/auth/v1/{}", suffix.trim_matches('/')),
+            "sdk_client": "SupaCloudFerrisKeyOidcClient",
+            "oidc_discovery_url": "/auth/v1/.well-known/openid-configuration",
+            "authorization_endpoint": "/auth/v1/authorize",
+            "token_endpoint": "/auth/v1/token",
+        })),
+    )
+        .into_response()
+}
+
 fn build_ferriskey_public_target(base: &str, realm: &str, suffix: &str) -> String {
     let b = base.trim_end_matches('/');
     let s = suffix.trim_start_matches('/');
@@ -1161,6 +1215,11 @@ async fn forward_upstream(
             } else if let Some((fk_base, fk_realm)) =
                 read_tenant_ferriskey_target(env.as_ref(), &tenant.project_ref)
             {
+                if let Some(reason) =
+                    is_retired_gotrue_endpoint_in_ferriskey_mode(suffix, effective_query.as_deref())
+                {
+                    return build_ferriskey_410_upgrade_response(&fk_realm, suffix, reason);
+                }
                 let path = build_ferriskey_public_target(&fk_base, &fk_realm, suffix);
                 (&state.http, path)
             } else if let Some(local_auth_port) = read_tenant_local_auth_port(env.as_ref()) {
@@ -1550,5 +1609,65 @@ mod tests {
             br#"{"query":"query { a { b { c { d } } } }"}"#,
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn ferriskey_mode_returns_410_upgrade_to_oidc_pkce_on_retired_gotrue_endpoints() {
+        for (subpath, query, expected_reason) in [
+            ("signup", None, "retired_gotrue_json_endpoint"),
+            ("/recover/", None, "retired_gotrue_json_endpoint"),
+            ("magiclink", None, "retired_gotrue_json_endpoint"),
+            ("invite", None, "retired_gotrue_json_endpoint"),
+            ("reauthenticate", None, "retired_gotrue_json_endpoint"),
+            ("sso", None, "retired_gotrue_json_endpoint"),
+            (
+                "token",
+                Some("grant_type=password"),
+                "retired_gotrue_ropc_password_grant",
+            ),
+        ] {
+            let reason = is_retired_gotrue_endpoint_in_ferriskey_mode(subpath, query);
+            assert_eq!(reason, Some(expected_reason), "subpath={subpath}");
+            let resp = build_ferriskey_410_upgrade_response("seagoo", subpath, expected_reason);
+            assert_eq!(resp.status(), StatusCode::GONE);
+            let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "UPGRADE_TO_OIDC_PKCE");
+            assert_eq!(body["engine"], "ferriskey");
+            assert_eq!(body["realm"], "seagoo");
+            assert_eq!(body["sdk_client"], "SupaCloudFerrisKeyOidcClient");
+            assert_eq!(
+                body["oidc_discovery_url"],
+                "/auth/v1/.well-known/openid-configuration"
+            );
+        }
+
+        // Standard OIDC 2.1 + PKCE and RFC 8693 Token Exchange pass through untouched
+        for (subpath, query) in [
+            (
+                "authorize",
+                Some("response_type=code&code_challenge_method=S256"),
+            ),
+            ("token", Some("grant_type=authorization_code")),
+            ("token", Some("grant_type=refresh_token")),
+            (
+                "token",
+                Some("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"),
+            ),
+            ("token", None),
+            ("userinfo", None),
+            ("user", None),
+            (".well-known/openid-configuration", None),
+            (".well-known/jwks.json", None),
+            ("logout", None),
+        ] {
+            assert_eq!(
+                is_retired_gotrue_endpoint_in_ferriskey_mode(subpath, query),
+                None,
+                "OIDC endpoint {subpath} ({query:?}) must pass through"
+            );
+        }
     }
 }

@@ -756,8 +756,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Verifies end-user Bearer JWTs against the project's Supabase Auth endpoint
- * (GoTrue / SupAuth). Fails closed when tenant_id cannot be established.
+ * Verifies end-user Bearer JWTs against the project's Zero-Fork FerrisKey OIDC
+ * UserInfo endpoint (/auth/v1/userinfo, aliased at /auth/v1/user). Browser apps
+ * obtain ES256 tokens via SupaCloudFerrisKeyOidcClient (@supacloud/js) using
+ * OIDC 2.1 Authorization Code + PKCE. Fails closed when tenant_id is missing.
  */
 export function createSupabaseAuthAuthority(options: {
   readonly supabaseUrl: string;
@@ -783,20 +785,26 @@ export function createSupabaseAuthAuthority(options: {
       });
       if (!res.ok) return null;
       const payload: unknown = await res.json().catch(() => null);
-      if (!isRecord(payload) || typeof payload["id"] !== "string" || !payload["id"]) {
-        return null;
-      }
+      if (!isRecord(payload)) return null;
+      const subjectId = typeof payload["sub"] === "string" && payload["sub"]
+        ? payload["sub"]
+        : typeof payload["id"] === "string" && payload["id"]
+          ? payload["id"]
+          : "";
+      if (!subjectId) return null;
       const appMeta = isRecord(payload["app_metadata"]) ? payload["app_metadata"] : undefined;
       const tenantId = typeof appMeta?.["tenant_id"] === "string" && appMeta["tenant_id"]
         ? appMeta["tenant_id"]
-        : "";
+        : typeof payload["tenant_id"] === "string" && payload["tenant_id"]
+          ? payload["tenant_id"]
+          : "";
       if (!tenantId) return null;
-      const rawPermissions = appMeta?.["permissions"];
+      const rawPermissions = appMeta?.["permissions"] ?? payload["permissions"];
       const permissions: readonly string[] = Array.isArray(rawPermissions)
         ? rawPermissions.filter((item: unknown): item is string => typeof item === "string")
         : [];
-      permissionsByActor.set(\`\${tenantId}:\${payload["id"]}\`, permissions);
-      return { id: payload["id"], tenantId };
+      permissionsByActor.set(\`\${tenantId}:\${subjectId}\`, permissions);
+      return { id: subjectId, tenantId };
     },
     async resolve(actor: ModelHostActor): Promise<ModelHostPrincipal | null> {
       const permissions = permissionsByActor.get(\`\${actor.tenantId}:\${actor.id}\`);
