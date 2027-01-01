@@ -14,7 +14,7 @@
     "release:manifest": "bun run ../delivery/scripts/generate-release-manifest.ts --component web-console --package-json package.json"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/adapter-static": "^4.0.2",
     "@sveltejs/kit": "^3.6.0",
     "@sveltejs/ts-content-mapper": "0.2.1",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
@@ -40,7 +40,7 @@
     "@embedpdf/svelte": "3.8.0",
     "@embedpdf/viewer-svelte": "3.10.0",
     "@supacloud/delivery": "file:../delivery",
-    "@svadmin/ai-elements": "0.32.0",
+    "@svadmin/ai-elements": "0.38.0",
     "@svadmin/core": "^0.96.0",
     "@svadmin/sveltekit": "0.16.1",
     "@svadmin/ui": "0.164.0",
