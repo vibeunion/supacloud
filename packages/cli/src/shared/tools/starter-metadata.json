@@ -12,7 +12,7 @@
       }
     },
     "host": {
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
     "commands": {
       "version": "0.21.0"
@@ -46,7 +46,7 @@
       }
     },
     "sdk": {
-      "version": "0.59.0",
+      "version": "0.60.0",
       "peerDependencies": {
         "@supabase/supabase-js": "^2.118.0"
       }
