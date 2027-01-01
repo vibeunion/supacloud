@@ -8,7 +8,7 @@ ARG BUN_VERSION=1.5.0
 FROM ${GOTRUE_IMAGE} AS gotrue-src
 FROM ${VLOGS_IMAGE} AS vlogs-src
 
-FROM rust:1.100.1-bookworm AS edge-gateway-builder
+FROM rust:1.101.0-bookworm AS edge-gateway-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config protobuf-compiler cmake clang \
@@ -54,7 +54,7 @@ RUN chmod 0755 /usr/local/bin/build_supacloud_postrust.sh \
        done \
     && test "$ok" = 1
 
-FROM rust:1.100.1-bookworm AS management
+FROM rust:1.101.0-bookworm AS management
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config protobuf-compiler cmake clang \
@@ -84,7 +84,7 @@ COPY packages/edge-runtime ./packages/edge-runtime
 
 WORKDIR /app/packages/edge-runtime
 
-FROM rust:1.100.1-bookworm AS data-gateway-builder
+FROM rust:1.101.0-bookworm AS data-gateway-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
