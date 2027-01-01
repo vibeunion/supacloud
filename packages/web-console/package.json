@@ -41,7 +41,7 @@
     "@embedpdf/viewer-svelte": "3.10.0",
     "@supacloud/delivery": "file:../delivery",
     "@svadmin/ai-elements": "0.38.0",
-    "@svadmin/core": "^0.94.0",
+    "@svadmin/core": "^0.96.0",
     "@svadmin/sveltekit": "0.16.1",
     "@svadmin/ui": "0.164.0",
     "@tanstack/svelte-query": "^6.4.15",
