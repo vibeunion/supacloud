@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.168.0](https://github.com/vibeunion/supacloud/compare/cli-v0.167.1...cli-v0.168.0) (2027-01-01)
+
+
+### Features
+
+* **cli:** add generic MySQL, CSV, and SQL migration import planner ([#3727](https://github.com/vibeunion/supacloud/issues/3727)) ([550b8a6](https://github.com/vibeunion/supacloud/commit/550b8a6090affeaf4cac7122cf21f6290cf361f7))
+
 ## [0.167.1](https://github.com/vibeunion/supacloud/compare/cli-v0.167.0...cli-v0.167.1) (2027-01-01)
 
 
