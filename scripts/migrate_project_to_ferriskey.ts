@@ -704,9 +704,10 @@ export function parseMigrateFerrisKeyCliArgs(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ParsedMigrateCliArgs {
   const redirectUris: string[] = [];
+  const token = env["MASTER_TOKEN"] || env["SUPACLOUD_MASTER_TOKEN"];
   const options: ProjectFerrisKeyMigrationOptions = {
     apiUrl: env["SUPACLOUD_API_URL"] || "http://127.0.0.1:9090",
-    token: env["MASTER_TOKEN"] || env["SUPACLOUD_MASTER_TOKEN"],
+    ...(token === undefined ? {} : { token }),
     includeUnconfirmed: true,
     includeAnonymous: false,
     includeDeleted: false,
