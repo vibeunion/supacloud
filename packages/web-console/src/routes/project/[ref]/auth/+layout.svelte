@@ -57,6 +57,7 @@
     {
       labelKey: "AuthNav.advanced",
       tabs: [
+        { labelKey: "AuthNav.tabs.ferriskey", path: "ferriskey", route: "/project/[ref]/auth/ferriskey", icon: Shield },
         { labelKey: "AuthNav.tabs.hooks", path: "hooks", route: "/project/[ref]/auth/hooks", icon: Webhook },
       ],
     },
@@ -180,23 +181,62 @@
       无法读取或验证认证运行模式，认证管理面暂不可用。
       <button type="button" onclick={() => retryRevision += 1} class="ml-2 underline underline-offset-2">{$t("Common.retry")}</button>
     </div>
+  {:else if authRuntime?.mode === "local" && authRuntime.engine === "ferriskey"}
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-950 dark:text-emerald-200">
+      <div class="space-y-0.5">
+        <p class="font-semibold">{$t("FerrisKey.banner_local_title")}</p>
+        <p class="text-muted-foreground">
+          {$t("FerrisKey.banner_local_desc", { values: { realm: authRuntime.realm ?? authRuntime.project_ref } })}
+        </p>
+      </div>
+      <a
+        class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-background px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+        href={resolve("/project/[ref]/auth/ferriskey", { ref: projectRef })}
+      >
+        <Shield class="h-3.5 w-3.5" />
+        {$t("FerrisKey.open_workbench")}
+      </a>
+    </div>
   {:else if authRuntime?.mode === "owner"}
-    <div class="rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-4 text-sm text-blue-950 space-y-2">
-      <p class="font-semibold">此项目是 SupAuth 认证权威</p>
-      <p class="text-xs leading-5">
-        此处的用户、OAuth、MFA、邮件和安全配置会影响所有使用 SupAuth 的从属项目。GoTrue 在本项目运行，并作为共享身份目录的唯一管理入口。
-      </p>
+    <div class="rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-4 text-sm text-blue-950 dark:text-blue-200 space-y-2">
+      {#if authRuntime.engine === "ferriskey"}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1">
+            <p class="font-semibold">{$t("FerrisKey.banner_owner_title", { values: { realm: authRuntime.realm ?? authRuntime.project_ref } })}</p>
+            <p class="text-xs leading-5">{$t("FerrisKey.banner_owner_desc")}</p>
+          </div>
+          <a
+            class="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-background px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
+            href={resolve("/project/[ref]/auth/ferriskey", { ref: projectRef })}
+          >
+            <Shield class="h-3.5 w-3.5" />
+            {$t("FerrisKey.open_workbench")}
+          </a>
+        </div>
+      {:else}
+        <p class="font-semibold">此项目是 SupAuth 认证权威</p>
+        <p class="text-xs leading-5">
+          此处的用户、OAuth、MFA、邮件和安全配置会影响所有使用 SupAuth 的从属项目。GoTrue 在本项目运行，并作为共享身份目录的唯一管理入口。
+        </p>
+      {/if}
     </div>
   {:else if authRuntime?.mode === "shared"}
-    <div class="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-4 text-sm text-amber-950 space-y-2">
-      <p class="font-semibold">此项目使用 SupAuth 共享认证</p>
-      <p class="text-xs leading-5">
-        本项目的公开认证请求会转发到 SupAuth，但本地 GoTrue 已停用。用户、OAuth、MFA、邮件和认证安全配置由权威项目
-        <code class="font-mono">{authRuntime.authority_project_ref}</code> 统一管理；当前项目的本地数据库只负责业务数据、成员关系和 RLS。
-      </p>
-      <p class="text-xs leading-5 font-medium">
-        shared 模式只接受权威项目签发的用户令牌；本项目的第三方 JWT 配置不会参与认证验证，请在权威项目统一规划认证来源。
-      </p>
+    <div class="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-4 text-sm text-amber-950 dark:text-amber-200 space-y-2">
+      {#if authRuntime.engine === "ferriskey"}
+        <p class="font-semibold">{$t("FerrisKey.banner_shared_title", { values: { realm: authRuntime.realm ?? authRuntime.authority_project_ref } })}</p>
+        <p class="text-xs leading-5">
+          {$t("FerrisKey.banner_shared_desc", { values: { realm: authRuntime.realm ?? authRuntime.authority_project_ref } })}
+        </p>
+      {:else}
+        <p class="font-semibold">此项目使用 SupAuth 共享认证</p>
+        <p class="text-xs leading-5">
+          本项目的公开认证请求会转发到 SupAuth，但本地 GoTrue 已停用。用户、OAuth、MFA、邮件和认证安全配置由权威项目
+          <code class="font-mono">{authRuntime.authority_project_ref}</code> 统一管理；当前项目的本地数据库只负责业务数据、成员关系和 RLS。
+        </p>
+        <p class="text-xs leading-5 font-medium">
+          shared 模式只接受权威项目签发的用户令牌；本项目的第三方 JWT 配置不会参与认证验证，请在权威项目统一规划认证来源。
+        </p>
+      {/if}
       {#if !authRuntime.realtime_auth_supported}
         <p class="text-xs leading-5 font-medium">
           当前官方 Realtime 租户仅支持单个 HS256 密钥，尚不能验证 SupAuth 的非对称用户令牌；共享模式下请暂不启用 Realtime 用户订阅。
@@ -204,7 +244,7 @@
       {/if}
       {#if authRuntime.owner_management_path}
         <a
-          class="inline-flex text-xs font-semibold text-amber-800 underline underline-offset-2"
+          class="inline-flex text-xs font-semibold text-amber-800 dark:text-amber-300 underline underline-offset-2"
           href={resolve("/project/[ref]/auth", { ref: authRuntime.authority_project_ref })}
         >
           前往权威项目管理认证

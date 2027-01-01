@@ -254,6 +254,20 @@ export function normalizeSessionConfig(payload: unknown): SessionDraft {
   };
 }
 
+export type SessionEngineMeta = {
+  engine: "ferriskey" | "gotrue";
+  realm: string | null;
+};
+
+export function extractSessionEngineMeta(payload: unknown): SessionEngineMeta {
+  const authConfig = unwrapAuthApiObject(payload);
+  const rawEngine = authConfig.auth_engine ?? authConfig.engine;
+  const engine = rawEngine === "ferriskey" ? "ferriskey" : "gotrue";
+  const rawRealm = authConfig.ferriskey_realm ?? authConfig.realm;
+  const realm = typeof rawRealm === "string" && rawRealm.trim() ? rawRealm.trim() : null;
+  return { engine, realm };
+}
+
 export function parseSessionConfigResponse(payload: unknown): SessionDraft {
   const authConfig = unwrapAuthApiObject(payload);
   validateSessionConfigResponse(authConfig);

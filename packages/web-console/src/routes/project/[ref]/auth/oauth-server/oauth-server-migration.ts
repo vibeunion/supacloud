@@ -21,6 +21,9 @@ export interface OAuthServerStatus {
   key_id: string | null;
   oidc_id_token_ready: boolean;
   migration_status: "oidc_es256_migrated" | "oidc_rs256_migrated" | "not_migrated";
+  engine?: "ferriskey" | "gotrue";
+  realm?: string | null;
+  cimd_enabled?: boolean;
 }
 type OAuthRequest = (url: string, options: RequestInit) => Promise<Response>;
 function invalid(): never { throw new Error("Invalid OAuth configuration response"); }
@@ -83,6 +86,17 @@ export function parseOAuthServerStatus(value: unknown, ref: string): OAuthServer
   const metadata = url(data.oauth_authorization_server_metadata_url);
   // A custom issuer can differ from the configured Auth URL used for RFC 8414.
   if (!new URL(metadata).pathname.endsWith("/.well-known/oauth-authorization-server/auth/v1")) return invalid();
+  const engine = data.engine === undefined
+    ? undefined
+    : data.engine === "ferriskey" || data.engine === "gotrue"
+      ? data.engine
+      : invalid();
+  const realm = data.realm === undefined
+    ? undefined
+    : data.realm === null
+      ? null
+      : text(data.realm, 128);
+  const cimdEnabled = data.cimd_enabled === undefined ? undefined : flag(data.cimd_enabled);
   return {
     project_ref: ref, organization_id: organization, account_isolated: true,
     state_source: "configuration", runtime_verified: false,
@@ -96,6 +110,9 @@ export function parseOAuthServerStatus(value: unknown, ref: string): OAuthServer
     userinfo_endpoint: endpoint("userinfo_endpoint", "/oauth/userinfo"),
     registration_endpoint: endpoint("registration_endpoint", "/oauth/clients/register"),
     signing_alg: algorithm, key_id: key, oidc_id_token_ready: migrated, migration_status: migration,
+    ...(engine !== undefined ? { engine } : {}),
+    ...(realm !== undefined ? { realm } : {}),
+    ...(cimdEnabled !== undefined ? { cimd_enabled: cimdEnabled } : {}),
   };
 }
 export function readOAuthServer(ref: string, request: OAuthRequest, signal: AbortSignal) {

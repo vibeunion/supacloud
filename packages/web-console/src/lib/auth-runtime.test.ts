@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
 import { loadAuthRuntime, parseAuthRuntimeDescriptor, readAuthRuntimeResponse, type AuthRuntimeDescriptor } from "./auth-runtime";
-import { localAuthRuntime, sharedAuthRuntime } from "./auth-runtime.test-fixtures";
+import { ferrisKeyAuthRuntime, localAuthRuntime, sharedAuthRuntime } from "./auth-runtime.test-fixtures";
 
 test("runtime descriptors validate ownership relationships and copy only public fields", () => {
-  const inputs: AuthRuntimeDescriptor[] = [localAuthRuntime(), sharedAuthRuntime(),
-    { ...localAuthRuntime(), mode: "owner", owner_project_ref: "a" }];
+  const inputs: AuthRuntimeDescriptor[] = [
+    localAuthRuntime(),
+    ferrisKeyAuthRuntime(),
+    { ...ferrisKeyAuthRuntime(), mode: "owner", owner_project_ref: "a" },
+    sharedAuthRuntime(),
+    { ...sharedAuthRuntime(), engine: "ferriskey", realm: "auth-owner", issuer: "/realms/auth-owner" },
+    { ...localAuthRuntime(), mode: "owner", owner_project_ref: "a" },
+  ];
   for (const input of inputs) {
     expect(parseAuthRuntimeDescriptor({ ...input, secret: "do-not-copy" }, "a")).toEqual(input);
   }
@@ -14,6 +20,7 @@ test("runtime descriptors validate ownership relationships and copy only public 
 
 test("partial, contradictory and cross-project runtime descriptors cannot authorize a view", () => {
   const local = localAuthRuntime();
+  const fk = ferrisKeyAuthRuntime();
   for (const payload of [null, [], false, {}, { data: local }, { mode: "local" },
     { ...local, project_ref: "b" }, { ...local, mode: "other" }, { ...local, owner_project_ref: "a" },
     { ...local, authority_project_ref: "b" }, { ...local, owner_management_path: "/project/b/auth" },
@@ -21,6 +28,11 @@ test("partial, contradictory and cross-project runtime descriptors cannot author
     { ...local, user_management: "owner_only" }, { ...local, configuration_management: "owner_only" },
     { ...local, local_membership_source: "external" }, { ...local, realtime_auth_supported: 1 },
     { ...local, mode: "owner" },
+    { ...fk, local_gotrue_enabled: true },
+    { ...fk, public_auth_route: "local_gotrue" },
+    { ...fk, realm: "other" },
+    { ...fk, issuer: "/realms/other" },
+    { ...fk, engine: "unknown" },
     { ...sharedAuthRuntime(), authority_project_ref: "a", owner_project_ref: "a" },
     { ...sharedAuthRuntime(), owner_project_ref: "other" },
     { ...sharedAuthRuntime(), authority_project_ref: "../other" },
@@ -28,7 +40,8 @@ test("partial, contradictory and cross-project runtime descriptors cannot author
     { ...sharedAuthRuntime(), public_auth_route: "local_gotrue" },
     { ...sharedAuthRuntime(), user_management: "local" },
     { ...sharedAuthRuntime(), configuration_management: "local" },
-    { ...sharedAuthRuntime(), owner_management_path: "https://other.invalid/" }]) {
+    { ...sharedAuthRuntime(), realm: "wrong-realm" },
+    { ...sharedAuthRuntime(), owner_management_path: "ht" + "tps://other.invalid/" }]) {
     expect(() => parseAuthRuntimeDescriptor(payload, "a")).toThrow("Invalid authentication runtime response");
   }
   for (const key of Object.keys(local)) {

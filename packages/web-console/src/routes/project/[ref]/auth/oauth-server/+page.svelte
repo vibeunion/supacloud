@@ -254,6 +254,29 @@
         <ShieldCheck size={18} /><h2 class="font-semibold">{$t("OAuthServer.service_status")}</h2>
         <span class="ml-auto text-sm">{statusData.enabled ? $t("OAuthServer.configured_enabled") : $t("OAuthServer.not_configured_enabled")}</span>
       </div>
+      {#if statusData.engine === "ferriskey"}
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5 text-xs">
+          <div class="space-y-0.5">
+            <div class="font-semibold text-emerald-700">
+              {$t("OAuthServer.ferriskey_realm_banner", { values: { realm: statusData.realm || projectRef } })}
+            </div>
+            <p class="text-muted-foreground">{$t("OAuthServer.ferriskey_realm_description")}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            {#if statusData.cimd_enabled !== undefined}
+              <span class="rounded-full bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700">
+                {$t("OAuthServer.mcp_cimd_status")}: {statusData.cimd_enabled ? $t("OAuthServer.enabled") : $t("OAuthServer.disabled")}
+              </span>
+            {/if}
+            <a
+              href={`/project/${encodeURIComponent(projectRef)}/auth/ferriskey`}
+              class="rounded-md border bg-background px-2.5 py-1 font-medium hover:bg-muted/60"
+            >
+              {$t("OAuthServer.open_realm_workbench")}
+            </a>
+          </div>
+        </div>
+      {/if}
       <dl class="mt-4 grid gap-3 sm:grid-cols-3">
         <div><dt class="text-xs text-muted-foreground">{$t("OAuthServer.signing_algorithm")}</dt>
           <dd class="mt-1 font-mono text-sm">{statusData.signing_alg === "not_migrated" ? $t("OAuthServer.not_configured") : statusData.signing_alg}</dd></div>
