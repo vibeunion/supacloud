@@ -149,9 +149,9 @@ echo "==> Stage 1: Static Production Readiness & promtool SLO Gate"
 jq -e '.ok == true' "$OUT_DIR/production-readiness.json" >/dev/null
 run_promtool_rules_test
 
-echo "==> Stage 2: 7-Stage Chaos, Crash Fencing & Noisy-Neighbor Fault Drill"
+echo "==> Stage 2: 8-Stage Chaos, Crash Fencing & Noisy-Neighbor Fault Drill"
 "$PLATFORMD_BIN" rust-ops-fault-drill | tee "$OUT_DIR/fault-drill.json"
-jq -e '.ok == true and (.verified_stages | length) == 7' "$OUT_DIR/fault-drill.json" >/dev/null
+jq -e '.ok == true and (.verified_stages | length) == 8' "$OUT_DIR/fault-drill.json" >/dev/null
 
 echo "==> Stage 3: Dual Native PostgreSQL 19 Clusters & DB-Level CONNECT Isolation"
 sudo chown -R postgres:postgres "$PG_WORK_DIR"
