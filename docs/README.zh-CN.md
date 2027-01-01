@@ -2,7 +2,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 37 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
+本索引汇总 SupaCloud 自托管多项目平台（`crates/*`）、可选编译期应用工程栈（`packages/*`）与单文件版运行时（`crates/standalone`）的全部现行官方手册。`docs/` 与 `docs/architecture/` 下的全部 38 篇技术手册均提供简体中文（`*.zh-CN.md`）与英文（`*.md`）双语对照版本。
 
 ## 1. 产品总览与边界定位
 
@@ -11,6 +11,7 @@
 - [SupaCloud 与 Supabase 及主流 BaaS 竞品对比](./supacloud-vs-supabase.zh-CN.md) — SupaCloud 完整平台、单文件版与 Supabase（Cloud / Docker 自托管）、Appwrite、PocketBase、Convex / Firebase 在多租户隔离、零外部中间件、原子发布与离线政企能力上的对比 ([English](./supacloud-vs-supabase.md))
 - [SupaCloud 与 NestJS / AdonisJS / Elysia / Fastify 架构对比与选型指南](./framework-comparison.zh-CN.md) — 静态零容器 DI、8 层 Metalama Fabric、零 `eval` Native AOT、`.linq`/`.logdef` 语言拓展、`SC4255` 复合索引与 `EXPLAIN` 门禁的十维机制对比与客观选型边界 ([English](./framework-comparison.md))
 - [Supabase 零停机平迁与原生微信认证升级指南](./supabase-migration.zh-CN.md) — 两阶段标准迁移操作单：第一阶段原样导入 `JWT_SECRET` 与跨 `ref` 旧密钥（`legacy_jwt_ref`）、完整保留 `auth.users` UUID、`/rest/v1/rpc/*` 及 `1883` 现场硬件 MQTT；第二阶段双轨平滑升级至纯 Rust `/auth/v1/wechat/*` 与 `sb_publishable_*` ([English](./supabase-migration.md))
+- [存量业务项目零重置密码迁移至 FerrisKey OIDC 2.1 + PKCE 操作手册](./ferriskey-oidc-migration.zh-CN.md) — `bun run migrate:ferriskey` 分阶段引导脚本、Dry-Run 哈希与角色审计、保留原 `sub` UUID 的在线 `$2a$`/`$2b$`/`$2y$` `bcrypt` 导入、`@supacloud/js` PKCE 与 `@supacloud/host` ES256 改造模板及三网关 `410 UPGRADE_TO_OIDC_PKCE` 验收 ([English](./ferriskey-oidc-migration.md))
 
 ## 2. 平台架构与编译期规范
 
@@ -56,6 +57,7 @@
 ## 6. 身份鉴权、私有缓存、存储媒体与客户端 SDK
 
 - [身份认证、OAuth 2.1 / OIDC、国内登录与 ReBAC v1.2 授权边界](./authorization-boundary.zh-CN.md) — GoTrue `v2.200.0`、本地模式与 SupAuth 非对称 JWKS 共享认证、项目级 OAuth 2.1/OIDC 服务端、微信/支付宝/钉钉与腾讯云短信、协作者 RBAC 及编译期 ReBAC v1.2（`SC4040`–`SC4043`） ([English](./authorization-boundary.md))
+- [FerrisKey 多 Realm OIDC 2.1 + PKCE 迁移操作单](./ferriskey-oidc-migration.zh-CN.md) — 单租户 GoTrue 向共享 Zero-Fork FerrisKey `v0.10.2`（`supacloud_iam`）切流流程、双库 SHA-256 灾备预检与十万级用户 `ferris-ctl` 离线批量导入 ([English](./ferriskey-oidc-migration.md))
 - [私有缓存与限流数据面（`pgredis`）](./pgredis-runtime.zh-CN.md) — 内聚于 `supacloud-data-gateway` 的零拷贝 L1 缓存、PostgreSQL `LISTEN/NOTIFY` 事务一致性失效、四类限流器及短期作用域访问能力 ([English](./pgredis-runtime.md))
 - [对象存储、项目级 S3 与纯 Rust Candle 媒体服务](./image-service-imgproxy-compatibility.zh-CN.md) — 项目级外部 S3 绑定、TUS 断点续传、向量桶、imgproxy 兼容图像变换、纯 Rust `candle` safetensors 视觉模型及可选 `pdfium` / Office 文档转换 ([English](./image-service-imgproxy-compatibility.md))
 - [客户端与前端 SDK 集成手册](./supacloud-js.zh-CN.md) — 基于 `@supabase/supabase-js` 的 `@supacloud/js`、强类型生成客户端、`@supacloud/query` 标签与 Realtime 自动失效、`@supacloud/app-svelte` 及 SVAdmin 零 `any` 数据源对接 ([English](./supacloud-js.md))

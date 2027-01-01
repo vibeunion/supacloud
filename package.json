@@ -18,6 +18,7 @@
     "check:jsonb-bindings": "bun run scripts/check_jsonb_bindings.ts",
     "check:rust-route-parity": "bun run scripts/check_rust_route_parity.ts",
     "verify:ferriskey-cutover": "bun --tsconfig-override=scripts/tsconfig.ferriskey-smoke.json run scripts/verify_ferriskey_cutover_smoke.ts",
+    "migrate:ferriskey": "bun --no-env-file scripts/migrate_project_to_ferriskey.ts",
     "test:type-safety": "bun run scripts/check_type_safety.ts --test",
     "typecheck:tools": "bun check --no-script -i -p tsconfig.tools.json",
     "check:public-api": "bun scripts/check_public_api.ts",

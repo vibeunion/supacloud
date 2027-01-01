@@ -22,5 +22,6 @@ Repository build orchestrators, static architecture gates, documentation parity 
 | `scripts/build_supacloud_{edge_gateway,realtime_gateway,jit_gateway,postrust}.sh` | Builds Pingap edge gateway, pure-Rust Realtime gateway, JIT DB proxy, and patched Postrust `v6.0.0` artifacts |
 | `scripts/build_supacloud_{image,pdf,office,openxml,media_tools}.sh` | Builds `supacloud-image-gateway` (optional `--candle` safetensors vision), PDF helper, and sandboxed Office/OpenXML document helpers |
 | `scripts/vibecoding-eval.ts` | End-to-end Vibecoding benchmark and diagnostic repair-loop evaluation harness |
+| `scripts/migrate_project_to_ferriskey.ts` & `scripts/verify_ferriskey_cutover_smoke.ts` | Guided zero-password-reset project migration orchestrator (`bun run migrate:ferriskey`) and 9-stage Zero-Fork FerrisKey OIDC 2.1 + PKCE cutover smoke gate (`bun run verify:ferriskey-cutover`) |
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) and [docs/rust-ops-cutover.md](../docs/rust-ops-cutover.md).

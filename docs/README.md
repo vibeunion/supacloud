@@ -11,6 +11,7 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 - [SupaCloud vs. Supabase & Mainstream BaaS Competitors](./supacloud-vs-supabase.md) — Operational, multi-tenant isolation, zero-middleware, release orchestration, and air-gap comparison across SupaCloud (Full Platform & Standalone), Supabase (Cloud & Self-Hosted), Appwrite, PocketBase, and Convex / Firebase ([简体中文](./supacloud-vs-supabase.zh-CN.md))
 - [SupaCloud vs. NestJS, AdonisJS, Elysia & Fastify Architecture Comparison](./framework-comparison.md) — 10-dimension mechanism comparison across zero-container static DI, 8-tier Metalama Fabrics, zero-eval Native AOT, `.linq`/`.logdef` language extensions, `SC4255` B-tree index & `EXPLAIN` gates, and selection boundaries ([简体中文](./framework-comparison.zh-CN.md))
 - [Supabase Zero-Downtime Migration & Native WeChat Upgrade Guide](./supabase-migration.md) — Two-phase migration runbook preserving `JWT_SECRET`, cross-`ref` legacy keys (`legacy_jwt_ref`), `auth.users` UUIDs, `/rest/v1/rpc/*`, and `1883` MQTT hardware in Phase 1, followed by dual-track cutover to pure-Rust `/auth/v1/wechat/*` and `sb_publishable_*` keys in Phase 2 ([简体中文](./supabase-migration.zh-CN.md))
+- [Existing Project Zero-Password-Reset Migration to FerrisKey OIDC 2.1 + PKCE](./ferriskey-oidc-migration.md) — Guided `bun run migrate:ferriskey` workflow, Dry-Run hash/role audit, online zero-reset `$2a$`/`$2b$`/`$2y$` `bcrypt` import with preserved `sub` UUIDs, `@supacloud/js` PKCE + `@supacloud/host` ES256 integration, and 3-gateway `410 UPGRADE_TO_OIDC_PKCE` cutover verification ([简体中文](./ferriskey-oidc-migration.zh-CN.md))
 
 ## 2. Platform Architecture & Compile-Time Specifications
 
@@ -56,12 +57,13 @@ Authoritative documentation for the SupaCloud self-hosted multi-project platform
 ## 6. Security, Private Cache, Media & Client SDKs
 
 - [Authentication, OAuth 2.1 / OIDC, China Auth & ReBAC v1.2](./authorization-boundary.md) — GoTrue `v2.200.0`, Local vs. SupAuth asymmetric JWKS shared auth, project OAuth 2.1/OIDC server, WeChat/Alipay/DingTalk & Tencent SMS, collaborator RBAC, and compile-time ReBAC v1.2 (`SC4040`–`SC4043`) ([简体中文](./authorization-boundary.zh-CN.md))
+- [FerrisKey Multi-Realm OIDC 2.1 + PKCE Migration Runbook](./ferriskey-oidc-migration.md) — Staged cutover from per-tenant GoTrue to shared Zero-Fork FerrisKey `v0.10.2` (`supacloud_iam`), dual-DB SHA-256 disaster-recovery preflight, and offline 100k+ user `ferris-ctl` batch import ([简体中文](./ferriskey-oidc-migration.zh-CN.md))
 - [Private Cache & Rate-Limit Data Plane (`pgredis`)](./pgredis-runtime.md) — Consolidated `supacloud-data-gateway` zero-copy L1 cache, PostgreSQL `LISTEN/NOTIFY` coherency, 4 rate-limit algorithms, and capability-scoped worker/console access ([简体中文](./pgredis-runtime.zh-CN.md))
 - [Storage, Project-Scoped S3 & Pure-Rust Candle Media Service](./image-service-imgproxy-compatibility.md) — Project-scoped S3 bindings, TUS resumable uploads, vector buckets, imgproxy URL protocol, pure-Rust `candle` safetensors vision models, and optional `pdfium` / Office document conversion ([简体中文](./image-service-imgproxy-compatibility.zh-CN.md))
 - [Client & Frontend SDKs (`@supacloud/js`, `@supacloud/query`, `@supacloud/app-svelte`)](./supacloud-js.md) — Platform SDK over `@supabase/supabase-js`, generated typed procedure clients, TanStack Query tag & Realtime invalidation, Svelte 5 integration, and SVAdmin wiring ([简体中文](./supacloud-js.zh-CN.md))
 
 ## 7. Benchmarks & Documentation Maintenance
 
-- [Framework Performance Benchmark Methodology](./framework-performance-benchmark.md) — Cloud CI 4-vCPU runner design, Hono 5 / Elysia 2 / Gin / Fastify / NestJS contract parity, and dual load-driver reproduction ([简体中文](./framework-performance-benchmark.zh-CN.md))
+- [Framework Performance Benchmark Methodology](./framework-performance-benchmark.md) — Cloud CI 4-vCPU runner design, Hono 5 / Elysia 2 / Gin / Fastify / NestJS contract parity, and dual load-driver reproduction ([简体中文](./framework-performance-benchmark.md))
 - [README Visuals & Diagram Maintenance](./readme-visuals.md) — Maintaining `docs/assets/readme/labels.json`, deterministic SVG generation, and `check-readme-docs.mjs` ([简体中文](./readme-visuals.zh-CN.md))
 - [Translation Policy](./translation-policy.md) — Synchronization rules across English, Simplified Chinese, and Spanish entrypoints ([简体中文](./translation-policy.zh-CN.md))
