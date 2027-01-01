@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.53.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.52.0...delivery-v0.53.0) (2027-01-01)
+
+
+### Features
+
+* **auth,ops:** Zero-Fork FerrisKey v0.10.2 production closure, JWKS/Abyss sync & dual-DB DR / FerrisKey 多 Realm 生产就绪与双库灾备闭环 ([#3722](https://github.com/vibeunion/supacloud/issues/3722)) ([a19d8f3](https://github.com/vibeunion/supacloud/commit/a19d8f3e7d2e13f9cd29b0c1d6fca78492e03dbf))
+
+## [0.52.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.51.0...delivery-v0.52.0) (2027-01-01)
+
+
+### Features
+
+* **compiler,app,cli:** complete Metalama/Roslyn Waves 3-6, includeDerivedTypes, and offline MCP diagnostics ([#3723](https://github.com/vibeunion/supacloud/issues/3723)) ([e90ca76](https://github.com/vibeunion/supacloud/commit/e90ca761987ce508a21ac9436211d4c45464e144))
+
 ## [0.51.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.50.0...delivery-v0.51.0) (2026-12-31)
 
 

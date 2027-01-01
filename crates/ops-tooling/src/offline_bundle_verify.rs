@@ -357,6 +357,7 @@ pub fn verify_offline_bundle_dir(
         for needed in [
             "postgres",
             "postrust",
+            "ferriskey",
             "gotrue",
             "realtime-gateway",
             "edge-gateway",
@@ -447,8 +448,10 @@ pub fn verify_offline_bundle_dir(
             "systemd/supacloud-postgres.service",
             "systemd/supacloud.service",
             "systemd/supacloud-postrust.service",
+            "systemd/supacloud-ferriskey.service",
             "systemd/external/supacloud.service",
             "systemd/external/supacloud-postrust.service",
+            "systemd/external/supacloud-ferriskey.service",
         ] {
             allowed_files.insert(core_extra.to_owned());
         }
@@ -645,7 +648,11 @@ mod tests {
         assert_eq!(verified.bundle_kind, "core");
         assert_eq!(verified.release_version, "0.159.0");
         assert!(verified.requires_backup);
-        assert_eq!(verified.component_paths.len(), 17);
+        assert_eq!(verified.component_paths.len(), 18);
+        assert!(verified
+            .component_paths
+            .iter()
+            .any(|p| p == "core/bin/ferriskey-api"));
         assert!(verified
             .component_paths
             .iter()

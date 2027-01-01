@@ -149,9 +149,9 @@ echo "==> Stage 1: Static Production Readiness & promtool SLO Gate"
 jq -e '.ok == true' "$OUT_DIR/production-readiness.json" >/dev/null
 run_promtool_rules_test
 
-echo "==> Stage 2: 7-Stage Chaos, Crash Fencing & Noisy-Neighbor Fault Drill"
+echo "==> Stage 2: 8-Stage Chaos, Crash Fencing & Noisy-Neighbor Fault Drill"
 "$PLATFORMD_BIN" rust-ops-fault-drill | tee "$OUT_DIR/fault-drill.json"
-jq -e '.ok == true and (.verified_stages | length) == 7' "$OUT_DIR/fault-drill.json" >/dev/null
+jq -e '.ok == true and (.verified_stages | length) == 8' "$OUT_DIR/fault-drill.json" >/dev/null
 
 echo "==> Stage 3: Dual Native PostgreSQL 19 Clusters & DB-Level CONNECT Isolation"
 sudo chown -R postgres:postgres "$PG_WORK_DIR"
@@ -184,14 +184,25 @@ done
 
 psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres <<SQL
 CREATE DATABASE supacloud_control;
+CREATE DATABASE supacloud_iam;
 CREATE DATABASE supa_${PROJECT_ALPHA};
 CREATE DATABASE supa_${PROJECT_BETA};
 CREATE ROLE role_${PROJECT_ALPHA} LOGIN PASSWORD '${ALPHA_DB_PASS}';
 CREATE ROLE role_${PROJECT_BETA} LOGIN PASSWORD '${BETA_DB_PASS}';
+REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;
 REVOKE CONNECT ON DATABASE supa_${PROJECT_ALPHA} FROM PUBLIC;
 REVOKE CONNECT ON DATABASE supa_${PROJECT_BETA} FROM PUBLIC;
 GRANT CONNECT ON DATABASE supa_${PROJECT_ALPHA} TO role_${PROJECT_ALPHA};
 GRANT CONNECT ON DATABASE supa_${PROJECT_BETA} TO role_${PROJECT_BETA};
+SQL
+
+psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres -d supacloud_iam <<SQL
+CREATE TABLE public.realms (
+  id text PRIMARY KEY,
+  name text NOT NULL UNIQUE
+);
+INSERT INTO public.realms (id, name)
+VALUES ('realm-master', 'master'), ('realm-${PROJECT_ALPHA}', '${PROJECT_ALPHA}');
 SQL
 
 psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U postgres -d supacloud_control <<SQL
@@ -230,7 +241,13 @@ if PGPASSWORD="$BETA_DB_PASS" psql -v ON_ERROR_STOP=1 \
   echo "ERROR: Cross-tenant PG 19 CONNECT unexpectedly succeeded!" >&2
   exit 1
 fi
-echo "  [OK] Native PG 19 dual-tenant DB CONNECT hard isolation verified."
+if PGPASSWORD="$ALPHA_DB_PASS" psql -v ON_ERROR_STOP=1 \
+  -h 127.0.0.1 -p "$PG_PRIMARY_PORT" -U "role_${PROJECT_ALPHA}" -d "supacloud_iam" \
+  -c "SELECT 1;" >/dev/null 2>&1; then
+  echo "ERROR: Tenant role unexpectedly connected to isolated supacloud_iam database!" >&2
+  exit 1
+fi
+echo "  [OK] Native PG 19 dual-tenant + supacloud_iam DB CONNECT hard isolation verified."
 
 echo "==> Stage 4: Boot Live 4-Daemon Rust Stack & Gate 2 Two-Tenant HTTP Isolation"
 mkdir -p \
@@ -322,12 +339,16 @@ jq -e '.passed == true and .evidence_state == "locally_verified"' "$OUT_DIR/gate
 
 echo "==> Stage 5: Gate 3 Upgrade Safety Preflight & Gate 4 Independent PG 19 Cluster Restore"
 DATABASE_URL="postgresql://postgres@127.0.0.1:${PG_PRIMARY_PORT}/supacloud_control" \
+SUPACLOUD_IAM_DATABASE_URL="postgresql://postgres@127.0.0.1:${PG_PRIMARY_PORT}/supacloud_iam" \
   "$PLATFORMD_BIN" control-plane-safety preflight "$WORK_DIR/cp-backups" \
   | tee "$OUT_DIR/cp-preflight.json"
 
 SAFETY_RECEIPT="$(jq -r '.evidence.backup_directory + "/receipt.json"' "$OUT_DIR/cp-preflight.json")"
 DUMP_FILE="$(jq -r '.evidence.backup_directory + "/control-plane.pgdump"' "$OUT_DIR/cp-preflight.json")"
+IAM_DUMP_FILE="$(jq -r '.evidence.backup_directory + "/iam-plane.pgdump"' "$OUT_DIR/cp-preflight.json")"
 test -s "$DUMP_FILE"
+test -s "$IAM_DUMP_FILE"
+jq -e '.iam_backup_file == "iam-plane.pgdump" and (.iam_sha256 | length) == 64' "$SAFETY_RECEIPT" >/dev/null
 
 "$PLATFORMD_BIN" production-gate-runner gate3 \
   --api-url "http://127.0.0.1:${API_PORT}" \
@@ -341,10 +362,15 @@ test -s "$DUMP_FILE"
 jq -e '.passed == true and .evidence_state == "locally_verified"' "$OUT_DIR/gate3-receipt.json" >/dev/null
 
 RESTORE_START_EPOCH="$(date +%s)"
-psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres \
-  -c "CREATE DATABASE supacloud_restored;" >/dev/null
+psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres <<SQL >/dev/null
+CREATE DATABASE supacloud_restored;
+CREATE DATABASE supacloud_iam_restored;
+REVOKE CONNECT ON DATABASE supacloud_iam_restored FROM PUBLIC;
+SQL
 /usr/lib/postgresql/19/bin/pg_restore \
   -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_restored "$DUMP_FILE"
+/usr/lib/postgresql/19/bin/pg_restore \
+  -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_iam_restored "$IAM_DUMP_FILE"
 RESTORE_END_EPOCH="$(date +%s)"
 MEASURED_RTO=$((RESTORE_END_EPOCH - RESTORE_START_EPOCH))
 if [[ "$MEASURED_RTO" -lt 1 ]]; then
@@ -355,6 +381,12 @@ RESTORED_ROWS="$(psql -At -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d sup
   -c "SELECT count(*) FROM public.platform_settings WHERE key = 'secrets_encryption_key_checkpoint';")"
 if [[ "$RESTORED_ROWS" != "1" ]]; then
   echo "ERROR: Restored DB verification failed (expected 1 checkpoint row, got '$RESTORED_ROWS')" >&2
+  exit 1
+fi
+RESTORED_IAM_REALMS="$(psql -At -h 127.0.0.1 -p "$PG_RECOVERY_PORT" -U postgres -d supacloud_iam_restored \
+  -c "SELECT count(*) FROM public.realms;")"
+if [[ "$RESTORED_IAM_REALMS" != "2" ]]; then
+  echo "ERROR: Restored supacloud_iam verification failed (expected 2 realm rows, got '$RESTORED_IAM_REALMS')" >&2
   exit 1
 fi
 

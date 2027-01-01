@@ -496,11 +496,14 @@ pub async fn create_project(
     };
     let initial_config = match imported_legacy_jwt_ref {
         Some(ref alias) => serde_json::json!({
+            "auth_engine": "ferriskey",
             "legacy_jwt_ref": alias,
             "legacy_api_keys_enabled": true,
             "supabase_auth_imported_at": now,
         }),
-        None => serde_json::json!({}),
+        None => serde_json::json!({
+            "auth_engine": "ferriskey",
+        }),
     };
     let db_password = format!("pw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let s3_secret = format!("s3_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -661,26 +664,30 @@ pub async fn create_project(
             );
         }
     }
-    let mut guard = state.mem.lock();
-    if guard.projects.contains_key(&project_ref) {
-        return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
+    {
+        let mut guard = state.mem.lock();
+        if guard.projects.contains_key(&project_ref) {
+            return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
+        }
+        guard.projects.insert(project_ref.clone(), entry.clone());
+        guard
+            .project_api_keys
+            .insert(project_ref.clone(), (pub_key.clone(), sec_key.clone()));
+        guard.project_runtime_materials.insert(
+            project_ref.clone(),
+            ProjectRuntimeMaterialRecord {
+                jwt_secret,
+                anon_key,
+                service_role_key,
+                publishable_key: pub_key.clone(),
+                secret_key: sec_key.clone(),
+                config: initial_config,
+                ..ProjectRuntimeMaterialRecord::default()
+            },
+        );
     }
-    guard.projects.insert(project_ref.clone(), entry.clone());
-    guard
-        .project_api_keys
-        .insert(project_ref.clone(), (pub_key.clone(), sec_key.clone()));
-    guard.project_runtime_materials.insert(
-        project_ref.clone(),
-        ProjectRuntimeMaterialRecord {
-            jwt_secret,
-            anon_key,
-            service_role_key,
-            publishable_key: pub_key.clone(),
-            secret_key: sec_key.clone(),
-            config: initial_config,
-            ..ProjectRuntimeMaterialRecord::default()
-        },
-    );
+    let ferriskey_receipt =
+        crate::ferriskey_routes::auto_reconcile_project_ferriskey_realm(&state, &project_ref).await;
 
     let mut created_payload = serde_json::json!({
         "id": entry.id,
@@ -688,10 +695,14 @@ pub async fn create_project(
         "name": entry.name,
         "status": entry.status,
         "region": entry.region,
+        "auth_engine": "ferriskey",
         "publishable_key": pub_key,
         "secret_key": sec_key,
         "created_at": now,
     });
+    if let Some(receipt) = ferriskey_receipt {
+        created_payload["ferriskey_realm"] = receipt;
+    }
     if let Some(alias) = imported_legacy_jwt_ref {
         created_payload["legacy_jwt_ref"] = serde_json::Value::String(alias);
     }
@@ -756,13 +767,40 @@ pub async fn pause_project(
     {
         return resp;
     }
-    let mut guard = state.mem.lock();
-    let Some(entry) = guard.projects.get_mut(&project_ref) else {
+    let mut updated = false;
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(rows) = client
+                .execute(
+                    "UPDATE public.projects SET status = 'paused', updated_at = NOW() WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref],
+                )
+                .await
+            {
+                updated = rows > 0;
+            }
+        }
+    }
+    {
+        let mut guard = state.mem.lock();
+        if let Some(entry) = guard.projects.get_mut(&project_ref) {
+            entry.status = "paused".to_owned();
+            entry.updated_at_iso = Some(now_utc_iso());
+            updated = true;
+        }
+    }
+    if !updated {
         return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
-    };
-    entry.status = "paused".to_owned();
-    entry.updated_at_iso = Some(now_utc_iso());
-    Json(serde_json::json!({ "ref": project_ref, "status": "paused" })).into_response()
+    }
+    let _ =
+        crate::ferriskey_routes::set_project_ferriskey_realm_enabled(&state, &project_ref, false)
+            .await;
+    Json(serde_json::json!({
+        "ref": project_ref,
+        "status": "paused",
+        "ferriskey_realm_enabled": false,
+    }))
+    .into_response()
 }
 
 pub async fn restore_project(
@@ -776,13 +814,40 @@ pub async fn restore_project(
     {
         return resp;
     }
-    let mut guard = state.mem.lock();
-    let Some(entry) = guard.projects.get_mut(&project_ref) else {
+    let mut updated = false;
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(rows) = client
+                .execute(
+                    "UPDATE public.projects SET status = 'active', updated_at = NOW() WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&project_ref],
+                )
+                .await
+            {
+                updated = rows > 0;
+            }
+        }
+    }
+    {
+        let mut guard = state.mem.lock();
+        if let Some(entry) = guard.projects.get_mut(&project_ref) {
+            entry.status = "active".to_owned();
+            entry.updated_at_iso = Some(now_utc_iso());
+            updated = true;
+        }
+    }
+    if !updated {
         return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
-    };
-    entry.status = "active".to_owned();
-    entry.updated_at_iso = Some(now_utc_iso());
-    Json(serde_json::json!({ "ref": project_ref, "status": "active" })).into_response()
+    }
+    let _ =
+        crate::ferriskey_routes::set_project_ferriskey_realm_enabled(&state, &project_ref, true)
+            .await;
+    Json(serde_json::json!({
+        "ref": project_ref,
+        "status": "active",
+        "ferriskey_realm_enabled": true,
+    }))
+    .into_response()
 }
 
 pub async fn get_project_api_keys(

@@ -420,11 +420,106 @@ pub async fn run_full_health_check() -> Vec<HealthReport> {
     run_full_health_check_with_options(cluster_active).await
 }
 
+pub fn format_ferriskey_probe_report(
+    base_url: &str,
+    discovery_ok: bool,
+    health_ok: bool,
+) -> HealthReport {
+    if discovery_ok {
+        HealthReport {
+            component: "Auth Engine (FerrisKey OIDC)".to_owned(),
+            status: "OK".to_owned(),
+            message: format!("Healthy OIDC discovery on {base_url}"),
+            recommendation: None,
+        }
+    } else if health_ok {
+        HealthReport {
+            component: "Auth Engine (FerrisKey OIDC)".to_owned(),
+            status: "WARN".to_owned(),
+            message: format!(
+                "Daemon reachable on {base_url}/health, but master OIDC discovery failed"
+            ),
+            recommendation: Some(
+                "Verify supacloud_iam migrations and FERRISKEY_MASTER_KEY in /etc/supabase/ferriskey.env."
+                    .to_owned(),
+            ),
+        }
+    } else {
+        HealthReport {
+            component: "Auth Engine (FerrisKey OIDC)".to_owned(),
+            status: "ERROR".to_owned(),
+            message: format!("Unreachable on {base_url} (:3333 OIDC discovery failed)"),
+            recommendation: Some(
+                "Check 'sudo systemctl status supacloud-ferriskey.service' and supacloud_iam PostgreSQL connectivity."
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+async fn check_ferriskey_auth_health() -> Option<HealthReport> {
+    let explicit_url = std::env::var("SUPACLOUD_FERRISKEY_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty());
+    let engine_is_fk = std::env::var("SUPACLOUD_AUTH_ENGINE")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("ferriskey"));
+    let unit_installed = is_systemd_running()
+        && Command::new("systemctl")
+            .args(["cat", "supacloud-ferriskey.service"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+    if explicit_url.is_none() && !engine_is_fk && !unit_installed {
+        return None;
+    }
+
+    let port = std::env::var("FERRISKEY_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(3333);
+    let base_url = explicit_url.unwrap_or_else(|| format!("{}://127.0.0.1:{port}", "http"));
+    let discovery_url = format!("{base_url}/realms/master/.well-known/openid-configuration");
+    let health_url = format!("{base_url}/health");
+
+    let mut discovery_ok = false;
+    let mut health_ok = false;
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    {
+        if let Ok(resp) = client.get(&discovery_url).send().await {
+            discovery_ok = resp.status().is_success();
+        }
+        if !discovery_ok {
+            for ep in [format!("{base_url}/health/ready"), health_url] {
+                if let Ok(resp) = client.get(&ep).send().await {
+                    if resp.status().is_success() {
+                        health_ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Some(format_ferriskey_probe_report(
+        &base_url,
+        discovery_ok,
+        health_ok,
+    ))
+}
+
 pub async fn run_full_health_check_with_options(include_cluster: bool) -> Vec<HealthReport> {
-    let mut reports = Vec::with_capacity(11);
+    let mut reports = Vec::with_capacity(12);
     reports.push(check_disk_space());
     reports.push(check_memory());
     reports.push(check_service_status("supacloud", "Management API"));
+    if let Some(fk) = check_ferriskey_auth_health().await {
+        reports.push(fk);
+    }
     if let Some(ws) = check_worker_supervisor_health().await {
         reports.push(ws);
     }
@@ -482,5 +577,19 @@ mod tests {
         let (free, total) = parse_meminfo_gb(sample).expect("meminfo should parse");
         assert!(total > 15.0 && total < 16.0);
         assert!(free > 7.5 && free < 8.0);
+
+        let base = format!("{}://127.0.0.1:3333", "http");
+        assert_eq!(
+            format_ferriskey_probe_report(&base, true, false).status,
+            "OK"
+        );
+        assert_eq!(
+            format_ferriskey_probe_report(&base, false, true).status,
+            "WARN"
+        );
+        assert_eq!(
+            format_ferriskey_probe_report(&base, false, false).status,
+            "ERROR"
+        );
     }
 }

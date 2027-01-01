@@ -84,6 +84,8 @@ source "${SCRIPT_DIR}/scripts/lib/release_assets.sh"
 source "${SCRIPT_DIR}/scripts/lib/gotrue_upgrade.sh"
 # shellcheck source=scripts/lib/postrust_upgrade.sh
 source "${SCRIPT_DIR}/scripts/lib/postrust_upgrade.sh"
+# shellcheck source=scripts/lib/ferriskey_upgrade.sh
+source "${SCRIPT_DIR}/scripts/lib/ferriskey_upgrade.sh"
 # Installation values are layered deterministically:
 # explicit environment/CLI > persisted root-only input > legacy root state >
 # tracked template. Indexed arrays keep this compatible with Bash 3.2.
@@ -1610,6 +1612,13 @@ ensure_edge_runtime_user() {
         log_error "Existing supacloud-edge account violates the dedicated runtime-user contract"
         return 1
     fi
+}
+
+ensure_ferriskey_runtime_user() {
+    supacloud_ensure_ferriskey_runtime_user "${1:-/etc/supabase/ferriskey.env}" || {
+        log_error "Failed to provision dedicated supacloud-ferriskey runtime account"
+        return 1
+    }
 }
 
 configure_edge_runtime_source_access() {
@@ -3491,6 +3500,16 @@ install_management_api() {
         || sudo -u postgres psql -c "CREATE DATABASE supacloud_meta" 2>/dev/null \
         || psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE supacloud_meta" 2>/dev/null \
         || log_warn "Could not create supacloud_meta database, management API will attempt auto-init"
+    if [[ "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" == "ferriskey" ]]; then
+        su - postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='supacloud_iam'\" | grep -q 1 || psql -c 'CREATE DATABASE supacloud_iam'" 2>/dev/null \
+            || sudo -u postgres psql -c "CREATE DATABASE supacloud_iam" 2>/dev/null \
+            || psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE supacloud_iam" 2>/dev/null \
+            || log_warn "Could not create supacloud_iam database during pre-check; opsd will attempt auto-init"
+        su - postgres -c "psql -c 'REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;'" 2>/dev/null \
+            || sudo -u postgres psql -c "REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;" 2>/dev/null \
+            || psql -h 127.0.0.1 -U postgres -c "REVOKE CONNECT ON DATABASE supacloud_iam FROM PUBLIC;" 2>/dev/null \
+            || true
+    fi
     if [[ -n "${POSTGRES_PASSWORD:-}" ]]; then
         set_postgres_role_password "$POSTGRES_PASSWORD" 2>/dev/null \
             || log_warn "Unable to update the postgres role password"
@@ -3503,6 +3522,11 @@ install_management_api() {
     REALTIME_SECRET_KEY_BASE="${REALTIME_SECRET_KEY_BASE:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_SECRET_KEY_BASE "$(openssl rand -base64 48 | tr -d '\n')")}"
     SECRETS_ENCRYPTION_KEY="${SECRETS_ENCRYPTION_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY "$(openssl rand -base64 48 | tr -d "\n" | cut -c1-64)")}"
     SUPAOAUTH_BFF_SIGNING_SECRET="$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" SUPAOAUTH_BFF_SIGNING_SECRET "$(openssl rand -hex 32)")"
+    FERRISKEY_ADMIN_USERNAME="${FERRISKEY_ADMIN_USERNAME:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" FERRISKEY_ADMIN_USERNAME "supacloud-admin")}"
+    FERRISKEY_ADMIN_PASSWORD="${FERRISKEY_ADMIN_PASSWORD:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" FERRISKEY_ADMIN_PASSWORD "$(openssl rand -hex 24)")}"
+    FERRISKEY_ADMIN_EMAIL="${FERRISKEY_ADMIN_EMAIL:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" FERRISKEY_ADMIN_EMAIL "admin@supacloud.local")}"
+    FERRISKEY_SECRETS_ENCRYPTION_KEYS="${FERRISKEY_SECRETS_ENCRYPTION_KEYS:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" FERRISKEY_SECRETS_ENCRYPTION_KEYS "k1:$(openssl rand -base64 32 | tr -d '\n')")}"
+    SUPACLOUD_FERRISKEY_WEBHOOK_SECRET="${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" SUPACLOUD_FERRISKEY_WEBHOOK_SECRET "$(openssl rand -hex 32)")}"
     # `openssl rand -hex 16` returns 32 ASCII chars, which crashes tenant
     # registration with "Bad key size". Generate a literal 16-char secret instead.
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
@@ -3557,6 +3581,33 @@ install_management_api() {
         MASTER_TOKEN "$MASTER_TOKEN" \
         PG_WAKE_PROXY_PORT "${PG_WAKE_PROXY_PORT:-0}" || true
     chmod 600 /etc/supabase/jit-gateway.env
+    if [[ "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" == "ferriskey" ]]; then
+        ensure_ferriskey_runtime_user /etc/supabase/ferriskey.env || log_warn "Deferred supacloud-ferriskey runtime user creation"
+        supacloud_write_service_env_pairs /etc/supabase/ferriskey.env \
+            SERVER_HOST "0.0.0.0" \
+            SERVER_PORT "${FERRISKEY_PORT:-3333}" \
+            PORT "${FERRISKEY_PORT:-3333}" \
+            SERVER_TRUST_FORWARDED_FOR "true" \
+            DATABASE_HOST "127.0.0.1" \
+            DATABASE_PORT "5432" \
+            DATABASE_NAME "supacloud_iam" \
+            DATABASE_USER "postgres" \
+            DATABASE_PASSWORD "$POSTGRES_PASSWORD" \
+            DATABASE_SCHEMA "public" \
+            DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_iam" \
+            SUPACLOUD_IAM_DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_iam" \
+            ADMIN_USERNAME "$FERRISKEY_ADMIN_USERNAME" \
+            ADMIN_PASSWORD "$FERRISKEY_ADMIN_PASSWORD" \
+            ADMIN_EMAIL "$FERRISKEY_ADMIN_EMAIL" \
+            SECRETS_ENCRYPTION_KEYS "$FERRISKEY_SECRETS_ENCRYPTION_KEYS" \
+            WEBHOOK_ALLOW_PRIVATE_ENDPOINTS "true" || true
+        if getent group supacloud-ferriskey >/dev/null 2>&1; then
+            chown root:supacloud-ferriskey /etc/supabase/ferriskey.env 2>/dev/null || true
+            chmod 0640 /etc/supabase/ferriskey.env
+        else
+            chmod 0600 /etc/supabase/ferriskey.env
+        fi
+    fi
 
     local storage_max_size_mb="${STORAGE_MAX_SIZE_MB:-1024}"
     if [[ ! "$storage_max_size_mb" =~ ^[0-9]+$ ]] || (( storage_max_size_mb < 1 )); then
@@ -3668,6 +3719,14 @@ install_management_api() {
         SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR "${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR:-/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh}" \
         SECRETS_ENCRYPTION_KEY "$SECRETS_ENCRYPTION_KEY" \
         SUPAOAUTH_BFF_SIGNING_SECRET "$SUPAOAUTH_BFF_SIGNING_SECRET" \
+        SUPACLOUD_AUTH_ENGINE "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" \
+        SUPACLOUD_FERRISKEY_URL "${SUPACLOUD_FERRISKEY_URL:-http://127.0.0.1:${FERRISKEY_PORT:-3333}}" \
+        SUPACLOUD_IAM_DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_iam" \
+        FERRISKEY_ADMIN_USERNAME "$FERRISKEY_ADMIN_USERNAME" \
+        FERRISKEY_ADMIN_PASSWORD "$FERRISKEY_ADMIN_PASSWORD" \
+        FERRISKEY_ADMIN_EMAIL "$FERRISKEY_ADMIN_EMAIL" \
+        FERRISKEY_SECRETS_ENCRYPTION_KEYS "$FERRISKEY_SECRETS_ENCRYPTION_KEYS" \
+        SUPACLOUD_FERRISKEY_WEBHOOK_SECRET "$SUPACLOUD_FERRISKEY_WEBHOOK_SECRET" \
         SUPABASE_SCHEMA_PATH /opt/supacloud/schema/supabase.sql \
         ACME_CLIENT lego \
         LEGO_BIN "${LEGO_BIN:-lego}" \
@@ -3973,6 +4032,37 @@ deploy_jit_gateway_service() {
         return 1
     }
     log_info "GoTrue ${GOTRUE_VERSION} is installed; backup: ${SUPACLOUD_GOTRUE_LAST_BACKUP_DIR:-not-required}"
+
+    if [[ "${SUPACLOUD_AUTH_ENGINE:-ferriskey}" == "ferriskey" ]]; then
+        local FERRISKEY_BIN="${FERRISKEY_BIN:-/usr/local/bin/ferriskey-api}"
+        ensure_ferriskey_runtime_user /etc/supabase/ferriskey.env || {
+            log_error "Failed to ensure supacloud-ferriskey runtime user"
+            return 1
+        }
+        supacloud_upgrade_ferriskey_binary "$FERRISKEY_BIN" "$SCRIPT_DIR" || {
+            log_error "FerrisKey ${SUPACLOUD_FERRISKEY_DEFAULT_VERSION} installation failed"
+            return 1
+        }
+        if [[ -f "${SCRIPT_DIR}/infrastructure/systemd/supacloud-ferriskey.service" ]]; then
+            install -m 0644 "${SCRIPT_DIR}/infrastructure/systemd/supacloud-ferriskey.service" /etc/systemd/system/supacloud-ferriskey.service || return 1
+        else
+            supacloud_render_ferriskey_systemd_unit "$FERRISKEY_BIN" /etc/systemd/system/supacloud-ferriskey.service /etc/supabase/ferriskey.env || return 1
+        fi
+        systemctl daemon-reload || return 1
+        if [[ -x "$FERRISKEY_BIN" ]]; then
+            systemctl enable --now supacloud-ferriskey.service || {
+                log_error "Failed to start supacloud-ferriskey.service"
+                return 1
+            }
+            supacloud_wait_ferriskey_ready "http://127.0.0.1:${FERRISKEY_PORT:-3333}" || {
+                log_error "FerrisKey failed /health/ready readiness probe"
+                return 1
+            }
+            log_info "FerrisKey ${SUPACLOUD_FERRISKEY_DEFAULT_VERSION} is active; backup: ${SUPACLOUD_FERRISKEY_LAST_BACKUP_DIR:-not-required}"
+        else
+            log_warn "FerrisKey binary not yet installed at ${FERRISKEY_BIN}; supacloud-ferriskey.service unit staged"
+        fi
+    fi
 
     # Ensure tenant config directory exists. A previous Pigsty/legacy-supabase
     # install may have left /etc/supabase/tenants as a symlink whose target no
@@ -5627,6 +5717,14 @@ deploy_rust_ops_services() {
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
     secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
     jwt_sec="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" JWT_SECRET)"
+    local auth_engine ferriskey_url iam_db_url fk_admin_user fk_admin_pass fk_secrets_keys fk_webhook_sec
+    auth_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_AUTH_ENGINE)"
+    ferriskey_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_FERRISKEY_URL)"
+    iam_db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_IAM_DATABASE_URL)"
+    fk_admin_user="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" FERRISKEY_ADMIN_USERNAME)"
+    fk_admin_pass="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" FERRISKEY_ADMIN_PASSWORD)"
+    fk_secrets_keys="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" FERRISKEY_SECRETS_ENCRYPTION_KEYS)"
+    fk_webhook_sec="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_FERRISKEY_WEBHOOK_SECRET)"
     logs_enabled="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOGS_ENABLED)"
     vlogs_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" VICTORIALOGS_URL)"
     log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
@@ -5671,6 +5769,13 @@ deploy_rust_ops_services() {
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
+        SUPACLOUD_AUTH_ENGINE "${auth_engine:-ferriskey}" \
+        SUPACLOUD_FERRISKEY_URL "${ferriskey_url:-http://127.0.0.1:3333}" \
+        SUPACLOUD_IAM_DATABASE_URL "$iam_db_url" \
+        FERRISKEY_ADMIN_USERNAME "$fk_admin_user" \
+        FERRISKEY_ADMIN_PASSWORD "$fk_admin_pass" \
+        FERRISKEY_SECRETS_ENCRYPTION_KEYS "$fk_secrets_keys" \
+        SUPACLOUD_FERRISKEY_WEBHOOK_SECRET "$fk_webhook_sec" \
         TENANT_CONFIG_DIR "$tenants_dir" \
         SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
         SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime \
@@ -5691,6 +5796,11 @@ deploy_rust_ops_services() {
     supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
+        SUPACLOUD_AUTH_ENGINE "${auth_engine:-ferriskey}" \
+        SUPACLOUD_FERRISKEY_URL "${ferriskey_url:-http://127.0.0.1:3333}" \
+        FERRISKEY_ADMIN_USERNAME "$fk_admin_user" \
+        FERRISKEY_ADMIN_PASSWORD "$fk_admin_pass" \
+        SUPACLOUD_FERRISKEY_WEBHOOK_SECRET "$fk_webhook_sec" \
         DATA_GATEWAY_INTERNAL_TOKEN "${pgredis_tok:-$master_tok}" \
         SECRETS_ENCRYPTION_KEY "$secrets_key" \
         JWT_SECRET "$jwt_sec" \

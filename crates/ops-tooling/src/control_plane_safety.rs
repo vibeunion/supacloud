@@ -172,6 +172,12 @@ pub struct ControlPlaneUpgradeSafetyEvidence {
     pub completed_at: String,
     pub current_key_checkpoint_present: bool,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_backup_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_sha256: Option<String>,
 }
 
 pub fn validate_safety_receipt_json(
@@ -193,6 +199,22 @@ pub fn validate_safety_receipt_json(
         || !SHA256_RE.is_match(&receipt.sha256)
     {
         return Err("Control-plane safety receipt contains invalid fields".to_owned());
+    }
+    if receipt.iam_backup_file.is_some()
+        || receipt.iam_bytes.is_some()
+        || receipt.iam_sha256.is_some()
+    {
+        let valid_iam = receipt.iam_backup_file.as_deref() == Some("iam-plane.pgdump")
+            && receipt.iam_bytes.is_some_and(|b| b > 0)
+            && receipt
+                .iam_sha256
+                .as_deref()
+                .is_some_and(|h| SHA256_RE.is_match(h));
+        if !valid_iam {
+            return Err(
+                "Control-plane safety receipt contains invalid IAM backup fields".to_owned(),
+            );
+        }
     }
     Ok(receipt)
 }
@@ -262,6 +284,23 @@ async fn count_if_table_exists(
 
 pub async fn execute_control_plane_upgrade_preflight_and_backup(
     database_url: &str,
+    backup_root: &Path,
+) -> Result<(String, String, ControlPlaneUpgradeSafetyEvidence), String> {
+    let iam_dsn = std::env::var("SUPACLOUD_IAM_DATABASE_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    execute_control_plane_and_iam_upgrade_preflight_and_backup(
+        database_url,
+        iam_dsn.as_deref(),
+        backup_root,
+    )
+    .await
+}
+
+pub async fn execute_control_plane_and_iam_upgrade_preflight_and_backup(
+    database_url: &str,
+    iam_database_url: Option<&str>,
     backup_root: &Path,
 ) -> Result<(String, String, ControlPlaneUpgradeSafetyEvidence), String> {
     let target = parse_database_target(database_url)?;
@@ -396,6 +435,50 @@ pub async fn execute_control_plane_upgrade_preflight_and_backup(
         return Err("Control-plane pg_dump produced an empty archive".to_owned());
     }
 
+    let mut iam_backup_file = None;
+    let mut iam_bytes = None;
+    let mut iam_sha256 = None;
+    if let Some(iam_dsn) = iam_database_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let iam_target = parse_database_target(iam_dsn)?;
+        let iam_dump_path = backup_dir.join("iam-plane.pgdump");
+        let iam_out = Command::new(pg_dump_bin)
+            .args([
+                "--format=custom",
+                "--no-owner",
+                "--no-privileges",
+                "-h",
+                &iam_target.hostname,
+                "-p",
+                &iam_target.port.to_string(),
+                "-U",
+                &iam_target.username,
+                "-d",
+                &iam_target.database,
+                "-f",
+                &iam_dump_path.to_string_lossy(),
+            ])
+            .env("PGPASSWORD", &iam_target.password)
+            .output()
+            .map_err(|e| {
+                let _ = fs::remove_dir_all(&backup_dir);
+                format!("Failed to invoke pg_dump for supacloud_iam: {e}")
+            })?;
+        if !iam_out.status.success() {
+            let _ = fs::remove_dir_all(&backup_dir);
+            return Err("Control-plane supacloud_iam pg_dump failed".to_owned());
+        }
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&iam_dump_path, fs::Permissions::from_mode(0o600));
+        let (ibytes, isha) = sha256_file(&iam_dump_path)?;
+        if ibytes == 0 {
+            let _ = fs::remove_dir_all(&backup_dir);
+            return Err("Control-plane supacloud_iam pg_dump produced an empty archive".to_owned());
+        }
+        iam_backup_file = Some("iam-plane.pgdump".to_owned());
+        iam_bytes = Some(ibytes);
+        iam_sha256 = Some(isha);
+    }
+
     let evidence = ControlPlaneUpgradeSafetyEvidence {
         schema: CONTROL_PLANE_SAFETY_SCHEMA.to_owned(),
         backup_id,
@@ -405,6 +488,9 @@ pub async fn execute_control_plane_upgrade_preflight_and_backup(
         completed_at: now_ts.to_string(),
         current_key_checkpoint_present: checkpoint_present,
         sha256,
+        iam_backup_file,
+        iam_bytes,
+        iam_sha256,
     };
 
     let receipt_path = backup_dir.join("receipt.json");
@@ -493,6 +579,9 @@ mod tests {
             completed_at: "2026-12-20T06:00:00Z".to_owned(),
             current_key_checkpoint_present: true,
             sha256: "a".repeat(64),
+            iam_backup_file: Some("iam-plane.pgdump".to_owned()),
+            iam_bytes: Some(2048),
+            iam_sha256: Some("b".repeat(64)),
         };
         let raw = serde_json::to_string(&evidence).unwrap();
         let validated = validate_safety_receipt_json(&raw).expect("receipt must validate");

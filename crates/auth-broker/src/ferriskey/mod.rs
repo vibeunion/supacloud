@@ -1,7 +1,7 @@
 //! Zero-Fork FerrisKey (`v0.10.x`) multi-realm integration for SupaCloud.
 //!
 //! Architectural boundaries:
-//! 1. FerrisKey runs unmodified upstream (`ghcr.io/ferriskey/ferriskey-api:0.10.0` or native
+//! 1. FerrisKey runs unmodified upstream (`ghcr.io/ferriskey/ferriskey-api:0.10.2` or native
 //!    `ferriskey-api` binary) against its dedicated `supacloud_iam` PostgreSQL database.
 //! 2. Each SupaCloud project maps 1:1 to an isolated FerrisKey Realm (`realm_name == project_ref`).
 //! 3. Domestic identity flows that are not standard OIDC (WeChat Mini-Program `code2Session`,
@@ -21,11 +21,13 @@ pub mod sms_otp;
 pub mod webhook;
 
 pub use client::{
-    build_broker_subject_assertion, FerrisKeyAegisMapperSpec, FerrisKeyBrokerClient,
+    build_broker_subject_assertion, invalidate_cached_ferriskey_admin_token,
+    resolve_or_exchange_ferriskey_admin_token, sanitize_ferriskey_public_jwks,
+    FerrisKeyAdminCredentials, FerrisKeyAegisMapperSpec, FerrisKeyBrokerClient,
     FerrisKeyBrokerError, FerrisKeyClientSpec, FerrisKeyProvisionBlueprint,
     FerrisKeyRealmSettingsSpec, FerrisKeyTokenExchangeRequest, FerrisKeyUserUpsertInput,
-    DEFAULT_FERRISKEY_PORT, RFC8693_ACCESS_TOKEN_TYPE, RFC8693_REFRESH_TOKEN_TYPE,
-    RFC8693_TOKEN_EXCHANGE_GRANT,
+    DEFAULT_FERRISKEY_ADMIN_CLIENT_ID, DEFAULT_FERRISKEY_ADMIN_REALM, DEFAULT_FERRISKEY_PORT,
+    RFC8693_ACCESS_TOKEN_TYPE, RFC8693_REFRESH_TOKEN_TYPE, RFC8693_TOKEN_EXCHANGE_GRANT,
 };
 pub use migration::{
     build_ferris_ctl_import_command, classify_bcrypt_hash, export_gotrue_passwords_csv,

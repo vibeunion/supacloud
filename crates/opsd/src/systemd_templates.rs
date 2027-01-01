@@ -225,7 +225,9 @@ StartLimitIntervalSec=60
 Type=simple
 User=supacloud-ferriskey
 Group=supacloud-ferriskey
-Environment=\"PORT={}\"
+Environment=\"SERVER_HOST=0.0.0.0\"
+Environment=\"SERVER_PORT={0}\"
+Environment=\"PORT={0}\"
 Environment=\"WEBHOOK_ALLOW_PRIVATE_ENDPOINTS=true\"
 EnvironmentFile={env_file}
 ExecStart={bin}
@@ -238,7 +240,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 MemoryMax={mem}
-CPUWeight={}
+CPUWeight={1}
 
 [Install]
 WantedBy=multi-user.target",

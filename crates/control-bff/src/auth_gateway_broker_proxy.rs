@@ -206,9 +206,10 @@ pub async fn proxy_auth_v1(
     if is_wechat_subpath {
         let (base_url, admin_token, fk_realm, fk_cid, fk_sec) = if let Some(ref fk) = ferriskey_cfg
         {
+            let resolved_tok = fk.resolve_admin_bearer(&state.http).await;
             (
                 fk.base_url.clone(),
-                fk.admin_token.clone(),
+                resolved_tok,
                 Some(fk.realm.clone()),
                 Some(fk.broker_client_id.clone()),
                 Some(fk.broker_client_secret.clone()),
@@ -285,6 +286,18 @@ pub async fn proxy_auth_v1(
             )
             .await;
         }
+        if !admin_route {
+            if let Some(reason) =
+                supacloud_runtime_core::ferriskey_guard::is_retired_gotrue_endpoint_in_ferriskey_mode(
+                    &subpath,
+                    uri.query(),
+                )
+            {
+                return supacloud_runtime_core::ferriskey_guard::build_ferriskey_410_upgrade_response(
+                    &fk.realm, &subpath, reason,
+                );
+            }
+        }
         let mapped_path =
             crate::ferriskey_routes::map_auth_v1_subpath_to_ferriskey_realm(&fk.realm, &subpath);
         let target_url = match uri.query().filter(|q| !q.is_empty()) {
@@ -292,8 +305,13 @@ pub async fn proxy_auth_v1(
             None => format!("{}{mapped_path}", fk.base_url),
         };
         let public_host = host_from_url_str(&resolve_project_api_url(&project));
+        let resolved_admin_tok = if admin_route || has_service_role {
+            Some(fk.resolve_admin_bearer(&state.http).await)
+        } else {
+            None
+        };
         let upstream_bearer = if admin_route || has_service_role {
-            Some(fk.admin_token.as_str())
+            resolved_admin_tok.as_deref()
         } else {
             raw_bearer.as_deref()
         };
@@ -574,10 +592,11 @@ pub(crate) async fn proxy_gotrue_oauth_clients_request(
         };
         let req_method =
             reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
+        let resolved_fk_tok = fk.resolve_admin_bearer(&state.proxy_http).await;
         let mut req = state
             .proxy_http
             .request(req_method, &target_url)
-            .bearer_auth(&fk.admin_token)
+            .bearer_auth(&resolved_fk_tok)
             .header("accept", "application/json")
             .header("x-supacloud-project-ref", &fk.realm);
         if let Some(payload) = outbound_body {

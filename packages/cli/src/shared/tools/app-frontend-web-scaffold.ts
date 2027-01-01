@@ -220,6 +220,34 @@ const SUPPORTED_OAUTH_PROVIDERS = {
 
 export type SupportedOAuthProvider = (typeof SUPPORTED_OAUTH_PROVIDERS)[keyof typeof SUPPORTED_OAUTH_PROVIDERS];
 
+/**
+ * Builds a Zero-Fork FerrisKey OIDC 2.1 Authorization Code + PKCE redirect URL
+ * against /auth/v1/authorize (mapped by SupaCloud gateway to /realms/{ref}/protocol/openid-connect/auth).
+ */
+export async function buildFerrisKeyOidcPkceAuthorizeUrl(options: {
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly codeVerifier: string;
+  readonly state: string;
+  readonly idpHint?: string;
+}): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(options.codeVerifier));
+  const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const url = new URL("/auth/v1/authorize", SUPABASE_PUBLIC_URL);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", options.clientId);
+  url.searchParams.set("redirect_uri", options.redirectUri);
+  url.searchParams.set("scope", "openid profile email offline_access");
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", options.state);
+  if (options.idpHint) url.searchParams.set("kc_idp_hint", options.idpHint);
+  return url.toString();
+}
+
 export function getConfiguredOAuthProviders(): readonly SupportedOAuthProvider[] {
   const raw = readRuntimeOverlay("VITE_OAUTH_PROVIDERS") ?? import.meta.env["VITE_OAUTH_PROVIDERS"];
   if (typeof raw !== "string" || !raw.trim()) return [];

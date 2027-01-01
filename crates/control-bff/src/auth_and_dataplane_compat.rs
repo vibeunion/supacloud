@@ -405,18 +405,15 @@ pub async fn post_auth_oauth_migrate(
             if let Some(fk) =
                 crate::ferriskey_routes::resolve_ferriskey_project_config(&state, &project)
             {
-                let url = format!("{}/realms/{}/settings", fk.base_url, fk.realm);
-                let _ = state
-                    .http
-                    .put(&url)
-                    .bearer_auth(&fk.admin_token)
-                    .json(&json!({
+                fk.put_realm_settings_json(
+                    &state.http,
+                    json!({
                         "default_signing_algorithm": "ES256",
                         "dcr_enabled": allow,
                         "cimd_enabled": true,
-                    }))
-                    .send()
-                    .await;
+                    }),
+                )
+                .await;
             }
         }
     }

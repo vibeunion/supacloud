@@ -26,7 +26,11 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -34,8 +38,44 @@ services:
       - default
       - pgredis-database
 
+  ferriskey:
+    image: ${FERRISKEY_IMAGE:-ghcr.io/ferriskey/ferriskey-api:0.10.2}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: ${FERRISKEY_PORT:-3333}
+      PORT: ${FERRISKEY_PORT:-3333}
+      SERVER_TRUST_FORWARDED_FOR: "true"
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: supacloud_iam
+      DATABASE_USER: ${POSTGRES_USER:-postgres}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_SCHEMA: public
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/supacloud_iam
+      ADMIN_USERNAME: ${FERRISKEY_ADMIN_USERNAME:-supacloud-admin}
+      ADMIN_PASSWORD: ${FERRISKEY_ADMIN_PASSWORD:-${MASTER_TOKEN}}
+      ADMIN_EMAIL: ${FERRISKEY_ADMIN_EMAIL:-admin@supacloud.local}
+      SECRETS_ENCRYPTION_KEYS: ${FERRISKEY_SECRETS_ENCRYPTION_KEYS:-}
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      WEBHOOK_ALLOW_PRIVATE_ENDPOINTS: "true"
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3333/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - edge-pgredis
+
   gotrue:
     image: supabase/gotrue:v2.200.0
+    profiles:
+      - legacy-gotrue
     restart: unless-stopped
     depends_on:
       postgres:
@@ -127,7 +167,11 @@ services:
       - ./rmqtt/plugins/rmqtt-session-storage.toml:/app/rmqtt/rmqtt-plugins/rmqtt-session-storage.toml:ro
       - rmqtt-data:/var/log/rmqtt
     healthcheck:
-      test: ["CMD-SHELL", "wget --quiet --tries=1 --output-document=/dev/null http://localhost:6060/api/v1/brokers || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget --quiet --tries=1 --output-document=/dev/null http://localhost:6060/api/v1/brokers || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -186,6 +230,15 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       MASTER_TOKEN: ${MASTER_TOKEN}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY}
+      SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
+      SUPACLOUD_IAM_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/supacloud_iam
+      FERRISKEY_ADMIN_USERNAME: ${FERRISKEY_ADMIN_USERNAME:-supacloud-admin}
+      FERRISKEY_ADMIN_PASSWORD: ${FERRISKEY_ADMIN_PASSWORD:-${MASTER_TOKEN}}
+      FERRISKEY_ADMIN_EMAIL: ${FERRISKEY_ADMIN_EMAIL:-admin@supacloud.local}
+      FERRISKEY_SECRETS_ENCRYPTION_KEYS: ${FERRISKEY_SECRETS_ENCRYPTION_KEYS:-}
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
       SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET}
       BASE_DOMAIN: ${BASE_DOMAIN:-localhost}
       SUPACLOUD_GATEWAY_ADMIN_URL: http://edge-gateway:2019
@@ -281,7 +334,13 @@ services:
     ports:
       - "127.0.0.1:${EDGE_RUNTIME_PORT:-9005}:9005"
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:9005/health'); if(!r.ok) process.exit(1)"]
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r=await fetch('http://127.0.0.1:9005/health'); if(!r.ok) process.exit(1)",
+        ]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -300,6 +359,13 @@ services:
     environment:
       DATA_GATEWAY_BIND_HOST: 0.0.0.0
       DATA_GATEWAY_PORT: 9112
+      TENANT_CONFIG_DIR: /etc/supabase/tenants
+      SUPACLOUD_AUTH_ENGINE: ${SUPACLOUD_AUTH_ENGINE:-ferriskey}
+      SUPACLOUD_FERRISKEY_URL: ${SUPACLOUD_FERRISKEY_URL:-${HTTP_SCHEME:-http}://ferriskey:3333}
+      FERRISKEY_ADMIN_USERNAME: ${FERRISKEY_ADMIN_USERNAME:-supacloud-admin}
+      FERRISKEY_ADMIN_PASSWORD: ${FERRISKEY_ADMIN_PASSWORD:-${MASTER_TOKEN}}
+      FERRISKEY_MASTER_KEY: ${FERRISKEY_MASTER_KEY:-}
+      SUPACLOUD_FERRISKEY_WEBHOOK_SECRET: ${SUPACLOUD_FERRISKEY_WEBHOOK_SECRET:-}
       PGREDIS_RUNTIME_INTERNAL_TOKEN: ${PGREDIS_RUNTIME_INTERNAL_TOKEN}
       PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS: ${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
       PGREDIS_RUNTIME_TENANTS_DIR: /etc/supabase/pgredis-tenants
@@ -312,9 +378,10 @@ services:
       PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS: ${PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS:-60000}
       PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE: ${PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE:-500}
     volumes:
+      - tenant-config:/etc/supabase/tenants:ro
       - pgredis-tenant-config:/etc/supabase/pgredis-tenants:ro
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "127.0.0.1:9112/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9112/health"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -336,7 +403,15 @@ services:
       - "${GATEWAY_HTTP_PORT:-8000}:80"
       - "${GATEWAY_HTTPS_PORT:-8443}:443"
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--output-document=/dev/null", "http://127.0.0.1:2019/health"]
+      test:
+        [
+          "CMD",
+          "wget",
+          "--quiet",
+          "--tries=1",
+          "--output-document=/dev/null",
+          "http://127.0.0.1:2019/health",
+        ]
       interval: 5s
       timeout: 3s
       retries: 12

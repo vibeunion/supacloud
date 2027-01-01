@@ -14,6 +14,32 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.169.2](https://github.com/vibeunion/supacloud/compare/cli-v0.169.1...cli-v0.169.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **cli:** retain fatal migration import errors after warning cap ([#3740](https://github.com/vibeunion/supacloud/issues/3740)) ([2c46168](https://github.com/vibeunion/supacloud/commit/2c46168e355a7325cf2623c689921d19a1a8f052))
+
+## [0.169.1](https://github.com/vibeunion/supacloud/compare/cli-v0.169.0...cli-v0.169.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3735](https://github.com/vibeunion/supacloud/issues/3735)) ([63847a8](https://github.com/vibeunion/supacloud/commit/63847a8b8e585766f1b88f7d961c09373faa264b))
+
+## [0.169.0](https://github.com/vibeunion/supacloud/compare/cli-v0.168.0...cli-v0.169.0) (2027-01-01)
+
+
+### Features
+
+* **auth,ops:** Zero-Fork FerrisKey v0.10.2 production closure, JWKS/Abyss sync & dual-DB DR / FerrisKey 多 Realm 生产就绪与双库灾备闭环 ([#3722](https://github.com/vibeunion/supacloud/issues/3722)) ([a19d8f3](https://github.com/vibeunion/supacloud/commit/a19d8f3e7d2e13f9cd29b0c1d6fca78492e03dbf))
+
+
+### Miscellaneous Chores
+
+* release main ([#3732](https://github.com/vibeunion/supacloud/issues/3732)) ([43921ea](https://github.com/vibeunion/supacloud/commit/43921ea745ce70f81694d69b1887bc7d3787bb0e))
+
 ## [0.168.0](https://github.com/vibeunion/supacloud/compare/cli-v0.167.1...cli-v0.168.0) (2027-01-01)
 
 

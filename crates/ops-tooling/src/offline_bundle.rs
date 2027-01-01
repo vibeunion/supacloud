@@ -71,6 +71,14 @@ const CORE_ARTIFACT_SPECS: &[CoreArtifactSpec] = &[
         follows_release_version: false,
     },
     CoreArtifactSpec {
+        id: "ferriskey",
+        relative_path: "core/bin/ferriskey-api",
+        delivery_kind: "native-binary",
+        default_version: "0.10.2",
+        systemd_unit: "supacloud-ferriskey.service",
+        follows_release_version: false,
+    },
+    CoreArtifactSpec {
         id: "gotrue",
         relative_path: "core/bin/gotrue",
         delivery_kind: "native-binary",
@@ -196,8 +204,8 @@ const EXTRA_RUNTIME_LIB_SPEC: CoreArtifactSpec = CoreArtifactSpec {
 
 fn classify_upgrade_risk(component_id: &str) -> &'static str {
     match component_id {
-        "postgres" | "management-api" | "opsd" | "edge-runtime" | "gotrue" | "realtime-elixir"
-        | "storage" => "class-b",
+        "postgres" | "management-api" | "opsd" | "edge-runtime" | "ferriskey" | "gotrue"
+        | "realtime-elixir" | "storage" => "class-b",
         _ => "class-a",
     }
 }
@@ -600,6 +608,14 @@ fn write_portable_systemd_templates(
         true,
         None,
     );
+    let ferriskey_unit = render_portable_binary_unit(
+        "SupaCloud FerrisKey Multi-Realm OIDC Identity Engine",
+        "/opt/supacloud/current/core/bin/ferriskey-api",
+        None,
+        "/etc/supabase/ferriskey.env",
+        true,
+        Some("512M"),
+    );
     let ext_api_unit = render_portable_binary_unit(
         &format!(
             "SupaCloud Management API Control Plane (v{release_version}, External PostgreSQL)"
@@ -618,15 +634,30 @@ fn write_portable_systemd_templates(
         false,
         None,
     );
+    let ext_ferriskey_unit = render_portable_binary_unit(
+        "SupaCloud FerrisKey Multi-Realm OIDC Identity Engine (External PostgreSQL)",
+        "/opt/supacloud/current/core/bin/ferriskey-api",
+        None,
+        "/etc/supabase/ferriskey.env",
+        false,
+        Some("512M"),
+    );
 
     fs::write(sys_dir.join("supacloud-postgres.service"), pg_unit).map_err(|e| e.to_string())?;
     fs::write(sys_dir.join("supacloud.service"), api_unit).map_err(|e| e.to_string())?;
     fs::write(sys_dir.join("supacloud-postrust.service"), postrust_unit)
         .map_err(|e| e.to_string())?;
+    fs::write(sys_dir.join("supacloud-ferriskey.service"), ferriskey_unit)
+        .map_err(|e| e.to_string())?;
     fs::write(ext_dir.join("supacloud.service"), ext_api_unit).map_err(|e| e.to_string())?;
     fs::write(
         ext_dir.join("supacloud-postrust.service"),
         ext_postrust_unit,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        ext_dir.join("supacloud-ferriskey.service"),
+        ext_ferriskey_unit,
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -1317,7 +1348,13 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(core.manifest.components.len(), 17);
+        assert_eq!(core.manifest.components.len(), 18);
+        assert!(core.manifest.components.iter().any(|c| {
+            c.id == "ferriskey"
+                && c.delivery_kind == "native-binary"
+                && c.relative_path == "core/bin/ferriskey-api"
+                && c.requires_db_backup
+        }));
         assert!(core.manifest.components.iter().any(|c| {
             c.id == "glibc-runtime"
                 && c.delivery_kind == "runtime-archive"

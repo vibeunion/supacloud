@@ -69,10 +69,36 @@ impl TenantRuntimeHostEngine {
             &self.pg_port(),
             &mat.db_name,
         )?;
+        let authority_ref = mat
+            .authority_project_ref
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(project_ref);
+        let live_fk_jwks = if mat
+            .jwt_jwks
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            None
+        } else if is_ferriskey_auth_engine_active(mat.auth_mode.as_deref()) {
+            self.resolve_ferriskey_realm_public_jwks(authority_ref)
+                .await
+        } else {
+            None
+        };
+        let disk_jwks = supacloud_fs_authority::tenant_env::read_tenant_env(
+            &self.tenant_config_dir(),
+            project_ref,
+        )
+        .ok()
+        .and_then(|m| m.get("JWT_JWKS").cloned())
+        .filter(|s| !s.trim().is_empty());
         let verifier_secret = mat
             .jwt_jwks
             .as_deref()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
+            .or(live_fk_jwks.as_deref())
+            .or(disk_jwks.as_deref())
             .unwrap_or(&mat.jwt_secret);
         let shared_auth = mat.auth_mode.as_deref() == Some("shared");
         let jwt_aud = if shared_auth {
