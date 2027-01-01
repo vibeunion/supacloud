@@ -760,7 +760,8 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         .pointer("/params/arguments")
                         .cloned()
                         .unwrap_or_else(|| json!({}));
-                    let args_str = serde_json::to_string(&args_obj).unwrap_or_else(|_| "{}".to_owned());
+                    let args_str =
+                        serde_json::to_string(&args_obj).unwrap_or_else(|_| "{}".to_owned());
                     match resolve_supacloud_compiler(cwd) {
                         Ok(compiler) => match Command::new(&compiler.program)
                             .args(&compiler.prefix_args)
@@ -772,7 +773,9 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         {
                             Ok(out) => {
                                 let stdout_str = String::from_utf8_lossy(&out.stdout).into_owned();
-                                if let Ok(envelope) = serde_json::from_str::<Value>(stdout_str.trim()) {
+                                if let Ok(envelope) =
+                                    serde_json::from_str::<Value>(stdout_str.trim())
+                                {
                                     let is_err = envelope
                                         .get("isError")
                                         .and_then(Value::as_bool)

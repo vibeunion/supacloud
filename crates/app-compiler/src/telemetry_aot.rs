@@ -212,7 +212,12 @@ fn compile_log_properties_group(
     }
     let transitive = spec.transitive;
     let skip_null = spec.skip_null_properties;
-    let root_prefix = spec.prefix.as_deref().unwrap_or(param_name).trim().to_owned();
+    let root_prefix = spec
+        .prefix
+        .as_deref()
+        .unwrap_or(param_name)
+        .trim()
+        .to_owned();
     let mut leaves = Vec::new();
 
     #[allow(clippy::too_many_arguments)]
@@ -601,8 +606,7 @@ pub fn compile_logdef_content_map(source: &str, position_encoding: &str) -> Comp
         let mut flattened_leaves: Vec<FlattenedLogPropertyLeaf> = Vec::new();
         let mut log_prop_failed = false;
         if !ev.log_properties.is_empty() {
-            let tmpl_field_names: BTreeSet<&str> =
-                fields.iter().map(|f| f.name.as_str()).collect();
+            let tmpl_field_names: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
             for (prop_param, prop_spec) in &ev.log_properties {
                 if tmpl_field_names.contains(prop_param.as_str()) {
                     diagnostics.push(ContentMapDiagnosticDto {
@@ -858,8 +862,7 @@ fn is_high_cardinality_metric_tag_key(raw_key: &str) -> bool {
         .collect();
     if matches!(
         normalized.as_str(),
-        "id"
-            | "uuid"
+        "id" | "uuid"
             | "email"
             | "phone"
             | "mobile"
@@ -970,7 +973,9 @@ fn emit_structured_metrics_rust<F: FnMut(String) -> usize>(
     append_ts("  readonly tags: TTags;".to_owned());
     append_ts("}".to_owned());
     append_ts("export interface StructuredMetricSink {".to_owned());
-    append_ts("  isMetricEnabled?(metricName: string, kind: TelemetryMetricKind): boolean;".to_owned());
+    append_ts(
+        "  isMetricEnabled?(metricName: string, kind: TelemetryMetricKind): boolean;".to_owned(),
+    );
     append_ts("  recordMetric<TTags>(sample: StructuredMetricSample<TTags>): void;".to_owned());
     append_ts("}".to_owned());
 
@@ -1081,7 +1086,10 @@ fn emit_structured_metrics_rust<F: FnMut(String) -> usize>(
             let has_bounded_enum = !detail.enum_values.is_empty();
             let type_hint = detail.field_type.as_deref().unwrap_or("string");
             if !detail.allow_unbounded_cardinality {
-                if matches!(type_hint, "uuid" | "email" | "phone" | "secret" | "pii" | "bigint") {
+                if matches!(
+                    type_hint,
+                    "uuid" | "email" | "phone" | "secret" | "pii" | "bigint"
+                ) {
                     diagnostics.push(ContentMapDiagnosticDto {
                         message_text: format!(
                             "Metric \"{}\" tag \"{prop_name}\" uses high-cardinality or PII type \"{type_hint}\"; metric dimensions must be bounded low-cardinality enums/categories (or set allowUnboundedCardinality: true only when intentionally budgeted).",
@@ -1203,7 +1211,10 @@ fn emit_structured_metrics_rust<F: FnMut(String) -> usize>(
             append_ts(format!("export interface {tags_iface} {{"));
             for t in &compiled_tags {
                 let opt_mark = if t.optional { "?" } else { "" };
-                append_ts(format!("  readonly {}{opt_mark}: {};", t.prop_name, t.ts_type));
+                append_ts(format!(
+                    "  readonly {}{opt_mark}: {};",
+                    t.prop_name, t.ts_type
+                ));
             }
             append_ts("}".to_owned());
         }
@@ -1244,7 +1255,10 @@ fn emit_structured_metrics_rust<F: FnMut(String) -> usize>(
 
         let mut extra_props = Vec::new();
         if let Some(u) = &m.unit {
-            extra_props.push(format!("unit: {}", serde_json::to_string(u).unwrap_or_default()));
+            extra_props.push(format!(
+                "unit: {}",
+                serde_json::to_string(u).unwrap_or_default()
+            ));
         }
         if let Some(desc) = &m.description {
             extra_props.push(format!(
