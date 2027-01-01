@@ -18,6 +18,8 @@ export interface SupAuthIdentity extends TrustedRequestIdentity {
   subject: string;
   issuer: string;
   clientId: string;
+  /** FerrisKey realm extracted from `/realms/{realm}` issuer when present. */
+  realm?: string;
   /** Verified session identifier (`sid` JWT claim) when present on the token. */
   sessionId?: string;
 }
@@ -60,11 +62,44 @@ export interface SupAuthContextOptions<TAccess extends SupAuthAccess = SupAuthAc
 
 const EMPTY_FROZEN_PERMISSIONS: readonly string[] = Object.freeze([]);
 
+function extractFerrisKeyRealmFromIssuer(issuerUrl: string): string | undefined {
+  const marker = "/realms/";
+  const idx = issuerUrl.indexOf(marker);
+  if (idx === -1) return undefined;
+  const tail = issuerUrl.slice(idx + marker.length).split("/")[0]?.trim();
+  return tail ? decodeURIComponent(tail) : undefined;
+}
+
+function isAllowedEndUserOidcRoleClaims(payload: Readonly<Record<string, unknown>>): boolean {
+  const explicitRole = payload["role"];
+  if (explicitRole !== undefined) {
+    return explicitRole === "authenticated";
+  }
+  const forbidden = new Set(["anon", "service_role", "supabase_admin"]);
+  const topRoles = payload["roles"];
+  if (Array.isArray(topRoles)) {
+    for (const item of topRoles) {
+      if (typeof item === "string" && forbidden.has(item)) return false;
+    }
+  }
+  const realmAccess = payload["realm_access"];
+  if (realmAccess && typeof realmAccess === "object" && !Array.isArray(realmAccess)) {
+    const raRoles = (realmAccess as Record<string, unknown>)["roles"];
+    if (Array.isArray(raRoles)) {
+      for (const item of raRoles) {
+        if (typeof item === "string" && forbidden.has(item)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 class VerifiedSupAuthIdentity implements SupAuthIdentity {
   readonly authenticated = true as const;
   readonly subject: string;
   readonly issuer: string;
   readonly clientId: string;
+  readonly realm?: string;
   readonly sessionId?: string;
   readonly #accessToken: string;
 
@@ -74,11 +109,15 @@ class VerifiedSupAuthIdentity implements SupAuthIdentity {
     clientId: string,
     accessToken: string,
     sessionId: string | undefined,
+    realm: string | undefined,
   ) {
     this.subject = subject;
     this.issuer = issuer;
     this.clientId = clientId;
     this.#accessToken = accessToken;
+    if (realm !== undefined) {
+      this.realm = realm;
+    }
     if (sessionId !== undefined) {
       this.sessionId = sessionId;
     }
@@ -299,7 +338,7 @@ export function createSupAuthRequestContext<TAccess extends SupAuthAccess = SupA
       const application = clientClaim ?? azpClaim;
       if (
         application !== clientId
-        || payload["role"] !== "authenticated"
+        || !isAllowedEndUserOidcRoleClaims(payload)
         || (clientClaim !== undefined && clientClaim !== clientId)
         || (azpClaim !== undefined && azpClaim !== clientId)
       ) {
@@ -336,12 +375,14 @@ export function createSupAuthRequestContext<TAccess extends SupAuthAccess = SupA
       });
     }
 
+    const resolvedRealm = extractFerrisKeyRealmFromIssuer(issuer);
     const identity: SupAuthIdentity = new VerifiedSupAuthIdentity(
       subject,
       issuer,
       clientId,
       token,
       sessionId,
+      resolvedRealm,
     );
 
     let access: TAccess | null;

@@ -14,6 +14,8 @@
     key: string;
     category: "built_in" | "social" | "china";
     nativeEndpoint?: string;
+    abyssAlias?: string;
+    protocolBadge?: "Abyss OIDC" | "RFC 8693";
   }
 
   const PROVIDERS_DEF: ProviderDefinition[] = [
@@ -36,12 +38,58 @@
     { name: "Slack (OIDC)", key: "slack_oidc", category: "social" },
     { name: "Spotify", key: "spotify", category: "social" },
     { name: "Zoom", key: "zoom", category: "social" },
-    { name: "微信网页 (开放平台)", key: "wechat", category: "china", nativeEndpoint: "/auth/v1/wechat/open" },
-    { name: "微信小程序", key: "wechat_miniprogram", category: "china", nativeEndpoint: "/auth/v1/wechat/miniprogram" },
-    { name: "微信公众号", key: "wechat_mp", category: "china", nativeEndpoint: "/auth/v1/wechat/mp" },
+    {
+      name: "微信网页 (开放平台)",
+      key: "wechat",
+      category: "china",
+      nativeEndpoint: "/auth/v1/wechat/open",
+      abyssAlias: "wechat_open",
+      protocolBadge: "Abyss OIDC",
+    },
+    {
+      name: "微信小程序",
+      key: "wechat_miniprogram",
+      category: "china",
+      nativeEndpoint: "/auth/v1/wechat/miniprogram",
+      protocolBadge: "RFC 8693",
+    },
+    {
+      name: "微信公众号",
+      key: "wechat_mp",
+      category: "china",
+      nativeEndpoint: "/auth/v1/wechat/mp",
+      abyssAlias: "wechat_mp",
+      protocolBadge: "Abyss OIDC",
+    },
+    {
+      name: "支付宝",
+      key: "alipay",
+      category: "china",
+      abyssAlias: "alipay",
+      protocolBadge: "Abyss OIDC",
+    },
+    {
+      name: "钉钉",
+      key: "dingtalk",
+      category: "china",
+      abyssAlias: "dingtalk",
+      protocolBadge: "Abyss OIDC",
+    },
+    {
+      name: "企业微信",
+      key: "wecom",
+      category: "china",
+      abyssAlias: "wecom",
+      protocolBadge: "Abyss OIDC",
+    },
+    {
+      name: "飞书",
+      key: "feishu",
+      category: "china",
+      abyssAlias: "feishu",
+      protocolBadge: "Abyss OIDC",
+    },
     { name: "QQ 登录", key: "qq", category: "china" },
-    { name: "钉钉", key: "dingtalk", category: "china" },
-    { name: "企业微信", key: "wecom", category: "china" },
     { name: "抖音", key: "douyin", category: "china" },
   ];
 
@@ -203,7 +251,7 @@
 <div class="h-full flex flex-col space-y-4">
   <div>
     <h1 class="text-2xl font-bold">认证提供者</h1>
-    <p class="text-sm text-muted-foreground mt-1">配置 OAuth 与原生微信登录提供者 — 密钥统一采用 enc:v2 信封加密持久化</p>
+    <p class="text-sm text-muted-foreground mt-1">配置 OAuth、FerrisKey Abyss 国内身份联邦与微信小程序 RFC 8693 登录提供者 — 密钥统一采用 enc:v2 信封加密持久化</p>
   </div>
 
   {#if message}
@@ -245,11 +293,18 @@
               onkeydown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(provider); } }}
               class="w-full flex items-center justify-between px-5 py-3.5 hover:bg-muted/10 transition-colors text-left cursor-pointer"
             >
-              <div class="flex items-center gap-3">
+              <div class="flex items-center gap-3 flex-wrap">
                 <span class="font-medium text-sm">{provider.name}</span>
                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-muted text-muted-foreground">{categoryLabel(provider.category)}</span>
+                {#if provider.protocolBadge}
+                  <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono {provider.protocolBadge === 'Abyss OIDC' ? 'bg-primary/10 text-primary' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}">
+                    {provider.protocolBadge}
+                  </span>
+                {/if}
                 {#if provider.nativeEndpoint}
                   <code class="hidden sm:inline-block px-1.5 py-0.5 rounded text-[10px] font-mono bg-primary/5 text-primary">{provider.nativeEndpoint}</code>
+                {:else if provider.abyssAlias}
+                  <code class="hidden sm:inline-block px-1.5 py-0.5 rounded text-[10px] font-mono bg-primary/5 text-primary">/auth/v1/bridge/oidc/{provider.abyssAlias}</code>
                 {/if}
               </div>
               <div class="flex items-center gap-3">
@@ -272,9 +327,21 @@
 
             {#if expanded === provider.key && provider.category !== "built_in"}
               <div class="px-5 pb-4 pt-2 bg-muted/5 border-t border-border/10 space-y-3">
-                {#if provider.nativeEndpoint}
+                {#if provider.abyssAlias}
+                  <div class="rounded-lg border border-border/40 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground space-y-1">
+                    <div>
+                      FerrisKey Abyss 标准 OIDC 桥接：<code class="font-mono text-foreground">/auth/v1/bridge/oidc/{provider.abyssAlias}</code>
+                      {#if provider.nativeEndpoint}
+                        （同时保留原生网关端点 <code class="font-mono text-foreground">{provider.nativeEndpoint}</code>）
+                      {/if}
+                    </div>
+                    <div>
+                      Abyss Federation 回调路径：<code class="font-mono text-foreground">/realms/{projectRef ?? "default"}/broker/{provider.abyssAlias}/endpoint</code>
+                    </div>
+                  </div>
+                {:else if provider.nativeEndpoint}
                   <div class="rounded-lg border border-border/40 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
-                    原生网关认证端点：<code class="font-mono text-foreground">{provider.nativeEndpoint}</code>（无需额外部署 Edge Function，自动兼容存量 <code class="font-mono">@wechat.com</code> / <code class="font-mono">@wechat.local</code> 迁移用户）
+                    原生网关 RFC 8693 换票端点：<code class="font-mono text-foreground">{provider.nativeEndpoint}</code>（无需部署 Edge Function，由 <code class="font-mono">supacloud-auth-broker</code> 执行 <code class="font-mono">code2Session</code> 并签发 Realm OIDC 令牌）
                   </div>
                 {/if}
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">

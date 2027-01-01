@@ -195,10 +195,18 @@ impl DevAuthState {
     }
 
     pub fn auth_mode_label(&self) -> &'static str {
-        if self.gotrue.is_some() {
-            "embedded-gotrue"
-        } else if self.external_auth_upstream.is_some() {
-            "external-upstream"
+        if let Some(ref child) = self.gotrue {
+            if child.upstream_url.contains("/realms/") {
+                "embedded-ferriskey"
+            } else {
+                "embedded-gotrue"
+            }
+        } else if let Some(ref ext) = self.external_auth_upstream {
+            if ext.contains("/realms/") {
+                "external-ferriskey"
+            } else {
+                "external-upstream"
+            }
         } else {
             "builtin-rust-auth"
         }

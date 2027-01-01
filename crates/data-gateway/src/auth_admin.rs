@@ -12,6 +12,47 @@ use supacloud_dataplane_core::auth_kernel::{
 };
 use supacloud_fs_authority::tenant_env::{legacy_api_keys_enabled, read_tenant_env};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthAdminUpstream {
+    /// Zero-Fork FerrisKey multi-realm management surface (`{base_url}/realms/{realm}`).
+    FerrisKeyRealm { base_url: String, realm: String },
+    /// Direct loopback auth broker / single-track test fixture (`127.0.0.1:{port}`).
+    LoopbackPort(u16),
+}
+
+impl AuthAdminUpstream {
+    pub fn build_admin_url(&self, canonical_admin_suffix: &str) -> String {
+        let trimmed = canonical_admin_suffix.trim_start_matches('/');
+        match self {
+            Self::FerrisKeyRealm { base_url, realm } => {
+                let base = base_url.trim_end_matches('/');
+                let rest = trimmed
+                    .strip_prefix("admin/")
+                    .or_else(|| (trimmed == "admin").then_some(""))
+                    .unwrap_or(trimmed);
+                let mapped = if let Some(oauth_tail) = rest.strip_prefix("oauth/clients") {
+                    format!("clients{oauth_tail}")
+                } else {
+                    rest.to_owned()
+                };
+                if mapped.is_empty() {
+                    format!("{base}/realms/{realm}")
+                } else {
+                    format!("{base}/realms/{realm}/{mapped}")
+                }
+            }
+            Self::LoopbackPort(port) => {
+                let base = format!("{}://127.0.0.1:{port}", "http");
+                if trimmed.is_empty() {
+                    base
+                } else {
+                    format!("{base}/{trimmed}")
+                }
+            }
+        }
+    }
+}
+
 pub struct AuthAdmin {
     tenants: PathBuf,
     pub(crate) http: reqwest::Client,
@@ -26,7 +67,7 @@ impl AuthAdmin {
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
-                .expect("local GoTrue client"),
+                .expect("local auth admin client"),
         }
     }
 
@@ -41,7 +82,7 @@ impl AuthAdmin {
         snapshots: &SnapshotRegistry,
         headers: &mut HeaderMap,
         peer_addr: Option<std::net::SocketAddr>,
-    ) -> Result<u16, StatusCode> {
+    ) -> Result<AuthAdminUpstream, StatusCode> {
         let project = resolve_project_ref_with_snapshots_for_peer(snapshots, headers, peer_addr)
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
         let tenant = snapshots
@@ -59,7 +100,7 @@ impl AuthAdmin {
         }
         let dir = self.tenants.clone();
         let target = project.clone();
-        let (port, token) = tokio::task::spawn_blocking(move || {
+        let (upstream, token) = tokio::task::spawn_blocking(move || {
             if dir
                 .join(format!("{target}_gotrue.shared"))
                 .try_exists()
@@ -69,12 +110,22 @@ impl AuthAdmin {
             }
             let env =
                 read_tenant_env(&dir, &target).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            if !matches!(
-                env.get("SUPACLOUD_AUTH_RUNTIME_MODE").map(String::as_str),
-                Some("local" | "owner")
-            ) || env
-                .get("SUPACLOUD_AUTH_AUTHORITY_REF")
-                .is_some_and(|r| r != &target)
+            let runtime_mode = env
+                .get("SUPACLOUD_AUTH_RUNTIME_MODE")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let engine = env
+                .get("SUPACLOUD_AUTH_ENGINE")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let mode_allowed = matches!(runtime_mode, Some("local" | "owner" | "ferriskey"))
+                || (runtime_mode.is_none() && matches!(engine, Some("ferriskey")));
+            if !mode_allowed
+                || env
+                    .get("SUPACLOUD_AUTH_AUTHORITY_REF")
+                    .map(|r| r.trim())
+                    .filter(|r| !r.is_empty())
+                    .is_some_and(|r| r != target)
             {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -103,16 +154,18 @@ impl AuthAdmin {
                 )
                 .increment(1);
             }
-            let port = env
-                .get("SUPACLOUD_INTERNAL_GOTRUE_PORT")
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|p| *p != 0)
+            let upstream = resolve_tenant_auth_admin_upstream(&env, &target)
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            let token = if env.contains_key("JWT_KEYS") {
+            let token = if let Some(fk_tok) = env
+                .get("SUPACLOUD_FERRISKEY_ADMIN_TOKEN")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                fk_tok.to_owned()
+            } else if env.contains_key("JWT_KEYS") {
                 sign_role_token(&env, &target, "service_role", now / 1000)
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             } else {
-                // Pre-OIDC local Auth: only forward an already registered service credential.
                 if !legacy_api_keys_enabled(&env) {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
@@ -128,7 +181,7 @@ impl AuthAdmin {
                 }
                 service.clone()
             };
-            Ok((port, token))
+            Ok((upstream, token))
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
@@ -142,8 +195,63 @@ impl AuthAdmin {
         headers.remove("x-supabase-project");
         let project = HeaderValue::from_str(&project).map_err(|_| StatusCode::BAD_REQUEST)?;
         headers.insert("x-supacloud-project-ref", project);
-        Ok(port)
+        Ok(upstream)
     }
+}
+
+pub(crate) fn resolve_tenant_ferriskey_realm<'a>(
+    env: &'a BTreeMap<String, String>,
+    project_ref: &'a str,
+) -> &'a str {
+    env.get("SUPACLOUD_FERRISKEY_REALM")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(project_ref)
+}
+
+pub(crate) fn resolve_tenant_ferriskey_base_url(env: &BTreeMap<String, String>) -> Option<String> {
+    for key in ["SUPACLOUD_FERRISKEY_URL", "FERRISKEY_URL"] {
+        if let Some(raw) = env
+            .get(key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(raw.trim_end_matches('/').to_owned());
+        }
+    }
+    if let Some(port) = env
+        .get("SUPACLOUD_FERRISKEY_PORT")
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p != 0)
+    {
+        return Some(format!("{}://127.0.0.1:{port}", "http"));
+    }
+    None
+}
+
+fn resolve_tenant_auth_admin_upstream(
+    env: &BTreeMap<String, String>,
+    project_ref: &str,
+) -> Option<AuthAdminUpstream> {
+    if let Some(base_url) = resolve_tenant_ferriskey_base_url(env) {
+        let realm = resolve_tenant_ferriskey_realm(env, project_ref).to_owned();
+        return Some(AuthAdminUpstream::FerrisKeyRealm { base_url, realm });
+    }
+    for key in [
+        "SUPACLOUD_INTERNAL_AUTH_PORT",
+        "SUPACLOUD_INTERNAL_GOTRUE_PORT",
+    ] {
+        if let Some(port) = env
+            .get(key)
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .filter(|p| *p != 0)
+        {
+            return Some(AuthAdminUpstream::LoopbackPort(port));
+        }
+    }
+    None
 }
 
 fn admin_credential(headers: &HeaderMap) -> Result<String, StatusCode> {
@@ -196,12 +304,39 @@ pub(crate) fn sign_role_token(
     {
         return None;
     }
+    let fk_base = resolve_tenant_ferriskey_base_url(env);
+    let realm = resolve_tenant_ferriskey_realm(env, project);
     let issuer = env
-        .get("SUPACLOUD_AUTH_ISSUER")
+        .get("SUPACLOUD_FERRISKEY_ISSUER")
+        .or_else(|| env.get("SUPACLOUD_AUTH_ISSUER"))
+        .or_else(|| env.get("GOTRUE_JWT_ISS"))
         .filter(|s| !s.is_empty())
         .cloned()
+        .or_else(|| {
+            fk_base
+                .as_ref()
+                .map(|base| format!("{base}/realms/{realm}"))
+        })
         .unwrap_or_else(|| format!("supacloud-{project}"));
-    let claims = json!({"role":role, "ref":project, "iss":issuer.trim_end_matches('/'), "iat":now, "exp":now+300});
+    let claims = if fk_base.is_some() {
+        json!({
+            "role": role,
+            "ref": project,
+            "realm": realm,
+            "aud": format!("{realm}-realm"),
+            "iss": issuer.trim_end_matches('/'),
+            "iat": now,
+            "exp": now + 300
+        })
+    } else {
+        json!({
+            "role": role,
+            "ref": project,
+            "iss": issuer.trim_end_matches('/'),
+            "iat": now,
+            "exp": now + 300
+        })
+    };
     let der = secret.to_pkcs8_der().ok()?;
     encode(&header, &claims, &EncodingKey::from_ec_der(der.as_bytes())).ok()
 }

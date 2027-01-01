@@ -519,6 +519,9 @@ async fn miniprogram_and_mp_logins_match_migrated_legacy_pseudo_email_users_and_
         uri_allow_list: None,
         client_ip: "203.0.113.9".to_owned(),
         forwarded_proto: Some("https".to_owned()),
+        ferriskey_realm: None,
+        ferriskey_broker_client_id: None,
+        ferriskey_broker_client_secret: None,
     };
 
     // 1. Legacy migrated user logs in via native `/auth/v1/wechat/miniprogram`:
@@ -600,4 +603,155 @@ async fn miniprogram_and_mp_logins_match_migrated_legacy_pseudo_email_users_and_
     );
     assert_eq!(new_val["wechat"]["legacy_user_matched"], false);
     assert_eq!(mock_state.lock().create_calls, 1);
+}
+
+#[tokio::test]
+async fn ferriskey_realm_miniprogram_login_preserves_legacy_uuid_via_rfc8693_token_exchange() {
+    let mock_state = Arc::new(Mutex::new(MockUpstreamState {
+        users: vec![json!({
+            "id": "550e8400-e29b-41d4-a716-446655440000",
+            "username": "o6_bmjrptlm6_2sgvt7hmzopfl2m@wechat.com",
+            "email": "o6_bmjrptlm6_2sgvt7hmzopfl2m@wechat.com",
+            "user_metadata": {},
+            "app_metadata": {}
+        })],
+        create_calls: 0,
+    }));
+    let session_key_b64 = BASE64_STANDARD.encode(b"0123456789abcdef");
+
+    let app = Router::new()
+        .route(
+            "/sns/jscode2session",
+            get({
+                let sk = session_key_b64.clone();
+                move || {
+                    let sk = sk.clone();
+                    async move {
+                        Json(json!({
+                            "openid": "o6_bmjrPTlm6_2sgVt7hMZOPfL2M",
+                            "unionid": "u_fk_seagoo_001",
+                            "session_key": sk,
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/realms/{realm}/users",
+            get({
+                let st = Arc::clone(&mock_state);
+                move |axum::extract::Path(realm): axum::extract::Path<String>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        assert_eq!(realm, "seagoo");
+                        Json(json!({ "data": st.lock().users }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/realms/{realm}/users/{id}",
+            put({
+                let st = Arc::clone(&mock_state);
+                move |axum::extract::Path((realm, id)): axum::extract::Path<(String, String)>,
+                      Json(patch): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        assert_eq!(realm, "seagoo");
+                        let mut guard = st.lock();
+                        let u = guard
+                            .users
+                            .iter_mut()
+                            .find(|u| u["id"].as_str() == Some(id.as_str()))
+                            .unwrap();
+                        u["user_metadata"] = patch["user_metadata"].clone();
+                        Json(u.clone())
+                    }
+                }
+            }),
+        )
+        .route(
+            "/realms/{realm}/protocol/openid-connect/token",
+            post(
+                |axum::extract::Path(realm): axum::extract::Path<String>,
+                 raw_body: axum::body::Bytes| async move {
+                    let form: BTreeMap<String, String> = url::form_urlencoded::parse(&raw_body)
+                        .into_owned()
+                        .collect();
+                    assert_eq!(realm, "seagoo");
+                    assert_eq!(
+                        form.get("grant_type").map(String::as_str),
+                        Some("urn:ietf:params:oauth:grant-type:token-exchange")
+                    );
+                    assert_eq!(
+                        form.get("requested_subject").map(String::as_str),
+                        Some("550e8400-e29b-41d4-a716-446655440000")
+                    );
+                    Json(json!({
+                        "access_token": "fk_oidc_access_token",
+                        "refresh_token": "fk_oidc_refresh_token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    }))
+                },
+            ),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("{}://{addr}", "http");
+
+    let state = TestWechatBrokerState::new(base_url.clone());
+    let _ = post_auth_wechat_miniprogram(
+        Arc::clone(&state),
+        "seagoo".to_owned(),
+        Method::POST,
+        "/v1/projects/seagoo/auth/wechat/miniprogram"
+            .parse()
+            .unwrap(),
+        HeaderMap::new(),
+        json!({
+            "app_id": "wx_fk_app",
+            "app_secret": "wx_fk_secret_123456",
+        }),
+    )
+    .await;
+
+    let ctx = WechatTenantAuthContext {
+        project_ref: "seagoo".to_owned(),
+        authority_project_ref: "seagoo".to_owned(),
+        shared_auth_mode: false,
+        gotrue_base_url: base_url.clone(),
+        gotrue_admin_token: "fk_admin_tok".to_owned(),
+        gotrue_anon_token: String::new(),
+        project_api_url: base_url,
+        site_url: None,
+        uri_allow_list: None,
+        client_ip: "203.0.113.10".to_owned(),
+        forwarded_proto: None,
+        ferriskey_realm: Some("seagoo".to_owned()),
+        ferriskey_broker_client_id: Some("seagoo-supacloud-broker".to_owned()),
+        ferriskey_broker_client_secret: Some("broker_secret_32_bytes_minimum!!".to_owned()),
+    };
+
+    let resp = handle_data_plane_wechat_request(
+        &*state,
+        &ctx,
+        Method::POST,
+        "/wechat/miniprogram",
+        None,
+        &HeaderMap::new(),
+        Bytes::from(serde_json::to_vec(&json!({ "code": "wx_code_fk" })).unwrap()),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let val: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(val["access_token"], "fk_oidc_access_token");
+    assert_eq!(val["user"]["id"], "550e8400-e29b-41d4-a716-446655440000");
+    assert_eq!(val["wechat"]["engine"], "ferriskey");
+    assert_eq!(val["wechat"]["legacy_user_matched"], true);
 }

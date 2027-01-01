@@ -38,6 +38,12 @@ test("status decoder binds the project and validates all published configuration
   expect(parseOAuthServerStatus(withoutKey, "a").key_id).toBeNull();
   const rs = { ...oauthStatus(), signing_alg: "RS256", migration_status: "oidc_rs256_migrated" };
   expect(parseOAuthServerStatus(rs, "a").signing_alg).toBe("RS256");
+  const fk = parseOAuthServerStatus({ ...oauthStatus(), engine: "ferriskey", realm: "a", cimd_enabled: true }, "a");
+  expect(fk.engine).toBe("ferriskey");
+  expect(fk.realm).toBe("a");
+  expect(fk.cimd_enabled).toBe(true);
+  expect(() => parseOAuthServerStatus({ ...oauthStatus(), engine: "invalid" }, "a")).toThrow();
+  expect(() => parseOAuthServerStatus({ ...oauthStatus(), cimd_enabled: "true" }, "a")).toThrow();
 });
 
 test("migration matches captured submitted settings and retains dependent failure after one readback", async () => {
@@ -113,12 +119,25 @@ test("status and migration transport reject oversized responses and cancellation
 const localFile = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 function compiler(sdkDirectory: string): BunPlugin {
   const typescript = new Bun.Transpiler({ loader: "ts" });
+  const selectStubSource = `<script lang="ts">
+    let { value = "", onchange, disabled = false, ariaLabel = "", options = [], class: className = "" } = $props();
+  </script>
+  <select class={className} {value} {disabled} aria-label={ariaLabel} onchange={(e) => onchange?.(e.currentTarget.value)}>
+    {#each options as opt (opt.value)}<option value={opt.value}>{opt.label}</option>{/each}
+  </select>`;
   return {
     name: "oauth-console-tests",
     setup(builder) {
       builder.onResolve({ filter: /^(\$app\/state|svelte-sonner|svelte-i18n)$/ }, () => ({ path: localFile("page.test-fixture.svelte.ts") }));
       builder.onResolve({ filter: /^\$lib\/api$/ }, () => ({ path: localFile("../../../../../lib/api.ts") }));
       builder.onResolve({ filter: /^\$supacloud\/oauth-clients$/ }, () => ({ path: join(sdkDirectory, "oauth-clients.ts") }));
+      builder.onResolve({ filter: /^@svadmin\/ui\/components\/NativeCustomizableSelect\.svelte$/ }, () => ({
+        path: localFile("__oauth_select_stub__.svelte"),
+      }));
+      builder.onLoad({ filter: /__oauth_select_stub__\.svelte$/ }, async ({ path }) => {
+        const source = await preprocess(selectStubSource, vitePreprocess(), { filename: path });
+        return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };
+      });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
         return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };

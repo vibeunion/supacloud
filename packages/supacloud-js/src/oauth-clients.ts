@@ -102,40 +102,40 @@ function date(value: unknown): string {
 }
 function fields(data: Record<string, unknown>): SupaCloudOAuthClientUpdate {
   const result: SupaCloudOAuthClientUpdate = {};
-  if (data.client_name !== undefined) result.client_name = text(data.client_name, 1024);
-  if (data.redirect_uris !== undefined) result.redirect_uris = array(data.redirect_uris, value => uri(value, true), 100);
-  if (data.token_endpoint_auth_method !== undefined) result.token_endpoint_auth_method = method(data.token_endpoint_auth_method);
-  if (data.grant_types !== undefined) {
-    result.grant_types = array(data.grant_types,
+  if (data["client_name"] !== undefined) result.client_name = text(data["client_name"], 1024);
+  if (data["redirect_uris"] !== undefined) result.redirect_uris = array(data["redirect_uris"], value => uri(value, true), 100);
+  if (data["token_endpoint_auth_method"] !== undefined) result.token_endpoint_auth_method = method(data["token_endpoint_auth_method"]);
+  if (data["grant_types"] !== undefined) {
+    result.grant_types = array(data["grant_types"],
       value => value === "authorization_code" || value === "refresh_token" ? value : invalid(), 2);
   }
-  if (data.client_uri !== undefined) result.client_uri = uri(data.client_uri);
-  if (data.logo_uri !== undefined) result.logo_uri = uri(data.logo_uri);
+  if (data["client_uri"] !== undefined) result.client_uri = uri(data["client_uri"]);
+  if (data["logo_uri"] !== undefined) result.logo_uri = uri(data["logo_uri"]);
   return result;
 }
 function decodeClient(value: unknown, secret = false): SupaCloudOAuthClient {
   const data = record(value);
   const { token_endpoint_auth_method: authMethod, ...optional } = fields(data);
-  const metadata: ClientMetadata = { ...optional, client_id: id(data.client_id) };
-  if (data.response_types !== undefined) metadata.response_types = array(data.response_types, value => value === "code" ? value : invalid(), 1);
-  if (data.registration_type !== undefined) {
-    if (data.registration_type !== "manual" && data.registration_type !== "dynamic") return invalid();
-    metadata.registration_type = data.registration_type;
+  const metadata: ClientMetadata = { ...optional, client_id: id(data["client_id"]) };
+  if (data["response_types"] !== undefined) metadata.response_types = array(data["response_types"], value => value === "code" ? value : invalid(), 1);
+  if (data["registration_type"] !== undefined) {
+    if (data["registration_type"] !== "manual" && data["registration_type"] !== "dynamic") return invalid();
+    metadata.registration_type = data["registration_type"];
   }
-  if (data.created_at !== undefined) metadata.created_at = date(data.created_at);
-  if (data.updated_at !== undefined) metadata.updated_at = date(data.updated_at);
-  if (data.client_type === "public") {
-    if (data.client_secret !== undefined || authMethod !== undefined && authMethod !== "none") return invalid();
+  if (data["created_at"] !== undefined) metadata.created_at = date(data["created_at"]);
+  if (data["updated_at"] !== undefined) metadata.updated_at = date(data["updated_at"]);
+  if (data["client_type"] === "public") {
+    if (data["client_secret"] !== undefined || authMethod !== undefined && authMethod !== "none") return invalid();
     return { ...metadata, client_type: "public", ...(authMethod === undefined ? {} : { token_endpoint_auth_method: "none" }) };
   }
-  if (data.client_type !== "confidential" || authMethod === "none") return invalid();
+  if (data["client_type"] !== "confidential" || authMethod === "none") return invalid();
   const result: SupaCloudOAuthClient = {
     ...metadata, client_type: "confidential",
     ...(authMethod === undefined ? {} : { token_endpoint_auth_method: authMethod }),
   };
-  if (!secret && data.client_secret !== undefined) return invalid();
+  if (!secret && data["client_secret"] !== undefined) return invalid();
   if (secret) {
-    const clientSecret = text(data.client_secret, 4096);
+    const clientSecret = text(data["client_secret"], 4096);
     if (!clientSecret || clientSecret !== clientSecret.trim()) return invalid();
     result.client_secret = clientSecret;
   }
@@ -150,8 +150,8 @@ function decodeCreated(value: unknown): SupaCloudOAuthCreatedClient {
 function decodeList(value: unknown): SupaCloudOAuthClientList {
   const data = record(value);
   // This is the Management contract, whose clients array is always present.
-  if (!Array.isArray(data.clients) || data.clients.length > 5000) return invalid();
-  const clients = data.clients.map((value: unknown) => decodeClient(value));
+  if (!Array.isArray(data["clients"]) || data["clients"].length > 5000) return invalid();
+  const clients = data["clients"].map((value: unknown) => decodeClient(value));
   if (new Set(clients.map(client => client.client_id)).size !== clients.length) return invalid();
   return { clients };
 }
@@ -169,15 +169,15 @@ function createInput(value: unknown): SupaCloudOAuthClientCreate {
   const { token_endpoint_auth_method: authMethod, ...rest } = updateInput(value, true);
   if (!rest.redirect_uris) return invalid();
   const common = { ...rest, redirect_uris: rest.redirect_uris };
-  if (data.client_type === "public") {
+  if (data["client_type"] === "public") {
     if (authMethod !== undefined && authMethod !== "none") return invalid();
     return { ...common, client_type: "public", ...(authMethod === undefined ? {} : { token_endpoint_auth_method: "none" }) };
   }
-  if (data.client_type === "confidential") {
+  if (data["client_type"] === "confidential") {
     if (authMethod === "none") return invalid();
     return { ...common, client_type: "confidential", ...(authMethod === undefined ? {} : { token_endpoint_auth_method: authMethod }) };
   }
-  if (data.client_type !== undefined) return invalid();
+  if (data["client_type"] !== undefined) return invalid();
   return { ...common, ...(authMethod === undefined ? {} : { token_endpoint_auth_method: authMethod }) };
 }
 function validateInput<T>(decode: () => T): T {
@@ -308,11 +308,11 @@ export class SupaCloudOAuthClientsClient {
           response.ok && suffix === "" && method === "GET" ? 1024 * 1024 : 64 * 1024));
         if (!response.ok) {
           const data = record(value);
-          if (data.mutation_may_have_applied !== undefined && typeof data.mutation_may_have_applied !== "boolean") return invalid();
-          const code = typeof data.code === "string" && /^[A-Z0-9_]{1,80}$/.test(data.code)
-            ? data.code : "OAUTH_CLIENT_REQUEST_FAILED";
+          if (data["mutation_may_have_applied"] !== undefined && typeof data["mutation_may_have_applied"] !== "boolean") return invalid();
+          const code = typeof data["code"] === "string" && /^[A-Z0-9_]{1,80}$/.test(data["code"])
+            ? data["code"] : "OAUTH_CLIENT_REQUEST_FAILED";
           throw new SupaCloudOAuthClientError(code, response.status,
-            mutation && (data.mutation_may_have_applied === true || response.status >= 500));
+            mutation && (data["mutation_may_have_applied"] === true || response.status >= 500));
         }
         if (response.status !== status) return invalid();
         return decode(value);

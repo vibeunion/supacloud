@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@supacloud/commands": ["../packages/commands/src/index.ts"],
+      "@supacloud/commands/*": ["../packages/commands/src/*"],
+      "@supacloud/contracts": ["../packages/contracts/src/index.ts"],
+      "@supacloud/contracts/*": ["../packages/contracts/src/*"],
+      "@supacloud/app": ["../packages/app/src/index.ts"],
+      "@supacloud/app/*": ["../packages/app/src/*"],
+      "@supacloud/compiler": ["../packages/compiler/src/index.ts"],
+      "@supacloud/compiler/*": ["../packages/compiler/src/*"],
+      "@supacloud/db": ["../packages/db/src/index.ts"],
+      "@supacloud/db/*": ["../packages/db/src/*"],
+      "@supacloud/query": ["../packages/query/src/index.ts"],
+      "@supacloud/query/*": ["../packages/query/src/*"]
+    }
+  },
+  "include": [
+    "verify_ferriskey_cutover_smoke.ts"
+  ]
+}

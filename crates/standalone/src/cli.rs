@@ -24,7 +24,10 @@ use crate::embedded_runtime::{
     append_bundle_to_binary, build_scr1_bundle, ensure_embedded_runtime, has_embedded_runtime,
     list_postgres_extensions_in_dir, PackRuntimeInput,
 };
-use crate::gotrue_host::{discover_embedded_or_path_gotrue, spawn_gotrue_if_requested};
+use crate::gotrue_host::{
+    discover_embedded_or_path_ferriskey, discover_embedded_or_path_gotrue,
+    spawn_ferriskey_if_requested, spawn_gotrue_if_requested,
+};
 use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion_with_options, discover_migrations,
     discover_postgres_install_dir, generate_typescript_database_types, start_or_connect_postgres,
@@ -444,6 +447,8 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
         flag_val(args, "--postrust-bin").map(PathBuf::from),
     );
+    let ferriskey_bin =
+        discover_embedded_or_path_ferriskey(flag_val(args, "--ferriskey-bin").map(PathBuf::from));
     let gotrue_bin = discover_embedded_or_path_gotrue(
         extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
         flag_val(args, "--gotrue-bin").map(PathBuf::from),
@@ -462,12 +467,14 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
     );
 
     let strict_parity = is_strict_parity_requested(args);
-    let want_gotrue = has_flag(args, "--full-auth") || flag_val(args, "--gotrue-bin").is_some();
+    let want_full_auth = has_flag(args, "--full-auth")
+        || flag_val(args, "--ferriskey-bin").is_some()
+        || flag_val(args, "--gotrue-bin").is_some();
     let pg_ready = pg_dir.is_some() || flag_val(args, "--db-url").is_some();
     let strict_parity_ready = pg_ready
         && postrust_bin.is_some()
         && worker_host.executable.is_some()
-        && (!want_gotrue || gotrue_bin.is_some());
+        && (!want_full_auth || ferriskey_bin.is_some() || gotrue_bin.is_some());
 
     let report = json!({
         "ok": if strict_parity { strict_parity_ready } else { pg_ready },
@@ -478,6 +485,7 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         "postgres_dir": pg_dir.map(|p| p.display().to_string()),
         "bundled_pg_extensions": pg_extensions,
         "postrust_available": postrust_bin.is_some(),
+        "ferriskey_available": ferriskey_bin.is_some(),
         "gotrue_available": gotrue_bin.is_some(),
         "edge_functions_worker": worker_host.worker_mode_label(),
         "strict_parity_ready": strict_parity_ready,
@@ -511,7 +519,11 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
             "  Postrust Sidecar        : {}",
             report["postrust_available"]
         );
-        println!("  GoTrue Sidecar          : {}", report["gotrue_available"]);
+        println!(
+            "  FerrisKey OIDC Sidecar  : {}",
+            report["ferriskey_available"]
+        );
+        println!("  GoTrue Legacy Sidecar   : {}", report["gotrue_available"]);
         println!(
             "  Edge Functions Runtime  : {}",
             worker_host.worker_mode_label()
@@ -1090,27 +1102,56 @@ async fn run_server_subcommand(
 
     let auth_upstream = flag_val(args, "--auth-upstream")
         .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok());
+    let explicit_ferriskey = flag_val(args, "--ferriskey-bin").map(PathBuf::from);
+    let want_ferriskey = explicit_ferriskey.is_some()
+        || std::env::var("SUPACLOUD_AUTH_MODE")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("ferriskey"));
     let want_gotrue = has_flag(args, "--full-auth")
         || flag_val(args, "--gotrue-bin").is_some()
         || std::env::var("SUPACLOUD_AUTH_MODE")
             .ok()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("gotrue"));
-    let gotrue_child = if want_gotrue {
-        let gotrue_bin = discover_embedded_or_path_gotrue(
-            extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
-            flag_val(args, "--gotrue-bin").map(PathBuf::from),
-        );
-        spawn_gotrue_if_requested(
-            gotrue_bin.as_deref(),
-            &pg.sqlx_uri,
-            &effective_url,
-            &secrets.jwt_secret,
-            &paths.project_dir,
-        )
-        .await
-    } else {
-        None
-    };
+    let gotrue_child =
+        if want_ferriskey || (want_gotrue && flag_val(args, "--gotrue-bin").is_none()) {
+            let fk_bin = discover_embedded_or_path_ferriskey(explicit_ferriskey);
+            if let Some(fk_child) =
+                spawn_ferriskey_if_requested(fk_bin.as_deref(), &pg.sqlx_uri, &secrets.project_ref)
+                    .await
+            {
+                Some(fk_child)
+            } else if want_gotrue {
+                let gotrue_bin = discover_embedded_or_path_gotrue(
+                    extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
+                    flag_val(args, "--gotrue-bin").map(PathBuf::from),
+                );
+                spawn_gotrue_if_requested(
+                    gotrue_bin.as_deref(),
+                    &pg.sqlx_uri,
+                    &effective_url,
+                    &secrets.jwt_secret,
+                    &paths.project_dir,
+                )
+                .await
+            } else {
+                None
+            }
+        } else if want_gotrue {
+            let gotrue_bin = discover_embedded_or_path_gotrue(
+                extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
+                flag_val(args, "--gotrue-bin").map(PathBuf::from),
+            );
+            spawn_gotrue_if_requested(
+                gotrue_bin.as_deref(),
+                &pg.sqlx_uri,
+                &effective_url,
+                &secrets.jwt_secret,
+                &paths.project_dir,
+            )
+            .await
+        } else {
+            None
+        };
     if strict_parity && want_gotrue && gotrue_child.is_none() && auth_upstream.is_none() {
         eprintln!(
             "strict-parity check failed: --full-auth requested but gotrue sidecar is missing or failed to start"
@@ -1345,7 +1386,7 @@ fn print_usage() {
     println!(
         "SupaCloud Standalone Full-Parity Single-File Runtime ({STANDALONE_VERSION})\n\
          Usage:\n  \
-           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--strict-parity] [--verify-zero-eval] [--full-auth] [--app-bundle <tar.zst|manifest|dir>] [--app-target <name>] [--app-route-prefix /api] [--strip-app-prefix] [--apply-app-migrations] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
+           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--strict-parity] [--verify-zero-eval] [--full-auth] [--ferriskey-bin <bin>] [--auth-upstream <url>] [--app-bundle <tar.zst|manifest|dir>] [--app-target <name>] [--app-route-prefix /api] [--strip-app-prefix] [--apply-app-migrations] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
            supacloud-standalone handoff [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
            supacloud-standalone keys [--project-dir .] [--json | --service-role]\n  \
            supacloud-standalone migrate [--project-dir .]\n  \

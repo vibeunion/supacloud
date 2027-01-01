@@ -1651,7 +1651,7 @@
     {
       "name": "SupaCloudRequestContext",
       "kind": "type",
-      "signature": "export interface SupaCloudRequestContext {\n    requestId: string;\n    request: Request;\n    identity: TrustedRequestIdentity;\n    idempotencyKey?: string;\n}"
+      "signature": "export interface SupaCloudRequestContext {\n    requestId: string;\n    request: Request;\n    identity: TrustedRequestIdentity;\n    idempotencyKey?: string | undefined;\n}"
     },
     {
       "name": "SupaCloudWorker",
@@ -1671,7 +1671,7 @@
     {
       "name": "SupAuthIdentity",
       "kind": "type",
-      "signature": "export interface SupAuthIdentity extends TrustedRequestIdentity {\n    authenticated: true;\n    subject: string;\n    issuer: string;\n    clientId: string;\n    sessionId?: string;\n}"
+      "signature": "export interface SupAuthIdentity extends TrustedRequestIdentity {\n    authenticated: true;\n    subject: string;\n    issuer: string;\n    clientId: string;\n    realm?: string;\n    sessionId?: string;\n}"
     },
     {
       "name": "SupAuthRequestContext",

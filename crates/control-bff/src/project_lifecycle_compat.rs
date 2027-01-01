@@ -131,13 +131,15 @@ fn auth_runtime_descriptor(state: &ControlBffState, project_ref: &str) -> Value 
     let is_owner = state.auth_runtime_owner_ref.as_deref() == Some(project_ref);
     json!({
         "project_ref": project_ref,
+        "realm": project_ref,
+        "engine": "ferriskey",
         "authority_project_ref": project_ref,
         "local_membership_source": "project_database",
         "realtime_auth_supported": true,
         "mode": if is_owner { "owner" } else { "local" },
         "owner_project_ref": if is_owner { json!(project_ref) } else { Value::Null },
-        "local_gotrue_enabled": true,
-        "public_auth_route": "local_gotrue",
+        "local_gotrue_enabled": false,
+        "public_auth_route": "ferriskey_multi_realm",
         "user_management": "local",
         "configuration_management": "local",
         "owner_management_path": Value::Null,
@@ -153,7 +155,7 @@ fn build_service_control_state_value(state: &ControlBffState, project_ref: &str)
     let local_gotrue_enabled = auth_runtime["local_gotrue_enabled"]
         .as_bool()
         .unwrap_or(true);
-    let gotrue_unit = format!("supacloud-gotrue@{authority_ref}");
+    let gotrue_unit = "supacloud-ferriskey.service".to_owned();
     let mut gotrue_obj = serde_json::Map::new();
     gotrue_obj.insert("id".to_owned(), json!("gotrue"));
     gotrue_obj.insert("status".to_owned(), json!("ACTIVE_HEALTHY"));
@@ -557,7 +559,14 @@ pub async fn post_project_service_action(
     }
     if !matches!(
         service.as_str(),
-        "postgresql" | "postrust" | "gotrue" | "realtime" | "storage" | "edge-gateway"
+        "postgresql"
+            | "postrust"
+            | "ferriskey"
+            | "auth"
+            | "gotrue"
+            | "realtime"
+            | "storage"
+            | "edge-gateway"
     ) {
         return json_error(
             StatusCode::BAD_REQUEST,

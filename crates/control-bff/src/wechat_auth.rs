@@ -16,6 +16,7 @@ use supacloud_meta_db::crypto::{
 pub const OAUTH_PROVIDER_SECRET_SCOPE: &str = "oauth-provider";
 
 pub const STUDIO_PROVIDER_KEYS: &[&str] = &[
+    "alipay",
     "apple",
     "azure",
     "bitbucket",
@@ -23,6 +24,7 @@ pub const STUDIO_PROVIDER_KEYS: &[&str] = &[
     "dingtalk",
     "douyin",
     "facebook",
+    "feishu",
     "figma",
     "github",
     "gitlab",

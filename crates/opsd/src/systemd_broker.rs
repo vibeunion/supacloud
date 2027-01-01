@@ -25,7 +25,7 @@ pub const MANAGED_TENANT_RUNTIME_UNIT_LIST_PATTERNS: &[&str] = &[
 
 static MANAGED_UNIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:supacloud-(?:pgrst|postrust|gotrue)@\.service|supacloud-frontend-[a-z0-9-]{1,64}\.service|supacloud-application-[a-z0-9-]{1,20}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,62}\.service)$",
+        r"^(?:supacloud-ferriskey\.service|supacloud-(?:pgrst|postrust|gotrue)@\.service|supacloud-frontend-[a-z0-9-]{1,64}\.service|supacloud-application-[a-z0-9-]{1,20}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,62}\.service)$",
     )
     .expect("managed unit regex")
 });
@@ -46,6 +46,10 @@ static POSTRUST_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static GOTRUE_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^/etc/supabase/[A-Za-z0-9_-]{1,64}/%i_gotrue\.env$").expect("gotrue env regex")
+});
+
+static FERRISKEY_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^/etc/supabase/[A-Za-z0-9_/-]{0,64}ferriskey\.env$").expect("ferriskey env regex")
 });
 
 static FRONTEND_ENV_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -246,6 +250,9 @@ fn is_allowed_environment_file(unit_name: &str, value: &str) -> bool {
     if unit_name == "supacloud-gotrue@.service" {
         return GOTRUE_ENV_FILE_RE.is_match(value);
     }
+    if unit_name == "supacloud-ferriskey.service" {
+        return FERRISKEY_ENV_FILE_RE.is_match(value);
+    }
     if let Some(caps) = FRONTEND_ENV_FILE_RE.captures(value) {
         let expected = format!("supacloud-frontend-{}-{}.service", &caps[1], &caps[2]);
         return unit_name == expected;
@@ -389,6 +396,11 @@ pub fn assert_managed_systemd_unit_content(unit_name: &str, content: &str) -> Re
     if unit_name.contains('@') && state.user != "supacloud-%i" {
         return Err(format!(
             "Systemd template {unit_name} must use the tenant instance identity"
+        ));
+    }
+    if unit_name == "supacloud-ferriskey.service" && state.user != "supacloud-ferriskey" {
+        return Err(format!(
+            "Systemd unit {unit_name} must run under dedicated supacloud-ferriskey identity"
         ));
     }
 

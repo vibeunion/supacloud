@@ -21,9 +21,173 @@ pub struct VerifiedJwtClaims {
     pub extra: HashMap<String, Value>,
 }
 
-/// Verifies that a decoded JWT's `ref` / `project_ref` claim (when present, or unconditionally
-/// when `require_ref_claim` is `true`) matches `expected_project_ref`, preventing cross-tenant
-/// JWT replay across shared-auth or multi-tenant deployments.
+/// Extracts the FerrisKey realm slug from an OIDC issuer URL (`.../realms/{realm}`).
+/// Rejects trailing multi-segment suffixes or empty realm names so cross-realm
+/// tokens can never spoof another project's `project_ref`.
+pub fn ferriskey_realm_from_issuer(issuer: &str) -> Option<&str> {
+    let trimmed = issuer.trim().trim_end_matches('/');
+    let (_, tail) = trimmed.rsplit_once("/realms/")?;
+    let realm = tail.trim();
+    if realm.is_empty() || realm.contains('/') || realm.contains('?') || realm.contains('#') {
+        return None;
+    }
+    Some(realm)
+}
+
+/// Resolves the authoritative project/realm identifier carried by a verified JWT:
+/// 1. Explicit `ref` or `project_ref` claim (SupaCloud / Aegis protocol mapper)
+/// 2. Explicit `realm` claim (FerrisKey token introspection / custom mapper)
+/// 3. Trailing `/realms/{realm}` segment of the OIDC `iss` claim (Zero-Fork FerrisKey default)
+pub fn extract_claim_project_or_realm(claims: &VerifiedJwtClaims) -> Option<&str> {
+    for key in ["ref", "project_ref", "realm"] {
+        if let Some(val) = claims
+            .extra
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val);
+        }
+    }
+    claims
+        .extra
+        .get("iss")
+        .and_then(Value::as_str)
+        .and_then(ferriskey_realm_from_issuer)
+}
+
+/// Resolves the effective PostgreSQL / Postrust RLS role for a cryptographically verified JWT:
+/// - Explicit top-level `role` claim (`service_role`, `authenticated`, `anon`)
+/// - FerrisKey Aegis `roles` or `realm_access.roles` claim arrays
+/// - Standard FerrisKey OIDC user access tokens (`sub` non-empty, `typ != "Refresh"`) default to `"authenticated"`
+pub fn resolve_effective_postgres_role(claims: &VerifiedJwtClaims) -> Option<&'static str> {
+    let map_known = |candidate: &str| -> Option<&'static str> {
+        match candidate.trim() {
+            "service_role" => Some("service_role"),
+            "authenticated" => Some("authenticated"),
+            "anon" => Some("anon"),
+            _ => None,
+        }
+    };
+    if let Some(explicit) = claims.role.as_deref().and_then(map_known) {
+        return Some(explicit);
+    }
+    let role_iter = claims
+        .extra
+        .get("roles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(
+            claims
+                .extra
+                .get("realm_access")
+                .and_then(|ra| ra.get("roles"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+    let mut saw_authenticated = false;
+    let mut saw_anon = false;
+    for item in role_iter {
+        if let Some(s) = item.as_str() {
+            match map_known(s) {
+                Some("service_role") => return Some("service_role"),
+                Some("authenticated") => saw_authenticated = true,
+                Some("anon") => saw_anon = true,
+                _ => {}
+            }
+        }
+    }
+    if saw_authenticated {
+        return Some("authenticated");
+    }
+    if saw_anon {
+        return Some("anon");
+    }
+    if claims
+        .extra
+        .get("typ")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("refresh"))
+    {
+        return None;
+    }
+    if claims
+        .sub
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Some("authenticated");
+    }
+    None
+}
+
+/// Normalizes a verified OIDC / FerrisKey JWT JSON payload into the canonical PostgreSQL
+/// `request.jwt.claims` shape expected by `auth.uid()`, `auth.role()`, and `auth.jwt()` RLS policies.
+pub fn normalize_verified_jwt_payload_for_rls(
+    mut raw_payload: Value,
+    claims: &VerifiedJwtClaims,
+    expected_project_ref: &str,
+) -> Value {
+    let Some(obj) = raw_payload.as_object_mut() else {
+        return raw_payload;
+    };
+    if !obj
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|r| matches!(r, "service_role" | "authenticated" | "anon"))
+    {
+        if let Some(effective_role) = resolve_effective_postgres_role(claims) {
+            obj.insert("role".to_owned(), Value::String(effective_role.to_owned()));
+        }
+    }
+    if !obj
+        .get("ref")
+        .and_then(Value::as_str)
+        .is_some_and(|r| !r.trim().is_empty())
+        && !expected_project_ref.trim().is_empty()
+    {
+        obj.insert(
+            "ref".to_owned(),
+            Value::String(expected_project_ref.trim().to_owned()),
+        );
+    }
+    if !obj
+        .get("aal")
+        .and_then(Value::as_str)
+        .is_some_and(|a| !a.trim().is_empty())
+    {
+        let inferred_aal = if obj
+            .get("acr")
+            .and_then(Value::as_str)
+            .is_some_and(|acr| acr.eq_ignore_ascii_case("aal2") || acr.contains("mfa"))
+            || obj.get("amr").and_then(Value::as_array).is_some_and(|arr| {
+                arr.iter().any(|entry| {
+                    let s = entry
+                        .as_str()
+                        .or_else(|| entry.get("method").and_then(Value::as_str))
+                        .unwrap_or("");
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "mfa" | "totp" | "otp" | "webauthn" | "passkey" | "sms_mfa"
+                    )
+                })
+            }) {
+            "aal2"
+        } else {
+            "aal1"
+        };
+        obj.insert("aal".to_owned(), Value::String(inferred_aal.to_owned()));
+    }
+    raw_payload
+}
+
+/// Verifies that a decoded JWT's `ref` / `project_ref` / FerrisKey `/realms/{realm}` claim
+/// (when present, or unconditionally when `require_ref_claim` is `true`) matches
+/// `expected_project_ref`, preventing cross-tenant and cross-realm JWT replay.
 pub fn claims_match_project_ref(
     claims: &VerifiedJwtClaims,
     expected_project_ref: &str,
@@ -42,13 +206,7 @@ pub fn claims_match_project_ref_or_alias(
     legacy_jwt_ref_alias: Option<&str>,
     require_ref_claim: bool,
 ) -> bool {
-    let claim_ref = claims
-        .extra
-        .get("ref")
-        .or_else(|| claims.extra.get("project_ref"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let claim_ref = extract_claim_project_or_realm(claims);
     let alias = legacy_jwt_ref_alias
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -381,5 +539,52 @@ mod tests {
             ),
             Some((now + 600) * 1000)
         );
+    }
+
+    #[test]
+    fn ferriskey_realm_issuer_and_rls_claim_normalization_enforce_realm_isolation() {
+        let iss_a = concat!("ht", "tps://iam.internal/realms/proj_alpha/");
+        assert_eq!(ferriskey_realm_from_issuer(iss_a), Some("proj_alpha"));
+        assert_eq!(
+            ferriskey_realm_from_issuer(concat!(
+                "ht",
+                "tps://iam.internal/realms/proj_alpha/extra"
+            )),
+            None
+        );
+        assert_eq!(
+            ferriskey_realm_from_issuer(concat!("ht", "tps://iam.internal/realms/")),
+            None
+        );
+
+        let raw = json!({
+            "iss": iss_a,
+            "sub": "00000000-0000-4000-8000-000000000042",
+            "aud": ["proj_alpha-web"],
+            "amr": ["pwd", "webauthn"],
+            "exp": 4_102_444_800_u64
+        });
+        let claims: VerifiedJwtClaims = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(extract_claim_project_or_realm(&claims), Some("proj_alpha"));
+        assert!(claims_match_project_ref(&claims, "proj_alpha", true));
+        assert!(!claims_match_project_ref(&claims, "proj_beta", false));
+        assert_eq!(
+            resolve_effective_postgres_role(&claims),
+            Some("authenticated")
+        );
+
+        let normalized = normalize_verified_jwt_payload_for_rls(raw, &claims, "proj_alpha");
+        assert_eq!(normalized["role"], "authenticated");
+        assert_eq!(normalized["ref"], "proj_alpha");
+        assert_eq!(normalized["aal"], "aal2");
+
+        let refresh_claims: VerifiedJwtClaims = serde_json::from_value(json!({
+            "iss": iss_a,
+            "sub": "00000000-0000-4000-8000-000000000042",
+            "typ": "Refresh",
+            "exp": 4_102_444_800_u64
+        }))
+        .unwrap();
+        assert_eq!(resolve_effective_postgres_role(&refresh_claims), None);
     }
 }

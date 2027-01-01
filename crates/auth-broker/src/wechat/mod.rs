@@ -63,6 +63,9 @@ pub struct WechatTenantAuthContext {
     pub uri_allow_list: Option<String>,
     pub client_ip: String,
     pub forwarded_proto: Option<String>,
+    pub ferriskey_realm: Option<String>,
+    pub ferriskey_broker_client_id: Option<String>,
+    pub ferriskey_broker_client_secret: Option<String>,
 }
 
 /// State contract implemented by `supacloud-control-bff` (`ControlBffState`) and

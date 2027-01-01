@@ -1,44 +1,44 @@
-# Authentication, OAuth 2.1 / OIDC, China Auth & ReBAC v1.2 Manual
+# Authentication, Zero-Fork FerrisKey OIDC, China Auth & ReBAC v1.2 Manual
 
 [English](authorization-boundary.md) | [简体中文](authorization-boundary.zh-CN.md)
 
-SupaCloud enforces three distinct, fail-closed security planes: **Platform Collaborator RBAC**, **Project End-User Authentication (GoTrue `v2.200.0` / SupAuth)**, and **Object-Level Business Authorization (PostgreSQL RLS + Compile-Time ReBAC v1.2)**.
+SupaCloud enforces three distinct, fail-closed security planes: **Platform Collaborator RBAC**, **Project End-User Authentication (Zero-Fork FerrisKey `v0.10.x` Multi-Realm OIDC)**, and **Object-Level Business Authorization (PostgreSQL RLS + Compile-Time ReBAC v1.2)**.
 
 ## 1. Three Non-Overlapping Security Planes
 
 | Security Plane | Authority | Governed Surface |
 | --- | --- | --- |
 | **Platform Collaborator RBAC** | `supacloud-platformd` (`control-bff` + `auth-broker`) | Organization teams, project ownership, fine-grained collaborator capability allowlists (`operations.read`, `operations.manage`, DB/secret scopes), audit exports, and `sb_*` API key rotation |
-| **Project End-User Authentication** | Per-project GoTrue `v2.200.0` (`:410x`) or SupAuth Owner GoTrue | End-user sign-in, TOTP/Phone MFA, OAuth/OIDC/SSO providers, project OAuth 2.1 authorization server, signed JWT issuance (`sub`, `role`, `aal`, `amr`), and Auth Hooks |
-| **Application & Data Authorization** | PostgreSQL `FORCE ROW LEVEL SECURITY` + `@Command` + ReBAC v1.2 | Tenant membership validation, row/column visibility, durable command permissions, and relationship-based resource access |
+| **Project End-User Authentication** | Shared Multi-Realm FerrisKey `v0.10.x` (`supacloud-ferriskey.service` `:3333`, `supacloud_iam` DB) | Per-project OIDC realm isolation (`/realms/{project_ref}`), WebAuthn/Passkey & TOTP MFA, OAuth 2.1 / OIDC Server + Dynamic Client Registration, Abyss OIDC Federation, RFC 8693 Token Exchange, and signed ES256 JWT issuance |
+| **Application & Data Authorization** | PostgreSQL `FORCE ROW LEVEL SECURITY` + `@Command` + ReBAC v1.2 | Tenant membership validation, row/column visibility (`auth.uid()`, `auth.jwt()`), read-only `supa_<ref>.auth.users` webhook projection, durable command permissions, and relationship-based resource access |
 
-A valid JWT `sub` never implies cross-project membership. Protected endpoints verify `iss`, `aud`, `exp`, and allowed signing keys before mapping identity; unverified decoded JWT payloads or client-supplied identity headers (`x-user-id`) are never trusted.
+A valid JWT `sub` never implies cross-project membership. Every gateway (`data-gateway`, `realtime-gateway`, `postrust`, `@supacloud/host`) verifies `iss` (`/realms/{project_ref}`), `aud`, `exp`, and asymmetric JWKS (`ES256`/`RS256`) before normalizing claims; cross-realm tokens and unverified client headers (`x-user-id`) fail closed.
 
-## 2. GoTrue `v2.200.0` Local Mode vs. SupAuth Shared Authority
+## 2. Zero-Fork FerrisKey Multi-Realm Architecture & GoTrue Retirement
 
-| Mode | Configuration | Operational & Cryptographic Rules |
-| --- | --- | --- |
-| **Local Mode** (default) | Per-project `supacloud-gotrue@<ref>.service` | Dedicated `supa_<ref>.auth` schema, AES-256-GCM encrypted project `JWT_SECRET` (including imported external Supabase `JWT_SECRET` and cross-`ref` `legacy_jwt_ref` aliases via `POST /v1/projects/{ref}/auth/import-supabase`), and full per-project Studio user/provider management |
-| **SupAuth Shared Mode** | `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` | Owner project signs tokens with asymmetric **ES256 or RS256** (HS256-only owners are rejected). Dependents run zero local GoTrue processes, route `/auth/v1` to `<owner-ref>`, verify JWTs via public JWKS, block GoTrue mutations in Studio, and retain local `supa_<ref>` authority for business tables, memberships, and RLS |
+| Architectural Aspect | Zero-Fork FerrisKey `v0.10.x` Contract |
+| --- | --- |
+| **Process & Database Isolation** | Retires per-project `supacloud-gotrue@<ref>.service` (`:41xx`) Go daemons in favor of a single shared Rust `supacloud-ferriskey.service` (`:3333`) backed by an isolated `supacloud_iam` PostgreSQL database |
+| **PostgreSQL RLS & FK Continuity** | Business databases (`supa_<ref>`) retain `auth.uid()`, `auth.jwt()`, `auth.role()`, and a read-only `auth.users` / `auth.identities` projection synchronized via HMAC-SHA256 signed FerrisKey webhooks (`POST /v1/projects/{ref}/auth/webhooks/ferriskey`, `x-ferriskey-timestamp` + `x-ferriskey-signature`), keeping foreign keys and triggers intact |
+| **Realtime JWKS Parity** | `supacloud-realtime-gateway` verifies asymmetric FerrisKey realm JWKS tokens directly without requiring a symmetric `JWT_SECRET`, rejecting cross-realm `iss` mismatches |
+| **Zero-Password-Reset Migration** | `POST /v1/projects/{ref}/auth/migrate-ferriskey` & `ferris-ctl realm import --from supabase --source-preserve-ids` preserve every existing user's UUID `sub` and import GoTrue `$2a$`/`$2b$`/`$2y$` bcrypt hashes (cost `4..=14`, 60 chars) for automatic Argon2id upgrade on first login |
 
-Note: Because upstream Realtime tenant auth expects a single project HS256 secret rather than asymmetric external JWKS, authenticated Realtime subscriptions on shared-mode dependent projects remain unsupported; use Local Mode when authenticated Realtime channels or zero-downtime Supabase migrations are required (see [Supabase Migration & Native WeChat Upgrade Guide](./supabase-migration.md)).
-
-## 3. Project-Scoped OAuth 2.1 / OIDC Server & China Enterprise Auth
+## 3. Project-Scoped OAuth 2.1 / OIDC Server & Domestic Identity Adapters
 
 ### OAuth 2.1 / OIDC Authorization Server
 
-Each Local-Mode (or SupAuth owner) project can act as a standards-compliant OAuth 2.1 / OIDC provider:
+Each project realm (`/realms/{project_ref}`, exposed seamlessly under `/auth/v1/*`) provides a standards-compliant OAuth 2.1 / OIDC server:
 
-- Discovery & JWKS: `GET /auth/v1/.well-known/openid-configuration` and `GET /auth/v1/.well-known/jwks.json`.
-- PKCE Authorization Code & Client Management: Register confidential or public PKCE clients via Web Console or CLI (`supacloud auth oauth-clients`), with custom client-authentication fixes validated on GoTrue `v2.200.0`.
+- Discovery & JWKS: `GET /realms/{ref}/.well-known/openid-configuration` (aliased at `GET /auth/v1/.well-known/openid-configuration`) and `GET /realms/{ref}/protocol/openid-connect/certs`.
+- PKCE `S256`, Dynamic Client Registration (`POST /realms/{ref}/clients/register`), and RFC 8693 Token Exchange (`urn:ietf:params:oauth:grant-type:token-exchange`).
 
-### China OAuth Providers & Tencent Cloud SMS
+### Zero-Fork China Identity & Tencent Cloud SMS OTP (`crates/auth-broker`)
 
-First-class built-in pure-Rust adapters cover domestic enterprise and consumer login workflows without external auth proxies or generated Edge Functions:
+All China-specific authentication protocols execute inside `supacloud-auth-broker` without forking or patching upstream FerrisKey:
 
-- **WeChat (`wechat` / `wechat_miniprogram` / `wechat_mp`)**: Pure-Rust `supacloud-auth-broker::wechat` endpoints `/auth/v1/wechat/open` (Open Platform Web QR), `/auth/v1/wechat/mp` (Official Account OAuth2), and `/auth/v1/wechat/miniprogram` (`jscode2session`, `phone_code`, and AES-128-CBC `encrypted_data` + `iv` with `watermark.appid` enforcement, `enc:v2:` secret persistence, and zero-duplicate matching of migrated `@wechat.com` / `@wechat.local` accounts).
-- **Alipay & DingTalk**: Enterprise and consumer OAuth2 identity exchange with automatic account-linking policies.
-- **Tencent Cloud SMS OTP**: Native phone OTP & Auth Hook delivery supporting Tencent Cloud SMS SDK AppID, approved `SignName`, `TemplateId`, and per-IP / per-phone rate limiting.
+- **Abyss OIDC Federation Bridge (`/auth/v1/bridge/oidc/{provider}/*`)**: Wraps non-standard browser OAuth2 flows (**WeChat Open QR**, **WeChat Official Account MP**, **Alipay**, **DingTalk**, **WeCom**, **Feishu**) into a local ES256 OIDC Identity Provider federated natively by FerrisKey **Abyss**.
+- **WeChat Mini-Program (`POST /auth/v1/wechat/miniprogram`)**: Exchanges `jscode2session`, `phone_code`, and AES-128-CBC `encrypted_data` + `iv` (`watermark.appid` verified), matches legacy `@wechat.com` / `@wechat.local` / `unionid` / `openid` accounts preserving UUID `sub`, and mints FerrisKey OIDC tokens via **RFC 8693 Token Exchange**.
+- **Native Tencent Cloud SMS OTP (`POST /auth/v1/otp` & `POST /auth/v1/verify`)**: CSPRNG 6-digit challenge, HMAC-SHA256 digest storage, 60s resend cooldown (`429`), 5-attempt cap (`429`), Tencent Cloud SMS API v3 dispatch, and **RFC 8693 Token Exchange** session issuance.
 
 ## 4. Compile-Time ReBAC v1.2 Static Governance (`SC4040`–`SC4043`)
 

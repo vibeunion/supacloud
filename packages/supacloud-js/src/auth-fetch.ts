@@ -2,14 +2,18 @@ type FetchTransport = (input: RequestInfo | URL, init?: RequestInit) => Promise<
 
 export type SupaCloudOAuthFetchOptions = {
   /**
-   * Public OAuth client identifier registered with SupAuth. Leave empty for a
-   * standard single-project Supabase deployment; the transport then becomes a
-   * transparent pass-through.
+   * Public OAuth/OIDC client identifier registered with FerrisKey (`${realm}-web`)
+   * or SupAuth. Leave empty for a transparent pass-through.
    */
   clientId?: string | null;
   /**
-   * OAuth token endpoint. When omitted, `/auth/v1/oauth/token` is derived from
-   * the Supabase Auth refresh URL origin.
+   * Optional FerrisKey realm name. When provided and `tokenEndpoint` is omitted,
+   * rewrites refresh calls directly to `/realms/{realm}/protocol/openid-connect/token`.
+   */
+  realm?: string | null;
+  /**
+   * OAuth token endpoint. When omitted, `/realms/{realm}/protocol/openid-connect/token`
+   * (if `realm` is set) or `/auth/v1/oauth/token` is derived from the Auth URL origin.
    */
   tokenEndpoint?: string;
   /** Injectable transport for tests or runtimes with a custom fetch. */
@@ -110,11 +114,17 @@ export function createSupaCloudOAuthFetch(
 
     body.set("grant_type", "refresh_token");
     if (!body.get("client_id")) body.set("client_id", clientId);
+    const realm = options.realm?.trim();
     const endpoint = options.tokenEndpoint?.trim()
-      || new URL(
-        url.pathname.replace(/\/auth\/v1\/token$/, "/auth/v1/oauth/token"),
-        url.origin,
-      ).toString();
+      || (realm
+        ? new URL(
+          `/realms/${encodeURIComponent(realm)}/protocol/openid-connect/token`,
+          url.origin,
+        ).toString()
+        : new URL(
+          url.pathname.replace(/\/auth\/v1\/token$/, "/auth/v1/oauth/token"),
+          url.origin,
+        ).toString());
     if (new URL(endpoint).origin !== url.origin) {
       throw new Error("SupaCloud OAuth tokenEndpoint must use the Supabase Auth origin");
     }

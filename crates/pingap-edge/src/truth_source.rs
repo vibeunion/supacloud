@@ -828,7 +828,7 @@ pub fn parse_project_row_with_keys(
             .and_then(|n| u16::try_from(n).ok())
             .filter(|&n| n > 0)
     })?;
-    let gotrue_port = json_u16(obj, &["gotrue_port"])?;
+    let gotrue_port = json_u16(obj, &["gotrue_port"]).unwrap_or(0);
 
     let dataplane_port = json_u16(obj, &["dataplane_port"]).or_else(|| {
         col_dataplane_port
