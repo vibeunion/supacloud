@@ -821,7 +821,7 @@
     {
       "name": "CannotBeUsedFromArchitectureRule",
       "kind": "type",
-      "signature": "export interface CannotBeUsedFromArchitectureRule {\n    readonly id: string;\n    readonly kind: \"cannot-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly forbiddenModules?: readonly string[];\n    readonly forbiddenTags?: readonly string[];\n    readonly forbiddenBoundaries?: readonly InternalBoundaryRole[];\n    readonly referenceKinds?: readonly ArchitectureReferenceKind[];\n    readonly whereCaller?: ArchitectureCallerPredicate;\n    readonly checkIntraModule?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
+      "signature": "export interface CannotBeUsedFromArchitectureRule {\n    readonly id: string;\n    readonly kind: \"cannot-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly includeDerivedTypes?: boolean;\n    readonly targetImportPattern?: string;\n    readonly forbiddenModules?: readonly string[];\n    readonly forbiddenTags?: readonly string[];\n    readonly forbiddenBoundaries?: readonly InternalBoundaryRole[];\n    readonly referenceKinds?: readonly ArchitectureReferenceKind[];\n    readonly whereCaller?: ArchitectureCallerPredicate;\n    readonly checkIntraModule?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
     },
     {
       "name": "canonicalFieldTrustSignature",
@@ -836,7 +836,7 @@
     {
       "name": "CanOnlyBeUsedFromArchitectureRule",
       "kind": "type",
-      "signature": "export interface CanOnlyBeUsedFromArchitectureRule {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly allowedBoundaries?: readonly InternalBoundaryRole[];\n    readonly allowedReferenceKinds?: readonly ArchitectureReferenceKind[];\n    readonly whereCaller?: ArchitectureCallerPredicate;\n    readonly allowIntraModule?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
+      "signature": "export interface CanOnlyBeUsedFromArchitectureRule {\n    readonly id: string;\n    readonly kind: \"can-only-be-used-from\";\n    readonly targetModules?: readonly string[];\n    readonly targetTokens?: readonly string[];\n    readonly includeDerivedTypes?: boolean;\n    readonly targetImportPattern?: string;\n    readonly allowedModules?: readonly string[];\n    readonly allowedTags?: readonly string[];\n    readonly allowedBoundaries?: readonly InternalBoundaryRole[];\n    readonly allowedReferenceKinds?: readonly ArchitectureReferenceKind[];\n    readonly whereCaller?: ArchitectureCallerPredicate;\n    readonly allowIntraModule?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n}"
     },
     {
       "name": "CatalogNativeDbType",
@@ -1156,7 +1156,7 @@
     {
       "name": "CompilerMcpToolDefinition",
       "kind": "type",
-      "signature": "export interface CompilerMcpToolDefinition {\n    readonly name: \"app_aspect_introspect\" | \"app_aspect_preview_diff\" | \"app_syntax_pattern_search\" | \"app_compiler_diagnostics_sarif\";\n    readonly description: string;\n    readonly inputSchema: Readonly<Record<string, unknown>>;\n}"
+      "signature": "export interface CompilerMcpToolDefinition {\n    readonly name: \"app_aspect_introspect\" | \"app_aspect_preview_diff\" | \"app_syntax_pattern_search\" | \"app_compiler_diagnostics_sarif\" | \"app_diagnostic_explain\" | \"app_code_metrics\";\n    readonly description: string;\n    readonly inputSchema: Readonly<Record<string, unknown>>;\n}"
     },
     {
       "name": "compileRouteMonomorphicCacheKeyExtractor",
@@ -1849,6 +1849,11 @@
       "signature": "export interface Diagnostic {\n    severity: \"error\" | \"warn\";\n    code: string;\n    message: string;\n    file?: string;\n    line?: number;\n    column?: number;\n    endLine?: number;\n    endColumn?: number;\n    suggestion?: string;\n    errorCode?: string;\n    docsUrl?: string;\n    fix?: DiagnosticFix;\n    evidence?: DiagnosticEvidence[];\n}"
     },
     {
+      "name": "DiagnosticEncyclopediaExplanation",
+      "kind": "type",
+      "signature": "export interface DiagnosticEncyclopediaExplanation {\n    readonly ok: true;\n    readonly code: string;\n    readonly aliases: readonly string[];\n    readonly docsUrl: string;\n    readonly offlineDocFound: boolean;\n    readonly title: string;\n    readonly markdown?: string;\n}"
+    },
+    {
       "name": "DiagnosticEvidence",
       "kind": "type",
       "signature": "export interface DiagnosticEvidence {\n    kind: \"declaration\" | \"grant\" | \"missing-grant\" | \"suggestion\";\n    detail: string;\n    role?: string;\n    privilege?: string;\n    source?: string;\n    owner?: string;\n    candidates?: string[];\n}"
@@ -2179,6 +2184,11 @@
       "signature": "export declare function expandCompileTimeCacheTags(rootTags: readonly string[], tagDependencies: Readonly<Record<string, readonly string[]>> | undefined): string[];"
     },
     {
+      "name": "expandDerivedTargetTokens",
+      "kind": "value",
+      "signature": "export declare function expandDerivedTargetTokens(graph: ApplicationGraph, baseTokens: ReadonlySet<string>, lookupSourceContent: (file: string) => string | undefined): {\n    readonly tokens: Set<string>;\n    readonly derivedFrom: ReadonlyMap<string, string>;\n};"
+    },
+    {
       "name": "expandNonRecursiveJsonRefs",
       "kind": "value",
       "signature": "export declare function expandNonRecursiveJsonRefs(rootSchema: TSchema, externalSchemas?: ReadonlyMap<string, TSchema>): TSchema | undefined;"
@@ -2197,6 +2207,11 @@
       "name": "explainBunAotSlowPaths",
       "kind": "value",
       "signature": "export declare function explainBunAotSlowPaths(options: BunAotExplainOptions): Promise<BunAotExplainReport>;"
+    },
+    {
+      "name": "explainCompilerDiagnostic",
+      "kind": "value",
+      "signature": "export declare function explainCompilerDiagnostic(codeOrSlug: string, projectDir?: string): Promise<DiagnosticEncyclopediaExplanation | undefined>;"
     },
     {
       "name": "explainGraph",

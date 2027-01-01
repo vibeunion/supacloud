@@ -612,5 +612,9 @@ export function validateWave6ArchitectureRule(rule: Record<string, unknown>, isS
     if (typeof rule["pattern"] === "string") {
       try { new RegExp(rule["pattern"]); } catch (err) { throw new Error(`architectureRules "${String(rule["id"])}" has invalid regex pattern: ${err instanceof Error ? err.message : String(err)}`); }
     }
+  } else if (rule["kind"] === "can-only-be-used-from" || rule["kind"] === "cannot-be-used-from") {
+    if (rule["includeDerivedTypes"] !== undefined && typeof rule["includeDerivedTypes"] !== "boolean") {
+      throw new Error(`architectureRules "${String(rule["id"])}" includeDerivedTypes must be a boolean when provided.`);
+    }
   }
 }

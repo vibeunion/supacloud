@@ -559,6 +559,11 @@
       "signature": "export declare function createLayeredReadCacheStore(options: LayeredReadCacheStoreOptions): LayeredReadCacheStore;"
     },
     {
+      "name": "createPgRedisCacheStore",
+      "kind": "value",
+      "signature": "export declare function createPgRedisCacheStore(client: PgRedisClientLike, options?: PgRedisCacheStoreOptions): ReadCacheStore;"
+    },
+    {
       "name": "createRebacGuardAspect",
       "kind": "value",
       "signature": "export declare function createRebacGuardAspect(port: AuthzExplainPort, config?: RebacGuardAspectConfig): Aspect;"
@@ -1794,6 +1799,16 @@
       "signature": "export declare function permissionGrantSatisfies(granted: readonly string[], required: string, implies?: Readonly<Record<string, readonly string[]>>): boolean;"
     },
     {
+      "name": "PgRedisCacheStoreOptions",
+      "kind": "type",
+      "signature": "export interface PgRedisCacheStoreOptions {\n    readonly clusterHashTag?: string;\n    readonly writeRetryAttempts?: number;\n    readonly writeRetryDelayMs?: number;\n}"
+    },
+    {
+      "name": "PgRedisClientLike",
+      "kind": "type",
+      "signature": "export interface PgRedisClientLike {\n    get(key: string): Promise<string | null>;\n    set(key: string, value: string, options?: {\n        ex?: number;\n    }): Promise<unknown>;\n    del?(...keys: string[]): Promise<unknown>;\n    sadd?(key: string, ...members: string[]): Promise<unknown>;\n    smembers?(key: string): Promise<readonly string[]>;\n}"
+    },
+    {
       "name": "Pipe",
       "kind": "value",
       "signature": "export declare function Pipe(options: PipeMetadata): ClassDecorator;"
@@ -1962,6 +1977,11 @@
       "name": "ReadCacheStaticAspectConfig",
       "kind": "type",
       "signature": "export interface ReadCacheStaticAspectConfig {\n    readonly profile?: string;\n    readonly isEnabled?: boolean;\n    readonly ttlSeconds?: number;\n    readonly slidingExpirationSeconds?: number;\n    readonly staleWhileRevalidateSeconds?: number;\n    readonly staleIfError?: boolean;\n    readonly singleflight?: boolean;\n    readonly varyBy?: ReadCacheVaryBy;\n    readonly allowSharedPublicCache?: boolean;\n    readonly namespace?: string;\n    readonly tags?: readonly string[];\n    readonly includeKeyFields?: readonly string[];\n    readonly excludeKeyFields?: readonly string[];\n    readonly ignoreUndefinedKeyFields?: boolean;\n    readonly maxKeyLength?: number;\n    readonly schemaVersion?: string | number;\n    readonly freezeSnapshots?: boolean;\n    readonly onStoreError?: ReadCacheStoreErrorStrategy;\n    readonly acquireLockTimeoutMs?: number;\n    readonly onLockTimeout?: CacheLockTimeoutStrategy;\n}"
+    },
+    {
+      "name": "ReadCacheStore",
+      "kind": "type",
+      "signature": "export interface ReadCacheStore {\n    get(key: string): Promise<unknown | undefined>;\n    set(key: string, value: unknown, ttlSeconds: number): Promise<void>;\n    delete?(key: string): Promise<void>;\n    deleteByPrefix?(prefix: string): Promise<number>;\n    registerTags?(key: string, tags: readonly string[]): Promise<void>;\n    invalidateTag?(tag: string): Promise<number>;\n}"
     },
     {
       "name": "ReadCacheStoreErrorStrategy",

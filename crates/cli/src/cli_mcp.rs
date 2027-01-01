@@ -633,6 +633,27 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                     "name": "app_compiler_diagnostics_sarif",
                     "description": "Run read-only SupaCloud compiler & Roslyn semantic checks and emit OASIS SARIF 2.1.0 JSON with dry-run QuickFix patches",
                     "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "app_diagnostic_explain",
+                    "description": "Resolve a SupaCloud diagnostic code or slug (e.g. SC4258 or internal-only-implement-violation) and return canonical SCxxxx metadata, HelpLinkUri, and bundled offline Markdown remediation guide",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["code"],
+                        "properties": { "code": { "type": "string" } }
+                    }
+                },
+                {
+                    "name": "app_code_metrics",
+                    "description": "Compute deterministic AST code metrics (effective LOC, statements, cyclomatic complexity, parameter counts, constructor DI fan-in) across governed modules, classes, routes, commands, and jobs",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "module": { "type": "string" },
+                            "kind": { "type": "string", "enum": ["route", "command", "job"] },
+                            "minCyclomaticComplexity": { "type": "number" }
+                        }
+                    }
                 }
             ]
         }),
@@ -732,7 +753,9 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                 "app_aspect_introspect"
                 | "app_aspect_preview_diff"
                 | "app_syntax_pattern_search"
-                | "app_compiler_diagnostics_sarif" => {
+                | "app_compiler_diagnostics_sarif"
+                | "app_diagnostic_explain"
+                | "app_code_metrics" => {
                     let args_obj = req
                         .pointer("/params/arguments")
                         .cloned()
@@ -898,7 +921,7 @@ mod tests {
             tmp.path(),
         )
         .unwrap();
-        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 12);
 
         let res_list = handle_project_mcp_request(
             &json!({ "jsonrpc": "2.0", "id": 11, "method": "resources/list" }),
@@ -1270,8 +1293,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mcp_call["result"]["isError"], false);
+        let mcp_diag = handle_project_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 43,
+                "method": "tools/call",
+                "params": {
+                    "name": "app_diagnostic_explain",
+                    "arguments": { "code": "SC4258" }
+                }
+            }),
+            &proj,
+        )
+        .unwrap();
+        assert_eq!(mcp_diag["result"]["isError"], false);
+        let mcp_metrics = handle_project_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 44,
+                "method": "tools/call",
+                "params": {
+                    "name": "app_code_metrics",
+                    "arguments": { "module": "orders" }
+                }
+            }),
+            &proj,
+        )
+        .unwrap();
+        assert_eq!(mcp_metrics["result"]["isError"], false);
         let calls_mcp = fs::read_to_string(&log_file).unwrap();
         assert!(calls_mcp.contains("mcp-tool app_aspect_introspect --args"));
+        assert!(calls_mcp.contains("mcp-tool app_diagnostic_explain --args"));
+        assert!(calls_mcp.contains("mcp-tool app_code_metrics --args"));
 
         // Zero-Node native minimal app init fallback
         let fresh_dir = tmp.path().join("fresh-app");

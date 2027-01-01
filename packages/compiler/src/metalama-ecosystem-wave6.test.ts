@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import {
   createInMemoryReadCacheStore,
   createLayeredReadCacheStore,
+  createPgRedisCacheStore,
   expandTransitiveCacheTags,
   type LayeredCacheReadPreference,
 } from "../../app/src/aspects";
@@ -79,12 +80,14 @@ async function scaffoldProject(prefix: string): Promise<{ dir: string; srcDir: s
 }
 
 describe("Metalama Ecosystem & Roslyn NetAnalyzers Wave 6 — Endgame Non-Invasive Convergence", () => {
-  test("Feature 1 (Metalama.Mcp 2027.0): COMPILER_MCP_TOOL_DEFINITIONS, executeCompilerMcpTool (introspect, preview_diff, syntax_pattern_search, diagnostics_sarif), and CLI mcp-tool bridge", async () => {
+  test("Feature 1 (Metalama.Mcp 2027.0): COMPILER_MCP_TOOL_DEFINITIONS, executeCompilerMcpTool (introspect, preview_diff, syntax_pattern_search, diagnostics_sarif, diagnostic_explain, code_metrics), and CLI mcp-tool bridge", async () => {
     expect(COMPILER_MCP_TOOL_DEFINITIONS.map((t) => t.name)).toEqual([
       "app_aspect_introspect",
       "app_aspect_preview_diff",
       "app_syntax_pattern_search",
       "app_compiler_diagnostics_sarif",
+      "app_diagnostic_explain",
+      "app_code_metrics",
     ]);
 
     const { dir, srcDir } = await scaffoldProject("sc-wave6-mcp-");
@@ -188,6 +191,53 @@ export class OrdersModule {}
     const sarifLog = sarifRes.payload as { readonly version: string; readonly runs: readonly unknown[] };
     expect(sarifLog.version).toBe("2.1.0");
     expect(sarifLog.runs.length).toBe(1);
+
+    const explainBySlug = await executeCompilerMcpTool({
+      projectDir: dir,
+      toolName: "app_diagnostic_explain",
+      arguments: { code: "internal-only-implement-violation" },
+    });
+    expect(explainBySlug.isError).toBeUndefined();
+    const explainPayload = explainBySlug.payload as {
+      readonly ok: boolean;
+      readonly code: string;
+      readonly offlineDocFound: boolean;
+      readonly markdown?: string;
+    };
+    expect(explainPayload.ok).toBe(true);
+    expect(explainPayload.code).toBe("SC4258");
+    expect(explainPayload.offlineDocFound).toBe(true);
+    expect(explainPayload.markdown).toContain("# SC4258:");
+
+    const explainGovCode = await executeCompilerMcpTool({
+      projectDir: dir,
+      toolName: "app_diagnostic_explain",
+      arguments: { code: "ratchet-governance-downgrade" },
+    });
+    expect((explainGovCode.payload as { readonly code: string }).code).toBe("SC4230");
+
+    const unknownDiag = await executeCompilerMcpTool({
+      projectDir: dir,
+      toolName: "app_diagnostic_explain",
+      arguments: { code: "SC9999" },
+    });
+    expect(unknownDiag.isError).toBe(true);
+
+    const metricsRes = await executeCompilerMcpTool({
+      projectDir: dir,
+      toolName: "app_code_metrics",
+      arguments: { module: "orders", kind: "route" },
+    });
+    expect(metricsRes.isError).toBeUndefined();
+    const metricsPayload = metricsRes.payload as {
+      readonly modules: ReadonlyArray<{ readonly module: string }>;
+      readonly operations: ReadonlyArray<{ readonly kind: string; readonly cyclomaticComplexity: number }>;
+      readonly totals: { readonly operationCount: number };
+    };
+    expect(metricsPayload.modules.map((m) => m.module)).toEqual(["orders"]);
+    expect(metricsPayload.totals.operationCount).toBe(1);
+    expect(metricsPayload.operations[0]?.kind).toBe("route");
+    expect(metricsPayload.operations[0]?.cyclomaticComplexity).toBeGreaterThanOrEqual(1);
 
     const cliPath = resolve(import.meta.dir, "cli.ts");
     const spawned = Bun.spawnSync(
@@ -782,5 +832,254 @@ export class HealthModule {}
     });
     expect(dirtyCli.exitCode).toBe(1);
     expect(dirtyCli.stdout.toString()).toContain('"vcsClean": false');
+  });
+
+  test("Feature 6 (ReferenceValidator.IncludeDerivedTypes SC4240/SC4251 + SC4230 Ratchet & createPgRedisCacheStore Redis Cluster {hashTag} Slot Co-location + Write Retry)", async () => {
+    // 1. Sharded Redis Cluster {hashTag} co-location & write retry resilience
+    const extractClusterHashSlotTag = (key: string): string => {
+      const open = key.indexOf("{");
+      const close = open >= 0 ? key.indexOf("}", open + 1) : -1;
+      return open >= 0 && close > open + 1 ? key.slice(open + 1, close) : key;
+    };
+    const kv = new Map<string, string>();
+    const sets = new Map<string, Set<string>>();
+    const delBatches: Array<readonly string[]> = [];
+    let remainingSetTransientFailures = 2;
+    let remainingDelTransientFailures = 1;
+
+    const shardedClient = {
+      async get(key: string): Promise<string | null> {
+        return kv.get(key) ?? null;
+      },
+      async set(key: string, value: string): Promise<void> {
+        if (remainingSetTransientFailures > 0) {
+          remainingSetTransientFailures -= 1;
+          throw new Error("ECONNRESET transient pgredis write");
+        }
+        kv.set(key, value);
+      },
+      async del(...keys: string[]): Promise<number> {
+        const slots = new Set(keys.map(extractClusterHashSlotTag));
+        if (slots.size > 1) {
+          throw new Error("CROSSSLOT Keys in request don't hash to the same slot");
+        }
+        if (remainingDelTransientFailures > 0) {
+          remainingDelTransientFailures -= 1;
+          throw new Error("ETIMEDOUT transient pgredis del");
+        }
+        delBatches.push(keys);
+        let removed = 0;
+        for (const k of keys) {
+          if (kv.delete(k)) removed += 1;
+          if (sets.delete(k)) removed += 1;
+        }
+        return removed;
+      },
+      async sadd(key: string, ...members: string[]): Promise<number> {
+        let bucket = sets.get(key);
+        if (!bucket) {
+          bucket = new Set<string>();
+          sets.set(key, bucket);
+        }
+        for (const m of members) bucket.add(m);
+        return members.length;
+      },
+      async smembers(key: string): Promise<readonly string[]> {
+        return [...(sets.get(key) ?? [])];
+      },
+    };
+
+    expect(() => createPgRedisCacheStore(shardedClient, { clusterHashTag: "   " })).toThrow(RangeError);
+    expect(() => createPgRedisCacheStore(shardedClient, { clusterHashTag: "bad{nest}" })).toThrow(RangeError);
+
+    const clusterStore = createPgRedisCacheStore(shardedClient, {
+      clusterHashTag: "{orders-shard}",
+      writeRetryAttempts: 2,
+      writeRetryDelayMs: 1,
+    });
+    await clusterStore.set("tenant:t1:order:1", { id: 1, total: 99 }, 30);
+    await clusterStore.registerTags!("tenant:t1:order:1", ["orders:list"]);
+    await clusterStore.set("tenant:t1:order:2", { id: 2, total: 42 }, 30);
+    await clusterStore.registerTags!("tenant:t1:order:2", ["orders:list"]);
+
+    expect(kv.has("{orders-shard}:tenant:t1:order:1")).toBe(true);
+    expect(sets.has("{orders-shard}:tag:orders:list")).toBe(true);
+    expect(await clusterStore.get("tenant:t1:order:1")).toEqual({ id: 1, total: 99 });
+
+    const evictedCount = await clusterStore.invalidateTag!("orders:list");
+    expect(evictedCount).toBe(2);
+    expect(delBatches.length).toBe(1);
+    expect(delBatches[0]).toEqual([
+      "{orders-shard}:tenant:t1:order:1",
+      "{orders-shard}:tenant:t1:order:2",
+      "{orders-shard}:tag:orders:list",
+    ]);
+    expect(await clusterStore.get("tenant:t1:order:1")).toBeUndefined();
+
+    // 2. includeDerivedTypes transitive propagation across SC4240 & SC4251 + SC4230 ratchet
+    const { srcDir, outDir } = await scaffoldProject("sc-wave6-derived-types-");
+    await mkdir(join(srcDir, "vault"), { recursive: true });
+    await mkdir(join(srcDir, "billing"), { recursive: true });
+    await mkdir(join(srcDir, "orders"), { recursive: true });
+    await mkdir(join(srcDir, "ui"), { recursive: true });
+
+    await writeFile(
+      join(srcDir, "vault", "vault.module.ts"),
+      `import { Injectable, Module } from "@supacloud/app";
+
+@Injectable()
+export class SecretVaultBase {
+  readSecret(): string { return "s3cr3t"; }
+}
+
+@Injectable()
+export class RawPgPoolBase {
+  query(): string { return "sql"; }
+}
+
+@Module({
+  name: "vault",
+  providers: [SecretVaultBase, RawPgPoolBase],
+  exports: [SecretVaultBase, RawPgPoolBase],
+})
+export class VaultModule {}
+`,
+    );
+
+    await writeFile(
+      join(srcDir, "billing", "billing.module.ts"),
+      `import { Injectable, Module } from "@supacloud/app";
+import { RawPgPoolBase, SecretVaultBase, VaultModule } from "../vault/vault.module";
+
+@Injectable()
+export class StripeSecretVault extends SecretVaultBase {}
+
+@Injectable()
+export class AnalyticsPgPool extends RawPgPoolBase {}
+
+@Module({
+  name: "billing",
+  imports: [VaultModule],
+  providers: [StripeSecretVault, AnalyticsPgPool],
+  exports: [StripeSecretVault, AnalyticsPgPool],
+})
+export class BillingModule {}
+`,
+    );
+
+    await writeFile(
+      join(srcDir, "orders", "orders.module.ts"),
+      `import { Injectable, Module } from "@supacloud/app";
+import { BillingModule, StripeSecretVault } from "../billing/billing.module";
+
+@Injectable()
+export class OrdersCheckoutService {
+  constructor(private readonly vault: StripeSecretVault) {}
+  pay(): string { return this.vault.readSecret(); }
+}
+
+@Module({
+  name: "orders",
+  imports: [BillingModule],
+  providers: [OrdersCheckoutService],
+})
+export class OrdersModule {}
+`,
+    );
+
+    await writeFile(
+      join(srcDir, "ui", "ui.module.ts"),
+      `import { Injectable, Module } from "@supacloud/app";
+import { AnalyticsPgPool, BillingModule } from "../billing/billing.module";
+
+@Injectable()
+export class UiDashboardPresenter {
+  constructor(private readonly pool: AnalyticsPgPool) {}
+  load(): string { return this.pool.query(); }
+}
+
+@Module({
+  name: "ui",
+  imports: [BillingModule],
+  providers: [UiDashboardPresenter],
+})
+export class UiModule {}
+`,
+    );
+
+    // Without includeDerivedTypes, derived StripeSecretVault & AnalyticsPgPool are not flagged
+    const withoutDerived = await checkProject({
+      rootDir: srcDir,
+      outDir,
+      governance: "starter",
+      requireRouteContracts: false,
+      effect: { requireRouteEffects: false },
+      architectureRules: [
+        {
+          id: "vault-only-billing",
+          kind: "can-only-be-used-from",
+          targetTokens: ["SecretVaultBase"],
+          allowedModules: ["vault", "billing"],
+        },
+        {
+          id: "no-pg-pool-in-ui",
+          kind: "cannot-be-used-from",
+          targetTokens: ["RawPgPoolBase"],
+          forbiddenModules: ["ui"],
+        },
+      ],
+    });
+    expect(withoutDerived.diagnostics.filter((d) => d.errorCode === "SC4240" || d.errorCode === "SC4251")).toEqual([]);
+
+    // With includeDerivedTypes: true, restrictions propagate transitively to StripeSecretVault & AnalyticsPgPool!
+    const withDerived = await checkProject({
+      rootDir: srcDir,
+      outDir,
+      governance: "starter",
+      requireRouteContracts: false,
+      effect: { requireRouteEffects: false },
+      architectureRules: [
+        {
+          id: "vault-only-billing",
+          kind: "can-only-be-used-from",
+          targetTokens: ["SecretVaultBase"],
+          includeDerivedTypes: true,
+          allowedModules: ["vault", "billing"],
+        },
+        {
+          id: "no-pg-pool-in-ui",
+          kind: "cannot-be-used-from",
+          targetTokens: ["RawPgPoolBase"],
+          includeDerivedTypes: true,
+          forbiddenModules: ["ui"],
+        },
+      ],
+    });
+    const sc4240 = withDerived.diagnostics.filter((d) => d.errorCode === "SC4240");
+    const sc4251 = withDerived.diagnostics.filter((d) => d.errorCode === "SC4251");
+    expect(sc4240.length).toBe(1);
+    expect(sc4240[0]?.message).toContain('"StripeSecretVault" (derived from "SecretVaultBase")');
+    expect(sc4251.length).toBe(1);
+    expect(sc4251[0]?.message).toContain('"AnalyticsPgPool" (derived from "RawPgPoolBase")');
+
+    // SC4230 ratchet rejects disabling or removing includeDerivedTypes: true
+    const derivedRatchet = checkGovernanceRatchet({
+      baseConfigSource: `export default {
+  architectureRules: [
+    { id: "r1", kind: "can-only-be-used-from", targetTokens: ["SecretVaultBase"], includeDerivedTypes: true, allowedModules: ["billing"] },
+    { id: "r2", kind: "cannot-be-used-from", targetTokens: ["RawPgPoolBase"], includeDerivedTypes: true, forbiddenModules: ["ui"] },
+  ],
+};`,
+      currentConfigSource: `export default {
+  architectureRules: [
+    { id: "r1", kind: "can-only-be-used-from", targetTokens: ["SecretVaultBase"], includeDerivedTypes: false, allowedModules: ["billing"] },
+    { id: "r2", kind: "cannot-be-used-from", targetTokens: ["RawPgPoolBase"], forbiddenModules: ["ui"] },
+  ],
+};`,
+      changedFiles: ["supacloud.config.ts"],
+      deletedFiles: [],
+    });
+    expect(derivedRatchet.ok).toBe(false);
+    expect(derivedRatchet.diagnostics.filter((d) => d.errorCode === "SC4230").length).toBe(2);
   });
 });

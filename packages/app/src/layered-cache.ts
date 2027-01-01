@@ -7,7 +7,7 @@
  * Strictly adheres to SupaCloud's 5 frozen Metalama architectural ceilings:
  * - Pure static DI store composition (`READ_CACHE_STORE`), zero reflection, zero proxies, zero `eval`.
  */
-import type { ReadCacheStore } from "./aspects";
+import type { PgRedisClientLike, ReadCacheStore } from "./aspects";
 
 /**
  * Remote L2 read-routing preference (`Metalama 2027.0` `#2371` `ReadCommandFlags` equivalent).
@@ -272,6 +272,138 @@ export function createLayeredReadCacheStore(
           return Math.max(l1Evicted, l2Evicted);
         },
       );
+    },
+  };
+}
+
+export interface PgRedisCacheStoreOptions {
+  /**
+   * Optional Redis Cluster CRC16 `{hashTag}` slot co-location tag (`Metalama.Patterns.Caching 2026.1`
+   * Redis Cluster parity). When provided (e.g. `"app-cache"` or `"{app-cache}"`), both data keys
+   * (`{app-cache}:<key>`) and tag-set keys (`{app-cache}:tag:<tag>`) hash to the exact same slot so
+   * multi-key `invalidateTag` (`DEL ...members tagKey`) never triggers `CROSSSLOT` errors.
+   */
+  readonly clusterHashTag?: string;
+  /**
+   * Optional transient write/invalidation retry count on storage I/O operations
+   * (`set`, `delete`, `registerTags`, `invalidateTag`). Defaults to `0` (single attempt).
+   */
+  readonly writeRetryAttempts?: number;
+  /**
+   * Optional delay in milliseconds between storage write/invalidation retry attempts (default `0`).
+   */
+  readonly writeRetryDelayMs?: number;
+}
+
+function normalizeClusterHashSlotPrefix(rawTag: string | undefined): string {
+  if (rawTag === undefined) return "";
+  let trimmed = rawTag.trim();
+  if (trimmed.length === 0) {
+    throw new RangeError("createPgRedisCacheStore: clusterHashTag must not be empty when specified");
+  }
+  if (trimmed.startsWith("{") && trimmed.endsWith("}") && trimmed.length > 2) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (trimmed.length === 0 || trimmed.includes("{") || trimmed.includes("}")) {
+    throw new RangeError("createPgRedisCacheStore: clusterHashTag must not contain nested '{' or '}' braces");
+  }
+  return `{${trimmed}}:`;
+}
+
+async function runWithStorageWriteRetry<T>(
+  retries: number,
+  delayMs: number,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= retries) {
+        throw error;
+      }
+      attempt += 1;
+      if (delayMs > 0) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delayMs);
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Adapts a `data-gateway` (or Redis-compatible JSON) client into `ReadCacheStore`
+ * with optional Redis Cluster `{hashTag}` slot co-location and storage write retry resilience.
+ */
+export function createPgRedisCacheStore(
+  client: PgRedisClientLike,
+  options?: PgRedisCacheStoreOptions,
+): ReadCacheStore {
+  const slotPrefix = normalizeClusterHashSlotPrefix(options?.clusterHashTag);
+  const writeRetryAttempts = options?.writeRetryAttempts ?? 0;
+  if (!Number.isInteger(writeRetryAttempts) || writeRetryAttempts < 0) {
+    throw new RangeError("createPgRedisCacheStore: writeRetryAttempts must be an integer >= 0");
+  }
+  const writeRetryDelayMs = options?.writeRetryDelayMs ?? 0;
+  if (!Number.isFinite(writeRetryDelayMs) || writeRetryDelayMs < 0) {
+    throw new RangeError("createPgRedisCacheStore: writeRetryDelayMs must be >= 0");
+  }
+
+  const formatDataKey = (key: string): string =>
+    slotPrefix.length > 0 && !key.startsWith(slotPrefix) ? `${slotPrefix}${key}` : key;
+  const formatTagKey = (tag: string): string =>
+    slotPrefix.length > 0 ? `${slotPrefix}tag:${tag}` : `tag:${tag}`;
+
+  return {
+    async get(key) {
+      const raw = await client.get(formatDataKey(key));
+      if (raw === null || raw === undefined) return undefined;
+      return JSON.parse(raw) as unknown;
+    },
+    async set(key, value, ttlSeconds) {
+      const storageKey = formatDataKey(key);
+      const encoded = JSON.stringify(value);
+      await runWithStorageWriteRetry(writeRetryAttempts, writeRetryDelayMs, async () => {
+        await client.set(storageKey, encoded, { ex: ttlSeconds });
+      });
+    },
+    async delete(key) {
+      if (typeof client.del !== "function") return;
+      const storageKey = formatDataKey(key);
+      const delFn = client.del.bind(client);
+      await runWithStorageWriteRetry(writeRetryAttempts, writeRetryDelayMs, async () => {
+        await delFn(storageKey);
+      });
+    },
+    async registerTags(key, tags) {
+      if (typeof client.sadd !== "function") return;
+      const storageKey = formatDataKey(key);
+      const saddFn = client.sadd.bind(client);
+      for (const rawTag of tags) {
+        const tag = rawTag.trim();
+        if (!tag) continue;
+        const tagKey = formatTagKey(tag);
+        await runWithStorageWriteRetry(writeRetryAttempts, writeRetryDelayMs, async () => {
+          await saddFn(tagKey, storageKey);
+        });
+      }
+    },
+    async invalidateTag(tag) {
+      const trimmedTag = tag.trim();
+      if (!trimmedTag || typeof client.smembers !== "function" || typeof client.del !== "function") {
+        return 0;
+      }
+      const tagKey = formatTagKey(trimmedTag);
+      const smembersFn = client.smembers.bind(client);
+      const delFn = client.del.bind(client);
+      return await runWithStorageWriteRetry(writeRetryAttempts, writeRetryDelayMs, async () => {
+        const members = await smembersFn(tagKey);
+        if (members.length === 0) return 0;
+        await delFn(...members, tagKey);
+        return members.length;
+      });
     },
   };
 }

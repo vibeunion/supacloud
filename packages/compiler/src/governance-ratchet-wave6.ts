@@ -17,6 +17,9 @@ function astArr(n: Wave6RatchetAstNode | undefined): readonly Wave6RatchetAstNod
 function astStr(n: Wave6RatchetAstNode | undefined): string | undefined {
   return n?.kind === "string" ? n.value : undefined;
 }
+function astBool(n: Wave6RatchetAstNode | undefined): boolean | undefined {
+  return n?.kind === "boolean" ? n.value : undefined;
+}
 function astNum(n: Wave6RatchetAstNode | undefined): number | undefined {
   return n?.kind === "number" ? n.value : undefined;
 }
@@ -98,6 +101,14 @@ export function checkWave6ArchitectureRuleRatchet(
           "Preserve naming predicates on derived-naming-convention rules.",
         );
       }
+    }
+  } else if (kind === "can-only-be-used-from" || kind === "cannot-be-used-from") {
+    if (astBool(obj.get("includeDerivedTypes")) === true && astBool(currObj.get("includeDerivedTypes")) !== true) {
+      pushRatchetErr(
+        diagnostics,
+        `Governance ratchet rejected disabling or removing includeDerivedTypes on ${kind} rule "${id}".`,
+        "Preserve includeDerivedTypes: true so derived subclasses/implementors remain subject to targetTokens restrictions.",
+      );
     }
   }
 }

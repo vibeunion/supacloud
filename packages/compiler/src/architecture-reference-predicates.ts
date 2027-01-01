@@ -45,6 +45,11 @@ export interface CanOnlyBeUsedFromArchitectureRule {
   readonly kind: "can-only-be-used-from";
   readonly targetModules?: readonly string[];
   readonly targetTokens?: readonly string[];
+  /**
+   * Propagate `targetTokens` restrictions transitively to all derived subclasses, sub-interfaces,
+   * and aliased DI tokens (`Metalama.Extensions.Validation` `ReferenceValidator.IncludeDerivedTypes`).
+   */
+  readonly includeDerivedTypes?: boolean;
   readonly targetImportPattern?: string;
   readonly allowedModules?: readonly string[];
   readonly allowedTags?: readonly string[];
@@ -61,6 +66,11 @@ export interface CannotBeUsedFromArchitectureRule {
   readonly kind: "cannot-be-used-from";
   readonly targetModules?: readonly string[];
   readonly targetTokens?: readonly string[];
+  /**
+   * Propagate `targetTokens` restrictions transitively to all derived subclasses, sub-interfaces,
+   * and aliased DI tokens (`Metalama.Extensions.Validation` `ReferenceValidator.IncludeDerivedTypes`).
+   */
+  readonly includeDerivedTypes?: boolean;
   readonly targetImportPattern?: string;
   readonly forbiddenModules?: readonly string[];
   readonly forbiddenTags?: readonly string[];
@@ -390,6 +400,102 @@ function inferFileBoundaryRole(mod: ModuleNode, file: string): InternalBoundaryR
   return "provider";
 }
 
+export function expandDerivedTargetTokens(
+  graph: ApplicationGraph,
+  baseTokens: ReadonlySet<string>,
+  lookupSourceContent: (file: string) => string | undefined,
+): { readonly tokens: Set<string>; readonly derivedFrom: ReadonlyMap<string, string> } {
+  const tokens = new Set<string>(baseTokens);
+  const derivedFrom = new Map<string, string>();
+  if (baseTokens.size === 0) return { tokens, derivedFrom };
+
+  const parentToChildren = new Map<string, Set<string>>();
+  const link = (parentRaw: string | undefined, childRaw: string | undefined): void => {
+    const parent = parentRaw?.trim();
+    const child = childRaw?.trim();
+    if (!parent || !child || parent === child) return;
+    let set = parentToChildren.get(parent);
+    if (!set) {
+      set = new Set<string>();
+      parentToChildren.set(parent, set);
+    }
+    set.add(child);
+  };
+
+  const scannedFiles = new Set<string>();
+  const heritageDeclRe = /\b(?:class|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*<[^{};]*>)?\s+((?:extends|implements)\s+[^{;]+?)\{/g;
+
+  for (const mod of graph.modules) {
+    for (const p of mod.providers) {
+      if (p.useClass && p.useClass !== p.token) {
+        link(p.useClass, p.token);
+      }
+      if (p.useExisting && p.useExisting !== p.token) {
+        link(p.useExisting, p.token);
+      }
+      const clsName = p.useClass ?? p.token;
+      for (const base of [...(p.extendsClasses ?? []), ...(p.implements ?? [])]) {
+        link(base, clsName);
+        link(base, p.token);
+      }
+    }
+    for (const c of mod.controllers) {
+      for (const base of [...(c.extendsClasses ?? []), ...(c.implements ?? [])]) {
+        link(base, c.className);
+      }
+    }
+    for (const cmd of mod.commands) {
+      for (const base of [...(cmd.extendsClasses ?? []), ...(cmd.implements ?? [])]) {
+        link(base, cmd.className);
+      }
+    }
+    for (const job of mod.jobs ?? []) {
+      for (const base of [...(job.extendsClasses ?? []), ...(job.implements ?? [])]) {
+        link(base, job.className);
+      }
+    }
+    for (const file of collectModuleCandidateFiles(mod)) {
+      if (scannedFiles.has(file)) continue;
+      scannedFiles.add(file);
+      const content = lookupSourceContent(file);
+      if (!content) continue;
+      heritageDeclRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = heritageDeclRe.exec(content)) !== null) {
+        const childName = m[1]!;
+        let header = m[2]!;
+        while (/<[^<>]*>/.test(header)) {
+          header = header.replace(/<[^<>]*>/g, "");
+        }
+        for (const part of header.split(/\b(?:extends|implements)\b|,/)) {
+          const leaf = part.trim().split(".").pop()?.trim();
+          if (leaf && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(leaf)) {
+            link(leaf, childName);
+          }
+        }
+      }
+    }
+  }
+
+  const queue: Array<{ readonly symbol: string; readonly root: string }> = [
+    ...baseTokens,
+  ].map((sym) => ({ symbol: sym, root: sym }));
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++]!;
+    const children = parentToChildren.get(current.symbol);
+    if (!children) continue;
+    for (const child of children) {
+      if (!tokens.has(child)) {
+        tokens.add(child);
+        derivedFrom.set(child, current.root);
+        queue.push({ symbol: child, root: current.root });
+      }
+    }
+  }
+  return { tokens, derivedFrom };
+}
+
 export function lintCanOnlyBeUsedFromRule(input: {
   readonly graph: ApplicationGraph;
   readonly rule: CanOnlyBeUsedFromArchitectureRule;
@@ -403,7 +509,15 @@ export function lintCanOnlyBeUsedFromRule(input: {
   const docsUrl = canMeta?.docsUrl;
 
   const targetMods = new Set(rule.targetModules ?? []);
-  const targetTokens = new Set(rule.targetTokens ?? []);
+  const baseTargetTokens = new Set(rule.targetTokens ?? []);
+  const expandedTargets = rule.includeDerivedTypes
+    ? expandDerivedTargetTokens(graph, baseTargetTokens, input.lookupSourceContent)
+    : { tokens: baseTargetTokens, derivedFrom: new Map<string, string>() };
+  const targetTokens = expandedTargets.tokens;
+  const formatTokenLineage = (sym: string): string => {
+    const root = expandedTargets.derivedFrom.get(sym);
+    return root ? `"${sym}" (derived from "${root}")` : `"${sym}"`;
+  };
   const allowedMods = new Set(rule.allowedModules ?? []);
   const allowedTags = new Set(rule.allowedTags ?? []);
   const allowedBoundaries = rule.allowedBoundaries && rule.allowedBoundaries.length > 0
@@ -450,6 +564,7 @@ export function lintCanOnlyBeUsedFromRule(input: {
         || allowedMods.has(ctx.callerModule)
         || ctx.callerTags.some((t) => allowedTags.has(t));
       if (!modOk) return false;
+      return true;
     }
     return allowedBoundaries !== undefined || allowedRefKinds !== undefined;
   };
@@ -516,7 +631,7 @@ export function lintCanOnlyBeUsedFromRule(input: {
             ...(line !== undefined ? { line } : {}),
             message:
               rule.message
-              ?? `Architecture rule "${rule.id}": ${ownerLabel} (${boundary}) in module "${mod.name}" cannot inject restricted token "${dep}".`,
+              ?? `Architecture rule "${rule.id}": ${ownerLabel} (${boundary}) in module "${mod.name}" cannot inject restricted token ${formatTokenLineage(dep)}.`,
             suggestion: `Inject "${dep}" only from authorized modules, boundary roles, or whereCaller predicates.`,
           });
         }
@@ -560,9 +675,11 @@ export function lintCanOnlyBeUsedFromRule(input: {
             callerFile: file,
           };
           if (isReferenceAuthorized(ctx)) continue;
+          const rootFrom = expandedTargets.derivedFrom.get(usage.symbol);
+          const lineageSuffix = rootFrom ? ` (derived from "${rootFrom}")` : "";
           const verb = usage.kind === "new-instantiation"
-            ? `directly instantiate "new ${usage.symbol}(...)"`
-            : `extend or implement "${usage.symbol}"`;
+            ? `directly instantiate "new ${usage.symbol}(...)"${lineageSuffix}`
+            : `extend or implement "${usage.symbol}"${lineageSuffix}`;
           diagnostics.push({
             severity,
             code: "arch-can-only-be-used-from",
@@ -628,7 +745,15 @@ export function lintCannotBeUsedFromRule(input: {
   const docsUrl = cannotMeta?.docsUrl;
 
   const targetMods = new Set(rule.targetModules ?? []);
-  const targetTokens = new Set(rule.targetTokens ?? []);
+  const baseTargetTokens = new Set(rule.targetTokens ?? []);
+  const expandedTargets = rule.includeDerivedTypes
+    ? expandDerivedTargetTokens(graph, baseTargetTokens, input.lookupSourceContent)
+    : { tokens: baseTargetTokens, derivedFrom: new Map<string, string>() };
+  const targetTokens = expandedTargets.tokens;
+  const formatTokenLineage = (sym: string): string => {
+    const root = expandedTargets.derivedFrom.get(sym);
+    return root ? `"${sym}" (derived from "${root}")` : `"${sym}"`;
+  };
   const forbiddenMods = new Set(rule.forbiddenModules ?? []);
   const forbiddenTags = new Set(rule.forbiddenTags ?? []);
   const forbiddenBoundaries = rule.forbiddenBoundaries && rule.forbiddenBoundaries.length > 0
@@ -782,7 +907,7 @@ export function lintCannotBeUsedFromRule(input: {
             ...(line !== undefined ? { line } : {}),
             message:
               rule.message
-              ?? `Architecture rule "${rule.id}": ${ownerLabel} (${boundary}) in module "${mod.name}" is forbidden from injecting token "${dep}".`,
+              ?? `Architecture rule "${rule.id}": ${ownerLabel} (${boundary}) in module "${mod.name}" is forbidden from injecting token ${formatTokenLineage(dep)}.`,
             suggestion: `Decouple ${ownerLabel} in "${mod.name}" from forbidden token "${dep}".`,
           });
         }
@@ -826,9 +951,11 @@ export function lintCannotBeUsedFromRule(input: {
             callerFile: file,
           };
           if (!isReferenceForbidden(ctx)) continue;
+          const rootFrom = expandedTargets.derivedFrom.get(usage.symbol);
+          const lineageSuffix = rootFrom ? ` (derived from "${rootFrom}")` : "";
           const verb = usage.kind === "new-instantiation"
-            ? `instantiating "new ${usage.symbol}(...)"`
-            : `extending/implementing "${usage.symbol}"`;
+            ? `instantiating "new ${usage.symbol}(...)"${lineageSuffix}`
+            : `extending/implementing "${usage.symbol}"${lineageSuffix}`;
           diagnostics.push({
             severity,
             code: "arch-cannot-be-used-from",

@@ -45,18 +45,20 @@ import {
 } from "./memoization";
 import {
   createLayeredReadCacheStore,
+  createPgRedisCacheStore,
   expandTransitiveCacheTags,
   type CacheTagDependencyMap,
   type LayeredCacheReadPreference,
   type LayeredReadCacheStore,
   type LayeredReadCacheStoreOptions,
+  type PgRedisCacheStoreOptions,
 } from "./layered-cache";
 import { InjectionToken } from "./token";
 
 export {
   applyCacheSchemaVersion, CACHE_LOCK_MANAGER, CACHE_LOCK_MANAGER_PORT, CACHING_PROFILES,
   CACHING_PROFILES_PORT, checkLuhnChecksum, compressLongCacheKey, createCachingProfileRegistry,
-  createInMemoryCacheLockManager, createLayeredReadCacheStore, createRequestMemoizeAspect,
+  createInMemoryCacheLockManager, createLayeredReadCacheStore, createPgRedisCacheStore, createRequestMemoizeAspect,
   createRequestScopedMemoizer, deepFreezeCacheSnapshot, DEFAULT_MAX_CACHE_KEY_LENGTH,
   defineBoundaryAdvice, defineControllerFabric, defineInjectableAspect,
   defineInjectableAspectFactory, defineModuleFabric, defineStaticAspect,
@@ -72,6 +74,7 @@ export {
   type InferAspectDepsTuple, type InjectableAspect, type InjectableAspectFactory,
   type InjectableAspectOptions, type InjectableAspectRuntimeMeta, type InMemoryReadCacheStoreOptions,
   type LayeredCacheReadPreference, type LayeredReadCacheStore, type LayeredReadCacheStoreOptions,
+  type PgRedisCacheStoreOptions,
   type ModuleFabricAspectRefSpec, type ModuleFabricImplementContractRule, type ModuleFabricImporterRule,
   type ModuleFabricNamingConventions, type ModuleFabricScope, type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule, type ModuleFabricSyntaxPatternRule,
@@ -643,41 +646,6 @@ export function createDeterministicCacheKey(
   return `${namespace}:${serializeCanonicalKeyPart(projected, 0, new Set<object>(), options?.ignoreUndefined === true)}`;
 }
 
-/** Adapts a `data-gateway` (or Redis-compatible JSON) client into `ReadCacheStore`. */
-export function createPgRedisCacheStore(client: PgRedisClientLike): ReadCacheStore {
-  return {
-    async get(key) {
-      const raw = await client.get(key);
-      if (raw === null || raw === undefined) return undefined;
-      return JSON.parse(raw) as unknown;
-    },
-    async set(key, value, ttlSeconds) {
-      await client.set(key, JSON.stringify(value), { ex: ttlSeconds });
-    },
-    async delete(key) {
-      if (typeof client.del === "function") {
-        await client.del(key);
-      }
-    },
-    async registerTags(key, tags) {
-      if (typeof client.sadd !== "function") return;
-      for (const tag of tags) {
-        if (!tag) continue;
-        await client.sadd(`tag:${tag}`, key);
-      }
-    },
-    async invalidateTag(tag) {
-      if (!tag || typeof client.smembers !== "function" || typeof client.del !== "function") {
-        return 0;
-      }
-      const tagKey = `tag:${tag}`;
-      const members = await client.smembers(tagKey);
-      if (members.length === 0) return 0;
-      await client.del(...members, tagKey);
-      return members.length;
-    },
-  };
-}
 
 export function createInMemoryReadCacheStore(
   nowOrOptions: (() => number) | InMemoryReadCacheStoreOptions = () => Date.now(),
