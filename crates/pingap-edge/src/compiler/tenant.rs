@@ -230,8 +230,18 @@ pub(super) fn compile_tenant_project(
     let shared_auth_proxy = proj.shared_auth_mode == Some(true)
         || (effective_shared_owner_ref.is_some() && effective_owner_gotrue_port.is_some());
 
+    let ferriskey_gateway_auth =
+        !shared_auth_proxy && proj.external_auth.is_none() && proj.gotrue_port == 0;
     let (direct_auth_up, auth_up, auth_headers, well_known_headers, has_ext_auth) =
-        if shared_auth_proxy {
+        if ferriskey_gateway_auth {
+            (
+                opaque_data_upstream.clone(),
+                opaque_data_upstream.clone(),
+                std_headers.clone(),
+                std_headers.clone(),
+                false,
+            )
+        } else if shared_auth_proxy {
             let owner_ref = effective_shared_owner_ref.unwrap_or(ref_id);
             let direct = if let Some(owner_port) = effective_owner_gotrue_port {
                 b.register_upstream(
@@ -285,7 +295,7 @@ pub(super) fn compile_tenant_project(
         "category".to_owned(),
         TomlValue::String("supacloud_compat".to_owned()),
     );
-    if !shared_auth_proxy {
+    if !shared_auth_proxy && !ferriskey_gateway_auth {
         auth_compat.insert(
             "strip_prefix".to_owned(),
             TomlValue::String("/auth/v1".to_owned()),

@@ -548,7 +548,9 @@ pub fn authenticate_credential_with_verifier(
         let structural = to_structural_jwks(&tenant.jwks_public_keys);
         if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
             validate_data_plane_jwt_exp(claims.exp, now_secs)?;
-            let require_ref = claims.role.as_deref() == Some("service_role");
+            let effective_role =
+                supacloud_runtime_core::jwt::resolve_effective_postgres_role(&claims);
+            let require_ref = effective_role == Some("service_role");
             if !supacloud_runtime_core::jwt::claims_match_project_ref_or_alias(
                 &claims,
                 &tenant.project_ref,
@@ -559,7 +561,7 @@ pub fn authenticate_credential_with_verifier(
                     "JWT project_ref mismatch".into(),
                 ));
             }
-            return map_role_claim(claims.role.as_deref());
+            return map_role_claim(effective_role);
         }
     }
 

@@ -667,3 +667,131 @@ async fn pgredis_zero_copy_kv_l1_ratelimit_admin_metrics_and_fencing_locks_idemp
         .unwrap();
     assert_eq!(idem_mismatch["state"], "mismatch");
 }
+
+#[tokio::test]
+async fn ferriskey_multi_realm_oidc_jwks_and_realm_admin_routing_work_without_gotrue_port() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
+
+    let secret = p256::SecretKey::from_slice(&[11; 32]).unwrap();
+    let public = secret.public_key().to_sec1_point(false);
+    let x = URL_SAFE_NO_PAD.encode(public.x().unwrap());
+    let y = URL_SAFE_NO_PAD.encode(public.y().unwrap());
+    let d = URL_SAFE_NO_PAD.encode(secret.to_bytes());
+    let der = secret.to_pkcs8_der().unwrap();
+    let jwk = json!({"kty":"EC","crv":"P-256","alg":"ES256","kid":"fk-realm-1","x":x,"y":y});
+    let mut signer = jwk.clone();
+    signer["d"] = json!(d);
+
+    let mock_fk = serve_test_router(
+        Router::new()
+            .route(
+                "/realms/{realm}/users",
+                get(
+                    |Path(realm): Path<String>, headers: HeaderMap| async move {
+                        Json(json!({
+                            "engine": "ferriskey",
+                            "realm": realm,
+                            "auth": headers["authorization"].to_str().unwrap(),
+                        }))
+                    },
+                ),
+            )
+            .route(
+                "/realms/{realm}/protocol/openid-connect/token",
+                post(|Path(realm): Path<String>| async move {
+                    Json(json!({
+                        "realm": realm,
+                        "token_type": "Bearer",
+                        "access_token": "fk-issued-token",
+                    }))
+                }),
+            ),
+    )
+    .await;
+
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let env = format!(
+        r#"SUPACLOUD_AUTH_ENGINE=ferriskey
+SUPACLOUD_AUTH_RUNTIME_MODE=ferriskey
+SUPACLOUD_AUTH_AUTHORITY_REF={PROJECT}
+SUPACLOUD_FERRISKEY_URL={mock_fk}
+SUPACLOUD_FERRISKEY_REALM={PROJECT}
+SUPACLOUD_LEGACY_API_KEYS_ENABLED=false
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_fk
+SUPABASE_SECRET_KEY=sb_secret_fk
+JWT_KEYS='[{signer}]'
+JWT_JWKS='{{"keys":[{jwk}]}}'
+"#
+    );
+    apply_tenant_env(&tmp, &state, &env).await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+    header.kid = Some("fk-realm-1".to_owned());
+    let exp = current_epoch_ms() / 1000 + 600;
+    let user_oidc_jwt = jsonwebtoken::encode(
+        &header,
+        &json!({
+            "iss": format!("{mock_fk}/realms/{PROJECT}"),
+            "sub": "00000000-0000-4000-8000-000000000088",
+            "aud": format!("{PROJECT}-web"),
+            "exp": exp,
+        }),
+        &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::gateway::authenticate_credential(&tenant, &user_oidc_jwt, None, current_epoch_ms())
+            .unwrap(),
+        supacloud_contracts::ApiPrincipalRole::Authenticated
+    );
+
+    let cross_realm_jwt = jsonwebtoken::encode(
+        &header,
+        &json!({
+            "iss": format!("{mock_fk}/realms/other_project_realm"),
+            "sub": "00000000-0000-4000-8000-000000000088",
+            "exp": exp,
+        }),
+        &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
+    )
+    .unwrap();
+    assert!(crate::gateway::authenticate_credential(
+        &tenant,
+        &cross_realm_jwt,
+        None,
+        current_epoch_ms()
+    )
+    .is_err());
+
+    let gw = serve_test_router(build_data_gateway_router(state)).await;
+    let client = reqwest::Client::new();
+
+    let admin_res: Value = client
+        .get(format!("{gw}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_fk")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(admin_res["engine"], "ferriskey");
+    assert_eq!(admin_res["realm"], PROJECT);
+
+    let tok_res: Value = client
+        .post(format!("{gw}/auth/v1/token"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_fk")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tok_res["realm"], PROJECT);
+    assert_eq!(tok_res["access_token"], "fk-issued-token");
+}

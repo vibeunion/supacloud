@@ -642,3 +642,30 @@ fn regional_realtime_and_cluster_ssr_application_dials_compile_multi_upstreams()
         ]
     );
 }
+
+
+#[test]
+fn ferriskey_tenant_with_zero_gotrue_port_routes_auth_v1_through_rust_data_gateway_without_per_tenant_daemon() {
+    let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+    world.env.rust_data_gateway_enabled = true;
+    world.env.rust_data_gateway_internal = "127.0.0.1:9112".to_owned();
+    world.projects[0].gotrue_port = 0;
+
+    let compiled = compile_world_to_pingap(&world).expect("compile zero-gotrue-port FerrisKey world");
+    let auth_loc = compiled
+        .locations
+        .get("loc_route_project_demo_auth")
+        .expect("demo auth location");
+    let auth_up_name = auth_loc.upstream.as_deref().expect("demo auth upstream");
+    let auth_up = compiled.upstreams.get(auth_up_name).expect("upstream conf");
+    assert_eq!(auth_up.addrs, vec!["127.0.0.1:9112".to_owned()]);
+
+    let auth_plug = compiled
+        .plugins
+        .get("plug_compat_proj_demo_auth")
+        .expect("auth compat plugin");
+    assert!(
+        auth_plug.get("strip_prefix").is_none(),
+        "FerrisKey data-gateway routing must preserve /auth/v1 prefix for realm mapping"
+    );
+}
